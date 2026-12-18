@@ -2,6 +2,7 @@
 
 import {
   MOBILE_RELEASE_ENVIRONMENT_CHOICES,
+  MOBILE_OTA_ENVIRONMENT_CHOICES,
   MOBILE_STORE_SUBMIT_ENVIRONMENT_CHOICES,
 } from '../../expo/mobile-release-environments.mjs';
 
@@ -23,7 +24,7 @@ export const COMMAND_HELP_EXPO = {
       `node scripts/pipeline/run.mjs ui-mobile-release --environment <${MOBILE_RELEASE_ENVIRONMENT_CHOICES}> --action <ota|native|native_submit> --platform <ios|android|all> [--profile <easProfile>]`,
     options: [
       `--environment <${MOBILE_RELEASE_ENVIRONMENT_CHOICES}>  Required.`,
-      '--action <ota|native|native_submit> Required.',
+      '--action <ota|native|native_submit> Required. OTA also accepts production-preview.',
       '--platform <ios|android|all>        Required.',
       '--profile <name>                   Required for native/native_submit; must match the selected lane (internaldev*, internalpreview*, dev*, preview*, production*).',
       '--publish-apk-release <auto|true|false> (default: auto).',
@@ -37,7 +38,7 @@ export const COMMAND_HELP_EXPO = {
       "--fingerprint-mode <always|if-changed> (default: always). Skips cloud native builds when the EAS fingerprint matches the latest finished build for that profile/platform.",
       '--testflight-distribution-mode <inline|deferred> (default: inline). Deferred leaves Apple processing/group attachment to the canonical recovery workflow.',
       '--preflight-only                  For native_submit, validate the configured external TestFlight groups without building or submitting.',
-      '--release-message <text>           Optional; passed to APK release publish.',
+      '--release-message <text>           Optional; passed to OTA or APK release publish.',
       '--ui-version-bump <patch|minor|major> Optional; bump apps/ui marketing version before builds.',
       '--ui-version <x.y.z>               Optional; set apps/ui marketing version before builds.',
       '--allow-dirty <true|false>         (default: false). Only affects version bump flags.',
@@ -61,16 +62,16 @@ export const COMMAND_HELP_EXPO = {
       'node scripts/pipeline/run.mjs ui-mobile-release --environment internaldev --action ota --platform all',
       'node scripts/pipeline/run.mjs ui-mobile-release --environment internalpreview --action native --platform android --profile internalpreview-apk --native-build-mode local --native-local-runtime dagger',
       'node scripts/pipeline/run.mjs ui-mobile-release --environment dev --action native_submit --platform all --profile dev',
-      'node scripts/pipeline/run.mjs ui-mobile-release --environment preview --action ota --platform all',
+      'node scripts/pipeline/run.mjs ui-mobile-release --environment production-preview --action ota --platform all',
       'node scripts/pipeline/run.mjs ui-mobile-release --environment production --action native --platform ios --profile production --native-build-mode local --native-local-runtime host',
     ],
   },
 
   'expo-ota': {
     summary: 'Publish an Expo OTA update for the given environment.',
-    usage: `node scripts/pipeline/run.mjs expo-ota --environment <${MOBILE_RELEASE_ENVIRONMENT_CHOICES}> [--message <text>] [--dry-run]`,
+    usage: `node scripts/pipeline/run.mjs expo-ota --environment <${MOBILE_OTA_ENVIRONMENT_CHOICES}> [--message <text>] [--dry-run]`,
     options: [
-      `--environment <${MOBILE_RELEASE_ENVIRONMENT_CHOICES}>  Required.`,
+      `--environment <${MOBILE_OTA_ENVIRONMENT_CHOICES}>  Required.`,
       '--message <text>                   Optional.',
       '--interactive <auto|true|false>    (default: auto).',
       '--eas-cli-version <ver>            Optional; pins EAS CLI.',
@@ -82,13 +83,13 @@ export const COMMAND_HELP_EXPO = {
     bullets: [
       'Requires Expo auth (EXPO_TOKEN or EAS local login).',
       'Local TTY runs can prompt through EAS login/setup; CI and piped runs stay non-interactive.',
-      'internaldev, internalpreview, dev, and preview publish directly to same-name Expo update channels; production keeps using the production OTA workflow.',
+      'internaldev, internalpreview, dev, and alpha publish to same-name Expo update channels. Use production-preview for the production app on the preview channel. Signed OTA publication runs locally.',
     ],
     examples: [
       'node scripts/pipeline/run.mjs expo-ota --environment internaldev --message "Internal dev OTA"',
       'node scripts/pipeline/run.mjs expo-ota --environment internalpreview --message "Internal preview OTA"',
       'node scripts/pipeline/run.mjs expo-ota --environment dev --message "Dev OTA"',
-      'node scripts/pipeline/run.mjs expo-ota --environment preview --message "Preview OTA"',
+      'node scripts/pipeline/run.mjs expo-ota --environment production-preview --message "Preview OTA"',
     ],
   },
 

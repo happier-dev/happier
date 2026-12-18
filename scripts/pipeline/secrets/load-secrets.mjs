@@ -3,6 +3,8 @@
 import { readKeychainBundle } from './read-keychain-bundle.mjs';
 import { resolveKeychainBundleAccounts } from './keychain-bundle-accounts.mjs';
 
+export const EXPO_OTA_SIGNING_INPUT = 'EXPO_UPDATES_CODE_SIGNING_PRIVATE_KEY';
+
 /**
  * @param {unknown} err
  */
@@ -56,10 +58,13 @@ function readKeychainBundleSafe(opts) {
  *   keychainService: string;
  *   keychainAccount?: string;
  *   deployEnvironment?: 'production' | 'preview';
+ *   includeExpoOtaSigningInput?: boolean;
  * }} opts
  * @returns {{ env: Record<string, string>; usedKeychain: boolean }}
  */
-export function loadSecrets({ baseEnv, secretsSource, keychainService, keychainAccount, deployEnvironment }) {
+export function loadSecrets({ baseEnv, secretsSource, keychainService, keychainAccount, deployEnvironment, includeExpoOtaSigningInput = false }) {
+  const { [EXPO_OTA_SIGNING_INPUT]: signingInput, ...sharedEnv } = baseEnv;
+  baseEnv = includeExpoOtaSigningInput && signingInput ? baseEnv : sharedEnv;
   if (secretsSource === 'env') {
     return { env: baseEnv, usedKeychain: false };
   }
@@ -115,6 +120,7 @@ export function loadSecrets({ baseEnv, secretsSource, keychainService, keychainA
         : value]));
 
     // Env-file/process env should override Keychain values for fast iteration.
+    if (!includeExpoOtaSigningInput) delete bundle[EXPO_OTA_SIGNING_INPUT];
     const merged = { ...bundle, ...baseEnv };
     return { env: merged, usedKeychain: Object.keys(bundle).length > 0 };
   }

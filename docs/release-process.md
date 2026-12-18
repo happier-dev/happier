@@ -1107,23 +1107,29 @@ mobile flows or change the failed parent operation's status.
 
 ### Native compatibility and OTA targets
 
-The mobile runtime owner is `scripts/pipeline/expo/mobile-release-environments.mjs`.
-Stable and preview build profiles use the fixed `happierExpoRuntimeVersion` from
-`apps/ui/package.json`, including APK profiles. Public preview publication is retired.
-Alpha native builds and OTA use the same manifest version with `-alpha` appended
-(`0.3.4-native-alpha` in the current source). Alpha accepts an explicit OTA target
-only when it matches that runtime. Public and internal Dev native release builds
-and per-platform OTA use canonical fingerprints of the native inputs.
+For the 0.3 signed OTA rollout, `apps/ui/appVariantConfig.cjs` resolves the fixed
+runtime from the selected source's `happierExpoRuntimeVersion`, App variant, and
+Expo project linkage. Native builds and OTA release commands use that calculation.
 
-Stable OTA publishes to the current fixed `happierExpoRuntimeVersion` and any legacy
-store runtimes in the same native compatibility family. The installed 0.2.25 Play AAB,
-App Store IPA and GitHub APK runtimes belong to `0.2.14-native`; 0.3's newer native
-runtime does not receive those targets. Remove a legacy runtime only after EAS shows
-no launches on it following a new store build. An explicit `--runtime-version` targets
-only that runtime. Installed binaries keep the runtime embedded at build time.
+Official production and internal preview builds use the `-ota-v1` runtime and
+embed the update verifier, including APK builds. `production-preview` uses the
+production App identity and signed runtime on the `preview` Expo channel. The
+standalone public preview release ring is retired. Alpha uses the `-alpha` runtime
+from the selected source manifest. Public and internal Dev use per-platform native
+fingerprints for native builds and OTA updates.
+
+Qualify the signed native build before publishing OTA updates to those official
+channels. The approved local release operator publishes from the Mac with the
+existing signing bundle. Each signed update targets the official source runtime.
+The deployed 0.2.25 Play AAB, App Store IPA and GitHub APK use their own
+`0.2.14-native` runtime. Installed binaries keep the runtime embedded at build
+time. Hosted alpha resolves the exact source's manifest as data and publishes the
+prepared update from trusted workflow control.
 
 Source CI compares canonical production iOS and Android fingerprints using independent
 base/head dependency installations and the current normalization on both sources.
+Native runtime comparison uses each source’s effective official production runtime.
+Store baselines predating the App runtime resolver use their manifest runtime.
 The base is the one CI selects checks against: the last push that passed, the pull request
 base, or the latest stable release on a hotfix branch. A superseded run therefore cannot
 hide a native change. Before any push has passed, CI compares with the previous push.

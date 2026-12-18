@@ -1,4 +1,5 @@
 const path = require('node:path');
+const { EXPO_PROJECT_CONFIG, getDefaultExpoUpdatesUrl } = require('./appProjectConfig.cjs');
 
 // Keep this module dependency-free so it can run in GitHub Actions before `pnpm install`.
 // We load the canonical release ring catalog from the checked-in CJS entrypoint.
@@ -41,10 +42,36 @@ function buildProductionConfig(overrides) {
     };
 }
 
-function resolveAlphaExpoRuntimeVersion() {
-    const version = require('./package.json').happierExpoRuntimeVersion?.trim();
-    if (!version) throw new Error('apps/ui/package.json must define happierExpoRuntimeVersion for alpha');
-    return `${version}-alpha`;
+/**
+ * @param {{ manifestRuntimeVersion: unknown, appEnvironment?: string, easProjectId?: string, updatesUrl?: string, requestedOtaRuntimeVersion?: string }} target
+ */
+function resolveFixedExpoRuntime({ manifestRuntimeVersion, appEnvironment, easProjectId, updatesUrl, requestedOtaRuntimeVersion }) {
+    const appId = normalizeAppEnvironmentId(appEnvironment);
+    const isAlpha = appId === 'alpha';
+    const version = typeof manifestRuntimeVersion === 'string' ? manifestRuntimeVersion.trim() : '';
+    if (!version) throw new Error('apps/ui/package.json must define happierExpoRuntimeVersion');
+
+    const usesSignedUpdates = (appId === 'production' || appId === 'internalpreview')
+        && easProjectId === EXPO_PROJECT_CONFIG.easProjectId
+        && updatesUrl === getDefaultExpoUpdatesUrl();
+    // Keep the new certificate's runtime separate from builds that embedded no verifier.
+    const suffix = isAlpha ? '-alpha' : usesSignedUpdates ? '-ota-v1' : '';
+    const runtimeVersion = `${version}${suffix}`;
+
+    if (requestedOtaRuntimeVersion && requestedOtaRuntimeVersion !== runtimeVersion) {
+        if (isAlpha) throw new Error('Alpha OTA must use the alpha runtime version from the app config.');
+        if (usesSignedUpdates) {
+            throw Object.assign(new Error(
+                `Signed OTA must target runtime ${runtimeVersion} (requested ${requestedOtaRuntimeVersion}).`,
+            ), { code: 'EXPO_SIGNED_RUNTIME_MISMATCH' });
+        }
+    }
+
+    const updatesSigning = usesSignedUpdates ? {
+        codeSigningCertificate: './certs/updates.pem',
+        codeSigningMetadata: { keyid: 'main', alg: 'rsa-v1_5-sha256' },
+    } : null;
+    return { runtimeVersion, updatesSigning };
 }
 
 const alphaBundleId = getReleaseRingCatalogEntry('alpha').appBundleId;
@@ -109,5 +136,5 @@ module.exports = {
     APP_ENVIRONMENT_CONFIGS,
     getAppEnvironmentConfig,
     normalizeAppEnvironmentId,
-    resolveAlphaExpoRuntimeVersion,
+    resolveFixedExpoRuntime,
 };

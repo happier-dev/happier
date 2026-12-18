@@ -12,3 +12,6 @@ apps/ui/sources/components/markdown/*.generated.bundle binary
 
 # PDF files carry fixed 20-byte xref entries ending in a trailing space per ISO 32000.
 *.pdf binary
+
+# Keep the owner-issued Expo Updates public certificate byte-for-byte.
+/apps/ui/certs/updates.pem binary

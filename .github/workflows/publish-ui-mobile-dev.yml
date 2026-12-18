@@ -263,28 +263,47 @@ jobs:
         with:
           name: ui-mobile-${{ inputs.environment }}-ota-${{ inputs.use_prepared && inputs.source_ref || needs.prepare_ota.outputs.source_sha }}
           path: ${{ runner.temp }}/prepared-ota
+      - name: Read exact alpha source manifest
+        if: ${{ inputs.environment == 'alpha' }}
+        id: source_manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ inputs.use_prepared && inputs.source_ref || needs.prepare_ota.outputs.source_sha }}
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          manifest="$RUNNER_TEMP/alpha-ota-source-package.json"
+          gh api --method GET -H 'Accept: application/vnd.github.raw+json' \
+            "repos/$GITHUB_REPOSITORY/contents/apps/ui/package.json" --raw-field "ref=$SOURCE_SHA" > "$manifest"
+          echo "path=$manifest" >> "$GITHUB_OUTPUT"
       - name: Publish Android OTA from validated bytes
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
           RELEASE_MESSAGE: ${{ inputs.release_message }}
+          SOURCE_MANIFEST: ${{ steps.source_manifest.outputs.path }}
           SOURCE_SHA: ${{ inputs.use_prepared && inputs.source_ref || needs.prepare_ota.outputs.source_sha }}
         run: |
           set -euo pipefail
+          manifest_args=()
+          if [[ -n "$SOURCE_MANIFEST" ]]; then manifest_args=(--source-manifest "$SOURCE_MANIFEST"); fi
           node scripts/pipeline/expo/ota-update.mjs \
             --phase publish --environment "${MOBILE_RELEASE_ENVIRONMENT:-dev}" --platform android \
             --input-dir "$RUNNER_TEMP/prepared-ota/android" --expected-source-sha "$SOURCE_SHA" \
-            --message "$RELEASE_MESSAGE" --eas-cli-version "$EAS_CLI_VERSION"
+            "${manifest_args[@]}" --message "$RELEASE_MESSAGE" --eas-cli-version "$EAS_CLI_VERSION"
       - name: Publish iOS OTA from validated bytes
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
           RELEASE_MESSAGE: ${{ inputs.release_message }}
+          SOURCE_MANIFEST: ${{ steps.source_manifest.outputs.path }}
           SOURCE_SHA: ${{ inputs.use_prepared && inputs.source_ref || needs.prepare_ota.outputs.source_sha }}
         run: |
           set -euo pipefail
+          manifest_args=()
+          if [[ -n "$SOURCE_MANIFEST" ]]; then manifest_args=(--source-manifest "$SOURCE_MANIFEST"); fi
           node scripts/pipeline/expo/ota-update.mjs \
             --phase publish --environment "${MOBILE_RELEASE_ENVIRONMENT:-dev}" --platform ios \
             --input-dir "$RUNNER_TEMP/prepared-ota/ios" --expected-source-sha "$SOURCE_SHA" \
-            --message "$RELEASE_MESSAGE" --eas-cli-version "$EAS_CLI_VERSION"
+            "${manifest_args[@]}" --message "$RELEASE_MESSAGE" --eas-cli-version "$EAS_CLI_VERSION"
 
   publish:
     if: ${{ !cancelled() && needs.release_actor_guard.result == 'success' && (!inputs.preparation_only && inputs.eas_builder == 'eas_cloud') }}

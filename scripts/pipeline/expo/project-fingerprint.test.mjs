@@ -36,6 +36,12 @@ console.log(JSON.stringify({hash:'a'.repeat(40),sources:[{type:'contents',id:'na
       fs.writeFileSync(path.join(ui, 'package.json'), JSON.stringify({ happierExpoRuntimeVersion: 'runtime-a' }));
       fs.writeFileSync(path.join(ui, 'eas.json'), JSON.stringify({ build: { production: { env: { APP_ENV: 'production' } } } }));
       fs.writeFileSync(path.join(ui, 'native-input'), index ? 'native-b' : 'native-a');
+      for (const name of ['appVariantConfig.cjs', 'appProjectConfig.cjs']) {
+        fs.copyFileSync(new URL(`../../../apps/ui/${name}`, import.meta.url), path.join(ui, name));
+      }
+      const rings = path.join(root, 'packages/release-runtime');
+      fs.mkdirSync(rings, { recursive: true });
+      fs.copyFileSync(new URL('../../../packages/release-runtime/releaseRings.cjs', import.meta.url), path.join(rings, 'releaseRings.cjs'));
     }
     const run = () => spawnSync(process.execPath, [path.join(import.meta.dirname, 'check-native-runtime.mjs'), '--base-dir', roots[0], '--head-dir', roots[1]], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}` }, encoding: 'utf8' });
     const refused = run();
@@ -49,6 +55,13 @@ console.log(JSON.stringify({hash:'a'.repeat(40),sources:[{type:'contents',id:'na
     assert.equal(JSON.parse(run().stdout).storeBuildRequired, true, 'a new runtime needs a store binary even with identical native inputs');
     fs.writeFileSync(path.join(roots[1], 'apps/ui/package.json'), JSON.stringify({ happierExpoRuntimeVersion: 'runtime-a' }));
     assert.equal(JSON.parse(run().stdout).storeBuildRequired, false);
+    // The historical snapshot has an App variant module but predates the shared resolver.
+    fs.writeFileSync(path.join(roots[0], 'apps/ui/appVariantConfig.cjs'), 'module.exports = {};');
+    const transition = run();
+    assert.equal(transition.status, 0, transition.stderr);
+    const decision = JSON.parse(transition.stdout);
+    assert.equal(decision.storeBuildRequired, true);
+    assert.ok(decision.platforms.every(({ nativeChanged, runtimeBumped }) => !nativeChanged && runtimeBumped));
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 });
 

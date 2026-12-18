@@ -11,8 +11,8 @@ function requireFromAppConfig(modulePath) {
     return appConfigRequire(resolvedPath);
 }
 
-const { getAppEnvironmentConfig, resolveAlphaExpoRuntimeVersion } = requireFromAppConfig('./appVariantConfig.cjs');
-const { EXPO_PROJECT_CONFIG } = requireFromAppConfig('./appProjectConfig.cjs');
+const { getAppEnvironmentConfig, resolveFixedExpoRuntime } = requireFromAppConfig('./appVariantConfig.cjs');
+const { EXPO_PROJECT_CONFIG, resolveExpoUpdatesProject } = requireFromAppConfig('./appProjectConfig.cjs');
 const { resolveWebVadAssetDirectory } = requireFromAppConfig('./tools/voice/webVadAssets.cjs');
 
 function normalizeVariantOverride(raw) {
@@ -134,10 +134,9 @@ const packageJsonVersion =
     packageJson && typeof packageJson.version === 'string'
         ? packageJson.version.trim()
         : '';
-const packageJsonRuntimeVersion =
-    packageJson && typeof packageJson.happierExpoRuntimeVersion === 'string'
-        ? packageJson.happierExpoRuntimeVersion.trim()
-        : '';
+// Prepared publication can evaluate this trusted config for a different source checkout.
+const manifestRuntimeVersion = process.env.HAPPIER_EXPO_OTA_SOURCE_MANIFEST_RUNTIME_VERSION
+    ?? packageJson?.happierExpoRuntimeVersion;
 
 const rawAppEnvironment = process.env.APP_ENV || 'development';
 const appEnvironmentConfig = getAppEnvironmentConfig(rawAppEnvironment);
@@ -232,13 +231,7 @@ const slug = slugOverride || DEFAULTS.slug;
 // IMPORTANT:
 // Expo Updates uses a project-scoped UUID (EAS project id). EAS cannot write this automatically when
 // using a dynamic config (app.config.js), so we ship a default and allow env overrides.
-const easProjectId =
-    (
-        process.env.EXPO_PUBLIC_EAS_PROJECT_ID ||
-        process.env.EAS_PROJECT_ID ||
-        process.env.EXPO_EAS_PROJECT_ID ||
-        ''
-    ).trim() || DEFAULTS.easProjectId;
+const { easProjectId, updatesUrl } = resolveExpoUpdatesProject(process.env);
 
 const parseOptionalBoolean = (raw) => {
     const value = (raw ?? '').toString().trim().toLowerCase();
@@ -266,11 +259,7 @@ function resolveDefaultExpoRuntimeVersion() {
         return { policy: 'fingerprint' };
     }
 
-    if (!packageJsonRuntimeVersion) {
-        throw new Error('apps/ui/package.json must define happierExpoRuntimeVersion for non-publicdev Expo lanes');
-    }
-
-    return packageJsonRuntimeVersion;
+    return resolveFixedExpoRuntime({ manifestRuntimeVersion }).runtimeVersion;
 }
 
 const devClientLaunchMode = (process.env.HAPPIER_EXPO_DEVCLIENT_LAUNCH_MODE || '').trim();
@@ -285,8 +274,9 @@ const updatesNativeDebugEnabled =
     parseOptionalBoolean(process.env.EX_UPDATES_NATIVE_DEBUG) ??
     null;
 
-const updatesUrl = (process.env.EXPO_UPDATES_URL || '').trim() || `https://u.expo.dev/${easProjectId}`;
-const alphaRuntimeVersion = appIdentityVariant === 'alpha' ? resolveAlphaExpoRuntimeVersion() : '';
+const alphaRuntimeVersion = appIdentityVariant === 'alpha'
+    ? resolveFixedExpoRuntime({ manifestRuntimeVersion, appEnvironment: appIdentityVariant }).runtimeVersion
+    : '';
 const updatesChannel = alphaRuntimeVersion
     ? appEnvironmentConfig.updatesChannel
     : (process.env.EXPO_UPDATES_CHANNEL || '').trim() || appEnvironmentConfig.updatesChannel;
@@ -695,18 +685,34 @@ const mergedExpoConfig = localExpoOverrides && typeof localExpoOverrides === 'ob
     ? mergeDeep(baseExpoConfig, localExpoOverrides)
     : baseExpoConfig;
 
-// Local Expo config can customize the app, while the alpha OTA compatibility
-// identity always follows the release config.
+const fixedUpdates = alphaRuntimeVersion ? null : resolveFixedExpoRuntime({
+    manifestRuntimeVersion,
+    appEnvironment: appIdentityVariant,
+    easProjectId: mergedExpoConfig.extra?.eas?.projectId,
+    updatesUrl: mergedExpoConfig.updates?.url,
+});
+
+// Select the signed runtime and verifier from the effective project after local customization.
+let pinnedRuntimeVersion = alphaRuntimeVersion;
+if (fixedUpdates?.updatesSigning) {
+    pinnedRuntimeVersion = fixedUpdates.runtimeVersion;
+    mergedExpoConfig.updates = { ...mergedExpoConfig.updates, ...fixedUpdates.updatesSigning };
+}
+
+// The alpha channel remains pinned even when local configuration supplies request headers.
 if (alphaRuntimeVersion && localExpoOverrides) {
-    mergedExpoConfig.runtimeVersion = alphaRuntimeVersion;
     mergedExpoConfig.updates = mergeDeep(mergedExpoConfig.updates || {}, {
         requestHeaders: { "expo-channel-name": updatesChannel },
     });
+}
+
+if (pinnedRuntimeVersion) {
+    mergedExpoConfig.runtimeVersion = pinnedRuntimeVersion;
     if (mergedExpoConfig.ios?.runtimeVersion !== undefined) {
-        mergedExpoConfig.ios.runtimeVersion = alphaRuntimeVersion;
+        mergedExpoConfig.ios.runtimeVersion = pinnedRuntimeVersion;
     }
     if (mergedExpoConfig.android?.runtimeVersion !== undefined) {
-        mergedExpoConfig.android.runtimeVersion = alphaRuntimeVersion;
+        mergedExpoConfig.android.runtimeVersion = pinnedRuntimeVersion;
     }
 }
 

@@ -49,6 +49,9 @@ test('store comparison installs exact unique source snapshots and uses each plat
     write('package.json', '{}'); write('yarn.lock', '');
     write('scripts/ci/yarn-install-with-retry.sh', '#!/bin/sh\n');
     write('apps/ui/package.json', manifest('runtime-a'));
+    for (const file of ['apps/ui/appVariantConfig.cjs', 'apps/ui/appProjectConfig.cjs', 'packages/release-runtime/releaseRings.cjs']) {
+      write(file, fs.readFileSync(new URL(`../../../${file}`, import.meta.url), 'utf8'));
+    }
     write('apps/ui/eas.json', JSON.stringify({ build: { production: { env: { APP_ENV: 'production' } } } }));
     write('apps/ui/fingerprint.config.js', '// historical normalization\n');
     write('apps/ui/native-input.json', JSON.stringify({ android: 'android-a', ios: 'ios-a' }));

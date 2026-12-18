@@ -27,6 +27,7 @@ test('pipeline CLI can run Expo OTA update in dry-run for supported non-stable l
         env: {
           ...process.env,
           EXPO_TOKEN: 'expo-token',
+          GITHUB_ACTIONS: 'true',
         },
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'pipe'],

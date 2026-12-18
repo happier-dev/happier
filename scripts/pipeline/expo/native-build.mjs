@@ -33,6 +33,7 @@ import {
   normalizeMobileReleaseProfile,
   resolveMobileBuildNodeEnvironment,
   resolveMobileRuntimeVersion,
+  readMobileManifestRuntimeVersion,
   usesMobileFingerprintRuntime,
 } from './mobile-release-environments.mjs';
 
@@ -716,6 +717,7 @@ async function main() {
   );
 
   const uiDir = path.join(repoRoot, 'apps', 'ui');
+  const manifestRuntimeVersion = readMobileManifestRuntimeVersion(path.join(uiDir, 'package.json'));
   const easJsonPath = path.join(uiDir, 'eas.json');
   const easProfileEnv = resolveEasBuildProfileEnv({ easJsonPath, profileId: profile });
   const profileAppEnv = String(easProfileEnv.APP_ENV ?? '').trim();
@@ -730,7 +732,7 @@ async function main() {
     ...expoWebModalEnv,
   });
   if (!usesMobileFingerprintRuntime(profileAppEnv)) {
-    easCommandEnv.HAPPIER_EXPO_RUNTIME_VERSION = resolveMobileRuntimeVersion(profileAppEnv);
+    easCommandEnv.HAPPIER_EXPO_RUNTIME_VERSION = resolveMobileRuntimeVersion(profileAppEnv, '', { env: easCommandEnv, manifestRuntimeVersion });
     easCommandEnv.EXPO_UPDATES_FINGERPRINT_OVERRIDE = '';
   }
 
@@ -752,7 +754,7 @@ async function main() {
           cwd: repoRoot, env: { ...process.env, GH_REPO: process.env.GH_REPO || process.env.GITHUB_REPOSITORY || '' }, stdio: 'pipe',
         }),
       }) : null;
-      const runtimeVersion = resolveMobileRuntimeVersion(profileAppEnv, admittedFingerprintHash);
+      const runtimeVersion = resolveMobileRuntimeVersion(profileAppEnv, admittedFingerprintHash, { env: easCommandEnv, manifestRuntimeVersion });
       const changed = !previous || previous.fingerprintHash !== admittedFingerprintHash || previous.runtimeVersion !== runtimeVersion;
       console.log(`[pipeline] expo native fingerprint: platform=${platform} profile=${profile} current=${admittedFingerprintHash} previous=${previous?.fingerprintHash ?? '<none>'} changed=${changed}`);
       if (!changed) {
@@ -907,7 +909,7 @@ async function main() {
       env: easCommandEnv,
     });
     buildEnv.EXPO_UPDATES_FINGERPRINT_OVERRIDE = usesMobileFingerprintRuntime(profileAppEnv) ? canonicalFingerprintHash : '';
-    buildEnv.HAPPIER_EXPO_RUNTIME_VERSION = resolveMobileRuntimeVersion(profileAppEnv, canonicalFingerprintHash);
+    buildEnv.HAPPIER_EXPO_RUNTIME_VERSION = resolveMobileRuntimeVersion(profileAppEnv, canonicalFingerprintHash, { env: buildEnv, manifestRuntimeVersion });
     if (platform === 'ios') {
       // CocoaPods on macOS can crash when locale is `C`/`C.UTF-8` even if the terminal locale is set.
       // Force a known UTF-8 locale for the local build subprocess tree.
@@ -1097,7 +1099,7 @@ async function main() {
         });
         platformBuildEnv = {
           ...easCommandEnv,
-          HAPPIER_EXPO_RUNTIME_VERSION: resolveMobileRuntimeVersion(profileAppEnv, fingerprint),
+          HAPPIER_EXPO_RUNTIME_VERSION: resolveMobileRuntimeVersion(profileAppEnv, fingerprint, { env: easCommandEnv, manifestRuntimeVersion }),
           EXPO_UPDATES_FINGERPRINT_OVERRIDE: fingerprint,
         };
       }

@@ -118,6 +118,7 @@ apps/server/output/
 .DS_Store
 ._*
 *.pem
+!/apps/ui/certs/updates.pem
 
 # local env files
 .env*.local
