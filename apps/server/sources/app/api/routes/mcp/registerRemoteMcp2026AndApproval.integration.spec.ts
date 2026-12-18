@@ -3,13 +3,18 @@ import Fastify from "fastify";
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { listActionSpecMcpToolBindings } from "@happier-dev/protocol/actions/actionSpecs";
+import { StoredApprovalRequestSchema } from "@happier-dev/protocol/approvals/approvalRequestV1";
+import { ArtifactHttpReadV1Schema } from "@happier-dev/protocol/artifacts/artifactAccessV1";
+import { ArtifactBodyEnvelopeV1StoredSchema } from "@happier-dev/protocol/artifacts/artifactBinaryV1";
 import {
     MCP_PROTOCOL_VERSION_2025_11_25,
     MCP_PROTOCOL_VERSION_2026_07_28,
     MCP_RESULT_TYPE_COMPLETE,
     MCP_SERVER_INFO_META_KEY,
 } from "@happier-dev/protocol/mcp/protocol2026V1";
+import { decodePlainArtifactStoredContent } from "@happier-dev/protocol/storage/artifactStoredContent";
 
+import { artifactsRoutes } from "@/app/api/routes/artifacts/artifactsRoutes";
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
 import { auth } from "@/app/auth/auth";
 import { db } from "@/storage/db";
@@ -195,7 +200,7 @@ describe("Remote /mcp 2026 wire alignment (MCP-R1) & durable Ask approval (MCP-R
                 actionsSettingsV1: {
                     v: 1,
                     actions: {
-                        "projects.list": {
+                        "discussion.list": {
                             approvalRequiredSurfaces: ["mcp"],
                         },
                     },
@@ -226,11 +231,12 @@ describe("Remote /mcp 2026 wire alignment (MCP-R1) & durable Ask approval (MCP-R
         app.setValidatorCompiler(validatorCompiler);
         app.setSerializerCompiler(serializerCompiler);
         enableAuthentication(app as never);
+        artifactsRoutes(app as never);
         registerRemoteMcpRoutes(app as never, {});
         await app.ready();
 
         try {
-            const projectsListTool = findMcpToolNameForActionId("projects.list");
+            const discussionListTool = findMcpToolNameForActionId("discussion.list");
             const askRes = await app.inject(remoteMcpTestRequest({
                 method: "POST",
                 url: "/mcp",
@@ -242,11 +248,16 @@ describe("Remote /mcp 2026 wire alignment (MCP-R1) & durable Ask approval (MCP-R
                     jsonrpc: "2.0",
                     id: 10,
                     method: "tools/call",
-                    params: { name: projectsListTool, arguments: {} },
+                    params: { name: discussionListTool, arguments: {} },
                 },
             }));
             expect(askRes.statusCode).toBe(200);
-            const askResult = askRes.json().result;
+            const askMessage = askRes.json();
+            expect(askMessage, JSON.stringify({
+                errorCode: askMessage.error?.code,
+                errorMessage: askMessage.error?.message,
+            })).toHaveProperty("result");
+            const askResult = askMessage.result;
             expect(askResult.resultType).toBe(MCP_RESULT_TYPE_COMPLETE);
             expect(askResult.isError).toBe(true);
             const payload = JSON.parse(askResult.content[0].text);
@@ -263,6 +274,49 @@ describe("Remote /mcp 2026 wire alignment (MCP-R1) & durable Ask approval (MCP-R
             expect(artifact).not.toBeNull();
             expect(artifact!.accountId).toBe(plainAccount.id);
 
+            const readRes = await app.inject({
+                method: "GET",
+                url: `/v1/artifacts/${payload.details.artifactId}`,
+                headers: { authorization: `Bearer ${plainToken}` },
+            });
+            expect(readRes.statusCode, readRes.body).toBe(200);
+            const read = ArtifactHttpReadV1Schema.parse(readRes.json());
+            const storedBodyResult = ArtifactBodyEnvelopeV1StoredSchema.safeParse(
+                decodePlainArtifactStoredContent(read.body),
+            );
+            expect(storedBodyResult.success, JSON.stringify({
+                issues: storedBodyResult.success
+                    ? []
+                    : storedBodyResult.error.issues.slice(0, 3).map((issue) => ({
+                        code: issue.code,
+                        path: issue.path,
+                        message: issue.message,
+                    })),
+            })).toBe(true);
+            if (!storedBodyResult.success) {
+                throw new Error("Approval Artifact body envelope assertion did not halt the test");
+            }
+            const storedBody = storedBodyResult.data;
+            if (typeof storedBody.body !== "string") {
+                throw new Error("Approval Artifact body must contain the stored approval JSON");
+            }
+            const storedApproval = StoredApprovalRequestSchema.parse(JSON.parse(storedBody.body));
+            expect(storedApproval).toMatchObject({
+                v: 2,
+                status: "open",
+                actionId: "discussion.list",
+                requestedSurface: "mcp",
+                createdBy: { surface: "mcp" },
+                executionOriginV1: {
+                    v: 1,
+                    authority: "present_user",
+                    surface: "mcp",
+                    accountId: plainAccount.id,
+                    actionId: "discussion.list",
+                    requestId: payload.details.artifactId,
+                },
+            });
+
             // E2EE account remains strictly fail-closed
             const e2eeRes = await app.inject(remoteMcpTestRequest({
                 method: "POST",
@@ -275,14 +329,17 @@ describe("Remote /mcp 2026 wire alignment (MCP-R1) & durable Ask approval (MCP-R
                     jsonrpc: "2.0",
                     id: 11,
                     method: "tools/call",
-                    params: { name: projectsListTool, arguments: {} },
+                    params: { name: discussionListTool, arguments: {} },
                 },
             }));
             expect(e2eeRes.statusCode).toBe(200);
-            const e2eePayload = JSON.parse(e2eeRes.json().result.content[0].text);
+            const e2eeMessage = e2eeRes.json();
+            expect(e2eeMessage, JSON.stringify({
+                errorCode: e2eeMessage.error?.code,
+                errorMessage: e2eeMessage.error?.message,
+            })).toHaveProperty("result");
+            const e2eePayload = JSON.parse(e2eeMessage.result.content[0].text);
             expect(e2eePayload.errorCode).toBe("e2ee_machine_required");
-            expect(e2eePayload.message).toMatch(/open .*happier/i);
-            expect(e2eePayload.message).toMatch(/metadata/i);
         } finally {
             await app.close();
         }

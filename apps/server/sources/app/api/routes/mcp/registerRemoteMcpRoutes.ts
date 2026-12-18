@@ -483,7 +483,7 @@ async function executeRemoteMcpToolCall(params: Readonly<{
                 actorUserId: principal.accountId,
                 artifactId,
                 header: privacyKit.decodeBase64(encodePlainArtifactStoredContent(header)),
-                body: privacyKit.decodeBase64(encodePlainArtifactStoredContent(approvalRequest)),
+                body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: JSON.stringify(approvalRequest) })),
                 dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
             });
             if (!created.ok) {
