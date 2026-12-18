@@ -351,7 +351,7 @@ export function SeoSiteSurface(
   const report = reportRead.kind === 'ready' ? reportRead.value : null;
   const baselineAudit = auditRead.kind === 'ready' ? auditRead.value : null;
   const audit = baselineAudit?.crawl && extensions?.crawl?.crawlId === baselineAudit.crawl.crawlId
-    ? { ...baselineAudit, extensions: extensions.extensions }
+    ? { ...baselineAudit, extensions: extensions.extensions, sourceErrors: extensions.sourceErrors }
     : baselineAudit;
   const issues: readonly SeoIssue[] = audit ? auditIssues(audit) : [];
   const header = siteHeader(site, {
@@ -587,6 +587,9 @@ export function SeoSiteSurface(
             const result = await enrichAudit.execute({ siteId, includeExtensions: true });
             if (result.status === 'success') setExtensions(result.result as SeoAuditRead);
           }} /> : null}
+        {auditMode === 'audit' && audit?.sourceErrors?.map(({ source, code }, index) => (
+          <ErrorState key={`${source}:${index}`} title={`Audit checks unavailable from ${source}`} details={code} />
+        ))}
         {auditMode === 'diff' && diffRead.kind === 'failed' ? <ErrorState title="Crawl comparison could not be read"
           details={diffRead.code} description={diffRead.message} onRetry={retryDiff} /> : null}
         <SeoAudit

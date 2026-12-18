@@ -456,6 +456,74 @@ describe('the site surface', () => {
     expect(prompt).toMatch(/public asset URL/i);
   });
 
+  it('shows a failed additional Audit source while keeping the findings from working sources', async () => {
+    const site = sites.schema.parse({ ...SITES[0]!, gscProperty: null, gscConnectedAccountId: null });
+    const crawlId = 'cloud-audit-sources';
+    const unavailable = 'happier.fixture-broken-audit';
+    const working = 'happier.fixture-working-audit';
+    const runContributor = vi.fn(async (source: string) => {
+      if (source === unavailable) throw new PluginError({ code: 'check_unavailable' });
+      return { findings: [{ code: 'fixture_content_check', kind: 'review', severity: 'Warning',
+        message: 'Fixture content check found an issue', urls: [site.baseUrl] }] };
+    });
+    const services = {
+      storage: { account: { collection: () => ({ get: async () => ({ rowId: site.id, revision: 1, value: site }) }) } },
+      growthPlacement: {
+        async read() { return { revision: 1, placement: { kind: 'cloud' } }; },
+        async listSiteRows(_siteId: string, kind: string) {
+          if (kind === 'crawl') return [{ kind, id: crawlId, value: {
+            header: { servingUrl: site.baseUrl, trigger: 'manual', startedAt: 1, finishedAt: 2 },
+            summary: { state: 'succeeded', pagesTotal: 1, discovery: 'links',
+              sitemapStatus: 'absent', truncated: false, graphObserved: true },
+          } }];
+          if (kind === 'crawlPage') return [{ kind, id: JSON.stringify([crawlId, site.baseUrl]), value: {
+            crawlId, page: { url: site.baseUrl, statusCode: 200, robotsMeta: 'noindex', title: 'Docs',
+              inSitemap: false, schemaTypes: [], jsonLd: 'absent', fetchedAt: 2 },
+          } }];
+          return [];
+        },
+      },
+      targetedContributions: { observeForSelf() {
+        return { async readCurrent() {
+          return { contributions: [unavailable, working].map((pluginId) => ({
+            contributor: { pluginId }, operations: { audit: pluginId },
+          })) };
+        }, dispose() {} };
+      } },
+      actions: { executeAdmittedTargetedOperation: runContributor },
+    } as unknown as PluginTestServicesFixture;
+    const owner = await createPluginTestkit({ manifest: plugin.manifest, module: { ...plugin, activateAccount }, services });
+    const boundary = handlers(false, []);
+    try {
+      mounted = await mountSeoSurface(renderSeoSurface, {
+        ...boundary,
+        async executeAction(call) {
+          if (typeof call.action === 'object' && call.action.localId === SEO_ACTION_IDS.audit) {
+            return owner.invokeAction(call.action.localId, call.input as JsonValue, {
+              surface: 'ui', requesterAccount: { accountId: 'requester' },
+            });
+          }
+          return boundary.executeAction(call);
+        },
+      }, { siteId: site.id });
+      await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Audit' })));
+      mounted.measure('seo-audit:stage', 1200);
+      const builtIn = (await mounted.kit.getAllByRole('button')).find(({ name }) => name?.includes('Hidden from search'));
+      expect(builtIn).toBeDefined();
+      expect(runContributor).not.toHaveBeenCalled();
+      await mounted.pressByName('Run additional audit checks');
+      expect(runContributor.mock.calls.map(([source]) => source)).toEqual([unavailable, working]);
+      expect(mounted.text()).toContain('Fixture content check found an issue');
+      expect(mounted.text()).toContain('Hidden from search');
+      expect(mounted.text()).toContain(unavailable);
+      expect(mounted.text()).toMatch(/unavailable/i);
+    } finally {
+      await mounted?.dispose();
+      mounted = undefined;
+      await owner.dispose();
+    }
+  });
+
   it('shows the harvested image in the mounted audit preview', async () => {
     const boundary = handlers(false, []);
     const ogImage = 'https://fathom.dev/share.png';
