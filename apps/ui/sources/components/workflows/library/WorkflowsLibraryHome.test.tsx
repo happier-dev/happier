@@ -498,14 +498,16 @@ describe('workflow library page anatomy', () => {
         }
     });
 
-    it('shows the same trigger and last-run facts in the table, phone list and cards', async () => {
+    it('shows the trigger, last-run age and loaded history in the table, phone list and cards', async () => {
         const { HostCollection } = await import('@happier-dev/plugin-ui');
         const { AutomationDefinitionDetailSchema, AutomationDefinitionDetailsRequestSchema, AutomationDefinitionListRequestSchema,
             AutomationDefinitionListResponseSchema } =
             await import('@happier-dev/protocol/automations/automationApiV3');
-        const { createWorkflowAutomationLastRunSummaryFixture, createWorkflowRunRecentSummaryFixture, createWorkflowRunSummaryFixture } =
+        const { createWorkflowAutomationLastRunSummaryFixture, createWorkflowDefinitionFixture, createWorkflowRunRecentSummaryFixture, createWorkflowRunSummaryFixture } =
             await import('@/dev/testkit/fixtures/workflowRunFixtures');
         const { formatOnceScheduleInstant } = await import('../triggers/triggerSchedule');
+        const accountId = 'account-schedule';
+        const inlineDefinition = createWorkflowDefinitionFixture();
         const { t } = await import('@/text');
         const scheduledAt = Date.now();
         const nextAt = scheduledAt + 3_600_000;
@@ -525,14 +527,18 @@ describe('workflow library page anatomy', () => {
             { id: 'recurring', schedule: recurring, remaining: null, next: nextAt, trigger: t('workflows.triggers.summary.everyHours', { count: 1 }), hasStarted: true },
             { id: 'waiting', schedule: once, remaining: 0, next: null, trigger: t('workflows.triggers.once.missedOn', { time }),
                 hasStarted: false, runState: 'missed' as const, recentRunState: 'queued' as const },
-        ].map((scenario, index) => ({ ...scenario, definitionId: `10000000-0000-4000-8000-00000000007${index}` }));
+            { id: accountId, schedule: recurring, remaining: null, next: nextAt,
+                trigger: t('workflows.triggers.summary.everyHours', { count: 1 }), hasStarted: true },
+        ].map((scenario, index) => ({ ...scenario, definitionId: scenario.id === accountId
+            ? `account-trigger:${accountId}` : `10000000-0000-4000-8000-00000000007${index}` }));
         const automations = cases.map(({ id, definitionId, schedule, remaining, next, hasStarted, runState }) => AutomationDefinitionDetailSchema.parse({
             id, name: `Scheduled ${id}`, description: null, enabled: true,
-            workflowDefinitionId: definitionId, scopeSessionId: null, targetType: null, existingSessionId: null,
+            workflowDefinitionId: id === accountId ? null : definitionId, scopeSessionId: null, targetType: null, existingSessionId: null,
             templateVersion: 1, lastRunAt: null, createdAt: 1, updatedAt: 1,
             assignments: [{ machineId: 'm1', enabled: true, priority: 0, updatedAt: 1 }],
             executionRecipe: { v: 2, templateVersion: 1, workflow: { t: 'plain', v: {
                 workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
+                ...(id === accountId ? { inlineDefinition } : {}),
             } }, triggerEvidence: null },
             triggers: [{ id: `trigger-${id}`, revision: 1, enabled: true, createdAt: 1, updatedAt: 1, kind: 'schedule',
                 triggerDefinitionEnvelope: null, nextRunAt: next, remainingOccurrences: remaining, schedule }],
@@ -549,15 +555,16 @@ describe('workflow library page anatomy', () => {
             const details = input?.details === true;
             const query = details ? AutomationDefinitionDetailsRequestSchema.parse(input) : AutomationDefinitionListRequestSchema.parse(input);
             const rows = details ? automations : list.automations;
-            return Response.json({ automations: rows.filter(row => query.scope !== 'account_inline' && row.workflowDefinitionId !== null
-                && (query.workflowDefinitionId === undefined || query.workflowDefinitionId === row.workflowDefinitionId)
-                && (query.workflowDefinitionIds === undefined || query.workflowDefinitionIds.includes(row.workflowDefinitionId))), nextCursor: null });
+            return Response.json({ automations: rows.filter(row => row.workflowDefinitionId === null ? query.scope !== 'account_saved'
+                : query.scope !== 'account_inline'
+                    && (query.workflowDefinitionId === undefined || query.workflowDefinitionId === row.workflowDefinitionId)
+                    && (query.workflowDefinitionIds === undefined || query.workflowDefinitionIds.includes(row.workflowDefinitionId))), nextCursor: null });
         };
         const missed = createWorkflowRunSummaryFixture({ id: 'run-missed', sourceArtifactId: cases[0]!.definitionId,
             origin: { kind: 'automation', automationId: 'missed' },
             state: 'missed', workflowCustodyState: 'settled', finishedAt: startedAt });
         execute.mockImplementation(async (actionId: string, input: { automationIds?: string[]; sourceArtifactIds?: string[] }) => {
-            if (actionId === 'workflow.definition.list') return { ok: true, result: { definitions: cases.map(({ id, definitionId, next }) => ({
+            if (actionId === 'workflow.definition.list') return { ok: true, result: { definitions: cases.filter(({ id }) => id !== accountId).map(({ id, definitionId, next }) => ({
                 kind: 'workflow-definition.v1', definitionId, revision: { headerVersion: 1, bodyVersion: 1 },
                 metadata: { title: `Scheduled ${id}` }, contentStatus: 'available', stepCount: 1, triggers: [], nextRunAt: next,
             })) } };
@@ -565,7 +572,7 @@ describe('workflow library page anatomy', () => {
             if (actionId === 'workflow.run.summaries') return { ok: true, result: {
                 ...(input.sourceArtifactIds !== undefined ? {
                     remainingSourceArtifactIds: [],
-                    summaries: cases.filter(({ definitionId }) => input.sourceArtifactIds?.includes(definitionId))
+                    summaries: cases.filter(({ id, definitionId }) => id !== 'missed' && input.sourceArtifactIds?.includes(definitionId))
                         .map(({ id, definitionId, runState, recentRunState = runState, hasStarted }) => {
                             const recent = recentRunState === undefined && !hasStarted ? null : createWorkflowRunRecentSummaryFixture({
                                 runId: `run-${id}`, state: recentRunState ?? 'succeeded',
@@ -598,11 +605,20 @@ describe('workflow library page anatomy', () => {
                     } } });
                 });
                 const collection = () => screen.findAllByType(HostCollection).find(node => node.props.testID === 'workflows-home:collection');
-                const text = (definitionId: string) => {
+                const row = (definitionId: string) => {
                     const rowId = `workflows-home:row:${definitionId}`;
                     // Row presses may be layered behind the content; inspect the whole item, including its cells.
-                    const row = screen.findAllByTestId(presentation === 'grid' ? `${rowId}:chrome` : rowId)[0];
-                    return row === undefined ? [] : findAllHostTestInstances(row, node => node.children.some(child => typeof child === 'string'))
+                    return screen.findAllByTestId(presentation === 'grid' ? `${rowId}:chrome` : rowId)[0];
+                };
+                const strips = (definitionId: string) => {
+                    const item = row(definitionId);
+                    return item === undefined ? [] : findAllHostTestInstances(item, node =>
+                        node.props.accessibilityRole === 'image'
+                        && String(node.props.accessibilityLabel).startsWith('workflows.destination.strip.'));
+                };
+                const text = (definitionId: string) => {
+                    const item = row(definitionId);
+                    return item === undefined ? [] : findAllHostTestInstances(item, node => node.children.some(child => typeof child === 'string'))
                         .flatMap(node => node.children.filter(child => typeof child === 'string'));
                 };
                 await vi.waitFor(() => {
@@ -616,13 +632,22 @@ describe('workflow library page anatomy', () => {
                     for (const { id, definitionId } of cases) expect(text(definitionId), `${presentation}: ${id} rendered text`).not.toHaveLength(0);
                     expect(text(cases[1]!.definitionId), `${presentation}: last-started Run is loaded`)
                         .toEqual(expect.arrayContaining([expect.stringContaining(age)]));
-                    expect(text(cases.at(-1)!.definitionId), `${presentation}: waiting state`).toContain(t('workflows.runState.queued'));
+                    expect(text(cases.find(({ id }) => id === 'waiting')!.definitionId), `${presentation}: waiting state`).toContain(t('workflows.runState.queued'));
                 });
+                const unread = cases.find(({ id }) => id === 'missed')!;
+                const empty = cases.find(({ id }) => id === 'pending')!;
+                const zeroRuns = t('workflows.destination.strip.labelPlain', { count: 0 });
+                expect.soft(strips(unread.definitionId), `${presentation}: unread history`).toHaveLength(0);
+                const accountRow = cases.find(({ id }) => id === accountId)!;
+                expect.soft(strips(accountRow.definitionId), `${presentation}: Account last run without a history read`).toHaveLength(0);
+                expect(strips(empty.definitionId).map(node => node.props.accessibilityLabel), `${presentation}: loaded empty history`)
+                    .toEqual([zeroRuns]);
+                expect(strips(empty.definitionId)[0]!.children, `${presentation}: loaded empty places`).toHaveLength(8);
                 for (const { id, definitionId, trigger, hasStarted } of cases) {
                     const copy = text(definitionId);
                     if (id === 'waiting') {
                         expect.soft(copy, `${presentation}: waiting trigger`).not.toContain(trigger);
-                    } else {
+                    } else if (id !== accountId) {
                         expect.soft(copy, `${presentation}: ${id} trigger`).toContain(trigger);
                         if (presentation === 'table') {
                             const row = screen.findAllHostsByTestId(`workflows-home:row:${definitionId}`);
@@ -632,7 +657,9 @@ describe('workflow library page anatomy', () => {
                         }
                     }
                     expect.soft(copy.filter(line => line.includes(age) || line === t('workflows.destination.neverRan')),
-                        `${presentation}: ${id} last run`).toEqual(hasStarted ? [t('workflows.destination.lastRunStandalone', { age })] : []);
+                        `${presentation}: ${id} last run`).toEqual(hasStarted
+                            ? [presentation === 'table' ? age : t('workflows.destination.lastRunStandalone', { age })]
+                            : []);
                 }
             }
         } finally {

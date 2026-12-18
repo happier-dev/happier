@@ -89,11 +89,6 @@ export type WorkflowLibraryRowFacts = Readonly<{
 
 const EMPTY_AGENTS: readonly PluginContributionIdentityV1[] = Object.freeze([]);
 const EMPTY_STEPS: readonly string[] = Object.freeze([]);
-const NO_RUNS = Object.freeze({ recent: [], needsYouCount: 0, needsYouRunId: null });
-/** A row whose history isn't read still draws the strip's eight empty places (one empty form, never a dash). */
-export function readWorkflowRowStrip(facts: WorkflowLibraryRowFacts): WorkflowRunStrip {
-  return facts.strip ?? projectWorkflowRunStrip(NO_RUNS);
-}
 /** A trigger as the list facts carry it: the trigger owner's summary source and whether it is on. */
 export type WorkflowTriggerFact = TriggerSummarySource & Readonly<{ enabled?: boolean }>;
 
@@ -416,7 +411,10 @@ export function buildWorkflowLibraryFields(
       minWidth: 88,
       maxWidth: 120,
       priority: 4,
-      render: (row) => formatLastRun(readFacts(row).lastRunAt),
+      render: (row) => {
+        const at = readFacts(row).lastRunAt;
+        return at === null ? null : formatRelativeTimeShort(at, Date.now());
+      },
     },
     {
       key: 'recentRuns',
@@ -428,7 +426,7 @@ export function buildWorkflowLibraryFields(
       render: (row) => {
         return (
           <WorkflowRunStripView
-            strip={readWorkflowRowStrip(readFacts(row))}
+            strip={readFacts(row).strip}
             testID={`workflows-home:row:${row.key}:strip`}
           />
         );
@@ -508,7 +506,7 @@ export function buildWorkflowLibraryCard(
             </Text>
           )}
           {!details.recentRuns ? null : (
-            <WorkflowRunStripView strip={readWorkflowRowStrip(facts)} />
+            <WorkflowRunStripView strip={facts.strip} />
           )}
         </View>
       );

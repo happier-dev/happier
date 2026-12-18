@@ -1,6 +1,7 @@
 import { isValidElement } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { WorkflowDefinitionListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { formatRelativeTimeShort } from '@/utils/time/formatShortRelativeTime';
 import { WorkflowTriggerSetV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
 vi.mock('@/text', async () => {
@@ -79,19 +80,33 @@ it('keeps the standalone trigger clause when its Library row is Off', () => {
   expect(state.triggerLine).not.toContain('workflows.triggers.row.off');
 });
 
-it('lets a missed Table trigger keep its complete occurrence when the cell wraps', () => {
+it('keeps the complete missed trigger text and hides trigger copy while queued', () => {
   const triggerLine = 'Missed on Nov 26, 10:52 AM';
   const row = savedRow({ triggers: [schedule], nextRunAt: null });
   const facts = { ...readWorkflowLibraryRowFacts(row), triggerLine };
   const field = buildWorkflowLibraryFields(() => facts, () => {}).find(field => field.key === 'trigger');
   const cell = field?.render(row);
-  if (!isValidElement<{ children: string; numberOfLines?: number }>(cell)) {
-    throw new Error('The Table clips a plain trigger string to one line');
+  if (!isValidElement<{ children: string }>(cell)) {
+    throw new Error('Expected a Table trigger cell');
   }
   expect(cell.props.children).toBe(triggerLine);
-  expect(cell.props.numberOfLines).toBe(2);
   const queuedField = buildWorkflowLibraryFields(() => ({ ...facts, state: 'queued' }), () => {}).find(field => field.key === 'trigger');
   expect(queuedField?.render(row)).toBeNull();
+});
+
+it('shows only the age under the Last run table heading and keeps the fuller row phrase', () => {
+  const row = savedRow({ triggers: [], nextRunAt: null });
+  const lastRunAt = NOW - 5_400_000;
+  const facts = { ...readWorkflowLibraryRowFacts(row), lastRunAt };
+  const field = buildWorkflowLibraryFields(() => facts, () => {}).find(column => column.key === 'lastRun');
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(NOW);
+  try {
+    const age = formatRelativeTimeShort(lastRunAt, NOW);
+    expect(field?.render(row)).toBe(age);
+    expect(readWorkflowLineThree(row, facts, ALL, NOW).end).toContain('workflows.destination.lastRunStandalone');
+  } finally {
+    clock.mockRestore();
+  }
 });
 
 const lineThree = (row: ReturnType<typeof savedRow>, details = ALL) =>

@@ -10,9 +10,10 @@ import type { WorkflowRunStrip } from './workflowRunStrip';
  * warning ink. Every row, table cell and card draws this one strip. Its accessible name states the outcomes.
  */
 export const WorkflowRunStripView = React.memo(function WorkflowRunStripView(props: Readonly<{
-    strip: WorkflowRunStrip;
+    strip: WorkflowRunStrip | null;
     testID?: string;
 }>) {
+    if (props.strip === null) return null;
     return (
         <View
             testID={props.testID}

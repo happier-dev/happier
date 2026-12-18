@@ -62,7 +62,7 @@ import {
 } from './workflowLibraryReads';
 import { WorkflowRunStripView } from './WorkflowRunStripView';
 import { readCollectionPluginDetails, useCollectionListExtensions } from '@/components/ui/lists/collection/useCollectionListExtensions';
-import { buildWorkflowLibraryCard, buildWorkflowLibraryFields, readWorkflowLibraryRowFacts, readWorkflowLibraryRowMarks, readWorkflowLineThree, readWorkflowRowStrip, resolveWorkflowRowDetails, workflowLibraryExtensionFacts, workflowRowDetailChoices,
+import { buildWorkflowLibraryCard, buildWorkflowLibraryFields, readWorkflowLibraryRowFacts, readWorkflowLibraryRowMarks, readWorkflowLineThree, resolveWorkflowRowDetails, workflowLibraryExtensionFacts, workflowRowDetailChoices,
     WorkflowLibraryStateWord, readWorkflowLibraryLineTrigger, type WorkflowLibraryRowFacts } from './workflowLibraryCells';
 import { WorkflowMarks } from '../presentation/WorkflowMarks';
 import { WorkflowListExtensionDemand, WORKFLOWS_COLLECTION_ID } from './WorkflowListExtensionDemand';
@@ -638,10 +638,8 @@ function useLibraryAnatomy(
         // A list row ends with its recent runs; a narrow table falls back to list rows, so it keeps the same end (the table
         // itself never draws a list fact, and a card draws the strip in its own foot).
         ...(presentation === 'grid' ? {} : {
-            listFact: (row: LibraryRow) => {
-                const strip = rowDetails.recentRuns ? readWorkflowRowStrip(readFacts(row)) : null;
-                return strip === null ? null : <WorkflowRunStripView testID={`workflows-home:row:${row.key}:strip`} strip={strip} />;
-            },
+            listFact: (row: LibraryRow) => rowDetails.recentRuns
+                ? <WorkflowRunStripView testID={`workflows-home:row:${row.key}:strip`} strip={readFacts(row).strip} /> : null,
         }),
         // The marks end a list row's title line; a card draws them in its own foot.
         ...(table ? { fields } : presentation === 'grid' ? {} : {
