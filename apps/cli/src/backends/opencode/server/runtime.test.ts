@@ -16733,17 +16733,22 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
         client.sessionMessagesListRaw.mockResolvedValueOnce([
           { info: { id: 'msg_pre_assistant_echo', sessionID: 'ses_1', role: 'assistant', finish: 'stop', time: { created: 10, completed: 11 } }, parts: [{ type: 'text', text: 'keep going' }] },
         ]);
-        let settledBeforeRealReply = false;
-        void promptPromise.then(() => {
-          settledBeforeRealReply = true;
-        });
+        let settlementBeforeRealReply: 'pending' | 'resolved' | 'rejected' = 'pending';
+        void promptPromise.then(
+          () => {
+            settlementBeforeRealReply = 'resolved';
+          },
+          () => {
+            settlementBeforeRealReply = 'rejected';
+          },
+        );
         await client.__emit({
           directory: '/tmp',
           payload: { type: 'session.idle', properties: { sessionID: 'ses_1' } },
         });
         await flushTranscriptCommitMicrotasks();
         await new Promise((resolve) => setTimeout(resolve, 25));
-        expect(settledBeforeRealReply).toBe(false);
+        expect(settlementBeforeRealReply).toBe('pending');
 
         await client.__emit({
           directory: '/tmp',
@@ -16887,16 +16892,24 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
           },
         });
 
-        // Hold the child permission reply POST in flight across a parent turn rollover.
+        // Hold the child permission reply POST in flight across a parent turn rollover, then fail BOTH
+        // the initial POST and the immediate inventory-driven retry (plus one failed inventory list read)
+        // to prove bounded backoff recovery eventually replays the exact saved 'reject' verdict.
         let rejectFirstChildReply!: (err: Error) => void;
         client.permissionReply
           .mockImplementationOnce(() => new Promise<boolean>((_resolve, reject) => {
             rejectFirstChildReply = reject;
           }))
+          .mockRejectedValueOnce(new Error('transient inventory retry failure'))
           .mockResolvedValueOnce(true);
-        client.permissionList.mockResolvedValue([
-          { id: 'perm_child_1', sessionID: 'ses_child_1', permission: 'bash', patterns: ['echo child'], always: [], metadata: {} },
-        ]);
+        client.permissionList
+          .mockResolvedValueOnce([
+            { id: 'perm_child_1', sessionID: 'ses_child_1', permission: 'bash', patterns: ['echo child'], always: [], metadata: {} },
+          ])
+          .mockRejectedValueOnce(new Error('transient inventory read failure'))
+          .mockResolvedValue([
+            { id: 'perm_child_1', sessionID: 'ses_child_1', permission: 'bash', patterns: ['echo child'], always: [], metadata: {} },
+          ]);
 
         await client.__emit({
           directory: '/tmp',
@@ -16934,20 +16947,25 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
         void turn2Promise.catch(() => undefined);
         await expect.poll(() => client.sessionPromptAsync.mock.calls.length).toBe(2);
 
-        // Even if server.connected or an inventory refresh fires during Turn 2 while POST #1 is still in flight,
-        // it must NOT send a duplicate permissionReply POST.
+        // Re-emitting the same child permission.asked during Turn 2 while POST #1 is still in flight
+        // MUST NOT send a duplicate permissionReply POST (proving child in-flight guard survived rollover).
         await client.__emit({
           directory: '/tmp',
-          payload: { type: 'server.connected', properties: {} },
+          payload: {
+            type: 'permission.asked',
+            properties: { id: 'perm_child_1', sessionID: 'ses_child_1', permission: 'bash', patterns: ['echo child'], always: [], metadata: {} },
+          },
         });
         await flushTranscriptCommitMicrotasks();
         expect(client.permissionReply).toHaveBeenCalledTimes(1);
 
-        // Now POST #1 fails: child failure recovery must automatically schedule an inventory refresh and replay
-        // the exact recorded 'reject' verdict without blocking Turn 2 steering!
+        // Now POST #1 fails: immediate inventory retry fails too, next backoff permissionList fails,
+        // and the subsequent backoff recovery replays the exact recorded 'reject' verdict without
+        // blocking Turn 2 steering!
         rejectFirstChildReply(new Error('transient child reply failure'));
-        await expect.poll(() => client.permissionReply.mock.calls.length).toBe(2);
+        await expect.poll(() => client.permissionReply.mock.calls.length, { timeout: 3_000 }).toBe(3);
         expect(client.permissionReply).toHaveBeenNthCalledWith(2, { requestId: 'perm_child_1', reply: 'reject' });
+        expect(client.permissionReply).toHaveBeenNthCalledWith(3, { requestId: 'perm_child_1', reply: 'reject' });
         expect(runtime.canSteerPrompt()).toBe(true);
       } finally {
         await runtime.cancel().catch(() => {});

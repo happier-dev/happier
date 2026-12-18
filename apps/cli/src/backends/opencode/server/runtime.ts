@@ -573,6 +573,41 @@ export function createOpenCodeServerRuntime(params: {
   const unconfirmedChildQuestionReplyKeys = new Set<string>();
   const handledChildPermissionReplyKeys = new Set<string>();
   const handledChildQuestionReplyKeys = new Set<string>();
+  let childReplyRecoveryTimer: ReturnType<typeof setTimeout> | null = null;
+  let childReplyRecoveryAttempt = 0;
+
+  const clearChildReplyRecoveryTimer = (): void => {
+    if (childReplyRecoveryTimer) {
+      clearTimeout(childReplyRecoveryTimer);
+      childReplyRecoveryTimer = null;
+    }
+    childReplyRecoveryAttempt = 0;
+  };
+
+  const hasPendingChildReplyRecovery = (): boolean => (
+    (unconfirmedChildPermissionReplyKeys.size > 0 || unconfirmedChildQuestionReplyKeys.size > 0)
+    && sidechainIdByRemoteSessionId.size > 0
+    && sessionId !== null
+  );
+
+  const scheduleChildReplyRecoveryBackoff = (): void => {
+    if (!hasPendingChildReplyRecovery()) {
+      clearChildReplyRecoveryTimer();
+      return;
+    }
+    if (childReplyRecoveryTimer) return;
+    const delayMs = Math.min(10_000, 250 * (2 ** Math.min(childReplyRecoveryAttempt, 6)));
+    childReplyRecoveryAttempt += 1;
+    childReplyRecoveryTimer = setTimeout(() => {
+      childReplyRecoveryTimer = null;
+      if (!hasPendingChildReplyRecovery()) {
+        childReplyRecoveryAttempt = 0;
+        return;
+      }
+      scheduleAuthoritativeRequestInventoryRefresh?.();
+    }, delayMs);
+    childReplyRecoveryTimer.unref?.();
+  };
 
   let pendingQuestionRepliesByKey: Map<string, PendingQuestionReply> | null = null;
   let pendingPermissionRepliesByKey: Map<string, 'once' | 'reject'> | null = null;
@@ -2724,6 +2759,9 @@ export function createOpenCodeServerRuntime(params: {
     pruneChildPrefix(unconfirmedChildQuestionReplyKeys);
     pruneChildPrefix(handledChildPermissionReplyKeys);
     pruneChildPrefix(handledChildQuestionReplyKeys);
+    if (!hasPendingChildReplyRecovery()) {
+      clearChildReplyRecoveryTimer();
+    }
     // The permission owner already persists the exact native session linkage in request input.
     const requests = params.session.getAgentStateSnapshot?.()?.requests ?? {};
     for (const [requestId, request] of Object.entries(requests)) {
@@ -4599,6 +4637,9 @@ export function createOpenCodeServerRuntime(params: {
         if (sidechainIdByRemoteSessionId.get(req.sessionID) === owningChild) {
           handledChildQuestionReplyKeys.add(requestKey);
           unconfirmedChildQuestionReplyKeys.delete(requestKey);
+          if (!hasPendingChildReplyRecovery()) {
+            clearChildReplyRecoveryTimer();
+          }
         }
         replyAcknowledged = true;
       })
@@ -4617,6 +4658,8 @@ export function createOpenCodeServerRuntime(params: {
           unconfirmedChildQuestionReplyKeys.add(requestKey);
           if (!opts?.fromInventoryRefresh || !wasAlreadyUnconfirmed) {
             scheduleAuthoritativeRequestInventoryRefresh?.();
+          } else {
+            scheduleChildReplyRecoveryBackoff();
           }
         }
       });
@@ -4676,6 +4719,9 @@ export function createOpenCodeServerRuntime(params: {
         if (sidechainIdByRemoteSessionId.get(req.sessionID) === owningChild) {
           handledChildPermissionReplyKeys.add(requestKey);
           unconfirmedChildPermissionReplyKeys.delete(requestKey);
+          if (!hasPendingChildReplyRecovery()) {
+            clearChildReplyRecoveryTimer();
+          }
         }
         replyAcknowledged = true;
       })
@@ -4694,6 +4740,8 @@ export function createOpenCodeServerRuntime(params: {
           unconfirmedChildPermissionReplyKeys.add(requestKey);
           if (!opts?.fromInventoryRefresh || !wasAlreadyUnconfirmed) {
             scheduleAuthoritativeRequestInventoryRefresh?.();
+          } else {
+            scheduleChildReplyRecoveryBackoff();
           }
         }
       });
@@ -4712,6 +4760,7 @@ export function createOpenCodeServerRuntime(params: {
     const unconfirmedChildPermKeysBeforeRead = new Set(unconfirmedChildPermissionReplyKeys);
     const unconfirmedChildQuestionKeysBeforeRead = new Set(unconfirmedChildQuestionReplyKeys);
     authoritativeRequestInventoryRefreshRerunRequested = false;
+    let needsChildRecoveryBackoff = false;
     let work: Promise<void> | null = null;
     work = (async () => {
       const c = await ensureClient();
@@ -4761,6 +4810,9 @@ export function createOpenCodeServerRuntime(params: {
           }
         }
       } else {
+        if (unconfirmedChildPermissionReplyKeys.size > 0) {
+          needsChildRecoveryBackoff = true;
+        }
         logger.debug('[OpenCodeServer] failed to refresh active permission requests (non-fatal)', {
           sessionId,
           error: permissionsResult.reason,
@@ -4797,15 +4849,24 @@ export function createOpenCodeServerRuntime(params: {
           }
         }
       } else {
+        if (unconfirmedChildQuestionReplyKeys.size > 0) {
+          needsChildRecoveryBackoff = true;
+        }
         logger.debug('[OpenCodeServer] failed to refresh active question requests (non-fatal)', {
           sessionId,
           error: questionsResult.reason,
         });
       }
+      if (!hasPendingChildReplyRecovery()) {
+        clearChildReplyRecoveryTimer();
+      }
     })();
     authoritativeRequestInventoryRefreshInFlight = work;
     void work
       .catch((error) => {
+        if (hasPendingChildReplyRecovery()) {
+          needsChildRecoveryBackoff = true;
+        }
         logger.debug('[OpenCodeServer] active request inventory refresh failed (non-fatal)', {
           sessionId,
           error,
@@ -4817,6 +4878,10 @@ export function createOpenCodeServerRuntime(params: {
           if (authoritativeRequestInventoryRefreshRerunRequested && sessionId) {
             authoritativeRequestInventoryRefreshRerunRequested = false;
             scheduleAuthoritativeRequestInventoryRefresh?.();
+          } else if (needsChildRecoveryBackoff && hasPendingChildReplyRecovery()) {
+            scheduleChildReplyRecoveryBackoff();
+          } else if (!hasPendingChildReplyRecovery()) {
+            clearChildReplyRecoveryTimer();
           }
         }
       });
@@ -5011,6 +5076,7 @@ export function createOpenCodeServerRuntime(params: {
         || unconfirmedChildPermissionReplyKeys.size > 0
         || unconfirmedChildQuestionReplyKeys.size > 0
       ) {
+        clearChildReplyRecoveryTimer();
         scheduleAuthoritativeRequestInventoryRefresh?.();
       }
       syncInFlightSteerState();
@@ -6795,6 +6861,7 @@ export function createOpenCodeServerRuntime(params: {
         unconfirmedChildQuestionReplyKeys.clear();
         handledChildPermissionReplyKeys.clear();
         handledChildQuestionReplyKeys.clear();
+        clearChildReplyRecoveryTimer();
         pendingPermissionRepliesByKey = null;
         pendingQuestionRepliesByKey = null;
         backgroundTaskByRemoteSessionId.clear();

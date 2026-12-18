@@ -1386,12 +1386,19 @@ describe('runStandardAcpProvider', () => {
     let deliveredBatch: { message: { text: string; localId?: string }; userMessageLocalIds?: readonly string[] } | null = null;
     harness.deps.runPermissionModePromptLoopFn = async (params: any) => {
       const controller = new AbortController();
-      const nextInputPromise = params.inputConsumer.waitForNextInput({
-        abortSignal: controller.signal,
-      });
-      await vi.waitFor(() => expect(offlineMaterializeCalls).toBeGreaterThanOrEqual(1));
-      await triggerSessionSwap?.(swappedSession);
-      deliveredBatch = await nextInputPromise;
+      const deadline = setTimeout(() => controller.abort('session-swap-delivery-timeout'), 5_000);
+      deadline.unref?.();
+      try {
+        const nextInputPromise = params.inputConsumer.waitForNextInput({
+          abortSignal: controller.signal,
+        });
+        await vi.waitFor(() => expect(offlineMaterializeCalls).toBeGreaterThanOrEqual(1));
+        await triggerSessionSwap?.(swappedSession);
+        deliveredBatch = await nextInputPromise;
+      } finally {
+        clearTimeout(deadline);
+        controller.abort('test-cleanup');
+      }
     };
 
     await runStandardAcpProvider(harness.opts, harness.config, harness.deps);
