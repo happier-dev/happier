@@ -1254,7 +1254,7 @@ class AuthModule {
         }
         if ('verifiedPresentSessionInput' in input) throw refuse('verified_present_session_input_supplied');
         const verifiedPresentSessionInput = context.verifiedPresentAccountCredential === true && envelope !== undefined
-            && !envelope.pluginInvocation && 'authentication' in input && input.authentication.kind === 'account'
+            && !envelope.pluginInvocation && 'authentication' in input
             && !input.approvalDecisionAdmission && !input.homeMcp && isOriginalSessionInputExternalActionCustody(input);
         if ('verifiedPresentSessionSpawnCreationTag' in input) throw refuse('verified_present_session_spawn_supplied');
         const verifiedPresentSessionSpawnCreationTag = context.verifiedPresentAccountCredential === true

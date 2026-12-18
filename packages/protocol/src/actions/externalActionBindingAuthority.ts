@@ -33,7 +33,7 @@ export function isOriginalSessionInputExternalActionCustody(binding: OriginalExt
     && binding.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && binding.target.kind === 'session';
 }
 
-/** Only an original Account Start can name the person's exact first Pending input. */
+/** Only an original Start signed with the person's own login (app or CLI) can name their exact first Pending input. */
 export function isOriginalAccountSessionSpawnCustodyV1(binding: OriginalExternalActionCustody & Readonly<{
   authentication?: ExternalActionBindingAuthorityProjectionV1['authentication'];
   homeMcp?: unknown;
@@ -44,7 +44,7 @@ export function isOriginalAccountSessionSpawnCustodyV1(binding: OriginalExternal
   sessionPresetAcquisition?: unknown;
 }>): boolean {
   return binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && binding.target.kind === 'machine'
-    && binding.authentication?.kind === 'account' && isOriginalExternalActionCustody(binding)
+    && binding.authentication !== undefined && isOriginalExternalActionCustody(binding)
     && !binding.homeMcp && !binding.approvalDecisionAdmission && !binding.nativeCredentialSpawnChild
     && !binding.handoffAdmission && !binding.managedAdmission && !binding.sessionPresetAcquisition;
 }

@@ -2084,7 +2084,7 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
     || !value.deploymentReadAdmission || !('databaseTarget' in value.deploymentReadAdmission))) {
     context.addIssue({ code: 'custom', path: ['deploymentDatabaseAccess'], message: 'A database access decision belongs to an exact target.' });
   }
-  if (value.verifiedPresentSessionInput && (!('authentication' in value) || value.authentication.kind !== 'account'
+  if (value.verifiedPresentSessionInput && (!('authentication' in value)
     || !isOriginalSessionInputExternalActionCustody(value) || value.approvalDecisionAdmission || value.homeMcp)) {
     context.addIssue({ code: 'custom', path: ['verifiedPresentSessionInput'], message: 'Present sender proof requires original Account Session input.' });
   }

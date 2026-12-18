@@ -184,7 +184,7 @@ describe('spawn-reviewed Machine software setup HTTP authority', () => {
         } finally { await f.app.close(); }
     });
 
-    it('binds the signed first-input identity only to a present Account Start', async () => {
+    it('binds the signed first-input identity only to a Start by the present person', async () => {
         const f = await createSignedDiscussionHttpFixture(undefined, [], false, undefined, { allowedActionIds: ['session.spawn_new'] });
         try {
             const terminalToken = await auth.createToken(f.account.id, undefined,
@@ -244,6 +244,9 @@ describe('spawn-reviewed Machine software setup HTTP authority', () => {
             const terminal = await mint('enrolled terminal', terminalToken, { authorityCeiling: 'account_automation' });
             expect(terminal).toMatchObject({ authentication: { kind: 'terminal' } });
             expect(terminal).not.toHaveProperty('verifiedPresentSessionSpawnCreationTag');
+            // The person's own CLI login, without an agent's automation ceiling, is the present person.
+            const person = await mint('signed-in terminal', terminalToken);
+            expect(person).toMatchObject({ authentication: { kind: 'terminal' }, verifiedPresentSessionSpawnCreationTag: expected });
             const plugin = await mint('plugin contributor', f.presentUserToken, { pluginInvocation: {
                 kind: 'clientPluginAction', clientActionBinding: { pluginId: 'happier.fixture', contributionLocalId: 'start', occurrenceId: randomUUID() },
             } });

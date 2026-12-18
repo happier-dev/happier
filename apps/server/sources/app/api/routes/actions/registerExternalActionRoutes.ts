@@ -95,6 +95,7 @@ import { readAutomationRunNowMachineReachRefusalInTx } from '@/app/automations/a
 import { readSessionMachineDriveRefusalInTx } from '@/app/session/access/sessionAccess';
 import { ManagedMachineError, hasBoundManagedLifecycle, readManagedAdmissionState, readManagedEnrollmentAccountId, readManagedCreationSetup, projectManagedMachine, requireCurrentManagedMachineInTx, readManagedMachineInTx, sameManagedInput, readManagedController, type StoredManagedMachine } from '@/app/machines/managed/managedRows';
 import { logUnexpectedRequestError } from '@/app/api/utils/logUnexpectedRequestError';
+import { isVerifiedPresentPersonRequest } from '@/app/api/utils/requirePresentUser';
 import { readDatabaseErrorCode } from '@/storage/transactionErrors';
 import { projectUnexpectedActionFailureV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readExternalActionManagedRecoveryAdmission, readExternalActionManagedControlAdmission } from '@/app/auth/externalActionManagedAdmission';
@@ -119,10 +120,8 @@ function readVerifiedPresentAccountCredential(
     principal: ExternalActionServerPrincipalV1,
 ): true | undefined {
     return (actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 || actionId === SESSION_SPAWN_NEW_ACTION_ID_V1)
-        && requestPrincipal === principal
-        && !request.externalActionExecutionAuthorized && !request.sessionRuntimePrincipal
-        && request.authAuthority === 'present_user' && principal.authority === 'present_user'
-        && 'authentication' in principal && principal.authentication.kind === 'account'
+        && requestPrincipal === principal && 'authentication' in principal
+        && isVerifiedPresentPersonRequest(request)
         ? true : undefined;
 }
 

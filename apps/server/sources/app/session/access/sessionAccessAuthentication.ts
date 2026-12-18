@@ -7,6 +7,7 @@ import {
     type TeamAuthenticationQualificationV1,
 } from "@/app/auth/entry/qualifyTeamAuthentication";
 import type { Tx } from "@/storage/inTx";
+import { isVerifiedPresentPersonRequest } from "@/app/api/utils/requirePresentUser";
 import type { Socket } from "socket.io";
 import type { VerifiedEphemeralSessionRunnerPrincipal } from "@happier-dev/protocol/ephemeralRunner/principal";
 
@@ -57,9 +58,7 @@ export function readSessionAccessAuthenticationFromRequest(request: Readonly<{
     return {
         env: process.env,
         authority: request.authAuthority,
-        ...(request.authAuthority === "present_user" && request.authTokenKind === "account"
-            && request.authTokenLegacy === false && !request.sessionRuntimePrincipal && !request.externalActionExecutionAuthorized
-            ? { verifiedPresentAccountCredential: true } : {}),
+        ...(isVerifiedPresentPersonRequest(request) ? { verifiedPresentAccountCredential: true } : {}),
         authenticationEvidence: request.authTokenAuthenticationEvidence,
         ...(request.externalActionExecutionAuthorized === true
             && request.externalActionExecutionAuthorizationBinding?.actionId === 'approval.request.decide'

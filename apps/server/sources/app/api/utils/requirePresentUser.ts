@@ -33,6 +33,27 @@ export function isPresentUserAuthTokenKind(authTokenKind: unknown): boolean {
 }
 
 /**
+ * The one decision that the person themself made this request: their own current
+ * Account (app) or terminal (CLI login) credential at present-user authority. An
+ * agent- or plugin-originated call carries the `account_automation` ceiling, an
+ * Agent Session runner carries its runtime principal, and an admitted Action
+ * continuation was already authorized; none of these is the present person.
+ * Accepted: an agent shell that uses the person's own CLI login on their Machine
+ * without the ceiling is indistinguishable from the person (owner ruling 12-15).
+ */
+export function isVerifiedPresentPersonRequest(request: Readonly<{
+    authTokenKind?: unknown;
+    authAuthority?: unknown;
+    authTokenLegacy?: unknown;
+    sessionRuntimePrincipal?: unknown;
+    externalActionExecutionAuthorized?: unknown;
+}>): boolean {
+    return isPresentUserAuthTokenKind(request.authTokenKind) && request.authAuthority === "present_user"
+        && request.authTokenLegacy === false && !request.sessionRuntimePrincipal
+        && request.externalActionExecutionAuthorized !== true;
+}
+
+/**
  * Admits only a person-class credential: an Account (app) or terminal (CLI
  * login) credential, whatever its per-invocation authority. An
  * `account_automation` authority ceiling attributes an agent- or
