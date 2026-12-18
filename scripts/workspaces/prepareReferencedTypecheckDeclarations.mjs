@@ -77,6 +77,7 @@ export async function prepareWorkspaceTypecheckDeclarations(componentDir, {
         // Independent declaration requests wait for custody before reserving
         // a compiler slot. A containing typecheck already owns its capacity.
         batchAdmission: false,
+        typecheckDeclarationPhase: !withinTypecheckAdmission,
         visitedNames: [graph.componentPackageJson.name],
         inheritedAdmission: withinTypecheckAdmission && requiresTypeScriptAdmission({ env }),
         onPackageBuildResult: ({ packageName, reason }) => {

@@ -1928,6 +1928,7 @@ async function ensureWorkspacePackageBuilt(packageDir, {
   dependencyDirs,
   signal,
   inheritedAdmission,
+  typecheckDeclarationPhase,
   waitForAdmission,
 }) {
   signal?.throwIfAborted();
@@ -1967,7 +1968,7 @@ async function ensureWorkspacePackageBuilt(packageDir, {
   // A verified shared result does not need compiler capacity. The under-lock
   // lookup can reject a moved/corrupt entry, in which case admit a real build.
   if (sharedOutput && existsSync(join(sharedOutput, BUILD_INPUT_RECORD))) {
-    const result = await withWorkspaceBuildResources({ ...resources, admittedResourceWait: inheritedAdmission },
+    const result = await withWorkspaceBuildResources({ ...resources, admittedResourceWait: inheritedAdmission, typecheckDeclarationPhase },
       (leaseEnv, custody) => publish(leaseEnv, custody, true));
     if (result) return result;
   }
@@ -2145,6 +2146,7 @@ async function ensureWorkspacePackageNamesBuiltPass(monorepoRoot, packageNames, 
   buildMode,
   maxConcurrentBuilds,
   inheritedAdmission,
+  typecheckDeclarationPhase,
   waitForAdmission,
   isolatePluginFailures = false,
   failFast = false,
@@ -2216,6 +2218,7 @@ async function ensureWorkspacePackageNamesBuiltPass(monorepoRoot, packageNames, 
               dependencyDirs,
               signal,
               inheritedAdmission,
+              typecheckDeclarationPhase,
               waitForAdmission,
             });
           } catch (error) {
@@ -2275,6 +2278,7 @@ export async function ensureWorkspacePackagesBuiltByName(monorepoPath, packageNa
   buildMode,
   signal,
   inheritedAdmission = false,
+  typecheckDeclarationPhase = false,
   batchAdmission = true,
   waitForAdmission,
   visitedNames = [],
@@ -2314,6 +2318,7 @@ export async function ensureWorkspacePackagesBuiltByName(monorepoPath, packageNa
     isolatePluginFailures,
     signal,
     inheritedAdmission,
+    typecheckDeclarationPhase,
     waitForAdmission,
     visitedNames,
   });

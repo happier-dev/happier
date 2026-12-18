@@ -1,18 +1,165 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { once } from 'node:events';
 import { createInterface } from 'node:readline';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { buildNativeAdmissionFixtureEnv } from '../../apps/stack/scripts/testkit/core/native_admission_fixture.mjs';
+import { buildNativeAdmissionFixtureEnv, installWorkspaceAdmissionProcessFixture } from '../../apps/stack/scripts/testkit/core/native_admission_fixture.mjs';
+import { observePidLiveness } from '../../apps/stack/scripts/utils/proc/pids.mjs';
+import { runWorkspaceBuildAdmission } from '../../apps/stack/scripts/utils/proc/workspace_build_admission.mjs';
 
 import { resolvePnpmCommandInvocation } from './execPnpmCommand.mjs';
 import { installUiTypecheckFixtureDependencies } from '../testing/lib/typecheckProjectFixture.mjs';
+import { withWorkspaceBundleLock } from './workspaceBundleLock.mjs';
 
 const buildScript = `node ${JSON.stringify(fileURLToPath(new URL('./buildTypeScriptPackageDist.mjs', import.meta.url)))} -p tsconfig.json`;
+
+async function sourceDeclarationAdmissionFixture(t, { build = buildScript } = {}) {
+  const root = await mkdtemp(join(tmpdir(), 'happier-shared-declaration-wait-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const native = await installWorkspaceAdmissionProcessFixture(t, root);
+  const options = { strict: true, target: 'ES2022', module: 'ESNext', moduleResolution: 'Bundler', types: [] };
+  const files = {
+    'package.json': '{"private":true}',
+    'pnpm-lock.yaml': "lockfileVersion: '9.0'\nimporters: {}\n",
+    'pnpm-workspace.yaml': 'packages:\n  - apps/*\n  - packages/*\n',
+    'apps/ui/package.json': '{"name":"@fixture/ui"}',
+    'apps/cli/package.json': '{"name":"@fixture/cli"}',
+    'apps/server/package.json': JSON.stringify({ name: '@fixture/server', dependencies: { '@fixture/upstream': 'workspace:*' } }),
+    'apps/server/tsconfig.json': JSON.stringify({ compilerOptions: { ...options, noEmit: true,
+      paths: { '@fixture/upstream': ['../../packages/upstream/dist/index.d.ts'] } }, files: ['index.ts'] }),
+    'apps/server/index.ts': 'import { value } from "@fixture/upstream"; export const checked: number = value;',
+    'packages/upstream/package.json': JSON.stringify({ name: '@fixture/upstream', type: 'module',
+      scripts: { build }, exports: { '.': { types: './dist/index.d.ts' } } }),
+    'packages/upstream/tsconfig.json': JSON.stringify({ compilerOptions: { ...options,
+      declaration: true, rootDir: 'src', outDir: 'dist' }, files: ['src/index.ts'] }),
+    'packages/upstream/src/index.ts': 'export const value = 42;',
+  };
+  const checkout = async name => {
+    const directory = join(root, name);
+    for (const [path, content] of Object.entries(files)) {
+      await mkdir(dirname(join(directory, path)), { recursive: true });
+      await writeFile(join(directory, path), content);
+    }
+    return directory;
+  };
+  const command = process.execPath;
+  const args = [fileURLToPath(new URL('./runTypeScriptCli.mjs', import.meta.url)), '-p', 'tsconfig.json'];
+  const env = { ...native.env, CI: 'true', HAPPIER_TYPECHECK_DISPATCHED: '1',
+    HAPPIER_STACK_CANONICAL_HOME_DIR: root, HAPPIER_TYPESCRIPT_COMPILER: 'microsoft' };
+  const check = (checkoutDir, options = {}) => runWorkspaceBuildAdmission({ command, args,
+    cwd: join(checkoutDir, 'apps/server'), env, launcherPath: native.launcher, admissionClass: 'compilation', signal: t.signal,
+    stdio: ['ignore', 'pipe', 'pipe'], ...options });
+  return { root, native, checkout, command, args, env, check };
+}
+
+// Signal the real CLI after a milestone from its publisher. The outer
+// reservation stays alive to let us observe the CLI's exit signal.
+function cancelSourceTypecheckAfter(args, milestone) {
+  return ['--input-type=module', '-e', `
+    import { spawn } from 'node:child_process';
+    import { once } from 'node:events';
+    import { createInterface } from 'node:readline';
+    const child = spawn(process.execPath, process.argv.slice(1), { stdio: ['ignore', 'inherit', 'pipe'] });
+    const terminal = once(child, 'close');
+    for await (const line of createInterface({ input: child.stderr })) {
+      process.stderr.write(line + '\\n');
+      if (line.startsWith(${JSON.stringify(milestone)})) child.kill('SIGTERM');
+    }
+    const [status, signal] = await terminal;
+    console.log(JSON.stringify({ status, signal }));`, ...args];
+}
+
+test('admitted source typecheck waits for a verified shared declaration cache without a package writer', {
+  skip: process.platform !== 'linux', timeout: 30000,
+}, async t => {
+  const { root, native, checkout, command, args, env, check } = await sourceDeclarationAdmissionFixture(t);
+  const owner = await checkout('owner');
+  const reader = await checkout('reader');
+  const seedEnv = { ...env };
+  delete seedEnv.HAPPIER_DEV_TARGET_EXECUTION;
+  delete seedEnv.HAPPIER_HSTACK_LOCAL_ADMISSION_REQUIRED;
+  const seed = spawnSync(command, args, { cwd: join(owner, 'apps/server'), env: seedEnv, encoding: 'utf8' });
+  assert.ifError(seed.error);
+  assert.equal(seed.status, 0, seed.stdout + seed.stderr);
+  const store = join(root, 'cache/workspace-package-output');
+  const [entry, ...otherEntries] = (await readdir(store, { recursive: true, withFileTypes: true }))
+    .filter(item => item.isDirectory() && /^[a-f0-9]{64}$/u.test(item.name));
+  assert.ok(entry, seed.stdout + seed.stderr);
+  assert.deepEqual(otherEntries, []);
+  const storedPath = join(entry.parentPath, entry.name);
+  const output = 'packages/upstream/dist/index.d.ts';
+  const declaration = await readFile(join(storedPath, 'index.d.ts'), 'utf8');
+  assert.match(declaration, /value = 42/u);
+
+  const lockPath = `${storedPath}.lock`;
+  const busyNotice = `Workspace publication lease is busy: ${lockPath} (`;
+  let observedBusy;
+  const busy = new Promise(resolve => { observedBusy = resolve; });
+  let result;
+  try {
+    await withWorkspaceBundleLock(async () => {
+      let diagnostics = '';
+      result = check(reader, { onStderr: chunk => {
+        diagnostics += chunk;
+        if (diagnostics.split('\n').some(line => line.startsWith(busyNotice))) observedBusy();
+      } });
+      await Promise.race([busy, result.then(value => assert.fail(value.stderr || 'exited before checking the shared cache lease'))]);
+      const { activeCount, waitingCount } = await native.brokerStatus();
+      assert.equal(activeCount, 1, 'declaration preparation retains the existing compiler reservation');
+      assert.equal(waitingCount, 0, 'a pending cache restore needs no second reservation');
+      await assert.rejects(readFile(join(reader, output)), { code: 'ENOENT' });
+    }, { lockPath, signal: t.signal });
+  } finally {
+    await result;
+  }
+  const checked = await result;
+  assert.equal(checked.status, 0, checked.stdout + checked.stderr);
+  assert.match(checked.stderr, /1 reused/u);
+  assert.equal(await readFile(join(reader, output), 'utf8'), declaration);
+
+  const writer = await checkout('writer');
+  const writerLock = join(writer, 'workspace-writer.lock');
+  await withWorkspaceBundleLock(async () => {
+    const refused = await check(writer, { locks: [{ path: writerLock }] });
+    assert.equal(refused.status, 75, refused.stdout + refused.stderr);
+    assert.match(refused.stderr, /HSTACK_WORKSPACE_ADMISSION_ORDER/u);
+    assert.ok(refused.stderr.includes(lockPath), refused.stderr);
+    await assert.rejects(readFile(join(writer, output)), { code: 'ENOENT' });
+  }, { lockPath, signal: t.signal });
+  assert.equal((await native.brokerStatus()).activeCount, 0);
+
+  const stopped = await checkout('stopped');
+  await withWorkspaceBundleLock(async () => {
+    const cancelled = await check(stopped, { args: cancelSourceTypecheckAfter(args, busyNotice) });
+    assert.equal(cancelled.status, 0, cancelled.stdout + cancelled.stderr);
+    assert.match(cancelled.stdout, /\{"status":null,"signal":"SIGTERM"\}/u, cancelled.stderr);
+    await assert.rejects(readFile(join(stopped, output)), { code: 'ENOENT' });
+  }, { lockPath, signal: t.signal });
+  assert.equal((await native.brokerStatus()).activeCount, 0);
+});
+
+test('admitted source typecheck preserves cancellation during a cold declaration publisher', {
+  skip: process.platform !== 'linux', timeout: 30000,
+}, async t => {
+  const milestone = 'cold-declaration-publisher:';
+  const { native, checkout, args, check } = await sourceDeclarationAdmissionFixture(t, {
+    build: `node -e "process.stderr.write('${milestone}' + process.pid + '\\n'); setInterval(() => {}, 1000)"`,
+  });
+  const cold = await checkout('cold');
+  const cancelled = await check(cold, { args: cancelSourceTypecheckAfter(args, milestone) });
+  assert.ifError(cancelled.error);
+  assert.equal(cancelled.status, 0, cancelled.stdout + cancelled.stderr);
+  const publisher = cancelled.stderr.match(/^cold-declaration-publisher:(\d+)$/mu);
+  assert.ok(publisher, cancelled.stderr);
+  assert.match(cancelled.stdout, /\{"status":null,"signal":"SIGTERM"\}/u, cancelled.stdout + cancelled.stderr);
+  assert.equal(observePidLiveness(Number(publisher[1])).status, 'dead');
+  await assert.rejects(readFile(join(cold, 'packages/upstream/dist/index.d.ts')), { code: 'ENOENT' });
+  assert.equal((await native.brokerStatus()).activeCount, 0);
+});
 
 test('consumer diagnostics survive an upstream declaration emission error', async t => {
   const root = await mkdtemp(join(tmpdir(), 'happier-declaration-failure-'));

@@ -284,7 +284,7 @@ export async function withWorkspaceBuildResources({ locks = [], env = process.en
   // Declaration emission reuses the containing compiler's capacity. It may
   // wait for publication without retaining another package writer. All partial
   // attempts unwind.
-  const declarationWait = typecheckDeclarationPhase && !await hasInheritedPackageBuildCustody(env);
+  const declarationWait = typecheckDeclarationPhase && !inherited;
   let waited = false;
   try {
     while (true) {

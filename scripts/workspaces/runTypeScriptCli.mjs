@@ -280,7 +280,7 @@ if (!projectBatchPath && process.platform !== 'win32'
     failureStep = 'declaration-preparation';
     if (!cancelled && sourceTypecheck) {
       const started = performance.now();
-      const failures = await publishWorkspaceSourceTypecheckProjects(sourcePlan);
+      const failures = await publishWorkspaceSourceTypecheckProjects(sourcePlan, { signal: preparation.signal });
       reportMeasuredPhase('workspace-declarations', started, { workspaces: [...new Set(
         [...sourcePlan?.declarationImports.values() ?? []].flatMap(({ workspaceImports }) => [...workspaceImports]),
       )].sort() });
@@ -396,7 +396,7 @@ if (!projectBatchPath && process.platform !== 'win32'
     }
     if (cancelledSignal) result = { status: null, signal: cancelledSignal };
   } catch (error) {
-    if (cancelledSignal && failureStep === 'project-input-admission') {
+    if (cancelledSignal && (failureStep === 'project-input-admission' || failureStep === 'declaration-preparation')) {
       result = { status: null, signal: cancelledSignal };
     } else {
       process.stderr.write(`[typecheck-failure] ${typecheckDiagnosticFailureIdentifier(error, failureStep)}\n`);

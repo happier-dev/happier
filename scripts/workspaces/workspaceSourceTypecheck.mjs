@@ -218,14 +218,14 @@ export async function planWorkspaceSourceTypecheckProjects(projects, cwd) {
   return { declarationImports, preparedProjects };
 }
 
-export async function publishWorkspaceSourceTypecheckProjects(plan) {
+export async function publishWorkspaceSourceTypecheckProjects(plan, { signal } = {}) {
   if (!plan) return [];
   const { declarationImports, preparedProjects } = plan;
   const failures = [];
   for (const [componentDir, imports] of declarationImports) {
     if (!imports.workspaceImports.size) continue;
     const { prepareWorkspaceTypecheckDeclarations } = await import('./prepareReferencedTypecheckDeclarations.mjs');
-    const result = await prepareWorkspaceTypecheckDeclarations(componentDir, imports);
+    const result = await prepareWorkspaceTypecheckDeclarations(componentDir, { ...imports, signal });
     if (!result.ok) failures.push({ component: componentDir, ...result.failure });
   }
   await Promise.all([...preparedProjects.values()].map(async ({ project, target, config }) => {
