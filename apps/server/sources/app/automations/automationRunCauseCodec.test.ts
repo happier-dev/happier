@@ -31,6 +31,7 @@ describe("automationRunCauseCodec", () => {
             causeSessionLifecycleEvent: null,
             causeSourceSessionId: null,
             causeSourceTurnId: null,
+            causeSourceProjectId: null,
             causeRunLifecycleEvidenceJson: null,
             causeOriginRunId: null,
             causeSessionLifecycleRequestId: null,
@@ -74,6 +75,7 @@ describe("automationRunCauseCodec", () => {
                 requestId: "req-1",
                 requestKind: "user_action",
                 attentionKind: "blocked",
+                sourceProjectId: "project-source",
                 policy: { kind: "everyMatch" },
             },
         });
@@ -108,5 +110,6 @@ describe("automationRunCauseCodec", () => {
             createdAt: new Date(0),
         };
         expect(decodeAutomationRunCause(persistedLegacy)).toEqual(legacyCause);
+        expect(decodeAutomationRunCause(persistedLegacy)).not.toMatchObject({ evidence: { sourceProjectId: expect.anything() } });
     });
 });

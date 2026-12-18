@@ -338,6 +338,7 @@ export type AutomationRunItem = Readonly<{
     causeSessionLifecycleEvent: AutomationSessionLifecycleEvent | null;
     causeSourceSessionId: string | null;
     causeSourceTurnId: string | null;
+    causeSourceProjectId: string | null;
     causeRunLifecycleEvidenceJson: string | null;
     causeActionEvidenceJson: string | null;
     causeOriginRunId: string | null;

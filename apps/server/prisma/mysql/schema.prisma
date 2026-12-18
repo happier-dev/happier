@@ -3916,6 +3916,7 @@ model AutomationRun {
     causeSessionLifecycleEvent AutomationSessionLifecycleEvent?
     causeSourceSessionId String?
     causeSourceTurnId String?
+    causeSourceProjectId String?
     causeRunLifecycleEvidenceJson String? @db.LongText
     causeActionEvidenceJson String? @db.LongText
     /// Closed public server-owned occurrence facts; private plugin payloads remain sealed.

@@ -44,6 +44,7 @@ function createRun(state: AutomationRunItem["state"]): AutomationRunItem {
         causeSessionLifecycleEvent: null,
         causeSourceSessionId: null,
         causeSourceTurnId: null,
+        causeSourceProjectId: null,
         causeRunLifecycleEvidenceJson: null,
         causeOriginRunId: null,
         causeSessionLifecycleRequestId: null,

@@ -41,6 +41,8 @@ import { admitDueAutomationScheduleTriggerTx } from "./automationRunQueueService
 import { failAutomationRun } from "./automationRunService";
 import { validateSessionLifecycleTriggerRegistrationTx } from "./automationSessionLifecycleRegistration";
 import { decodeAutomationRunCause, encodeAutomationRunCause } from "./automationRunCauseCodec";
+import { buildWorkflowActionContext } from "../../../../cli/src/daemon/workflows/workflowActionContext";
+import { evaluateApprovalProfileSessionAttentionAutoDecisionV1 } from "@happier-dev/protocol/actions/approvalProfiles";
 import { clearAutomationRunHistory, deleteAutomationTrigger, getAutomation } from "./automationCrudService";
 import { isAutomationOriginRunPublisherTx, readAutomationOriginTriggerIdsTx } from "./automationTriggerCauseChain";
 import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
@@ -379,6 +381,7 @@ describe("Session lifecycle Automation admission on SQLite", () => {
         agentId?: string;
         agentTurnId?: string;
         initiator?: "user" | "agent_session" | "host" | "workflow";
+        projectKey?: string | null;
         /** An E2EE Account whose content-key binding is absent is not current. */
         inconsistentE2ee?: boolean;
     }> = {}) {
@@ -393,7 +396,8 @@ describe("Session lifecycle Automation admission on SQLite", () => {
             select: { id: true },
         });
         const session = await db.session.create({
-            data: { accountId: account.id, tag: `source-${suffix}`, encryptionMode: "plain", metadata: "{}" },
+            data: { accountId: account.id, tag: `source-${suffix}`, encryptionMode: "plain", metadata: "{}",
+                projectKey: params.projectKey },
             select: { id: true, accountId: true, projectKey: true, runtimeMachineTarget: true },
         });
         const turnId = `turn-${suffix}`;
@@ -2096,6 +2100,81 @@ describe("Session lifecycle Automation admission on SQLite", () => {
         await expect(db.automationRun.count({ where: { triggerId: anyTrigger.id } })).resolves.toBe(2);
     });
 
+    it("persists source Project through userActionRequired admission and claim", async () => {
+        const sourceProjectId = `project-source-${randomUUID()}`;
+        const current = await source({ projectKey: sourceProjectId });
+        const attached = await trigger({
+            ...current,
+            workflow: true,
+            events: ["userActionRequired"],
+            policy: { kind: "everyMatch" },
+        });
+        const before = await db.session.findUniqueOrThrow({
+            where: { id: current.sessionId },
+            select: { agentStateVersion: true },
+        });
+        const admitted = await updateSessionAgentState({
+            actorUserId: current.accountId,
+            sessionId: current.sessionId,
+            expectedVersion: before.agentStateVersion,
+            agentStateCiphertext: "{}",
+            userActionRequiredOccurrences: [{
+                requestId: `request-${current.suffix}`,
+                sourceTurnId: current.turnId,
+                requestKind: "user_action",
+                occurredAt: Date.now(),
+                followEvent: { kind: "needs_you", type: "decision" },
+            }],
+        });
+        expect(admitted).toMatchObject({ ok: true });
+        if (!admitted.ok) throw new Error("Expected source Project occurrence admission to succeed");
+
+        const persisted = await db.automationRun.findFirstOrThrow({
+            where: { triggerId: attached.id },
+            select: automationRunCauseSelect,
+        });
+        expect.soft(decodeAutomationRunCause(persisted)).toMatchObject({
+            triggerKind: "sessionLifecycle",
+            evidence: { event: "userActionRequired", sourceProjectId },
+        });
+
+        const assignment = await db.automationAssignment.findFirstOrThrow({
+            where: { automationId: attached.automationId },
+        });
+        const claimed = await claimAutomationRun({
+            accountId: current.accountId,
+            machineId: assignment.machineId,
+            leaseDurationMs: 60_000,
+        });
+        expect(claimed.run).not.toBeNull();
+        if (claimed.run === null) throw new Error("Expected admitted source Project Run to claim");
+        const claimedCause = decodeAutomationRunCause(claimed.run);
+        expect.soft(claimedCause).toMatchObject({
+            triggerKind: "sessionLifecycle",
+            evidence: { event: "userActionRequired", sourceProjectId },
+        });
+        if (!claimedCause) throw new Error("Expected claimed source Project cause");
+        const actionContext = buildWorkflowActionContext({
+            runId: claimed.run.id,
+            authorization: { admittedPermissionCeiling: "default", principal: { kind: "host" } },
+            automationCause: claimedCause,
+            workspace: { machineId: assignment.machineId, workspaceRefId: "workspace-other" },
+        });
+        expect.soft(actionContext.sessionAttentionProjectId).toBe(sourceProjectId);
+        const decide = (allowedProjectId: string) => evaluateApprovalProfileSessionAttentionAutoDecisionV1({
+            profile: { id: "source-project-profile", name: "Project-scoped approval", actions: {
+                "session.user_action.answer": { sessionAttention: {
+                    allowedAttentionKinds: ["decision"], allowedProjectIds: [allowedProjectId],
+                } },
+            } },
+            actionId: "session.user_action.answer",
+            attentionKind: "decision",
+            safety: "safe",
+            projectId: actionContext.sessionAttentionProjectId,
+        });
+        expect.soft(decide(sourceProjectId)).toEqual({ allowed: true });
+        expect(decide("workspace-other")).toEqual({ allowed: false, reason: "project_not_allowed" });
+    });
     it("keeps filtered attention quiet and refreshes the admitted trigger without writes", async () => {
         const current = await source();
         const attached = await trigger({ ...current, events: ["userActionRequired"],

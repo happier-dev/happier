@@ -121,6 +121,58 @@ describe("workflow Run persistence contract", () => {
         } finally { sqlite.close(); mysqlPortable.close(); await postgres.close(); }
     });
 
+    it('adds nullable immutable source Project cause storage while retained rows remain fail-closed', async () => {
+        const migration = '20261217220000_automation_run_source_project_cause/migration.sql';
+        const files = await Promise.allSettled([
+            readFile(join(ROOT, 'prisma/migrations', migration), 'utf8'),
+            readFile(join(ROOT, 'prisma/sqlite/migrations', migration), 'utf8'),
+            readFile(join(ROOT, 'prisma/mysql/migrations', migration), 'utf8'),
+        ]);
+        expect(files.map(file => file.status)).toEqual(['fulfilled', 'fulfilled', 'fulfilled']);
+        const [postgresSql, sqliteSql, mysqlSql] = files.map(file => {
+            if (file.status === 'rejected') throw file.reason;
+            return file.value;
+        });
+        expect(normalizeSql(postgresSql)).toBe('ALTER TABLE "AutomationRun" ADD COLUMN "causeSourceProjectId" TEXT;');
+        expect(normalizeSql(sqliteSql)).toBe('ALTER TABLE "AutomationRun" ADD COLUMN "causeSourceProjectId" TEXT;');
+        expect(normalizeSql(mysqlSql)).toBe('ALTER TABLE "AutomationRun" ADD COLUMN "causeSourceProjectId" VARCHAR(191) NULL;');
+        const { DatabaseSync } = await import('node:sqlite');
+        const sqlite = new DatabaseSync(':memory:');
+        const mysqlPortable = new DatabaseSync(':memory:');
+        const postgres = new PGlite();
+        try {
+            sqlite.exec(`CREATE TABLE "AutomationRun" ("id" TEXT PRIMARY KEY, "state" TEXT NOT NULL);
+                INSERT INTO "AutomationRun" VALUES ('retained','succeeded');`);
+            const beforeSqlite = sqlite.prepare('SELECT * FROM "AutomationRun"').all();
+            sqlite.exec(sqliteSql);
+            expect(sqlite.prepare('SELECT "id","state" FROM "AutomationRun"').all()).toEqual(beforeSqlite);
+            expect(sqlite.prepare('SELECT "causeSourceProjectId" FROM "AutomationRun"').all())
+                .toEqual([{ causeSourceProjectId: null }]);
+            sqlite.exec(`UPDATE "AutomationRun" SET "causeSourceProjectId"='project-source' WHERE "id"='retained'`);
+            expect(sqlite.prepare('SELECT "causeSourceProjectId" FROM "AutomationRun"').all())
+                .toEqual([{ causeSourceProjectId: 'project-source' }]);
+
+            mysqlPortable.exec(`CREATE TABLE "AutomationRun" ("id" TEXT PRIMARY KEY, "state" TEXT NOT NULL);
+                INSERT INTO "AutomationRun" VALUES ('retained','succeeded');`);
+            const beforeMysql = mysqlPortable.prepare('SELECT * FROM "AutomationRun"').all();
+            mysqlPortable.exec(mysqlSql);
+            expect(mysqlPortable.prepare('SELECT "id","state" FROM "AutomationRun"').all()).toEqual(beforeMysql);
+            expect(mysqlPortable.prepare('SELECT "causeSourceProjectId" FROM "AutomationRun"').all())
+                .toEqual([{ causeSourceProjectId: null }]);
+
+            await postgres.exec(`CREATE TABLE "AutomationRun" ("id" TEXT PRIMARY KEY, "state" TEXT NOT NULL);
+                INSERT INTO "AutomationRun" VALUES ('retained','succeeded');`);
+            const beforePostgres = await postgres.query('SELECT * FROM "AutomationRun"');
+            await postgres.exec(postgresSql);
+            expect((await postgres.query('SELECT "id","state" FROM "AutomationRun"')).rows).toEqual(beforePostgres.rows);
+            expect((await postgres.query('SELECT "causeSourceProjectId" FROM "AutomationRun"')).rows)
+                .toEqual([{ causeSourceProjectId: null }]);
+            await postgres.exec(`UPDATE "AutomationRun" SET "causeSourceProjectId"='project-source' WHERE "id"='retained'`);
+            expect((await postgres.query('SELECT "causeSourceProjectId" FROM "AutomationRun"')).rows)
+                .toEqual([{ causeSourceProjectId: 'project-source' }]);
+        } finally { sqlite.close(); mysqlPortable.close(); await postgres.close(); }
+    });
+
     it.each([
         "prisma/schema.prisma",
         "prisma/sqlite/schema.prisma",

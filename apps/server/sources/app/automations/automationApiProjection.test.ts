@@ -272,6 +272,7 @@ function eventRun() {
         causeSessionLifecycleEvent: null,
         causeSourceSessionId: null,
         causeSourceTurnId: null,
+        causeSourceProjectId: null,
         causeRunLifecycleEvidenceJson: null,
         causeActionEvidenceJson: null,
         causeOriginRunId: null,

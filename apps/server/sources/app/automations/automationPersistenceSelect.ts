@@ -129,6 +129,7 @@ export const automationRunCauseSelect = {
     causeKind: true, causeTriggerKind: true, causeTriggerRevision: true, causeOccurredAt: true,
     causeEventPluginId: true, causeEventLocalId: true, causeScheduledFor: true,
     causeSessionLifecycleEvent: true, causeSourceSessionId: true, causeSourceTurnId: true,
+    causeSourceProjectId: true,
     causeRunLifecycleEvidenceJson: true,
     causeActionEvidenceJson: true,
     causeOriginRunId: true,

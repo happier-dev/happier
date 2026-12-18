@@ -11136,21 +11136,31 @@ with a newer one. Reviewed prompt-document updates are described above.
 
 In unreleased 0.3 source, a saved approval profile is a private
 `approval-profile.v1` Artifact. Its body contains `kind` and `profile`; the
-profile content is `{ name, actions?, approvalWaivedSurfaces? }`, and its id is
-the Artifact id. The Account settings no longer contain profile bodies.
+profile content is `{ name, actions?, approvalWaivedSurfaces?, unlistedDefault? }`,
+and its id is the Artifact id. The Account settings no longer contain profile bodies.
 
 The Artifact/settings migration, held catalogs and overlay applier are unreleased
 0.3 development code. Creation owns profile selection and captures the inherited
 source bit; admission consumes the stored selection. Retained authoring copy paths
 are still being corrected, and composed creation/runtime validation remains incomplete.
 
-A profile is a per-Action overlay of the Account's Approval settings:
-`{ id, name, actions?, approvalWaivedSurfaces? }`, where each `actions` row holds
-only `enabled`, `disabledSurfaces` and `approvalRequiredSurfaces` and only the
-Actions the person changed are stored. Placements and tool exposure stay Account
-settings. A Blank profile equals Account settings. External / Restricted is a
-built-in profile that requires approval for outbound sends, memory writes, and
-mutating Actions covered by the preset.
+A profile is a per-Action overlay of the Account's Approval settings.
+The shape is `{ id, name, actions?, approvalWaivedSurfaces?, unlistedDefault? }`.
+Each `actions` row can set `enabled`, `disabledSurfaces` and
+`approvalRequiredSurfaces`. The profile stores only Actions the person changed.
+`unlistedDefault: "off"` disables Actions without an explicit row. Omission
+or `"inherit"` leaves those Actions governed by Account settings.
+
+Rows for `session.permission.respond` and `session.user_action.answer` can also
+store `sessionAttention` bounds for unattended responses to an exact admitted
+request. `allowedAttentionKinds` limits the admitted attention kind and
+`allowedProjectIds` limits the source Project. `allowDanger` defaults to `false`.
+A missing or mismatched rule requires approval for the unattended response.
+
+Placements and tool exposure stay Account settings. A Blank profile equals
+Account settings. External / Restricted is a built-in profile that requires
+approval for outbound sends, memory writes, and mutating Actions covered by
+that preset.
 Sessions, execution Runs, Workflow defaults and step execution selections, and
 trigger context retain `approvalProfileId` references. Omission inherits the
 owning invocation's selection; `null` detaches it. Session metadata stores the

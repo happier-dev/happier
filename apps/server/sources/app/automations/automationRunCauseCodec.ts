@@ -164,12 +164,14 @@ function isCanonicalSessionLifecycleEvidence(value: unknown): boolean {
             || !SESSION_LIFECYCLE_REQUEST_KIND_SET.has(record.requestKind)) {
             return false;
         }
-        if (Object.hasOwn(record, "attentionKind")) {
-            return hasExactOwnKeyCount(record, 7)
-                && typeof record.attentionKind === "string"
-                && SESSION_LIFECYCLE_ATTENTION_KIND_SET.has(record.attentionKind);
+        const hasAttentionKind = Object.hasOwn(record, "attentionKind");
+        const hasSourceProjectId = Object.hasOwn(record, "sourceProjectId");
+        if (hasAttentionKind && (typeof record.attentionKind !== "string"
+            || !SESSION_LIFECYCLE_ATTENTION_KIND_SET.has(record.attentionKind))) {
+            return false;
         }
-        return hasExactOwnKeyCount(record, 6);
+        if (hasSourceProjectId && !isCanonicalIdentifier(record.sourceProjectId)) return false;
+        return hasExactOwnKeyCount(record, 6 + Number(hasAttentionKind) + Number(hasSourceProjectId));
     }
     if (SESSION_LIFECYCLE_SIGNAL_EVENT_SET.has(event)) {
         if (Object.hasOwn(record, "sourceTurnId")) {
@@ -379,6 +381,8 @@ export function decodeAutomationRunCause(row: CauseRow): AutomationRunCause | nu
                         ...(row.causeSessionLifecycleAttentionKind !== null
                             ? { attentionKind: row.causeSessionLifecycleAttentionKind }
                             : {}),
+                        ...(row.causeSourceProjectId !== null
+                            ? { sourceProjectId: row.causeSourceProjectId } : {}),
                     }
                     : {}),
                 policy,
@@ -426,6 +430,7 @@ export function encodeAutomationRunCause(causeInput: AutomationRunCause) {
             causeSessionLifecycleEvent: null,
             causeSourceSessionId: null,
             causeSourceTurnId: null,
+            causeSourceProjectId: null,
             causeRunLifecycleEvidenceJson: null,
             causeOriginRunId: null,
             causeSessionLifecycleRequestId: null,
@@ -450,6 +455,7 @@ export function encodeAutomationRunCause(causeInput: AutomationRunCause) {
             causeSessionLifecycleEvent: null,
             causeSourceSessionId: null,
             causeSourceTurnId: null,
+            causeSourceProjectId: null,
             causeRunLifecycleEvidenceJson: null,
             causeOriginRunId: null,
             causeSessionLifecycleRequestId: null,
@@ -488,6 +494,10 @@ export function encodeAutomationRunCause(causeInput: AutomationRunCause) {
             && "sourceTurnId" in cause.evidence
             && cause.evidence.sourceTurnId !== undefined
             ? cause.evidence.sourceTurnId
+            : null,
+        causeSourceProjectId: cause.triggerKind === "sessionLifecycle"
+            && cause.evidence.event === "userActionRequired"
+            ? cause.evidence.sourceProjectId ?? null
             : null,
         causeSessionLifecycleRequestId: cause.triggerKind === "sessionLifecycle"
             && cause.evidence.event === "userActionRequired"

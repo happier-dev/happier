@@ -117,7 +117,12 @@ async function proveUpgrade(provider: Provider, db: Database, upgrade: () => Pro
         const [row] = await db.query(`SELECT * FROM ${q('AutomationRun')} WHERE ${q('id')}='retained-question'`);
         // Provider drivers expose dates differently at this genuine SQL boundary.
         const date = (value: unknown) => value instanceof Date ? value : new Date(String(value));
-        return decodeAutomationRunCause({ ...row, causeOccurredAt: date(row.causeOccurredAt), createdAt: date(row.createdAt) } as CauseRow);
+        return decodeAutomationRunCause({
+            ...row,
+            causeSourceProjectId: null,
+            causeOccurredAt: date(row.causeOccurredAt),
+            createdAt: date(row.createdAt),
+        } as CauseRow);
     };
     const legacyCause = await readQuestionCause();
     expect(legacyCause).toMatchObject({ triggerKind: 'sessionLifecycle', evidence: {
