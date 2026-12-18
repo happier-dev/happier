@@ -9,7 +9,11 @@ import {
     type HappierCatalogV1, type RegistryAssetMemberBytesV1, type RegistryAssetMessageReferenceV1,
 } from '@happier-dev/protocol/registries';
 
+import { areAccountSettingsScopesEqual } from '@/sync/domains/settings/scope/accountSettingsScope';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { captureServerCredentialAccountScopeLifetime, readCurrentServerCredentialAccountScopeLifetime, resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
+import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
+import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
 import { runtimeFetch } from '@/utils/system/runtimeFetch';
 import { createUiRegistryHttpV1 } from '@/registries/registryHttpV1';
@@ -22,6 +26,10 @@ async function readPrivatePack(scope: ServerAccountScope, packId: string, versio
     try {
         const artifact = await account.readArtifact(packId, { revision: { bodyVersion }, signal });
         if (artifact?.rawHeader?.kind !== ASSET_PACK_ARTIFACT_KIND_V1) return null;
+        if (typeof artifact.body === 'string') {
+            if (!artifact.isDecrypted || signal?.aborted || !account.accountLifetime.isCurrent()) return null;
+            return decodeRegistryAssetPackBodyV1(new TextEncoder().encode(artifact.body));
+        }
         const read = account.retainArtifactBinaryRead(artifact);
         if (!read) return null;
         const bytes = await account.readCapturedArtifactBinary(read, signal);
@@ -75,38 +83,53 @@ async function readPublicMember(scope: ServerAccountScope, reference: RegistryAs
     } finally { transport.dispose(); }
 }
 
-/** An opened reference carries an exact address. Each mounted demand shares its pack and Catalog reads. */
-export function readDiscussionAssetMembers(scope: ServerAccountScope, references: readonly RegistryAssetMessageReferenceV1[],
+// These reads share pending work within one credential binding. A later reopen
+// reacquires the exact contents, so withdrawal or purge is immediately visible.
+const privatePacks = createScopedResolutionSingleFlight<Awaited<ReturnType<typeof readPrivatePack>>>();
+const publicMembers = createScopedResolutionSingleFlight<RegistryAssetMemberBytesV1 | null>();
+const configuredSources = createScopedResolutionSingleFlight<RegistrySourceDescriptorV1[]>();
+const publicCatalogs = createScopedResolutionSingleFlight<Awaited<ReturnType<ReadPublicCatalog>>>();
+
+export async function readDiscussionAssetMembers(scope: ServerAccountScope, references: readonly RegistryAssetMessageReferenceV1[],
     signal?: AbortSignal): Promise<(RegistryAssetMemberBytesV1 | null)[]> {
-    const packs = new Map<string, ReturnType<typeof readPrivatePack>>();
-    let sources: Promise<RegistrySourceDescriptorV1[]> | undefined;
-    const readSources = () => sources ??= readConfiguredSources(scope, signal);
-    const catalogs = new Map<string, ReturnType<ReadPublicCatalog>>();
-    const readCatalog: ReadPublicCatalog = url => {
-        let pending = catalogs.get(url);
-        if (!pending) {
-            const http = createUiRegistryHttpV1((input, init) => runtimeFetch(input, { ...init, redirect: 'error' }), signal);
-            pending = http.getJson(url).then(result => result.ok
-                ? { catalog: parseHappierCatalogV1(result.value), fetchedAt: result.fetchedAt }
-                : null);
-            catalogs.set(url, pending);
-        }
-        return pending;
-    };
-    return Promise.all(references.map(async reference => {
-        try {
-            if (!ArtifactCreateIdV1Schema.safeParse(reference.packId).success) return await readPublicMember(scope, reference, readSources, readCatalog, signal);
-            const key = JSON.stringify([reference.packId, reference.version]);
-            let opened = packs.get(key);
-            if (!opened) {
-                opened = readPrivatePack(scope, reference.packId, reference.version, signal);
-                packs.set(key, opened);
+    if (references.length === 0) return [];
+    const unavailable = () => references.map(() => null);
+    if (signal?.aborted) return unavailable();
+    let lifetime = readCurrentServerCredentialAccountScopeLifetime(scope.serverId);
+    if (!lifetime) {
+        const binding = await resolveServerCredentialAccountScope(scope.serverId);
+        if (binding.kind !== 'bound') return unavailable();
+        lifetime = captureServerCredentialAccountScopeLifetime(binding);
+    }
+    if (!areAccountSettingsScopesEqual(lifetime.scope, scope)) return unavailable();
+    const retired = new AbortController();
+    const retirement = lifetime.onRetire(() => retired.abort());
+    const cancellation = mergeAbortSignals([signal, retired.signal]);
+    const options = { scope: lifetime, signal: cancellation.signal };
+    try {
+        return await Promise.all(references.map(async reference => {
+            try {
+                if (ArtifactCreateIdV1Schema.safeParse(reference.packId).success) {
+                    const pack = await privatePacks.run(JSON.stringify([reference.packId, reference.version]),
+                        shared => readPrivatePack(scope, reference.packId, reference.version, shared), options);
+                    return readRegistryAssetMemberBytesV1(pack, reference);
+                }
+                const key = JSON.stringify([reference.packId, reference.version, reference.assetId]);
+                return await publicMembers.run(key, shared => readPublicMember(scope, reference,
+                    () => configuredSources.run('asset-sources', sourceSignal => readConfiguredSources(scope, sourceSignal),
+                        { scope: lifetime, signal: shared }),
+                    url => publicCatalogs.run(url, async catalogSignal => {
+                        const http = createUiRegistryHttpV1((input, init) => runtimeFetch(input, { ...init, redirect: 'error' }), catalogSignal);
+                        const result = await http.getJson(url);
+                        return result.ok ? { catalog: parseHappierCatalogV1(result.value), fetchedAt: result.fetchedAt } : null;
+                    }, { scope: lifetime, signal: shared }), shared), options);
+            } catch {
+                // The authored label stays readable when this exact member cannot be opened.
+                return null;
             }
-            const pack = await opened;
-            return pack && !signal?.aborted ? readRegistryAssetMemberBytesV1(pack, reference) : null;
-        } catch {
-            // The authored label stays readable when this exact member cannot be opened.
-            return null;
-        }
-    }));
+        }));
+    } finally {
+        retirement.dispose();
+        cancellation.dispose();
+    }
 }
