@@ -3367,40 +3367,10 @@ jobs:
           restore-keys: |
             ios-native-v1-${{ runner.os }}-
 
-      - name: Prepare iOS compiler cache
-        id: ios_ccache
-        if: ${{ matrix.platform == 'ios' && github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: "1"
-        run: |
-          set -euo pipefail
-          if ! command -v ccache > /dev/null; then
-            brew install ccache
-          fi
-          toolchain="$( { xcodebuild -version && xcrun --sdk iphonesimulator --show-sdk-build-version && ccache --version; } | shasum -a 256)"
-          echo "toolchain=${toolchain%% *}" >> "$GITHUB_OUTPUT"
-          {
-            echo 'USE_CCACHE=1'
-            echo "CCACHE_DIR=$RUNNER_TEMP/ios-ccache"
-            echo 'CCACHE_COMPILERCHECK=content'
-          } >> "$GITHUB_ENV"
-
       - name: Install iOS pods
         if: ${{ matrix.platform == 'ios' }}
         working-directory: apps/ui/ios
         run: pod install
-
-      - name: Restore iOS compiler cache
-        id: ios_ccache_restore
-        if: ${{ steps.ios_ccache.outputs.toolchain != '' }}
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
-        with:
-          path: ${{ runner.temp }}/ios-ccache
-          key: ios-ccache-v1-${{ runner.os }}-${{ runner.arch }}-iphonesimulator-Debug-${{ steps.ios_ccache.outputs.toolchain }}-${{ steps.native_cache_inputs.outputs.digest }}-${{ hashFiles('apps/ui/ios/Podfile.lock') }}
-
-      - name: Zero iOS compiler cache statistics
-        if: ${{ steps.ios_ccache.outputs.toolchain != '' }}
-        run: ccache --zero-stats
 
       - name: Compile unsigned iOS simulator app
         if: ${{ matrix.platform == 'ios' }}
@@ -3416,17 +3386,6 @@ jobs:
             -derivedDataPath "$RUNNER_TEMP/native-derived-data" \
             -showBuildTimingSummary \
             build CODE_SIGNING_ALLOWED=NO
-
-      - name: Read iOS compiler cache statistics
-        if: ${{ !cancelled() && steps.ios_ccache.outputs.toolchain != '' }}
-        run: ccache --show-stats
-
-      - name: Save iOS compiler cache
-        if: ${{ steps.ios_ccache_restore.outputs.cache-primary-key != '' && steps.ios_ccache_restore.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
-        with:
-          path: ${{ runner.temp }}/ios-ccache
-          key: ${{ steps.ios_ccache_restore.outputs.cache-primary-key }}
 
       - name: Save iOS native build inputs
         id: ios_native_cache_save
