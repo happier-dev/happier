@@ -66,6 +66,25 @@ describe('projectWorkspaceSyncRelationships', () => {
         expect(projectSummaries({ ...input, serverId: 'home-a', workspaceRefs: [{ ...alpha, label: 'Renamed' }] })[0])
             .toMatchObject({ alpha: { name: 'Renamed' }, beta: { workspaceRef: null, name: 'beta' } });
     });
+    it('keeps a Managed Workspace label without assigning the direct Machine name', () => {
+        const direct: WorkspaceRefV1 = { id: 'alpha', serverId: 'home', machineId: 'undefined', rootPath: '/repo', createdAtMs: 1 };
+        const managed: WorkspaceRefV1 = {
+            v: 2, kind: 'managed', id: 'beta', serverId: 'home', managedId: 'guest',
+            controller: { machineId: direct.machineId, installationId: 'installed' }, rootPath: '/guest',
+            label: 'Guest checkout', createdAtMs: 1,
+        };
+        const relationship = { v: 1, relationshipId: 'link', controllerMachineId: direct.machineId,
+            alphaWorkspaceRefId: direct.id, betaWorkspaceRefId: managed.id, mode: 'keep_synced',
+            contentPolicy: policy, enabled: true, createdAtMs: 1, updatedAtMs: 1 };
+        const summaries = projectSummaries({
+            relationships: projectWorkspaceSyncRelationships([relationship]), workspaceRefs: [direct, managed],
+            statuses: [], machineNamesById: { [direct.machineId]: 'Direct Machine' }, serverId: 'home',
+        });
+        expect(summaries[0]).toMatchObject({
+            alpha: { machineName: 'Direct Machine' },
+            beta: { workspaceRef: managed, name: 'Guest checkout', machineName: null },
+        });
+    });
     it('selects the actual controller hub when Add machine starts from a beta-controlled editable spoke', () => {
         const refs = [
             { id: 'spoke', serverId: 'server-1', machineId: 'machine-c', rootPath: '/spoke', createdAtMs: 1 },

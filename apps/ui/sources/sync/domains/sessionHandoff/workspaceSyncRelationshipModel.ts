@@ -93,8 +93,16 @@ export function endpointFor(
 ): WorkspaceSyncRelationshipEndpoint {
     const resolution = resolveWorkspaceRefById(workspaceRefs, workspaceRefId, serverId);
     const workspaceRef = resolution.kind === 'resolved' ? resolution.ref : null;
-    const machineId = workspaceRef?.machineId ?? '';
-    return describeWorkspaceSyncEndpoint(workspaceRefId, workspaceRef, machineId ? machineNamesById[machineId] : null);
+    return describeWorkspaceSyncEndpointWithMachineNames(workspaceRefId, workspaceRef, machineNamesById);
+}
+
+function describeWorkspaceSyncEndpointWithMachineNames(
+    workspaceRefId: string,
+    workspaceRef: WorkspaceRefV1 | null,
+    machineNamesById: Readonly<Record<string, string>> | undefined,
+): WorkspaceSyncRelationshipEndpoint {
+    const machineId = workspaceRef?.machineId;
+    return describeWorkspaceSyncEndpoint(workspaceRefId, workspaceRef, machineId ? machineNamesById?.[machineId] : null);
 }
 
 export function describeWorkspaceSyncEndpoint(
@@ -150,7 +158,7 @@ export function projectWorkspaceSyncRelationshipSummaries(input: Readonly<{
 
     const describeEndpoint = (id: string) => {
         const ref = input.endpointRefs.get(id) ?? null;
-        return describeWorkspaceSyncEndpoint(id, ref, ref ? input.machineNamesById?.[ref.machineId] : null);
+        return describeWorkspaceSyncEndpointWithMachineNames(id, ref, input.machineNamesById);
     };
     return input.relationships.all.map((relationship) => ({
         ...(input.serverId ? { serverId: input.serverId } : {}),
