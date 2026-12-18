@@ -162,6 +162,8 @@ export const DeploymentMachineResultV1Schema = z.strictObject({
     /** Native stop/start observations for the serving generation, retained across cancellation. */
     incumbentStopped: z.optional(z.boolean()),
     restoration: z.optional(z.enum(['succeeded', 'failed', 'unreachable', 'outcome_unknown'])),
+    /** P41 post-image-resolution storage durability proof (Compose mounts + image VOLUMEs). */
+    durableData: z.optional(z.enum(['present', 'absent'])),
 });
 export type DeploymentMachineResultV1 = z.infer<typeof DeploymentMachineResultV1Schema>;
 /** The existing native serialized arm retains its exact builder/member/image proofs. */

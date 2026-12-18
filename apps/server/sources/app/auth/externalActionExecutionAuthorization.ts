@@ -4458,6 +4458,15 @@ async function readProjectReadinessHttpPurpose(verified: VerifiedExternalActionE
         return { acceptedDeploymentReceipt: { read: { environmentId: request.data.environmentId, contentCustody: true,
             ...(verified.effectActionId === 'deployments.environments.get' ? { readinessFacts: true as const } : {}) } } };
     }
+    if (verified.effectActionId === 'deployments.receipts.get') {
+        const request = DeploymentActionInputSchemasV1['deployments.receipts.get'].safeParse(proof.routeInput);
+        if (!request.success || !request.data.environmentId
+            || !await isAdmittedDeclaredDeploymentReadInScope(verified.binding, verified.effectActionId, proof)) return false;
+        const scope = await readAdmittedProjectReadinessScopeInTx(db, admission);
+        if (!scope.servingDeploymentIds.includes(request.data.deploymentId)) return false;
+        return { acceptedDeploymentReceipt: { read: { environmentId: request.data.environmentId,
+            deploymentId: request.data.deploymentId, contentCustody: true } } };
+    }
     if (verified.effectActionId !== admission.actionId || !isReadOnlyArtifactHttpPurpose(proof)) return false;
     if (isAccountEncryptionCurrentnessHttpRead(proof)) return {};
     const artifact = /^\/v1\/artifacts\/([^/?#]+)$/u.exec(proof.path);

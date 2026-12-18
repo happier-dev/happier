@@ -9,7 +9,10 @@ export type NativeComposeStorageWarning = Readonly<{
     target: string;
     replicas?: number;
 }>;
-export type NativeComposeStorageReview = Readonly<{ warnings: readonly NativeComposeStorageWarning[] }>;
+export type NativeComposeStorageReview = Readonly<{
+    warnings: readonly NativeComposeStorageWarning[];
+    durableData: 'present' | 'absent';
+}>;
 
 function record(value: unknown): value is Record<string, unknown> {
     return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -33,6 +36,7 @@ export async function inspectNativeComposeStorage(input: Readonly<{
     isUnchangedManifestSource(path: string): Promise<boolean>;
 }>): Promise<NativeComposeStorageReview> {
     const warnings: NativeComposeStorageWarning[] = [];
+    let hasDurableData = false;
     const multipleMachines = input.runtimeMachineCount > 1;
     const refuse = (service: string, target: string, reason: 'writable_storage' | 'unsupported_storage'): never => {
         throw new PluginError({ code: 'stateful_service_multi_machine', message: 'This storage requires a single runtime machine',
@@ -86,19 +90,23 @@ export async function inspectNativeComposeStorage(input: Readonly<{
             }
         }
         for (const [target, mount] of mounts) {
-            if (mount.type === 'volume' && typeof mount.source === 'string') {
-                const volume = record(input.model.volumes) ? input.model.volumes[mount.source] : undefined;
-                const options = record(volume) && record(volume.driver_opts) ? volume.driver_opts : undefined;
-                const networkDriver = options && (typeof options.type === 'string' && /^(?:nfs\d*|cifs|smbfs|ceph)$/iu.test(options.type)
-                    || typeof options.device === 'string' && /^(?::|\/\/)/u.test(options.device)
-                    || typeof options.o === 'string' && /(?:^|,)addr=/u.test(options.o));
-                if (multipleMachines && record(volume) && (volume.external === true || record(volume.external)
-                    || typeof volume.driver === 'string' && volume.driver !== 'local'
-                    || networkDriver)) {
-                    refuse(service, target, 'unsupported_storage');
+            if (mount.type === 'volume') {
+                hasDurableData = true;
+                if (typeof mount.source === 'string') {
+                    const volume = record(input.model.volumes) ? input.model.volumes[mount.source] : undefined;
+                    const options = record(volume) && record(volume.driver_opts) ? volume.driver_opts : undefined;
+                    const networkDriver = options && (typeof options.type === 'string' && /^(?:nfs\d*|cifs|smbfs|ceph)$/iu.test(options.type)
+                        || typeof options.device === 'string' && /^(?::|\/\/)/u.test(options.device)
+                        || typeof options.o === 'string' && /(?:^|,)addr=/u.test(options.o));
+                    if (multipleMachines && record(volume) && (volume.external === true || record(volume.external)
+                        || typeof volume.driver === 'string' && volume.driver !== 'local'
+                        || networkDriver)) {
+                        refuse(service, target, 'unsupported_storage');
+                    }
                 }
             }
             if (mount.type === 'tmpfs' || mount.type === 'configs' || mount.type === 'secrets' || mount.read_only === true) continue;
+            hasDurableData = true;
             if (input.requireStateless) throw new PluginError({ code: 'native_failed', message: 'Start-first requires stateless services',
                 details: { reason: 'deployment_start_first_unavailable' } });
             if (mount.type === 'bind' && typeof mount.source === 'string') {
@@ -114,5 +122,5 @@ export async function inspectNativeComposeStorage(input: Readonly<{
             }
         }
     }
-    return { warnings };
+    return { warnings, durableData: hasDurableData ? 'present' : 'absent' };
 }

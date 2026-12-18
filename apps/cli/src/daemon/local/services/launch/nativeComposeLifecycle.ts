@@ -119,6 +119,7 @@ export type NativeComposeActivatedProject = Readonly<{
     composeArgs: readonly string[];
     services: readonly string[];
     health: 'healthy' | 'unverified';
+    durableData?: 'present' | 'absent';
     routingGeneration(): NativeComposeRoutingGeneration;
     retire(input: Readonly<{ context: MachineNativeEffectContext; signal?: AbortSignal }>): Promise<void>;
     /** Run after ingress has accepted the replacement, while native project custody is still held. */
@@ -1152,11 +1153,12 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
             proveImage: (reference, image) => identity.prove(reference, image), signal, ...observation });
     const retainActivation = (current: NativeComposeProjectRender, capture: RenderCapture,
         proof: Awaited<ReturnType<typeof inspectGeneration>>, launch: HostAuthorizedPluginExecLaunch,
-        prefix: readonly string[], stopLending?: () => void) => {
+        prefix: readonly string[], stopLending?: () => void, durableData?: 'present' | 'absent') => {
         const runNative = (args: readonly string[], signal?: AbortSignal) => input.io.run({
             command: launch.command, args: [...prefix, ...args], cwd: launch.cwd!, env: launch.env, ...(signal ? { signal } : {}) });
         return createNativeComposeActivatedProject({
             current, composeArgs: capture.composeArgs, generation: proof, launch, prefix,
+            ...(durableData ? { durableData } : {}),
             async release() {
                 stopLending?.();
                 try { await launch.release(); } finally { await removeDirectory(); }
@@ -1435,7 +1437,7 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
                 keys: [{ kind: 'composeProject', dockerEndpoint: engineId, projectName: admissionProjectName }], review,
                 ...(actualLaunch.deploymentReferenceAddresses?.length
                     ? { referenceAddresses: actualLaunch.deploymentReferenceAddresses } : {}),
-                ...(storage ? { storage: { warnings: storage.warnings.map(warning => ({ ...warning,
+                ...(storage ? { storage: { durableData: storage.durableData, warnings: storage.warnings.map(warning => ({ ...warning,
                     service: actualLaunch.secretRedactionLease!.redact(warning.service),
                     target: actualLaunch.secretRedactionLease!.redact(warning.target) })) } } : {}),
                 basis: { manifestFingerprint: input.source.manifestFingerprint, configInputDigests, toolVersion, physicalProjectName: projectName,
@@ -1515,7 +1517,7 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
         for (const [service, local] of acquiredEntries) acquired.set(service, local);
         const imageConfigs = new Map([...acquired].map(([service, local]) => [service, local.config]));
         if (candidate?.startFirst) assertNativeComposeStartFirstConfiguration(capture.model, imageConfigs);
-        if (input.storage || candidate?.startFirst) await inspectStorage(capture.model, imageConfigs);
+        const storage = input.storage || candidate?.startFirst ? await inspectStorage(capture.model, imageConfigs) : undefined;
         await mapWithConcurrency(current.services, 4, async service => {
             const { reference } = acquired.get(service)!;
             const { ownedTag, activationRef } = imageReferences(service);
@@ -1524,7 +1526,7 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
                 run(['image', 'tag', reference, activationRef], request.signal, undefined, true, authority),
             ]);
         });
-        return { current, capture, identity, authority };
+        return { current, capture, identity, authority, storage };
     };
     const owner: NativeComposeEnvironmentProject = {
         async reviewDefinition(options) {
@@ -1588,7 +1590,7 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
                 try {
                     if (!launch.detachDeploymentEnvironmentForObservation) return nativeRefusal('secret_redaction_unavailable');
                     const prefix = authorizedPrefixes.get(launch)?.prefix ?? nativeRefusal('native_service_admission_required');
-                    activation = retainActivation(request.render, capture, proof, launch.detachDeploymentEnvironmentForObservation(), prefix);
+                    activation = retainActivation(request.render, capture, proof, launch.detachDeploymentEnvironmentForObservation(), prefix, undefined, request.render.storage?.durableData);
                     return { kind: 'active', activation };
                 } catch (error) { await launch.release(); throw error; }
             } catch (error) {
@@ -1889,7 +1891,7 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
             if (renderedCaptures.get(request.render)?.commandService !== undefined) {
                 return nativeRefusal('deployment_activation_requires_regular_render');
             }
-            const { current, capture, identity, authority } = await prepareRuntimeRender(request);
+            const { current, capture, identity, authority, storage } = await prepareRuntimeRender(request);
             let incumbentQuiesced = false;
             if (input.storage?.sharedData && current.sharedData?.seeds.length) {
                 const seedRoot = join(await realpath(input.storage.sharedData.environmentRoot), 'shared');
@@ -2016,7 +2018,7 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
                 if (!launch.detachDeploymentEnvironmentForObservation) return nativeRefusal('secret_redaction_unavailable');
                 launch = launch.detachDeploymentEnvironmentForObservation();
                 const prefix = launch.args.slice(0, launch.args.length - upArgs.length);
-                activation = retainActivation(current, capture, proof, launch, prefix, stopLending);
+                activation = retainActivation(current, capture, proof, launch, prefix, stopLending, storage?.durableData ?? current.storage?.durableData);
                 return activation;
             } catch (error) {
                 let activationFailure: DeploymentNativeActivationFailureV1 | undefined;

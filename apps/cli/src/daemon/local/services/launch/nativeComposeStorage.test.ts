@@ -49,6 +49,7 @@ async function withStorageFixture(run: (fixture: Readonly<{
     nativeMutations: string[];
     renderedBindSources: string[];
     incumbentReceiptReads: string[];
+    lastActivatedDurableData(): 'present' | 'absent' | undefined;
 }>) => Promise<void>) {
     const root = await mkdtemp(join(tmpdir(), 'happier-native-storage-'));
     try {
@@ -84,6 +85,7 @@ async function withStorageFixture(run: (fixture: Readonly<{
         const nativeMutations: string[] = [];
         const renderedBindSources: string[] = [];
         const incumbentReceiptReads: string[] = [];
+        let activatedDurableData: 'present' | 'absent' | undefined;
         const exec = createStablePluginExecService({ signal,
             isOccurrenceCurrent: () => true, resolveExecutable: async () => ({ command: '/docker' }), resolvePath: async path => String(path),
             systemTools: { async resolve(request) { return { grantId: 'docker-fixture', toolId: request.toolId, displayName: 'Docker fixture', source: 'system', executablePath: '/docker', launch: { kind: 'binary', executablePath: '/docker' } }; } } });
@@ -93,6 +95,7 @@ async function withStorageFixture(run: (fixture: Readonly<{
                 bindings: [], grants: [], assertCurrent: () => source.assertCurrent() }) });
         try {
             await run({ get sourcePath() { return source.rootPath; }, nativeMutations, renderedBindSources, incumbentReceiptReads,
+                lastActivatedDurableData: () => activatedDurableData,
                 async advanceSource() {
                     const custody = await captureOwnServerDeploymentSource({ source, admission: { ...admission(), deploymentId: selectedDeploymentId } });
                     const template = createDeploymentReceiptDetailV1();
@@ -204,9 +207,14 @@ async function withStorageFixture(run: (fixture: Readonly<{
                         .flatMap(mount => mount.type === 'bind' && mount.source !== null ? [mount.source] : [])));
                     activeProjectName = rendered.projectName;
                     await options.beforeActivate?.();
-                    if (options.activate) await machineNativeEffectAdmission.run({ operation: { operationId: 'seed-operation', kind: 'deployments.deploy', signal },
-                        keys: rendered.keys, settleNative: effectiveProject.settleNative }, context => effectiveProject.activate({ render: rendered, context, signal,
-                            onIncumbentServicesChanged: options.onIncumbentServicesChanged }));
+                    activatedDurableData = undefined;
+                    if (options.activate) {
+                        const activation = await machineNativeEffectAdmission.run({ operation: { operationId: 'seed-operation', kind: 'deployments.deploy', signal },
+                            keys: rendered.keys, settleNative: effectiveProject.settleNative }, context => effectiveProject.activate({ render: rendered, context, signal,
+                                onIncumbentServicesChanged: options.onIncumbentServicesChanged }));
+                        activatedDurableData = (activation as { durableData?: 'present' | 'absent' }).durableData;
+                        await activation.dispose();
+                    }
                     return rendered;
                 }
                 finally { try { await retainedProject?.dispose(); } finally { await project.dispose(); } }
@@ -505,6 +513,32 @@ describe('resolved image and effective Compose storage admission', () => {
                 volumes: [{ type: 'volume', source: 'data', target: '/data' }], topVolumes: { data: { name: 'data' } } }))
                 .toMatchObject({ storage: { warnings: [{ kind: 'concurrent_writers', service: 'app', target: '/data', replicas: 3 }] } });
             expect(await fixture.render({ machines: 1, replicas: 3, imageVolumes: ['/data'] })).toMatchObject({ storage: { warnings: [] } });
+        });
+    });
+
+    it('projects exact P41 durableData from Compose mounts and image-declared VOLUMEs through activation', async () => {
+        await withStorageFixture(async fixture => {
+            // Stateless Compose + stateless image (only tmpfs/configs/secrets/read-only bind): durableData is absent.
+            const stateless = await fixture.render({ machines: 1, activate: true,
+                volumes: [{ type: 'bind', source: '/absolute/config', target: '/config', read_only: true }] });
+            expect(stateless).toMatchObject({ storage: { durableData: 'absent' } });
+            expect(fixture.lastActivatedDurableData()).toBe('absent');
+
+            // Image-declared VOLUME masked by tmpfs stays absent.
+            const masked = await fixture.render({ machines: 1, activate: true, imageVolumes: ['/tmp'] });
+            expect(masked).toMatchObject({ storage: { durableData: 'absent' } });
+            expect(fixture.lastActivatedDurableData()).toBe('absent');
+
+            // Omitted Compose volumes with an image-declared VOLUME is present (never treated as stateless).
+            const imageVolume = await fixture.render({ machines: 1, activate: true, imageVolumes: ['/var/lib/postgresql/data'] });
+            expect(imageVolume).toMatchObject({ storage: { durableData: 'present' } });
+            expect(fixture.lastActivatedDurableData()).toBe('present');
+
+            // Explicit Compose named volume is present even when image declares no VOLUME.
+            const composeVolume = await fixture.render({ machines: 1, activate: true,
+                volumes: [{ type: 'volume', source: 'data', target: '/data' }], topVolumes: { data: { name: 'data' } } });
+            expect(composeVolume).toMatchObject({ storage: { durableData: 'present' } });
+            expect(fixture.lastActivatedDurableData()).toBe('present');
         });
     });
 });

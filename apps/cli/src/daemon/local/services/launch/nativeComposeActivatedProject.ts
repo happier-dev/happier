@@ -12,6 +12,7 @@ const unavailable = (): never => { throw new PluginError({ code: 'native_failed'
 export function createNativeComposeActivatedProject(input: Readonly<{
     current: NativeComposeProjectRender; composeArgs: readonly string[];
     generation: Generation; launch: HostAuthorizedPluginExecLaunch; prefix: readonly string[];
+    durableData?: 'present' | 'absent';
     release(): Promise<void>;
     retire: NativeComposeActivatedProject['retire'];
     releaseObsoleteNetworks: NativeComposeActivatedProject['releaseObsoleteNetworks'];
@@ -31,6 +32,7 @@ export function createNativeComposeActivatedProject(input: Readonly<{
     };
     return {
         composeArgs: input.composeArgs, services: current.services, health: generation.health,
+        ...(input.durableData ? { durableData: input.durableData } : {}),
         routingGeneration() {
             return { environmentInstanceId: current.environmentInstanceId, engineId: current.engineId,
                 projectName: current.projectName, admissionProjectName: current.admissionProjectName, services: generation.routingServices() };

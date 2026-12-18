@@ -5,8 +5,8 @@ import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/a
 import { requireOpenedDeploymentEnvironmentForHost } from '../readEnvironmentForHost';
 import { PROJECT_READINESS_FACT_OWNERS_V1 } from '@happier-dev/protocol/projects/readinessV1';
 import type { ActionExecutorContext, ActionExecuteFailure, DeploymentBackupInventoryInputV1, DeploymentBackupRecordedHealthV1, ProjectReadinessEnvironmentSelectionV1, ProjectReadinessFactKindV1, ProjectReadinessFactOutcomeV1, ProjectReadinessFactV1, ProjectReadinessReadInputV1 } from '@happier-dev/protocol';
-import type { DeploymentBackupConfigurationV1, DeploymentEnvironmentBackupV1, DeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/contracts/v1';
-import { deploymentBackupTargetOperands, selectDeploymentRuntimeTargetLinkV1 } from '@happier-dev/deployments';
+import type { DeploymentBackupConfigurationV1, DeploymentEnvironmentBackupV1, DeploymentEnvironmentDetailV1, DeploymentReceiptDetailV1 } from '@happier-dev/deployments/contracts/v1';
+import { deploymentBackupTargetOperands, isCurrentManagedDataLinkV1, selectDeploymentRuntimeTargetLinkV1 } from '@happier-dev/deployments';
 
 export type ProjectReadinessEnvironmentV1 =
   Readonly<{ kind: 'available'; durableData: 'present' | 'absent' | 'unknown'; backup?: DeploymentEnvironmentBackupV1;
@@ -34,9 +34,32 @@ export type ProjectReadinessHostPortsV1 = Readonly<{
     context: ActionExecutorContext) => Promise<DeploymentBackupRecordedHealthV1 | ActionExecuteFailure>;
 }>;
 
+function classifyServingReceiptDurableDataV1(detail: DeploymentEnvironmentDetailV1,
+  servingReceipt?: DeploymentReceiptDetailV1 | null): 'present' | 'absent' | 'unknown' {
+  const runtimeLink = selectDeploymentRuntimeTargetLinkV1(detail);
+  if (!runtimeLink || runtimeLink.targetKind !== 'ownServer' || !runtimeLink.activeDeploymentId
+    || !servingReceipt || servingReceipt.content.platform !== undefined
+    || servingReceipt.deployment.id !== runtimeLink.activeDeploymentId
+    || servingReceipt.deployment.environmentId !== detail.environment.id
+    || servingReceipt.deployment.targetLinkId !== runtimeLink.id) return 'unknown';
+  const activeMembers = runtimeLink.members.filter(member => member.state === 'active');
+  if (!activeMembers.length) return 'unknown';
+  let allAbsent = true;
+  for (const member of activeMembers) {
+    const result = servingReceipt.content.machineResults.find(row => row.machineId === member.machineId
+      && row.installationId === member.installationId
+      && (row.activation === 'succeeded' || row.currentDeploymentId === servingReceipt.deployment.id));
+    if (result?.durableData === 'present') return 'present';
+    if (result?.durableData !== 'absent') allAbsent = false;
+  }
+  return allAbsent ? 'absent' : 'unknown';
+}
+
 /** The Environment reader already owns content/access admission; this binds its fact to the selected scope. */
 export function projectReadinessEnvironmentFactForHost(scope: ProjectReadinessEnvironmentScopeV1,
-  controllerMachineId: string, detail: DeploymentEnvironmentDetailV1): ProjectReadinessEnvironmentV1 {
+  controllerMachineId: string, detail: DeploymentEnvironmentDetailV1,
+  servingReceipt?: DeploymentReceiptDetailV1 | null,
+  hasManagedDataLink = false): ProjectReadinessEnvironmentV1 {
   if (detail.environment.serverId !== scope.serverId || detail.environment.projectSourceId !== scope.projectId
     || detail.environment.controllerMachineId !== controllerMachineId) {
     throw createActionExecuteFailureError({ ok: false, errorCode: 'target_mismatch', error: 'target_mismatch' });
@@ -48,8 +71,13 @@ export function projectReadinessEnvironmentFactForHost(scope: ProjectReadinessEn
   const backupTarget = opened.content.backup && !('notNeeded' in opened.content.backup)
     ? deploymentBackupTargetOperands({ environment: opened.environment,
       runtimeTargetLink: selectDeploymentRuntimeTargetLinkV1(opened) }, opened.content.backup) : null;
-  return { kind: 'available', durableData: opened.content.template
-    ? opened.content.template.data?.length ? 'present' : 'absent' : 'unknown', backup: opened.content.backup,
+  const hasManagedData = hasManagedDataLink || opened.targetLinks.some(item => isCurrentManagedDataLinkV1(item.targetLink));
+  const servingDurableData = classifyServingReceiptDurableDataV1(opened, servingReceipt);
+  const durableData: 'present' | 'absent' | 'unknown' = hasManagedData ? 'present'
+    : opened.content.template
+      ? opened.content.template.data?.length || servingDurableData === 'present' ? 'present' : 'absent'
+      : servingDurableData;
+  return { kind: 'available', durableData, backup: opened.content.backup,
     ...(backupTarget ? { backupTarget: { ...backupTarget, serverId: scope.serverId } } : {}), detail: opened };
 }
 

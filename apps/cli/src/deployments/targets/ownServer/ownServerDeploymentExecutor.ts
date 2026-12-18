@@ -1462,7 +1462,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 return stageMember(request, row, prepared.stageOutput, failureFact, readDeploymentSourceCommitSubjectForHost(prepared.source),
                     prepared.referenceAddresses, phaseWritesClean ? receipt : undefined);
             };
-            const row = (health: DeploymentMachineResultV1['health']): DeploymentMachineResultV1 => {
+            const row = (health: DeploymentMachineResultV1['health'], durableData?: DeploymentMachineResultV1['durableData']): DeploymentMachineResultV1 => {
                 const result: DeploymentMachineResultV1 = {
                 ...previous, machineId: host.machineId, installationId: input.installationId, steps: previous?.steps ?? [],
                 actionOperationId: receipt.deployment.actionOperationId, activation: restored ? previous?.activation ?? 'pending' : 'succeeded',
@@ -1473,7 +1473,9 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 if (!restored) {
                     delete result.telemetryMachineId;
                     delete result.telemetryTokenHash;
+                    delete result.durableData;
                     Object.assign(result, prepared.deliveredTelemetry);
+                    if (durableData !== undefined) result.durableData = durableData;
                 }
                 const telemetrySampling = prepared.telemetrySampling;
                 if (telemetrySampling?.length) result.telemetrySampling = telemetrySampling;
@@ -1938,7 +1940,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                                 deployment: selected.deployment, nativeContext: context, signal: snapshot.signal });
                         }
                         await prepared.source.commit(); abortSourceOnExit = false;
-                        const staged = await stage(row(project.health));
+                        const staged = await stage(row(project.health, project.durableData));
                         if (!staged.ok) return staged;
                         observeServices({ environment: snapshot.environment, receipt, deploymentId: selected.deployment.id, runtime: prepared.runtime,
                             homeServerIdentityId: prepared.homeServerIdentityId, handles, installationId: input.installationId });

@@ -306,21 +306,24 @@ export async function readDeploymentReadAuthorizationInTx(tx: Tx, binding: Exter
         if (!source.ok) return null;
         if (admission.environments.length === 0) return { ok: true, artifactIds: [] };
         const uniqueEnvironmentIds = [...new Set(admission.environments.map(demand => demand.environmentId))];
-        const environments = new Map<string, { id: string; revision: number; contentArtifactId: string;
-            contentHeaderVersion: number; contentBodyVersion: number }>();
+        const environments = new Map<string, { id: string; revision: number; runtimeTargetLinkId: string | null;
+            contentArtifactId: string; contentHeaderVersion: number; contentBodyVersion: number }>();
         for (const ids of portableQueryChunks({ values: uniqueEnvironmentIds, bindingsPerValue: 1, fixedBindings: 2 })) {
             for (const row of await tx.deploymentEnvironment.findMany({
                 where: { id: { in: [...ids] }, deletedAt: null, projectSourceId: admission.projectId,
                     controllerMachineId: admission.machineId },
-                select: { id: true, revision: true, contentArtifactId: true, contentHeaderVersion: true, contentBodyVersion: true },
+                select: { id: true, revision: true, runtimeTargetLinkId: true,
+                    contentArtifactId: true, contentHeaderVersion: true, contentBodyVersion: true },
             })) environments.set(row.id, row);
         }
         if (admission.environments.some(demand => environments.get(demand.environmentId)?.revision !== demand.expectedRevision)) return null;
-        const linksByEnvironment = new Map<string, Array<{ contentArtifactId: string; contentHeaderVersion: number; contentBodyVersion: number }>>();
+        const linksByEnvironment = new Map<string, Array<{ id: string; activeDeploymentId: string | null;
+            contentArtifactId: string; contentHeaderVersion: number; contentBodyVersion: number }>>();
         for (const ids of portableQueryChunks({ values: uniqueEnvironmentIds, bindingsPerValue: 1 })) {
             for (const link of await tx.deploymentTargetLink.findMany({
                 where: { environmentId: { in: [...ids] } },
-                select: { environmentId: true, contentArtifactId: true, contentHeaderVersion: true, contentBodyVersion: true },
+                select: { id: true, environmentId: true, activeDeploymentId: true,
+                    contentArtifactId: true, contentHeaderVersion: true, contentBodyVersion: true },
                 orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
             })) {
                 const list = linksByEnvironment.get(link.environmentId);
@@ -328,11 +331,30 @@ export async function readDeploymentReadAuthorizationInTx(tx: Tx, binding: Exter
                 else linksByEnvironment.set(link.environmentId, [link]);
             }
         }
+        const servingDeploymentIds = [...new Set(admission.environments.flatMap(demand => {
+            const environment = environments.get(demand.environmentId)!;
+            const runtimeLink = (linksByEnvironment.get(environment.id) ?? []).find(link => link.id === environment.runtimeTargetLinkId);
+            return runtimeLink?.activeDeploymentId ? [runtimeLink.activeDeploymentId] : [];
+        }))];
+        const servingReceiptsById = new Map<string, { id: string; environmentId: string;
+            contentArtifactId: string; contentHeaderVersion: number; contentBodyVersion: number }>();
+        if (servingDeploymentIds.length > 0) {
+            for (const ids of portableQueryChunks({ values: servingDeploymentIds, bindingsPerValue: 1 })) {
+                for (const receipt of await tx.deployment.findMany({
+                    where: { id: { in: [...ids] } },
+                    select: { id: true, environmentId: true, contentArtifactId: true, contentHeaderVersion: true, contentBodyVersion: true },
+                })) servingReceiptsById.set(receipt.id, receipt);
+            }
+        }
         const reads = admission.environments.flatMap(demand => {
             const environment = environments.get(demand.environmentId)!;
             const links = linksByEnvironment.get(environment.id) ?? [];
+            const runtimeLink = links.find(link => link.id === environment.runtimeTargetLinkId);
+            const servingReceipt = runtimeLink?.activeDeploymentId ? servingReceiptsById.get(runtimeLink.activeDeploymentId) : undefined;
             return [{ reference: environment, expectedStoredKind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, access: 'read' as const },
-                ...links.map(reference => ({ reference, expectedStoredKind: DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1, access: 'read' as const }))];
+                ...links.map(reference => ({ reference, expectedStoredKind: DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1, access: 'read' as const })),
+                ...(servingReceipt && servingReceipt.environmentId === environment.id
+                    ? [{ reference: servingReceipt, expectedStoredKind: DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, access: 'read' as const }] : [])];
         });
         const failures = await admitDeploymentStoredContentsInTx(tx, binding.accountId, source.owner, reads);
         return failures.some(failure => failure !== null) ? null : { ok: true, artifactIds: reads.map(read => read.reference.contentArtifactId) };
@@ -499,17 +521,29 @@ export async function readDeploymentTargetAuthorizationInTx(tx: Tx,
 /** An admitted Project read selects current content membership without repeating Source authority. */
 export async function readAdmittedProjectReadinessScopeInTx(tx: Tx,
     admission: Extract<DeploymentReadAdmissionV1, { actionId: ProjectReadinessActionIdV1 }>,
-): Promise<Readonly<{ artifactContents: readonly DeploymentContentReference[] }>> {
+): Promise<Readonly<{ artifactContents: readonly DeploymentContentReference[]; servingDeploymentIds: readonly string[] }>> {
     const artifactContents: DeploymentContentReference[] = [];
+    const servingDeploymentIds: string[] = [];
     for (const ids of portableQueryChunks({ values: admission.environments.map(item => item.environmentId), bindingsPerValue: 1,
         fixedBindings: 1 })) {
         const environments = await tx.deploymentEnvironment.findMany({ where: { id: { in: [...ids] }, projectSourceId: admission.projectId },
-            select: { id: true, contentArtifactId: true, contentHeaderVersion: true, contentBodyVersion: true } });
+            select: { id: true, runtimeTargetLinkId: true, contentArtifactId: true, contentHeaderVersion: true, contentBodyVersion: true } });
         if (environments.length === 0) continue;
         artifactContents.push(...environments);
+        const runtimeLinkIds = new Set(environments.flatMap(environment => environment.runtimeTargetLinkId ? [environment.runtimeTargetLinkId] : []));
         const links = await tx.deploymentTargetLink.findMany({ where: { environmentId: { in: environments.map(environment => environment.id) } },
-            select: { contentArtifactId: true, contentHeaderVersion: true, contentBodyVersion: true } });
+            select: { id: true, activeDeploymentId: true, contentArtifactId: true, contentHeaderVersion: true, contentBodyVersion: true } });
         artifactContents.push(...links);
+        const chunkServingIds = [...new Set(links.flatMap(link =>
+            runtimeLinkIds.has(link.id) && link.activeDeploymentId ? [link.activeDeploymentId] : []))];
+        if (chunkServingIds.length > 0) {
+            servingDeploymentIds.push(...chunkServingIds);
+            for (const receiptIds of portableQueryChunks({ values: chunkServingIds, bindingsPerValue: 1 })) {
+                const receipts = await tx.deployment.findMany({ where: { id: { in: [...receiptIds] } },
+                    select: { contentArtifactId: true, contentHeaderVersion: true, contentBodyVersion: true } });
+                artifactContents.push(...receipts);
+            }
+        }
     }
-    return { artifactContents };
+    return { artifactContents, servingDeploymentIds };
 }

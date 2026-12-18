@@ -2,9 +2,9 @@ import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createActionExecutor, type ActionExecutorDeps, FeaturesResponseSchema, DeploymentBackupManifestV1Schema, DeploymentBackupRunResultV1Schema,
   DeploymentBackupVerifyResultV1Schema } from '@happier-dev/protocol';
-import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
-import { type DeploymentBackupConfigurationV1 } from '@happier-dev/deployments/contracts/v1';
-import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
+import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
+import { type DeploymentBackupConfigurationV1, type DeploymentReceiptDetailV1 } from '@happier-dev/deployments/contracts/v1';
+import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import { encodePlainArtifactStoredContent, ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { createFilesystemEffectAdmission } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
@@ -47,14 +47,21 @@ function readinessFixture(sourcePorts: Pick<Parameters<typeof createDaemonDeploy
   let metadataReads = 0;
   let projectSourceReads = 0;
   let healthSourceReads = 0;
-  const projectSource = ProjectSourceV1Schema.parse({ id: 'project', revision: 1, name: 'App', audience: [], createdByAccountId: 'account' });
+  const projectSource = ProjectSourceV1Schema.parse({ id: 'project', revision: 1, name: 'App', owner: { kind: 'account', accountId: 'account' }, audience: [], createdByAccountId: 'account' });
   const additionalEnvironments = new Map<string, typeof detail>();
+  const receipts = new Map<string, DeploymentReceiptDetailV1>();
   // Only HTTP and target-daemon routing are replaced. Environment metadata,
   // private Artifact opening, access/scope/revision admission and composition stay real.
   const metadata = vi.spyOn(axios, 'request').mockImplementation(async config => {
     if (config.url?.includes('/v1/projects/sources/')) {
       projectSourceReads += 1;
       return { status: 200, data: { ok: true, source: projectSource, canManage: true } };
+    }
+    if (config.url?.includes('/v1/deployments/receipts/')) {
+      const deploymentId = decodeURIComponent(new URL(String(config.url), 'https://home.test').pathname.split('/').at(-1)!);
+      const receipt = receipts.get(deploymentId);
+      if (!receipt) return { status: 404, data: { ok: false, error: 'deployment_not_found' } };
+      return { status: 200, data: { ok: true, deployment: receipt.deployment, cancellable: false } };
     }
     metadataReads += 1;
     const environmentId = decodeURIComponent(new URL(String(config.url), 'https://home.test').pathname.split('/').at(-1)!);
@@ -73,6 +80,12 @@ function readinessFixture(sourcePorts: Pick<Parameters<typeof createDaemonDeploy
       publicAudience: 'none', encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
       header: encodePlainArtifactStoredContent({ kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, title: 'Runtime' }),
       body: encodePlainArtifactStoredContent({ body: JSON.stringify(link.content) }),
+      headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 } };
+    const receipt = [...receipts.values()].find(item => url.endsWith(`/${item.deployment.contentArtifactId}`));
+    if (receipt) return { status: 200, data: { id: receipt.deployment.contentArtifactId, ownerAccountId: 'owner', access: 'owner',
+      publicAudience: 'none', encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+      header: encodePlainArtifactStoredContent({ kind: DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, title: 'Deployment receipt' }),
+      body: encodePlainArtifactStoredContent({ body: JSON.stringify(receipt.content) }),
       headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 } };
     return { status: 200, data: { id: detail.environment.contentArtifactId, ownerAccountId: 'owner', access: 'owner',
       publicAudience: 'none', encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
@@ -110,7 +123,7 @@ function readinessFixture(sourcePorts: Pick<Parameters<typeof createDaemonDeploy
       features: { automations: { enabled: true }, workflows: { enabled: true } }, capabilities: {} }) }),
     actionsSettingsProvider: { getActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1 }) } });
   return { detail, metadata, executor, credentialedExecutor, operations, nativeReads, metadataReads: () => metadataReads,
-    projectSourceReads: () => projectSourceReads, healthSourceReads: () => healthSourceReads, projectSource, additionalEnvironments };
+    projectSourceReads: () => projectSourceReads, healthSourceReads: () => healthSourceReads, projectSource, additionalEnvironments, receipts };
 }
 
 describe('Project readiness through the public Action', () => {
@@ -419,5 +432,93 @@ describe('Project readiness through the public Action', () => {
         deploymentId: 'deployment', environmentId: 'another-environment', expectedRevision: 2, configRevision: 1 },
     }] }, context);
     expect(refused).toMatchObject({ ok: false });
+  });
+
+  it('classifies public-repository Compose durability from the serving P41 receipt and fails closed without P41 proof', async () => {
+    const f = readinessFixture();
+    delete f.detail.content.template;
+    const runtimeLink = createDeploymentTargetLinkHeaderV1({
+      id: 'runtime-link', environmentId: 'production', targetKind: 'ownServer',
+      machines: ['controller'], members: [{ machineId: 'controller', installationId: 'installation-a', state: 'active' }],
+      activeDeploymentId: undefined,
+    });
+    f.detail.environment.runtimeTargetLinkId = runtimeLink.id;
+    f.detail.targetLinks = [{ targetLink: runtimeLink, content: {} }];
+    const input = { serverId: 'home', machineId: 'controller', projectId: 'project',
+      environments: [{ environmentId: 'production', expectedRevision: 2 }] };
+    const context = { surface: 'ui', serverId: 'home', runtimeAccountId: 'account' } as const;
+
+    // 1. Undeployed public-repository Compose Environment (no serving receipt / P41 proof yet) -> fails closed!
+    expect(await f.credentialedExecutor.execute('projects.readiness.read', input, context)).toMatchObject({ ok: true, result: {
+      facts: expect.arrayContaining([expect.objectContaining({
+        kind: 'backups', environmentId: 'production', status: 'unavailable', reason: 'durable_data_projection_unavailable',
+      })]),
+    } });
+
+    // 2. Serving receipt without P41 durableData proof (legacy receipt) -> still fails closed!
+    const makeReceipt = (id: string, durableData?: 'present' | 'absent') => {
+      const base = createDeploymentReceiptDetailV1();
+      return {
+        deployment: { ...base.deployment, id, environmentId: 'production', targetLinkId: runtimeLink.id, state: 'succeeded' as const,
+          contentArtifactId: `artifact-${id}` },
+        content: {
+          ...base.content,
+          machines: ['controller'],
+          machineResults: [{
+            machineId: 'controller', installationId: 'installation-a', steps: [],
+            currentDeploymentId: id, activation: 'succeeded' as const, health: 'healthy' as const,
+            ...(durableData ? { durableData } : {}),
+          }],
+        },
+      };
+    };
+    f.receipts.set('dep-legacy', makeReceipt('dep-legacy'));
+    runtimeLink.activeDeploymentId = 'dep-legacy';
+    expect(await f.credentialedExecutor.execute('projects.readiness.read', input, context)).toMatchObject({ ok: true, result: {
+      facts: expect.arrayContaining([expect.objectContaining({
+        kind: 'backups', environmentId: 'production', status: 'unavailable', reason: 'durable_data_projection_unavailable',
+      })]),
+    } });
+
+    // 3. Serving receipt with P41 durableData: 'absent' (no Compose volumes and no image-declared/anonymous volumes) -> backup fact omitted!
+    f.receipts.set('dep-stateless', makeReceipt('dep-stateless', 'absent'));
+    runtimeLink.activeDeploymentId = 'dep-stateless';
+    const statelessResult = await f.credentialedExecutor.execute('projects.readiness.read', input, context);
+    expect(statelessResult).toMatchObject({ ok: true });
+    expect(statelessResult).not.toMatchObject({ result: { facts: expect.arrayContaining([expect.objectContaining({ kind: 'backups' })]) } });
+
+    // 4. Serving receipt with P41 durableData: 'present' (Compose volume or image-declared/anonymous volume) -> backup_configuration_required!
+    f.receipts.set('dep-stateful', makeReceipt('dep-stateful', 'present'));
+    runtimeLink.activeDeploymentId = 'dep-stateful';
+    expect(await f.credentialedExecutor.execute('projects.readiness.read', input, context)).toMatchObject({ ok: true, result: {
+      facts: expect.arrayContaining([expect.objectContaining({
+        kind: 'backups', environmentId: 'production', status: 'actionNeeded', reason: 'backup_configuration_required',
+      })]),
+    } });
+
+    // 5. Configuring backup as notNeeded transitions stateful Compose Environment to ready!
+    f.detail.content.backup = { notNeeded: true };
+    expect(await f.credentialedExecutor.execute('projects.readiness.read', input, context)).toMatchObject({ ok: true, result: {
+      facts: expect.arrayContaining([expect.objectContaining({
+        kind: 'backups', environmentId: 'production', status: 'ready', reason: 'notNeeded',
+      })]),
+    } });
+
+    // 6. Active managed data target link proves durableData: 'present' even without template or serving receipt!
+    delete f.detail.content.backup;
+    runtimeLink.activeDeploymentId = undefined;
+    f.detail.targetLinks.push({
+      targetLink: createDeploymentTargetLinkHeaderV1({
+        id: 'managed-db-link', environmentId: 'production', role: 'data', targetKind: 'plugin',
+        source: { kind: 'plugin', contribution: { pluginId: 'happier.deployments.neon', localId: 'postgres' } },
+        machines: [], members: [],
+      }),
+      content: {},
+    });
+    expect(await f.credentialedExecutor.execute('projects.readiness.read', input, context)).toMatchObject({ ok: true, result: {
+      facts: expect.arrayContaining([expect.objectContaining({
+        kind: 'backups', environmentId: 'production', status: 'actionNeeded', reason: 'backup_configuration_required',
+      })]),
+    } });
   });
 });

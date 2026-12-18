@@ -84,7 +84,7 @@ import { hasNativeDeploymentCommitStartedV1, readDeploymentReceiptActionFactsV1,
 import { readDeploymentEnvironmentArtifactV1, createDeploymentReceiptArtifactHeaderV1, resolveStatelessDeploymentMoveSourceV1 } from '@happier-dev/deployments';
 import { admitDeploymentSourceIntent } from './deploymentSourceAdmission';
 import { findExistingNativeComposeTargetLinkV1, isCurrentManagedDataLinkV1, isManagedPostgresqlDataLinkV1,
-    readCreatedPlatformResourceName } from '@happier-dev/deployments';
+    readCreatedPlatformResourceName, selectDeploymentRuntimeTargetLinkV1 } from '@happier-dev/deployments';
 import { readDeploymentBackupManagedTargetLinkIdV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import { DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { createDeploymentMemberVersionProjectionV1, deploymentDomainProbeVantageV1,
@@ -2070,9 +2070,22 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                             executeSourceReadAction: host.executeSourceReadAction });
                     },
                     async readEnvironment(scope, currentContext) {
-                        const detail = await targetHostReaders.readEnvironment({ environmentId: scope.environment.environmentId,
+                        const metadata = await readEnvironmentMetadata({ environmentId: scope.environment.environmentId,
                             context: currentContext });
-                        return projectReadinessEnvironmentFactForHost(scope, input.machineId, detail);
+                        const detail = await targetHostReaders.readEnvironment({ environmentId: scope.environment.environmentId,
+                            context: currentContext }, metadata);
+                        const hasManagedData = metadata.targetLinks.some(link => isCurrentManagedDataLinkV1(link));
+                        const runtimeLink = selectDeploymentRuntimeTargetLinkV1(detail);
+                        let servingReceipt: DeploymentReceiptDetailV1 | undefined;
+                        if (!hasManagedData && !detail.content?.template && runtimeLink?.targetKind === 'ownServer' && runtimeLink.activeDeploymentId) {
+                            try {
+                                const loaded = await readReceiptMetadata(detail.environment.id, runtimeLink.activeDeploymentId, currentContext);
+                                servingReceipt = await openReceipt(loaded.deployment, currentContext);
+                            } catch (error) {
+                                if (currentContext.signal?.aborted) throw error;
+                            }
+                        }
+                        return projectReadinessEnvironmentFactForHost(scope, input.machineId, detail, servingReceipt, hasManagedData);
                     },
                     async readHealthAndAlerts(environments, currentContext) {
                         const signal = currentContext.signal ?? new AbortController().signal;

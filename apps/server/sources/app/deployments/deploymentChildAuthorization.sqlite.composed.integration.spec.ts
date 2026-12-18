@@ -6137,11 +6137,13 @@ describe('deployment children retain their controller Action authority', () => {
         await expect(mint({ ...input, projectId: crypto.randomUUID() })).rejects.toMatchObject({ code: 'credential_scope_denied' });
         await expect(mint({ ...input, environments: [{ ...input.environments[0], expectedRevision: f.environmentRevision + 1 }] }))
             .rejects.toMatchObject({ code: 'credential_scope_denied' });
-        const request = (effectActionId: 'projects.sources.read' | 'deployments.environments.get' | 'deployments.domains.list' | typeof actionId, id: string) => {
+        const request = (effectActionId: 'projects.sources.read' | 'deployments.environments.get' | 'deployments.receipts.get' | 'deployments.domains.list' | typeof actionId, id: string) => {
             const path = effectActionId === 'projects.sources.read'
                 ? `/v1/projects/sources/${encodeURIComponent(id)}?serverId=${encodeURIComponent(serverId)}`
                 : effectActionId === actionId ? `/v1/artifacts/${encodeURIComponent(id)}`
-                    : `/v1/deployments/environments/${encodeURIComponent(id)}${effectActionId === 'deployments.domains.list' ? '/domains' : ''}?serverId=${encodeURIComponent(serverId)}`;
+                    : effectActionId === 'deployments.receipts.get'
+                        ? `/v1/deployments/receipts/${encodeURIComponent(id)}?serverId=${encodeURIComponent(serverId)}&environmentId=${encodeURIComponent(f.environment.id)}`
+                        : `/v1/deployments/environments/${encodeURIComponent(id)}${effectActionId === 'deployments.domains.list' ? '/domains' : ''}?serverId=${encodeURIComponent(serverId)}`;
             return { method: 'GET' as const, url: path, headers: {
                 ...currentAccountStoredContentCompatibilityHeaders,
                 [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: authorization.token,
@@ -6166,11 +6168,18 @@ describe('deployment children retain their controller Action authority', () => {
             expect(artifact.statusCode, artifact.body).toBe(200);
             for (const rejected of [request('projects.sources.read', crypto.randomUUID()),
                 request('deployments.environments.get', crypto.randomUUID()), request('deployments.domains.list', crypto.randomUUID()),
-                request(actionId, f.receipt.contentArtifactId)]) {
+                request('deployments.receipts.get', f.receipt.id), request(actionId, f.receipt.contentArtifactId)]) {
                 await expectHttpRefusalWarning({ phase: 'deployment_native_read_purpose', method: 'GET', path: rejected.url.split('?')[0] },
                     async () => { const response = await app.inject(rejected); expect(response.statusCode, response.body).toBe(401); },
                     [authorization.token]);
             }
+            // Once the runtime target link points to the serving receipt, Readiness can read that exact serving receipt and its Artifact.
+            await db.deploymentTargetLink.update({ where: { id: f.link.id }, data: { activeDeploymentId: f.receipt.id } });
+            const servingReceipt = await app.inject(request('deployments.receipts.get', f.receipt.id));
+            expect(servingReceipt.statusCode, servingReceipt.body).toBe(200);
+            expect(servingReceipt.json()).toMatchObject({ ok: true, deployment: { id: f.receipt.id } });
+            const servingReceiptArtifact = await app.inject(request(actionId, f.receipt.contentArtifactId));
+            expect(servingReceiptArtifact.statusCode, servingReceiptArtifact.body).toBe(200);
         }, { authentication: 'real' });
     });
 
