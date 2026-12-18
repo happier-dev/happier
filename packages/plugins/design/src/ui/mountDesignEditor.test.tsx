@@ -412,14 +412,14 @@ describe('hosted Design editor mounted observation', () => {
         expect(host.textContent).toContain('--sc-checkout-ink: green');
     });
 
-    it.each(['with a headline', 'without text', 'with three slides'])('sends a checked image from a Work %s to Composer for accessible publication', async (scene) => {
+    it.each(['with a headline', 'without text', 'with three slides after a managed-render refusal'])('sends a checked image from a Work %s to Composer for accessible publication', async (scene) => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');
         document.body.append(host);
         const lifetime = new AbortController();
         const work = createPricingWork();
         const frameId = 'pricing-page';
-        const carousel = scene === 'with three slides';
+        const carousel = scene === 'with three slides after a managed-render refusal';
         const hasHeadline = scene !== 'without text';
         const slideIds = carousel ? [frameId, 'welcome', 'checkout'] : [frameId];
         if (carousel) {
@@ -435,7 +435,12 @@ describe('hosted Design editor mounted observation', () => {
             mime: 'image/png' as const, digest, byteSize: 64 };
         const altText = 'Plans that grow with your agents. Start free on your own machines. Bring your Team when sessions get shared.';
         let missingAlt = hasHeadline && !carousel;
-        const storageRead = vi.fn(async () => { throw new Error('An exact receipt needs no Design storage read'); });
+        let mountedRendererReady = true;
+        const open = vi.fn<DesignRenderEffects['open']>(async () => ({
+            artifact: { artifactId: 'work', header: { kind: work.kind }, revision, body: JSON.stringify(work) },
+        }));
+        const failureMessage = 'Connect a Machine with managed Chromium.';
+        const presentFailure = vi.fn(async () => failureMessage);
         /** Social's own read of the captured revision: its recorded body only, never the image bytes. */
         const artifactGet = vi.fn(async (id: string, request: { artifactId: string; revision: unknown }, options?: { artifactBinaryTransfer?: unknown }) => {
             expect([id, request.revision, options?.artifactBinaryTransfer]).toEqual(['artifact.get', revision, undefined]);
@@ -450,10 +455,13 @@ describe('hosted Design editor mounted observation', () => {
         let composer: PluginUiTestkit | undefined;
         const effects: DesignRenderEffects = {
             requesterAccountId: 'designer', signal: lifetime.signal,
-            open: storageRead, openRepo: storageRead, render: storageRead,
+            open,
+            openRepo: async () => { throw new Error('This Work is stored as an Artifact'); },
+            render: async () => ({ ok: false, errorCode: 'design_renderer_unavailable' }),
             persist: vi.fn(async (renderedFrameId: string) => carousel
                 ? { ...capture, artifactRef: { ...capture.artifactRef, artifactId: 'png-' + renderedFrameId } } : capture),
             async reverse(request) {
+                if (!mountedRendererReady) return { v: 1, status: 'unavailable', reason: 'stale_renderer' };
                 return {
                     v: 1, status: 'rendered', target: request.target, requesterAccountId: request.requesterAccountId,
                     engine: 'chromium', viewport: { width: 1440, height: 900 },
@@ -514,7 +522,7 @@ describe('hosted Design editor mounted observation', () => {
         await act(async () => { detach = mountDesignEditor({
             element: host, executeAction, signal: lifetime.signal, sessionId: 'session', serverId: 'home', chrome: 'studio',
             hostApi: { openSurface, openSideChat: async () => {}, publishCurrentUiContext() {}, watchCurrentUiAction: async () => ({ dispose() {} }) },
-            socialDraftText: 'Pricing is live.', onStatus() {},
+            socialDraftText: 'Pricing is live.', onStatus() {}, presentFailure,
             opened: { artifactId: 'work', revision, title: 'Pricing', work }, canEdit: true,
         }); });
         async function click(label: string) {
@@ -555,6 +563,16 @@ describe('hosted Design editor mounted observation', () => {
                 expect(option).not.toBeNull();
                 await act(async () => option!.click());
             }
+            // With no matching mounted renderer, the real Action opens the retained Work and asks managed Chromium.
+            mountedRendererReady = false;
+            await click('Open in Social Composer');
+            await vi.waitFor(() => expect(host.querySelector('[role="alert"]')?.textContent).toContain(failureMessage));
+            expect(presentFailure).toHaveBeenCalledWith(expect.objectContaining({ code: 'design_renderer_unavailable' }), lifetime.signal);
+            expect(effects.persist).not.toHaveBeenCalled();
+            expect(openSurface).not.toHaveBeenCalled();
+
+            mountedRendererReady = true;
+            open.mockClear();
         }
         await click('Open in Social Composer');
         await act(async () => { await openSurface.mock.results[0]?.value; });
@@ -569,7 +587,7 @@ describe('hosted Design editor mounted observation', () => {
             }
             expect(effects.persist).toHaveBeenCalledTimes(3);
             expect(artifactGet).toHaveBeenCalledTimes(3);
-            expect(storageRead).not.toHaveBeenCalled();
+            expect(open).not.toHaveBeenCalled();
             return;
         }
         expect(openSurface).toHaveBeenCalledWith({ pluginId: 'happier.social', localId: 'posts' }, { compose: {
@@ -600,7 +618,7 @@ describe('hosted Design editor mounted observation', () => {
         }
         expect(effects.persist).toHaveBeenCalledTimes(hasHeadline ? 2 : 1);
         expect(artifactGet).toHaveBeenCalledTimes(1);
-        expect(storageRead).not.toHaveBeenCalled();
+        expect(open).not.toHaveBeenCalled();
         const lintScales = executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.lint)
             .map(([, request]) => typeof request === 'object' && request && 'scale' in request ? request.scale : 1);
         expect(lintScales).toEqual(hasHeadline ? [1, 2, 1] : [1]);
