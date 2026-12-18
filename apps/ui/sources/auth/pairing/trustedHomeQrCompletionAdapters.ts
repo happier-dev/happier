@@ -9,6 +9,7 @@ import {
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 
 import { completeTrustedHomeQrPairingRequest, InvalidTrustedHomeQrRequestError } from '@/auth/pairing/completeTrustedHomeQrPairingRequest';
+import type { LayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { pairingConsume, pairingStatus, type PairingCallTarget, type PairingStatus } from '@/sync/api/account/apiPairingAuth';
 import { runVisibleQrPoll, waitForQrPollOrVisibilityChange } from '@/auth/flows/qrWait';
 import { isRuntimeActive, waitForRuntimeActive } from '@/utils/runtime/isRuntimeActive';
@@ -25,6 +26,22 @@ async function withPairingRequestDeadline<T>(signal: AbortSignal, timeoutMs: num
     }
 }
 
+export function waitForPairingPresentation(presentation: LayoutPresentationSignal, signal?: AbortSignal): Promise<boolean> {
+    return new Promise(resolve => {
+        const settle = (presented: boolean) => {
+            unsubscribe();
+            signal?.removeEventListener('abort', onAbort);
+            resolve(presented);
+        };
+        const onAbort = () => settle(false);
+        const onPresentation = () => { if (presentation.get()) settle(true); };
+        const unsubscribe = presentation.subscribe(onPresentation);
+        signal?.addEventListener('abort', onAbort, { once: true });
+        if (signal?.aborted) onAbort();
+        else onPresentation();
+    });
+}
+
 /**
  * The UI's transport for the shared approver completion loop
  * (`runDirectHomeQrCompletion`): the trusted device polls, consumes and completes
@@ -34,16 +51,29 @@ async function withPairingRequestDeadline<T>(signal: AbortSignal, timeoutMs: num
  */
 export function createTrustedHomeQrCompletionAdapters(params: Readonly<{
     target: PairingCallTarget;
+    layoutPresentation?: LayoutPresentationSignal;
     onStatus?: (status: PairingStatus) => void;
     /** The Home-authority commit is starting; the caller locks its surface. */
     onCompleting?: (requestedDeviceLabel: string | null) => void;
     onRetrying?: () => void;
 }>): DirectHomeQrCompletionAdapters {
     const { target } = params;
+    let pendingPresentation = params.layoutPresentation;
+    const canPoll = () => isRuntimeActive() && (pendingPresentation?.get() ?? true);
+    const waitForPollVisibility = (signal: AbortSignal) => {
+        if (canPoll()) return undefined;
+        return (async () => {
+            while (!signal.aborted && !canPoll()) {
+                if (!isRuntimeActive()) await waitForRuntimeActive(signal);
+                else if (pendingPresentation) await waitForPairingPresentation(pendingPresentation, signal);
+            }
+        })();
+    };
     return {
         now: Date.now,
-        waitForPollVisibility: signal => isRuntimeActive() ? undefined : waitForRuntimeActive(signal),
+        waitForPollVisibility,
         poll: async ({ pairId, signal, timeoutMs }) => {
+            if (!canPoll()) return null;
             const result = await runVisibleQrPoll(
                 requestSignal => pairingStatus({ pairId }, target, { signal: requestSignal }), Date.now() + timeoutMs, signal);
             if (!result) return null;
@@ -62,6 +92,8 @@ export function createTrustedHomeQrCompletionAdapters(params: Readonly<{
                 : { ok: false };
         },
         complete: async ({ context, requestedDeviceLabel, requesterPublicKey, signal }) => {
+            // From here the admitted Home commit, including a retry of its reply, owns settlement.
+            pendingPresentation = undefined;
             params.onCompleting?.(requestedDeviceLabel);
             try {
                 return await completeTrustedHomeQrPairingRequest({

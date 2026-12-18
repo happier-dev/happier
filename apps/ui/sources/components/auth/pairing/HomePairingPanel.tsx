@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { View, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HAPPIER_PAGE_METRICS, HappierPressable, happierPageTextMetrics, useHappierCopyFeedback } from '@happier-dev/plugin-ui/presentation';
@@ -137,6 +138,7 @@ export const HomePairingPanel = React.memo(function HomePairingPanel(props: Read
 }>) {
     const { theme } = useUnistyles();
     const auth = useAuth();
+    const presented = useLayoutPresentationActive();
     const prefix = props.testIDPrefix;
     const writeClipboard = useClipboardWrite(props.targetProfileId ?? undefined);
     // Focused-Home authentication is only an admission hint. A retained Home's actual
@@ -162,16 +164,16 @@ export const HomePairingPanel = React.memo(function HomePairingPanel(props: Read
         await startPairing();
     }, [startPairing]);
 
-    // The code lives while the panel is on screen: it is made when the panel mounts (and again when
-    // its target Home changes), and `usePairingSession` cancels it when the panel unmounts.
+    const startOnPresent = React.useEffectEvent(() => {
+        if (!stopped && presentation.phase === 'generating') void start();
+    });
     React.useEffect(() => {
-        if (!canRequestPairing) return;
-        void start();
-    }, [canRequestPairing, start]);
+        if (canRequestPairing && presented) startOnPresent();
+    }, [canRequestPairing, presented, startPairing]);
 
     // "New code in m:ss" is a promise: when the code runs out, the next one is made while the panel
     // stays open. Once per expired code, so a failure to make one ends in the failed state, not a loop.
-    const expiredPairId = presentation.phase === 'expired' && isRenewableExpiry(presentation.context.expiresAtMs)
+    const expiredPairId = presented && presentation.phase === 'expired' && isRenewableExpiry(presentation.context.expiresAtMs)
         ? presentation.context.pairId
         : null;
     React.useEffect(() => {

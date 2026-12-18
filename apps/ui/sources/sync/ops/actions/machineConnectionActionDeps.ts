@@ -57,7 +57,7 @@ import { createPersonalHomeCreateAction, type PersonalHomeSshDraftSecrets } from
 
 /** Mounted presentation and lifecycle custody, never Action operands or results. */
 export type UiHomePairingDelivery = Pick<Parameters<typeof startPairingForHome>[0],
-    'isCurrent' | 'onStatus' | 'onCompleting' | 'onRetrying'> & Readonly<{
+    'isCurrent' | 'layoutPresentation' | 'onStatus' | 'onCompleting' | 'onRetrying'> & Readonly<{
     onResult: (result: StartPairingForHomeResult) => void;
 }>;
 
@@ -271,6 +271,7 @@ export function createMachineConnectionActionDeps(options: Readonly<{ runner?: S
                 const started = await startPairingForHome({ targetProfileId: account.serverId,
                     signal: context.signal ?? new AbortController().signal,
                     isCurrent: () => account.accountLifetime.isCurrent() && (delivery?.isCurrent?.() ?? true),
+                    layoutPresentation: delivery?.layoutPresentation,
                     onStatus: delivery?.onStatus, onCompleting: delivery?.onCompleting, onRetrying: delivery?.onRetrying });
                 if (started.kind === 'started' && !account.accountLifetime.isCurrent()) await started.cancel();
                 account.assertCurrent();

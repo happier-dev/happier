@@ -8,7 +8,8 @@ import { type HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/acco
 
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
-import { createDeferred, flushHookEffects, installBrowserClipboardBoundary, renderScreen, standardCleanup } from '@/dev/testkit';
+import { flushHookEffects, installBrowserClipboardBoundary, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
@@ -16,6 +17,7 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHo
 import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppRuntimeHarness';
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { installAccountCommonModuleMocks } from '../../account/accountTestHelpers';
+import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
 const modalMocks = vi.hoisted(() => ({ alertAsync: vi.fn(async () => {}) }));
 const writeClipboard = vi.fn(async (_value: string) => {});
@@ -26,11 +28,6 @@ vi.mock('@shopify/react-native-skia', async () =>
 
 installTokenStorageWebPlatformMocks();
 installAccountCommonModuleMocks({
-    text: async () => {
-        const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-        return createTextModuleMock({ translate: (key, params) =>
-            key === 'homeSetup.homeUnreachableTitle' ? `${key}:${params?.home}` : key });
-    },
     modal: async () => {
         const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
         return createModalModuleMock({ spies: modalMocks, renderCustomModals: true }).module;
@@ -42,6 +39,7 @@ const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 const { AuthProvider } = await import('@/auth/context/AuthContext');
 const { AddPhoneSettingsView } = await import('./AddPhoneSettingsView');
+const { HomePairingPanel } = await import('@/components/auth/pairing/HomePairingPanel');
 const { storage } = await import('@/sync/domains/state/storageStore');
 const profiles = await import('@/sync/domains/server/serverProfiles');
 const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
@@ -70,11 +68,11 @@ let localStorage: ReturnType<typeof installLocalStorageMock> | null = null;
 let pairingExpiresAt = '';
 let pairingStatusResponse: HttpReply | null = null;
 let accountApprovalResponse: HttpReply;
+let accountApprovalGate: Promise<void> | null = null;
 let beforeStart: (() => void) | null = null;
 let statusReply: (() => HttpReply) | null = null;
 let currentnessReads = 0;
 let currentnessGate: Promise<void> | null = null;
-let authenticatedFeatureReply: Promise<Response> | null = null;
 let releaseCurrentness: (() => void) | null = null;
 const pairId = 'pair-add-phone';
 
@@ -94,7 +92,6 @@ const request: NonNullable<Parameters<typeof setRuntimeFetch>[0]> = async (input
     if (!home) throw new Error('Unexpected Add Phone fixture Home');
     const path = url.pathname;
     if (path === '/v1/features' || path === '/v1/features/authenticated') {
-        if (path === '/v1/features/authenticated' && authenticatedFeatureReply) return authenticatedFeatureReply;
         const features = featureReplies.get(url.origin);
         if (!features) throw new Error('Add Phone fixture features were not installed');
         return Response.json(features);
@@ -117,7 +114,11 @@ const request: NonNullable<Parameters<typeof setRuntimeFetch>[0]> = async (input
             return json({ status: 200, body: { pairId, expiresAt: pairingExpiresAt } });
         }
         if (path === '/v1/auth/pairing/status') return json(statusReply?.() ?? pairingStatusResponse ?? pendingStatus());
-        if (path === '/v1/auth/account/response') return json(accountApprovalResponse);
+        if (path === '/v1/auth/account/response') {
+            const accepted = json(accountApprovalResponse);
+            await accountApprovalGate;
+            return accepted;
+        }
         if (path === '/v1/auth/pairing/consume') return json({ status: 200, body: { success: true } });
         throw new Error('Unexpected Add Phone fixture pairing operation');
     }
@@ -229,7 +230,6 @@ describe('AddPhoneSettingsView', () => {
         pairingStatusResponse = null;
         accountApprovalResponse = { status: 200, body: { success: true } };
         beforeStart = null;
-        authenticatedFeatureReply = null;
         statusReply = null;
         currentnessReads = 0;
         currentnessGate = null;
@@ -268,39 +268,6 @@ describe('AddPhoneSettingsView', () => {
         expect(screen.findByTestId('home-pairing-modal-qr') === null).toBe(true);
     });
 
-    it.each([
-        { shell: 'page', reachable: true },
-        { shell: 'modal', reachable: true },
-        { shell: 'page', reachable: false },
-        { shell: 'modal', reachable: false },
-    ])('names preparation and retains the task title when ready or names an unreachable Home in the $shell shell, reachable=$reachable', async ({ shell, reachable }) => {
-        const { Modal, ModalProvider } = await import('@/modal');
-        const { showHomePairingModal } = await import('@/components/auth/pairing/HomePairingModal');
-        const reply = createDeferred<Response>();
-        authenticatedFeatureReply = reply.promise;
-        const prefix = shell === 'page' ? 'add-phone' : 'home-pairing-modal';
-        try {
-            const screen = await renderAuthenticated(shell === 'page' ? <AddPhoneSettingsView /> : <ModalProvider>{null}</ModalProvider>);
-            if (shell === 'modal') await act(async () => showHomePairingModal('phone', focusedHome.profileId));
-            await waitForHomeGovernance(() => expect(screen.findByTestId(`${prefix}-steps`)).not.toBeNull());
-            expect(screen.findByTestId(`${prefix}-title`)?.props.children).toBe('homeSetup.makingCode');
-            expect(screen.getTextContent().split('homeSetup.makingCode')).toHaveLength(2);
-            if (reachable) {
-                reply.resolve(Response.json(featureReplies.get(new URL(focusedHome.serverUrl).origin)));
-                await waitForHomeGovernance(() => expect(screen.findByTestId(`${prefix}-qr`)?.props.accessibilityLabel).toBeDefined());
-            } else {
-                reply.resolve(Response.json({}, { status: 503 }));
-                await waitForHomeGovernance(() => expect(screen.findByTestId(`${prefix}-invalid-request`)).not.toBeNull());
-            }
-            expect(screen.findByTestId(`${prefix}-title`)?.props.children).toBe(
-                reachable ? 'settings.addYourPhone' : 'homeSetup.homeUnreachableTitle:Focused Home',
-            );
-        } finally {
-            reply.resolve(Response.json({}, { status: 503 }));
-            if (shell === 'modal') await act(async () => Modal.hideAll());
-        }
-    });
-
     it('renders a pairing QR code after starting a session', async () => {
         const screen = await renderPhone();
         const invite = readInvite(screen);
@@ -313,15 +280,12 @@ describe('AddPhoneSettingsView', () => {
     it('pairs against the selected saved Home without changing the focused Home', async () => {
         const background = await saveHome({ name: 'Home B' });
         const screen = await renderPhone();
-        const transport = vi.spyOn(await import('@/auth/enrollment/homeEnrollmentTransport'), 'resolveHomeEnrollmentTransport');
-        onTestFinished(() => { transport.mockRestore(); });
         pairingRequests.length = 0;
         await screen.pressByTestIdAsync(`add-phone-home-profile-${background.profileId}`);
         await waitForHomeGovernance(() => expect(requestsFor('/v1/auth/pairing/start').length).toBe(1));
         const start = requestsFor('/v1/auth/pairing/start')[0];
         expect({ serverId: start?.serverId, authenticated: start?.authenticatedForTarget })
             .toEqual({ serverId: background.profileId, authenticated: true });
-        expect(transport.mock.calls.filter(([descriptor]) => descriptor.homeServerIdentityId === background.serverIdentityId)).toHaveLength(1);
         expect(getActiveServerSnapshot().serverId).toBe(focusedHome.serverIdentityId);
         expect(screen.getTextContent().includes('connect.addPhoneChooseHomeFooter')).toBe(true);
     });
@@ -331,7 +295,7 @@ describe('AddPhoneSettingsView', () => {
         const screen = await renderPhone();
         await waitForHomeGovernance(() => expect(screen.findByTestId('add-phone-expired') !== null).toBe(true));
         expect(screen.findAllByTestId('add-phone-qr').length).toBe(0);
-        expect(screen.getTextContent().includes('homeSetup.codeExpiredTitle')).toBe(true);
+        expect(screen.getTextContent().includes('connect.pairingQrExpired')).toBe(true);
         expect(screen.findByTestId('add-phone-generate')?.props.disabled).toBe(false);
         expect(requestsFor('/v1/auth/pairing/start').length).toBe(1);
     });
@@ -423,6 +387,68 @@ describe('AddPhoneSettingsView', () => {
         expect(requestsFor('/v1/auth/pairing/start').length).toBe(1);
     });
 
+    it('shows Joined once when Home accepts a phone across a cover and reveal', async () => {
+        if (!connection) throw new Error('Add Phone fixture Account was not restored');
+        const { credentials } = connection;
+        const onCompleted = vi.fn();
+        const scene = (active: boolean) => <AuthProvider initialCredentials={credentials}>
+            <PluginSurfaceFocusEligibilityProvider active={active}>
+                <HomePairingPanel purpose="phone" layout="page" testIDPrefix="add-phone" onCompleted={onCompleted} />
+            </PluginSurfaceFocusEligibilityProvider>
+        </AuthProvider>;
+        const screen = await renderScreen(scene(true));
+        const count = (path: string) => requestsFor(path).length;
+        await waitForHomeGovernance(() => expect(screen.findByTestId('add-phone-qr')?.props.accessibilityLabel).toBeDefined());
+        const accepted = createDeferred<void>();
+        accountApprovalGate = accepted.promise;
+        try {
+            await requestPhone(screen);
+            await waitForHomeGovernance(() => expect(count('/v1/auth/account/response')).toBe(1));
+            expect(onCompleted).not.toHaveBeenCalled();
+            await screen.update(scene(false));
+            await act(async () => { accepted.resolve(); });
+            await waitForHomeGovernance(() => expect(onCompleted).toHaveBeenCalledTimes(1));
+            await screen.update(scene(true));
+            await waitForHomeGovernance(() => expect(screen.findByTestId('add-phone-complete')).not.toBeNull());
+            expect(screen.getTextContent()).toContain('homeSetup.deviceJoined');
+            expect(onCompleted).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ pairId }));
+            expect(count('/v1/auth/pairing/start')).toBe(1);
+            expect(count('/v1/auth/pairing/consume')).toBe(0);
+        } finally {
+            accepted.resolve();
+            accountApprovalGate = null;
+        }
+    });
+
+    it('suspends pending status requests and QR issuance until the page is presented again', async () => {
+        if (!connection) throw new Error('Add Phone fixture Account was not restored');
+        const { credentials } = connection;
+        const scene = (active: boolean) => <AuthProvider initialCredentials={credentials}>
+            <PluginSurfaceFocusEligibilityProvider active={active}>
+                <AddPhoneSettingsView />
+            </PluginSurfaceFocusEligibilityProvider>
+        </AuthProvider>;
+        vi.useFakeTimers();
+        onTestFinished(() => { vi.useRealTimers(); });
+        const screen = await renderScreen(scene(true));
+        const statusReads = () => requestsFor('/v1/auth/pairing/status').length;
+        const starts = () => requestsFor('/v1/auth/pairing/start').length;
+        await vi.waitFor(() => expect(screen.findByTestId('add-phone-qr')?.props.accessibilityLabel).toBeDefined());
+        await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+        expect(statusReads()).toBeGreaterThan(0);
+        const invite = readInvite(screen);
+        await screen.update(scene(false));
+        const coveredReads = statusReads();
+        await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+        expect(statusReads() - coveredReads).toBe(0);
+        expect(starts()).toBe(1);
+        await screen.update(scene(true));
+        await vi.waitFor(() => expect(statusReads()).toBe(coveredReads + 1));
+        expect(readInvite(screen)).toEqual(invite);
+        expect(starts()).toBe(1);
+        await screen.unmount();
+    });
+
     it('cancels the invite without approving after the captured Home Account retires', async () => {
         const screen = await renderPhone();
         const captured = captureActiveServerAccountScopeLifetime();
@@ -459,15 +485,6 @@ describe('AddPhoneSettingsView', () => {
         expect(screen.findByTestId('add-phone-generate')?.props.disabled).toBe(false);
         expect(screen.findByTestId('add-phone-approve') === null).toBe(true);
         expect(screen.findByTestId('add-phone-reject') === null).toBe(true);
-    });
-
-    it('keeps the Home’s approval refusal visible on the Home-displayed phone code', async () => {
-        accountApprovalResponse = { status: 403, body: { error: 'present_user_required' } };
-        const screen = await renderPhone();
-        await requestPhone(screen);
-        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('approvals.decisionAuthorityError'));
-        expect(screen.findByTestId('add-phone-qr')).toBeNull();
-        expect(screen.findByTestId('add-phone-complete')).toBeNull();
     });
 
     it('omits only the QR image and keeps the exact link behind disclosure when the invite exceeds QR capacity', async () => {

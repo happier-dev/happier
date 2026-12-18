@@ -3,6 +3,7 @@ import { PresentUserApprovalRequiredError } from '@happier-dev/cli-common/homeEn
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { StartPairingForHomeResult, StartedHomePairing, HomePairingFailureCause } from '@/auth/pairing/startPairingForHome';
+import { useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import type { PairingCallTarget, PairingStatus } from '@/sync/api/account/apiPairingAuth';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 
@@ -52,6 +53,7 @@ export function usePairingSession(params: Readonly<{
     startPairing: () => Promise<StartPairingResult>; cancelPairing: () => Promise<CancelPairingResult>; clearSession: () => void;
 }> {
     const { enabled, isAuthenticated } = params;
+    const layoutPresentation = useLayoutPresentationSignal();
     const targetProfileId = params.targetProfileId?.trim() || null;
     const [status, setStatus] = React.useState<PairingStatus | null>(null);
     const [deepLink, setDeepLink] = React.useState<string | null>(null);
@@ -90,6 +92,7 @@ export function usePairingSession(params: Readonly<{
 
     const startPairing = React.useCallback(async (): Promise<StartPairingResult> => {
         if (!enabled || !isAuthenticated) return { ok: false, status: 401 };
+        if (!layoutPresentation.get()) return { ok: false, status: 409 };
         if (isStartingRef.current) return { ok: false, status: 409 };
         const generation = ++generationRef.current;
         // Retain the launching consumer's Account scope without making callback identity restart a QR.
@@ -112,7 +115,7 @@ export function usePairingSession(params: Readonly<{
             const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
             if (!isCurrent()) return { ok: false, status: 409 };
             const execute = createFrontDoorActionExecute(undefined, { homePairingDelivery: {
-                isCurrent, onResult: (result) => { delivered.current = result; },
+                isCurrent, layoutPresentation, onResult: (result) => { delivered.current = result; },
                 onStatus: (status) => { if (isCurrent()) setStatus(status); },
                 onCompleting: (requestedDeviceLabel) => {
                     completing = true;
@@ -171,7 +174,7 @@ export function usePairingSession(params: Readonly<{
             if (startingAbortRef.current === startingAbort) startingAbortRef.current = null;
             if (isCurrent()) { isStartingRef.current = false; setIsStarting(false); }
         }
-    }, [enabled, isAuthenticated, resetPresentation, targetProfileId]);
+    }, [enabled, isAuthenticated, layoutPresentation, resetPresentation, targetProfileId]);
 
     const cancelPairing = React.useCallback(async (): Promise<CancelPairingResult> => {
         const active = activeRef.current;

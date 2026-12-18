@@ -2,7 +2,8 @@ import { startDirectHomeQrLifecycle, type DirectHomeQrStartResult } from '@happi
 import { resolveHomeEnrollmentTransport, type HomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollmentTransport';
 import { buildRenderableHomeQrInviteDeepLink } from '@/auth/pairing/pairingUrl';
 import { createPairingSecret } from '@/auth/pairing/pairingSecret';
-import { createTrustedHomeQrCompletionAdapters } from '@/auth/pairing/trustedHomeQrCompletionAdapters';
+import { createTrustedHomeQrCompletionAdapters, waitForPairingPresentation } from '@/auth/pairing/trustedHomeQrCompletionAdapters';
+import type { LayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { decodeBase64 } from '@/encryption/base64';
 import { pairingStart, type PairingCallTarget, type PairingStatus } from '@/sync/api/account/apiPairingAuth';
@@ -21,6 +22,7 @@ export async function startPairingForHome(params: Readonly<{
     targetProfileId?: string | null;
     signal: AbortSignal;
     isCurrent?: () => boolean;
+    layoutPresentation?: LayoutPresentationSignal;
     onStatus?: (status: PairingStatus) => void;
     onCompleting?: (label: string | null) => void;
     onRetrying?: () => void;
@@ -70,11 +72,14 @@ export async function startPairingForHome(params: Readonly<{
         const started = await startDirectHomeQrLifecycle({ features: authenticatedSnapshot.features, descriptor, signal: params.signal, adapters: {
             randomBytes: async () => decodeBase64((await createPairingSecret()).secret, 'base64url'),
             start: async ({ signal, ...body }) => {
+                if (params.layoutPresentation && !params.layoutPresentation.get()) {
+                    if (!(await waitForPairingPresentation(params.layoutPresentation, signal))) return { ok: false, status: 409 };
+                }
                 const result = await pairingStart(body, immutableTarget, { signal });
                 return result.ok ? { ok: true, pairId: result.data.pairId, expiresAt: result.data.expiresAt } : { ok: false, status: result.status };
             },
             buildRenderableInvite: (invite) => buildRenderableHomeQrInviteDeepLink({ invite }),
-            ...createTrustedHomeQrCompletionAdapters({ target: immutableTarget, onStatus: params.onStatus, onCompleting: params.onCompleting, onRetrying: params.onRetrying }),
+            ...createTrustedHomeQrCompletionAdapters({ target: immutableTarget, layoutPresentation: params.layoutPresentation, onStatus: params.onStatus, onCompleting: params.onCompleting, onRetrying: params.onRetrying }),
         } });
         ownedTransport = undefined;
         if (!isCurrent()) { if (started.kind === 'started') await started.cancel(); return { kind: 'cancelled' }; }
