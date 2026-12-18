@@ -49,6 +49,8 @@ export async function sealArtifactRecipientKeyEnvelopesV1(params: Parameters<typ
   const prepared: ArtifactRecipientKeyEnvelopeInputV1[] = [];
   for (const row of params.recipients) {
     if (row.contentKey.status === 'unavailable' && !row.signedXWingRecipient) continue;
+    // A row that owes no envelope emits nothing. Missing or inconsistent proofs are detected when it next owes one.
+    if (!params.replaceExisting && !isResourceRecipientEnvelopeOwedV1(row, { provenance: !!params.provenanceDataKey })) continue;
     if (!params.homeId || !row.signedXWingRecipient || !row.recipientEd25519Pk) {
       throw new AccountRecipientKeyUnavailableError('encryption_setup_required');
     }
@@ -56,7 +58,6 @@ export async function sealArtifactRecipientKeyEnvelopesV1(params: Parameters<typ
     if (!recipient || recipient.bindingFingerprint !== row.contentPublicKeyFingerprint) {
       throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
     }
-    if (!params.replaceExisting && !isResourceRecipientEnvelopeOwedV1(row, { provenance: !!params.provenanceDataKey })) continue;
     const seal = (dataKey: Uint8Array, purpose: 'artifact' | 'account-notice' | 'artifact-provenance') =>
       sealAccountRecipientDataKey({ dataKey, purpose, randomBytes: params.randomBytes, recipient: { kind: 'other', recipient } });
     const current = !params.replaceExisting && row.recipientContentPublicKeyFingerprint === recipient.bindingFingerprint;

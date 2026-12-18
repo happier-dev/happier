@@ -266,6 +266,8 @@ export async function sealResourceRecipientKeyEnvelopesV1(params: Readonly<{
   const prepared: ResourceRecipientKeyEnvelopeInputV1[] = [];
   for (const row of params.recipients) {
     if (row.contentKey.status === 'unavailable' && !row.signedXWingRecipient) continue;
+    // A row that owes no envelope emits nothing. Missing or inconsistent proofs are detected when it next owes one.
+    if (!params.replaceExisting && !isResourceRecipientEnvelopeOwedV1(row)) continue;
     if (!row.signedXWingRecipient || !row.recipientEd25519Pk || !params.homeId) {
       throw new AccountRecipientKeyUnavailableError('encryption_setup_required');
     }
@@ -273,7 +275,6 @@ export async function sealResourceRecipientKeyEnvelopesV1(params: Readonly<{
     if (!recipient || recipient.bindingFingerprint !== row.contentPublicKeyFingerprint) {
       throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
     }
-    if (!params.replaceExisting && !isResourceRecipientEnvelopeOwedV1(row)) continue;
     prepared.push(await sealAccountRecipientDataKey({
       dataKey: params.dataKey, purpose: params.purpose, randomBytes: params.randomBytes, recipient: { kind: 'other', recipient },
     }));
