@@ -387,7 +387,7 @@ export async function insertLayout1SessionRowInTx(
     let machineAccessBindingCommittedFor: string | undefined;
     if (!managedBirth && signedOwnedMachineId) {
         const binding = await createSessionMachineAccessKeyInTx(tx, {
-            accountId: prepared.accountId, sessionId: session.id, machineId: signedOwnedMachineId, data: randomUUID(),
+            newbornSession: session, machineId: signedOwnedMachineId, data: randomUUID(),
         });
         if (binding.ok || binding.reason === 'already-exists') machineAccessBindingCommittedFor = signedOwnedMachineId;
     }

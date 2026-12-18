@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import tweetnacl from "tweetnacl";
 import {
@@ -5,6 +6,11 @@ import {
     signAccountContentKeyBindingV1,
     V2SessionByIdResponseSchema,
 } from "@happier-dev/protocol";
+import { signMachineInstallationProof } from "@happier-dev/protocol/machines/identity/installationIdentity";
+import {
+    buildManagedSessionBirthProofPayloadV1,
+    MANAGED_SESSION_BIRTH_HEADER_V1,
+} from "@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1";
 import { SESSION_BIRTH_LAUNCH_WITNESS_HEADER_V1 } from "@happier-dev/protocol/sessions/creation/sessionBirthLaunchWitnessV1";
 
 import { db } from "@/storage/db";
@@ -109,6 +115,89 @@ describe("POST /v1/sessions birth SQL cost breakdown & optimization contracts (S
             select: { id: true },
         });
     }
+
+    it("commits an owned Machine binding on signed E2EE birth without reading the newborn Session or owned grants", async () => {
+        const account = await createE2eeAccount();
+        const keys = tweetnacl.sign.keyPair();
+        const machineId = randomUUID();
+        const installationId = randomUUID();
+        await db.machine.create({ data: {
+            id: machineId,
+            accountId: account.id,
+            installationId,
+            installationPublicKey: Buffer.from(keys.publicKey),
+            metadata: ENCRYPTED_OWNER_METADATA.c,
+            dataEncryptionKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({
+                purpose: "machine",
+                suite: "legacy",
+                dataKey: tweetnacl.randomBytes(32),
+                recipientPublicKey: account.contentPublicKey,
+                randomBytes: (length) => tweetnacl.randomBytes(length),
+            })),
+        } });
+        const ownerEnvelope = createSessionDataKeyEnvelope(account.contentPublicKey);
+        const body = {
+            tag: "sqlcost-signed-e2ee-birth",
+            metadataLayoutVersion: 1,
+            sharedMetadata: { ciphertext: "encrypted-shared-meta" },
+            ownerMetadata: ENCRYPTED_OWNER_METADATA,
+            agentState: null,
+            dataEncryptionKey: ownerEnvelope,
+            encryptionMode: "e2ee",
+        } as const;
+        const proof = signMachineInstallationProof({
+            privateKey: keys.secretKey,
+            payload: buildManagedSessionBirthProofPayloadV1({ accountId: account.id, machineId, installationId, body }),
+        });
+        await inReadSnapshot((tx) => tx.account.findUniqueOrThrow({ where: { id: account.id }, select: { id: true } }));
+
+        await withAuthenticatedTestApp(registerSessionCreateOrLoadRoute, async (app) => {
+            const post = (signed = true) => app.inject({
+                method: "POST",
+                url: "/v1/sessions",
+                headers: {
+                    "content-type": "application/json",
+                    "x-test-user-id": account.id,
+                    "x-happier-account-stored-content-protocol": "4",
+                    ...(signed ? { [MANAGED_SESSION_BIRTH_HEADER_V1]: JSON.stringify({ machineId, proof }) } : {}),
+                },
+                payload: signed ? body : { ...body, tag: "sqlcost-unsigned-e2ee-birth" },
+            });
+            const control = await captureSqlTelemetry(() => post(false));
+            expect(control.result.statusCode, control.result.body).toBe(200);
+            expect(V2SessionByIdResponseSchema.parse(control.result.json()).created).toBe(true);
+            const birth = await captureSqlTelemetry(post);
+            expect(birth.result.statusCode, birth.result.body).toBe(200);
+            const created = V2SessionByIdResponseSchema.parse(birth.result.json());
+            expect(created.created).toBe(true);
+            expect(created.session.dataEncryptionKey).toBe(ownerEnvelope);
+            expect(birth.result.json()).toMatchObject({ machineAccessBindingCommittedFor: machineId });
+            const binding = { accountId: account.id, machineId, sessionId: created.session.id };
+            const readBinding = () => db.accessKey.findUniqueOrThrow({
+                where: { accountId_machineId_sessionId: binding },
+                select: { data: true, dataVersion: true },
+            });
+            const accessKey = await readBinding();
+            expect(accessKey.dataVersion).toBe(1);
+
+            const rejoin = await post();
+            expect(rejoin.statusCode, rejoin.body).toBe(200);
+            expect(V2SessionByIdResponseSchema.parse(rejoin.json())).toMatchObject({
+                created: false, session: { id: created.session.id, dataEncryptionKey: ownerEnvelope },
+            });
+            expect(rejoin.json()).not.toHaveProperty("machineAccessBindingCommittedFor");
+            expect(await readBinding()).toEqual(accessKey);
+            expect(await db.accessKey.count({ where: { accountId: account.id, machineId } })).toBe(1);
+
+            console.info("SESSION_CREATE_SIGNED_E2EE_SQL", JSON.stringify(birth.summary));
+            const fingerprints = birth.summary?.sqlFingerprints;
+            const controlSessionReads = countTableVerb(control.summary?.sqlFingerprints, "SELECT", "Session");
+            expect(countTableVerb(fingerprints, "INSERT", "AccessKey")).toBe(1);
+            expect(controlSessionReads).toBeGreaterThan(0);
+            expect.soft(countTableVerb(fingerprints, "SELECT", "Session")).toBe(controlSessionReads);
+            expect.soft(countTableVerb(fingerprints, "SELECT", "MachineGrant")).toBe(0);
+        });
+    });
 
     it("keeps fresh private plain & E2EE POST /v1/sessions free of post-insert Session re-reads and redundant audience scans", async () => {
         const plainAccount = await createPlainAccount();

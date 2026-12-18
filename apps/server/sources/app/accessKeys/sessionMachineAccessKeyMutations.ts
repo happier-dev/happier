@@ -2,7 +2,12 @@ import { MachineAccessRoleV1Schema, type MachineAdmission, type SocketRpcMachine
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
 import { decodeMachineStoredContent, withMachineContentSelect } from '@/storage/sessionMachineStoredContent';
 import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGuards";
-import { buildMachineAdmissionFactsSelect, resolveMachineAdmissionFromFactsInTx, type MachineAdmissionFacts } from "@/app/machines/machineAccess";
+import {
+    buildMachineAdmissionFactsSelect,
+    readMachineAdmissionFactsInTx,
+    resolveMachineAdmissionFromFactsInTx,
+    type MachineAdmissionFacts,
+} from "@/app/machines/machineAccess";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { isPrismaErrorCode } from "@/storage/db";
 import { TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
@@ -101,6 +106,15 @@ export async function readSessionMachineBindingAdmissionInTx(
         ]);
         return { session, machine };
     })();
+    return resolveSessionMachineBindingAdmissionFromFactsInTx(tx, binding, facts, retainedAccessKeyFacts);
+}
+
+async function resolveSessionMachineBindingAdmissionFromFactsInTx(
+    tx: Tx,
+    binding: Parameters<typeof readSessionMachineBindingAdmissionInTx>[1],
+    facts: SessionMachineBindingFacts,
+    retainedAccessKeyFacts?: SessionMachineBindingFacts,
+): Promise<SessionMachineBindingAdmission> {
     if (facts.session?.accountId !== binding.accountId) return { state: "missing" };
     // Finite Workflow work keeps its admitted assignment. The Run owner settles
     // that authority; ordinary Sessions still use current Machine admission.
@@ -232,16 +246,31 @@ export async function readMachineAccessKeySessionBindingsByMachineInTx(
     return bindings;
 }
 
-export async function createSessionMachineAccessKeyInTx(
-    tx: Tx,
-    params: SessionMachineAccessKeyBinding & Readonly<{
-        data: string;
+type CreateSessionMachineAccessKeyParams = Readonly<{ data: string }> & (
+    | (SessionMachineAccessKeyBinding & Readonly<{
+        newbornSession?: never;
         /** Already-admitted finite work retains its captured Machine grant. */
         admittedMachineInstallationId?: string;
         machineEnvelope?: Uint8Array;
-    }>,
+    }>)
+    | Readonly<{
+        machineId: string;
+        /** The row returned by the Session INSERT in this transaction. */
+        newbornSession: NonNullable<SessionMachineBindingFacts["session"]> & Readonly<{ id: string }>;
+        admittedMachineInstallationId?: never;
+        machineEnvelope?: never;
+    }>
+);
+
+export async function createSessionMachineAccessKeyInTx(
+    tx: Tx,
+    params: CreateSessionMachineAccessKeyParams,
 ): Promise<CreateSessionMachineAccessKeyResult> {
-    const binding: SessionMachineAccessKeyBinding = {
+    const binding: SessionMachineAccessKeyBinding = params.newbornSession ? {
+        accountId: params.newbornSession.accountId,
+        machineId: params.machineId,
+        sessionId: params.newbornSession.id,
+    } : {
         accountId: params.accountId,
         machineId: params.machineId,
         sessionId: params.sessionId,
@@ -249,16 +278,27 @@ export async function createSessionMachineAccessKeyInTx(
 
     await acquireBindingMutationAccountsInTx(tx, binding);
 
-    const available = params.admittedMachineInstallationId === undefined
-        ? await readSessionMachineBindingStateInTx(tx, binding) === 'available'
-        : await (async () => {
-            const [session, machine] = await Promise.all([
-                tx.session.findFirst({ where: { id: binding.sessionId, accountId: binding.accountId }, select: { id: true } }),
-                tx.machine.findUnique({ where: { id: binding.machineId }, select: { installationId: true, revokedAt: true, replacedByMachineId: true } }),
-            ]);
-            return session !== null && machine?.installationId === params.admittedMachineInstallationId
-                && classifyMachineAvailabilityState(machine) === 'available';
-        })();
+    let available: boolean;
+    if (params.newbornSession) {
+        const machine = await readMachineAdmissionFactsInTx(tx, {
+            actorAccountId: binding.accountId,
+            machineId: binding.machineId,
+        });
+        const admission = await resolveSessionMachineBindingAdmissionFromFactsInTx(tx, binding, {
+            session: params.newbornSession,
+            machine,
+        });
+        available = admission.state === 'available';
+    } else if (params.admittedMachineInstallationId === undefined) {
+        available = await readSessionMachineBindingStateInTx(tx, binding) === 'available';
+    } else {
+        const [session, machine] = await Promise.all([
+            tx.session.findFirst({ where: { id: binding.sessionId, accountId: binding.accountId }, select: { id: true } }),
+            tx.machine.findUnique({ where: { id: binding.machineId }, select: { installationId: true, revokedAt: true, replacedByMachineId: true } }),
+        ]);
+        available = session !== null && machine?.installationId === params.admittedMachineInstallationId
+            && classifyMachineAvailabilityState(machine) === 'available';
+    }
     if (!available) {
         return { ok: false, reason: "binding-not-found" };
     }
