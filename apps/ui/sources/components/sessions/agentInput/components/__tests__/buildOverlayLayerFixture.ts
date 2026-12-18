@@ -23,7 +23,6 @@ function buildDefaultOverlayLayerFixture(): AgentInputOverlayLayerProps {
     const sharedRef = noopRef();
     return {
         overlayAnchorRef: sharedRef,
-        screenWidth: 800,
 
         showPermissionPopover: false,
         permissionPopoverAnchor: 'chip',
