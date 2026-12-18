@@ -1525,6 +1525,8 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     }, [explicitRunId, latestRunId, props.debugRun, props.testRunId, sourceRuns?.recent]);
     const [pickedRunId, setPickedRunId] = React.useState<string | null>(null);
     const stepIoRunId = runChoices.some(run => run.id === pickedRunId) ? pickedRunId : explicitRunId ?? latestRunId;
+    const inspectedRunTitle = runChoices.find(run => run.id === stepIoRunId)?.title
+        ?? (stepIoRunId !== null && stepIoRunId === latestRunId ? t('workflows.run.stepIo.lastRun') : undefined);
     const inspectedRun = useWorkflowEditorRun(
         settingsPopoverShown || canvasShown || props.testRunId != null ? stepIoRunId : null,
         props.accountLifetime,
@@ -1746,6 +1748,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                 ...(props.onBlockRemoved === undefined ? {} : { onBlockRemoved: props.onBlockRemoved }),
                 result: canvasResult,
                 runId: stepIoRunId,
+                ...(inspectedRunTitle === undefined ? {} : { runTitle: inspectedRunTitle }),
                 runDefinition,
                 runFrozenChildren: inspectedRun.detail?.acceptedContext?.frozenChildren,
                 runScope: inspectedRun.lifetime?.scope,

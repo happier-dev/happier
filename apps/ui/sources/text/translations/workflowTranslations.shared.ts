@@ -453,6 +453,7 @@ export const en = {
         zoomOut: "Zoom out",
         fit: "Fit",
         zoom: ({ percent }: { percent: number }) => `${percent}%`,
+        runProvenance: ({ run }: { run: string }) => `Step status · ${run}`,
         retryCount: ({ count }: { count: number }) => `Retry ×${count}`,
         moveHere: "Move here",
         inputs: "Inputs",

@@ -125,6 +125,7 @@ type Props = Readonly<{
   result: React.ReactNode;
   /** The Run the canvas shows state for: the editor's one inspected-Run answer. */
   runId: string | null;
+  runTitle?: string;
   runDefinition?: WorkflowDefinitionV1 | null;
   runFrozenChildren?: Readonly<Record<string, WorkflowDefinitionV1>> | undefined;
   runScope?: Parameters<typeof useWorkflowCanvasRunStates>[0]['scope'];
@@ -593,6 +594,14 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
               onPress={fit}
             />
           </View>
+          {props.runTitle === undefined || !editable || (runStates?.size ?? 0) === 0 ? null : (
+            <>
+              <View style={styles.pillDivider} />
+              <Text testID={`${testIDPrefix}-run-provenance`} style={styles.stepEngine}>
+                {t('workflows.canvas.runProvenance', { run: props.runTitle })}
+              </Text>
+            </>
+          )}
         </GlassSurface>
       </View>
     </View>

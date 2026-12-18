@@ -48,6 +48,7 @@ async function renderCanvas(
   selectedBlockId: string | null,
   inspectedRun?: NonNullable<React.ComponentProps<typeof WorkflowEditorCanvas>['runId']>,
   highlightedBlockIds?: readonly string[],
+  runTitle?: string,
 ) {
   const store = createWorkflowEditorReadable<WorkflowEditorDraft>(
     buildWorkflowEditorDraftFromDefinition({ draftId: 'draft-1', name: 'Weekly triage', definition }),
@@ -82,6 +83,7 @@ async function renderCanvas(
       triggers={null}
       result={null}
       runId={inspectedRun ?? null}
+      {...(runTitle === undefined ? {} : { runTitle })}
       runDefinition={inspectedRun ? definition : null}
       runScope={dragScope}
       dragScope={dragScope}
@@ -136,6 +138,7 @@ describe('workflow canvas authoring', () => {
     // A named step of another kind says what it is there; an unnamed one is already called that.
     expect(screen.findHostByTestId('canvas-node-post-kind')?.props.children).toBe('workflows.page.blocks.waitTitle');
     expect(screen.findHostByTestId('canvas-node-draft-kind')).toBeNull();
+    expect(screen.findHostByTestId('canvas-run-provenance')).toBeNull();
   });
 
   it('keeps accepted Run statuses on their step IDs after the draft order changes', async () => {
@@ -152,10 +155,12 @@ describe('workflow canvas authoring', () => {
         ],
         invocationDetails: [],
       });
-      const { screen } = await renderCanvas(null, runId);
+      const { screen } = await renderCanvas(null, runId, undefined, 'Run 2 in history');
       const { runStates } = screen.root.findByType(WorkflowFlowView).props;
       expect(runStates.get('fetch')?.[0]?.lifecycle).toBe('completed');
       expect(runStates.get('post')?.[0]?.lifecycle).toBe('waiting_for_review');
+      expect(screen.findHostByTestId('canvas-run-provenance')?.props.children ?? '').toContain('Run 2 in history');
+      expect(screen.findHostByTestId('canvas-node-fetch-engine')).not.toBeNull();
     } finally {
       await act(async () => storage.setState(previous));
     }
