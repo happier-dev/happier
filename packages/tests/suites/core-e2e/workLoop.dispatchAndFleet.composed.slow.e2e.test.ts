@@ -1,6 +1,7 @@
+import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import type { WebSocket } from 'ws';
@@ -28,6 +29,7 @@ import { WorkflowTriggerListResultV1Schema, WorkflowTriggerWriteResultV1Schema }
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
+import { writeOpenCodeResponsesBoundary } from '../../src/testkit/openCodeNativeBoundary';
 import { createIsolatedFakeClaudeControlShim, FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, fakeClaudeFixturePath, readFakeClaudeLogEvents, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
 import { fetchJson } from '../../src/testkit/http';
 import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databaseWorkbenchPostgres';
@@ -560,3 +562,105 @@ async function bindSlackToBot(
     await ui.close();
   }
 }
+
+
+it('admits a configured Task Event on an OpenCode Session produced by its enrolled daemon and retains it through edits', async () => {
+  const home = fixture;
+  if (!home) throw new Error('Dispatch fixture did not start');
+  const account = await home.createAccount('session-task-event-owner');
+  const bin = join(dirs.testDir('session-task-event-native'), 'bin');
+  await mkdir(bin, { recursive: true });
+  // Substitute only the external native process. Session creation, ownership,
+  // target admission, Event declarations, setup and persistence stay real.
+  await writeOpenCodeResponsesBoundary(bin);
+  const machine = await home.enrollDaemon(account, { env: { ...features,
+    HAPPIER_OPENCODE_BACKEND_MODE: 'server',
+    HAPPIER_OPENCODE_PATH: join(bin, process.platform === 'win32' ? 'opencode.cmd' : 'opencode'),
+  } });
+  const agentTarget = { kind: 'agent', identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.opencode } as const;
+  const session = await home.assertKnownGoodSessionControl(account, machine, { agentTarget });
+  const enrolledActions = await account.actionsFromEnrolledCli(machine);
+  const project = { machineId: machine.target.machineId, directory: machine.workspaceDir };
+  const context = { externalActionTarget: { kind: 'machine' as const, machineId: project.machineId, project } };
+  const act = async (id: ActionId, input: unknown) => {
+    const response = await enrolledActions.execute(id, input, { ...context, presentUserConfirmation: { actionId: id } });
+    if (!response.ok) throw createActionExecuteFailureError(response);
+    return response.result;
+  };
+  const target = { kind: 'inline' as const, definition: { version: 1 as const,
+    defaults: { agentTarget },
+    blocks: [{ kind: 'wait' as const, id: 'confirm',
+      document: { text: 'Review the newly created Task', references: [], attachments: [] } }],
+  } };
+  const schedule = await account.executeAsPerson('workflow.trigger.add', {
+    lifetimeSession: { sessionId: session.sessionId }, target, project,
+    trigger: { kind: 'schedule', enabled: true,
+      schedule: { kind: 'cron', scheduleExpr: '0 0 1 1 *', everyMs: null, timezone: 'UTC' } },
+  });
+  expect(schedule.ok, JSON.stringify(schedule)).toBe(true);
+  if (!schedule.ok) throw createActionExecuteFailureError(schedule);
+  const scheduled = WorkflowTriggerWriteResultV1Schema.parse(schedule.result);
+  expect(scheduled.set.scopeSessionId).toBe(session.sessionId);
+  await act('workflow.trigger.remove', { automationId: scheduled.set.automationId, triggerId: scheduled.triggerId });
+
+  const catalog = WorkflowEventsListOutputV1Schema.parse(await act('workflow.events.list', machine.target));
+  const event = catalog.events.find(row => row.event.identity.pluginId === 'happier.triage'
+    && row.event.identity.localId === 'task-created');
+  if (!event?.observationBinding) throw new Error('Task created Event is unavailable on the enrolled Machine');
+  const source = PluginEventAutomationSetupResultV1Schema.parse(await act('action.invoke', {
+    action: event.setupAction.identity, expectedContributorOccurrenceId: event.setupAction.occurrenceId,
+    input: { v: 1, serverId: home.serverId },
+  }));
+  const trigger = { kind: 'pluginEvent' as const, enabled: true, eventRef: event.event.identity,
+    sourceInstanceId: source.sourceInstanceId, sourceContractVersion: source.sourceContractVersion,
+    sourceConfig: source.sourceConfig, displayLabel: source.displayLabel,
+    observationTransport: { kind: 'checkpointedPull' as const,
+      watcherMaterializationRef: event.observationBinding.materializationRef },
+    filter: null, maximumObservationAgeMs: null,
+  };
+  const accountControl = await account.executeAsPerson('workflow.trigger.add', { target, project, trigger });
+  expect(accountControl.ok, JSON.stringify(accountControl)).toBe(true);
+  if (!accountControl.ok) throw createActionExecuteFailureError(accountControl);
+  const unscoped = WorkflowTriggerWriteResultV1Schema.parse(accountControl.result);
+  expect(unscoped.set.scopeSessionId).toBeNull();
+
+  const scoped = await account.executeAsPerson('workflow.trigger.add', {
+    lifetimeSession: { sessionId: session.sessionId }, target, project, trigger,
+  });
+  expect(scoped.ok, JSON.stringify(scoped)).toBe(true);
+  if (!scoped.ok) throw createActionExecuteFailureError(scoped);
+  const admitted = WorkflowTriggerWriteResultV1Schema.parse(scoped.result);
+  let saved = admitted;
+  const triggerId = saved.triggerId;
+  if (!triggerId) throw new Error('Task Event admission did not return its persisted trigger id');
+  expect(saved.set.scopeSessionId).toBe(session.sessionId);
+  for (const enabled of [false, true]) {
+    const updated = await account.executeAsPerson('workflow.trigger.update', {
+      automationId: saved.set.automationId, triggerId, expectedRevision: saved.set.revision, patch: { enabled },
+    });
+    expect(updated.ok, JSON.stringify(updated)).toBe(true);
+    if (!updated.ok) throw createActionExecuteFailureError(updated);
+    saved = WorkflowTriggerWriteResultV1Schema.parse(updated.result);
+    const reopened = WorkflowTriggerListResultV1Schema.parse(await act('workflow.trigger.list', {
+      lifetimeSession: { sessionId: session.sessionId },
+    }));
+    expect(reopened.sets.find(set => set.automationId === admitted.set.automationId)).toMatchObject({
+      scopeSessionId: session.sessionId, project: admitted.set.project, placements: admitted.set.placements,
+      triggers: [{ id: triggerId, kind: 'pluginEvent', enabled, eventRef: event.event.identity }],
+    });
+  }
+  await act('workflow.trigger.remove', { automationId: saved.set.automationId, triggerId });
+  const retained = WorkflowTriggerListResultV1Schema.parse(await act('workflow.trigger.list', {
+    lifetimeSession: { sessionId: session.sessionId },
+  }));
+  expect(retained.lifetimeSession).toEqual({ sessionId: session.sessionId });
+  expect(retained.sets.map(set => set.automationId).sort()).toEqual([
+    scheduled.set.automationId, admitted.set.automationId,
+  ].sort());
+  for (const original of [scheduled.set, admitted.set]) {
+    expect(retained.sets.find(set => set.automationId === original.automationId)).toMatchObject({
+      scopeSessionId: session.sessionId, project: original.project, placements: original.placements, triggers: [],
+    });
+  }
+  await act('workflow.trigger.remove', { automationId: unscoped.set.automationId, triggerId: unscoped.triggerId });
+}, 0);

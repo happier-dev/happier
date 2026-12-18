@@ -3266,6 +3266,17 @@ describe('workflow trigger Automation composition', () => {
       .rejects.toMatchObject({ code: 'work_depth_exceeded' });
     expect(rows.size).toBe(0);
   });
+  it('refuses initial plugin Events before sealing Session birth', async () => {
+    const { deps, rows } = fixture();
+    // Forward the real fixture's sealing boundary so the refusal proves no birth effect is prepared.
+    const sealContext = vi.fn(deps.sealContext);
+    const actions = createWorkflowTriggerActions({ ...deps, sealContext });
+    await expect(actions.prepareSessionInitialTriggers({ preparedFinalSessionId: 'prepared-session', project,
+      initialTriggers: [{ target: { kind: 'inline', definition }, trigger: deploymentEventTrigger }],
+    })).rejects.toMatchObject({ code: 'target_unavailable' });
+    expect(sealContext).not.toHaveBeenCalled();
+    expect(rows.size).toBe(0);
+  });
   it('enables only the selected trigger of a disabled plural set in one revision transition', async () => {
     const { rows, actions } = fixture();
     const first = await actions.add({ workflow, project, trigger });
@@ -4552,21 +4563,16 @@ describe('workflow trigger Automation composition', () => {
     await expect(actions.add({ lifetimeSession: { sessionId: 'session-one' }, target: { kind: 'workflow', ref: 'builtin:keep-going' }, trigger }))
       .rejects.toMatchObject({ code: 'target_unavailable' });
   });
-  it('refuses scoped Event updates without Channel permission evidence but permits removal', async () => {
+  it.each(['prComment', 'ciFailed'] as const)('refuses native scoped %s without the Channel binding owner', async kind => {
     const { deps, rows } = fixture();
-    const actions = createWorkflowTriggerActions({ ...deps, resolveSession: async () => ({ project, nativeGoalOwner: false }) });
-    const added = await actions.add({ lifetimeSession: { sessionId: 'session-one' }, target: { kind: 'inline', definition }, trigger });
-    const row = rows.get(added.set.automationId)!;
-    // Persisted network input may predate this Action's Channel-aware writer.
-    rows.set(row.id, { ...row, triggers: [{ id: added.triggerId!, revision: 0, enabled: false, createdAt: 1, updatedAt: 1,
-      kind: 'pluginEvent', eventRef: { pluginId: 'happier.channel.github', localId: 'pull-request-comment' }, sourceSelectorId: 'source',
-      sourceContractVersion: 1, observation: { kind: 'checkpointedPull', watcher: null }, sourceStatus: null,
-      sourceCatalogStatus: null, triggerDefinitionEnvelope: '{}',
-    }] });
-    await expect(actions.update({ automationId: added.set.automationId, triggerId: added.triggerId!, expectedRevision: added.set.revision,
-      patch: { enabled: true } })).rejects.toMatchObject({ code: 'target_unavailable' });
-    expect(rows.get(row.id)?.triggers[0]?.enabled).toBe(false);
-    expect((await actions.remove({ automationId: added.set.automationId, triggerId: added.triggerId! })).set.triggers).toEqual([]);
+    const actions = createWorkflowTriggerActions({ ...deps, pullRequests: undefined,
+      resolveSession: async () => ({ project, nativeGoalOwner: false }) });
+    const selected = AutomationPullRequestTriggerSchema.parse({ kind,
+      pullRequest: { repository: 'happier-dev/happier', number: 42 } });
+    await expect(actions.add({ lifetimeSession: { sessionId: 'session-one' },
+      target: { kind: 'inline', definition }, trigger: { ...selected, enabled: true } }))
+      .rejects.toMatchObject({ code: 'target_unavailable' });
+    expect(rows.size).toBe(0);
   });
   it('admits direct own-session agent writes through ORC and denies unrelated Session writes', async () => {
     const { deps, rows, executor } = fixture();

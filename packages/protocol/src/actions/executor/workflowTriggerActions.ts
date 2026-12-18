@@ -2010,9 +2010,6 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     return read(row.id, sessionId);
   };
   const assertScopedTrigger = (trigger: SessionTriggerDefinitionV1 | SessionInitialTriggerDefinitionV1, sessionId?: string) => {
-    // Session PR/CI sources require the Channel binding and its permission
-    // evidence. The generic Event writer cannot establish either authority.
-    if (trigger.kind === 'pluginEvent') refuse('target_unavailable');
     if (trigger.kind === 'runLifecycle') refuseInput('session_trigger_kind_unsupported');
     if (trigger.kind === 'sessionLifecycle') {
       if (trigger.policy.kind === 'currentTurn' && (!('subject' in trigger) || trigger.subject?.kind !== 'session')) refuseInput('session_trigger_current_turn_requires_session');
@@ -2063,10 +2060,11 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         input.caller?.signal?.throwIfAborted();
         const draft = SessionInitialTriggerV1Schema.parse(raw);
         assertScopedTrigger(draft.trigger);
-        // PR/CI registration requires a born Session's Channel binding; nothing
-        // may be committed if this prerequisite cannot be admitted at birth.
+        // Generic Event writes and PR/CI registration require a born Session;
+        // preserve their early refusal before preparing any birth effects.
         const authoredTrigger = draft.trigger;
         switch (authoredTrigger.kind) {
+          case 'pluginEvent':
           case 'prComment':
           case 'ciFailed':
             refuse('target_unavailable');
@@ -2120,7 +2118,6 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       const input = WorkflowTriggerUpdateRequestV1Schema.parse(raw);
       const row = await readRetained(input.automationId, caller);
       if (!row.scopeSessionId) return actions.update(input, caller);
-      if (row.triggers.some(trigger => trigger.kind === 'pluginEvent')) refuse('target_unavailable');
       const authorized = await session(row.scopeSessionId, caller);
       const current = await opened(row, false, caller);
       const managed = readManagedMachineTriggerAction(input.patch.target ?? current.target);
