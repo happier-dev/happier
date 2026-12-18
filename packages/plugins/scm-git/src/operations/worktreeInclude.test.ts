@@ -13,6 +13,7 @@ import {
 import { readRepositoryFileSystem } from '../repositoryFileSystem.js';
 import { runGitWorktreeAdd } from './gitWorktreeAdd.js';
 import { gitWorktreeCreate } from './worktreeOperations.js';
+import { copyWorktreeIncludeFiles } from './worktreeInclude.js';
 
 const roots: string[] = [];
 const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
@@ -37,6 +38,41 @@ async function createRepoFixture() {
 }
 
 describe('.worktreeinclude safe copy on worktree creation', () => {
+    it.each(['source', 'destination'] as const)('reports a failed %s ignore check as copy_failed without copying or skipping', async (failureLocation) => {
+        const { root, repo } = await createRepoFixture();
+        const worktreePath = join(root, 'wt-ignore-failure');
+        git(repo, 'worktree', 'add', '-b', 'ignore-failure', worktreePath);
+        await writeFile(join(repo, '.env.local'), 'SECRET=local\n');
+        await writeFile(join(repo, '.worktreeinclude'), '.env.local\n');
+        // Inject failure only at the OS/Git boundary; real filesystem and copy owner remain active.
+        const result = await runWithGitScmCommandRunner(async (input) => {
+            if (input.args[0] === 'check-ignore' && input.cwd === (failureLocation === 'source' ? repo : worktreePath)) {
+                return { success: false, stdout: '', stderr: 'Git ignore check failed', exitCode: 2 };
+            }
+            const stdout = execFileSync(input.command, input.args, { cwd: input.cwd, input: input.stdin, encoding: 'utf8' });
+            return { success: true, stdout, stderr: '', exitCode: 0 };
+        }, () => copyWorktreeIncludeFiles({ repoRoot: repo, worktreePath }));
+        expect(result).toEqual({ copiedPaths: [], skippedPaths: [], refusedPaths: [{ path: '.env.local', reason: 'copy_failed' }] });
+        await expect(access(join(worktreePath, '.env.local'))).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+
+    it.each(['source', 'destination'] as const)('preserves a real %s ignore no-match as an ordinary skip or refusal', async (noMatchLocation) => {
+        const { root, repo } = await createRepoFixture();
+        const worktreePath = join(root, 'wt-not-ignored');
+        git(repo, 'worktree', 'add', '-b', 'not-ignored', worktreePath);
+        const file = noMatchLocation === 'source' ? 'not-ignored.txt' : '.env.local';
+        if (noMatchLocation === 'destination') await writeFile(join(worktreePath, '.gitignore'), '');
+        await writeFile(join(repo, file), 'local config\n');
+        await writeFile(join(repo, '.worktreeinclude'), `${file}\n`);
+        const result = await runWithRealGitScmRuntime(() => copyWorktreeIncludeFiles({ repoRoot: repo, worktreePath }));
+        expect(result).toEqual({
+            copiedPaths: [],
+            skippedPaths: noMatchLocation === 'source' ? [file] : [],
+            refusedPaths: noMatchLocation === 'destination' ? [{ path: file, reason: 'not_ignored_in_destination' }] : [],
+        });
+        await expect(access(join(worktreePath, file))).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+
     it('copies gitignored entries and globs, refuses traversal and symlinks, and never overwrites existing files', async () => {
         const { root, repo } = await createRepoFixture();
 

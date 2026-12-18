@@ -1,3 +1,4 @@
+import type { WorkspaceCheckoutRealizationResult } from '@happier-dev/plugin-sdk/scm/backend';
 import type { ScmWorkspaceIntegrationWorkspaceCheckoutKind } from './workspaceCheckoutCreation.js';
 
 export type ScmWorkspaceIntegrationWorkspaceCheckoutRealizationRequest = Readonly<{
@@ -9,12 +10,7 @@ export type ScmWorkspaceIntegrationWorkspaceCheckoutRealizationRequest = Readonl
   targetPath: string | null;
 }>;
 
-export type ScmWorkspaceIntegrationWorkspaceCheckoutRealizationResult = Readonly<{
-  kind: ScmWorkspaceIntegrationWorkspaceCheckoutKind;
-  targetPath: string;
-  branchName: string;
-  created: boolean;
-}>;
+export type ScmWorkspaceIntegrationWorkspaceCheckoutRealizationResult = WorkspaceCheckoutRealizationResult;
 
 export function resolveScmWorkspaceIntegrationWorkspaceCheckoutRealizationKind(
   input: ScmWorkspaceIntegrationWorkspaceCheckoutRealizationRequest,
@@ -60,5 +56,6 @@ export function createScmWorkspaceIntegrationWorkspaceCheckoutRealizationResult(
     targetPath: input.targetPath,
     branchName: input.branchName,
     created: input.created,
+    ...(input.worktreeInclude ? { worktreeInclude: input.worktreeInclude } : {}),
   };
 }

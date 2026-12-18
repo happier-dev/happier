@@ -5,6 +5,20 @@ export type SessionGitBranchesTranslations = typeof en;
 
 
 export const en = {
+    worktreeInclude: {
+        copied: ({ count }: { count: number }) => `Copied (${count})`,
+        skipped: ({ count }: { count: number }) => `Skipped (${count})`,
+        refused: ({ count }: { count: number }) => `Refused (${count})`,
+        reasons: {
+            path_traversal: "Path leaves the repository",
+            outside_repo_root: "Outside the repository",
+            symlink: "Symbolic link",
+            invalid_path: "Invalid path",
+            not_regular_file: "Not a regular file",
+            not_ignored_in_destination: "Not ignored in the new worktree",
+            copy_failed: "Copy failed",
+        },
+    },
     openA11y: ({ branch }: { branch: string }) => `Branch ${branch}: switch branches or see what was kept aside`,
     searchPlaceholder: 'Switch to or create a branch',
     category: {

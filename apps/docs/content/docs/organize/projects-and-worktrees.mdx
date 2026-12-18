@@ -471,8 +471,10 @@ nested/**/local.cfg
 Happier copies regular files that Git ignores in both checkouts. It skips
 existing destination files and refuses symlinks and paths outside the checkout.
 The worktree creation result can report copied, skipped, and refused paths.
-The Session branch menu shows this summary. CLI and agent callers can read
-the same lists in `worktreeInclude` on the
+The Session branch menu shows copied, skipped, and refused paths. In unreleased
+0.3 development, **New Session** shows those file results in a noninterrupting
+notice when it creates a Git worktree. CLI and agent callers can read the
+full lists in `worktreeInclude` on the
 [worktree create Action](/plugins/api/host-actions#scmworktreecreate) response.
 Review refused paths before starting work that depends on those files.
 

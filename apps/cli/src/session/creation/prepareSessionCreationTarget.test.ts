@@ -77,30 +77,37 @@ describe('prepareSessionCreationTarget', () => {
     }
   });
 
-  it('canonicalizes target-machine home and mixed Windows separators without sibling-prefix confusion', async () => {
-    await expect(prepareSessionCreationTarget({
-      request: { directory: { kind: 'path', path: '~\\projects/acme/../repo/' } },
-      env: { USERPROFILE: 'C:\\Users\\alice' },
-      platform: 'win32',
-    })).resolves.toEqual({
-      ok: true,
-      directory: 'C:\\Users\\alice\\projects\\repo',
-      directoryKind: 'path',
-      directoryCreationRequired: true,
-      checkout: null,
-    });
+  it.runIf(process.platform === 'win32')('canonicalizes target-machine home and mixed Windows separators without sibling-prefix confusion', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-session-creation-target-'));
+    const home = join(root, 'alice');
+    const sibling = join(root, 'alice2');
+    try {
+      await expect(prepareSessionCreationTarget({
+        request: { directory: { kind: 'path', path: '~\\projects/acme/../repo/' } },
+        env: { USERPROFILE: home },
+        platform: 'win32',
+      })).resolves.toEqual({
+        ok: true,
+        directory: join(home, 'projects', 'repo'),
+        directoryKind: 'path',
+        directoryCreationRequired: true,
+        checkout: null,
+      });
 
-    await expect(prepareSessionCreationTarget({
-      request: { directory: { kind: 'path', path: 'C:\\Users\\alice2\\repo\\' } },
-      env: { USERPROFILE: 'C:\\Users\\alice' },
-      platform: 'win32',
-    })).resolves.toEqual({
-      ok: true,
-      directory: 'C:\\Users\\alice2\\repo',
-      directoryKind: 'path',
-      directoryCreationRequired: true,
-      checkout: null,
-    });
+      await expect(prepareSessionCreationTarget({
+        request: { directory: { kind: 'path', path: sibling + '/repo/' } },
+        env: { USERPROFILE: home },
+        platform: 'win32',
+      })).resolves.toEqual({
+        ok: true,
+        directory: join(sibling, 'repo'),
+        directoryKind: 'path',
+        directoryCreationRequired: true,
+        checkout: null,
+      });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it('records SCM-owned checkout output as the immutable final directory', async () => {
@@ -109,6 +116,8 @@ describe('prepareSessionCreationTarget', () => {
       reused: false,
       worktreePath: '/repo/.dev/worktree/feature-session',
       branchName: 'feature-session',
+      worktreeInclude: { copiedPaths: ['.env.local'], skippedPaths: [],
+        refusedPaths: [{ path: '../outside.cfg', reason: 'path_traversal' as const }] },
     }));
 
     await expect(prepareSessionCreationTarget({
@@ -134,6 +143,8 @@ describe('prepareSessionCreationTarget', () => {
         branchName: 'feature-session',
         baseRef: 'main',
         branchMode: 'existing',
+        worktreeInclude: { copiedPaths: ['.env.local'], skippedPaths: [],
+          refusedPaths: [{ path: '../outside.cfg', reason: 'path_traversal' }] },
       },
     });
     expect(createCheckout).toHaveBeenCalledWith({

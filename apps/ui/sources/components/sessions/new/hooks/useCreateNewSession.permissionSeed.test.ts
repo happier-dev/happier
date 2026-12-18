@@ -206,7 +206,7 @@ async function createUseCreateNewSessionHarness(accountMode: 'plain' | 'e2ee' = 
         captureSessionSpawnNewRequest(request);
         return { type: 'error', code: 'spawn_failed', retryable: false };
     });
-    const mockSessionSpawnSuccess = (sessionId: string): void => {
+    const mockSessionSpawnSuccess = (sessionId: string, receipt?: Pick<SessionSpawnNewSuccessResult, 'worktreeInclude'>): void => {
         sessionSpawnNewRpcSpy.mockImplementationOnce(async (
             request: SessionSpawnNewRpcRequest,
         ): Promise<SessionSpawnNewSuccessResult> => {
@@ -223,6 +223,7 @@ async function createUseCreateNewSessionHarness(accountMode: 'plain' | 'e2ee' = 
                 sessionId,
                 executionTarget: request.payload.executionTarget,
                 organizationPlacement: request.payload.organizationPlacement ?? { folderId: null, tagIds: [] },
+                ...receipt,
                 initialInput: request.payload.initialInput
                     ? { status: 'accepted', localId: `input-${sessionId}` }
                     : { status: 'notRequested' },
@@ -281,6 +282,9 @@ async function createUseCreateNewSessionHarness(accountMode: 'plain' | 'e2ee' = 
             return Response.json(createSessionListSourceFixture({
                 sessions: [...createdSessions.values()], nextCursor: null, hasNext: false,
             }));
+        }
+        if (path === '/v2/sessions/lookup-by-tags' && method === 'POST') {
+            return Response.json({ sessions: [...createdSessions.values()] });
         }
         if (method === 'PATCH' && /^\/v2\/sessions\/[^/]+$/.test(path)) {
             const patched = sessionMetadata.handle(url, init ?? { method, body: input instanceof Request ? await input.clone().text() : undefined });
@@ -460,6 +464,7 @@ async function createUseCreateNewSessionHarness(accountMode: 'plain' | 'e2ee' = 
     await saveHomeCredentials();
     const {
         acquireServerReachabilitySupervisor,
+        invalidateServerReachabilitySupervisor,
         peekServerReachabilityState,
         waitForServerReachable,
     } = await import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool');
@@ -586,6 +591,11 @@ async function createUseCreateNewSessionHarness(accountMode: 'plain' | 'e2ee' = 
             // server-a unreachable and then burn the full reachability wait.
             vi.stubGlobal('fetch', fetchSpy);
             setRuntimeFetch(fetchSpy);
+            if (peekServerReachabilityState(activeHome.serverUrl, token)?.phase !== 'online') {
+                const endpoint = { serverUrl: activeHome.serverUrl, token };
+                await invalidateServerReachabilitySupervisor({ ...endpoint, supersede: true });
+                await waitForServerReachable({ ...endpoint, timeoutMs: 1_000 });
+            }
             expect(peekServerReachabilityState(activeHome.serverUrl, token)?.phase).toBe('online');
         },
         useCreateNewSession,
@@ -651,6 +661,10 @@ async function createUseCreateNewSessionHarness(accountMode: 'plain' | 'e2ee' = 
         sessionSpawnNewRpcSpy,
         sessionSpawnNewRpcRequest,
         mockSessionSpawnSuccess,
+        servePersistedSession(session: ReturnType<typeof createPlainSessionCurrentProjectionRecordFixture>) {
+            createdSessions.set(session.id, session);
+            sessionMetadata.replaceSession(session.id, session);
+        },
         machineBashSpy,
         dispose: async () => await reachabilityLease.release(),
     };
@@ -1686,15 +1700,23 @@ describe('useCreateNewSession permission seeding', () => {
         expect(captured.value).toBeNull();
     });
 
-    it('admits scoped repo-native first prompts atomically through the strict Action', async () => {
+    it.each([
+        { copiedPaths: ['.env.local'], skippedPaths: [], refusedPaths: [{ path: '../outside.cfg', reason: 'path_traversal' as const }], notice: true },
+        { copiedPaths: ['.env.local'], skippedPaths: [], refusedPaths: [], notice: true },
+        { copiedPaths: [], skippedPaths: ['tracked.txt'], refusedPaths: [], notice: true },
+        { copiedPaths: [], skippedPaths: [], refusedPaths: [], notice: false },
+    ])('admits scoped repo-native first prompts and publishes only useful noninterrupting copy notices: $notice / $copiedPaths / $skippedPaths', async ({ copiedPaths, skippedPaths, refusedPaths, notice }) => {
         const {
             useCreateNewSession,
             captured,
             syncSendMessageSpy,
             mockSessionSpawnSuccess,
+            modalAlertSpy,
         } = await setupUseCreateNewSessionHarness();
 
-        mockSessionSpawnSuccess('sess_target');
+        const { readPresentationNotices, retirePresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
+        retirePresentationNotice();
+        mockSessionSpawnSuccess('sess_target', { worktreeInclude: { copiedPaths, skippedPaths, refusedPaths } });
 
         let handleCreateSession: null | (() => Promise<void>) = null;
         const settings = { experiments: false } as unknown as Settings;
@@ -1760,6 +1782,265 @@ describe('useCreateNewSession permission seeding', () => {
             initialInput: { text: 'Ship the scoped follow-up fix' },
         }));
         expect(syncSendMessageSpy).not.toHaveBeenCalled();
+        expect(modalAlertSpy).not.toHaveBeenCalled();
+        const copyNotices = readPresentationNotices().filter((entry) => entry.key === 'worktree-include:sess_target');
+        expect(copyNotices).toHaveLength(notice ? 1 : 0);
+        if (notice) {
+            expect(copyNotices[0]?.severity).toBe(refusedPaths.length > 0 ? 'warning' : 'info');
+            for (const path of [...copiedPaths, ...skippedPaths]) {
+                expect(copyNotices[0]?.message).toContain(path);
+            }
+            if (refusedPaths.length > 0) expect(copyNotices[0]?.message).toContain('../outside.cfg');
+        }
+        retirePresentationNotice();
+    });
+
+    it.each(['mixed', 'copied', 'skipped', 'unchanged'] as const)(
+        'carries real Git copy receipts through Session spawn into noninterrupting notices: %s',
+        async (kind) => {
+        const { useCreateNewSession, sessionSpawnNewRpcSpy, modalAlertSpy, servePersistedSession,
+            fetchSpy, renderWithActionExecutor, spawnActions } = await setupUseCreateNewSessionHarness();
+        const { execFileSync } = await import('node:child_process');
+        const { mkdir, mkdtemp, readFile, rm, writeFile } = await import('node:fs/promises');
+        const { tmpdir } = await import('node:os');
+        const { join } = await import('node:path');
+        const { readPresentationNotices, retirePresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
+        const { t } = await import('@/text');
+        // Real source owners from the candidate tree. Their private @ imports use
+        // the canonical importer-aware workspace alias, not a second CLI mock.
+        const { createCliActionDeps } = await import('../../../../../../cli/src/session/actions/createCliActionDeps');
+        const { createActionSettingsProvider } = await import('../../../../../../cli/src/settings/actionsSettingsProvider');
+        const { prepareSessionCreationTarget } = await import('../../../../../../cli/src/session/creation/prepareSessionCreationTarget');
+        const { createScmBackendRegistry } = await import('../../../../../../cli/src/scm/registry');
+        const { createGitBackend } = await import('../../../../../../../packages/plugins/scm-git/src/backend');
+        const { runWithRealGitScmRuntime } = await import('../../../../../../../packages/plugins/scm-git/src/testkit/scmRuntime.test-support');
+        const { accountSettingsParse, createActionExecutor, SessionSpawnNewResultV1Schema } = await import('@happier-dev/protocol');
+        const { admitAccountWritePolicy } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
+        const { buildCommittedLaunchMetadata } = await import('../../../../../../cli/src/agent/runtime/createSessionMetadata');
+        const { buildSessionMetadataEnvelopeCreateFields } = await import('../../../../../../cli/src/session/metadata/buildSessionMetadataEnvelopeCreateFields');
+        const { registerSessionSpawnNewRpcHandlers } = await import('../../../../../../cli/src/rpc/handlers/sessionLifecycle');
+        const axios = (await import('axios')).default;
+        const machineRpc = await import('../../../../../../cli/src/session/transport/rpc/machineRpc');
+        const root = await mkdtemp(join(tmpdir(), 'happier-copy-spawn-notice-'));
+        const repo = join(root, 'repo');
+        const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+        const sessionId = `copy-spawn-notice-${kind}`;
+        let persisted: ReturnType<typeof createPlainSessionCurrentProjectionRecordFixture> | undefined;
+        let boundKey: string | null = null;
+        let prepared: Awaited<ReturnType<typeof prepareSessionCreationTarget>> | undefined;
+        let physicalLaunchDirectory: string | undefined;
+        const originalNoticeKeys = new Set(readPresentationNotices().map(notice => notice.key));
+        const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'account-plain' })).toString('base64url')}.signature`, encryption: null };
+        const scmRegistry = createScmBackendRegistry([createGitBackend()]);
+        // Home HTTP/persistence and the physical runner are genuine boundaries.
+        // Every checkout, preparation and final spawn-result mapper stays real.
+        const readHome = async (url: string) => {
+            const path = new URL(String(url)).pathname;
+            if (path === '/v1/machines/m1') return { status: 200, data: { machine: createPlainMachineRowFixture({ id: 'm1', accountId: 'account-plain' }) } };
+            if (path === `/v1/access-keys/${sessionId}/m1`) return { status: 200, data: { accessKey: boundKey ? { data: boundKey } : null } };
+            if (path === `/v2/sessions/${sessionId}`) return { status: 200, data: { session: persisted } };
+            if (path === '/v2/session-organization') return { status: 200, data: { snapshot: {
+                schemaVersion: 1, version: 0, pins: [], folders: [], tags: [], folderAssignments: [], tagAssignments: [], orderEntries: [], labels: [],
+            } } };
+            const response = await fetchSpy(String(url));
+            return { status: response.status, data: await response.json() };
+        };
+        const writeHome = async (url: string, raw: unknown) => {
+            const path = new URL(String(url)).pathname;
+            if (path === '/v2/sessions/lookup-by-tags') return { status: 200, data: { sessions: persisted ? [persisted] : [] } };
+            if (path === `/v1/access-keys/${sessionId}/m1`) {
+                if (!raw || typeof raw !== 'object' || typeof Reflect.get(raw, 'data') !== 'string') throw new Error('Missing real Machine binding');
+                boundKey = Reflect.get(raw, 'data');
+                return { status: 200, data: { success: true, accessKey: { data: boundKey } } };
+            }
+            const response = await fetchSpy(String(url), { method: 'POST', body: JSON.stringify(raw) });
+            return { status: response.status, data: await response.json() };
+        };
+        const getSpy = vi.spyOn(axios, 'get').mockImplementation(readHome);
+        const postSpy = vi.spyOn(axios, 'post').mockImplementation(writeHome);
+        const requestSpy = vi.spyOn(axios, 'request').mockImplementation(async request => {
+            if (!request.url) throw new Error('Missing Home request URL');
+            if ((request.method ?? 'get').toLowerCase() === 'get') return readHome(request.url);
+            if (request.method?.toLowerCase() === 'post') return writeHome(request.url, request.data);
+            throw new Error(`Unexpected Home method ${request.method}`);
+        });
+        // Machine RPC is the Home/network boundary. A direct-target port does
+        // not bypass authenticated ingress for every readiness child method.
+        const invokeMachineBoundary = async (method: string): Promise<unknown> => {
+                    if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) return {
+                        protocolVersion: 1, projection: { v: 2, generation: 1, familiesById: {}, agentsById: {
+                            codex: { id: 'codex', title: 'Codex', capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } },
+                        } },
+                    };
+                    if (method === RPC_METHODS.CAPABILITIES_DETECT) return { protocolVersion: 1,
+                        results: { 'cli.codex': { ok: false, checkedAt: 1,
+                            error: { code: 'unknown-capability', message: 'Fixture has no physical Agent probe' } } } };
+                    throw new Error(`Unexpected Machine boundary method ${method}`);
+        };
+        const exactMachineRpcSpy = vi.spyOn(machineRpc, 'callExactMachineRpc').mockImplementation(async request =>
+            await invokeMachineBoundary(request.method));
+        const ordinaryMachineRpcSpy = vi.spyOn(machineRpc, 'callMachineRpc').mockImplementation(async request =>
+            await invokeMachineBoundary(request.method));
+        try {
+            await mkdir(repo);
+            git('init', '-b', 'main');
+            git('config', 'user.name', 'Fixture');
+            git('config', 'user.email', 'fixture@example.invalid');
+            await writeFile(join(repo, '.gitignore'), '.env.*\n');
+            await writeFile(join(repo, 'tracked.txt'), 'tracked\n');
+            git('add', '.'); git('commit', '-m', 'initial');
+            if (kind !== 'unchanged') {
+                await writeFile(join(repo, '.env.one'), 'private one\n');
+                await writeFile(join(repo, '.env.two'), 'private two\n');
+                await writeFile(join(repo, '.worktreeinclude'), kind === 'mixed'
+                    ? '.env.one\n.env.two\ntracked.txt\n../outside.cfg\n'
+                    : kind === 'skipped' ? 'tracked.txt\n' : '.env.one\n.env.two\n');
+            }
+            const deps = createCliActionDeps({ credentials, token: credentials.token, sessionId: '', mode: 'plain', ctx: null,
+                serverId: 'server-a', serverIdentityId: 'server-a', serverHttpBaseUrl: 'https://server-a.test',
+                isCredentialCurrent: async () => true,
+                actionsSettingsProvider: createActionSettingsProvider({ accountSettings: accountSettingsParse({ memoryUpkeepInNewBots: false }) }),
+                machineActionDirectTargetTransport: { machineId: 'm1', invoke: invokeMachineBoundary },
+                sessionSpawnDirectTargetTransport: { machineId: 'm1',
+                    readMachineMetadataSnapshot: () => ({ status: 'ready', metadata: {}, metadataVersion: 1 }),
+                    prepare: async request => {
+                        prepared = await runWithRealGitScmRuntime(() => prepareSessionCreationTarget({ request, scmRegistry }));
+                        return prepared;
+                    },
+                    spawnedSession: { spawn: async request => {
+                        if (request.type === 'resume-session') throw new Error('Expected fresh physical Session launch');
+                        physicalLaunchDirectory = request.directory;
+                        expect(request.existingSessionId).toBeUndefined();
+                        // The native launch boundary creates the fresh Session before reporting its outcome.
+                        const fields = buildSessionMetadataEnvelopeCreateFields({
+                            credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain', agentState: null,
+                            writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
+                            metadata: buildCommittedLaunchMetadata({ options: request, directory: request.directory }),
+                        });
+                        persisted = { ...createPlainSessionCurrentProjectionRecordFixture({ id: sessionId }),
+                            metadataLayoutVersion: fields.metadataLayoutVersion, metadata: fields.sharedMetadata.ciphertext,
+                            ownerMetadata: fields.ownerMetadata };
+                        servePersistedSession(persisted);
+                        return { type: 'success', sessionId, sessionCreationOutcome: {
+                            disposition: 'created', organizationPlacement: { folderId: null, tagIds: [] } } };
+                    }, resolveSpawnSessionByNonce: async () => ({ status: 'not_found' }) },
+                },
+            });
+            const handlers: import('../../../../../../cli/src/api/rpc/types').RpcHandlerMap = new Map();
+            registerSessionSpawnNewRpcHandlers({
+                rpcHandlerManager: { registerHandler: (method, handler) => { handlers.set(method, handler); } },
+                actionExecutor: createActionExecutor(deps),
+            });
+            const handleSpawn = handlers.get(RPC_METHODS.SESSION_SPAWN_NEW);
+            if (!handleSpawn) throw new Error('Session spawn RPC handler did not register');
+            sessionSpawnNewRpcSpy.mockImplementationOnce(async ({ payload }) => {
+                const response = await handleSpawn(payload, {
+                    signal: new AbortController().signal,
+                    callerAuthority: 'present_user',
+                });
+                const parsed = SessionSpawnNewResultV1Schema.safeParse(response);
+                if (!parsed.success) {
+                    throw new Error(`Session spawn RPC returned ${JSON.stringify({
+                        response, issues: parsed.error.issues.map(({ code, path }) => ({ code, path })),
+                        prepared: prepared?.ok, physicalLaunchReached: physicalLaunchDirectory !== undefined,
+                    })}`);
+                }
+                return parsed.data;
+            });
+        let handleCreateSession: ReturnType<typeof useCreateNewSession>['handleCreateSession'] | null = null;
+        const settings = { experiments: false } as unknown as Settings;
+        const machineEnvPresence: UseMachineEnvPresenceResult = {
+            isPreviewEnvSupported: false,
+            isLoading: false,
+            meta: {},
+            refreshedAt: null,
+            refresh: () => {},
+        };
+
+        function Test() {
+            const hook = useCreateNewSession({
+        launchIntentSignature: 'test-launch-intent',
+                router: { push: vi.fn(), replace: vi.fn() },
+                selectedMachineId: 'm1',
+                selectedPath: repo,
+                selectedMachine: createMachineFixture({ id: 'm1' }),
+                checkoutCreationDraft: {
+                    kind: 'git_worktree',
+                    displayName: `copy-witness-${kind}`,
+                    baseRef: 'main',
+                },
+                setIsCreating: vi.fn(),
+                setIsResumeSupportChecking: vi.fn(),
+                useProfiles: false,
+                selectedProfileId: null,
+                profileMap: new Map(),
+                recentMachinePaths: [],
+                agentType: 'codex',
+                permissionMode: 'acceptEdits' as unknown as PermissionMode,
+                modelMode: 'default' as ModelMode,
+                promptStore: createNewSessionPromptStore('Ship the scoped follow-up fix'),
+                resumeSessionId: '',
+                agentNewSessionOptions: null,
+                machineEnvPresence,
+                secrets: [],
+                secretBindingsByProfileId: {},
+                selectedSecretIdByProfileIdByEnvVarName: {},
+                sessionOnlySecretValueByProfileIdByEnvVarName: {},
+                selectedMachineCapabilities: null,
+                targetServerId: 'server-a',
+                allowedTargetServerIds: ['server-a'],
+            });
+
+            handleCreateSession = hook.handleCreateSession;
+            return React.createElement('View');
+        }
+
+        await renderWithActionExecutor(React.createElement(Test));
+
+        await act(async () => {
+            await handleCreateSession?.({ initialMessage: 'skip' });
+        });
+
+
+            const result = await sessionSpawnNewRpcSpy.mock.results.at(-1)?.value;
+            expect(result, JSON.stringify({
+                result, prepared: prepared?.ok, physicalLaunchReached: physicalLaunchDirectory !== undefined,
+            })).toMatchObject({ type: 'success', sessionId });
+            expect(spawnActions.at(-1)).toMatchObject({ ok: true, result: { type: 'success', sessionId } });
+            expect(prepared).toMatchObject({ ok: true, directory: physicalLaunchDirectory });
+            expect(physicalLaunchDirectory).not.toBe(repo);
+            expect(persisted?.ownerMetadata).toMatchObject({ t: 'plain', v: { workspace: { path: physicalLaunchDirectory } } });
+            const notices = readPresentationNotices().filter(entry => entry.key === `worktree-include:${sessionId}`);
+            expect(modalAlertSpy, 'copy receipts must publish a noninterrupting notice').not.toHaveBeenCalled();
+            if (kind === 'unchanged') {
+                expect(result).not.toHaveProperty('worktreeInclude');
+                expect(notices).toEqual([]);
+            } else {
+                const copiedPaths = kind === 'skipped' ? [] : ['.env.one', '.env.two'];
+                const skippedPaths = kind === 'copied' ? [] : ['tracked.txt'];
+                expect(result).toMatchObject({ worktreeInclude: {
+                    copiedPaths, skippedPaths,
+                    refusedPaths: kind === 'mixed' ? [{ path: '../outside.cfg', reason: 'path_traversal' }] : [],
+                } });
+                for (const name of copiedPaths) {
+                    expect(await readFile(join(physicalLaunchDirectory!, name), 'utf8')).toContain('private');
+                }
+                expect(notices, 'copy receipts must publish a noninterrupting notice').toHaveLength(1);
+                expect(notices[0]?.severity).toBe(kind === 'mixed' ? 'warning' : 'info');
+                for (const name of copiedPaths) expect(notices[0]?.message).toContain(name);
+                for (const name of skippedPaths) expect(notices[0]?.message).toContain(name);
+                if (kind === 'mixed') {
+                    expect(notices[0]?.message).toContain(t('sessionGitBranches.worktreeInclude.refused', { count: 1 }));
+                    expect(notices[0]?.message).toContain('../outside.cfg');
+                    expect(notices[0]?.message).toContain(t('sessionGitBranches.worktreeInclude.reasons.path_traversal'));
+                }
+            }
+        } finally {
+            ordinaryMachineRpcSpy.mockRestore(); exactMachineRpcSpy.mockRestore();
+            requestSpy.mockRestore(); postSpy.mockRestore(); getSpy.mockRestore();
+            for (const notice of readPresentationNotices()) if (!originalNoticeKeys.has(notice.key)) retirePresentationNotice(notice.key);
+            await rm(root, { recursive: true, force: true });
+        }
     });
 
     /**

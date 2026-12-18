@@ -16764,6 +16764,20 @@ type SessionGitBranchesTranslations = Shared_sessionGitBranchesTranslations.Sess
 const en = Shared_sessionGitBranchesTranslations.en;
 
 const zhHant: SessionGitBranchesTranslations = {
+    worktreeInclude: {
+        copied: ({ count }) => `已複製 (${count})`,
+        skipped: ({ count }) => `已略過 (${count})`,
+        refused: ({ count }) => `已拒絕 (${count})`,
+        reasons: {
+            path_traversal: "路徑超出儲存庫範圍",
+            outside_repo_root: "位於儲存庫之外",
+            symlink: "符號連結",
+            invalid_path: "無效路徑",
+            not_regular_file: "不是一般檔案",
+            not_ignored_in_destination: "在新工作樹中未被忽略",
+            copy_failed: "複製失敗",
+        },
+    },
     openA11y: ({ branch }) => `分支 ${branch}：切換分支或查看暫存的變更`,
     searchPlaceholder: '切換或建立分支',
     category: { current: '目前', branches: '分支', remote: '遠端分支', keptAside: '已暫存', worktrees: '工作樹', start: '開始新的工作' },

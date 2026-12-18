@@ -30,6 +30,7 @@ import {
     resolveScmWorkspaceIntegrationWorkspaceCheckoutMaterializationDisplayName,
     resolveScmWorkspaceIntegrationWorkspaceCheckoutMaterializationKind,
     resolveScmWorkspaceIntegrationWorkspaceCheckoutMaterializationTargetPath,
+    type ScmWorkspaceIntegrationWorkspaceCheckoutMaterializationResult,
 } from './workspace/workspaceCheckoutMaterialization.js';
 import {
     resolveScmWorkspaceIntegrationWorkspaceCheckoutRealizationBaseRef,
@@ -139,16 +140,13 @@ export async function createGitWorkspaceCheckout(
         targetPath: created.targetPath,
         branchName: created.branchName,
         created: !created.reused,
+        ...(created.worktreeInclude ? { worktreeInclude: created.worktreeInclude } : {}),
     };
 }
 
 export async function materializeGitWorkspaceSourceCheckout(
     input: ScmWorkspaceIntegrationWorkspaceCheckoutMaterializationInput,
-): Promise<Readonly<{
-    targetPath: string;
-    branchName: string;
-    created: boolean;
-}>> {
+): Promise<ScmWorkspaceIntegrationWorkspaceCheckoutMaterializationResult> {
     const checkoutKind = resolveScmWorkspaceIntegrationWorkspaceCheckoutMaterializationKind(input.workspaceCheckoutMaterialization);
     if (checkoutKind !== 'git_worktree') {
         throw new Error(`Unsupported Git workspace checkout materialization kind: ${checkoutKind}`);
@@ -167,6 +165,7 @@ export async function materializeGitWorkspaceSourceCheckout(
         targetPath: materialized.targetPath,
         branchName: materialized.branchName,
         created: !materialized.reused,
+        ...(materialized.worktreeInclude ? { worktreeInclude: materialized.worktreeInclude } : {}),
     };
 }
 
@@ -265,6 +264,7 @@ export async function realizeGitWorkspaceCheckout(
             targetPath: materialized.targetPath,
             branchName: materialized.branchName,
             created: !materialized.reused,
+            ...(materialized.worktreeInclude ? { worktreeInclude: materialized.worktreeInclude } : {}),
         };
     }
 

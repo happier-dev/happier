@@ -16804,6 +16804,20 @@ type SessionGitBranchesTranslations = Shared_sessionGitBranchesTranslations.Sess
 const en = Shared_sessionGitBranchesTranslations.en;
 
 const ja: SessionGitBranchesTranslations = {
+    worktreeInclude: {
+        copied: ({ count }) => `コピー済み (${count})`,
+        skipped: ({ count }) => `スキップ (${count})`,
+        refused: ({ count }) => `拒否 (${count})`,
+        reasons: {
+            path_traversal: "リポジトリ外へのパス",
+            outside_repo_root: "リポジトリの外部",
+            symlink: "シンボリックリンク",
+            invalid_path: "無効なパス",
+            not_regular_file: "通常のファイルではありません",
+            not_ignored_in_destination: "新しいワークツリーで無視されていません",
+            copy_failed: "コピーに失敗しました",
+        },
+    },
     openA11y: ({ branch }) => `ブランチ ${branch}: ブランチの切り替えや退避した変更の確認`,
     searchPlaceholder: 'ブランチを切り替えるか作成',
     category: { current: '現在', branches: 'ブランチ', remote: 'リモートブランチ', keptAside: '退避中', worktrees: 'ワークツリー', start: '新しく始める' },

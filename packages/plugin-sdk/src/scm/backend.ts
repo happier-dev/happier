@@ -388,6 +388,7 @@ export type WorkspaceCheckoutCreationResult = Readonly<{
     targetPath: string;
     branchName: string;
     created: boolean;
+    worktreeInclude?: Extract<ScmWorktreeCreateResponse, { success: true }>['worktreeInclude'];
 }>;
 
 export type WorkspaceCheckoutMaterializationRequest = Readonly<{
@@ -403,6 +404,7 @@ export type WorkspaceCheckoutMaterializationResult = Readonly<{
     targetPath: string;
     branchName: string;
     created: boolean;
+    worktreeInclude?: Extract<ScmWorktreeCreateResponse, { success: true }>['worktreeInclude'];
 }>;
 
 export type WorkspaceCheckoutRealizationRequest = Readonly<{
@@ -419,6 +421,7 @@ export type WorkspaceCheckoutRealizationResult = Readonly<{
     targetPath: string;
     branchName: string;
     created: boolean;
+    worktreeInclude?: Extract<ScmWorktreeCreateResponse, { success: true }>['worktreeInclude'];
 }>;
 
 export type WorkspaceTransferEntry = Readonly<{

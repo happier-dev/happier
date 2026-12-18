@@ -10,6 +10,8 @@ import type { ActionExecutorContext } from '@happier-dev/protocol/actions/execut
 import { t } from '@/text';
 import { getErrorMessage } from '@/utils/errors/getErrorMessage';
 import { Modal } from '@/modal';
+import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
+import { formatWorktreeIncludeSummary } from '@/components/workspaces/scm/worktrees/worktreeIncludePresentation';
 import { createPluginActionCallerContext } from '@/components/plugins/surfaces/pluginActionCallerContext';
 import { getMachineSentenceName, readDisplayedMachineName } from '@/utils/sessions/machineDisplayNames';
 import { resolveAgentCatalogProjection } from '@/agents/backendCatalog/agentCatalogProjection';
@@ -2644,6 +2646,14 @@ export function useCreateNewSession(params: Readonly<{
 
                 if (actionResult.result.type === 'success') {
                     createdSessionId = actionResult.result.sessionId;
+                    const includeSummary = formatWorktreeIncludeSummary(actionResult.result.worktreeInclude);
+                    if (includeSummary && isLaunchScopeStillCurrent()) {
+                        publishPresentationNotice({
+                            key: `worktree-include:${createdSessionId}`,
+                            severity: actionResult.result.worktreeInclude?.refusedPaths.length ? 'warning' : 'info',
+                            message: includeSummary,
+                        });
+                    }
                     if (current.continuationSourceSessionId) {
                         fireAndForget(moveSessionApprovalConsentsOnContinue({ scope: executionAccountScope,
                             fromSessionId: current.continuationSourceSessionId, toSessionId: createdSessionId }),

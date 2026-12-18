@@ -1,4 +1,4 @@
-import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readActionFailureCauseV1, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createRpcCallError } from '@happier-dev/protocol/rpcErrors';
 import type { ScmBackendRegistry } from '@/scm/registry';
 import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm/operationError';
@@ -41,6 +41,7 @@ async function createSessionCheckoutWithScm(input: Parameters<CreateSessionCheck
         branchName: resolved.realization.branchName,
         sourceRootPath: resolved.sourceRootPath,
         created: resolved.realization.created,
+        ...(resolved.realization.worktreeInclude ? { worktreeInclude: resolved.realization.worktreeInclude } : {}),
       }
     : {
         success: false as const,
@@ -150,7 +151,7 @@ export async function prepareSessionCreationTarget(input: Readonly<{
   if (!checkoutResult.success) {
     const code = isCheckoutUnavailable(checkoutResult.errorCode) ? 'checkout_unavailable' : 'checkout_failed';
     throw createRpcCallError({ error: code, errorCode: code,
-      failureCause: projectActionFailureCauseV1({ code: checkoutResult.errorCode }, 'session.target_preparation') });
+      failureCause: readActionFailureCauseV1({ phase: 'session.target_preparation', errorClass: 'UnknownThrownValue', errorCode: checkoutResult.errorCode, httpStatus: null }) });
   }
 
   const canonicalFinal = resolveCanonicalAbsolutePath(checkoutResult.worktreePath, {
@@ -186,6 +187,7 @@ export async function prepareSessionCreationTarget(input: Readonly<{
       baseRef: draft.baseRef ?? null,
       branchMode: draft.branchMode ?? 'new',
       branchName: checkoutResult.branchName,
+      ...(checkoutResult.worktreeInclude ? { worktreeInclude: checkoutResult.worktreeInclude } : {}),
       ...(typeof checkoutResult.created === 'boolean'
         ? { created: checkoutResult.created }
         : {}),

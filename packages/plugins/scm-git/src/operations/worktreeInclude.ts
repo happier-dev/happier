@@ -299,7 +299,7 @@ export async function copyWorktreeIncludeFiles(input: Readonly<{
         : null;
 
     if (validLiteralPaths.length > 0) {
-        let ignoredSet: Set<string>;
+        let ignoredSet: Set<string> | null;
         if (ignoredFiles !== null) {
             ignoredSet = new Set(ignoredFiles);
         } else {
@@ -311,15 +311,20 @@ export async function copyWorktreeIncludeFiles(input: Readonly<{
                 timeoutMs: 15_000,
                 env: buildScmNonInteractiveEnv(),
             });
-            ignoredSet = new Set(
-                checkIgnore.stdout
-                    .split('\0')
-                    .map((item) => item.replace(/\\/gu, '/'))
-                    .filter(Boolean),
-            );
+            // Exit 1 means no paths are ignored; execution failures are copy refusals.
+            ignoredSet = (!checkIgnore.success && checkIgnore.exitCode !== 1) || checkIgnore.outputLimitExceeded || checkIgnore.timedOut
+                ? null
+                : new Set(
+                    checkIgnore.stdout
+                        .split('\0')
+                        .map((item) => item.replace(/\\/gu, '/'))
+                        .filter(Boolean),
+                );
         }
         for (const relPath of validLiteralPaths) {
-            if (ignoredSet.has(relPath)) {
+            if (ignoredSet === null) {
+                refusedPaths.push({ path: relPath, reason: 'copy_failed' });
+            } else if (ignoredSet.has(relPath)) {
                 candidateRelativePaths.add(relPath);
             } else {
                 skippedPaths.push(relPath);
@@ -367,14 +372,19 @@ export async function copyWorktreeIncludeFiles(input: Readonly<{
             timeoutMs: 15_000,
             env: buildScmNonInteractiveEnv(),
         });
-        if (!destCheckIgnore.outputLimitExceeded) {
-            destIgnoredSet = new Set(
-                destCheckIgnore.stdout
-                    .split('\0')
-                    .map((item) => item.replace(/\\/gu, '/'))
-                    .filter(Boolean),
-            );
+        if ((!destCheckIgnore.success && destCheckIgnore.exitCode !== 1) || destCheckIgnore.outputLimitExceeded || destCheckIgnore.timedOut) {
+            return {
+                copiedPaths,
+                skippedPaths,
+                refusedPaths: [...refusedPaths, ...allCandidates.map((path): WorktreeIncludeRefusedEntry => ({ path, reason: 'copy_failed' }))],
+            };
         }
+        destIgnoredSet = new Set(
+            destCheckIgnore.stdout
+                .split('\0')
+                .map((item) => item.replace(/\\/gu, '/'))
+                .filter(Boolean),
+        );
     }
     const copyOutcomes = await mapBounded(
         allCandidates,

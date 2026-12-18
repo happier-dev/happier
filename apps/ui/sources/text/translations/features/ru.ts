@@ -16896,6 +16896,20 @@ type SessionGitBranchesTranslations = Shared_sessionGitBranchesTranslations.Sess
 const en = Shared_sessionGitBranchesTranslations.en;
 
 const ru: SessionGitBranchesTranslations = {
+    worktreeInclude: {
+        copied: ({ count }) => `Скопировано (${count})`,
+        skipped: ({ count }) => `Пропущено (${count})`,
+        refused: ({ count }) => `Отклонено (${count})`,
+        reasons: {
+            path_traversal: "Путь выходит за пределы репозитория",
+            outside_repo_root: "Вне репозитория",
+            symlink: "Символическая ссылка",
+            invalid_path: "Недопустимый путь",
+            not_regular_file: "Не является обычным файлом",
+            not_ignored_in_destination: "Не игнорируется в новом рабочем дереве",
+            copy_failed: "Не удалось скопировать",
+        },
+    },
     openA11y: ({ branch }) => `Ветка ${branch}: переключить ветку или посмотреть отложенное`,
     searchPlaceholder: 'Переключиться или создать ветку',
     category: { current: 'Текущая', branches: 'Ветки', remote: 'Удалённые ветки', keptAside: 'Отложено', worktrees: 'Worktree', start: 'Начать новое' },

@@ -16850,6 +16850,20 @@ type SessionGitBranchesTranslations = Shared_sessionGitBranchesTranslations.Sess
 const en = Shared_sessionGitBranchesTranslations.en;
 
 const pt: SessionGitBranchesTranslations = {
+    worktreeInclude: {
+        copied: ({ count }) => `Copiados (${count})`,
+        skipped: ({ count }) => `Ignorados (${count})`,
+        refused: ({ count }) => `Recusados (${count})`,
+        reasons: {
+            path_traversal: "O caminho sai do repositório",
+            outside_repo_root: "Fora do repositório",
+            symlink: "Ligação simbólica",
+            invalid_path: "Caminho inválido",
+            not_regular_file: "Não é um ficheiro normal",
+            not_ignored_in_destination: "Não é ignorado no novo worktree",
+            copy_failed: "Falha ao copiar",
+        },
+    },
     openA11y: ({ branch }) => `Branch ${branch}: trocar de branch ou ver o que foi guardado`,
     searchPlaceholder: 'Trocar ou criar um branch',
     category: { current: 'Atual', branches: 'Branches', remote: 'Branches remotos', keptAside: 'Guardado', worktrees: 'Worktrees', start: 'Começar algo novo' },

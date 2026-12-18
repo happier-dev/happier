@@ -16856,6 +16856,20 @@ type SessionGitBranchesTranslations = Shared_sessionGitBranchesTranslations.Sess
 const en = Shared_sessionGitBranchesTranslations.en;
 
 const ca: SessionGitBranchesTranslations = {
+    worktreeInclude: {
+        copied: ({ count }) => `Copiats (${count})`,
+        skipped: ({ count }) => `Omesos (${count})`,
+        refused: ({ count }) => `Rebutjats (${count})`,
+        reasons: {
+            path_traversal: "El camí surt del repositori",
+            outside_repo_root: "Fora del repositori",
+            symlink: "Enllaç simbòlic",
+            invalid_path: "Camí no vàlid",
+            not_regular_file: "No és un fitxer normal",
+            not_ignored_in_destination: "No s’ignora al worktree nou",
+            copy_failed: "Ha fallat la còpia",
+        },
+    },
     openA11y: ({ branch }) => `Branca ${branch}: canvia de branca o mira què s’ha apartat`,
     searchPlaceholder: 'Canvia o crea una branca',
     category: { current: 'Actual', branches: 'Branques', remote: 'Branques remotes', keptAside: 'Apartat', worktrees: 'Worktrees', start: 'Comença una cosa nova' },

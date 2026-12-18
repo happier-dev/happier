@@ -1713,6 +1713,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           executionTarget,
           organizationPlacement: created.organizationPlacement,
           initialInput: created.initialInput,
+          ...(preparedTarget.checkout?.worktreeInclude ? { worktreeInclude: preparedTarget.checkout.worktreeInclude } : {}),
           ...(agentReadiness ? { agentUpdate: agentReadiness.agentUpdate } : {}),
           ...(created.attestedContext ? { attestedContext: created.attestedContext } : {}),
           ...(created.filesNotCopied ? { filesNotCopied: created.filesNotCopied } : {}),

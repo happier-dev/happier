@@ -1,4 +1,5 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { ScmWorktreeIncludeSummarySchema } from '../../scm/worktrees.js';
 import { ActionFailureCauseV1Schema, type ActionExecuteResult, type ActionFailureCauseV1 } from '../../actions/actionExecutionResult.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { OperationUpdateRequiredV1Schema } from '../../compat/operationUpdateRequiredV1.js';
@@ -155,6 +156,7 @@ export const SessionSpawnNewResultV1Schema = lazyZodSchema(() => z.union([
     /** Persisted birth facts, including when a creation key rejoins an existing Session. */
     attestedContext: z.optional(SessionAttestedContextV1Schema),
     filesNotCopied: z.optional(SessionForkFilesNotCopiedV1Schema),
+    worktreeInclude: z.optional(ScmWorktreeIncludeSummarySchema),
     sourceKeyPreparation: z.optional(SessionFollowSourceKeyPreparationResultV1Schema),
     agentUpdate: z.optional(SessionAgentUpdateNoticeV1Schema),
   }),
