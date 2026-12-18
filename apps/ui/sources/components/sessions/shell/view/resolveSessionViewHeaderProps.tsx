@@ -131,7 +131,6 @@ type ResolveSessionViewHeaderPropsInput = Readonly<{
     sessionRunsHref: `/session/${string}`;
     sessionAutomationsHref: `/session/${string}`;
     paneScopeId: string;
-    windowWidth: number;
     actionRailVisible?: boolean;
     mobileTerminalTabAvailable?: boolean;
     /** Browser is a destination of this Session on this device (desktop/web with Browser enabled). */

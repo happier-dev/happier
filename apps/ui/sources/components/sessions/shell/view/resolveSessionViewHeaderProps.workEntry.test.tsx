@@ -35,7 +35,6 @@ function input(sessionId: string, workSummary: WorkSummary, runningWorkCount = 0
         sessionRunsHref: `/session/${sessionId}/runs`,
         sessionAutomationsHref: `/session/${sessionId}/automations`,
         paneScopeId: 'pane-1',
-        windowWidth: 1200,
         sessionAutomationsEnabledCount: 0,
         sessionExecutionRunsSupported: false,
         showAutomations: false,

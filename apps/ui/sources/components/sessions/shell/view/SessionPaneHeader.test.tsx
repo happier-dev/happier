@@ -363,8 +363,8 @@ describe('SessionPaneHeader', () => {
         const restorePopoverGlobals = withPopoverWebGlobals();
         try { await withLinkedTaskFixture(async ({ sessionId, serverId, key, pluginId, taskSession, present }) => {
             const session = createSessionFixture({ id: sessionId, serverId, metadata: { path: '/tmp/invoices', host: 'test-host' } });
-            const headerAt = (windowWidth: number) => resolveSessionViewHeaderProps({
-                isDataReady: true, session, sessionId, paneScopeId: 'pane-1', windowWidth, taskSession,
+            const header = () => resolveSessionViewHeaderProps({
+                isDataReady: true, session, sessionId, paneScopeId: 'pane-1', taskSession,
                 sessionInfoHref: `/session/${sessionId}/info`, sessionRunsHref: `/session/${sessionId}/runs`,
                 sessionAutomationsHref: `/session/${sessionId}/automations`, sessionAutomationsEnabledCount: 0,
                 sessionExecutionRunsSupported: false, showAutomations: false, shouldShowSubagentsButton: false,
@@ -381,8 +381,8 @@ describe('SessionPaneHeader', () => {
                     for (const node of screen.findAllByTestId(testID)) node.props.onLayout?.({ nativeEvent: { layout: { x: 0, y: 0, width, height: 20 } } });
                 });
             };
-            const renderMeasured = async (windowWidth: number, columnPx: number) => {
-                const screen = await renderScreen(present(<SessionViewLiveStatusPaneHeader {...headerAt(windowWidth)} />));
+            const renderMeasured = async (columnPx: number) => {
+                const screen = await renderScreen(present(<SessionViewLiveStatusPaneHeader {...header()} />));
                 await vi.waitFor(() => expect(screen.findAllByTestId(chipID).length).toBeGreaterThan(0));
                 await layout(screen, 'session-header-task-links', 246);
                 await layout(screen, 'session-header-title-row', columnPx);
@@ -402,17 +402,17 @@ describe('SessionPaneHeader', () => {
             };
 
             // A 600 px desktop window whose Session pane leaves the title column no room beside its actions.
-            const pane = await renderMeasured(600, 0);
+            const pane = await renderMeasured(0);
             try {
                 await expectFolded(pane);
                 await act(async () => { pane.findByType(DropdownMenu).props.onSelect(taskRowId); });
                 await vi.waitFor(() => expect(taskPagePush).toHaveBeenCalledWith(`/plugins/${pluginId}/tasks/selected/invoices`));
             } finally { await pane.unmount(); }
 
-            const phone = await renderMeasured(390, 192);
+            const phone = await renderMeasured(192);
             try { await expectFolded(phone); } finally { await phone.unmount(); }
 
-            const wide = await renderMeasured(1440, 545);
+            const wide = await renderMeasured(545);
             try {
                 expect(wide.findAllByTestId(chipID).length).toBeGreaterThan(0);
                 const rows = await openMenuRows(wide);

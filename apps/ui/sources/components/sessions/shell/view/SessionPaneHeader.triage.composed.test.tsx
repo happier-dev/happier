@@ -214,7 +214,7 @@ it.each([false, true])('exposes the linked Task on the direct Session route (dif
         const taskReads = () => homes.requests.filter(request => request.method === 'GET' && request.path === '/v1/tasks').length;
         const readsBeforeMount = taskReads();
         const header = resolveSessionViewHeaderProps({
-            isDataReady: true, session, sessionId, paneScopeId: 'pane-1', windowWidth: 1440,
+            isDataReady: true, session, sessionId, paneScopeId: 'pane-1',
             taskSession: { sessionId, scope: account.scope },
             sessionInfoHref: `/session/${sessionId}/info`, sessionRunsHref: `/session/${sessionId}/runs`,
             sessionAutomationsHref: `/session/${sessionId}/automations`, sessionAutomationsEnabledCount: 0,

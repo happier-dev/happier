@@ -47,7 +47,7 @@ function input(id: string, roleId: string | null = 'orchestrator', name?: string
         isDataReady: true, session, sessionId: id,
         sessionInfoHref: `/session/${id}/info`, sessionRunsHref: `/session/${id}/runs`,
         sessionAutomationsHref: `/session/${id}/automations`, paneScopeId: `session:${id}`,
-        windowWidth: 1200, sessionAutomationsEnabledCount: 0, sessionExecutionRunsSupported: false,
+         sessionAutomationsEnabledCount: 0, sessionExecutionRunsSupported: false,
         showAutomations: false, shouldShowSubagentsButton: false, subagentActiveCount: 0,
         navigateWithBlurOnWeb: (action: () => void) => action(), handleHeaderExtraItemSelect: () => false,
         router: { push: () => {}, navigate: () => {} }, actionIconColor: '#000', headerTintColor: '#000',
@@ -161,10 +161,10 @@ describe('session header role chip', () => {
         expect(catalogReads()).toBe(0);
     });
 
-    it('keeps the role on a phone and omits it without a role or on a blocked surface', () => {
+    it('omits the role on a blocked surface or when none is selected', () => {
         expect(resolveSessionViewHeaderProps(input('role-chip-none', null)).titleAccessory).toBeUndefined();
-        const current = input('role-chip-phone');
-        expect(resolveSessionViewHeaderProps({ ...current, windowWidth: 390 }).titleAccessory).toBeDefined();
+        const current = input('role-chip-visible');
+        expect(resolveSessionViewHeaderProps(current).titleAccessory).toBeDefined();
         expect(resolveSessionViewHeaderProps({ ...current, blockedSurface: 'content_blocked' }).titleAccessory).toBeUndefined();
         expect(resolveSessionViewHeaderProps({ ...current, blockedSurface: 'access_denied' }).titleAccessory).toBeUndefined();
     });

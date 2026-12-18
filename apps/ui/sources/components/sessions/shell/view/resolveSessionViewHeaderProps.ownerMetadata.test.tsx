@@ -157,7 +157,7 @@ describe('resolveSessionViewHeaderProps owner metadata', () => {
         const header = resolveSessionViewHeaderProps({
             isDataReady: true, session, sessionId: session.id,
             sessionInfoHref: `/session/${session.id}/info`, sessionRunsHref: `/session/${session.id}/runs`,
-            sessionAutomationsHref: `/session/${session.id}/automations`, paneScopeId: session.id, windowWidth: 1400,
+            sessionAutomationsHref: `/session/${session.id}/automations`, paneScopeId: session.id,
             sessionAutomationsEnabledCount: 0, sessionExecutionRunsSupported: true, showAutomations: true,
             shouldShowSubagentsButton: false, subagentActiveCount: 0, navigateWithBlurOnWeb: action => action(),
             handleHeaderExtraItemSelect: () => false, router: { push: () => {}, navigate: () => {} },
@@ -176,7 +176,7 @@ describe('resolveSessionViewHeaderProps owner metadata', () => {
             sessionInfoHref: '/session/deleted-header/info',
             sessionRunsHref: '/session/deleted-header/runs',
             sessionAutomationsHref: '/session/deleted-header/automations',
-            paneScopeId: 'deleted-header', windowWidth: 1400,
+            paneScopeId: 'deleted-header',
             sessionAutomationsEnabledCount: 0, sessionExecutionRunsSupported: true,
             showAutomations: true, shouldShowSubagentsButton: false, subagentActiveCount: 0,
             navigateWithBlurOnWeb: action => action(), handleHeaderExtraItemSelect: () => false,
@@ -210,7 +210,7 @@ describe('resolveSessionViewHeaderProps owner metadata', () => {
                     sessionInfoHref: `/session/${session.id}/info`,
                     sessionRunsHref: `/session/${session.id}/runs`,
                     sessionAutomationsHref: `/session/${session.id}/automations`,
-                    paneScopeId: `pane-${pane}`, windowWidth: 1400,
+                    paneScopeId: `pane-${pane}`,
                     sessionAutomationsEnabledCount: 0, sessionExecutionRunsSupported: true,
                     showAutomations: true, shouldShowSubagentsButton: false, subagentActiveCount: 0,
                     navigateWithBlurOnWeb: action => action(), handleHeaderExtraItemSelect: select,
@@ -239,7 +239,7 @@ describe('resolveSessionViewHeaderProps owner metadata', () => {
             sessionInfoHref: '/session/header-rail-access/info',
             sessionRunsHref: '/session/header-rail-access/runs',
             sessionAutomationsHref: '/session/header-rail-access/automations',
-            paneScopeId: 'header-rail-access', windowWidth: 1400,
+            paneScopeId: 'header-rail-access',
             sessionAutomationsEnabledCount: 2, sessionExecutionRunsSupported: true,
             showAutomations: true, shouldShowSubagentsButton: true, subagentActiveCount: 1,
             browserMenuEntryAvailable: true,
@@ -282,7 +282,7 @@ describe('resolveSessionViewHeaderProps owner metadata', () => {
             sessionInfoHref: '/session/header-folder-title/info',
             sessionRunsHref: '/session/header-folder-title/runs',
             sessionAutomationsHref: '/session/header-folder-title/automations',
-            paneScopeId: 'header-folder-title', windowWidth: 1400,
+            paneScopeId: 'header-folder-title',
             sessionAutomationsEnabledCount: 0, sessionExecutionRunsSupported: true,
             showAutomations: false, shouldShowSubagentsButton: false, subagentActiveCount: 0,
             navigateWithBlurOnWeb: (action: () => void) => action(),
@@ -313,7 +313,7 @@ describe('resolveSessionViewHeaderProps owner metadata', () => {
             sessionInfoHref: '/session/voice-conversation-header/info',
             sessionRunsHref: '/session/voice-conversation-header/runs',
             sessionAutomationsHref: '/session/voice-conversation-header/automations',
-            paneScopeId: 'voice-conversation-header', windowWidth: 1400,
+            paneScopeId: 'voice-conversation-header',
             sessionAutomationsEnabledCount: 0, sessionExecutionRunsSupported: true,
             showAutomations: false, shouldShowSubagentsButton: false, subagentActiveCount: 0,
             navigateWithBlurOnWeb: (action: () => void) => action(),
@@ -343,7 +343,6 @@ describe('resolveSessionViewHeaderProps owner metadata', () => {
             sessionRunsHref: '/session/workspace-conflict-header/runs',
             sessionAutomationsHref: '/session/workspace-conflict-header/automations',
             paneScopeId: 'pane-1',
-            windowWidth: 390,
             sessionAutomationsEnabledCount: 0,
             sessionExecutionRunsSupported: false,
             showAutomations: false,
@@ -412,40 +411,25 @@ describe('resolveSessionViewHeaderProps owner metadata', () => {
             externalSessionRuntime: null,
         } as const;
 
-        const wide = findHeaderActionMenu(resolveSessionViewHeaderProps({
+        const manyItems = findHeaderActionMenu(resolveSessionViewHeaderProps({
             ...input,
             pluginUiProjection: createManyPluginHeaderProjection(12),
-            windowWidth: 800,
         }));
-        const narrow = findHeaderActionMenu(resolveSessionViewHeaderProps({
-            ...input,
-            pluginUiProjection: createManyPluginHeaderProjection(12),
-            windowWidth: 390,
-        }));
-        const oneWide = findHeaderActionMenu(resolveSessionViewHeaderProps({
+        const oneItem = findHeaderActionMenu(resolveSessionViewHeaderProps({
             ...input,
             pluginUiProjection: createManyPluginHeaderProjection(1),
-            windowWidth: 800,
         }));
-        const oneNarrow = findHeaderActionMenu(resolveSessionViewHeaderProps({
-            ...input,
-            pluginUiProjection: createManyPluginHeaderProjection(1),
-            windowWidth: 390,
-        }));
-        const oneWideBesideBoard = findHeaderActionMenu(resolveSessionViewHeaderProps({
+        const oneBesideBoard = findHeaderActionMenu(resolveSessionViewHeaderProps({
             ...input,
             pluginUiProjection: createManyPluginHeaderProjection(1),
             boardHeaderAction: { onPress: () => {}, preferDirect: true },
-            windowWidth: 800,
         }));
 
-        expect(wide.props.pluginHeaderActionPlacement).toBe('overflow');
-        expect(narrow.props.pluginHeaderActionPlacement).toBe('overflow');
+        expect(manyItems.props.pluginHeaderActionPlacement).toBe('overflow');
         // Plugin header actions keep their scope and invocation but always live in ⋯ (calm-shell `cshead.H1`).
-        expect(oneWide.props.pluginHeaderActionPlacement).toBe('overflow');
-        expect(oneNarrow.props.pluginHeaderActionPlacement).toBe('overflow');
-        expect(oneWideBesideBoard.props.pluginHeaderActionPlacement).toBe('overflow');
-        expect(wide.props.pluginHeaderActions).toEqual(
+        expect(oneItem.props.pluginHeaderActionPlacement).toBe('overflow');
+        expect(oneBesideBoard.props.pluginHeaderActionPlacement).toBe('overflow');
+        expect(manyItems.props.pluginHeaderActions).toEqual(
             expect.arrayContaining(Array.from({ length: 12 }, (_value, index) => expect.objectContaining({
                 action: expect.objectContaining({
                     descriptorId: `action-${index + 1}`,
@@ -453,7 +437,7 @@ describe('resolveSessionViewHeaderProps owner metadata', () => {
                 }),
             }))),
         );
-        expect(wide.props.pluginHeaderActions.map((entry: any) => entry.action.descriptorId)).toEqual([
+        expect(manyItems.props.pluginHeaderActions.map((entry: any) => entry.action.descriptorId)).toEqual([
             'action-1',
             'action-2',
             'action-3',
@@ -467,8 +451,7 @@ describe('resolveSessionViewHeaderProps owner metadata', () => {
             'action-11',
             'action-12',
         ]);
-        expect(narrow.props.pluginHeaderActions).toEqual(wide.props.pluginHeaderActions);
-        expect(oneWide.props.pluginHeaderActions.map((entry: any) => entry.action.descriptorId)).toEqual(['action-1']);
+        expect(oneItem.props.pluginHeaderActions.map((entry: any) => entry.action.descriptorId)).toEqual(['action-1']);
     });
 
     it('puts Board, Companion and plugin actions in the one ⋯, with no direct header slot', () => {
@@ -481,7 +464,6 @@ describe('resolveSessionViewHeaderProps owner metadata', () => {
             sessionRunsHref: '/session/shared-optional-header-slot/runs',
             sessionAutomationsHref: '/session/shared-optional-header-slot/automations',
             paneScopeId: 'pane-1',
-            windowWidth: 800,
             sessionAutomationsEnabledCount: 0,
             sessionExecutionRunsSupported: false,
             showAutomations: false,
@@ -534,7 +516,6 @@ describe('resolveSessionViewHeaderProps owner metadata', () => {
             sessionRunsHref: '/session/companion-placement-cache-key/runs',
             sessionAutomationsHref: '/session/companion-placement-cache-key/automations',
             paneScopeId: 'pane-1',
-            windowWidth: 800,
             sessionAutomationsEnabledCount: 0,
             sessionExecutionRunsSupported: false,
             showAutomations: false,
@@ -608,11 +589,9 @@ describe('resolveSessionViewHeaderProps owner metadata', () => {
 
         const revokedWide = findHeaderActionMenu(resolveSessionViewHeaderProps({
             ...revokedInput,
-            windowWidth: 800,
         }));
         const revokedNarrow = findHeaderActionMenu(resolveSessionViewHeaderProps({
             ...revokedInput,
-            windowWidth: 390,
         }));
 
         expect(revokedWide.props.pluginUiScopedLaunchFacts).toBe(revokedFacts);
@@ -630,7 +609,6 @@ describe('resolveSessionViewHeaderProps owner metadata', () => {
         const reconnectedWide = findHeaderActionMenu(resolveSessionViewHeaderProps({
             ...input,
             pluginUiScopedLaunchFacts: reconnectedFacts,
-            windowWidth: 800,
         }));
 
         expect(reconnectedWide.props.pluginUiScopedLaunchFacts).toBe(reconnectedFacts);
@@ -672,7 +650,6 @@ describe('resolveSessionViewHeaderProps owner metadata', () => {
             sessionRunsHref: '/session/plugin-header-successor-authority/runs',
             sessionAutomationsHref: '/session/plugin-header-successor-authority/automations',
             paneScopeId: 'pane-successor-authority',
-            windowWidth: 800,
             sessionAutomationsEnabledCount: 0,
             sessionExecutionRunsSupported: false,
             showAutomations: false,
@@ -741,7 +718,6 @@ describe('resolveSessionViewHeaderProps owner metadata', () => {
                 sessionRunsHref: '/session/agent-identity-cache-session/runs',
                 sessionAutomationsHref: '/session/agent-identity-cache-session/automations',
                 paneScopeId: 'pane-1',
-                windowWidth: 800,
                 sessionAutomationsEnabledCount: 0,
                 sessionExecutionRunsSupported: false,
                 showAutomations: false,
@@ -780,7 +756,6 @@ describe('resolveSessionViewHeaderProps owner metadata', () => {
             sessionRunsHref: '/session/native-session/runs',
             sessionAutomationsHref: '/session/native-session/automations',
             paneScopeId: 'pane-1',
-            windowWidth: 800,
             sessionAutomationsEnabledCount: 0,
             sessionExecutionRunsSupported: false,
             showAutomations: false,
@@ -827,7 +802,6 @@ describe('resolveSessionViewHeaderProps owner metadata', () => {
             sessionRunsHref: '/session/layout-v1-session/runs',
             sessionAutomationsHref: '/session/layout-v1-session/automations',
             paneScopeId: 'pane-1',
-            windowWidth: 800,
             sessionAutomationsEnabledCount: 0,
             sessionExecutionRunsSupported: false,
             showAutomations: false,
@@ -874,7 +848,6 @@ describe('resolveSessionViewHeaderProps owner metadata', () => {
             sessionRunsHref: '/session/external-session/runs',
             sessionAutomationsHref: '/session/external-session/automations',
             paneScopeId: 'pane-1',
-            windowWidth: 800,
             sessionAutomationsEnabledCount: 0,
             sessionExecutionRunsSupported: false,
             showAutomations: false,

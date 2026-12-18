@@ -96,7 +96,8 @@ import { useNewSessionEntryRouter } from '@/components/sessions/new/navigation/n
 import * as React from "react";
 import { AtmosphereSurfaceFrame } from "@/components/atmosphere/AtmosphereSurfaceFrame";
 import { useWorkspaceFileOriginReturn } from "@/components/workspaces/files/useWorkspaceFileOriginReturn";
-import { Platform, Pressable, View, useWindowDimensions } from "react-native";
+import { Platform, Pressable, View } from "react-native";
+import { usePresentationWindowWidthAtLeast } from "@/utils/platform/useWindowWidth";
 import { SessionComposerNoticesContext } from "@/components/sessions/composer/SessionComposerColumn";
 import { SessionChatFooter } from "@/components/sessions/transcript/ChatFooter";
 import { dismissKeyboard } from '@/components/ui/keyboardAvoidance/dismissKeyboard';
@@ -1240,7 +1241,6 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
     const headerSafeAreaTopMode = props.headerSafeAreaTopMode ?? props.safeAreaTopMode ?? 'internal';
     const isLandscape = useIsLandscape();
     const deviceType = useDeviceType();
-    const { width: windowWidth } = useWindowDimensions();
     const isTablet = useIsTablet();
     const hasAuthCredentials = Boolean(auth.credentials);
     const endpointConnectivity = useEndpointConnectivity();
@@ -1493,7 +1493,7 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
     const collaborationAvailable = session !== null && sessionRouteAddress !== null && collaborationAdmitted;
     // The composer's access chip hands off to Collaboration on a narrow window (no pointer geometry to anchor
     // its editor). That is a window fact, kept as it was; the header's own fold is measured (SessionPaneHeader).
-    const foldCollaborationHeaderEntry = windowWidth < 520;
+    const foldCollaborationHeaderEntry = !usePresentationWindowWidthAtLeast(520);
     const collaborationHeader = React.useMemo(() => collaborationAvailable && sessionRouteAddress
         ? { target: sessionRouteAddress }
         : undefined, [collaborationAvailable, sessionRouteAddress]);
@@ -1769,7 +1769,6 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
         sessionRunsHref: buildCurrentSessionHref('/runs'),
         sessionAutomationsHref: buildCurrentSessionHref('/automations'),
         paneScopeId,
-        windowWidth,
         actionRailVisible,
         mobileTerminalTabAvailable: mobileTerminalTabAvailable || !headerTerminalAction.available,
         browserMenuEntryAvailable,
@@ -1872,7 +1871,6 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
         theme.colors.chrome.header.foreground,
         theme.colors.status.error,
         theme.colors.text.secondary,
-        windowWidth,
     ]);
 
     // At compact widths the empty people state uses the canonical header overflow, while a live

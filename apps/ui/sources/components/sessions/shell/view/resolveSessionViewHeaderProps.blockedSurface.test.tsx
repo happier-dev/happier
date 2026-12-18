@@ -13,7 +13,6 @@ function createHeaderInput(session: ReturnType<typeof createSessionFixture> | nu
         sessionRunsHref: '/session/blocked-session/runs',
         sessionAutomationsHref: '/session/blocked-session/automations',
         paneScopeId: 'pane-1',
-        windowWidth: 1200,
         sessionAutomationsEnabledCount: 3,
         sessionExecutionRunsSupported: true,
         showAutomations: true,

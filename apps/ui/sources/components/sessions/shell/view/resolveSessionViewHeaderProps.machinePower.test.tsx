@@ -28,7 +28,6 @@ function resolveHeader(
     sessionRunsHref: `/session/${session.id}/runs`,
     sessionAutomationsHref: `/session/${session.id}/automations`,
     paneScopeId: session.id,
-    windowWidth: 1400,
     sessionAutomationsEnabledCount: 0,
     sessionExecutionRunsSupported: true,
     showAutomations: true,

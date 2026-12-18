@@ -46,7 +46,6 @@ function input(externalSessionRuntime: ExternalSessionRuntimePresentation) {
     sessionRunsHref: `/session/${session.id}/runs`,
     sessionAutomationsHref: `/session/${session.id}/automations`,
     paneScopeId: 'pane-1',
-    windowWidth: 1200,
     sessionAutomationsEnabledCount: 0,
     sessionExecutionRunsSupported: false,
     showAutomations: false,

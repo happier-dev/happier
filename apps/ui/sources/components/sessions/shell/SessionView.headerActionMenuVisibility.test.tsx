@@ -54,6 +54,7 @@ const realHeaderMenuState = vi.hoisted(() => ({ enabled: false }));
 const attachedTerminalState = vi.hoisted(() => ({ available: false, open: vi.fn() }));
 const chatHeaderSpy = vi.hoisted(() => vi.fn());
 const agentInputSpy = vi.hoisted(() => vi.fn());
+const mountedComposer = vi.hoisted(() => ({ enabled: false }));
 const connectedServicesAuthSwitchSpy = vi.hoisted(() => vi.fn());
 const connectedServicesAuthSwitchResultSpy = vi.hoisted(() => vi.fn<(result: SessionConnectedServicesAuthSwitchResult) => void>());
 const routerPushSpy = vi.hoisted(() => vi.fn());
@@ -84,6 +85,15 @@ const scopedPluginProjectionState = vi.hoisted(() => ({
 const platformState = vi.hoisted(() => ({ os: 'web' as 'web' | 'android' }));
 const responsiveState = vi.hoisted(() => ({ deviceType: 'phone' as 'phone' | 'tablet', isLandscape: false }));
 const windowDimensionsState = vi.hoisted(() => ({ width: 800, height: 600 }));
+const readMeasuredWindow = () => ({ ...windowDimensionsState, scale: 1, fontScale: 1 });
+type WindowDimensionChange = Readonly<{ window: ReturnType<typeof readMeasuredWindow>; screen: ReturnType<typeof readMeasuredWindow> }>;
+const windowDimensionListeners = vi.hoisted(() => new Set<(change: WindowDimensionChange) => void>());
+function subscribeWindowDimensions(listener: (change: WindowDimensionChange) => void) {
+  windowDimensionListeners.add(listener);
+  return () => { windowDimensionListeners.delete(listener); };
+}
+const readWindowWidth = () => windowDimensionsState.width;
+const readWindowHeight = () => windowDimensionsState.height;
 const executionRunsFeatureState = vi.hoisted(() => ({ enabled: false }));
 const browserFeatureState = vi.hoisted(() => ({ enabled: false }));
 const localServicesFeatureState = vi.hoisted(() => ({ enabled: false }));
@@ -181,7 +191,7 @@ vi.mock('expo-router/build/react-navigation/native/index', () => ({
 }));
 
 vi.mock('@/components/sessions/transcript/AgentContentView', () => ({
-  AgentContentView: () => null,
+  AgentContentView: ({ input }: Readonly<{ input?: React.ReactNode }>) => mountedComposer.enabled ? input ?? null : null,
 }));
 vi.mock('@/components/appShell/panes/AppPaneScopeHost', () => ({
   AppPaneScopeHost: (props: any) => {
@@ -451,7 +461,14 @@ installSessionShellCommonModuleMocks({
       Text: 'Text',
       Pressable: 'Pressable',
       ActivityIndicator: 'ActivityIndicator',
-      useWindowDimensions: () => ({ width: windowDimensionsState.width, height: windowDimensionsState.height }),
+      useWindowDimensions: () => ({
+        width: React.useSyncExternalStore(subscribeWindowDimensions, readWindowWidth),
+        height: React.useSyncExternalStore(subscribeWindowDimensions, readWindowHeight),
+      }),
+      Dimensions: {
+        get: readMeasuredWindow,
+        addEventListener: (_event: string, listener: (change: WindowDimensionChange) => void) => ({ remove: subscribeWindowDimensions(listener) }),
+      },
     });
     Object.defineProperty(module.Platform, 'OS', {
       configurable: true,
@@ -911,6 +928,59 @@ describe('SessionView header action menu visibility', () => {
       writable: true,
       configurable: true,
     });
+  });
+
+  it('keeps resize work at the mounted composer Access boundary', async () => {
+    responsiveState.deviceType = 'tablet';
+    const { tryWriteServerEnabledBitInPlace } = await import('@happier-dev/protocol/features/serverEnabledBit');
+    const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    const features = createRootLayoutFeaturesResponse();
+    expect(tryWriteServerEnabledBitInPlace(features, 'sharing.session', true)).toBe(true);
+    primeServerFeaturesSnapshot({ serverId: account.home.id, snapshot: { status: 'ready', features } });
+    const previousDraftReadiness = canonicalStorage.getState().isSessionDraftsReady;
+    canonicalStorage.setState({ isSessionDraftsReady: true });
+    sessionState.session = createSessionFixture({ ...sessionState.session, serverId: account.home.id, active: true });
+    mountedComposer.enabled = true;
+    try {
+      const screen = await renderScreen(
+        <SessionView id="s1" routeServerId={account.home.id} surfaceFocusedOverride surfaceVisibleOverride />,
+        { wrapper: AppPaneProviderWrapper },
+      );
+      const readAccessChip = () => (agentInputSpy.mock.lastCall?.[0]?.extraActionChips as
+        | readonly import('@/components/sessions/agentInput/agentInputContracts').AgentInputExtraActionChip[]
+        | undefined)?.find(chip => chip.key === 'session-access');
+      expect(readAccessChip()?.collapsedContentPopover).toBeDefined();
+      expect(readAccessChip()?.collapsedAction).toBeUndefined();
+      const before = chatHeaderSpy.mock.calls.length;
+      expect(before).toBeGreaterThan(0);
+      const resize = (width: number) => act(async () => {
+        windowDimensionsState.width = width;
+        const window = readMeasuredWindow();
+        for (const listener of [...windowDimensionListeners]) listener({ window, screen: window });
+      });
+      await resize(799);
+      await resize(798);
+      await resize(520);
+      expect.soft(chatHeaderSpy.mock.calls.length - before).toBe(0);
+      expect(readAccessChip()?.collapsedAction).toBeUndefined();
+      await resize(519);
+      const access = readAccessChip()?.collapsedAction?.({ dismiss: () => {} });
+      expect(access).toBeDefined();
+      const { consumeSessionCollaborationIntent } = await import('@/components/sessions/collaboration/sessionCollaborationIntent');
+      const target = { serverId: account.home.id, sessionId: 's1' };
+      expect(consumeSessionCollaborationIntent(target)).toBeNull();
+      expect(pane.scopeState?.right.activeTabId).not.toBe('collaboration');
+      await act(async () => { access!.onPress(); });
+      expect(pane.scopeState?.right).toMatchObject({ isOpen: true, activeTabId: 'collaboration' });
+      expect(consumeSessionCollaborationIntent(target)).toMatchObject({ focusTarget: 'access' });
+      await screen.unmount();
+    } finally {
+      mountedComposer.enabled = false;
+      canonicalStorage.setState({ isSessionDraftsReady: previousDraftReadiness });
+      windowDimensionsState.width = 800;
+      const { deleteServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+      deleteServerFeaturesSnapshot({ serverId: account.home.id });
+    }
   });
 
   it('seats the session header in the transcript column, not across the side panes and rail', async () => {
