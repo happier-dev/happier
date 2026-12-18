@@ -48,6 +48,7 @@ import { PluginAvailabilityCollectionWritersClaimActionInputV1Schema } from '@ha
 import { computePluginManifestDigestV2 } from '@happier-dev/protocol/plugins/manifest/digest';
 import { loadPluginModule } from '../loadPluginModule';
 import { compileUniversalPluginUiCommonJs } from '../../../../../../packages/plugin-sdk/src/ui/build/universalCommonJsCompiler';
+import { isChannelStateJsonRecord } from '../../../../../../packages/plugins/channels/src/accountLocalBindingPolicy';
 
 const pluginId = 'example.collection-migration';
 const collectionId = 'tasks';
@@ -546,7 +547,7 @@ describe.each([
             connection = await edge.migrate(connection, { currentRevision: 22 });
         }
         const payload = connection.payload;
-        if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw new Error('Expected retained connection payload');
+        if (!isChannelStateJsonRecord(payload)) throw new Error('Expected retained connection payload');
         const binding = {
             id: 'binding-retained', v: 1, 'record-kind': 'binding', 'connection-id': connection.id,
             'binding-id': 'binding-retained', 'created-at': 1, 'updated-at': 23,
