@@ -49,8 +49,16 @@ export const SessionMessagePageActivityV1Schema = lazyZodSchema(() => z.object({
   latestTurnStatus: z.nullable(z.string()),
 }));
 export type SessionMessagePageActivityV1 = z.infer<typeof SessionMessagePageActivityV1Schema>;
+// SessionMessage.seq is a Prisma Int on all supported databases.
+export const SessionMessageSelectionSeqV1Schema = lazyZodSchema(() =>
+  z.number().check(z.int(), z.minimum(0), z.maximum(2_147_483_647)));
+export const SESSION_MESSAGE_NOT_FOUND_ERROR = 'session_message_not_found';
+export const SessionMessageSelectionAbsentV1Schema = lazyZodSchema(() =>
+  z.strictObject({ error: z.literal(SESSION_MESSAGE_NOT_FOUND_ERROR) }));
+
 export const SessionMessagesPageV1Schema = lazyZodSchema(() => z.object({
   activity: z.optional(SessionMessagePageActivityV1Schema),
+  selectedMessageSeq: z.optional(SessionMessageSelectionSeqV1Schema),
   messages: z.array(SessionMessageV1Schema), hasMore: z.optional(z.boolean()),
   nextBeforeSeq: z.optional(z.nullable(z.number().check(z.int(), z.minimum(0), z.maximum(Number.MAX_SAFE_INTEGER)))), nextAfterSeq: z.optional(z.nullable(z.number().check(z.int(), z.minimum(0), z.maximum(Number.MAX_SAFE_INTEGER)))),
 }));
@@ -59,7 +67,7 @@ export type SessionMessagesPageV1 = z.infer<typeof SessionMessagesPageV1Schema>;
 export const SESSION_MESSAGES_PAGE_SIZE = 150;
 // An external publication row may be an opaque cursor witness. Invalid content
 // and coarse actors are omitted; Account identity never crosses this projection.
-export const SessionExternalShareableMessagesPageV1Schema = lazyZodSchema(() => z.extend(z.omit(SessionMessagesPageV1Schema, { activity: true }), {
+export const SessionExternalShareableMessagesPageV1Schema = lazyZodSchema(() => z.extend(z.omit(SessionMessagesPageV1Schema, { activity: true, selectedMessageSeq: true }), {
   messages: z.array(z.extend(z.omit(SessionMessageV1Schema, { content: true, reactions: true, reactionWithdrawn: true, accountActor: true, inputAdmissionReceipt: true, followDeliveryProjection: true, pendingOwnsTranscript: true, toolOutputAvailability: true, toolOutputPart: true }), {
     content: z.pipe(z.optional(z.unknown()), z.transform((input) => {
       const parsed = SessionStoredMessageContentSchema.safeParse(input);
@@ -76,14 +84,19 @@ export const SessionExternalShareableMessagesPageV1Schema = lazyZodSchema(() => 
 export type SessionMessagesPageScope = 'main' | 'sidechain' | 'all';
 export type BuildSessionMessagesPathParams = Readonly<{
   sessionId: string; scope: SessionMessagesPageScope; sidechainId?: string | null;
-  limit?: number; beforeSeq?: number; afterSeq?: number; messageId?: string; includeToolOutput?: true;
+  limit?: number; beforeSeq?: number; afterSeq?: number; messageId?: string; messageSeq?: number; includeToolOutput?: true;
   role?: SessionMessageRole; roles?: readonly SessionMessageRole[]; projection?: 'turns' | 'externalShareableV1' | 'activity';
 }>;
 function appendFiniteInteger(query: URLSearchParams, key: string, value: number | undefined) {
   if (typeof value === 'number' && Number.isFinite(value)) query.set(key, String(Math.trunc(value)));
 }
 export function buildSessionMessagesPath(params: BuildSessionMessagesPathParams): string {
-  if (params.messageId !== undefined && (params.beforeSeq !== undefined || params.afterSeq !== undefined || params.projection !== undefined)) {
+  const exact = params.messageId !== undefined || params.messageSeq !== undefined;
+  if (params.messageId !== undefined && params.messageSeq !== undefined) {
+    throw new Error('Select a message by ID or sequence');
+  }
+  if (exact && (params.beforeSeq !== undefined || params.afterSeq !== undefined || params.projection !== undefined ||
+    (params.messageSeq !== undefined && params.limit !== undefined))) {
     throw new Error('Exact message selection cannot be combined with paging or projection');
   }
   if (params.includeToolOutput && !params.messageId) {
@@ -95,6 +108,7 @@ export function buildSessionMessagesPath(params: BuildSessionMessagesPathParams)
   if (params.roles?.length) query.set('roles', params.roles.join(','));
   if (params.projection) query.set('projection', params.projection);
   if (params.messageId !== undefined) query.set('messageId', params.messageId);
+  else if (params.messageSeq !== undefined) query.set('messageSeq', String(SessionMessageSelectionSeqV1Schema.parse(params.messageSeq)));
   else appendFiniteInteger(query, 'limit', params.limit);
   appendFiniteInteger(query, 'beforeSeq', params.beforeSeq);
   appendFiniteInteger(query, 'afterSeq', params.afterSeq);

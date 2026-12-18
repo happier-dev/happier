@@ -23,6 +23,7 @@ import { projectSessionFollowWakeBatchDelivery } from "@/app/session/follow/proj
 import { getDbProviderFromEnv, resolveDbSqlDialect } from "@/config/databaseProvider";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { recordAssembledResponse } from "@/app/api/utils/enableSchemaValidation";
+import { SessionMessageSelectionSeqV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 type SessionStoredMessageContent = z.infer<typeof SessionStoredMessageContentSchema>;
 
 let resolvedStoredMessageContentSchema: typeof SessionStoredMessageContentSchema | undefined;
@@ -77,6 +78,7 @@ export const SessionTranscriptStoredContentUnavailableResponseSchema = z.strictO
 });
 export type SessionListPreviewQuery = Readonly<{
     messageId?: string;
+    messageSeq?: number;
     includeToolOutput?: "true";
     scope?: unknown;
     sidechainId?: unknown;
@@ -112,6 +114,7 @@ export function isAdmittedSessionListPreviewRequest(input: Readonly<{
         && query.roles === SESSION_LIST_PREVIEW_MESSAGE_ROLES.join(",")
         && query.sidechainId === undefined
         && query.messageId === undefined
+        && query.messageSeq === undefined
         && query.beforeSeq === undefined
         && query.afterSeq === undefined
         && query.role === undefined
@@ -154,6 +157,7 @@ export const SessionTranscriptMessagePageResponseSchema = z.strictObject({
     publicationBlocked: z.optional(z.boolean()),
     externalShareableSnapshot: z.optional(ExternalShareableTranscriptSnapshotV1Schema),
     activity: z.optional(SessionMessagePageActivityV1Schema),
+    selectedMessageSeq: z.optional(SessionMessageSelectionSeqV1Schema),
 });
 export function deriveExternalShareableActor(params: Readonly<{
     inputAdmissionReceipt: unknown;
@@ -476,8 +480,9 @@ export function projectSessionMessagePage(input: Readonly<{
     externalShareableProjection: boolean;
     turnProjection: boolean;
     afterSeq?: number;
+    selectedMessageSeq?: number;
 }>): SessionMessagePageResponse {
-    const { sessionId, resultMessages, hasMore, publicationBlocked, externalShareableSnapshot, activity, availableToolOutputIds, exactToolOutput, reactionFactsByTarget, pendingOwnsTranscriptLocalIds, turnProjectionNextBeforeSeq, pageAccountActors, sessionListPreviewProjection, externalShareableProjection, turnProjection, afterSeq } = input;
+    const { sessionId, resultMessages, hasMore, publicationBlocked, externalShareableSnapshot, activity, availableToolOutputIds, exactToolOutput, reactionFactsByTarget, pendingOwnsTranscriptLocalIds, turnProjectionNextBeforeSeq, pageAccountActors, sessionListPreviewProjection, externalShareableProjection, turnProjection, afterSeq, selectedMessageSeq } = input;
     const parsedResultContents: SessionStoredMessageContent[] = new Array(resultMessages.length);
     for (let i = 0; i < resultMessages.length; i += 1) {
         const parsedContent = parseStoredSessionMessageContentFast(resultMessages[i]!.content);
@@ -614,6 +619,7 @@ export function projectSessionMessagePage(input: Readonly<{
     return { status: 200, body: recordAssembledResponse(SessionTranscriptMessagePageResponseSchema, {
             // Members follow the response schema's order, the order its parse emitted.
             messages: projectedMessages,
+            ...(selectedMessageSeq === undefined ? {} : { selectedMessageSeq }),
             hasMore: sessionListPreviewProjection
                 ? false
                 : hasMore

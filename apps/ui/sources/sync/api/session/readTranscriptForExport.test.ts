@@ -16,27 +16,61 @@ function row(seq: number, text: string, sidechainId: string | null = null) {
 }
 
 describe('readTranscriptForExport', () => {
-    it('includes promoted side question answers once and excludes unpromoted answers from selected exports', async () => {
-        const promotedId = formatExecutionRunTranscriptCallId('side_question', 'promoted');
-        const unpublishedId = formatExecutionRunTranscriptCallId('side_question', 'unpublished');
-        const marker = {
-            ...row(1, ''),
-            content: { t: 'plain', v: { role: 'agent', content: { type: 'acp', agentId: 'claude', data: {
-                type: 'tool-call', id: 'promotion-marker', callId: promotedId, name: 'SubAgentRun',
-                input: { runId: 'run_promoted', intent: 'side_question', sidechainId: promotedId },
-            } } } },
-        };
+    it('requests only selected sequences and omits a selection the Home reports missing', async () => {
+        const requested: string[] = [];
         const json = await readTranscriptForExport({
             sessionId: 'session',
-            seqs: [2, 3],
+            seqs: [7, 23, 7],
             format: 'json',
             encryptionMode: 'plain',
             getSessionEncryption: () => null,
-            request: async () => Response.json({ messages: [
-                row(3, 'unpromoted answer', unpublishedId), row(2, 'promoted answer', promotedId), marker,
-            ], nextBeforeSeq: null, hasMore: false }),
+            request: async path => {
+                const { search } = new URL(path, 'https://home.example');
+                requested.push(search);
+                if (search === '?scope=all&messageSeq=7') {
+                    return Response.json({ selectedMessageSeq: 7, messages: [row(7, 'selected')] });
+                }
+                if (search === '?scope=all&messageSeq=23') {
+                    return Response.json({ error: 'session_message_not_found' }, { status: 404 });
+                }
+                return Response.json({
+                    messages: [row(100, 'unrelated'), row(7, 'selected')],
+                    hasMore: false,
+                });
+            },
         });
-        expect(JSON.parse(json)).toMatchObject([{ seq: 2, text: 'promoted answer' }]);
+        expect(requested).toEqual(['?scope=all&messageSeq=7', '?scope=all&messageSeq=23']);
+        expect(JSON.parse(json.text)).toEqual([expect.objectContaining({ seq: 7, text: 'selected' })]);
+    });
+
+    it('projects a selected promoted answer with the exact result’s marker', async () => {
+        const sidechainId = formatExecutionRunTranscriptCallId('side_question', 'selected');
+        const marker = {
+            ...row(1, ''),
+            localId: sidechainId,
+            content: { t: 'plain', v: { role: 'agent', content: { type: 'acp', agentId: 'claude', data: {
+                type: 'tool-call', id: 'selection-marker', callId: sidechainId, name: 'SubAgentRun',
+                input: { runId: 'run_selected', intent: 'side_question', sidechainId },
+            } } } },
+        };
+        const requested: string[] = [];
+        const json = await readTranscriptForExport({
+            sessionId: 'session',
+            seqs: [3],
+            format: 'json',
+            encryptionMode: 'plain',
+            getSessionEncryption: () => null,
+            request: async path => {
+                const { search } = new URL(path, 'https://home.example');
+                requested.push(search);
+                return Response.json({
+                    selectedMessageSeq: 3,
+                    messages: [row(3, 'promoted answer', sidechainId), marker],
+                });
+            },
+        });
+        expect(requested).toEqual(['?scope=all&messageSeq=3']);
+        expect(JSON.parse(json.text)).toEqual([expect.objectContaining({ seq: 3, text: 'promoted answer' })]);
     });
 
     it('keeps ordinary standalone sidechains and omits unpromoted side questions from exports', async () => {
@@ -51,50 +85,147 @@ describe('readTranscriptForExport', () => {
                 row(2, 'main chat'),
             ], nextBeforeSeq: null, hasMore: false }),
         });
-        expect(JSON.parse(json)).toEqual([
+        expect(JSON.parse(json.text)).toEqual([
             expect.objectContaining({ text: 'main chat' }),
             expect.objectContaining({ text: 'ordinary sidechain' }),
         ]);
     });
 
-    it('selects messages across older pages and includes standalone subagent history', async () => {
-        const cursors: Array<string | null> = [];
-        const json = await readTranscriptForExport({
-            sessionId: 'session',
-            seqs: [1, 3],
-            format: 'json',
-            encryptionMode: 'plain',
-            getSessionEncryption: () => null,
-            request: async (path) => {
-                const cursor = new URL(path, 'https://home.example').searchParams.get('beforeSeq');
-                cursors.push(cursor);
-                return cursor === null
-                    ? Response.json({ messages: [row(3, 'subagent', 'side'), row(2, 'skip')], nextBeforeSeq: 2, hasMore: true })
-                    : Response.json({ messages: [row(1, 'earlier')], nextBeforeSeq: null, hasMore: false });
+    it('saves an indexed encrypted Side Question marker without reading historical Tool pages', async () => {
+        const { Encryption } = await import('@/sync/encryption/encryption');
+        const encryption = await Encryption.create(new Uint8Array(32).fill(7));
+        const sessionId = 'session';
+        await encryption.initializeSessions(new Map([[sessionId, new Uint8Array(32).fill(8)]]));
+        const reader = encryption.getSessionEncryption(sessionId)!;
+        const markerId = formatExecutionRunTranscriptCallId('side_question', 'selected');
+        const marker = {
+            ...row(1, ''),
+            localId: markerId,
+            content: { t: 'encrypted', c: await reader.encryptRaw({
+                role: 'agent', content: { type: 'acp', agentId: 'claude', data: {
+                    type: 'tool-call', id: markerId, callId: markerId, name: 'SubAgentRun',
+                    input: { runId: 'run_selected', intent: 'side_question', sidechainId: markerId },
+                } },
+            }) },
+        };
+        const requested: string[] = [];
+        const projection = await readTranscriptForExport({
+            sessionId, seqs: [1], format: 'json', encryptionMode: 'e2ee',
+            getSessionEncryption: () => reader,
+            request: async path => {
+                const { search } = new URL(path, 'https://home.example');
+                requested.push(search);
+                if (search !== '?scope=all&messageSeq=1') return new Response(null, { status: 409 });
+                return Response.json({ selectedMessageSeq: 1, messages: [marker] });
             },
-        });
-        expect(cursors).toEqual([null, '2']);
-        expect(JSON.parse(json)).toMatchObject([{ seq: 1, text: 'earlier' }, { seq: 3, text: 'subagent' }]);
+        }).catch(error => ({ error: String(error) }));
+        expect(requested).toEqual(['?scope=all&messageSeq=1']);
+        expect(projection).not.toHaveProperty('historicalToolFallbackUsed');
+        expect(projection).not.toHaveProperty('selectedToolContextIncomplete');
+        expect(projection).toHaveProperty('text');
+        if ('text' in projection) expect(JSON.parse(projection.text)).toMatchObject([
+            { seq: 1, role: 'tool', tool: { name: 'SubAgentRun' } },
+        ]);
     });
 
-    it('stops reading older pages once every selected message is read', async () => {
-        // A long transcript and a few recent messages selected: only the pages that hold them are read (OF-PR-RETENTION R2).
+    it('opens a historical encrypted Tool call and its opaque result from different pages', async () => {
+        const { Encryption } = await import('@/sync/encryption/encryption');
+        const encryption = await Encryption.create(new Uint8Array(32).fill(7));
+        const sessionId = 'session';
+        await encryption.initializeSessions(new Map([[sessionId, new Uint8Array(32).fill(8)]]));
+        const reader = encryption.getSessionEncryption(sessionId)!;
+        const callId = 'verifiable-tool-pair';
+        const encryptedRow = async (seq: number, localId: string, data: object, version = 1000 + seq, stream?: object) => ({
+            ...row(seq, ''), localId, updatedAt: version,
+            content: { t: 'encrypted', c: await reader.encryptRaw({
+                role: 'agent', content: { type: 'acp', agentId: 'claude', data }, ...(stream && { meta: { happierStreamSegmentV1: stream } }),
+            }) },
+        });
+        // Produced by createAcpToolIdentity for session / historical-turn / no sidechain / callId.
+        const callLocalId = 'acp-call-v1:6SCPxJBjSZyKsKr2nRuTigqpJ-IWhAECPdhpw7GOJSo';
+        const resultLocalId = 'acp-result-v1:Zfi4qcUlrS6LvLrb5H--SqSSlqkwcwPF-62LEWlbvSA';
+        const call = await encryptedRow(7, callLocalId, {
+            type: 'tool-call', id: callLocalId, callId, name: 'Read', input: { file_path: 'history.txt' },
+        });
+        const result = await encryptedRow(5000, resultLocalId, {
+            type: 'tool-result', id: resultLocalId, callId, output: 'historical Tool output',
+        });
+        // An exact absence remains authoritative even if history includes the row later.
+        const between = await encryptedRow(4000, 'later-visible', { type: 'message', message: 'outside the admitted selection' });
+        const stream = (text: string, updatedAtMs: number) => encryptedRow(4500, 'selected-stream', {
+            type: 'message', message: text,
+        }, updatedAtMs, {
+            v: 1, segmentKind: 'assistant', segmentLocalId: 'selected-stream',
+            segmentState: 'streaming', startedAtMs: 5500, updatedAtMs,
+        });
+        const selectedText = await stream('Exact selected text', 5500);
+        const laterText = await stream('Exact selected text with later content', 5501);
         const cursors: Array<string | null> = [];
         const json = await readTranscriptForExport({
-            sessionId: 'session',
-            seqs: [5, 6],
-            format: 'json',
-            encryptionMode: 'plain',
-            getSessionEncryption: () => null,
-            request: async (path) => {
-                const cursor = new URL(path, 'https://home.example').searchParams.get('beforeSeq');
+            sessionId, seqs: [7, 4000, 4500], format: 'json', encryptionMode: 'e2ee',
+            getSessionEncryption: () => reader,
+            request: async path => {
+                const { searchParams } = new URL(path, 'https://home.example');
+                const selection = searchParams.get('messageSeq');
+                if (selection !== null) {
+                    cursors.push(`exact:${selection}`);
+                    if (selection === '4000') {
+                        return Response.json({ error: 'session_message_not_found' }, { status: 404 });
+                    }
+                    if (selection === '4500') {
+                        return Response.json({ selectedMessageSeq: 4500, messages: [selectedText] });
+                    }
+                    expect(selection).toBe('7');
+                    return Response.json({ selectedMessageSeq: 7, messages: [call] });
+                }
+                const cursor = searchParams.get('beforeSeq');
                 cursors.push(cursor);
-                if (cursor === null) return Response.json({ messages: [row(6, 'newest'), row(5, 'selected')], nextBeforeSeq: 5, hasMore: true });
-                if (cursor === '5') return Response.json({ messages: [row(4, 'older'), row(3, 'older')], nextBeforeSeq: 3, hasMore: true });
-                return Response.json({ messages: [row(2, 'oldest'), row(1, 'oldest')], nextBeforeSeq: null, hasMore: false });
+                if (cursor === null) return Response.json({ messages: [result], nextBeforeSeq: 5000, hasMore: true });
+                if (cursor === '5000') return Response.json({ messages: [laterText, between], nextBeforeSeq: 4000, hasMore: true });
+                expect(cursor).toBe('4000');
+                return Response.json({ messages: [call], nextBeforeSeq: null, hasMore: false });
             },
         });
-        expect(cursors).toEqual([null]);
-        expect(JSON.parse(json)).toMatchObject([{ seq: 5, text: 'selected' }, { seq: 6, text: 'newest' }]);
+        expect(cursors).toEqual(['exact:7', 'exact:4000', 'exact:4500', null, '5000', '4000']);
+        expect(json).toMatchObject({ historicalToolFallbackUsed: true });
+        expect(json.selectedToolContextIncomplete).toBeUndefined();
+        expect(JSON.parse(json.text)).toMatchObject([{
+            seq: 7, role: 'tool', tool: { name: 'Read', result: 'historical Tool output' },
+        }, { seq: 4500, text: 'Exact selected text' }]);
+    });
+
+    it('refuses a predecessor Home’s regular page without an exact selection echo', async () => {
+        const paths: string[] = [];
+        await expect(readTranscriptForExport({
+            sessionId: 'session', seqs: [7], format: 'json', encryptionMode: 'plain',
+            getSessionEncryption: () => null,
+            request: async path => {
+                paths.push(path);
+                return Response.json({ messages: [row(100, 'unrelated'), row(7, 'selected')], hasMore: true });
+            },
+        })).rejects.toThrow('This Home cannot read exact transcript selections');
+        expect(paths).toEqual(['/v1/sessions/session/messages?scope=all&messageSeq=7']);
+    });
+
+    it('reports an incomplete plaintext Tool projection without paging unrelated history', async () => {
+        const requested: string[] = [];
+        const toolCall = {
+            ...row(7, ''),
+            content: { t: 'plain', v: { role: 'agent', content: { type: 'acp', agentId: 'claude', data: {
+                type: 'tool-call', id: 'tool-call', callId: 'tool-call', name: 'Read', input: { file_path: 'history.txt' },
+            } } } },
+        };
+        const selection = await readTranscriptForExport({
+            sessionId: 'session', seqs: [7], format: 'json', encryptionMode: 'plain',
+            getSessionEncryption: () => null,
+            request: async path => {
+                requested.push(new URL(path, 'https://home.example').search);
+                return Response.json({ selectedMessageSeq: 7, messages: [toolCall] });
+            },
+        });
+        expect(requested).toEqual(['?scope=all&messageSeq=7']);
+        expect(selection).toMatchObject({ selectedToolContextIncomplete: true });
+        expect(selection.historicalToolFallbackUsed).toBeUndefined();
+        expect(JSON.parse(selection.text)).toMatchObject([{ seq: 7, role: 'tool', tool: { name: 'Read' } }]);
     });
 });

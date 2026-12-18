@@ -5677,15 +5677,23 @@ function deferActionPort<T>(create: () => T): () => T {
       const selection = loadedTranscriptSelection;
       const isLoadedSelection = selection?.sessionId === sessionId;
       isCurrent();
-      const text = isLoadedSelection
-        ? (await import('@/sync/api/session/serializeTranscript')).serializeTranscript(
+      const transcript: Awaited<ReturnType<typeof exportSessionTranscript>> = isLoadedSelection
+        ? { text: (await import('@/sync/api/session/serializeTranscript')).serializeTranscript(
           selection.messages, format, { includeSubagents: input.includeSubagents !== false },
-        )
+        ) }
         : await exportSessionTranscript({ ...exportOptions, sessionId, seqs });
-      if (text === null) return { saved: false, skippedExternalCount: 1 };
+      if (transcript === null) return { saved: false, skippedExternalCount: 1 };
       report('saving');
       const { saveSessionTranscriptFile } = await import('@/sync/api/session/saveSessionTranscriptFile');
-      return await saveSessionTranscriptFile({ sessionId, selection: isLoadedSelection || seqs !== undefined, format, text, isCurrent });
+      const saved = await saveSessionTranscriptFile({
+        sessionId, selection: isLoadedSelection || seqs !== undefined, format, text: transcript.text, isCurrent,
+      });
+      if (!saved.saved) return saved;
+      return {
+        ...saved,
+        ...(transcript.historicalToolFallbackUsed ? { historicalToolFallbackUsed: true } : {}),
+        ...(transcript.selectedToolContextIncomplete ? { selectedToolContextIncomplete: true } : {}),
+      };
     },
     sessionTranscriptGet: async (input) => {
       // Natural Voice references acquire their exact Home at the target resolver,

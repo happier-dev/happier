@@ -21,6 +21,8 @@ import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { PRESENT_USER_REQUIRED_ERROR } from "@/app/api/utils/apiTokenRouteAdmission";
 import { type SessionMessagePageResponse, type SessionListPreviewQuery, isAdmittedSessionListPreviewRequest, readExternalShareableSequence, projectExternalShareableReferencedUserRow, resolveRequestedMessageRoles, buildRequestedMessageRoleWhere, SESSION_MESSAGE_PAGE_ROW_SELECT, findAvailableSessionToolOutputs, projectSessionMessagePage, SESSION_MESSAGE_PAGE_DEFAULT_LIMIT, POSTGRES_SESSION_MESSAGE_PAGE_COLUMNS_SQL, getPostgresSessionMessageRawReader, normalizePostgresSessionMessageRawRow, collectAvailableSessionToolOutputsFromProjection, type PostgresSessionMessagePageRawRow } from './sessionMessagePageProjection';
+import { isSideQuestionTranscriptCallId } from '@happier-dev/protocol/execution/runs/runPrimitives';
+import { SESSION_MESSAGE_NOT_FOUND_ERROR } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { decodeSessionMessageToolOutput } from '@/storage/sessionMessageToolOutput';
 import { readSessionMessagePageActivity } from './readSessionMessagePageActivity';
 import { groupStoredMessageReactionFacts, readMessageReactionsForTargetsInTx } from '@/app/expressions/messageReactions';
@@ -169,10 +171,12 @@ export async function readSessionMessagePage(input: Readonly<{
     const externalShareableProjection = query?.projection === "externalShareableV1";
     const turnProjection = query?.projection === "turns";
     const activityProjection = query?.projection === "activity";
-    const { beforeSeq, afterSeq } = query ?? {};
-    const limit = query?.limit ?? (externalShareableProjection
-        ? EXTERNAL_SHAREABLE_TRANSCRIPT_MAX_PAGE_ROWS_V1
-        : SESSION_MESSAGE_PAGE_DEFAULT_LIMIT);
+    const { beforeSeq, afterSeq, messageSeq } = query ?? {};
+    const limit = messageSeq === undefined
+        ? query?.limit ?? (externalShareableProjection
+            ? EXTERNAL_SHAREABLE_TRANSCRIPT_MAX_PAGE_ROWS_V1
+            : SESSION_MESSAGE_PAGE_DEFAULT_LIMIT)
+        : 1;
     const parsedRoles = resolveRequestedMessageRoles(query);
     if (!parsedRoles.ok) {
         return { status: 400, body: { error: "Invalid parameters", code: "invalid-role" } };
@@ -198,6 +202,7 @@ export async function readSessionMessagePage(input: Readonly<{
     const where: Prisma.SessionMessageWhereInput = {
         sessionId,
         ...(query?.messageId === undefined ? {} : { id: query.messageId }),
+        ...(messageSeq === undefined ? {} : { seq: messageSeq }),
     };
     if (scope === "main")
         where.sidechainId = null;
@@ -225,7 +230,10 @@ export async function readSessionMessagePage(input: Readonly<{
     // projection, no runtime principal, no cross-session disclosure check) captures Session
     // access, publication ceiling, SessionMessage rows (+ inline hasToolOutput), and author
     // display profiles in ONE atomic MVCC CTE with 0 interactive TXs and 0 pool pinning.
-    const canUseSingleStatementPostgresPage = !turnProjection
+    // Exact selection shares the finite snapshot used by the portable reader so the
+    // selected envelope and any promotion marker use the same publication ceiling.
+    const canUseSingleStatementPostgresPage = messageSeq === undefined
+        && !turnProjection
         && !externalShareableProjection
         && !activityProjection
         && query?.includeToolOutput !== "true"
@@ -481,7 +489,7 @@ export async function readSessionMessagePage(input: Readonly<{
         let fetchedMessages: Awaited<ReturnType<typeof decodeStoredSessionMessages<
             Prisma.SessionMessageGetPayload<{ select: typeof SESSION_MESSAGE_PAGE_ROW_SELECT }>
         >>>;
-        const pgMessageReader = !externalShareableProjection ? getPostgresSessionMessageRawReader(tx) : null;
+        const pgMessageReader = messageSeq === undefined && !externalShareableProjection ? getPostgresSessionMessageRawReader(tx) : null;
         if (pgMessageReader) {
             if (turnProjectionPaging !== null && turnProjectionPaging.seqs.length === 0) {
                 fetchedMessages = [];
@@ -602,9 +610,21 @@ export async function readSessionMessagePage(input: Readonly<{
         const hasMore = turnProjectionPaging !== null
             ? turnProjectionPaging.hasMore
             : fetchedMessages.length > limit;
-        const messages = turnProjectionPaging !== null
+        let messages = turnProjectionPaging !== null
             ? fetchedMessages
             : hasMore ? fetchedMessages.slice(0, limit) : fetchedMessages;
+        const selectedSidechainId = messageSeq === undefined ? null : messages[0]?.sidechainId;
+        if (selectedSidechainId && isSideQuestionTranscriptCallId(selectedSidechainId)) {
+            const promotionMarker = await tx.sessionMessage.findFirst({
+                where: buildSessionMessagePublicationWhere({
+                    where: { sessionId, localId: selectedSidechainId, sidechainId: null },
+                    publication,
+                }),
+                select: SESSION_MESSAGE_PAGE_ROW_SELECT,
+            });
+            // The authorized decrypting client still interprets the opaque marker.
+            messages = promotionMarker ? [...messages, ...decodeStoredSessionMessages([promotionMarker])] : [];
+        }
         const activitySnapshot = activityProjection && hasSessionTranscriptPublicationLiveFacts(publication)
             ? await readSessionMessagePageActivity(tx, { sessionId, messages,
                 includeActivity: beforeSeq === undefined && afterSeq === undefined })
@@ -794,6 +814,9 @@ export async function readSessionMessagePage(input: Readonly<{
     if (accessDecision.status !== "allowed") {
         return { status: 404, body: { error: 'Session not found' } };
     }
+    if (messageSeq !== undefined && resultMessages.length === 0) {
+        return { status: 404, body: { error: SESSION_MESSAGE_NOT_FOUND_ERROR } };
+    }
     return projectSessionMessagePage({ sessionId, resultMessages, hasMore, publicationBlocked, externalShareableSnapshot,
-        turnProjectionNextBeforeSeq, pageAccountActors, activity, pendingOwnsTranscriptLocalIds, availableToolOutputIds, exactToolOutput, reactionFactsByTarget, sessionListPreviewProjection, externalShareableProjection, turnProjection, afterSeq });
+        turnProjectionNextBeforeSeq, pageAccountActors, activity, pendingOwnsTranscriptLocalIds, availableToolOutputIds, exactToolOutput, reactionFactsByTarget, sessionListPreviewProjection, externalShareableProjection, turnProjection, afterSeq, selectedMessageSeq: messageSeq });
 }

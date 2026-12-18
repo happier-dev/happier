@@ -13,6 +13,8 @@ Save a readable transcript before you need it elsewhere, or open **Local history
 
 Choose Markdown or JSON and decide whether to include subagent transcripts. Happier writes a readable, unencrypted copy on your device. Attachment references can appear in the export. Keep the saved files somewhere private if they contain sensitive material.
 
+With `happier session export --seqs-json`, the connected App finds the selected message sequences on a Home that supports exact selection. In the `--json` result, `historicalToolFallbackUsed` records when the App also read older encrypted transcript pages to recover a selected Tool’s context. `selectedToolContextIncomplete` means some of that context was unavailable. The App saves the available selection.
+
 If an archive has unreadable sessions, **Try these again** retries the failures. The export reads hosted transcripts and skips External sessions.
 
 ## Check what the Agent keeps

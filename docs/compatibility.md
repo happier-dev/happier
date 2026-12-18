@@ -28,6 +28,21 @@ or opened-port fields; missing listener evidence yields `unknown`. Earlier stric
 development readers reject the additional fields. No database migration or
 released 0.2 format change is involved.
 
+## Exact transcript sequence reads (unreleased 0.3)
+
+The signed Session message route accepts `messageSeq` as an exact selector.
+A successful response echoes `selectedMessageSeq` and includes the required
+main-chain promotion marker when the selected row belongs to a promoted Side
+Question. A missing or unpublished sequence returns HTTP 404 with
+`session_message_not_found`. Readers require the echo before accepting a
+successful exact selection from a Home that may predate the selector.
+
+Historical encrypted Tool lifecycle peers share a call ID inside ciphertext.
+The authorized client's existing paged reader decrypts and joins those
+observations when it needs an unindexed peer. The Server reads opaque envelopes
+using existing admission and publication rules. Older clients keep using
+their existing message requests. There is no stored-format change.
+
 ## Browser Active Session capture (unreleased 0.3)
 
 The companion extension’s Active Session capture uses the paired CLI and UI

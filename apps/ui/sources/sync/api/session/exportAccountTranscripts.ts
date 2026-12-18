@@ -6,7 +6,7 @@ import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runti
 import { readSessionSnapshotForAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
 import { runWithServerAccountScopeRequestGuard } from '@/sync/runtime/orchestration/serverScopedRpc/serverAccountScopeRequestGuard';
 
-import { readTranscriptForExport } from './readTranscriptForExport';
+import { readTranscriptForExport, type TranscriptExportRead } from './readTranscriptForExport';
 import type { TranscriptExportFormat } from './serializeTranscript';
 import { writeTranscriptArchive, type TranscriptArchiveSession } from './writeTranscriptArchive';
 
@@ -19,7 +19,7 @@ type ExportOptions = Readonly<{
 
 function withTranscriptExport<T>(options: ExportOptions, work: (read: {
     accountSessions: (retrySessionIds?: readonly string[]) => AsyncGenerator<TranscriptArchiveSession>;
-    transcript: (sessionId: string, seqs?: readonly number[]) => Promise<string | null>;
+    transcript: (sessionId: string, seqs?: readonly number[]) => Promise<TranscriptExportRead | null>;
     check: () => void;
 }) => Promise<T>): Promise<T> {
     const staleError = () => new Error('Transcript export Account changed');
@@ -62,7 +62,7 @@ function withTranscriptExport<T>(options: ExportOptions, work: (read: {
             async function* accountSessions(retrySessionIds?: readonly string[]): AsyncGenerator<TranscriptArchiveSession> {
                 // Named Sessions are read by id: the list holds no archived ones, and a leaving Session can be archived.
                 if (retrySessionIds) {
-                    for (const id of retrySessionIds) yield { id, read: () => transcript(id) };
+                    for (const id of retrySessionIds) yield { id, read: async () => (await transcript(id))?.text ?? null };
                     return;
                 }
                 // Everything means archived Sessions too: the default list never holds them.
@@ -77,7 +77,7 @@ function withTranscriptExport<T>(options: ExportOptions, work: (read: {
                             // A Session archived between two pages appears in both lists; it is saved once.
                             if (seen.has(row.id)) continue;
                             seen.add(row.id);
-                            yield { id: row.id, read: () => row.currentStorageState === 'machine_only' ? Promise.resolve(null) : transcript(row.id) };
+                            yield { id: row.id, read: async () => row.currentStorageState === 'machine_only' ? null : (await transcript(row.id))?.text ?? null };
                         }
                         if (!page.hasNext) break;
                         if (!page.nextCursor || page.nextCursor === cursor) throw new Error('Session list paging did not advance');
@@ -92,7 +92,7 @@ function withTranscriptExport<T>(options: ExportOptions, work: (read: {
 export function exportSessionTranscript(options: ExportOptions & Readonly<{
     sessionId: string;
     seqs?: readonly number[];
-}>): Promise<string | null> {
+}>): Promise<TranscriptExportRead | null> {
     return withTranscriptExport(options, ({ transcript }) => transcript(options.sessionId, options.seqs));
 }
 

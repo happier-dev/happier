@@ -2,6 +2,7 @@ import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/
 import { UsageTimingBoundsV1Schema } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import { projectSessionTurnWaitingCompatibility, projectSessionTurnWaitingHttpResponse } from '@/app/clientCompatibility/sessionTurnWaitingCompatibility';
 import { readAccountStoredContentCompatibilityForHttpRequest } from '@/app/clientCompatibility/accountStoredContentCompatibility';
+import { SessionMessageSelectionSeqV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { makeHttpEntityTag, sendJsonWithHttpEntityTag } from '@/app/api/utils/httpEntityTag';
 
 /**
@@ -20,9 +21,10 @@ export function computeSessionMessagePageStructuralEtag(
         publicationBlocked?: boolean;
         externalShareableSnapshot?: unknown;
         activity?: unknown;
+        selectedMessageSeq?: number;
     }>,
 ): string | null {
-    if (body.externalShareableSnapshot !== undefined || body.activity !== undefined) {
+    if (body.externalShareableSnapshot !== undefined || body.activity !== undefined || body.selectedMessageSeq !== undefined) {
         return null;
     }
     const messages = body.messages;
@@ -529,6 +531,10 @@ export function registerSessionMessageRoutes(app: Fastify) {
             }),
             querystring: z.optional(z.object({
                 messageId: z.optional(z.string().check(z.minLength(1))),
+                messageSeq: z.optional(z.pipe(
+                    z.pipe(z.string().check(z.regex(/^(0|[1-9][0-9]*)$/)), z.transform(Number)),
+                    SessionMessageSelectionSeqV1Schema,
+                )),
                 includeToolOutput: z.optional(z.literal("true")),
                 scope: z.optional(z.enum(["main", "sidechain", "all"])),
                 sidechainId: z.optional(z.string().check(z.minLength(1))),
@@ -542,7 +548,10 @@ export function registerSessionMessageRoutes(app: Fastify) {
                 if (value.includeToolOutput === "true" && value.messageId === undefined) {
                     ctx.addIssue({ code: "custom", message: "Tool output requires exact message selection" });
                 }
-                if (value.messageId !== undefined && (value.beforeSeq !== undefined
+                if (value.messageId !== undefined && value.messageSeq !== undefined) {
+                    ctx.addIssue({ code: "custom", message: "Select a message by ID or sequence" });
+                }
+                if ((value.messageId !== undefined || value.messageSeq !== undefined) && (value.beforeSeq !== undefined
                     || value.afterSeq !== undefined || value.limit !== undefined || value.projection !== undefined)) {
                     ctx.addIssue({
                         code: "custom",

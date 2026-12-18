@@ -830,6 +830,8 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
       byteCount: z.optional(natural),
       failedSessionIds: z.optional(z.array(nonEmpty)),
       skippedExternalCount: z.optional(natural),
+      historicalToolFallbackUsed: z.optional(z.literal(true)),
+      selectedToolContextIncomplete: z.optional(z.literal(true)),
     }),
     inputSchema: SessionExportInputSchema,
     inputHints: {

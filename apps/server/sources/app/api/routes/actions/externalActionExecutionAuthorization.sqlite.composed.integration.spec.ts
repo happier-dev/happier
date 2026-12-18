@@ -72,6 +72,7 @@ import {
     createExternalActionDaemonDispatchResponseV1,
     createExternalActionDaemonDispatchResponse,
     prepareExternalActionResponseEnvelopeV1,
+    type ExternalActionRequestEnvelope,
     type ExternalActionRequestEnvelopeV1,
     type ExternalActionServerPrincipalV1,
     type ExternalActionDaemonDispatchRequest,
@@ -3457,7 +3458,7 @@ describe("external Action execution authorization", () => {
         app: Awaited<ReturnType<typeof createApp>>["app"],
         fixture: Awaited<ReturnType<typeof createFixture>>,
         actionId: string = ACTION_ID,
-        envelope: ExternalActionRequestEnvelopeV1 = fixture.envelope,
+        envelope: ExternalActionRequestEnvelope = fixture.envelope,
         credentialToken: string = fixture.pat.token,
     ) {
         const response = await app.inject({
@@ -10543,6 +10544,96 @@ describe("external Action execution authorization", () => {
                 method: 'GET', path: currentnessPath, body: undefined, privateKey: fixture.keyPair.secretKey });
             delete headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER];
             expect((await app.inject({ method: 'GET', url: currentnessPath, headers })).statusCode).toBe(401);
+        } finally { await app.close(); }
+    });
+
+    it('serves exact old encrypted sequences and their promotion context through a signed transcript read', async () => {
+        const { createSignedAccountContentBinding } = await import('@/testkit/accountEncryption');
+        const { sealSessionDataKeyBundleV0 } = await import('@happier-dev/protocol');
+        const { formatExecutionRunTranscriptCallId } = await import('@happier-dev/protocol/execution/runs/runPrimitives');
+        const fixture = await createFixture({ qualifiedPat: false });
+        const material = { type: 'dataKey' as const, machineKey: tweetnacl.randomBytes(32) };
+        const contentPublicKey = tweetnacl.box.keyPair.fromSecretKey(material.machineKey).publicKey;
+        await db.account.update({ where: { id: fixture.account.id }, data: {
+            encryptionMode: 'e2ee', ...createSignedAccountContentBinding(contentPublicKey),
+        } });
+        const machineKey = createMachineDataEncryptionKeyV1({ material, dataKeyPublicKey: contentPublicKey, randomBytes: tweetnacl.randomBytes });
+        await db.machine.update({ where: { id: fixture.machine.id }, data: {
+            metadata: encodeBase64(await sealSessionDataKeyBundleV0(decodePlainMachineStoredContent(fixture.machine.metadata), machineKey.encryptionKey)),
+            dataEncryptionKey: new Uint8Array(machineKey.dataEncryptionKey),
+        } });
+        const sessionKey = tweetnacl.randomBytes(32);
+        const session = await db.session.create({ data: {
+            accountId: fixture.account.id, tag: crypto.randomUUID(), encryptionMode: 'e2ee', seq: 10_000,
+            metadata: encodeBase64(await sealSessionDataKeyBundleV0({ machineId: fixture.machine.id }, sessionKey)),
+        } });
+        const promotedId = formatExecutionRunTranscriptCallId('side_question', 'promoted');
+        const privateId = formatExecutionRunTranscriptCallId('side_question', 'private');
+        const message = (text: string) => ({ role: 'agent', content: { type: 'acp', agentId: 'claude',
+            data: { type: 'message', message: text } } });
+        const marker = { role: 'agent', content: { type: 'acp', agentId: 'claude', data: {
+            type: 'tool-call', id: promotedId, callId: promotedId, name: 'SubAgentRun',
+            input: { runId: 'promoted', intent: 'side_question', promoted: true },
+        } } };
+        const records = [
+            { seq: 7, localId: 'old', sidechainId: null, value: message('sparse old selection') },
+            { seq: 8, localId: 'removed', sidechainId: null, value: message('removed') },
+            { seq: 9, localId: 'visible', sidechainId: promotedId, value: message('promoted answer') },
+            { seq: 12, localId: 'private', sidechainId: privateId, value: message('private answer') },
+            { seq: 5000, localId: promotedId, sidechainId: null, value: marker },
+            { seq: 10_000, localId: 'newest', sidechainId: null, value: message('unrelated') },
+        ];
+        const rows = await Promise.all(records.map(async ({ value, ...row }) => ({
+            ...row, sessionId: session.id, messageRole: 'agent',
+            content: { t: 'encrypted', c: encodeBase64(await sealSessionDataKeyBundleV0(value, sessionKey)) },
+        })));
+        await db.sessionMessage.createMany({ data: rows });
+        await db.sessionMessage.deleteMany({ where: { sessionId: session.id, seq: 8 } });
+
+        const { app } = await createApp(fixture.team.id);
+        const actionId = 'session.transcript.get';
+        const credential = await auth.createToken(fixture.account.id, undefined, {
+            signIn: { none: 'readiness' }, kind: 'terminal', authority: 'account_automation',
+        });
+        try {
+            const envelope = sealExternalActionRequestV2({
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+                projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+                binding: {
+                    serverIdentityId: await getOrCreateServerIdentityId(),
+                    accountId: fixture.account.id,
+                    authentication: { kind: 'terminal', tokenEpoch: fixture.account.tokenEpoch },
+                    actionId,
+                    requestId: fixture.envelope.requestId,
+                    target: { kind: 'machine', machineId: fixture.machine.id },
+                },
+                input: { sessionId: session.id },
+                material,
+                randomBytes: tweetnacl.randomBytes,
+            });
+            const root = await mint(app, fixture, actionId, envelope, credential);
+            const read = (messageSeq: number) => {
+                const path = `/v1/sessions/${session.id}/messages?scope=all&messageSeq=${messageSeq}`;
+                return app.inject({ method: 'GET', url: path, headers: machineHeaders({
+                    authorizationToken: root.token, effectActionId: actionId, method: 'GET', path,
+                    body: undefined, privateKey: fixture.keyPair.secretKey,
+                }) });
+            };
+            const exact = async (seq: number, expected: number[]) => {
+                const response = await read(seq);
+                expect(response.statusCode).toBe(200);
+                expect(response.json()).toMatchObject({
+                    selectedMessageSeq: seq, hasMore: false, nextBeforeSeq: null, nextAfterSeq: null,
+                    messages: expected.map(seq => ({ seq, content: rows.find(row => row.seq === seq)!.content })),
+                });
+            };
+            await exact(7, [7]);
+            await exact(9, [9, 5000]);
+            for (const seq of [8, 12]) {
+                const response = await read(seq);
+                expect(response.statusCode).toBe(404);
+                expect(response.json()).toEqual({ error: 'session_message_not_found' });
+            }
         } finally { await app.close(); }
     });
 
