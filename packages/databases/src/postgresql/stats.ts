@@ -64,7 +64,8 @@ export function compilePostgresqlStatsV1(
                 AND s.userid::text = ${bind(hiddenIdentity[2]!)} AND ${topLevel}::text = ${bind(hiddenIdentity[3]!)})`
             : '';
         const predicate = exact ? ` AND ${hidden ? `(${exact}${hidden})` : exact}` : '';
-        const preferExact = hiddenIdentity ? 's.queryid IS NULL, ' : '';
+        // Rank visible statements before masked placeholders. Keep coverage for the whole ranked demand.
+        const visibilityRestricted = selected === undefined ? 'pg_catalog.bool_or(s.queryid IS NULL) OVER ()' : 's.queryid IS NULL';
         const order = { totalTime: time, calls: 's.calls', rows: 's.rows' }[operation.selection.order];
         const pagination = page();
         const info = minor >= 9 ? `LEFT JOIN ${namespace}."pg_stat_statements_info" info ON TRUE` : '';
@@ -75,7 +76,7 @@ export function compilePostgresqlStatsV1(
         return statsSqlPlan('postgresql', operation, { sql: postgresqlWorkbenchReadSql(`SELECT r.*, ${extensionMetadata}
             FROM (SELECT 1) available ${info}
             LEFT JOIN LATERAL (SELECT ${key} AS key, current_database() AS database, s.userid::text AS user_id,
-                ${topLevel} AS top_level, s.query, s.queryid IS NULL AS visibility_restricted, s.calls::text AS calls,
+                ${topLevel} AS top_level, s.query, ${visibilityRestricted} AS visibility_restricted, s.calls::text AS calls,
                 ${time} AS total_time_ms, s.rows::text AS rows, s.shared_blks_read::text AS blocks_read,
                 s.shared_blks_hit::text AS blocks_hit, s.temp_blks_written::text AS temp_blocks_written
                 ${minor >= 8 ? ', s.total_plan_time AS planning_time_ms' : ''}
@@ -83,7 +84,7 @@ export function compilePostgresqlStatsV1(
                 FROM ${namespace}."pg_stat_statements" s WHERE s.dbid = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())
                 AND pg_catalog.left(s.query, ${POSTGRESQL_WORKBENCH_READ_PREFIX.length}) IS DISTINCT FROM ${workbenchPrefix}
                 AND (s.query ~* ${transactionControlPattern}) IS NOT TRUE
-                ${predicate} ORDER BY ${preferExact}${order} DESC, s.dbid, s.userid, s.queryid${minor >= 9 ? ', s.toplevel' : ''}${pagination}) r ON TRUE
+                ${predicate} ORDER BY s.queryid IS NULL, ${order} DESC, s.dbid, s.userid, s.queryid${minor >= 9 ? ', s.toplevel' : ''}${pagination}) r ON TRUE
             `), parameters }, rows => rows.filter(row => row.key !== undefined).map(row => ({
             key: statsText(row, 'key'), database: statsText(row, 'database'), ...statsOptional('user', statsText(row, 'user_id')),
             topLevel: statsBoolean(row, 'top_level'), ...statsShape(statsText(row, 'query'), normalizePostgresqlStatement),

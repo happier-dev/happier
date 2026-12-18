@@ -285,6 +285,32 @@ it('preserves user statement counts and Activity while excluding Workbench metad
         expect.soft(statementRows.filter(row => row.shape?.includes('pg_namespace'))).toEqual([]);
         expect.soft(statementRows.filter(row => row.shape?.includes('pg_stat_statements'))).toEqual([]);
 
+        const otherUser = new Client({ host: directory, user: 'fixture', database: 'postgres' });
+        try {
+            await otherUser.connect();
+            for (let i = 0; i < 16; i++) {
+                await otherUser.query('SELECT max(id) FROM public.items');
+                await otherUser.query('SELECT min(id) FROM public.items');
+            }
+        } finally {
+            await otherUser.end();
+        }
+        for (let i = 0; i < 12; i++) await external.query('SELECT count(*) FROM public.items');
+        for (let i = 0; i < 8; i++) await external.query('SELECT sum(id) FROM public.items');
+
+        const ranked = (offset: number) => connection.execute({ operation: 'stats.read', target, request: {
+            kind: 'stats.read', group: 'statements', selection: { order: 'calls', page: { rows: 1, offset } },
+        } });
+        expect(await ranked(0)).toMatchObject({ ok: true, observation: {
+            status: 'available', data: [{ shape: expect.stringMatching(/count\s*\(\s*\*\s*\)/u), calls: '12' }],
+            coverage: { status: 'partial', reasons: expect.arrayContaining(['visibility_restricted']) },
+            completeness: { complete: false, continuation: { kind: 'stats', offset: 1 } },
+        } });
+        expect(await ranked(1)).toMatchObject({ ok: true, observation: {
+            status: 'available', data: [{ shape: expect.stringMatching(/sum\s*\(\s*id\s*\)/u), calls: '8' }],
+            completeness: { complete: false, continuation: { kind: 'stats', offset: 2 } },
+        } });
+
         // External DDL leaves the opened demand's setup facts intact until Refresh.
         const admin = new Client({ host: directory, user: 'fixture', database: 'postgres' });
         try {
