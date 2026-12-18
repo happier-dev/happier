@@ -42,7 +42,8 @@ async function waitForFixtureFileState(path, readState) {
 }
 
 async function certificateFixture(t, failure = 'denied', releasePath = null) {
-  const fixture = await createTempFixture(t, { prefix: 'relay-placement-' });
+  const stackFixtureRoot = releasePath ? dirname(releasePath) : undefined;
+  const fixture = await createTempFixture(t, { prefix: 'relay-placement-', parentDir: stackFixtureRoot });
   const { binDir, binPath } = writeFakeBin({ root: fixture.root, name: 'tailscale', content: `#!/usr/bin/env node
 const fs = require('node:fs');
 const path = require('node:path');
@@ -78,7 +79,7 @@ function denyCertificate() {
   process.exit(1);
 }
 ` });
-  const env = { ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root }), HAPPIER_STACK_HOME_DIR: fixture.path('controller'),
+  const env = { ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: stackFixtureRoot ?? fixture.root }), HAPPIER_STACK_HOME_DIR: fixture.path('controller'),
     HAPPIER_STACK_IROH_RELAY: '1', HAPPIER_IROH_RELAY_POLICY: '', HAPPIER_IROH_RELAY_URLS: '',
     HAPPIER_STACK_SANDBOX_DIR: '', HAPPIER_STACK_SANDBOX_ALLOW_GLOBAL: '1',
     HAPPIER_TAILSCALE_BIN: binPath, HAPPIER_STACK_TAILSCALE_ENABLE_TIMEOUT_MS: '30000',
@@ -165,10 +166,11 @@ test('Home becomes ready while relay placement is pending and exposes its typed 
       }));
       await waitForHealth(fixture.baseUrl);
     } finally {
-      try { await writeFile(releasePath, ''); } finally { await start; }
+      try { await writeFile(releasePath, ''); } finally {
+        const started = await start;
+        assert.equal(started.code, 0, 'isolated Stack fixture failed to launch');
+      }
     }
-    const started = await start;
-    assert.equal(started.code, 0);
     const statePath = join(fixture.stackDir, 'stack.runtime.json');
     const runtime = await waitForFixtureFileState(statePath, async path => {
       const state = await readStackRuntimeStateFile(path);
