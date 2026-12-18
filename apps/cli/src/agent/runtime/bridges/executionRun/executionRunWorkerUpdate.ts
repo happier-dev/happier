@@ -6,6 +6,11 @@ import { readSessionRuntimeIssueCode, type SessionRuntimeIssueV1 } from '@happie
 import { projectSessionRuntimeIssueMetadataV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
 import { parseDelegateOutputV1 } from '@happier-dev/protocol/messages/structured/delegateOutputV1';
 
+/** The transcript identity shared by parent reports, Follow outcomes and retained Run settlement. */
+export function deriveExecutionRunWorkerUpdateLocalId(terminalEventId: string): string {
+  return `execution-run-worker-update:${terminalEventId}`;
+}
+
 /** A projection of canonical terminal Run state; no additional result or status owner. */
 export function composeExecutionRunWorkerUpdate(run: ExecutionRunState, terminalEventId: string): RetainedExecutionRunWorkerUpdate | null {
   if (!run.sessionId || run.status === 'running' || run.notifyParentOnCompletion !== true) return null;
@@ -47,7 +52,7 @@ export function composeExecutionRunWorkerUpdate(run: ExecutionRunState, terminal
   const runReportPolicy = run.runReportPolicy ?? { preset: 'important' as const };
   const delivery = resolveWorkerUpdateFollowDeliveryV1({ update, policies: [runReportPolicy], ownWorker: run.runClass === 'bounded' });
   if (!delivery?.selected) return null;
-  return { sessionId: run.sessionId, localId: `execution-run-worker-update:${terminalEventId}`, update,
+  return { sessionId: run.sessionId, localId: deriveExecutionRunWorkerUpdateLocalId(terminalEventId), update,
     wakeParent: delivery.session.wake };
 }
 

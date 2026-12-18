@@ -16890,6 +16890,251 @@ describe('runHostSessionRuntime', () => {
     expect(harness.session.confirmUserMessageLocallyConsumed).not.toHaveBeenCalled();
   });
 
+  async function exerciseMatchingRunFollow(limitedContext: boolean): Promise<void> {
+    onTestFinished(installEmptyProjectAccountRowsHttpBoundary());
+    const directory = await mkdtemp(join(tmpdir(), 'happier-host-worker-follow-'));
+    const envScope = createEnvKeyScope(['HAPPIER_HOME_DIR']);
+    envScope.patch({ HAPPIER_HOME_DIR: directory });
+    reloadConfiguration();
+    try {
+      const [{ ExecutionRunHostBridge }, { SessionFollowInputV1Schema },
+        { renderWorkerUpdatePromptBlockV1 }, { renderRunFollowNotice }] = await Promise.all([
+        import('@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge'),
+        import('@happier-dev/protocol/sessions/follow/sessionFollowInputV1'),
+        import('@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1'),
+        import('@/agent/runtime/session/follow/sessionFollowNotice'),
+      ]);
+      const harness = createHarness();
+      if (limitedContext) {
+        harness.opts.modelSelection = {
+          v: 1, updatedAt: 1,
+          ref: { agentTargetKey: 'agent:happier.agent.qwen/qwen', providerConnectionId: null, modelId: 'budget-model' },
+        };
+      }
+      const runId = 'followed-parent-run';
+      const terminalEventId = 'same-terminal-occurrence';
+      const result = 'Richer result available only in the parent report';
+      const compactResult = 'Compact Follow outcome.';
+      const registry = await import('@/daemon/executionRunRegistry');
+      await registry.retainExecutionRunState({ runId, callId: 'call', sidechainId: 'sidechain',
+        sessionId: harness.session.sessionId, depth: 0, intent: 'agent',
+        backendTarget: { kind: 'builtInAgent', agentId: 'acme.actual' }, backendId: 'acme.actual',
+        instructions: 'Implement the change.', permissionMode: 'read_only', retentionPolicy: 'resumable',
+        runClass: 'bounded', ioMode: 'request_response', notifyParentOnCompletion: true,
+        status: 'succeeded', startedAtMs: 1, finishedAtMs: 2,
+        terminalOccurrenceId: terminalEventId,
+        latestToolResult: limitedContext ? { summary: result, deviations: 'Additional report detail. '.repeat(180) } : result,
+      }, terminalEventId);
+      await registry.reconcileRetainedExecutionRunRecords({ nowMs: 3 });
+      const bridge = new ExecutionRunHostBridge({
+        parentProvider: 'acme.parent', cwd: directory, happyHomeDir: directory, sendAcp: async () => undefined,
+      });
+      harness.session.hasPendingProviderInput = vi.fn(() => false);
+      harness.session.takeExecutionRunWorkerUpdate = (signal: AbortSignal) => bridge.takeWorkerUpdate(harness.session.sessionId, signal);
+      harness.session.prepareExecutionRunWorkerUpdates = (input: Readonly<{ signal: AbortSignal }>) => bridge.prepareWorkerUpdates(harness.session.sessionId, input);
+      harness.session.waitForExecutionRunWorkerUpdateChange = (signal: AbortSignal) => bridge.waitForWorkerUpdateChange(harness.session.sessionId, signal);
+      const source = { kind: 'execution_run', sessionId: harness.session.sessionId, runId };
+      const delivery = SessionFollowInputV1Schema.parse({ v: 1, delivery: 'next_turn',
+        original: { source, terminalEventId }, event: { kind: 'finished' } });
+      const localInputId = 'admitted-follow-original';
+      harness.session.getCommittedUserMessageSeq = id => id === 'human-input' ? 1 : id === localInputId ? 2 : null;
+      const dispatchPending = vi.spyOn(harness.session, 'markPendingProviderInputDispatched');
+      const { composeExecutionRunWorkerUpdateV1 } = await import('@happier-dev/protocol/sessions/relations/workerUpdateV1');
+      const workerUpdate = composeExecutionRunWorkerUpdateV1({ runId, sessionId: source.sessionId,
+        status: 'succeeded', canInspect: false, ...(limitedContext ? { result: compactResult } : {}) });
+      harness.session.observePendingSessionFollow = vi.fn(async () => ({
+        ok: true as const, publisherGeneration: '1', currentSourceSessionIds: [], sessionId: source.sessionId,
+        observations: [{ kind: 'admitted_run_input' as const, localInputId, destinationSessionId: source.sessionId,
+          delivery, effectiveDelivery: 'next_turn' as const, workerUpdate }],
+      }));
+      const acknowledgeFollow = vi.fn(async () => ({ ok: true as const, v: 1 as const,
+        destinationSessionId: source.sessionId, localInputId, original: delivery.original }));
+      harness.session.acknowledgeSessionFollow = acknowledgeFollow;
+      const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>((mode) => mode.permissionMode, { batcher: combinePermissionModeQueuedPrompts });
+      queue.pushIsolate({ text: 'Continue the parent Session.', localId: 'human-input',
+        followDeliveries: [{ delivery, localInputId, userMessageSeq: 2, followMatches: [{ kind: 'relation', relation: 'follower' }] }] },
+        { permissionMode: 'default' });
+      harness.deps.createPermissionModeQueueStateFn = () => ({
+        messageQueue: queue, ...createLifecycleQueueControls(queue), rebindSession: () => undefined,
+        getCurrentPermissionMode: () => 'default', setCurrentPermissionMode: () => undefined,
+        getCurrentPermissionModeUpdatedAt: () => 0, setCurrentPermissionModeUpdatedAt: () => undefined,
+      });
+      const events: unknown[] = [];
+      harness.session.enqueueAgentMessageCommitted = vi.fn(async (_provider: string, body: unknown) => {
+        events.push(body);
+        return { persisted: true, delivered: false };
+      });
+      const prompts: string[] = [];
+      harness.runtime.readSessionIdentity = vi.fn(() => ({ sessionId: null }));
+      harness.runtime.updateSessionRuntimeConfig = async () => ({ status: 'applied', timing: 'current_window' });
+      let providerOutcome: ((outcome: HostProviderInputOutcomeEvidence) => void) | null = null;
+      harness.runtime.setOnPromptDeliveryOutcome = handler => { providerOutcome = handler; };
+      harness.runtime.sendTurnPrompt = async (prompt: string, meta?: { localId?: string }) => {
+        prompts.push(prompt);
+        if (!meta?.localId || !providerOutcome) throw new Error('Expected the input identity and provider acceptance port');
+        providerOutcome({ type: 'input-accepted', localInputId: meta.localId, userMessageSeq: 1,
+          delivery: { kind: 'newTurn', turnId: 'followed-run-turn' } });
+      };
+      let completed = false;
+      harness.deps.runPermissionModePromptLoopFn = async (params: Parameters<typeof runPermissionModePromptLoop>[0]) => {
+        const prepareHostContext = params.prepareHostContext!;
+        await runPermissionModePromptLoop({ ...params, shouldExit: () => completed,
+          ...(limitedContext ? { prepareHostContext: async request => {
+            const modelId = params.readActiveModelSelection?.().modelId ?? null;
+            expect(modelId).toBe('budget-model');
+            const optionalBytes = Buffer.byteLength(`${renderWorkerUpdatePromptBlockV1(workerUpdate)}\n\n${renderRunFollowNotice(delivery)}\n`);
+            const windowTokens = 128_000;
+            // Supply real usage at the provider boundary. The remaining window fits the compact Follow
+            // block plus framing, while the parent report's fixed detail exceeds the allowance.
+            const usedTokens = windowTokens - Buffer.byteLength(request.requiredPrompt) - optionalBytes - 16;
+            harness.runtime.emitRuntimeMessage({
+              kind: 'usage-observed', sequence: 1, sessionId: harness.session.sessionId, emittedAtMs: 1,
+              observationId: 'follow-run-context-usage', source: 'provider', scope: 'session_cumulative', modelId,
+              context: { v: 1, modelId, usedTokens, windowTokens,
+                totalProcessedTokens: null, baselineTokens: null, isAutoCompactEnabled: null,
+                categories: null, observedAtMs: 1, source: 'provider_live' },
+            });
+            return prepareHostContext(request);
+          } } : {}),
+          onPromptFailure: async error => { await params.onPromptFailure?.(error); throw error; },
+          onAfterLoopBoundary: async boundary => {
+            await params.onAfterLoopBoundary?.(boundary);
+            if (boundary.reason === 'turn_completed') completed = true;
+          } });
+      };
+      await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
+      expect(prompts).toHaveLength(1);
+      expect(prompts[0]).toContain(limitedContext ? compactResult : result);
+      if (limitedContext) expect(prompts[0]).not.toContain(result);
+      expect(dispatchPending).toHaveBeenCalledWith(expect.arrayContaining([localInputId]));
+      expect(prompts[0]?.match(/<worker_update>/gu)).toHaveLength(1);
+      expect(events.filter(event => JSON.stringify(event).includes('worker-update'))).toHaveLength(1);
+      await vi.waitFor(() => expect(acknowledgeFollow).toHaveBeenCalledWith(expect.objectContaining({ localInputId,
+        original: delivery.original, acceptance: { kind: 'admitted_input', localInputId, userMessageSeq: 2 } })));
+      await vi.waitFor(async () => expect(await registry.readPendingExecutionRunWorkerUpdates()).toEqual([]));
+    } finally {
+      envScope.restore();
+      reloadConfiguration();
+      await rm(directory, { recursive: true, force: true });
+    }
+  }
+
+  it('delivers one completion to the provider when the parent explicitly follows its own Run', async () => {
+    await exerciseMatchingRunFollow(false);
+  });
+
+  it('settles a matching direct Run report when only its Follow outcome fits', async () => {
+    await exerciseMatchingRunFollow(true);
+  });
+
+  async function exerciseLateRunFollow(direct: boolean): Promise<void> {
+    onTestFinished(installEmptyProjectAccountRowsHttpBoundary());
+    const directory = await mkdtemp(join(tmpdir(), 'happier-host-late-follow-'));
+    const envScope = createEnvKeyScope(['HAPPIER_HOME_DIR']);
+    envScope.patch({ HAPPIER_HOME_DIR: directory });
+    reloadConfiguration();
+    try {
+      const [{ SessionFollowInputV1Schema }, { composeExecutionRunWorkerUpdate }, registry] = await Promise.all([
+        import('@happier-dev/protocol/sessions/follow/sessionFollowInputV1'),
+        import('@/agent/runtime/bridges/executionRun/executionRunWorkerUpdate'),
+        import('@/daemon/executionRunRegistry'),
+      ]);
+      const harness = createHarness();
+      const runId = 'late-followed-run';
+      const terminalEventId = 'late-terminal-occurrence';
+      const result = 'Result the parent already received directly';
+      const state = { runId, callId: 'call', sidechainId: 'sidechain',
+        sessionId: harness.session.sessionId, depth: 0, intent: 'agent' as const,
+        backendTarget: { kind: 'builtInAgent' as const, agentId: 'acme.actual' }, backendId: 'acme.actual',
+        instructions: 'Implement the change.', permissionMode: 'read_only' as const, retentionPolicy: 'resumable' as const,
+        runClass: 'bounded' as const, ioMode: 'request_response' as const, notifyParentOnCompletion: direct,
+        status: 'succeeded' as const, startedAtMs: 1, finishedAtMs: 2,
+        terminalOccurrenceId: terminalEventId, latestToolResult: result };
+      const directUpdate = composeExecutionRunWorkerUpdate(state, terminalEventId);
+      await registry.retainExecutionRunState(state, directUpdate ? terminalEventId : undefined);
+      if (direct) {
+        // The direct report reached the parent's provider on an earlier Turn: the real owner ACK retires it.
+        if (!directUpdate) throw new Error('Expected the direct route to be selected');
+        await registry.retainExecutionRunWorkerUpdate(directUpdate);
+        expect(await registry.acknowledgeExecutionRunWorkerUpdate(directUpdate)).toBe(true);
+      }
+      harness.session.hasPendingProviderInput = vi.fn(() => false);
+      const source = { kind: 'execution_run', sessionId: harness.session.sessionId, runId };
+      const delivery = SessionFollowInputV1Schema.parse({ v: 1, delivery: 'wake',
+        original: { source, terminalEventId }, event: { kind: 'finished' } });
+      const localInputId = 'admitted-late-follow-original';
+      harness.session.getCommittedUserMessageSeq = id => id === localInputId ? 2 : null;
+      const { composeExecutionRunWorkerUpdateV1 } = await import('@happier-dev/protocol/sessions/relations/workerUpdateV1');
+      const workerUpdate = composeExecutionRunWorkerUpdateV1({ runId, sessionId: source.sessionId,
+        status: 'succeeded', result, canInspect: true });
+      harness.session.observePendingSessionFollow = vi.fn(async () => ({
+        ok: true as const, publisherGeneration: '1', currentSourceSessionIds: [], sessionId: source.sessionId,
+        observations: [{ kind: 'admitted_run_input' as const, localInputId, destinationSessionId: source.sessionId,
+          delivery, effectiveDelivery: 'wake' as const, workerUpdate }],
+      }));
+      harness.session.acknowledgeSessionFollow = vi.fn(async () => ({ ok: true as const, v: 1 as const,
+        destinationSessionId: source.sessionId, localInputId, original: delivery.original }));
+      let completed = false;
+      const withdrawn: string[] = [];
+      harness.session.withdrawSessionInputBeforeProviderDispatch = vi.fn(async ({ localId }: { localId: string }) => {
+        withdrawn.push(localId);
+        completed = true;
+        return true;
+      });
+      const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>((mode) => mode.permissionMode, { batcher: combinePermissionModeQueuedPrompts });
+      queue.pushIsolate({ text: '', localId: localInputId,
+        followDeliveries: [{ delivery, localInputId, userMessageSeq: 2, followMatches: [{ kind: 'relation', relation: 'follower' }] }] },
+        { permissionMode: 'default' });
+      harness.deps.createPermissionModeQueueStateFn = () => ({
+        messageQueue: queue, ...createLifecycleQueueControls(queue), rebindSession: () => undefined,
+        getCurrentPermissionMode: () => 'default', setCurrentPermissionMode: () => undefined,
+        getCurrentPermissionModeUpdatedAt: () => 0, setCurrentPermissionModeUpdatedAt: () => undefined,
+      });
+      harness.session.enqueueAgentMessageCommitted = vi.fn(async () => ({ persisted: true, delivered: false }));
+      const prompts: string[] = [];
+      harness.runtime.readSessionIdentity = vi.fn(() => ({ sessionId: null }));
+      harness.runtime.updateSessionRuntimeConfig = async () => ({ status: 'applied', timing: 'current_window' });
+      let providerOutcome: ((outcome: HostProviderInputOutcomeEvidence) => void) | null = null;
+      harness.runtime.setOnPromptDeliveryOutcome = handler => { providerOutcome = handler; };
+      harness.runtime.sendTurnPrompt = async (prompt: string, meta?: { localId?: string }) => {
+        prompts.push(prompt);
+        if (!meta?.localId || !providerOutcome) throw new Error('Expected the input identity and provider acceptance port');
+        providerOutcome({ type: 'input-accepted', localInputId: meta.localId, userMessageSeq: 2,
+          delivery: { kind: 'newTurn', turnId: 'late-follow-turn' } });
+      };
+      harness.deps.runPermissionModePromptLoopFn = async (params: Parameters<typeof runPermissionModePromptLoop>[0]) => {
+        await runPermissionModePromptLoop({ ...params, shouldExit: () => completed,
+          onPromptFailure: async error => { await params.onPromptFailure?.(error); throw error; },
+          onAfterLoopBoundary: async boundary => {
+            await params.onAfterLoopBoundary?.(boundary);
+            if (boundary.reason === 'turn_completed') completed = true;
+          } });
+      };
+      await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
+      if (direct) {
+        // One completion, one parent Turn: the late Wake is withdrawn before any provider Turn.
+        expect(prompts).toEqual([]);
+        expect(withdrawn).toEqual([localInputId]);
+      } else {
+        expect(prompts).toHaveLength(1);
+        expect(prompts[0]).toContain(result);
+        expect(withdrawn).toEqual([]);
+      }
+    } finally {
+      envScope.restore();
+      reloadConfiguration();
+      await rm(directory, { recursive: true, force: true });
+    }
+  }
+
+  it('withdraws a late Follow Wake for its own Run after the direct report reached the provider', async () => {
+    await exerciseLateRunFollow(true);
+  });
+
+  it('still wakes the parent with a Follow-only Run completion that had no direct report', async () => {
+    await exerciseLateRunFollow(false);
+  });
+
   it('includes another retained execution completion when the taken wake already owns its optional allowance', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'happier-host-worker-allowance-'));
     const envScope = createEnvKeyScope(['HAPPIER_HOME_DIR']);

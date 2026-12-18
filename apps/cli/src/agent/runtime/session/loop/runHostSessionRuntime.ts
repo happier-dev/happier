@@ -2303,19 +2303,35 @@ async function runHostedSessionRuntime(
       remainingBytes -= measureSessionFollowUtf8Bytes(renderWorkerUpdatePromptBlockV1(update)) + 2;
       return [{ ...candidate, update }];
     });
+    const preparedExecutionRunReports = followDeliveries?.length && workerItems.length
+      ? new Map(workerItems.flatMap(({ localId, update }) => update.workerKind === 'execution_run' ? [[localId, update] as const] : []))
+      : undefined;
     const follow = await defaultSessionFollowContextReconciler({
       signal,
       maxFollowContextUtf8Bytes: remainingBytes,
       deliveryIntent: contextOnlyWorkerUpdate ? 'wake' : deliveryIntent,
       ...(followDeliveries?.length ? { followDeliveries } : {}),
+      ...(preparedExecutionRunReports?.size ? { preparedExecutionRunReports } : {}),
     });
     let acceptedLiveWork: (() => void) | undefined;
-    const workerUpdateEvents = [...workerItems.map(({ localId, update }) => ({ localId, update })), ...(follow?.workerUpdateEvents ?? [])];
+    const followEvents = follow?.workerUpdateEvents ?? [];
+    const followReportIds = followEvents.length && executionRunWorkerUpdates.length
+      ? new Set(followEvents.flatMap(event => event.followInputLocalId && event.update.workerKind === 'execution_run' ? [event.localId] : []))
+      : undefined;
+    const independentWorkerItems = followReportIds?.size
+      ? workerItems.filter(item => !followReportIds.has(item.localId)) : workerItems;
+    // The compact Follow outcome can fit even when its matching parent report does not.
+    // Retire that report on the same provider acceptance without adding its body to the prompt.
+    const acceptedWorkerItems = followReportIds?.size
+      ? [...workerItems, ...executionRunWorkerUpdates.filter(({ localId }) => localId !== contextOnlyWorkerLocalId
+        && followReportIds.has(localId) && !preparedExecutionRunReports?.has(localId))]
+      : workerItems;
+    const workerUpdateEvents = [...independentWorkerItems.map(({ localId, update }) => ({ localId, update })), ...followEvents];
     return {
       updates: follow?.updates ?? [],
       ...(follow?.representedFollowLocalInputIds ? { representedFollowLocalInputIds: follow.representedFollowLocalInputIds } : {}),
       ...(follow?.withdrawnFollowLocalInputIds ? { withdrawnFollowLocalInputIds: follow.withdrawnFollowLocalInputIds } : {}),
-      workerUpdates: [...workerItems.map((item) => item.update), ...(follow?.workerUpdates ?? [])],
+      workerUpdates: [...independentWorkerItems.map((item) => item.update), ...(follow?.workerUpdates ?? [])],
       workerUpdateEvents,
       commitWorkerUpdateEvents: () => commitWorkerUpdateEvents(workerUpdateEvents),
       ...(follow?.wakeEventLocalId ? { wakeEventLocalId: follow.wakeEventLocalId } : {}),
@@ -2337,13 +2353,13 @@ async function runHostedSessionRuntime(
       },
       recheckAdmission: async (recheckSignal) => {
         if (follow && !await follow.recheckAdmission(recheckSignal)) return false;
-        for (const item of workerItems) if (!await item.recheckAdmission(recheckSignal)) return false;
+        for (const item of acceptedWorkerItems) if (!await item.recheckAdmission(recheckSignal)) return false;
         return !recheckSignal.aborted;
       },
       acknowledgeAccepted: (input, pendingSettlement) => {
         acceptedLiveWork?.();
         follow?.acknowledgeAccepted(input, pendingSettlement);
-        for (const item of workerItems) item.acknowledgeAccepted();
+        for (const item of acceptedWorkerItems) item.acknowledgeAccepted();
       },
     };
   };

@@ -35,7 +35,7 @@ import {
 } from '@/agent/runtime/bridges/executionRun/retainedState';
 import type { ExecutionRunState } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
 import { isExecutionRunInRequesterAccountScope } from '@/agent/runtime/bridges/executionRun/requesterScope';
-import { composeExecutionRunWorkerUpdate } from '@/agent/runtime/bridges/executionRun/executionRunWorkerUpdate';
+import { composeExecutionRunWorkerUpdate, deriveExecutionRunWorkerUpdateLocalId } from '@/agent/runtime/bridges/executionRun/executionRunWorkerUpdate';
 import type { LiveWorkItemV1, LiveWorkProducerV1 } from './lifecycle/managedActivity';
 import { resolveExecutionRunLifecycle } from '@/agent/runtime/bridges/executionRun/resolveExecutionRunLifecycle';
 import { projectExecutionRunPublicState } from '@/agent/runtime/bridges/executionRun/publicState';
@@ -401,10 +401,21 @@ async function writeRetainedExecutionRunRecord(record: RetainedExecutionRunRecor
 async function acknowledgeRetainedRunTerminal(input: RetainedExecutionRunWorkerUpdate): Promise<void> {
   const record = await readRetainedExecutionRunRecord(input.update.workerId);
   if (!record) return;
-  if (record.terminalEventId && input.localId === `execution-run-worker-update:${record.terminalEventId}`) {
+  if (record.terminalEventId && input.localId === deriveExecutionRunWorkerUpdateLocalId(record.terminalEventId)) {
     const { terminalEventId: _accepted, ...accepted } = record;
     await writeRetainedExecutionRunRecord(accepted);
   }
+}
+
+/** The parent's own direct report for this terminal occurrence reached its provider: the Run selected the
+ * direct route and that route's accepted ACK retired its pending marker. A Follow-only Run never selected it. */
+export async function isExecutionRunTerminalDeliveredToParent(input: Readonly<{
+  runId: string; sessionId: string; terminalEventId: string;
+}>): Promise<boolean> {
+  const record = await readRetainedExecutionRunRecord(input.runId);
+  return record !== null && record.state.sessionId === input.sessionId
+    && record.state.terminalOccurrenceId === input.terminalEventId && record.terminalEventId === undefined
+    && composeExecutionRunWorkerUpdate(record.state, input.terminalEventId) !== null;
 }
 
 export async function retainExecutionRunState(state: ExecutionRunState, terminalEventId?: string, requesterWorkAttributionV1?: RequesterWorkAttributionV1): Promise<void> {
