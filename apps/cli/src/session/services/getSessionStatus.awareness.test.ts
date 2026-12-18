@@ -643,8 +643,8 @@ describe('getSessionStatus awareness acquisition', () => {
     }
 
     expect(results).toMatchObject([
-      { outcome: { state: 'skipped', reason: 'stale' }, classifierTurns: 0, statusReads: 1, turnReads: 1 },
-      { outcome: { state: 'skipped', reason: 'abstain' }, classifierTurns: 1, statusReads: 1, turnReads: 1 },
+      { outcome: { state: 'skipped', reason: 'stale' }, classifierTurns: 0, statusReads: 1, turnReads: 0 },
+      { outcome: { state: 'skipped', reason: 'abstain' }, classifierTurns: 1, statusReads: 1, turnReads: 0 },
     ]);
   });
 
@@ -662,7 +662,8 @@ describe('getSessionStatus awareness acquisition', () => {
     let archivedAt: number | null = 300;
     const turns = buildSessionTurnsProjectionV1({ sessionId, updatedAt: 300,
       turns: [{ turnId: 'older-turn', status: 'cancelled', startedAt: 1, updatedAt: 300 }] });
-    vi.mocked(axios.get).mockImplementation(async url => {
+    const turnReadParams: unknown[] = [];
+    vi.mocked(axios.get).mockImplementation(async (url, config) => {
       if (String(url).endsWith('/encryption/currentness')) return { status: 200,
         data: createAccountEncryptionCurrentnessFixture(mode === 'plain' ? {} : { mode: 'e2ee',
           recipientEnvelopeReadiness: { status: 'available' },
@@ -675,7 +676,10 @@ describe('getSessionStatus awareness acquisition', () => {
         ...(mode === 'e2ee' ? { dataEncryptionKey } : {}),
         latestTurnId: 'newer-turn', latestTurnStatus: 'completed',
       }) } };
-      if (String(url).endsWith(`/v1/sessions/${sessionId}/turns`)) return { status: 200, data: turns };
+      if (String(url).endsWith(`/v1/sessions/${sessionId}/turns`)) {
+        turnReadParams.push(config?.params);
+        return { status: 200, data: turns };
+      }
       throw new Error(`Unexpected request: ${url}`);
     });
     expect(await getSessionStatus({ credentials: selectedCredentials, idOrPrefix: sessionId, live: false }))
@@ -683,5 +687,6 @@ describe('getSessionStatus awareness acquisition', () => {
     archivedAt = null;
     expect(await getSessionStatus({ credentials: selectedCredentials, idOrPrefix: sessionId, live: false }))
       .toMatchObject({ ok: true, pendingRequests: [{ requestId: 'lasting', kind: 'user_action' }] });
+    expect(turnReadParams).toEqual([{ turnIds: ['older-turn'] }]);
   });
 });

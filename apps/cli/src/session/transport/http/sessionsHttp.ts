@@ -152,6 +152,7 @@ export async function fetchSessionTurnsProjection(params: Readonly<{
   sessionId: string;
   projection?: 'externalShareableV1';
   recentCommittedTurns?: number;
+  turnIds?: readonly string[];
   signal?: AbortSignal;
   resolveAuthorizationHeaders?: (request: Readonly<{ method: 'GET'; path: string }>) => Readonly<Record<string, string>> | null;
 }>): Promise<SessionTurnsProjectionV1 | null> {
@@ -165,10 +166,12 @@ export async function fetchSessionTurnsProjection(params: Readonly<{
       ...authorizationHeaders,
       'Content-Type': 'application/json',
     },
-    ...((params.projection || params.recentCommittedTurns !== undefined) ? { params: {
+    ...((params.projection || params.recentCommittedTurns !== undefined || params.turnIds?.length) ? { params: {
       ...(params.projection ? { projection: params.projection } : {}),
       ...(params.recentCommittedTurns !== undefined ? { recentCommittedTurns: params.recentCommittedTurns } : {}),
+      ...(params.turnIds?.length ? { turnIds: params.turnIds } : {}),
     } } : {}),
+    ...(params.turnIds?.length ? { paramsSerializer: { indexes: null } } : {}),
     ...(params.signal ? { signal: params.signal } : {}),
     timeout: configuration.sessionControlHttpTimeoutMs,
     validateStatus: () => true,

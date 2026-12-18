@@ -160,7 +160,7 @@ const triageSessionQuestions: WorkflowDefinitionV1 = {
       id: 'status',
       name: 'Read pending session requests',
       actionId: 'session.status.get',
-      input: { sessionId: input('sourceSessionId'), live: literal(true) },
+      input: { sessionId: input('sourceSessionId'), live: literal(false) },
     },
     {
       kind: 'if',

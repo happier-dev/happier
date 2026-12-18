@@ -112,16 +112,24 @@ export function registerSessionTurnMutationRoute(app: Fastify) {
         },
         schema: {
             params: z.object({ sessionId: z.string() }),
-            querystring: z.strictObject({ recentCommittedTurns: z.optional(z.coerce.number().check(z.int(), z.minimum(1))) }),
+            querystring: z.strictObject({
+                recentCommittedTurns: z.optional(z.coerce.number().check(z.int(), z.minimum(1))),
+                turnIds: z.optional(z.union([
+                    z.string().check(z.trim(), z.minLength(1)),
+                    z.array(z.string().check(z.trim(), z.minLength(1))).check(z.minLength(1)),
+                ])),
+            }),
             response: {
                 200: SessionTurnsProjectionV1Schema,
                 404: z.object({ error: z.literal("Session not found") }),
             },
         },
     }, async (request, reply) => {
+        const turnIds = request.query.turnIds === undefined ? undefined
+            : typeof request.query.turnIds === 'string' ? [request.query.turnIds] : request.query.turnIds;
         const result = await readSessionTurns({ userId: request.userId, sessionId: request.params.sessionId,
             authentication: readSessionAccessAuthenticationFromRequest(request),
-            recentCommittedTurns: request.query.recentCommittedTurns });
+            ...(turnIds ? { turnIds } : { recentCommittedTurns: request.query.recentCommittedTurns }) });
         return reply.code(result.status).send(result.body);
     });
 }

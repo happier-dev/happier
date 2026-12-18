@@ -186,10 +186,16 @@ export async function getSessionStatus(params: Readonly<{
     projected: null,
   };
   let openRequests = openedAgentState.success ? listPendingRequests(pendingFacts) : null;
-  if (openRequests?.some(request => request.turnId && resolvePendingRequestAttentionReasonV1(request) === 'user_action_required')) {
+  const olderPendingQuestionTurnIds = [...new Set(openRequests?.flatMap(request =>
+    request.turnId && request.turnId !== pendingFacts.latestTurnId
+      && resolvePendingRequestAttentionReasonV1(request) === 'user_action_required'
+      ? [request.turnId]
+      : []) ?? [])];
+  if (olderPendingQuestionTurnIds.length > 0) {
     const sessionTurns = await fetchSessionTurnsProjection({
       token: params.credentials.token,
       sessionId: sessionTarget.sessionId,
+      turnIds: olderPendingQuestionTurnIds,
       ...(params.signal ? { signal: params.signal } : {}),
       ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
     });

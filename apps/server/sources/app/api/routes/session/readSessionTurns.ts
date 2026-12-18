@@ -68,6 +68,7 @@ async function readTurnRowsInTx(tx: Tx, input: Readonly<{
     access: Readonly<{ decisions: ReadonlyMap<string, { status: string }>; rows?: TranscriptRows }>;
     sessionIds: readonly string[];
     recentCommittedTurns?: number;
+    turnIds?: readonly string[];
 }>) {
     const allowedIds = input.sessionIds.filter(id => input.access.decisions.get(id)?.status === 'allowed');
     const readTurns = (remaining?: number, cursor?: { sessionId: string; turnId: string }) => tx.sessionTurn.findMany({
@@ -80,7 +81,16 @@ async function readTurnRowsInTx(tx: Tx, input: Readonly<{
     });
     const turns: Awaited<ReturnType<typeof readTurns>> = [];
     if (allowedIds.length) {
-        if (input.recentCommittedTurns === undefined) {
+        if (input.turnIds !== undefined) {
+            for (const chunk of portableQueryChunks({ values: [...new Set(input.turnIds)], bindingsPerValue: 1, fixedBindings: allowedIds.length })) {
+                turns.push(...await tx.sessionTurn.findMany({
+                    where: { sessionId: { in: allowedIds }, turnId: { in: [...chunk] } },
+                    orderBy: [{ updatedAt: 'asc' }, { createdAt: 'asc' }],
+                    select: SESSION_TURN_READ_SELECT,
+                }));
+            }
+        }
+        else if (input.recentCommittedTurns === undefined) {
             for (const chunk of portableQueryChunks({ values: allowedIds, bindingsPerValue: 1, fixedBindings: 2 })) {
                 turns.push(...await tx.sessionTurn.findMany({
                     where: { sessionId: { in: [...chunk] } },
@@ -141,8 +151,9 @@ function projectTurns(sessionIds: readonly string[], access: Readonly<{
 
 /** Scalar and batch reads share admission, publication and turn parsing. */
 export async function readSessionTurnsBatch(input: TurnsInput & (
-    Readonly<{ sessionIds: readonly string[]; recentCommittedTurns?: undefined; transcriptAccess?: ReadonlyMap<string, SessionTranscriptAccessWitness> }>
-    | Readonly<{ sessionIds: readonly [string]; recentCommittedTurns: number; transcriptAccess?: undefined }>
+    Readonly<{ sessionIds: readonly string[]; recentCommittedTurns?: undefined; turnIds?: undefined; transcriptAccess?: ReadonlyMap<string, SessionTranscriptAccessWitness> }>
+    | Readonly<{ sessionIds: readonly [string]; recentCommittedTurns: number; turnIds?: undefined; transcriptAccess?: undefined }>
+    | Readonly<{ sessionIds: readonly [string]; turnIds: readonly string[]; recentCommittedTurns?: undefined; transcriptAccess?: undefined }>
 )): Promise<ReadonlyMap<string, PromiseSettledResult<SessionTurnsReadResponse>>> {
     const ids = [...new Set(input.sessionIds)];
     const results = new Map<string, PromiseSettledResult<SessionTurnsReadResponse>>();
@@ -169,7 +180,8 @@ export async function readSessionTurnsBatch(input: TurnsInput & (
                         accountId: input.userId, sessionIds: batch, authentication: input.authentication,
                     });
                 }
-                return { access, bySession: await readTurnRowsInTx(tx, { access, sessionIds: batch, recentCommittedTurns: input.recentCommittedTurns }) };
+                return { access, bySession: await readTurnRowsInTx(tx, { access, sessionIds: batch,
+                    recentCommittedTurns: input.recentCommittedTurns, turnIds: input.turnIds }) };
             });
             for (const [id, result] of projectTurns(batch, access, bySession, input.recentCommittedTurns)) results.set(id, result);
         } catch (reason) {
@@ -181,9 +193,11 @@ export async function readSessionTurnsBatch(input: TurnsInput & (
 export async function readSessionTurns(input: TurnsInput & Readonly<{
     sessionId: string;
     recentCommittedTurns?: number;
+    turnIds?: readonly string[];
 }>): Promise<SessionTurnsReadResponse> {
     const result = (await readSessionTurnsBatch({ userId: input.userId, authentication: input.authentication,
-        ...(input.recentCommittedTurns === undefined ? { sessionIds: [input.sessionId] }
+        ...(input.turnIds !== undefined ? { sessionIds: [input.sessionId] as const, turnIds: input.turnIds }
+            : input.recentCommittedTurns === undefined ? { sessionIds: [input.sessionId] }
             : { sessionIds: [input.sessionId] as const, recentCommittedTurns: input.recentCommittedTurns }),
     })).get(input.sessionId)!;
     if (result.status === 'rejected')

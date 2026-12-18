@@ -41,6 +41,14 @@ describe('recent committed Session turns (HTTP storage contract)', () => {
                 expect(projection.turns.map(turn => turn.turnId)).toEqual(['turn-297', 'turn-298']);
                 expect(projection.turns[0]?.transcriptAnchors).toEqual({ startSeqInclusive: 298, endSeqInclusive: 298 });
                 expect({ turnReads, turnRows }).toEqual({ turnReads: 1, turnRows: 2 });
+                turnReads = 0;
+                turnRows = 0;
+                const exact = await app.inject({ method: 'GET', url: `/v1/sessions/${session.id}/turns?turnIds=turn-0&turnIds=turn-299`,
+                    headers: { 'x-test-user-id': account.id } });
+                expect(exact.statusCode).toBe(200);
+                expect(SessionTurnsProjectionV1Schema.parse(exact.json()).turns.map(turn => turn.turnId).sort())
+                    .toEqual(['turn-0', 'turn-299']);
+                expect({ turnReads, turnRows }).toEqual({ turnReads: 1, turnRows: 2 });
                 const denied = await app.inject({ method: 'GET', url: `/v1/sessions/${session.id}/turns?recentCommittedTurns=2`,
                     headers: { 'x-test-user-id': outsider.id } });
                 expect(denied.statusCode).toBe(404);

@@ -3461,6 +3461,19 @@ changes, and no compatibility adapter is introduced. The inspected `../0.2`
 frontier `7b37d65ca75e58560f8f3ca850958ac5407d2e75` has no shared Saved Secret
 Action family at the scoped source paths, including staged and unstaged changes.
 
+## Exact older Turn reads for pending questions (unreleased 0.3)
+
+Session status uses the supplied latest Turn status for current questions and
+requests only the distinct older Turn ids referenced by its pending questions.
+The optional repeated `turnIds` query on `GET /v1/sessions/:sessionId/turns`
+uses the existing transcript read permission and projection. Existing callers
+can still request complete history or recent committed Turns.
+
+Home and CLI reload together under the unreleased 0.3 direct cut. Earlier
+strict 0.3 development servers reject the new query. The inspected 0.2
+frontier `16995e6819f` ignores it and returns its existing history projection.
+There is no persisted-format change.
+
 ## Session Action cause continuity (unreleased 0.3)
 
 The closed `SessionActionRpcOriginV1` adds optional canonical

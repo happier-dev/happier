@@ -26,9 +26,11 @@ import { buildWorkflowActionContext } from './workflowActionContext';
 import { createWorkflowDetachedExecutionRunStepExecutor } from './executionRunStepExecutor';
 import { readExecutionRunWorkflowObservationSink, type ExecutionRunWorkflowObservationSink } from '@/agent/runtime/bridges/executionRun/executionRunWorkflowObservation';
 
-const boundary = vi.hoisted(() => ({ rpc: vi.fn() }));
+const boundary = vi.hoisted(() => ({ rpc: vi.fn(), openStatusSocket: vi.fn(() => {
+  throw new Error('Offline socket: use the HTTP snapshot');
+}) }));
 vi.mock('@/session/transport/rpc/sessionRpc', () => ({ callSessionRpc: boundary.rpc }));
-vi.mock('socket.io-client', () => ({ io: () => { throw new Error('Offline socket: use the HTTP snapshot'); } }));
+vi.mock('socket.io-client', () => ({ io: boundary.openStatusSocket }));
 
 const sessionId = 'c123456789012345678901234';
 const turnId = 'native-turn';
@@ -49,7 +51,12 @@ beforeEach(() => {
     settings: accountSettingsParse({}), rawSettings: {}, settingsSecretsReadKeys: [], loadedAtMs: 1,
     promptLibraryCatalog: { status: 'ready', rows: [], tombstones: [], diagnostics: [] } });
 });
-afterEach(() => { vi.restoreAllMocks(); boundary.rpc.mockReset(); resetActiveAccountSettingsSnapshotForTests(); });
+afterEach(() => {
+  vi.restoreAllMocks();
+  boundary.rpc.mockReset();
+  boundary.openStatusSocket.mockClear();
+  resetActiveAccountSettingsSnapshotForTests();
+});
 
 async function createPendingNativeRequest(kind: 'user_action' | 'permission', mode: 'plain' | 'e2ee' = 'plain') {
   const selectedCredentials = mode === 'plain' ? credentials : e2eeCredentials;
@@ -227,6 +234,7 @@ describe('D3 native request producer → Workflow → registered permission owne
         await native.humanAnswer({ id: 'native-request', turnId, approved: true, answers: { [questionId]: [noId] } });
       }
       await expect(native.nativeResult).resolves.toMatchObject({ decision: 'approved', answers: { [questionId]: [decision === 'answer' ? yesId : noId] } });
+      expect(boundary.openStatusSocket).not.toHaveBeenCalled();
       expect(native.session.getAgentStateSnapshot()?.requests?.['native-request']).toBeUndefined();
       expect(native.session.getAgentStateSnapshot()?.completedRequests?.['native-request']).toMatchObject({ status: 'approved',
         answeredBy: decision === 'answer' ? { kind: 'automation', workflowRunId: 'native-attention-run' } : { kind: 'person' } });
