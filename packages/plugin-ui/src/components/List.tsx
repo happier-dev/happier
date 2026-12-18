@@ -1793,8 +1793,41 @@ function VirtualizedList<Item>(
     return selectionEnabled && next !== undefined && (selectedKeyRef.current === next
       || (multiStore !== null && multiSelectedKeysRef.current.has(next)));
   }, [multiStore, selectionEnabled]);
-  // A page directory lays its rows out row-major in columns: a row's column continues on the next line.
-  const catalogDirectoryColumns = collectionControl?.pageScroll === true ? collectionControl.catalogDirectory?.columns : undefined;
+  // Page rows use the existing physical page; positioned page mode windows them without another scroller.
+  const pageScroll = props.pageLayout !== undefined || collectionControl?.pageScroll === true;
+  const pageWidth = useRef<number | null>(null);
+  const resolvePageColumns = useCallback((width: number | null) => resolveHappierColumnCountForWidth({
+    availableWidthPx: width ?? 0, requestedColumns: props.pageLayout?.columns ?? 1,
+    columnGapPx: props.pageLayout?.columnGapPx,
+  }), [props.pageLayout?.columns, props.pageLayout?.columnGapPx]);
+  const [pageColumns, setPageColumns] = useState(() => resolvePageColumns(props.pageLayout?.initialWidthPx ?? null));
+  const hasPageLayout = props.pageLayout !== undefined;
+  useLayoutEffect(() => {
+    if (hasPageLayout) setPageColumns(resolvePageColumns(pageWidth.current ?? props.pageLayout?.initialWidthPx ?? null));
+  }, [hasPageLayout, props.pageLayout?.initialWidthPx, resolvePageColumns]);
+  const onPageLayout = useCallback((event: HappierLayoutChangeEvent) => {
+    pageWidth.current = event.nativeEvent.layout.width;
+    setPageColumns(resolvePageColumns(pageWidth.current));
+  }, [resolvePageColumns]);
+  const pageRowHeight = props.pageLayout?.estimatedRowHeight
+    ?? (sectionSheets === undefined ? undefined : HAPPIER_PAGE_METRICS.rowMinHeightPx);
+  const pageColumnGap = props.pageLayout?.columnGapPx;
+  const pageRowGap = props.pageLayout?.rowGapPx;
+  const sectionSheetGap = sectionSheets === undefined ? 0 : resolveHappierLayoutGap(sectionSheets.gap, theme.spacing);
+  const drawsSectionSheets = sectionSheets !== undefined;
+  const authorPageGeometry = useMemo(() => pageRowHeight === undefined ? undefined : {
+    rowHeight: () => pageRowHeight,
+    defaultRowHeight: pageRowHeight,
+    headerHeight: HAPPIER_COLLECTION_LIST_METRICS.groupLabelHeight + sectionSheetGap,
+    width: null,
+    rowGapPx: pageRowGap,
+    ...(drawsSectionSheets ? {} : { directory: { columns: pageColumns, columnGapPx: pageColumnGap ?? 0 } }),
+  }, [pageRowHeight, pageRowGap, pageColumnGap, pageColumns, drawsSectionSheets, sectionSheetGap]);
+  const pageGeometry = authorPageGeometry ?? collectionControl?.pageVirtualization;
+  const catalogDirectory = authorPageGeometry === undefined ? pageScroll ? collectionControl?.catalogDirectory : undefined
+    : authorPageGeometry.directory === undefined ? undefined : { ...authorPageGeometry.directory, rowGapPx: authorPageGeometry.rowGapPx };
+  // Row rules follow the same columns that position the directory cells.
+  const catalogDirectoryColumns = catalogDirectory?.columns ?? 1;
   const renderRow = useCallback(
     (
       input: Readonly<{
@@ -1848,7 +1881,7 @@ function VirtualizedList<Item>(
           }
           precedesSelected={rowPrecedesSelected(input.rowIndex)}
           // The one list-row rule is drawn only between rows: in a directory's columns, over the next line's row.
-          followed={input.index + (catalogDirectoryColumns ?? 1) < input.setSize}
+          followed={input.index + catalogDirectoryColumns < input.setSize}
           isTabStop={
             rovingEnabled && tabStopIndexRef.current === input.rowIndex
           }
@@ -1968,45 +2001,12 @@ function VirtualizedList<Item>(
   const sectionHeaderStyle = collectionControl?.sectionHeaderStyle ?? defaultSectionHeaderStyle;
   const wrapSectionHeader = collectionControl?.wrapSectionHeader;
   const sectionHeaderAction = collectionControl?.sectionHeaderAction;
-  // Page rows use the existing physical page; positioned page mode windows them without another scroller.
-  const pageScroll = props.pageLayout !== undefined || collectionControl?.pageScroll === true;
   const pageTracker = useOptionalPluginUiScrollActivityTracker();
-  const pageWidth = useRef<number | null>(null);
-  const resolvePageColumns = useCallback((width: number | null) => resolveHappierColumnCountForWidth({
-    availableWidthPx: width ?? 0, requestedColumns: props.pageLayout?.columns ?? 1,
-    columnGapPx: props.pageLayout?.columnGapPx,
-  }), [props.pageLayout?.columns, props.pageLayout?.columnGapPx]);
-  const [pageColumns, setPageColumns] = useState(() => resolvePageColumns(props.pageLayout?.initialWidthPx ?? null));
-  const hasPageLayout = props.pageLayout !== undefined;
-  useLayoutEffect(() => {
-    if (hasPageLayout) setPageColumns(resolvePageColumns(pageWidth.current ?? props.pageLayout?.initialWidthPx ?? null));
-  }, [hasPageLayout, props.pageLayout?.initialWidthPx, resolvePageColumns]);
-  const onPageLayout = useCallback((event: HappierLayoutChangeEvent) => {
-    pageWidth.current = event.nativeEvent.layout.width;
-    setPageColumns(resolvePageColumns(pageWidth.current));
-  }, [resolvePageColumns]);
-  const pageRowHeight = props.pageLayout?.estimatedRowHeight
-    ?? (sectionSheets === undefined ? undefined : HAPPIER_PAGE_METRICS.rowMinHeightPx);
-  const pageColumnGap = props.pageLayout?.columnGapPx;
-  const pageRowGap = props.pageLayout?.rowGapPx;
-  const sectionSheetGap = sectionSheets === undefined ? 0 : resolveHappierLayoutGap(sectionSheets.gap, theme.spacing);
-  const drawsSectionSheets = sectionSheets !== undefined;
-  const authorPageGeometry = useMemo(() => pageRowHeight === undefined ? undefined : {
-    rowHeight: () => pageRowHeight,
-    defaultRowHeight: pageRowHeight,
-    headerHeight: HAPPIER_COLLECTION_LIST_METRICS.groupLabelHeight + sectionSheetGap,
-    width: null,
-    rowGapPx: pageRowGap,
-    ...(drawsSectionSheets ? {} : { directory: { columns: pageColumns, columnGapPx: pageColumnGap ?? 0 } }),
-  }, [pageRowHeight, pageRowGap, pageColumnGap, pageColumns, drawsSectionSheets, sectionSheetGap]);
-  const pageGeometry = authorPageGeometry ?? collectionControl?.pageVirtualization;
   const retainedRowKeys = collectionControl?.retainedRowKeys;
   const retainedVirtualizerKeys = useMemo(() => (retainedRowKeys === undefined ? undefined
     : new Set(retainedRowKeys.flatMap(key => visibleSections === undefined ? [key] : [encodeHappierSectionRowCellKey(key)]))),
   [retainedRowKeys, visibleSections === undefined]);
   const pageSheet = pageScroll ? collectionControl?.pageSheet : undefined;
-  const catalogDirectory = authorPageGeometry === undefined ? pageScroll ? collectionControl?.catalogDirectory : undefined
-    : authorPageGeometry.directory === undefined ? undefined : { ...authorPageGeometry.directory, rowGapPx: authorPageGeometry.rowGapPx };
   // Rows exist to sit on it: an empty or still-reading list keeps its own empty state on the page.
   const flatPageSheet = pageSheet !== undefined && visibleSections === undefined && (visibleItems?.length ?? 0) > 0;
   // A table's sheet: one rounded edge around its bar, bands, rows and footer, clipping their fills to its corners.

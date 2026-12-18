@@ -12,6 +12,7 @@ import { Item, ItemGroup, List } from './List.js';
 import { useListMultiSelectionController } from './ListMultiSelection.js';
 import { PluginUiProvider } from './PluginUiProvider.js';
 import { Text } from './Text.js';
+import { HappierCollectionListRowScope } from '../presentation/collection/CollectionList.js';
 import { HappierRowOperationContext } from '../presentation/collection/rowOperation.js';
 
 function mountList(children: ReactNode) {
@@ -115,6 +116,36 @@ describe('plugin-ui List item presentation', () => {
       expect(list.querySelector('[role="listitem"] [role="listitem"]')).toBeNull();
     } finally { mount.unmount(); }
   });
+
+  it.each([
+    { width: 1000, ruledTitles: ['Workspace Brief', 'Night Watch'] },
+    { width: 320, ruledTitles: ['Workspace Brief', 'Night Watch', 'Crew Emoji'] },
+  ])('draws directory hairlines only above a following row at $width px', ({ width, ruledTitles }) => {
+    const context = createSurfaceContext();
+    const titles = ['Workspace Brief', 'Night Watch', 'Crew Emoji', 'Launch Crew'];
+    const mount = mountThroughReactNativeWeb(
+      <PluginUiProvider hostApi={createHostApiStub(context)} context={context}>
+        <List
+          accessibilityLabel="Installed"
+          items={titles}
+          keyForItem={title => title}
+          pageLayout={{ columns: 2, initialWidthPx: width, estimatedRowHeight: 64 }}
+          renderItem={title => (
+            <HappierCollectionListRowScope>
+              <List.Item title={title} subtitle="Installed on this Home" />
+            </HappierCollectionListRowScope>
+          )}
+        />
+      </PluginUiProvider>,
+    );
+    try {
+      const rows = [...mount.container.querySelectorAll('[role="listitem"]')];
+      expect(rows).toHaveLength(titles.length);
+      expect(titles.filter((_, index) => rows[index]?.querySelector('[data-testid="happier-list-row-rule"]')))
+        .toEqual(ruledTitles);
+    } finally { mount.unmount(); }
+  });
+
   it('keeps the staged Move and additional composer operation in the same row menu', async () => {
     const move = vi.fn();
     const mention = vi.fn();
