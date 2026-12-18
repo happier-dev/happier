@@ -12,7 +12,6 @@ import { asServerProtocolZod } from "@/app/api/utils/protocolComposableZodAdapte
 import { SessionIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import { ACCOUNT_CHANGES_PAGE_LIMIT_V1, ChangeKindSchema, CHANGES_AFTER_CURSOR_HTTP_HEADER } from '@happier-dev/protocol/changes';
 import { summarizeAccountChangeRowsForLog } from "@/app/changes/accountChangeDiagnostic";
-import { readAccountChangesPage } from "@/app/changes/readAccountChangesPage";
 
 const CHANGE_KINDS_QUERY_SCHEMA = z.array(ChangeKindSchema);
 
@@ -163,6 +162,7 @@ export function changesRoutes(app: Fastify) {
             });
         }
 
+        const { readAccountChangesPage } = await import("@/app/changes/readAccountChangesPage");
         const read = await readAccountChangesPage({
             accountId: userId, after, limit, sessionId, compatibility,
             ...(selectedKinds === undefined ? {} : { kinds: selectedKinds }),

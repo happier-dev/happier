@@ -38,10 +38,7 @@ import { MACHINE_ACCESS_LOSS_EVENT, type MachineAccessLoss } from './machineAcce
 import { ACCOUNT_SIGN_IN_REVOKED_EVENT, SIGN_IN_POLICY_CHANGED_EVENT } from './signInPolicyChange';
 import { PRESENCE_DEADLINE_EVENT, type PresenceDeadlineNotification } from '@/app/presence/presenceDeadlineNotification';
 import { getDbProviderFromEnv } from '@/storage/db';
-import {
-    cutAccountChangesPage, isAccountChangeRowVisibleToCompatibility, projectAccountChangesPage, readAccountChangeRowsPendingRunIds,
-    readAccountChangeRowsSessionAccess, readAccountChangeRowsSourceChanges, withAccountChangesReads, type AccountChangeRowFacts,
-} from '@/app/changes/readAccountChangesPage';
+import type { AccountChangeRowFacts } from '@/app/changes/readAccountChangesPage';
 import { isProjectSourceRowChange } from '@/app/projects/sources/projectSourceRowChange';
 import { readTeamOperationAuthenticationFromRequest, type TeamOperationAuthenticationContext } from '@/app/teams/actorContext';
 import { ACCOUNT_CHANGES_PAGE_LIMIT_V1, type PushedAccountChangesPageV1 } from '@happier-dev/protocol/changes';
@@ -772,6 +769,11 @@ class EventRouter {
             if (eligible.length > 0) send(eligible, payload);
         };
         if (!delivery.rows) return sendBare(included);
+
+        const {
+            cutAccountChangesPage, isAccountChangeRowVisibleToCompatibility, projectAccountChangesPage, readAccountChangeRowsPendingRunIds,
+            readAccountChangeRowsSessionAccess, readAccountChangeRowsSourceChanges, withAccountChangesReads,
+        } = await import('@/app/changes/readAccountChangesPage');
 
         // The feed's order and page boundary: a pushed page always carries `full` (its schema is the
         // current page schema), so it is cut as the feed cuts a V4 read; a full page acknowledges only its last row.
