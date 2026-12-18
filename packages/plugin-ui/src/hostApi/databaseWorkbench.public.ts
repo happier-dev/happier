@@ -51,7 +51,6 @@ export type HostDatabaseWorkbench = Readonly<{
     target: DeploymentDatabaseTarget;
     policy: EnvironmentAccessPolicy;
     /** The subscribed Environment record now permits this person to edit. */
-    onEditingAllowed?(): void;
   }>): ReactNode;
   renderProductionBackup?(target: DeploymentDatabaseTarget): ReactNode;
   /** The host's Environment binding setup, including the native read role. */

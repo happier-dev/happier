@@ -336,7 +336,7 @@ export function StagedReview(
     try { await instance.reloadAfterUnknownApply({ targetKey: props.targetKey, relation: props.relation }); }
     finally { setReloading(false); }
   };
-  // The host reports when this refusal has been resolved.
+  // A setup completion or a fresh selected access reply can resolve the refusal.
   const [recoveredFor, setRecoveredFor] = React.useState<typeof refusal>(undefined);
   const refusalRef = React.useRef(refusal);
   refusalRef.current = refusal;
@@ -346,12 +346,20 @@ export function StagedReview(
   const policyLifted = policyRefusal && recoveredFor === refusal;
   const refusalStands = writeSetup != null ? recoveredFor !== refusal : policyRefusal && !policyLifted;
   const access = useDatabaseAccess(props.targetKey, false);
-  const { refresh: refreshAccess } = access;
-  // Resolve the policy owner's address on refusal, including after an earlier Access read failed.
+  const { refresh: refreshAccess, status: accessStatus, value: selectedAccess, canWrite } = access;
+  const accessAtRefusal = React.useRef<{ refusal: typeof refusal; value: typeof selectedAccess } | undefined>(undefined);
   React.useEffect(() => {
-    if (policyRefusal) refreshAccess();
-  }, [policyRefusal, refusal, refreshAccess]);
-  const onEditingAllowed = React.useCallback(() => setRecoveredFor(refusal), [refusal]);
+    if (!policyRefusal) return;
+    accessAtRefusal.current = { refusal, value: instance.access(props.targetKey).get().data };
+    refreshAccess();
+  }, [instance, policyRefusal, props.targetKey, refusal, refreshAccess]);
+  React.useEffect(() => {
+    const previous = accessAtRefusal.current;
+    if (policyRefusal && previous && previous.refusal === refusal && accessStatus === 'ready'
+      && canWrite && selectedAccess !== undefined && selectedAccess !== previous.value) {
+      setRecoveredFor(refusal);
+    }
+  }, [accessStatus, canWrite, policyRefusal, refusal, selectedAccess]);
   const policy = access.value?.setBy === 'environment' ? access.value : null;
   const engineIsMysql = descriptor.engine === 'mysql';
   const total = draft.counts.edits + draft.counts.inserts + draft.counts.removals;
@@ -467,7 +475,7 @@ export function StagedReview(
               details={refusal && 'failure' in refusal ? databaseFailureDetails(refusal.failure) : refusalCode} />
           : null)}
       {reloadFailure ? <Action.Failure execution={projectPluginActionRejectionV1(reloadFailure.error, translate)} /> : null}
-      {refusalStands && policyRefusal && policy && target ? host?.renderEnvironmentAccessSettings?.({ target, policy, onEditingAllowed }) : null}
+      {refusalStands && policyRefusal && policy && target ? host?.renderEnvironmentAccessSettings?.({ target, policy }) : null}
       {/* The notice and the footer stand on the page's text edge, as the header and the rows above them do. */}
       <ContentInset>
       <Stack gap="large">
@@ -487,7 +495,7 @@ export function StagedReview(
         ) : unsureInsert ? null : <Action.Control
           {...apply}
           reviewedInput={reviewedInput}
-          disabled={!access.canWrite}
+          disabled={apply.disabled || !canWrite || (policyRefusal && refusalStands)}
           variant={refusalStands ? 'secondary' : 'primary'}
           title={
             production

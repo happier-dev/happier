@@ -3354,7 +3354,7 @@ describe('Database workbench surfaces', () => {
     } finally { await fixture.dispose(); }
   });
 
-  it.each(['database_editing_off', 'database_not_an_editor'] as const)('leads a %s Review refusal with its access recovery until the Environment access update lets the person edit', async code => {
+  it.each(['database_editing_off', 'database_not_an_editor'] as const)('leads a %s Review refusal with its access recovery until the selected access reply lets the person edit', async code => {
     const environment = { serverId: 'home', environmentId: 'env', projectSourceId: 'source' } as const;
     const target = { kind: 'deployment_service', environment, targetLinkId: 'link', database: 'billing_dev', deploymentId: 'deployment', serviceId: 'postgres' } as const;
     const connected = { ...descriptor, target, origin: { label: 'Staging' }, access: { canRead: true, canWrite: true } };
@@ -3363,6 +3363,7 @@ describe('Database workbench surfaces', () => {
     const readAccess = databaseActionLocalIdV1(DATABASE_ACCESS_READ_ACTION_ID_V1);
     const reason = 'Database editing is off for this Environment.';
     let canEdit = false;
+    let environmentCanEdit = false;
     let notifyAccessChanged: (() => void) | undefined;
     const policyListeners = new Set<() => void>();
     const subscribe = (listener: () => void) => {
@@ -3370,7 +3371,7 @@ describe('Database workbench surfaces', () => {
       return () => { policyListeners.delete(listener); };
     };
     function EnvironmentAccess({ onEditingAllowed }: { onEditingAllowed?: () => void }) {
-      const currentCanEdit = useSyncExternalStore(subscribe, () => canEdit);
+      const currentCanEdit = useSyncExternalStore(subscribe, () => environmentCanEdit);
       useEffect(() => {
         if (currentCanEdit) onEditingAllowed?.();
       }, [currentCanEdit, onEditingAllowed]);
@@ -3437,11 +3438,17 @@ describe('Database workbench surfaces', () => {
       expect(control.presentation('Apply 1 change')?.disabled).toBe(true);
       const accessReads = () => executeAction.mock.calls.filter(([request]) => request.action === readAccess).length;
       const readsBeforeSave = accessReads();
-      // Settings publishes the saved capability to the same Review while the earlier Action result stays held.
+      // The settings summary can grant edit while selected access still denies it.
+      await act(async () => {
+        environmentCanEdit = true;
+        for (const listener of policyListeners) listener();
+      });
+      expect(await fixture.queryByText(reason)).toBeDefined();
+      expect(control.presentation('Apply 1 change')?.disabled).toBe(true);
+      // The selected Home reply is the recovery signal.
       await act(async () => {
         canEdit = true;
         notifyAccessChanged?.();
-        for (const listener of policyListeners) listener();
       });
       expect(await fixture.queryByText(reason)).toBeUndefined();
       expect(await fixture.queryByRole('button', { name: 'Open Environment settings' })).toBeUndefined();
@@ -3764,7 +3771,9 @@ describe('Database workbench surfaces', () => {
         const focusedRow = document.activeElement?.closest('[data-testid="database-workbench-review-row"]');
         expect(focusedRow?.textContent, 'Apply brings focus to the marked Review row').toContain('invoice 1');
       }
-      if (!conflict) {
+      if (conflict) {
+        expect(control.presentation('Apply 3 changes')?.disabled).toBe(true);
+      } else {
         await fixture.press(await fixture.getByRole('button', { name: 'Details' }));
         expect(document.body.textContent, 'Details contains the engine sentence even without an identified row').toContain(message);
       }
@@ -3772,6 +3781,7 @@ describe('Database workbench surfaces', () => {
       await fixture.press(await fixture.getByRole('button', { name: 'Take back invoice 1' }));
       expect(await fixture.getByRole('heading', { name: 'Review 2 changes' })).toBeTruthy();
       expect(document.body.textContent).not.toContain(notice);
+      expect(control.presentation('Apply 2 changes')?.disabled).toBe(false);
     } finally { await fixture.dispose(); }
   });
 
