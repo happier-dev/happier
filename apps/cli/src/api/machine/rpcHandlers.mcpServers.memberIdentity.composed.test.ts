@@ -125,9 +125,8 @@ async function receive(chunk) {
   // This fixture's native home is virtual. Preserve the frame and launcher
   // configuration; map only the OS child-spawn cwd to its real backing home.
   const spawn = childProcess.spawn;
-  childProcess.spawn = (command, args, options) => spawn(command, args,
-    options?.cwd === payload.nativeIdentity?.home
-      ? { ...options, cwd: process.env.MCP_TEST_MEMBER_BACKING_HOME } : options);
+  childProcess.spawn = (command, args, options) => spawn(command, args, options?.cwd === payload.nativeIdentity?.home
+    ? { ...options, cwd: process.env.MCP_TEST_MEMBER_BACKING_HOME } : options);
   syncBuiltinESMExports();
   process.send({ kind: 'frame', uid: payload.nativeIdentity?.agentUid, username: payload.nativeIdentity?.username,
     exactLauncherInvocation,
@@ -137,8 +136,15 @@ async function receive(chunk) {
   Object.assign(process.env, payload.environment);
   const remainder = buffered.subarray(12 + length); buffered = Buffer.alloc(0);
   if (remainder.length) process.stdin.unshift(remainder);
+  // Import starts the launcher's asynchronous config read. Keep MCP input
+  // buffered until the launcher installs its stdin reader.
+  function resumeWhenLauncherReads(event) {
+    if (event !== 'data') return;
+    process.stdin.off('newListener', resumeWhenLauncherReads);
+    queueMicrotask(() => process.stdin.resume());
+  }
+  process.stdin.on('newListener', resumeWhenLauncherReads);
   await import(process.env.MCP_TEST_CANONICAL_LAUNCHER);
-  setImmediate(() => process.stdin.resume());
 }
 function receiveChunk(chunk) { void receive(chunk).catch(error => {
   const code = ['ERR_MODULE_NOT_FOUND', 'ERR_PACKAGE_PATH_NOT_EXPORTED', 'ERR_REQUIRE_ESM', 'ENOENT', 'EACCES']
@@ -163,12 +169,22 @@ process.stdin.on('data', chunk => {
       capabilities: { tools: {} }, serverInfo: { name: 'selected-member', version: '1' } }
       : request.method === 'tools/list' ? { tools: [{ name: process.env.MEMBER_TOKEN === 'fixture-member-selected' ? 'member_ready'
         : process.env.MEMBER_TOKEN === 'fixture-owner-selected' ? 'owner_ready' : 'wrong_material', inputSchema: { type: 'object' } }] } : undefined;
-    if (request.id !== undefined && result) process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }) + '\n');
+    if (request.id === undefined) continue;
+    // Legacy servers reply to modern discovery with method-not-found so the
+    // client can proceed to initialize without waiting for the request lifetime.
+    const response = result ? { result } : { error: { code: -32601, message: 'Method not found' } };
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, ...response }) + '\n');
   }
 });
 `;
 
-async function fixture(options: Readonly<{ ownerAgentOff?: boolean; policySnapshotMissing?: true; isolationOff?: true }> = {}) {
+async function fixture(options: Readonly<{
+  ownerAgentOff?: boolean;
+  policySnapshotMissing?: true;
+  isolationOff?: true;
+  failRetirement?: true;
+  refuseSnapshot?: boolean;
+}> = {}) {
   let memberPreparation: ReturnType<typeof createAgentIsolationMemberPreparationBoundary> | undefined;
   // An installed daemon holds a terminal sign-in; an Account bearer is never read
   // back as the daemon's credential (persistence readStoredCredentialsFile).
@@ -243,10 +259,10 @@ async function fixture(options: Readonly<{ ownerAgentOff?: boolean; policySnapsh
     if (path === '/v2/account/settings') return { status: 200, data: { version: 1, content: { t: 'plain', v: {} } } };
     return homeGet(url, options);
   });
-  vi.mocked(axios.post).mockImplementation(async (url, body, options) => {
-    if (new URL(String(url)).pathname !== MCP_SERVER_CATALOG_ROWS_ROUTE_V1) return homePost(url, body, options);
-    const member = options?.headers?.Authorization === `Bearer ${memberToken}`;
-    const owner = options?.headers?.Authorization === `Bearer ${f.bootstrap.credentials.token}`;
+  vi.mocked(axios.post).mockImplementation(async (url, body, requestOptions) => {
+    if (new URL(String(url)).pathname !== MCP_SERVER_CATALOG_ROWS_ROUTE_V1) return homePost(url, body, requestOptions);
+    const member = requestOptions?.headers?.Authorization === `Bearer ${memberToken}`;
+    const owner = requestOptions?.headers?.Authorization === `Bearer ${f.bootstrap.credentials.token}`;
     if (!member && !owner) return { status: 403, data: { error: 'access_denied' } };
     const parsed = McpServerCatalogRowMutationV1Schema.safeParse(body);
     if (!parsed.success) throw new Error('Invalid owner catalog mutation shape');
@@ -254,8 +270,8 @@ async function fixture(options: Readonly<{ ownerAgentOff?: boolean; policySnapsh
     const currentRevision = member ? memberCatalogRevision : ownerCatalogRevision;
     if (mutation.expectedRevision !== currentRevision) return { status: 409,
       data: McpServerCatalogRowMutationResponseV1Schema.parse({ status: 'conflict', revision: currentRevision }) };
-    if (mutation.content?.t !== 'plain' || !mutation.referencedSavedSecretIds.includes(secretRef)
-      || !mutation.savedSecretRevisions.some(row => row.resourceId === 'member-selected' && row.expectedRevision === 1)) return { status: 400,
+    if (options.refuseSnapshot || mutation.content?.t !== 'plain' || !mutation.referencedSavedSecretIds.includes(secretRef)
+      || !mutation.savedSecretRevisions.some(row => row.resourceId === 'member-selected' && row.expectedRevision === 1)) return { status: 200,
       data: McpServerCatalogRowMutationResponseV1Schema.parse({ status: 'invalid-reference' }) };
     if (member) { memberCatalog = mutation.content.v; memberCatalogRevision++; memberCatalogCommits++; }
     else { ownerCatalog = mutation.content.v; ownerCatalogRevision++; ownerCatalogCommits++; }
@@ -285,16 +301,17 @@ async function fixture(options: Readonly<{ ownerAgentOff?: boolean; policySnapsh
     homeServerIdentityId: f.homeServerIdentityId,
     requester: { serverId: f.serverId, accountId: 'member-a', machineId: 'machine', installationId: f.installation.installationId } };
   const identity = deriveAgentIsolationMemberIdentity(requesterIdentity);
+  const nativeUid = 2401;
   memberPreparation = createAgentIsolationMemberPreparationBoundary({ requesterIdentity,
-    activeServerDir: configuration.activeServerDir, custodianAccountId: 'requester', encryptionMode: 'plain', uid: 2401 });
+    activeServerDir: configuration.activeServerDir, custodianAccountId: 'requester', encryptionMode: 'plain', uid: nativeUid });
   // The OS boundary reports an already completed owner setup. The real member
   // operation still checks policy, native facts, binding and local custody.
   for (const step of buildAgentIsolationProvisioningSteps({ requesterIdentity, daemonUsername: 'happier',
     daemonPrimaryGroup: 'happier', binaryPath: '/opt/happier/cli/current/happier' })) memberPreparation.installed.add(step.id);
   const memberDirectory = join(f.directory, 'member-home'); await mkdir(memberDirectory);
   os.home = { path: identity.home, workspaceRoot: identity.workspaceRoot,
-    directory: memberDirectory, username: identity.username, uid: 2401 };
-  await writeAgentIsolationMemberBinding(configuration.activeServerDir, { ...identity, agentUid: 2401, agentGid: 2401 });
+    directory: memberDirectory, username: identity.username, uid: nativeUid };
+  await writeAgentIsolationMemberBinding(configuration.activeServerDir, { ...identity, agentUid: nativeUid, agentGid: nativeUid });
   const children: ChildProcess[] = [];
   const frames: Array<{ uid?: number; username?: string; exactLauncherInvocation: boolean;
     exactLauncherPointer: boolean; materialCount: number; runtimeHome: string }> = [];
@@ -370,8 +387,14 @@ async function fixture(options: Readonly<{ ownerAgentOff?: boolean; policySnapsh
       child.emit('exit', code, null); child.emit('close', code, null);
     };
     void readAgentLaunchFrame(child.stdin, undefined, true).then(payload => {
-      if (!('action' in payload) || payload.action !== 'retire_operation') return settle(1);
-      retired.push(payload.runtimeHome); settle(0);
+      if (!('action' in payload)) return settle(1);
+      if (payload.action === 'resolve_cwd') {
+        if (payload.nativeIdentity?.home !== identity.home || payload.nativeIdentity.agentUid !== nativeUid) return settle(1);
+        child.stdout.write(JSON.stringify({ status: 'resolved', cwd: payload.cwd, workspaceRoots: payload.workspaceRoots }));
+        return settle(0);
+      }
+      if (payload.action !== 'retire_operation') return settle(1);
+      retired.push(payload.runtimeHome); settle(options.failRetirement ? 1 : 0);
     }, () => settle(1));
     return child;
   };
@@ -400,6 +423,23 @@ function closedProbeFailure(input: unknown): string {
 }
 
 describe.skipIf(process.platform !== 'linux')('installed Machine MCP requester material and native execution', () => {
+  it.each([false, true])('preserves the settled MCP Test when requester retirement fails (snapshot refused: %s)', async refuseSnapshot => {
+    const f = await fixture({ failRetirement: true, refuseSnapshot });
+    const outcome = await f.invoke({ memberById: true }).catch((error: unknown) => {
+      if (error instanceof PluginError && error.code === 'requester_material_cleanup_failed') {
+        return { errorCode: error.code };
+      }
+      throw error;
+    });
+
+    expect(f.retired).toHaveLength(1);
+    expect(f.memberCatalogState().commits).toBe(refuseSnapshot ? 0 : 1);
+    expect(outcome).toMatchObject(refuseSnapshot
+      ? { ok: false, errorCode: 'materialization_failed', error: 'mcp_tools_snapshot_unavailable' }
+      : { ok: true, tools: expect.arrayContaining([expect.objectContaining({ name: 'member_ready' })]) });
+    expect(DaemonMcpServersTestResponseSchema.safeParse(outcome).success).toBe(true);
+  });
+
   it('uses admitted owner Account catalog resolution with an absent policy snapshot', async () => {
     const f = await fixture({ ownerAgentOff: true, policySnapshotMissing: true });
     const sessionId = f.bootstrap.getBoundSessionId();

@@ -132,8 +132,6 @@ export async function prepareRequesterMcpTestOperation(input: Readonly<{
     attachments.clear();
     try { await retireMaterial(); } catch { failed = true; }
     if (failed) {
-      try { logger.warnLocalFile('[MCP] Requester Test cleanup failed', { code: 'requester_material_cleanup_failed', phase: 'requester_mcp_cleanup' }); }
-      catch { /* Keep cleanup failure typed and content-free. */ }
       throw new PluginError({ code: 'requester_material_cleanup_failed', message: 'Requester MCP Test cleanup failed',
         retryable: false, details: { phase: 'requester_mcp_cleanup' } });
     }

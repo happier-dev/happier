@@ -59,7 +59,7 @@ import { prepareRequesterMcpTestOperation, type RequesterMcpTestOperation } from
 import type { MachineMcpEventConnector } from '@/mcp/events/connectMachineMcpEventServer';
 import { discoverMcpEventDefinitions } from '@/mcp/events/projectMcpEventsToAutomationCatalog';
 import { createMcpClientSep3415Transport, mcpServerAdvertisesEventsExtension } from '@/mcp/events/sep3415EventObserver';
-import { logger } from '@/ui/logger';
+import { reportRequesterMaterialCleanupFailure } from '@/daemon/connectedServices/purposeBindings/requesterOperationMaterial';
 import type { AgentLaunchSelectedMaterial } from '@/daemon/agentIsolation/agentLaunchFrame';
 
 function redactErrorText(raw: unknown): string {
@@ -324,8 +324,13 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
           requesterIdentity: { ...source.identity, homeServerIdentityId: source.hostHomeServerIdentityId } });
       }
       const assertCurrent = async () => { await source.assertCurrent(); await requesterOperation?.assertCurrent(); };
+      const finishCleanup = async (cleanup: () => void | Promise<void>) => {
+        try { await cleanup(); } catch {
+          reportRequesterMaterialCleanupFailure(context?.transportRequestId ?? context?.localActionContext?.actionRequestId
+            ?? context?.callerInputAuthorization?.binding.requestId);
+        }
+      };
       let custodianSettings: ReturnType<typeof createCustodianSettingsReader> | undefined;
-      let primaryFailure = false;
       let pluginLease: PluginRuntimeRegistryLease | undefined;
       const pluginAttachments: Readonly<{ dispose(): void | Promise<void> }>[] = [];
       try {
@@ -468,26 +473,30 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
           const remoteConnection = useInProcessRemoteProbe ? materialized.sessionConnections?.[resolution.serverName] : undefined;
           const config = useInProcessRemoteProbe ? undefined : materialized.mcpServers[resolution.serverName];
           if (useInProcessRemoteProbe ? remoteConnection?.kind !== 'remote' : !config) {
-            materialized.cleanup();
+            await finishCleanup(() => materialized.cleanup());
             throw new Error('materialize_missing_config');
           }
           try {
             if (operationContext && !await operationContext.isCurrent()) throw new McpServerCatalogUnavailableError('scope-retired');
             await assertCurrent();
-          } catch (error) { materialized.cleanup(); throw error; }
+          } catch (error) {
+            await finishCleanup(() => materialized.cleanup());
+            throw error;
+          }
           mcpConfig = {
             serverName: resolution.serverName,
             ...(config ? { config } : {}),
             ...(remoteConnection?.kind === 'remote' ? { remoteConfig: remoteConnection.config } : {}),
             cleanup: async () => {
-              try { materialized.cleanup(); } finally { await requestAuth?.cleanup(); }
+              await finishCleanup(() => materialized.cleanup());
+              await finishCleanup(() => requestAuth?.cleanup());
             },
             selectedMaterials: materialized.selectedMaterials,
             sanitizeDiagnosticText: materialized.sanitizeDiagnosticText,
             createDiagnosticStreamingSanitizer: materialized.createDiagnosticStreamingSanitizer,
           };
         } catch (error) {
-          await requestAuth?.cleanup();
+          await finishCleanup(() => requestAuth?.cleanup());
           if (error instanceof PluginError && (requesterOperation?.nativeProbe || error.code === 'agent_isolation_unavailable')) throw error;
           await assertCurrent();
           const durationMs = Math.max(0, nowMs(params.deps?.nowMs) - startedAt);
@@ -497,7 +506,6 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
         }
 
         let probeCompleted = false;
-        let probeFailed = false;
         try {
           await assertCurrent();
           const nativeProbe = requesterOperation?.nativeProbe;
@@ -561,7 +569,6 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
             durationMs,
           };
         } catch (error) {
-          probeFailed = true;
           if (error instanceof PluginError && (requesterOperation?.nativeProbe || error.code === 'agent_isolation_unavailable')) throw error;
           await assertCurrent();
           const durationMs = Math.max(0, nowMs(params.deps?.nowMs) - startedAt);
@@ -579,40 +586,12 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
           return { ok: false, errorCode: code, error: message, durationMs,
             ...(runtimeMissing ? { runtimeMissing } : {}), ...(stderrTail ? { stderrTail } : {}) };
         } finally {
-          if (!requesterOperation) await mcpConfig.cleanup();
-          else {
-            try { await mcpConfig.cleanup(); }
-            catch {
-              try { logger.warnLocalFile('[MCP] Requester Test cleanup failed', { code: 'requester_material_cleanup_failed', phase: 'requester_mcp_cleanup' }); }
-              catch { /* Keep diagnostics content-free and preserve the primary failure. */ }
-              if (!probeFailed) throw new PluginError({ code: 'requester_material_cleanup_failed', message: 'Requester MCP Test cleanup failed',
-                retryable: false, details: { phase: 'requester_mcp_cleanup' } });
-            }
-          }
+          await mcpConfig.cleanup();
         }
-      } catch (error) {
-        primaryFailure = true;
-        throw error;
       } finally {
-        if (!requesterOperation) {
-          try { await Promise.all(pluginAttachments.map(attachment => attachment.dispose())); }
-          finally {
-            try { await pluginLease?.release(); }
-            finally { await custodianSettings?.dispose(); }
-          }
-        } else {
-          let cleanupFailed = false;
-          for (const cleanup of [async () => { await Promise.all(pluginAttachments.map(attachment => attachment.dispose())); },
-            async () => { await pluginLease?.release(); }, requesterOperation.dispose]) {
-            try { await cleanup(); } catch { cleanupFailed = true; }
-          }
-          if (cleanupFailed) {
-            try { logger.warnLocalFile('[MCP] Requester Test cleanup failed', { code: 'requester_material_cleanup_failed', phase: 'requester_mcp_cleanup' }); }
-            catch { /* Preserve the primary typed refusal. */ }
-            if (!primaryFailure) throw new PluginError({ code: 'requester_material_cleanup_failed', message: 'Requester MCP Test cleanup failed',
-              retryable: false, details: { phase: 'requester_mcp_cleanup' } });
-          }
-        }
+        await Promise.all(pluginAttachments.map(attachment => finishCleanup(() => attachment.dispose())));
+        await finishCleanup(() => pluginLease?.release());
+        await finishCleanup(() => requesterOperation ? requesterOperation.dispose() : custodianSettings?.dispose());
       }
   };
   registerHandler(RPC_METHODS.DAEMON_MCP_SERVERS_TEST, async (raw: unknown, context?: RpcHandlerContext) => {
