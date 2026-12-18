@@ -6818,9 +6818,11 @@ object fields. This reader is not request, Action, event or write admission.
 
 An app page's optional shell column has the same destination as its page but a distinct physical mount and renderer binding. The CLI's [UI projection producer](../apps/cli/src/plugins/projection/registry/ui/projection.ts) admits that column binding through the existing Protocol destination normalizer. UI projection and the app-page catalog carry it unchanged; the surface mount reader rejects renderer or plugin identity mismatches rather than retargeting the page's binding.
 
-In 0.3 development source, generated hosted-web renderers keep the server-issued
-opaque frame for plain Accounts. E2EE web instead consumes the selected
-`hostedWebArtifactLease`: exact app bytes, verified persistent cache, daemon
+In 0.3 development source, generated hosted-web renderers use the server-issued
+opaque frame for plain Accounts only when Availability supplies an exact
+Account-hosted Artifact link. Plain views without that link, including bundled
+and installed views with no Account release or hosting opt-in, use the same
+selected `hostedWebArtifactLease` as E2EE web: exact app bytes, verified persistent cache, daemon
 sources, then encrypted Account hosting, in the existing source order. Account-hosted
 bytes need no Machine and are opened only on the client. The verified graph feeds
 the existing multi-file HTML document/frame owner; its lease still owns selection,

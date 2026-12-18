@@ -35,9 +35,9 @@ export type PluginHostedWebUnavailableDiagnosticCode =
     | 'artifact_source_ambiguous'
     | 'artifact_source_integrity_invalid'
     | 'artifact_source_unavailable'
-    | 'artifact_hosting_not_opted_in'
-    | 'artifact_hosting_unsupported'
-    | 'e2ee_unavailable'
+    | 'plugin_ui_artifact_hosting_not_opted_in'
+    | 'plugin_ui_artifact_hosting_unsupported'
+    | 'plugin_ui_artifact_browser_e2ee_unavailable'
     | 'disabled'
     | 'feature_disabled'
     | 'hosted_web_artifact_tier_invalid'
@@ -111,9 +111,9 @@ export function readPluginHostedWebUnavailableDiagnosticCode(
         case 'artifact_source_ambiguous':
         case 'artifact_source_integrity_invalid':
         case 'artifact_source_unavailable':
-        case 'artifact_hosting_not_opted_in':
-        case 'artifact_hosting_unsupported':
-        case 'e2ee_unavailable':
+        case 'plugin_ui_artifact_hosting_not_opted_in':
+        case 'plugin_ui_artifact_hosting_unsupported':
+        case 'plugin_ui_artifact_browser_e2ee_unavailable':
         case 'disabled':
         case 'feature_disabled':
         case 'hosted_web_artifact_tier_invalid':

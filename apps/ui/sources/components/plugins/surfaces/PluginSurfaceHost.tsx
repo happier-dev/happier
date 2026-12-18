@@ -107,7 +107,7 @@ import { MountedPluginActionControls } from './MountedPluginActionControls';
 import type { HostedMountedRenderScope } from './mountedRenderReceiver';
 import { useUiSurfaceOwnerLifetime } from '@/components/plugins/hostApi/useUiSurfaceOwnerLifetime';
 import { PluginHostedWebPane } from '@/components/plugins/hostedWeb/PluginHostedWebPane';
-import { PluginHostedWebArtifactAdoptionPane, PluginHostedWebBrowserArtifactFramePane } from '@/components/plugins/hostedWeb/ArtifactTransactionPanes';
+import { PluginHostedWebArtifactAdoptionPane } from '@/components/plugins/hostedWeb/ArtifactTransactionPanes';
 import {
     createComposerPresentationHostHandlers,
     createComposerPresentationTransactionApplier,
@@ -4224,20 +4224,10 @@ function PluginSurfaceHostMount(props: Readonly<(
             ...(composerBinding ? { composerRef: composerBinding.mount.composer } : {}),
         };
         if (contribution?.generatedV2 === true) {
-            if (surfacePlatform === 'web' && accountEncryptionMode !== 'e2ee') {
-                return (
-                    <PluginHostedWebBrowserArtifactFramePane
-                        paneProps={paneProps}
-                        reader={availabilityReader}
-                        accountLifetime={accountLifetime}
-                        admission={hostedArtifactAdmission}
-                        isCurrent={controller.isCurrent}
-                    />
-                );
-            }
             return (
                 <PluginHostedWebArtifactAdoptionPane
                     paneProps={paneProps}
+                    accountEncryptionMode={accountEncryptionMode}
                     platform={surfacePlatform}
                     reader={availabilityReader}
                     accountLifetime={accountLifetime}

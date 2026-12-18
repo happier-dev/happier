@@ -670,15 +670,15 @@ const PLUGIN_RUNTIME_CODES = [
     expected: () => t('pluginRuntime.hostedWebEndpointPolicyDenied'),
   },
   {
-    code: 'e2ee_unavailable',
+    code: 'plugin_ui_artifact_browser_e2ee_unavailable',
     expected: () => t('pluginRuntime.missingRequirement'),
   },
   {
-    code: 'artifact_hosting_unsupported',
+    code: 'plugin_ui_artifact_hosting_unsupported',
     expected: () => t('pluginRuntime.missingRequirement'),
   },
   {
-    code: 'artifact_hosting_not_opted_in',
+    code: 'plugin_ui_artifact_hosting_not_opted_in',
     expected: () => t('pluginRuntime.disabledByPolicy'),
   },
   {

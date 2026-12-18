@@ -438,7 +438,9 @@ describe('PluginHostedWebPane', () => {
     });
 
     it.each([
-        'e2ee_unavailable',
+        'plugin_ui_artifact_browser_e2ee_unavailable',
+        'plugin_ui_artifact_hosting_unsupported',
+        'plugin_ui_artifact_hosting_not_opted_in',
         'transport_unavailable',
         'feature_disabled',
         'hosted_web_static_artifact_missing',
@@ -497,10 +499,10 @@ describe('PluginHostedWebPane', () => {
             pluginUiProjection={missingSandboxProjection}
             endpointUrl="https://preview.happier.test/plugin/acme/"
             platform="web"
-            unavailableDiagnosticCode="e2ee_unavailable"
+            unavailableDiagnosticCode="plugin_ui_artifact_browser_e2ee_unavailable"
         />);
 
-        expect(screen.findByTestId('plugin-hosted-web-unavailable-diagnostic-e2ee_unavailable')).toBeTruthy();
+        expect(screen.findByTestId('plugin-hosted-web-unavailable-diagnostic-plugin_ui_artifact_browser_e2ee_unavailable')).toBeTruthy();
         expect(screen.findByTestId('plugin-hosted-web-unavailable-diagnostic-hosted_web_sandbox_unavailable')).toBeNull();
         expect(screen.findByTestId('plugin-hosted-web-frame')).toBeNull();
     });

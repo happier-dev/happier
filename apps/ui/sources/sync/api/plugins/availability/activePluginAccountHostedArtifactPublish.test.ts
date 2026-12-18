@@ -222,6 +222,27 @@ describe('active Account package Asset publisher', () => {
 });
 
 describe('active Account-hosted plugin Artifact publisher', () => {
+    it.each([
+        ['plugin_ui_artifact_hosting_not_opted_in', 400],
+        ['plugin_release_content_conflict', 409],
+        ['plugin_ui_artifact_invalid_content', 400],
+    ] as const)('keeps the publisher HTTP refusal %s as the completion cause', async (code, status) => {
+        const { lifetime } = createLifetime();
+        const current = createPublisher({ lifetime, request: async () => Response.json({ error: code }, { status }) });
+        await expect(current.publisher.publish(input(lifetime))).resolves.toEqual({ kind: 'unavailable', code });
+    });
+
+    it('keeps Account retirement ahead of a publisher HTTP refusal', async () => {
+        const active = createLifetime();
+        const current = createPublisher({ lifetime: active.lifetime, request: async () => {
+            active.retire();
+            return Response.json({ error: 'plugin_ui_artifact_not_found' }, { status: 404 });
+        } });
+        await expect(current.publisher.publish(input(active.lifetime))).resolves.toEqual({
+            kind: 'unavailable', code: 'account_scope_changed',
+        });
+    });
+
     it('wraps one verified archive in the existing plain Artifact envelope before exact qualified publication', async () => {
         const { lifetime } = createLifetime();
         const request = vi.fn(async (_path: string, init?: RequestInit) => {
@@ -292,7 +313,7 @@ describe('active Account-hosted plugin Artifact publisher', () => {
     });
 
     it.each(['plain', 'e2ee'] as const)('rejoins the canonical Artifact after %s response loss with a fresh publication identity', async (mode) => {
-        const { lifetime } = createLifetime();
+        const { lifetime, projection } = await prepareHostedRecipient();
         const existingArtifactId = '00000000-0000-4000-8000-000000000099';
         let proposedArtifactId: string | null = null;
         let lostResponseId: string | null = null;
@@ -327,7 +348,7 @@ describe('active Account-hosted plugin Artifact publisher', () => {
             request,
             ...(mode === 'e2ee' ? {
                 credentials: e2eeCredentials,
-                currentness: { mode, contentKeyFingerprint: e2eeContentKeyFingerprint },
+                currentness: { mode, contentKeyFingerprint: e2eeContentKeyFingerprint, ...projection },
             } : {}),
         });
 

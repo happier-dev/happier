@@ -1,4 +1,6 @@
 import { apiSocket } from '@/sync/api/session/apiSocket';
+import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
@@ -36,15 +38,8 @@ export type ActivePluginAccountHostedArtifactBrowserFrameIssueInput = Readonly<{
     signal?: AbortSignal;
 }>;
 
-type ActivePluginAccountHostedArtifactBrowserFrameUnavailableCode =
-    | 'account_scope_changed'
-    | 'artifact_hosting_not_opted_in'
-    | 'artifact_hosting_unsupported'
-    | 'e2ee_unavailable'
-    | 'operation_cancelled'
-    | 'response_invalid'
-    | 'server_generation_changed'
-    | 'transport_unavailable';
+// Server Action codes belong to their producer, not a second client vocabulary.
+type ActivePluginAccountHostedArtifactBrowserFrameUnavailableCode = string;
 
 type ActivePluginAccountHostedArtifactBrowserFrameUnavailable = Readonly<{
     kind: 'unavailable';
@@ -107,24 +102,6 @@ function cancellationCode(input: Readonly<{
     { kind: 'unavailable' }
 >['code'] {
     return input.signal?.aborted === true ? 'operation_cancelled' : 'account_scope_changed';
-}
-
-function isE2eeUnavailableError(value: unknown): boolean {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-    return (value as Readonly<Record<string, unknown>>).error
-        === 'plugin_ui_artifact_browser_e2ee_unavailable';
-}
-
-function isArtifactHostingUnsupportedError(value: unknown): boolean {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-    return (value as Readonly<Record<string, unknown>>).error
-        === 'plugin_ui_artifact_hosting_unsupported';
-}
-
-function isArtifactHostingNotOptedInError(value: unknown): boolean {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-    return (value as Readonly<Record<string, unknown>>).error
-        === 'plugin_ui_artifact_hosting_not_opted_in';
 }
 
 function defaultDependencies(): ActivePluginAccountHostedArtifactBrowserFrameIssuerDependencies {
@@ -246,13 +223,8 @@ export function createActivePluginAccountHostedArtifactBrowserFrameIssuer(
             if (afterBody) return unavailable(afterBody);
             if (controller.signal.aborted) return unavailable(cancellationCode(input));
             if (!response.ok) {
-                return unavailable(isE2eeUnavailableError(raw)
-                    ? 'e2ee_unavailable'
-                    : isArtifactHostingUnsupportedError(raw)
-                        ? 'artifact_hosting_unsupported'
-                        : isArtifactHostingNotOptedInError(raw)
-                            ? 'artifact_hosting_not_opted_in'
-                        : 'transport_unavailable');
+                const code = readActionErrorCodeV1({ code: readRecord(raw).error });
+                return unavailable(code ?? 'transport_unavailable');
             }
 
             const output = PluginAvailabilityUiArtifactBrowserFrameIssueActionOutputV1Schema.safeParse(raw);

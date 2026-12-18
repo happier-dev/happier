@@ -10,6 +10,8 @@ import { createPluginProjectContextFixture } from '@/dev/testkit/fixtures/plugin
 import { derivePluginReactNativeBundleCacheKey } from '@/components/plugins/reactNative/bundleCache';
 import { createHydratedPlainMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineReadHttpResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPluginArtifactTransferBoundary, pluginArtifactTransferDaemonState } from '@/dev/testkit/harness/pluginArtifactTransferBoundary';
+import { installBundledPluginUiDeclarationsForTests } from '@/dev/testkit/mocks/bundledPluginUiAssets';
+import { projectPluginPortableUiDeclarationsV1 } from '@happier-dev/protocol/plugins/contributions/ui';
 import { observeMachinePresenceForTest } from '@/dev/testkit/harness/machinePresence';
 import { createSessionListSourceFixture, createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
@@ -27,7 +29,7 @@ import { bindExternalActionExecutionAuthorizationHttpPathV1, bindExternalActionE
 import { WidgetSurface } from '@/components/widgets/surface/WidgetSurface';
 import { WidgetFrameBodyNoticeContext, type WidgetFrameBodyNoticeSource } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import {
     AUTHORING_MEMORY_ROUTE_V1,
@@ -505,10 +507,6 @@ const pluginSurfaceAccountLifetime = {
         } finally {
             await authority?.release();
         }
-    },
-    retire() {
-        retireActiveServerAccountScopeLifetime();
-        this.value = null;
     },
 };
 
@@ -1605,15 +1603,6 @@ vi.mock('@/utils/web/radixCjs', async () => {
     return { ...boundary, requireRadixDismissableLayer: () => layers, requireRadixFocusScope: () => focus };
 });
 
-async function loadHostedNavigationGuest(screen: Awaited<ReturnType<typeof renderScreen>>) {
-    const shell = screen.root.findByType('iframe');
-    expect(shell.props.srcDoc).toContain("frame-src 'none'");
-    await act(async () => {
-        shell.props.onLoad({ currentTarget: { contentDocument: { body: {} } } });
-    });
-    return screen.root.findAllByType('iframe').find(frame => frame !== shell)!;
-}
-
 vi.mock('react-native-unistyles', async () => {
     const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
     const unistyles = await createUnistylesMock();
@@ -2343,7 +2332,51 @@ async function prepareGeneratedHostedWebArtifactFrame(): Promise<void> {
     });
 }
 
+function createHostedWebFixturePackage(input: Readonly<{
+    pluginId?: string;
+    version?: string;
+    bundleMarker?: string;
+    daemonAction?: boolean;
+    mountedRender?: boolean;
+}> = {}) {
+    const pluginId = input.pluginId ?? 'acme.encrypted-web';
+    const version = input.version ?? '1.2.3';
+    const marker = input.bundleMarker ?? `verified-e2ee-account-plugin-${version}`;
+    const files = [
+        { relativePath: 'hosted-web/panel/index.html', bytes: new TextEncoder().encode(`<main id="${marker}">Encrypted plugin</main><script type="module" src="./entry.js"></script>`) },
+        { relativePath: 'hosted-web/panel/entry.js', bytes: new TextEncoder().encode('document.documentElement.dataset.verified = "true";') },
+    ];
+    const graph = { artifactId: 'panel', tier: 'hostedWeb' as const, entry: files[0]!.relativePath,
+        files: files.map(file => ({ relativePath: file.relativePath, digest: computePluginUiArtifactSha256DigestV1(file.bytes), byteSize: file.bytes.byteLength })),
+        digest: computePluginUiArtifactFileSetSha256DigestV1(files), builtWith: { staging: 'staticDirectory' as const }, hostUiApiRange: '^1.0.0' };
+    const releaseManifest = PluginPortableReleaseManifestV1Schema.parse({ schemaVersion: 2, id: pluginId, version,
+                    displayName: 'Encrypted Account plugin', engines: { happier: '^1.0.0' }, runtime: { apiVersion: 1 },
+                    contributes: { ...(input.mountedRender ? { pluginContributionPoints: [{ id: 'evidence', protocols: [{
+                        id: 'acme.encrypted-web/evidence', version: 1, descriptor: { type: 'object' }, operations: {},
+                    }] }] } : {}), ...(input.daemonAction ? { actions: [{ id: 'discover', title: 'Discover', scopes: ['global'],
+                        surfaces: ['ui'], placementBindings: [], dangerLevel: 'safe', execution: { target: 'daemon' },
+                        inputSchema: { type: 'object' }, resultSchema: { type: 'object' } }] } : {}),
+                        ui: { translations: [{ locale: 'en', messages: { 'continuity.title': 'Continuity Work' } }],
+                            renderers: [{ id: 'panel', kind: 'hostedWeb', source: { kind: 'artifact', artifact: 'panel' },
+                            requiredHostMethods: input.daemonAction ? ['executeAction'] : [],
+                            ...(input.mountedRender ? { mountedRender: true } : {}) }],
+                        views: [{ id: 'encrypted-page', container: 'appPage', title: 'Encrypted page', target: { kind: 'app' }, renderer: 'panel' }] } } });
+    return { pluginId, version, marker, files, graph, releaseManifest };
+}
+
+// App declarations are physical package facts, acquired once by Availability
+// before Home restoration. Install this stable package before the first scope.
+const bundledHostedWebFixture = createHostedWebFixturePackage({ pluginId: 'happier.hosted-fixture',
+    bundleMarker: 'verified-release-less-bundled-hosted-fixture' });
+afterAll(installBundledPluginUiDeclarationsForTests([{ pluginId: bundledHostedWebFixture.pluginId,
+    pluginVersion: bundledHostedWebFixture.version, packageName: '@happier-dev/plugins-hosted-fixture',
+    displayName: bundledHostedWebFixture.releaseManifest.displayName,
+    normalizedManifest: bundledHostedWebFixture.releaseManifest, artifactGraphs: [bundledHostedWebFixture.graph],
+    entriesById: projectPluginPortableUiDeclarationsV1(bundledHostedWebFixture.releaseManifest, [bundledHostedWebFixture.graph]) }]));
+
 async function prepareEncryptedAccountHostedWebFixture(input: Readonly<{
+    accountEncryptionMode?: 'plain' | 'e2ee';
+    bundled?: boolean;
     pluginId?: string;
     keepAccountLifetime?: boolean;
     version?: string;
@@ -2356,6 +2389,8 @@ async function prepareEncryptedAccountHostedWebFixture(input: Readonly<{
     deferMachine?: boolean;
     daemonUnavailable?: boolean;
 }> = {}) {
+    const { pluginId, version, marker, files, graph, releaseManifest } = input.bundled
+        ? bundledHostedWebFixture : createHostedWebFixturePackage(input);
     let daemonTransfer: ReturnType<typeof createPluginArtifactTransferBoundary> | null = null;
     const daemonRequests: string[] = [];
     const daemonErrors: string[] = [];
@@ -2394,8 +2429,10 @@ async function prepareEncryptedAccountHostedWebFixture(input: Readonly<{
         ownerAccountId: () => 'account-a', encryptionMode: 'e2ee',
     }) : undefined;
     if (!input.keepAccountLifetime) await pluginSurfaceAccountLifetime.setScope({ serverId: 'server-a', accountId: 'account-a' }, {
-        credentials: { token: createAccountTokenForTests('account-a', { currentAccount: true }), secret: encodeBase64(secret, 'base64url') },
-        encryptedAccount: { currentness, settings, projectRows, artifacts },
+        ...(input.accountEncryptionMode === 'plain' ? {} : {
+            credentials: { token: createAccountTokenForTests('account-a', { currentAccount: true }), secret: encodeBase64(secret, 'base64url') },
+            encryptedAccount: { currentness, settings, projectRows, artifacts },
+        }),
         hostedWebEnabled: input.hostedWebEnabled,
         artifactTransfer: input.daemonOnly,
     });
@@ -2412,16 +2449,6 @@ async function prepareEncryptedAccountHostedWebFixture(input: Readonly<{
     }
     const { storage } = await import('@/sync/domains/state/storage');
     act(() => storage.getState().applyMachines([], true, { sourceServerId: scope.serverId }));
-    const pluginId = input.pluginId ?? 'acme.encrypted-web';
-    const version = input.version ?? '1.2.3';
-    const marker = input.bundleMarker ?? `verified-e2ee-account-plugin-${version}`;
-    const files = [
-        { relativePath: 'hosted-web/panel/index.html', bytes: new TextEncoder().encode(`<main id="${marker}">Encrypted plugin</main><script type="module" src="./entry.js"></script>`) },
-        { relativePath: 'hosted-web/panel/entry.js', bytes: new TextEncoder().encode('document.documentElement.dataset.verified = "true";') },
-    ];
-    const graph = { artifactId: 'panel', tier: 'hostedWeb' as const, entry: files[0]!.relativePath,
-        files: files.map(file => ({ relativePath: file.relativePath, digest: computePluginUiArtifactSha256DigestV1(file.bytes), byteSize: file.bytes.byteLength })),
-        digest: computePluginUiArtifactFileSetSha256DigestV1(files), builtWith: { staging: 'staticDirectory' as const }, hostUiApiRange: '^1.0.0' };
     const archive = createPluginUiArtifactArchiveV1({ pluginId, artifactGraph: graph, files });
     if (!archive) throw new Error('Expected genuine encrypted plugin archive');
     // Preserve the byte size: only a digest check can reject this corruption.
@@ -2461,32 +2488,49 @@ async function prepareEncryptedAccountHostedWebFixture(input: Readonly<{
             observeMachinePresenceForTest(scope, [materialization.machineId]);
         });
     }
+    if (input.bundled) {
+        const assets = await import('@/dev/testkit/mocks/bundledPluginUiAssets');
+        const { Asset } = await import('expo-asset');
+        const { File } = await import('expo-file-system');
+        const packagedFiles = files.map((file, index) => {
+            const asset = 121400 + index;
+            const uri = `file:///hosted-fixture-${asset}.js`;
+            const localFile = new File(uri);
+            localFile.writeSync(file.bytes);
+            onTestFinished(() => localFile.delete());
+            return { relativePath: file.relativePath, asset, uri };
+        });
+        onTestFinished(assets.installBundledPluginUiArtifactsForTests([{ pluginId, artifactId: graph.artifactId,
+            tier: graph.tier, digest: graph.digest, releaseVersion: version, artifactGraph: graph, files: packagedFiles }]));
+        // Substitute only the physical Expo package boundary; the app-exact
+        // source, digest verification, acquisition and document mount stay real.
+        const fromModule = Asset.fromModule;
+        const assetBoundary = vi.spyOn(Asset, 'fromModule').mockImplementation(asset => {
+            const file = packagedFiles.find(file => file.asset === asset);
+            if (!file) return fromModule(asset);
+            const result = Asset.fromURI(file.uri);
+            result.localUri = file.uri;
+            result.downloaded = true;
+            return result;
+        });
+        onTestFinished(() => assetBoundary.mockRestore());
+    }
     let cursor = 1;
     let currentIntentRead: ReturnType<typeof PluginAccountAvailabilityIntentReadResponseV1Schema.parse> | undefined;
     const publish = (state: 'enabled' | 'disabled' | 'withdrawn' = 'enabled',
-        withDaemon = input.daemonOnly && !input.deferMachine, machineId = materialization.machineId) => {
+        withDaemon = input.daemonOnly && !input.deferMachine, machineId = materialization.machineId,
+        accountHosted = !input.daemonOnly && !input.bundled) => {
         const publishedMaterialization = machineId === materialization.machineId ? materialization : { ...materialization, machineId };
         const response = PluginAccountAvailabilityIntentReadResponseV1Schema.parse({ availabilityCursor: cursor++,
-            hostingCapability: input.daemonOnly ? { enabled: false }
+            hostingCapability: !accountHosted && !input.bundled ? { enabled: false }
                 : { enabled: true, maxArtifactBytes: 1024 * 1024, maxAccountBytes: 2 * 1024 * 1024 },
-            intent: { pluginId, desiredVersion: version, enabled: state !== 'disabled', offlineUiHosting: 'enabled', writableCollections: [], revision: `intent-${cursor}` },
-            release: state === 'withdrawn' ? null : { ref: { pluginId, version }, archiveDigestSha256: `sha256:${'c'.repeat(64)}`,
-                normalizedManifest: PluginPortableReleaseManifestV1Schema.parse({ schemaVersion: 2, id: pluginId, version,
-                    displayName: 'Encrypted Account plugin', engines: { happier: '^1.0.0' }, runtime: { apiVersion: 1 },
-                    contributes: { ...(input.mountedRender ? { pluginContributionPoints: [{ id: 'evidence', protocols: [{
-                        id: 'acme.encrypted-web/evidence', version: 1, descriptor: { type: 'object' }, operations: {},
-                    }] }] } : {}), ...(input.daemonAction ? { actions: [{ id: 'discover', title: 'Discover', scopes: ['global'],
-                        surfaces: ['ui'], placementBindings: [], dangerLevel: 'safe', execution: { target: 'daemon' },
-                        inputSchema: { type: 'object' }, resultSchema: { type: 'object' } }] } : {}),
-                        ui: { translations: [{ locale: 'en', messages: { 'continuity.title': 'Continuity Work' } }],
-                            renderers: [{ id: 'panel', kind: 'hostedWeb', source: { kind: 'artifact', artifact: 'panel' },
-                            requiredHostMethods: input.daemonAction ? ['executeAction'] : [],
-                            ...(input.mountedRender ? { mountedRender: true } : {}) }],
-                        views: [{ id: 'encrypted-page', container: 'appPage', title: 'Encrypted page', target: { kind: 'app' }, renderer: 'panel' }] } } }),
+            intent: { pluginId, desiredVersion: input.bundled ? null : version, enabled: state !== 'disabled', offlineUiHosting: input.bundled ? 'disabled' : 'enabled', writableCollections: [], revision: `intent-${cursor}` },
+            release: state === 'withdrawn' || input.bundled ? null : { ref: { pluginId, version }, archiveDigestSha256: `sha256:${'c'.repeat(64)}`,
+                normalizedManifest: releaseManifest,
                 collectionContracts: [], uiSlots: [{ contributionId: 'panel', artifactId: graph.artifactId, tier: graph.tier,
                     platform: 'web', artifactDigest: graph.digest, hostUiApiRange: graph.hostUiApiRange, artifactGraph: graph }],
                 packageAssetArchive: { archiveDigestSha256: `sha256:${'c'.repeat(64)}`, resources: [] } },
-            packageAssets: [], uiArtifacts: state === 'withdrawn' || input.daemonOnly ? [] : [link],
+            packageAssets: [], uiArtifacts: state === 'withdrawn' || !accountHosted ? [] : [link],
         });
         currentIntentRead = response;
         replacePluginAccountAvailabilityProjection({ scope, snapshot: { availabilityCursor: response.availabilityCursor,
@@ -2500,20 +2544,21 @@ async function prepareEncryptedAccountHostedWebFixture(input: Readonly<{
     pluginDataTransport.request.mockImplementation(async path => {
         if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.uiArtifact.read']) return Response.json(response);
         if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.uiArtifact.browserFrame.issue']) {
+            if (input.bundled) return Response.json({ error: 'plugin_ui_artifact_not_found' }, { status: 404 });
             return Response.json({ error: 'plugin_ui_artifact_browser_e2ee_unavailable' }, { status: 409 });
         }
         throw new Error(`Unexpected E2EE plugin Artifact path: ${path}`);
     });
     // The transport serves the new release before Availability announces it.
-    const published = publish();
+    publish();
     const accountProjection = readPluginAccountAvailability(scope).readAccountUiProjection();
     const placement = accountProjection?.surfacePlacementsById[`surfacePlacement:${pluginId}:encrypted-page`];
     const accountOrigin = readPluginUiAccountExecutableOrigin(placement);
     if (!accountProjection || !placement || !accountOrigin) throw new Error('Expected canonical Account declaration and custody');
+    if (input.bundled) expect(accountOrigin.sourceCustody.kind).toBe('bundled_first_party');
     // Run the daemon's producer for the package census; the Account reader
     // remains the producer of this mounted declaration and its custody.
-    if (!published.release) throw new Error('Expected the published portable release');
-    const manifest = hostedFixtureDaemonProjectionOwners.normalizePluginManifestV2(published.release.normalizedManifest);
+    const manifest = hostedFixtureDaemonProjectionOwners.normalizePluginManifestV2(releaseManifest);
     const occurrenceId = hostedFixtureDaemonProjectionOwners.createPluginRuntimeOccurrenceId(pluginId);
     const registry = hostedFixtureDaemonProjectionOwners.createResolvedContributionRegistry({
         ...hostedFixtureDaemonProjectionOwners.projectLoadedPluginContributes({ provenance: 'external',
@@ -2704,17 +2749,23 @@ async function loadCommittedEncryptedAccountHostedWebGuest(
     expect(screen.root.findAllByType(PluginHostedWebPane).some(pane => pane.props.browserArtifactAdoption
         && pane.props.artifactCandidatePreparing !== true), 'the real adoption must have committed its incumbent frame').toBe(true);
     expect(screen.findByTestId('plugin-hosted-web-frame-loading')).toBeNull();
-    return candidate.frame;
+    return { frame: candidate.frame, html: candidate.html };
 }
 
 async function prepareHostedArtifactDocument(
     screen: Awaited<ReturnType<typeof renderScreen>> & Readonly<{ frameSources: readonly ReturnType<typeof createOpaquePluginFrameSource>[] }>,
     root = screen.root,
 ) {
+    return prepareHostedSurfaceDocument(root, screen.frameSources.at(-1)!);
+}
+
+async function prepareHostedSurfaceDocument(
+    root: Awaited<ReturnType<typeof renderScreen>>['root'],
+    proxy: ReturnType<typeof createOpaquePluginFrameSource>,
+) {
     const frame = root.findByType('iframe');
     // The test supplies only the browser WindowProxy; document delivery and
     // load promotion run through the real iframe engine's sandbox protocol.
-    const proxy = screen.frameSources.at(-1)!;
     const notify = async (method: string) => {
         const event = new Event('message');
         Object.defineProperties(event, {
@@ -3639,9 +3690,21 @@ describe('PluginSurfacePlacementHost', () => {
         const notInstalled = { available: false, code: 'docker_sandbox_unavailable' };
         const { createExternalActionAccountHttpBoundary, servedMachineActionRelayInstallationPublicKey } =
             await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
-        const checkBoundary = await createExternalActionAccountHttpBoundary({
+        const addressedAccount = {
             serverUrl: 'https://server-a', serverIdentityId: 'srv_server_a', accountId: 'account-a',
             machineId: 'machine_1', installationId: 'addressed-installation', tokenEpoch: 0,
+        };
+        const listBoundary = await createExternalActionAccountHttpBoundary({
+            ...addressedAccount,
+            actionId: 'machines.provisioners.list',
+            async execute(_input, { envelope }) {
+                requests.push(ExternalActionRequestEnvelopeV1Schema.parse(envelope));
+                await catalogGate;
+                return catalog;
+            },
+        });
+        const checkBoundary = await createExternalActionAccountHttpBoundary({
+            ...addressedAccount,
             actionId: 'machines.provisioners.check',
             execute: (_input, { envelope, requestHeaders }) => {
                 checkRequests.push(ExternalActionRequestEnvelopeV1Schema.parse(envelope));
@@ -3653,6 +3716,11 @@ describe('PluginSurfacePlacementHost', () => {
             machine: { activeAt: Date.now(), installationId: 'addressed-installation',
                 installationPublicKey: await servedMachineActionRelayInstallationPublicKey() } });
         const addressedRow = createPlainMachineRowFixture({ id: addressedMachine.id, accountId: 'account-a', machine: addressedMachine });
+        const listPaths = new Set([
+            '/v1/actions/machines.provisioners.list',
+            bindExternalActionExecutionAuthorizationHttpPathV1('machines.provisioners.list'),
+            bindExternalActionExecutionAuthorizationVerifyHttpPathV1('machines.provisioners.list'),
+        ]);
         const checkPaths = new Set([
             '/v1/actions/machines.provisioners.check',
             bindExternalActionExecutionAuthorizationHttpPathV1('machines.provisioners.check'),
@@ -3668,12 +3736,9 @@ describe('PluginSurfacePlacementHost', () => {
             }
             if (checkPaths.has(path)) return checkBoundary.handle(new URL(path, 'https://server-a'), init)
                 .then(response => response ?? Response.json({ error: 'not_found' }, { status: 404 }));
-            if (path !== '/v1/actions/machines.provisioners.list') return undefined;
-            const request = ExternalActionRequestEnvelopeV1Schema.parse(JSON.parse(String(init?.body)));
-            requests.push(request);
-            const response = Response.json(ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId: 'machines.provisioners.list',
-                requestId: request.requestId, execution: { ok: true, result: catalog } }));
-            return catalogGate ? catalogGate.then(() => response) : response;
+            if (listPaths.has(path)) return listBoundary.handle(new URL(path, 'https://server-a'), init)
+                .then(response => response ?? Response.json({ error: 'not_found' }, { status: 404 }));
+            return undefined;
         }, { serverIdentityId: 'srv_server_a', currentAccount: true });
         const { installRealActionExecutorModuleLoader } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
         onTestFinished(await installRealActionExecutorModuleLoader());
@@ -5446,7 +5511,26 @@ describe('PluginSurfacePlacementHost', () => {
             const active = pluginSurfaceConnectivity.machineOnlineById.get('machine_1') ?? pluginSurfaceConnectivity.machineOnline;
             return { ...inventoryMachine, active, activeAt: active ? Date.now() : 0 };
         };
+        const materializationCensus = {
+            availabilityCursor: 1,
+            snapshots: [{ serverIdentityId: 'srv_server_a', machineId: inventoryMachine.id, materializations: [] }],
+        };
+        const intentRead = PluginAccountAvailabilityIntentReadResponseV1Schema.parse({
+            availabilityCursor: 1, packageAssets: [], hostingCapability: { enabled: false },
+            intent: null, release: null, uiArtifacts: [],
+        });
+        const intentCensus = { availabilityCursor: 1, pluginIds: [pluginId],
+            intentReads: [{ pluginId, response: intentRead }], failedPluginIds: [] };
         await pluginSurfaceAccountLifetime.setScope({ serverId: 'server-a', accountId: 'account-a' }, (path, init) => {
+            if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']) {
+                return Response.json(materializationCensus);
+            }
+            if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list']) {
+                return Response.json(intentCensus);
+            }
+            if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intent.read']) {
+                return Response.json(intentRead);
+            }
             if (path === '/v1/machines') return Response.json([readInventoryMachine()]);
             if (path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body,
                 id => id === inventoryMachine.id ? readInventoryMachine() : null);
@@ -5460,9 +5544,7 @@ describe('PluginSurfacePlacementHost', () => {
         }, { serverIdentityId: 'srv_server_a', currentAccount: true });
         const { resetScopedHomeActionExecutorsForTests } = await import('@/sync/ops/actions/scopedHomeActionExecutor');
         resetScopedHomeActionExecutorsForTests();
-        const availabilitySnapshot = { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] };
-        replacePluginAccountAvailabilityProjection({ scope: { serverId: 'server-a', accountId: 'account-a' },
-            snapshot: availabilitySnapshot });
+        const scope = pluginSurfaceAccountLifetime.value!.scope;
         const render = (currentPlacement = placement, currentProjection = projection) => (
             <PluginSurfacePlacementHost placement={currentPlacement}
                 machineId="machine_1" serverId="server-a" pluginUiProjection={currentProjection}
@@ -5520,17 +5602,40 @@ describe('PluginSurfacePlacementHost', () => {
             expect.soft(parentUpdates)
                 .toEqual({ authorRenders: 0, commits: 0, inventoryRequests: 0, mounts: 0 });
 
-            for (let update = 0; update < 10; update += 1) {
+            // The mount's live named demand publishes the Home census. Keep
+            // that settled census when varying the Account clock.
+            const availability = readPluginAccountAvailability(scope);
+            const held = availability.readMaterializations();
+            if (held.kind !== 'available') throw new Error('Inspector Availability census did not settle');
+            expect(held.snapshots).toEqual(materializationCensus.snapshots);
+            expect(held.intentReads).toEqual(intentCensus.intentReads);
+            const beforeNamed = availability.getObservationSnapshot(pluginId);
+            const beforeBroad = availability.getObservationSnapshot();
+            expect(beforeNamed).not.toBeNull();
+            const settledSnapshot: PluginAccountAvailabilitySnapshot = {
+                availabilityCursor: held.availabilityCursor, intentReads: held.intentReads,
+                materializations: held.materializations, snapshots: held.snapshots,
+            };
+            for (let update = 1; update <= 10; update += 1) {
                 await act(async () => replacePluginAccountAvailabilityProjection({
-                    scope: { serverId: 'server-a', accountId: 'account-a' },
-                    snapshot: { ...availabilitySnapshot, availabilityCursor: update + 2 },
+                    scope, snapshot: { ...settledSnapshot, availabilityCursor: held.availabilityCursor + update },
                 }));
+                expect.soft(availability.getObservationSnapshot(pluginId)).toBe(beforeNamed);
             }
+            expect(availability.getObservationSnapshot()).not.toBe(beforeBroad);
             await flushHookEffects();
             const availabilityUpdates = { authorRenders: authorRenders - settled.authorRenders - parentUpdates.authorRenders, commits: commits - settled.commits - parentUpdates.commits,
                 inventoryRequests: inventoryRequests - settled.inventoryRequests - parentUpdates.inventoryRequests, mounts: authorMounts - settled.mounts - parentUpdates.mounts };
             console.info('Mounted Inspector Availability measurement', JSON.stringify({ tenAvailabilityCursorUpdates: availabilityUpdates }));
             expect.soft(availabilityUpdates).toEqual({ authorRenders: 0, commits: 0, inventoryRequests: 0, mounts: 0 });
+
+            // A real census replacement still wakes the mounted reader.
+            const commitsBeforeReplacement = commits;
+            await act(async () => replacePluginAccountAvailabilityProjection({
+                scope, snapshot: { ...settledSnapshot, availabilityCursor: held.availabilityCursor + 11, snapshots: [] },
+            }));
+            expect(availability.getObservationSnapshot(pluginId)).not.toBe(beforeNamed);
+            expect(commits).toBeGreaterThan(commitsBeforeReplacement);
 
             // The source-bound case isolates caller custody; the materialized
             // case below retains the existing replacement-occurrence contract.
@@ -7156,10 +7261,11 @@ describe('PluginSurfacePlacementHost', () => {
             const { PluginSurfacePlacementHost } = await import('./PluginSurfaceHost');
             const body = '<p>Inline destination</p>';
             const html = `<!doctype html><html><body>${body}</body></html>`;
-            const hostWindow = new EventTarget();
+            const location = { origin: 'https://host.happier.test', href: 'https://host.happier.test/', pathname: '/', search: '' };
+            const hostWindow = Object.assign(new EventTarget(), { location });
             const iframeSource = createOpaquePluginFrameSource();
             vi.stubGlobal('window', hostWindow);
-            vi.stubGlobal('location', { origin: 'https://host.happier.test' });
+            vi.stubGlobal('location', location);
             onTestFinished(() => { vi.unstubAllGlobals(); });
             const placement = surfacePlacementFixture({
                 binding: {
@@ -7205,18 +7311,19 @@ describe('PluginSurfacePlacementHost', () => {
             expect(screen.root.findAll((node) => typeof node.props.testID === 'string'
                 && node.props.testID.startsWith('plugin-surface-unavailable-diagnostic-'))
                 .map((node) => node.props.testID)).toEqual([]);
-            const frame = await loadHostedNavigationGuest(screen);
-            expect(frame.props.srcDoc).toContain(body);
+            const guest = await prepareHostedSurfaceDocument(screen.root, iframeSource);
+            expect(new URL(guest.frame.props.src).pathname).toBe('/mcp-app-sandbox.html');
+            expect(guest.html).toContain(body);
             // Trusted plugin documents share the plugin contract regardless of
             // provenance or network metadata; Artifact egress fences do not apply.
-            expect(String(frame.props.srcDoc)).not.toMatch(/connect-src/u);
-            expect(frame.props.sandbox).not.toContain('allow-same-origin');
+            expect(guest.html).not.toMatch(/connect-src/u);
+            expect(guest.frame.props.sandbox).not.toContain('allow-same-origin');
             expect(pluginDataTransport.request).not.toHaveBeenCalled();
 
             // Both a bundled plugin and an external-style plugin negotiate through
             // the same incumbent installed-plugin Host API. Provenance changes no
             // capability, frame, or transport branch.
-            const encodedConfig = String(frame.props.srcDoc)
+            const encodedConfig = guest.html
                 .match(/Object\.freeze\((\{.*?\})\),writable:false/)?.[1];
             if (!encodedConfig) throw new Error('expected_inline_frame_bootstrap');
             const config: { identity: { instanceId: string; mountNonce: string } } = JSON.parse(encodedConfig);
@@ -7236,6 +7343,9 @@ describe('PluginSurfacePlacementHost', () => {
             });
             await act(async () => {
                 hostWindow.dispatchEvent(ready);
+            });
+            await guest.load();
+            await act(async () => {
                 documentChannel.port2.postMessage({
                     version: 1,
                     identity: config.identity,
@@ -7259,7 +7369,7 @@ describe('PluginSurfacePlacementHost', () => {
                     }),
                 }),
             ));
-            expect(iframeSource.postMessage).not.toHaveBeenCalled();
+            expect(iframeSource.postMessage).toHaveBeenCalledTimes(1);
         },
     );
 
@@ -7808,9 +7918,9 @@ describe('PluginSurfacePlacementHost', () => {
         pluginDataTransport.request.mockClear();
         const screen = await mountEncryptedAccountHostedWeb(fixture);
         try {
-            const guest = await loadCommittedEncryptedAccountHostedWebGuest(screen, fixture);
-            expect(guest.props.sandbox).toBe('allow-scripts');
-            const policies = [...String(guest.props.srcDoc).matchAll(/<meta http-equiv="Content-Security-Policy" content="([^"]+)">/g)]
+            const { frame, html } = await loadCommittedEncryptedAccountHostedWebGuest(screen, fixture);
+            expect(frame.props.sandbox).toBe('allow-scripts allow-downloads');
+            const policies = [...html.matchAll(/<meta http-equiv="Content-Security-Policy" content="([^"]+)">/g)]
                 .map(match => match[1]!);
             expect(policies).toHaveLength(2);
             expect(policies[0]).toMatch(/(?:^|;)\s*script-src 'nonce-[^']+'(?:;|$)/);
@@ -8188,19 +8298,42 @@ describe('PluginSurfacePlacementHost', () => {
         } finally { await screen.unmount(); }
     });
 
-    it('renders E2EE web from the daemon materialization when Account hosting is disabled', async () => {
-        const fixture = await prepareEncryptedAccountHostedWebFixture({ daemonOnly: true });
+    it('acquires a release-less bundled plain web view while Account hosting is enabled', async () => {
+        const fixture = await prepareEncryptedAccountHostedWebFixture({ accountEncryptionMode: 'plain', bundled: true });
+        const published = fixture.publish();
+        expect(published).toMatchObject({ hostingCapability: { enabled: true },
+            intent: { enabled: true, desiredVersion: null, offlineUiHosting: 'disabled' }, release: null, uiArtifacts: [] });
         const screen = await mountEncryptedAccountHostedWeb(fixture);
         try {
+            await vi.waitFor(() => expect({
+                browserFrameRequests: pluginDataTransport.request.mock.calls.filter(([path]) => path
+                    === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.uiArtifact.browserFrame.issue']).length,
+                acquisitionIframes: screen.root.findAllByType('iframe').length,
+            }, surfaceFixtureDiagnostics(screen, fixture.pluginId)).toEqual({ browserFrameRequests: 0, acquisitionIframes: 1 }));
             await loadCommittedEncryptedAccountHostedWebGuest(screen, fixture);
-            expect(fixture.transfer.requests.filter(request => request.method.endsWith(
-                RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE))).toHaveLength(1);
             expect(pluginDataTransport.request.mock.calls).toHaveLength(0);
         } finally { await screen.unmount(); }
     });
 
-    it('renders the exact installed E2EE Composer helper without Account intent or hosting', async () => {
-        const fixture = await prepareEncryptedAccountHostedWebFixture({ daemonOnly: true });
+    it.each(['plain', 'e2ee'] as const)('renders %s web from the daemon materialization when Account hosting is disabled', async (accountEncryptionMode) => {
+        const fixture = await prepareEncryptedAccountHostedWebFixture({ daemonOnly: true, accountEncryptionMode });
+        const screen = await mountEncryptedAccountHostedWeb(fixture);
+        try {
+            const { frame: guest } = await loadCommittedEncryptedAccountHostedWebGuest(screen, fixture);
+            expect(fixture.transfer.requests.filter(request => request.method.endsWith(
+                RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE))).toHaveLength(1);
+            expect(pluginDataTransport.request.mock.calls).toHaveLength(0);
+            // Publication can add an exact Account link after this mount has
+            // acquired bytes. It must keep the authored document and its state.
+            act(() => { fixture.publish('enabled', true, fixture.materialization.machineId, true); });
+            await flushHookEffects();
+            expect(screen.root.findAllByType('iframe')).toEqual([guest]);
+            expect(pluginDataTransport.request.mock.calls).toHaveLength(0);
+        } finally { await screen.unmount(); }
+    });
+
+    it.each(['plain', 'e2ee'] as const)('renders the exact installed %s Composer helper without Account intent or hosting', async (accountEncryptionMode) => {
+        const fixture = await prepareEncryptedAccountHostedWebFixture({ daemonOnly: true, accountEncryptionMode });
         fixture.useInstallationOnly();
         const { projectPluginHostedWebArtifactEntryV1 } = await import('@happier-dev/protocol/plugins/contributions/ui');
         const { ComposerPluginSurface } = await import('@/components/sessions/presentation/ComposerPluginSurface');
@@ -8260,8 +8393,8 @@ describe('PluginSurfacePlacementHost', () => {
         } finally { await screen.unmount(); }
     });
 
-    it('settles E2EE web with a byte-transport diagnostic when its only daemon is unreachable', async () => {
-        const fixture = await prepareEncryptedAccountHostedWebFixture({ daemonOnly: true, daemonUnavailable: true });
+    it.each(['plain', 'e2ee'] as const)('settles %s web after daemon failure and reconsiders newly hosted delivery', async accountEncryptionMode => {
+        const fixture = await prepareEncryptedAccountHostedWebFixture({ daemonOnly: true, daemonUnavailable: true, accountEncryptionMode });
         const screen = await mountEncryptedAccountHostedWeb(fixture);
         try {
             await vi.waitFor(() => expect(screen.findByTestId(
@@ -8273,6 +8406,20 @@ describe('PluginSurfacePlacementHost', () => {
             await flushHookEffects({ cycles: 4 });
             expect(fixture.daemonRequests).toHaveLength(settledRequests);
             expect(pluginDataTransport.request.mock.calls).toHaveLength(0);
+            if (accountEncryptionMode === 'plain') {
+                pluginDataTransport.request.mockImplementation(async path => {
+                    if (path !== PluginAvailabilityActionHttpPathsV1['account.plugins.availability.uiArtifact.browserFrame.issue']) {
+                        throw new Error(`Unexpected hosted delivery path: ${path}`);
+                    }
+                    return Response.json({ url: 'https://artifacts.happier.test/v1/plugins/availability/ui-artifacts/browser/hwb1.reconsidered.signature/',
+                        expiresAt: Date.now() + 60_000 });
+                });
+                act(() => { fixture.publish('enabled', true, fixture.materialization.machineId, true); });
+                await vi.waitFor(() => expect(screen.root.findAllByType('iframe')).toHaveLength(1));
+                expect(String(screen.root.findByType('iframe').props.src)).toContain('/ui-artifacts/browser/hwb1.reconsidered.signature/');
+                expect(pluginDataTransport.request.mock.calls.some(([path]) => path
+                    === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.uiArtifact.browserFrame.issue'])).toBe(true);
+            }
         } finally { await screen.unmount(); }
     });
 
@@ -8364,8 +8511,9 @@ describe('PluginSurfacePlacementHost', () => {
                         await loadCommittedEncryptedAccountHostedWebGuest(screen, fixture);
                         expect(screen.findByTestId('plugin-hosted-web-unavailable')).toBeNull();
                     } else {
-                        await vi.waitFor(() => expect(screen.findByTestId('plugin-hosted-web-unavailable-diagnostic-transport_unavailable'),
+                        await vi.waitFor(() => expect(screen.findByTestId('plugin-hosted-web-unavailable'),
                             surfaceFixtureDiagnostics(screen, fixture.pluginId)).toBeTruthy());
+                        expect(screen.findByTestId('plugin-hosted-web-unavailable-diagnostic-temporarily_unavailable')).toBeTruthy();
                         expect(screen.findByTestId('plugin-hosted-web-frame-loading')).toBeNull();
                         expect(screen.root.findAllByType('iframe')).toHaveLength(0);
                     }
@@ -8838,8 +8986,6 @@ describe('PluginSurfacePlacementHost', () => {
 
     it('keeps zero-Collection hosted-web surfaces inert and does not revive predecessor React Native mounts offline', async () => {
         reactNativeSurfaceProps.length = 0;
-        pluginSurfaceConnectivity.endpointStatus = 'offline';
-        applyPluginSurfaceConnectivity();
         const { PluginSurfacePlacementHost } = await import('./PluginSurfaceHost');
         // A bound Availability reader always gives the mount a Data client. That
         // is not itself an offline rendering grant: this current release has no
@@ -8905,6 +9051,15 @@ describe('PluginSurfacePlacementHost', () => {
                 platform="web"
             />,
         );
+        // Acquire the mounted Account mode while its Home is reachable, then
+        // exercise offline continuity on that same surface.
+        await vi.waitFor(() => {
+            expect(hostedWeb.root.findAllByType('iframe')).toHaveLength(1);
+        });
+        await act(async () => {
+            pluginSurfaceConnectivity.endpointStatus = 'offline';
+            applyPluginSurfaceConnectivity();
+        });
         expect(hostedWeb.findByTestId(
             'plugin-surface-snapshot:surfacePlacement:acme.browser:hosted-panel',
         )?.props).toMatchObject({
@@ -8912,8 +9067,9 @@ describe('PluginSurfacePlacementHost', () => {
             'aria-hidden': true,
         });
         expect(hostedWeb.findByTestId(
-            'plugin-surface-offline-state:surfacePlacement:acme.browser:hosted-panel',
-        )).toBeTruthy();
+            'plugin-surface-offline-summary:surfacePlacement:acme.browser:hosted-panel',
+        )?.props.role).toBe('status');
+        expect(hostedWeb.root.findAllByType('iframe')).toHaveLength(1);
 
         const screen = await renderScreen(
             <PluginSurfacePlacementHost
@@ -18298,10 +18454,11 @@ describe('Composer physical surface mount', () => {
                 points: [],
             },
         });
-        const hostWindow = new EventTarget();
+        const location = { origin: 'https://host.happier.test', href: 'https://host.happier.test/', pathname: '/', search: '' };
+        const hostWindow = Object.assign(new EventTarget(), { location });
         const iframeSource = createOpaquePluginFrameSource();
         vi.stubGlobal('window', hostWindow);
-        vi.stubGlobal('location', { origin: 'https://host.happier.test' });
+        vi.stubGlobal('location', location);
         onTestFinished(() => { vi.unstubAllGlobals(); });
         const targetFixture = primeExactTargetedContributions({ pluginId: contribution.pluginId, occurrenceId });
         const projection = withMountedTargetPackage(EMPTY_PLUGIN_UI_PROJECTION, targetFixture, { displayName: 'Inline', version: '1.0.0' });
@@ -18335,9 +18492,8 @@ describe('Composer physical surface mount', () => {
             transactionApplier={{ apply: () => ({ status: 'rejected' }) } as never}
         />, { createNodeMock: (element) => element.type === 'iframe' ? { contentWindow: iframeSource } : null });
         await vi.waitFor(() => expect(screen.root.findAllByType('iframe')).toHaveLength(1));
-        const guest = await loadHostedNavigationGuest(screen);
-        const document = String(guest.props.srcDoc);
-        const encodedConfig = document.match(/Object\.freeze\((\{.*?\})\),writable:false/)?.[1];
+        const guest = await prepareHostedSurfaceDocument(screen.root, iframeSource);
+        const encodedConfig = guest.html.match(/Object\.freeze\((\{.*?\})\),writable:false/)?.[1];
         if (!encodedConfig) throw new Error('expected_inline_frame_bootstrap');
         const config: { identity: { instanceId: string; mountNonce: string } } = JSON.parse(encodedConfig);
         const documentChannel = createTestMessageChannel();
@@ -18348,6 +18504,7 @@ describe('Composer physical surface mount', () => {
             data: { value: { version: 1, identity: config.identity, sequence: 1, kind: 'ready', payload: { ready: true } } },
         });
         await act(async () => { hostWindow.dispatchEvent(event); });
+        await guest.load();
         await act(async () => {
             documentChannel.port2.postMessage({
                 version: 1, identity: config.identity, sequence: 2, kind: 'hostApi', payload: {
@@ -18361,7 +18518,7 @@ describe('Composer physical surface mount', () => {
                 kind: 'negotiated', methods: expect.arrayContaining(['watchComposer']),
             }),
         })));
-        expect(iframeSource.postMessage).not.toHaveBeenCalled();
+        expect(iframeSource.postMessage).toHaveBeenCalledTimes(1);
         await act(async () => {
             documentChannel.port2.postMessage({
                 version: 1, identity: config.identity, sequence: 3, kind: 'hostApi', payload: {

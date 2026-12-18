@@ -7,6 +7,8 @@ import {
 
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { resolvePluginSurfaceStatePresentation } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
+import { t } from '@/text';
 
 import {
     createActivePluginAccountHostedArtifactBrowserFrameIssuer,
@@ -129,7 +131,7 @@ describe('active Account browser Artifact-frame issuer', () => {
 
         await expect(current.issuer.issue(input(lifetime))).resolves.toEqual({
             kind: 'unavailable',
-            code: 'e2ee_unavailable',
+            code: 'plugin_ui_artifact_browser_e2ee_unavailable',
         });
         expect(request).toHaveBeenCalledTimes(1);
     });
@@ -151,6 +153,35 @@ describe('active Account browser Artifact-frame issuer', () => {
         expect(request).toHaveBeenCalledTimes(1);
     });
 
+    it.each([
+        // Captured live on Design B: issuance reached the server, but no
+        // Account release or hosted Artifact existed for this bundled view.
+        ['plugin_ui_artifact_not_found', 404, 'pluginRuntime.sourceUnavailable', 'retry'],
+        ['plugin_release_content_conflict', 409, 'pluginRuntime.viewNotCurrent', 'managePlugin'],
+        ['plugin_ui_artifact_invalid_content', 400, 'pluginRuntime.authorFailure', 'managePlugin'],
+        ['plugin_account_not_found', 404, 'pluginRuntime.sourceUnavailable', 'retry'],
+        ['plugin_availability_authentication_required', 401, 'errors.authenticationFailed', null],
+        ['plugin_availability_invalid_request', 400, 'pluginRuntime.invalidParameters', null],
+    ] as const)('preserves %s from HTTP refusal through the surface presentation', async (code, status, messageKey, recoveryKind) => {
+        const { lifetime } = createLifetime();
+        const current = createIssuer({
+            lifetime,
+            request: async () => Response.json({ error: code }, { status }),
+        });
+
+        const result = await current.issuer.issue(input(lifetime));
+        expect(result).toEqual({ kind: 'unavailable', code });
+        if (result.kind !== 'unavailable') throw new Error('Expected the server refusal');
+
+        const presentation = resolvePluginSurfaceStatePresentation({
+            state: 'unavailable',
+            reasonCode: result.code,
+        });
+        expect(presentation.diagnosticCode).toBe(code);
+        expect(presentation.card?.reason).toBe(t(messageKey));
+        expect(presentation.recoveryAction?.kind ?? null).toBe(recoveryKind);
+    });
+
     it('keeps an absent dedicated browser Artifact origin as a typed hosting failure', async () => {
         const { lifetime } = createLifetime();
         const request = vi.fn(async () => new Response(JSON.stringify({
@@ -163,7 +194,7 @@ describe('active Account browser Artifact-frame issuer', () => {
 
         await expect(current.issuer.issue(input(lifetime))).resolves.toEqual({
             kind: 'unavailable',
-            code: 'artifact_hosting_unsupported',
+            code: 'plugin_ui_artifact_hosting_unsupported',
         });
         expect(request).toHaveBeenCalledTimes(1);
     });
@@ -173,14 +204,14 @@ describe('active Account browser Artifact-frame issuer', () => {
         const request = vi.fn(async () => new Response(JSON.stringify({
             error: 'plugin_ui_artifact_hosting_not_opted_in',
         }), {
-            status: 409,
+            status: 400,
             headers: { 'Content-Type': 'application/json' },
         }));
         const current = createIssuer({ lifetime, request });
 
         await expect(current.issuer.issue(input(lifetime))).resolves.toEqual({
             kind: 'unavailable',
-            code: 'artifact_hosting_not_opted_in',
+            code: 'plugin_ui_artifact_hosting_not_opted_in',
         });
         expect(request).toHaveBeenCalledTimes(1);
     });

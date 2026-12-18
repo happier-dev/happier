@@ -491,6 +491,12 @@ const PLUGIN_RUNTIME_KEYS = {
     plugin_ui_generation_retired: 'pluginRuntime.viewNotCurrent',
     artifact_lease_revoked: 'pluginRuntime.viewNotCurrent',
     source_unavailable: 'pluginRuntime.sourceUnavailable',
+    plugin_ui_artifact_not_found: 'pluginRuntime.sourceUnavailable',
+    plugin_account_not_found: 'pluginRuntime.sourceUnavailable',
+    plugin_release_content_conflict: 'pluginRuntime.viewNotCurrent',
+    plugin_ui_artifact_invalid_content: 'pluginRuntime.authorFailure',
+    plugin_availability_authentication_required: 'errors.authenticationFailed',
+    plugin_availability_invalid_request: 'pluginRuntime.invalidParameters',
     response_invalid: 'pluginRuntime.responseInvalid',
     details_destination_policy_unavailable: 'pluginRuntime.disabledByPolicy',
     details_destination_platform_unavailable: 'pluginRuntime.disabledByPolicy',
@@ -515,9 +521,9 @@ const PLUGIN_RUNTIME_KEYS = {
     hosted_web_bridge_nonce_unavailable: 'pluginRuntime.hostedWebBridgeNonceUnavailable',
     hosted_web_bridge_timeout: 'pluginRuntime.hostedWebBridgeTimeout',
     hosted_web_endpoint_policy_denied: 'pluginRuntime.hostedWebEndpointPolicyDenied',
-    e2ee_unavailable: 'pluginRuntime.missingRequirement',
-    artifact_hosting_not_opted_in: 'pluginRuntime.disabledByPolicy',
-    artifact_hosting_unsupported: 'pluginRuntime.missingRequirement',
+    plugin_ui_artifact_browser_e2ee_unavailable: 'pluginRuntime.missingRequirement',
+    plugin_ui_artifact_hosting_not_opted_in: 'pluginRuntime.disabledByPolicy',
+    plugin_ui_artifact_hosting_unsupported: 'pluginRuntime.missingRequirement',
     hosted_web_static_artifact_missing: 'pluginRuntime.missingRequirement',
     hosted_web_frame_adapter_unavailable: 'pluginRuntime.missingRequirement',
     native_artifact_store_unavailable: 'pluginRuntime.missingRequirement',
@@ -610,6 +616,7 @@ type StreamPlayerMessageKey =
     | 'streamPlayer.status.decoderUnavailable';
 
 type PluginRuntimeMessageKey =
+    | 'errors.authenticationFailed'
     | 'pluginRuntime.localArtifactFailure'
     | 'pluginRuntime.localArtifactLoadFailure'
     | 'ui.pluginUi.actionNoAnswer'
@@ -759,6 +766,8 @@ function resolvePluginSurfaceRecoveryAction(
         case 'hosted_web_bridge_timeout':
         case 'artifact_source_unavailable':
         case 'source_unavailable':
+        case 'plugin_ui_artifact_not_found':
+        case 'plugin_account_not_found':
         case 'generated_react_native_plugin_root_unavailable':
         case 'generated_hosted_web_plugin_root_unavailable':
         case 'artifact_unavailable':
@@ -793,6 +802,8 @@ function resolvePluginSurfaceRecoveryAction(
             return Object.freeze({ kind: 'updateCompatible', label: t('common.update') });
         case 'required_permission_missing':
         case 'artifact_not_current':
+        case 'plugin_release_content_conflict':
+        case 'plugin_ui_artifact_invalid_content':
         case 'plugin_collection_contract_conflict':
         case 'plugin_resource_admission_unavailable':
         case 'plugin_host_access_disclosure_mismatch':

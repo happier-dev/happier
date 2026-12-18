@@ -99,14 +99,8 @@ export type PluginArtifactByteRequest = Readonly<{
 /** A source's complete file set for one digest, keyed by relative path. */
 export type PluginArtifactFileSet = ReadonlyMap<string, Uint8Array>;
 
-/** Safe byte-source refusals; private transport messages never leave the adapter. */
-export type PluginArtifactSourceFailureCode =
-    | 'artifact_bytes_rpc_unavailable'
-    | 'artifact_bytes_response_invalid'
-    | 'artifact_bytes_fetch_failed'
-    | 'plugin_host_access_disclosure_mismatch'
-    | 'transport_unavailable'
-    | 'response_invalid';
+/** Producer-owned safe codes; private transport messages never leave the adapter. */
+export type PluginArtifactSourceFailureCode = string;
 
 export class PluginArtifactSourceError extends Error {
     constructor(readonly code: PluginArtifactSourceFailureCode, readonly reason?: string) {

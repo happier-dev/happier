@@ -57,7 +57,8 @@ const artifactAdoptionStyles = StyleSheet.create({
  * React presentation state; source selection, cache, technical admission, and
  * consumer retirement remain in their existing canonical owners.
  */
-export function PluginHostedWebArtifactAdoptionPane(props: Readonly<{
+type PluginHostedWebArtifactAdoptionPaneProps = Readonly<{
+    accountEncryptionMode: 'plain' | 'e2ee';
     paneProps: React.ComponentProps<typeof PluginHostedWebPane>;
     platform: LocalServicePreviewPlatform | undefined;
     reader: PluginAccountAvailabilityReader | null;
@@ -69,7 +70,9 @@ export function PluginHostedWebArtifactAdoptionPane(props: Readonly<{
     admission: PluginUiHostedWebArtifactTechnicalAdmission | null;
     /** The bound surface controller remains the lifetime authority. */
     isCurrent: () => boolean;
-}>): React.ReactElement {
+}>;
+
+export function PluginHostedWebArtifactAdoptionPane(props: PluginHostedWebArtifactAdoptionPaneProps): React.ReactElement {
     const [mountedArtifact, setMountedArtifact] = React.useState<MountedHostedArtifact | null>(null);
     const [pendingArtifact, setPendingArtifact] = React.useState<MountedHostedArtifact | null>(null);
     const [unavailableDiagnosticCode, setUnavailableDiagnosticCode] = React.useState<string | null>(null);
@@ -78,13 +81,19 @@ export function PluginHostedWebArtifactAdoptionPane(props: Readonly<{
     currentnessRef.current = props.isCurrent;
     const isCurrent = React.useCallback(() => currentnessRef.current(), []);
     const ownerRef = React.useRef<PluginUiArtifactAdoptionOwner | null>(null);
+    // Availability's exact Account link selects hosted delivery. A pending or
+    // mounted byte document keeps its continuity when publication adds a link.
+    const browserRequest = !mountedArtifact && !pendingArtifact && props.platform === 'web' && props.accountEncryptionMode === 'plain'
+        ? readBrowserHostedArtifactFrameRequest({ reader: props.reader, admission: props.admission })
+        : null;
+    const browserFrameSelected = browserRequest !== null;
     const mountInstanceKey = props.paneProps.mountInstanceKey;
     const artifactRequestFactsKey = createPluginUiHostedWebArtifactRequestFactsKey({
         platform: props.platform,
         admission: props.admission,
     });
 
-    const acquisitionEligible = (isNativeHostedArtifactPlatform(props.platform) || props.platform === 'web')
+    const acquisitionEligible = !browserFrameSelected && (isNativeHostedArtifactPlatform(props.platform) || props.platform === 'web')
         && Boolean(props.reader && props.accountLifetime && props.admission);
     const acquisitionRouteKey = JSON.stringify({
         executionOrigin: props.executionOrigin,
@@ -197,12 +206,21 @@ export function PluginHostedWebArtifactAdoptionPane(props: Readonly<{
         isCurrent,
         mountInstanceKey,
         artifactRequestFactsKey,
+        browserFrameSelected,
     ]);
 
     React.useEffect(() => () => {
         ownerRef.current?.dispose();
         ownerRef.current = null;
     }, []);
+
+    if (browserRequest) return <PluginHostedWebBrowserArtifactFramePane
+        paneProps={props.paneProps}
+        accountLifetime={props.accountLifetime}
+        admission={props.admission}
+        request={browserRequest}
+        isCurrent={props.isCurrent}
+    />;
 
     const retry = () => setAcquisitionRevision((revision) => revision + 1);
     const renderPane = (
@@ -306,6 +324,7 @@ function readBrowserHostedArtifactFrameRequest(input: Readonly<{
     if (currentArtifact.kind !== 'available') return null;
 
     const selected = currentArtifact.artifact;
+    if (!selected.accountArtifactId) return null;
     if (
         selected.pluginId !== cacheIdentity.pluginId
         || selected.contributionId !== cacheIdentity.contributionId
@@ -352,9 +371,9 @@ function browserHostedArtifactFrameRequestKey(
  * Its state is mount-local and cleared on the incumbent Account retirement;
  * the issuer and server remain the sole capability/byte-source owners.
  */
-export function PluginHostedWebBrowserArtifactFramePane(props: Readonly<{
+function PluginHostedWebBrowserArtifactFramePane(props: Readonly<{
     paneProps: React.ComponentProps<typeof PluginHostedWebPane>;
-    reader: PluginAccountAvailabilityReader | null;
+    request: BrowserHostedArtifactFrameRequest;
     accountLifetime: ActiveServerAccountScopeLifetime | null;
     admission: PluginUiHostedWebArtifactTechnicalAdmission | null;
     /** The bound surface controller remains the lifetime authority. */
@@ -376,10 +395,7 @@ export function PluginHostedWebBrowserArtifactFramePane(props: Readonly<{
     const currentnessRef = React.useRef(props.isCurrent);
     currentnessRef.current = props.isCurrent;
     const isCurrent = React.useCallback(() => currentnessRef.current(), []);
-    const request = readBrowserHostedArtifactFrameRequest({
-        reader: props.reader,
-        admission: props.admission,
-    });
+    const request = props.request;
     const requestRef = React.useRef(request);
     requestRef.current = request;
     const requestKey = browserHostedArtifactFrameRequestKey(request);
@@ -448,7 +464,6 @@ export function PluginHostedWebBrowserArtifactFramePane(props: Readonly<{
     // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [
         props.accountLifetime,
-        props.reader?.readCurrentArtifact,
         issuanceRevision,
         isCurrent,
         mountInstanceKey,

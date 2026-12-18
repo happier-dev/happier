@@ -519,13 +519,13 @@ describe('active Account-hosted plugin Artifact reader', () => {
         await vi.waitFor(() => expect(result).toBeNull());
     });
 
-    it('drops a response that arrives after the captured Account lifetime retires', async () => {
+    it.each([200, 404])('drops a %i response that arrives after the captured Account lifetime retires', async (status) => {
         const active = createLifetime();
         const response = await createResponse();
         const request = vi.fn(async (_path: string, _init?: RequestInit) => {
             active.retire();
-            return new Response(JSON.stringify(response), {
-                status: 200,
+            return new Response(JSON.stringify(status === 200 ? response : { error: 'plugin_ui_artifact_not_found' }), {
+                status,
                 headers: { 'Content-Type': 'application/json' },
             });
         });
@@ -535,6 +535,23 @@ describe('active Account-hosted plugin Artifact reader', () => {
             kind: 'unavailable',
             code: 'account_scope_changed',
         });
+    });
+
+    it.each([
+        ['plugin_ui_artifact_not_found', 404],
+        ['plugin_release_content_conflict', 409],
+        ['plugin_ui_artifact_invalid_content', 400],
+    ] as const)('carries the HTTP refusal %s through the Account source and real lease materializer', async (code, status) => {
+        const { lifetime } = createLifetime();
+        const current = createReader({ lifetime, request: async () => Response.json({ error: code }, { status }) });
+        const artifact = { pluginId: release.pluginId, ...slot, digest: artifactDigest,
+            hostUiApiRange: artifactGraph.hostUiApiRange, releaseVersion: release.version };
+        const source = createActivePluginAccountHostedArtifactSourceCandidate({ accountLifetime: lifetime, reader: current.reader });
+        const result = await materializeVerifiedPluginArtifactSource({
+            artifact, graph: artifactGraph, sources: [source], isCurrent: lifetime.isCurrent,
+            accountHostedArtifactId: accountArtifactId,
+        });
+        expect(result).toMatchObject({ kind: 'unavailable', integrityFailed: false, sourceFailure: { code } });
     });
 
     it('fails closed when the qualified response identifies a different Artifact', async () => {

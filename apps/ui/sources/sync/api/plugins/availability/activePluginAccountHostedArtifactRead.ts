@@ -1,4 +1,6 @@
 import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { decodeBase64 } from '@/encryption/base64';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import { requireOwnAccountSealRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
@@ -116,20 +118,8 @@ export type ActivePluginAccountHostedArtifactTargetReadInput = Readonly<{
     signal?: AbortSignal;
 }>;
 
-type ActivePluginAccountHostedArtifactUnavailableCode =
-    | 'no_active_account_scope'
-    | 'account_scope_changed'
-    | 'server_generation_changed'
-    | 'operation_cancelled'
-    | 'stored_content_compatibility_unavailable'
-    | 'account_currentness_unavailable'
-    | 'account_encryption_material_unavailable'
-    | 'response_identity_mismatch'
-    | 'response_invalid'
-    | 'artifact_envelope_unavailable'
-    | 'artifact_archive_invalid'
-    | 'source_archive_invalid'
-    | 'transport_unavailable';
+// Action refusal codes belong to the server producer and pass through unchanged.
+type ActivePluginAccountHostedArtifactUnavailableCode = string;
 
 type ActivePluginAccountHostedArtifactUnavailable = Readonly<{
     kind: 'unavailable';
@@ -501,8 +491,9 @@ export function createActivePluginAccountHostedArtifactReader(
             }
 
             let raw: unknown;
+            let response: Response;
             try {
-                const response = await authority.request(
+                response = await authority.request(
                     PluginAvailabilityActionHttpPathsV1[
                         'account.plugins.availability.uiArtifact.read'
                     ],
@@ -513,7 +504,6 @@ export function createActivePluginAccountHostedArtifactReader(
                         signal: controller.signal,
                     }, compatibility.declaration),
                 );
-                if (!response.ok) return unavailable('transport_unavailable');
                 raw = await response.json().catch(() => null);
             } catch {
                 return unavailable(controller.signal.aborted
@@ -529,6 +519,9 @@ export function createActivePluginAccountHostedArtifactReader(
             if (currentnessAfterResponse) return unavailable(currentnessAfterResponse);
             if (controller.signal.aborted) {
                 return unavailable(input.signal?.aborted ? 'operation_cancelled' : 'account_scope_changed');
+            }
+            if (!response.ok) {
+                return unavailable(readActionErrorCodeV1({ code: readRecord(raw).error }) ?? 'transport_unavailable');
             }
             const parsed = PluginAvailabilityUiArtifactReadActionOutputV1Schema.safeParse(raw);
             if (!parsed.success) return unavailable('response_invalid');
@@ -777,8 +770,9 @@ export function createActivePluginAccountHostedArtifactPublisher(
             if (!request.success) return unavailable('source_archive_invalid');
 
             let raw: unknown;
+            let response: Response;
             try {
-                const response = await authority.request(
+                response = await authority.request(
                     PluginAvailabilityActionHttpPathsV1[
                         'archive' in input
                             ? 'account.plugins.availability.packageAsset.publish'
@@ -791,7 +785,6 @@ export function createActivePluginAccountHostedArtifactPublisher(
                         signal: controller.signal,
                     }, compatibility.declaration),
                 );
-                if (!response.ok) return unavailable('transport_unavailable');
                 raw = await response.json().catch(() => null);
             } catch {
                 return unavailable(controller.signal.aborted
@@ -807,6 +800,9 @@ export function createActivePluginAccountHostedArtifactPublisher(
             if (currentnessAfterResponse) return unavailable(currentnessAfterResponse);
             if (controller.signal.aborted) {
                 return unavailable(input.signal?.aborted ? 'operation_cancelled' : 'account_scope_changed');
+            }
+            if (!response.ok) {
+                return unavailable(readActionErrorCodeV1({ code: readRecord(raw).error }) ?? 'transport_unavailable');
             }
             if (!('slot' in request.data)) {
                 const parsed = PluginAvailabilityPackageAssetPublishActionOutputV1Schema.safeParse(raw);
@@ -857,7 +853,9 @@ export async function publishActivePluginAccountPackageAssets(
 function openedArchive(
     result: ActivePluginAccountHostedArtifactReadResult,
 ): PluginUiArtifactArchiveOpenedV1 | null {
-    if (result.kind === 'unavailable' && (result.code === 'transport_unavailable' || result.code === 'response_invalid')) {
+    // A qualified read refusal is a cause, not a source miss. The materializer
+    // records it while continuing the existing admitted source order.
+    if (result.kind === 'unavailable') {
         throw new PluginArtifactSourceError(result.code);
     }
     return result.kind === 'available' ? result.value.archive : null;
