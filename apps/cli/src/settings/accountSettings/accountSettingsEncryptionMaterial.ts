@@ -86,14 +86,15 @@ export function isAccountSettingsEncryptionMaterialUnavailableError(error: unkno
   );
 }
 
-/** Compare a reopened Settings observation against the exact credential material that opened it. */
+/** Compare custody within the already captured Account and Home, across credential encodings. */
+export function fingerprintAccountSettingsContentRoot(material: AccountScopedContentCryptoMaterial | null): string | undefined {
+  return material?.type !== 'legacy' && material?.contentRoot
+    ? createHash('sha256').update('happier-account-settings-content-custody-v1').update(material.contentRoot).digest('hex')
+    : undefined;
+}
+
 export function readCurrentAccountSettingsContentFingerprint(credentials: StoredCredentials): string | undefined {
-  const rotated = readRotatedSettingsEncryption(credentials);
-  if (!rotated) return undefined;
-  const contentRoot = rotated.type === 'rotatedContent' ? rotated.contentRoot : deriveAccountContentRootV2(rotated.secret);
-  try {
-    return createHash('sha256').update('happier-account-settings-content-custody-v1').update(rotated.recoveryLocator).update(contentRoot).digest('hex');
-  } finally {
-    if (rotated.type === 'legacy') contentRoot.fill(0);
-  }
+  const encryption = credentials.encryption;
+  if (!encryption) return undefined;
+  return withAccountSettingsEncryptionMaterial({ ...credentials, encryption }, fingerprintAccountSettingsContentRoot);
 }

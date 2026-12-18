@@ -37,7 +37,7 @@ import { listCurrentAccountMachines, readCurrentAccountMachinePreparationCleanup
 import { createAccountServerMachineFinitePolicyClient } from '@/api/machine/accountServerMachineFinitePolicyClient';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken, sameAccountSettingsReadCustody } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
-import { readCurrentAccountSettingsContentFingerprint } from '@/settings/accountSettings/accountSettingsEncryptionMaterial';
+import { fingerprintAccountSettingsContentRoot, readCurrentAccountSettingsContentFingerprint } from '@/settings/accountSettings/accountSettingsEncryptionMaterial';
 import { readAccountSettingsSecretReadCustody } from '@/settings/secrets/settingsSecretsKey';
 import { ACCOUNT_EMAIL_CHANGE_REQUEST_PATH_V1, ACCOUNT_PASSWORD_CHANGE_PATH_V1, ACCOUNT_PASSWORD_ENROLL_PATH_V1, ACCOUNT_PASSWORD_REMOVE_PATH_V1, ACCOUNT_SECURITY_PATH_V1, AccountEmailChangeRequestResponseV1Schema, AccountEmailChangeRequestV1Schema, AccountPasswordChangeRequestV1Schema, AccountPasswordEnrollRequestV1Schema, AccountPasswordMutationResponseV1Schema, AccountPasswordRemoveRequestV1Schema, AccountSecurityGetResponseV1Schema, AccountSecurityRouteErrorV1Schema } from '@happier-dev/protocol/auth/accountSecurity';
 import { ACCOUNT_SESSIONS_SIGN_OUT_EVERYWHERE_HTTP_PATH_V1, AccountSessionsSignOutEverywhereActionInputV1Schema, AccountSessionsSignOutEverywhereServerOutputV1Schema } from '@happier-dev/protocol/auth/accountSessions';
@@ -903,11 +903,13 @@ export function createAccountServerActionDeps(input: Readonly<{
           const settingsRead = storageRead ? settleRead(storageRead.then(async result => {
             if (!result.ok) throw result.error;
             const storage = result.value;
-            if (reusableSettings && reusableSettings.version === storage.settingsVersion) {
+            if (reusableSettings && reusableSettings.version === storage.settingsVersion
+              && activeSettings?.settingsCurrentContentFingerprint === fingerprintAccountSettingsContentRoot(storage.material)) {
               return { storage, settings: reusableSettings, parsedSettings: accountSettingsParse(reusableSettings.raw) };
             }
             const settings = await readAccountSettingsV2Raw({ credentials: queryCredentials, signal: context.signal, deps: {
-              resolveAccountSettingsWriteAuthority: async () => ({ mode: storage.mode, writePolicy: storage.admittedWritePolicy }),
+              resolveAccountSettingsWriteAuthority: async () => ({ mode: storage.mode, writePolicy: storage.admittedWritePolicy,
+                material: storage.material, readPredecessorHistory: storage.readPredecessorHistory }),
               fetchSettings: async () => {
                 if (!rawSettingsRead) return fetchSettings();
                 const raw = await rawSettingsRead;

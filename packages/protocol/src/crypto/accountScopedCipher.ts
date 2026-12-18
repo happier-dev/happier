@@ -748,6 +748,8 @@ export function createAccountScopedStoredContentHistoryReader(readPredecessorHis
       if (opened.status !== 'unavailable') return opened;
       return await decodePredecessor() ?? opened;
     },
+    // Nested private values use the same selected lease as their containing stored object.
+    readPredecessorHistory: history.read,
     dispose: history.dispose,
   };
 }

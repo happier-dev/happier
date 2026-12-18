@@ -16,7 +16,8 @@ import {
 import {
   deriveAutomationTriggerEvidenceEqualityKeyV1, deriveDeploymentEnvironmentCreateCommitmentV1,
   derivePluginCollectionIdentityTagV1, deriveReviewCommentMutationCommitmentV1,
-  deriveReviewCommentPublicationIdentityV1, type AccountScopedCryptoMaterial,
+  deriveReviewCommentPublicationIdentityV1, admitAccountWritePolicy, openAccountScopedBlobCiphertext,
+  type AccountScopedCryptoMaterial,
 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createKeyChallengeProofSigningInputV3 } from '@happier-dev/protocol/auth/keyChallenge';
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -26,6 +27,9 @@ import { ACCOUNT_RECOVERY_HISTORY_PATH_V1, computeAccountRecoveryHistoryDigestV1
 import { sealAccountRecoveryHistoryV1 } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { readAccountSettingsV2Raw, sealAccountSettingsV2RawContent, updateAccountSettingsV2WithRetry } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
+import { AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 
 
 // Load the Ink auth UI eagerly so module-readiness errors surface instead of
@@ -53,7 +57,21 @@ const terminalBearer = `header.${Buffer.from(JSON.stringify({ sub: 'account-1', 
 })).toString('base64url')}.signature`;
 
 function installNativeAuthTransport(app: ReturnType<typeof fastify>, mode: 'plain' | 'e2ee' = 'plain', failRegistration = false): () => void {
-  // Machine registration is real; only the Home's HTTP boundary is substituted.
+  // Only the Home HTTP boundary is substituted; both transports see the same routes.
+  const origin = 'http://account.test';
+  const features = {
+    features: {},
+    capabilities: {
+      serverIdentity: { serverIdentityId: 'srv_home' },
+      accountStoredContentCompatibility: { v: 1, currentProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
+        minimumProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION, declarationTransport: 'http-header-and-socket-auth-v1' },
+    },
+  };
+  app.get('/v1/features', async () => features);
+  app.get('/v1/features/authenticated', async (request, reply) => {
+    if (!request.headers.authorization?.startsWith('Bearer ')) return reply.code(401).send({ error: 'unauthorized' });
+    return features;
+  });
   app.get('/v1/account/encryption', async () => ({ mode, updatedAt: 1 }));
   app.post('/v1/machines', async (request: FastifyRequest, reply: FastifyReply) => {
     if (failRegistration) return reply.code(503).send({ error: 'unavailable', token: terminalBearer });
@@ -61,7 +79,31 @@ function installNativeAuthTransport(app: ReturnType<typeof fastify>, mode: 'plai
     expect(machineStoredContentMatchesAccountMode({ mode, ...body })).toBe(true);
     return { machine: { id: body.id, metadata: body.metadata, metadataVersion: 1, daemonState: null, daemonStateVersion: 0, dataEncryptionKey: body.dataEncryptionKey ?? null } };
   });
-  return installAxiosFastifyAdapter({ app, origin: 'http://account.test' });
+  const nativeFetch = globalThis.fetch;
+  vi.stubGlobal('fetch', async (...[input, init]: Parameters<typeof fetch>) => {
+    const request = new Request(input, init);
+    const url = new URL(request.url);
+    // Ink's real Yoga initializer reads its packaged data-URL WASM.
+    if (url.protocol === 'data:') return await nativeFetch(input, init);
+    if (url.origin !== origin || request.method !== 'GET'
+      || (url.pathname !== '/v1/features' && url.pathname !== '/v1/features/authenticated')) {
+      throw new Error('Unexpected fixture fetch target');
+    }
+    request.signal.throwIfAborted();
+    const response = await app.inject({
+      method: 'GET', url: url.pathname, headers: Object.fromEntries(request.headers),
+    });
+    request.signal.throwIfAborted();
+    return new Response(response.payload, {
+      status: response.statusCode,
+      headers: { 'Content-Type': String(response.headers['content-type']) },
+    });
+  });
+  const restoreAxios = installAxiosFastifyAdapter({ app, origin });
+  return () => {
+    restoreAxios();
+    vi.stubGlobal('fetch', nativeFetch);
+  };
 }
 
 describe('native email and recovery CLI commands', () => {
@@ -87,21 +129,6 @@ describe('native email and recovery CLI commands', () => {
       HAPPIER_WEBAPP_URL: 'http://account.test',
       HAPPIER_TOKEN: undefined,
     });
-    const nativeFetch = globalThis.fetch;
-    vi.stubGlobal('fetch', vi.fn(async (...[input, init]: Parameters<typeof fetch>) => {
-      const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
-      // Ink's real Yoga initializer fetches its packaged data-URL WASM.
-      if (url.protocol === 'data:') return await nativeFetch(input, init);
-      if (url.origin !== 'http://account.test' || url.pathname !== '/v1/features') throw new Error('Unexpected fixture fetch target');
-      return new Response(JSON.stringify({
-      features: {},
-      capabilities: {
-        serverIdentity: { serverIdentityId: 'srv_home' },
-        accountStoredContentCompatibility: { v: 1, currentProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
-          minimumProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION, declarationTransport: 'http-header-and-socket-auth-v1' },
-      },
-      }), { status: 200, headers: { 'content-type': 'application/json' } });
-    }));
     reloadConfiguration();
   });
 
@@ -184,12 +211,14 @@ describe('native email and recovery CLI commands', () => {
     }
   });
 
-  it.each(['e2ee', 'plain'] as const)('signs in with a tagged recovery key on a %s Account', async mode => {
+  it.each(['e2ee', 'plain'] as const)('signs in with a tagged recovery key on a %s Account and reopens retained E2EE Settings', async mode => {
     const app = fastify();
     const homeId = 'srv_home';
     const accountId = 'account-1';
     const predecessor = new Uint8Array(32).fill(7);
+    const firstReplacement = new Uint8Array(32).fill(8);
     const secret = new Uint8Array(32).fill(9);
+    const oldestRoot = deriveAccountContentRootV2(predecessor);
     const locator = tweetnacl.sign.keyPair.fromSeed(predecessor).publicKey;
     const legacyContentKey = deriveAccountMachineKeyFromRecoverySecret(predecessor);
     const contentRoot = deriveAccountContentRootV2(secret);
@@ -201,7 +230,8 @@ describe('native email and recovery CLI commands', () => {
       recoverySecret: secret,
       legacyContentKey,
       legacySecretboxKey: predecessor,
-      predecessorContentRoots: [deriveAccountContentRootV2(predecessor)],
+      // Rotation appends the outgoing root while retaining the earlier one.
+      predecessorContentRoots: [oldestRoot, deriveAccountContentRootV2(firstReplacement)],
       randomBytes,
     });
     const field = (value: Uint8Array) => encodeBase64(value, 'base64url');
@@ -232,15 +262,78 @@ describe('native email and recovery CLI commands', () => {
       expect(await verifyAccountMlDsa65(proof, decodeBase64(body.signature), signingPublic)).toBe(true);
       return { success: true, token: terminalBearer };
     });
-    app.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture({
-      mode, ...(mode === 'e2ee' ? { pqEnrollmentAvailable: true as const } : {}),
-    }));
+    const accountScopedWriteV2At = 101;
+    const retainedSettings = { preferredLanguage: 'de' };
+    const conflictingSettings = { ...retainedSettings, sessionTmuxSessionName: 'winning-change' };
+    const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At });
+    const retainedContent = sealAccountSettingsV2RawContent({
+      credentials: { token: terminalBearer, encryption: { type: 'legacy', secret: predecessor } },
+      raw: retainedSettings, envelopeKind: 'encrypted', randomBytes, writePolicy,
+    });
+    const conflictingContent = sealAccountSettingsV2RawContent({
+      credentials: { token: terminalBearer, encryption: { type: 'legacy', secret: firstReplacement } },
+      raw: conflictingSettings, envelopeKind: 'encrypted', randomBytes, writePolicy,
+    });
+    const currentness = createAccountEncryptionCurrentnessFixture({
+      mode,
+      ...(mode === 'e2ee' ? {
+        pqEnrollmentAvailable: true as const,
+        accountScopedWriteV2At,
+        signingKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(locator),
+        contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(
+          tweetnacl.box.keyPair.fromSecretKey(legacyContentKey).publicKey,
+        ),
+        rotatedContentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(recipient.publicKey),
+      } : {}),
+    });
+    let readingSettings = false;
+    let settingsCurrentnessReads = 0;
+    let settingsAuthenticatedIdentityReads = 0;
+    app.get('/v1/account/encryption/currentness', async () => {
+      if (readingSettings) settingsCurrentnessReads++;
+      return currentness;
+    });
+    app.addHook('onRequest', async request => {
+      if (readingSettings && request.url === '/v1/features/authenticated') {
+        expect(request.headers.authorization).toBe(`Bearer ${terminalBearer}`);
+        settingsAuthenticatedIdentityReads++;
+      }
+    });
     let historyRequested = false;
+    let retainedHistoryReads = 0;
     app.post(ACCOUNT_RECOVERY_HISTORY_PATH_V1, async request => {
-      historyRequested = true;
       expect(request.headers.authorization).toBe(`Bearer ${terminalBearer}`);
-      expect(request.body).toEqual({ homeId, accountId, locator: binding.ed25519Pk });
+      if (readingSettings) {
+        retainedHistoryReads++;
+        expect(request.body).toEqual({ homeId, accountId });
+      } else {
+        historyRequested = true;
+        expect(request.body).toEqual({ homeId, accountId, locator: binding.ed25519Pk });
+      }
       return { binding, possessionSignature, historyCapsule: field(history) };
+    });
+    let settingsReads = 0;
+    app.get('/v2/account/settings', async request => {
+      expect(request.headers.authorization).toBe(`Bearer ${terminalBearer}`);
+      settingsReads++;
+      return { version: 7, content: retainedContent };
+    });
+    const submittedVersions: number[] = [];
+    app.post('/v2/account/settings', async (request, reply) => {
+      expect(request.headers.authorization).toBe(`Bearer ${terminalBearer}`);
+      const body = AccountSettingsV2UpdateRequestSchema.parse(request.body);
+      if (body.content?.t !== 'encrypted') throw new Error('Expected encrypted Settings write');
+      expect(openAccountScopedBlobCiphertext({
+        kind: 'account_settings', material: { type: 'contentRoot', contentRoot }, ciphertext: body.content.c,
+      })).toMatchObject({
+        format: 'account_scoped_v2',
+        value: { ...(body.expectedVersion === 7 ? retainedSettings : conflictingSettings), analyticsOptOut: true },
+      });
+      submittedVersions.push(body.expectedVersion);
+      if (body.expectedVersion === 7) {
+        return reply.code(409).send({ success: false, error: 'version-mismatch', currentVersion: 8, currentContent: conflictingContent });
+      }
+      return { success: true, version: 9 };
     });
     const restore = installNativeAuthTransport(app, mode);
     const output = captureConsoleJsonOutput<unknown>();
@@ -271,6 +364,31 @@ describe('native email and recovery CLI commands', () => {
       if (!material) throw new Error('Expected retained Account content material from recovery login');
       expect(identifiers(material)).toEqual(identifiers({ type: 'legacy', secret: predecessor }));
       expect(identifiers(material)).not.toEqual(identifiers({ type: 'legacy', secret }));
+
+      if (stored?.encryption?.type !== 'dataKey' || !stored.encryption.contentRoot) {
+        throw new Error('Expected native recovery login to persist a data key and the current content root');
+      }
+      readingSettings = true;
+      const counts = () => ({
+        settingsReads, settingsCurrentnessReads, settingsAuthenticatedIdentityReads, retainedHistoryReads,
+      });
+      await expect.soft(readAccountSettingsV2Raw({ credentials: stored })).resolves.toMatchObject({
+        raw: retainedSettings, version: 7, envelopeKind: 'encrypted', mode: 'e2ee',
+      });
+      const firstRead = counts();
+      expect.soft(firstRead).toEqual({ settingsReads: 1, settingsCurrentnessReads: 1,
+        settingsAuthenticatedIdentityReads: 1, retainedHistoryReads: 1 });
+      await expect(updateAccountSettingsV2WithRetry({
+        credentials: stored,
+        mutation: { operations: [{ key: 'analyticsOptOut', op: 'set', value: true }] },
+      })).resolves.toMatchObject({
+        status: 'applied', version: 9, settings: { ...conflictingSettings, analyticsOptOut: true },
+      });
+      expect(submittedVersions).toEqual([7, 8]);
+      expect(counts()).toEqual({ settingsReads: firstRead.settingsReads + 1,
+        settingsCurrentnessReads: firstRead.settingsCurrentnessReads + 1,
+        settingsAuthenticatedIdentityReads: firstRead.settingsAuthenticatedIdentityReads + 1,
+        retainedHistoryReads: firstRead.retainedHistoryReads + 1 });
     } finally {
       output.restore();
       restore();
