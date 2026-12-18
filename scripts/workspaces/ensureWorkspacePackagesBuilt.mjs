@@ -2195,6 +2195,14 @@ async function ensureWorkspacePackageNamesBuiltPass(monorepoRoot, packageNames, 
       : scheduleConcurrentPackageBuild(operation)
   );
 
+  const recordPluginFailure = (packageName, error) => {
+    if (signal?.aborted || !isolatePluginFailures || publicationMode === 'artifact'
+      || !packageName.startsWith('@happier-dev/plugins-')) throw error;
+    pluginFailures.push(createBundledPluginPublicationFailure({
+      repoRoot: monorepoRoot, packageName, error,
+    }));
+  };
+
   await runWorkspaceBuildPlan(plan,
     async (packageName, input) => {
       const { dir: resolvedPackageDir, manifest: packageJson, dependencies } = input;
@@ -2202,12 +2210,8 @@ async function ensureWorkspacePackageNamesBuiltPass(monorepoRoot, packageNames, 
         pluginFailures.some((failure) => failure.packageName === name)
       ));
       if (failedDependency) {
-        const error = new Error(`Required workspace dependency '${failedDependency}' did not publish`);
-        if (!isolatePluginFailures || publicationMode === 'artifact' || !packageName.startsWith('@happier-dev/plugins-')) throw error;
-        pluginFailures.push(createBundledPluginPublicationFailure({
-          repoRoot: monorepoRoot, packageName, error,
-        }));
-        return false;
+        recordPluginFailure(packageName, new Error(`Required workspace dependency '${failedDependency}' did not publish`));
+        return;
       }
       const dependencyDirs = plannedWorkspaceFingerprintDirectories(packageName, input, packageDirsByName);
 
@@ -2237,6 +2241,9 @@ async function ensureWorkspacePackageNamesBuiltPass(monorepoRoot, packageNames, 
               inheritedAdmission,
               typecheckDeclarationPhase,
               waitForAdmission,
+            }).catch(error => {
+              recordPluginFailure(packageName, error);
+              return null;
             });
           } catch (error) {
             if (!failFast || signal?.aborted || error instanceof BuildInputDriftError) throw error;
@@ -2248,16 +2255,13 @@ async function ensureWorkspacePackageNamesBuiltPass(monorepoRoot, packageNames, 
             throw firstBuildError;
           }
         });
-      } catch (error) {
-        await onPackageBuildResult?.({ packageDir: resolvedPackageDir, packageName, reason: 'failed',
-          elapsedMs: performance.now() - startedAt, queueWaitMs: startedAt - queuedAt });
-        if (error === firstBuildError || signal?.aborted || error instanceof BuildInputDriftError) throw error;
-        if (!isolatePluginFailures || publicationMode === 'artifact' || !packageName.startsWith('@happier-dev/plugins-')) throw error;
-        pluginFailures.push(createBundledPluginPublicationFailure({
-          repoRoot: monorepoRoot, packageName, error,
-        }));
-        return false;
+      } finally {
+        if (!result) {
+          await onPackageBuildResult?.({ packageDir: resolvedPackageDir, packageName, reason: 'failed',
+            elapsedMs: performance.now() - startedAt, queueWaitMs: startedAt - queuedAt });
+        }
       }
+      if (!result) return;
       await onPackageBuildResult?.({ packageDir: resolvedPackageDir, packageName, ...result,
         elapsedMs: performance.now() - startedAt, queueWaitMs: startedAt - queuedAt });
       outcomes.push({ packageName, ...result });
@@ -2517,7 +2521,7 @@ export async function ensureWorkspacePackagesBuiltForComponent(componentDir, {
   workspaceBuildBoundary = defaultWorkspaceBuildBoundary,
   publicationMode = 'live',
   maxConcurrentBuilds = DEFAULT_MAX_CONCURRENT_WORKSPACE_BUILDS,
-  isolatePluginFailures = false,
+  isolatePluginFailures,
   failFast = false,
   buildMode,
   signal,
@@ -2533,7 +2537,7 @@ export async function ensureWorkspacePackagesBuiltForComponent(componentDir, {
     const prepare = () => ensureWorkspacePackagesBuiltForComponent(componentDir, {
       quiet, env, workspaceBuildBoundary, publicationMode, maxConcurrentBuilds,
       isolatePluginFailures, failFast, buildMode, signal,
-      onPackageBuildResult, deferBundledWorkspaceSync,
+      logger, onPackageBuildResult, deferBundledWorkspaceSync,
       inheritedAdmission,
     });
     return await prepareWorkspaceComponentStartup({
@@ -2558,6 +2562,7 @@ export async function ensureWorkspacePackagesBuiltForComponent(componentDir, {
   const componentName = typeof componentPackageJson?.name === 'string'
     ? componentPackageJson.name
     : '';
+  const isServerComponent = componentName === '@happier-dev/server';
   const resolvedPublicationMode = resolveWorkspaceBundlePublicationMode({ mode: publicationMode });
   const resolvedBuildMode = resolveWorkspaceBuildMode({ buildMode, env });
   const result = await ensureWorkspacePackageNamesBuilt(monorepoRoot, packageNames, {
@@ -2570,7 +2575,7 @@ export async function ensureWorkspacePackagesBuiltForComponent(componentDir, {
     publicationMode: resolvedPublicationMode,
     buildMode: resolvedBuildMode,
     maxConcurrentBuilds,
-    isolatePluginFailures,
+    isolatePluginFailures: isolatePluginFailures ?? isServerComponent,
     failFast,
     signal,
     onPackageBuildResult,
@@ -2580,6 +2585,11 @@ export async function ensureWorkspacePackagesBuiltForComponent(componentDir, {
     await syncWorkspaceComponentBundledDependencies(componentDir, {
       env, publicationMode: resolvedPublicationMode, pluginFailures: result.pluginFailures, signal,
     });
+  }
+  if (isServerComponent) {
+    for (const { packageName, diagnostic } of result.pluginFailures ?? []) {
+      logger.warn(`[bundled-plugin] ${packageName} unavailable (${diagnostic.code})`);
+    }
   }
   return { ok: true, ...result, skipped: [] };
 }

@@ -619,6 +619,7 @@ async function ensureServerSharedDepsBuilt(params: { testDir: string; env: NodeJ
       env: { ...params.env, CI: '1' },
       stdoutPath: resolve(params.testDir, 'server.sharedDeps.stdout.log'),
       stderrPath,
+      echoStderrLine: (line) => line.startsWith('[bundled-plugin] '),
       // The publisher owns readiness and may wait for admission or workspace locks, as the CLI
       // shared-deps build does: a 240 s harness deadline failed every UI spec on shared hosts.
       timeoutMs: null,
