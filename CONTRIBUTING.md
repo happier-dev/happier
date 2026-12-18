@@ -222,6 +222,10 @@ By contributing, you agree that your contribution is licensed under the licence
 of the folder it changes: MIT everywhere, and FSL-1.1-MIT in the folders that
 have their own FSL `LICENSE` file. See [legal/LICENSING.md](legal/LICENSING.md).
 
+For a contribution to an FSL folder, you also license it to the project under
+the MIT License. Every FSL version becomes MIT after two years anyway; this
+lets the project release it under MIT sooner.
+
 New code that only the server or Happier Cloud runs belongs in a folder under
 FSL-1.1-MIT from its first commit. Code that the apps, CLI or daemon need stays
 MIT. MIT code must not import FSL code, except the lists of bundled plugins,
