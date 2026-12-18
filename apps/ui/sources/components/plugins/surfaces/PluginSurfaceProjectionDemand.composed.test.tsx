@@ -43,6 +43,11 @@ import { listStoreKindContributions } from '@/components/store/catalog/storeKind
 import { projectPluginStoreKindDeclarationV1 } from '@happier-dev/protocol/plugins/contributions/storeKinds';
 import { PluginSurfaceProjectionDemand } from './PluginSurfaceProjectionDemand';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
+import { DISCUSSION_HTTP_PATHS_V1, DiscussionListResponseV1Schema } from '@happier-dev/protocol/discussions/api';
+import { DiscussionsList } from '@/components/discussions/DiscussionsList';
+import { SessionConversationsBody } from '@/components/sessions/conversations/SessionConversationsBody';
+import { primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { CollectionColumnsMenuTrigger } from '@/components/ui/lists/collection/CollectionColumnsMenu';
 import { WorkflowsColumn } from '@/components/workflows/column/WorkflowsColumn';
 import { WorkflowsViewRowDetails, WorkflowRunsViewMenu } from '@/components/workflows/library/WorkflowsViewMenu';
@@ -98,11 +103,22 @@ function ColdPagePresentation(props: Omit<React.ComponentProps<typeof PluginPage
 vi.mock('socket.io-client', async original =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(original));
 
+const viewport = vi.hoisted(() => ({ showDiscussionRows: false }));
+
+vi.mock(import('react-native'), async original => {
+    const native = await original();
+    const { createCapturingFlatListMock } = await import('@/dev/testkit/mocks/virtualizedList');
+    const { FlatList } = createCapturingFlatListMock({ renderItemLimit: 8 }).module;
+    return { ...native, FlatList: (props: React.ComponentProps<typeof native.FlatList>) =>
+        viewport.showDiscussionRows ? React.createElement(FlatList, props) : React.createElement(native.FlatList, props) };
+});
+
 installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
 const { storage } = await import('@/sync/domains/state/storage');
 
 afterEach(async () => {
+    viewport.showDiscussionRows = false;
     vi.useRealTimers();
     clearDaemonMergedProjectionCacheForTests();
     const { serverScopedRpcSocketPool } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcSocketPool');
@@ -112,7 +128,7 @@ afterEach(async () => {
 
 const storeKindSections = ['familiesById.storeKinds'] as const;
 
-it.each(['page', 'widget', 'store', 'store-directory', 'store-declared-directory', 'store-scoped-directory', 'starter', 'starter-warm', 'collector-preparation', 'skills', 'services', 'workflow-row-details'] as const)('shows Machine-installed contributions for a presented %s, with no closed or settled reads', async surface => {
+it.each(['page', 'widget', 'store', 'store-directory', 'store-declared-directory', 'store-scoped-directory', 'starter', 'starter-warm', 'collector-preparation', 'skills', 'services', 'workflow-row-details', 'discussion-home', 'discussion-people'] as const)('shows Machine-installed contributions for a presented %s, with no closed or settled reads', async surface => {
     const accountId = 'presented-demand-account';
     const serverIdentityId = `srv_presented_demand_${surface}`;
     const starterSurface = surface === 'starter' || surface === 'starter-warm';
@@ -121,10 +137,14 @@ it.each(['page', 'widget', 'store', 'store-directory', 'store-declared-directory
     const skillsSurface = surface === 'skills';
     const servicesSurface = surface === 'services';
     const workflowSurface = surface === 'workflow-row-details';
+    const discussionSurface = surface === 'discussion-home' || surface === 'discussion-people';
+    viewport.showDiscussionRows = discussionSurface;
+    const sessionId = 'discussion-parent';
+    const discussionId = 'cold-discussion';
     const serviceManifest = servicesSurface ? PluginManifestV2Schema.parse(createServiceColumnSource().manifest) : null;
     const machine = createMachineFixture({
         id: 'presented-machine',
-        activeAt: registrySurface || skillsSurface || servicesSurface || workflowSurface ? Date.now() : 0,
+        activeAt: registrySurface || skillsSurface || servicesSurface || workflowSurface || discussionSurface ? Date.now() : 0,
         storageMode: 'plain',
         ...(collectorPreparation ? { installationId: 'collector-guest-installation' } : {}),
     });
@@ -168,6 +188,13 @@ it.each(['page', 'widget', 'store', 'store-directory', 'store-declared-directory
                 id: 'run-result', title: 'Result detail', source: { factKey: 'result' }, value: { kind: 'set' },
             }], rowMark: { fieldId: 'run-result', slot: 'context' } },
         ] } },
+    }) : discussionSurface ? PluginManifestV2Schema.parse({
+        schemaVersion: 2, id: pluginId, version: pluginVersion, displayName: 'Local row details',
+        engines: { happier: '^1.0.0' }, contributes: { ui: { listExtensions: [{
+            id: 'discussion-messages', entity: 'discussion', filterFields: [{
+                id: 'messages', title: 'Conversation length', source: { factKey: 'messageSeq' }, value: { kind: 'number', unit: 'messages' },
+            }], rowMark: { fieldId: 'messages', slot: 'context' },
+        }] } },
     }) : null;
     const rowDetailsEntries = rowDetailsManifest ? Object.fromEntries(Object.entries(projectPluginPortableUiDeclarationsV1(rowDetailsManifest))
         .map(([id, entry]) => [id, { ...entry, executionOrigin, occurrenceId: widget.occurrenceId }])) : {};
@@ -257,13 +284,32 @@ it.each(['page', 'widget', 'store', 'store-directory', 'store-declared-directory
         });
     });
     const promptCatalog = createPromptLibraryCatalogBoundary();
+    const features = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId } } });
+    if (discussionSurface) {
+        expect(tryWriteServerEnabledBitInPlace(features, 'sharing.session', true)).toBe(true);
+        expect(tryWriteServerEnabledBitInPlace(features, 'sessions.conversations', true)).toBe(true);
+    }
     let availabilityCursor = 1;
     let serviceInstalled = false;
     let serviceEnabled = false;
     const home = await serveAccountHomes({ homes: [{ key: 'home', serverUrl: `https://presented-${surface}.test`,
-        serverIdentityId, accountId, accountMode: 'plain', currentAccount: registrySurface || skillsSurface || servicesSurface || workflowSurface }], route: async request => {
-        if (workflowSurface && (request.path === '/v1/features' || request.path === '/v1/features/authenticated')) {
-            return Response.json(createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId } } }));
+        serverIdentityId, accountId, accountMode: 'plain', currentAccount: registrySurface || skillsSurface || servicesSurface || workflowSurface || discussionSurface }], route: async request => {
+        if ((workflowSurface || discussionSurface) && (request.path === '/v1/features' || request.path === '/v1/features/authenticated')) {
+            return Response.json(features);
+        }
+        if (discussionSurface && request.path === DISCUSSION_HTTP_PATHS_V1.collection) {
+            const archived = request.url.searchParams.get('state') === 'archived';
+            return Response.json(DiscussionListResponseV1Schema.parse({ nextCursor: null, discussions: archived ? [] : [{
+                id: discussionId, ownerAccountId: accountId, encryptionMode: 'plain', anchor: { kind: 'session', sessionId },
+                access: 'owner', keyReadiness: true, dataEncryptionKey: null, creationLocalId: null,
+                titleContent: { t: 'plain', v: { v: 1, title: 'Anchored discussion' } }, latestMessage: {
+                    id: 'latest-message', localId: null, seq: 17, authorAccountId: accountId,
+                    accountActor: { v: 1, accountId, profile: null }, producerV1: null, createdAt: 17,
+                },
+                messageSeq: 17, lastReadSeq: 17, unreadCount: 0, unreadMentionCount: 0, openCommentCount: null,
+                recentAuthorAccountIds: [], archivedAt: null, capabilities: { postMessages: true, rename: true,
+                    archive: true, restore: false, askAgent: false, sendToSession: false, manageAccess: false, leave: false },
+            }] }));
         }
         if (registrySurface && request.path.startsWith('/v1/actions/')) {
             // The Home HTTP boundary keeps the real Action envelope and registry host.
@@ -301,6 +347,7 @@ it.each(['page', 'widget', 'store', 'store-directory', 'store-declared-directory
     try {
         await waitForHomeGovernance(() => expect(storage.getState().isDataReady).toBe(true));
         const serverId = home.homes.home!.id;
+        if (discussionSurface) primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
         storage.getState().applyMachines(fleet, true, { sourceServerId: serverId });
         observeMachinePresenceForTest({ serverId, accountId }, fleet.map(entry => entry.id));
         const { sync } = await import('@/sync/sync');
@@ -359,6 +406,11 @@ it.each(['page', 'widget', 'store', 'store-directory', 'store-declared-directory
             if (workflowSurface) return <AppShellPluginUiProjectionProvider>
                 {visible ? <WorkflowsColumn /> : null}
             </AppShellPluginUiProjectionProvider>;
+            if (discussionSurface) return <AppShellPluginUiProjectionProvider>
+                {visible && (surface === 'discussion-home'
+                    ? <DiscussionsList address={{ serverId }} scope={lifetime.scope} presentation="column" />
+                    : <SessionConversationsBody address={{ serverId, sessionId }} scope={lifetime.scope} />)}
+            </AppShellPluginUiProjectionProvider>;
             if (declaredDirectory) return <AppShellPluginUiProjectionProvider>
                 <StoreDiscover demand={{ presented: visible }} project={null} sections={scopedDirectory ? storeKindSections : undefined}>
                     {() => <DeclaredDirectoryKinds />}
@@ -387,6 +439,22 @@ it.each(['page', 'widget', 'store', 'store-directory', 'store-declared-directory
         expect(requests).toEqual([]);
         if (surface === 'store' || surface === 'store-directory') expect(tree.tree.root.findAllByProps({ testID: storeKind.id })).toHaveLength(0);
         await tree.update(<Presented visible />);
+        if (discussionSurface) {
+            const row = () => tree!.tree.root.findAllByProps({ testID: `session-discussion-row-${discussionId}` })
+                .find(node => typeof node.props.accessibilityLabel === 'string');
+            await waitForHomeGovernance(() => expect(row()?.props.accessibilityLabel).toEqual(expect.stringContaining('Anchored discussion')));
+            await waitForHomeGovernance(() => expect(row()?.props.accessibilityLabel).toContain('Conversation length: 17 messages'));
+            expect(tree.tree.root.findAll(node => node.children.includes('Conversation length: 17 messages')).length).toBeGreaterThan(0);
+            const pluginUiDigest = deferred.manifest.sections['familiesById.pluginUi'];
+            expect(pluginUiDigest).toBeDefined();
+            expect(requests.some(({ sectionRead }) => sectionRead?.digest === pluginUiDigest
+                || sectionRead?.includeDigests?.includes(pluginUiDigest!))).toBe(true);
+            const settledReads = requests.length;
+            await tree.update(<Presented visible={false} />);
+            await flushHookEffects();
+            expect(requests).toHaveLength(settledReads);
+            return;
+        }
         if (servicesSurface) {
             const column = `all-deployments.columns.column:${pluginId}/requests`;
             const find = (testID: string) => tree!.tree.root.findAllByProps({ testID });

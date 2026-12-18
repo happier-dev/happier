@@ -12,6 +12,8 @@ import { useCollectionSpaceFilter } from '@/components/ui/lists/collection/useCo
 import { useCollectionSpaceHeader } from '@/components/ui/lists/collection/useCollectionSpaceHeader';
 import { readCollectionPluginDetails, useCollectionListExtensions } from '@/components/ui/lists/collection/useCollectionListExtensions';
 import { useAppShellPluginUiDeclarationSources } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { PluginSurfaceProjectionDemand } from '@/components/plugins/surfaces/PluginSurfaceProjectionDemand';
+import { LIST_EXTENSION_PROJECTION_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
 import { usePluginSurfaceFocusEligibility } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import type { CollectionConditionBindings } from '@happier-dev/plugin-ui/components';
 import { useIsFocused } from '@/components/appShell/workspace/destinationRoute';
@@ -273,6 +275,26 @@ function DiscussionsListPaneState(props: Readonly<{ footer?: React.ReactElement 
     return <ScrollView style={paneStateStyles.scroll} testID="session-conversations-state-scroll">{props.children}{props.footer}</ScrollView>;
 }
 
+type DiscussionsListReadyProps = Readonly<{
+    address: Readonly<{ serverId: string }>;
+    scope: ServerAccountScope;
+    anchor?: Readonly<{ kind: 'session'; sessionId: string }>;
+    accountLifetime: ServerCredentialAccountScopeBinding;
+    presentation: DiscussionsListPresentation;
+    surface: 'plane' | 'page';
+    footer: React.ReactElement | null;
+}>;
+
+function DiscussionsListReady(props: DiscussionsListReadyProps): React.ReactElement {
+    const { details } = useCollectionListExtensions('discussion', DISCUSSION_EXTENSION_FACTS);
+    const projectionScope = useAppShellPluginUiDeclarationSources().accountLifetime?.scope;
+    const matchingScope = projectionScope && areServerAccountScopesEqual(projectionScope, props.scope) ? projectionScope : null;
+    return <>
+        {matchingScope ? <PluginSurfaceProjectionDemand accountScope={matchingScope} sections={LIST_EXTENSION_PROJECTION_SECTIONS} /> : null}
+        <DiscussionsListContent {...props} pluginDetails={matchingScope ? details : NO_DISCUSSION_EXTENSION_DETAILS} />
+    </>;
+}
+
 /**
  * The Conversations list (lab `collab` C1): one virtualized list whose heading, rows, reserved
  * first-load rows, invitation and archived disclosure are all list items, so exactly one scroller and
@@ -282,22 +304,13 @@ function DiscussionsListPaneState(props: Readonly<{ footer?: React.ReactElement 
  * list with one pane state. A failure with conversations retained keeps them at full strength under
  * one freshness line.
  */
-function DiscussionsListReady(props: Readonly<{
-    address: Readonly<{ serverId: string }>;
-    scope: ServerAccountScope;
-    anchor?: Readonly<{ kind: 'session'; sessionId: string }>;
-    accountLifetime: ServerCredentialAccountScopeBinding;
-    presentation: DiscussionsListPresentation;
-    surface: 'plane' | 'page';
-    footer: React.ReactElement | null;
+function DiscussionsListContent(props: DiscussionsListReadyProps & Readonly<{
+    pluginDetails: ReturnType<typeof useCollectionListExtensions<DiscussionOpenedSummaryV1>>['details'];
 }>): React.ReactElement {
     const { theme } = useUnistyles();
     const column = props.presentation === 'column';
     const statusWords = useSetting('sessionListStatusWords');
-    const { details } = useCollectionListExtensions('discussion', DISCUSSION_EXTENSION_FACTS);
-    const projectionScope = useAppShellPluginUiDeclarationSources().accountLifetime?.scope;
-    const pluginDetails = projectionScope && areServerAccountScopesEqual(projectionScope, props.scope)
-        ? details : NO_DISCUSSION_EXTENSION_DETAILS;
+    const { pluginDetails } = props;
     const presented = useLayoutPresentationActive();
     const focused = useIsFocused();
     const focusEligible = usePluginSurfaceFocusEligibility();
