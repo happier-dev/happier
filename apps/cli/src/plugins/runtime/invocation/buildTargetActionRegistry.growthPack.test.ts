@@ -2,6 +2,7 @@ import { generateKeyPairSync, verify } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createPurposeTargetResolver } from '@happier-dev/cli-common/connectedAccounts';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
+import { createInMemoryAccountCollection, type PluginAccountCollectionForDefinition } from '@happier-dev/plugin-sdk/collections';
 import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol';
@@ -24,8 +25,10 @@ import { seoDatabase } from '../../../../../../packages/plugins/seo/src/database
 import { GSC_API_ORIGIN, GSC_PURPOSE, GSC_SERVICE, GSC_TOKEN_ORIGIN } from '../../../../../../packages/plugins/seo/src/gscAccount';
 import { activate as activateSeo, PLUGIN_MANIFEST as seoManifest } from '../../../../../../packages/plugins/seo/src/manifest';
 import { SEO_ACTION_IDS } from '../../../../../../packages/plugins/seo/src/seoActionIds';
+import { sites } from '../../../../../../packages/plugins/seo/src/sites';
 import { SOCIAL_ACTIONS, SOCIAL_PURPOSE } from '../../../../../../packages/plugins/social/src/actionIds';
 import { activate as activateSocial, PLUGIN_MANIFEST as socialManifest } from '../../../../../../packages/plugins/social/src/manifest';
+import { scheduledPosts } from '../../../../../../packages/plugins/social/src/postRecords';
 import { X_API } from '../../../../../../packages/plugins/social/src/providers/x';
 import { createCaptureSqliteFixture } from '../../../../../../packages/plugins/telemetry/src/testing/sqlite';
 import { buildTargetActionInvocationRegistry } from './buildTargetActionRegistry';
@@ -46,6 +49,20 @@ afterEach(async () => {
 type TestkitOptions = Parameters<typeof createPluginTestkit>[0];
 type ProductionOwners = NonNullable<Parameters<typeof createProductionPluginInvocationServiceOwners>[0]>;
 type ProviderRequest = Parameters<typeof createStablePluginHttpHost>[0]['adapter']['request'];
+
+function accountCollectionFixture(options: Parameters<typeof createInMemoryAccountCollection>[0],
+    row?: Readonly<Record<string, JsonValue>>): PluginAccountStorageScope {
+    const { collection, control } = createInMemoryAccountCollection(options);
+    if (row) control.seed(row);
+    return {
+        get kv(): never { throw new Error('Expected Account Collection storage'); },
+        collection(definition) {
+            if (!Object.is(definition, options.definition)) throw new Error(`Unexpected Collection: ${definition.id}`);
+            // The schema-backed test adapter erases the checked declaration's type.
+            return { ...collection, put: unexpected } as unknown as PluginAccountCollectionForDefinition<typeof definition>;
+        },
+    };
+}
 
 async function actionFixture(options: {
     manifest: TestkitOptions['manifest'];
@@ -288,7 +305,8 @@ describe('Growth Pack Agent Session Connected Account custody', () => {
         const baseUrl = 'https://audit.example.com/';
         const site = {
             id: 'site', displayName: 'Example', baseUrl, homeMachineId: machine.machineId,
-            serverId: 'server', environmentId: null, noSitemapPageLimit: 1, createdAt: 1, updatedAt: 1,
+            serverId: 'server', environmentId: null, gscProperty: null, gscConnectedAccountId: null,
+            noSitemapPageLimit: 1, createdAt: 1, updatedAt: 1,
         };
         const signal = new AbortController().signal;
         const crawl = await crawlSite(site, { request: async ({ url }) => url === baseUrl ? {
@@ -310,9 +328,7 @@ describe('Growth Pack Agent Session Connected Account custody', () => {
             input: connectedAccount => ({ ...input, connectedAccount }), inputWithoutAccount: input,
             secrets: () => ({}), request: unexpected,
             storage: {
-                accountStorage: { bind: () => ({ collection: () => ({ get: async () => ({
-                    rowId: site.id, revision: 1, value: site,
-                }) }) }) as PluginAccountStorageScope },
+                accountStorage: { bind: () => accountCollectionFixture({ pluginId: seoManifest.id, definition: sites }, site) },
                 daemonDatabase: { bind: () => ({ database: async () => sqlite.db,
                     databaseExists: async () => true,
                     acquireDatabase: async () => ({ database: sqlite.db, close: async () => {} }),
@@ -351,7 +367,7 @@ describe('Growth Pack Agent Session Connected Account custody', () => {
             input: account => ({ targets: [{ account, parts }] }),
             inputWithoutAccount: { targets: [{ contributedAccount, parts }] },
             secrets: () => ({}), request: unexpected,
-            storage: { accountStorage: { bind: () => ({ collection: () => ({ put: unexpected }) }) as PluginAccountStorageScope } },
+            storage: { accountStorage: { bind: () => accountCollectionFixture({ pluginId: socialManifest.id, definition: scheduledPosts }) } },
         });
         await expect(fixture.invokeWithoutAccount()).resolves.toMatchObject({ status: 'executed', value: {
             targets: [{ account: contributedAccount, outcome: { status: 'failed', cause: { code: 'unsupported_by_provider' } } }],
