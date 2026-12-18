@@ -108,7 +108,7 @@ async function read(input: Input, context: DeploymentContext) {
       const previewsPath = `/workers/workers/${encodeURIComponent(selectedScript)}/previews${params.size ? `?${params}` : ''}`;
       if (needsSelectedScriptOption) {
         // The preview list is scoped to one script. Keep the original script
-        // choice, including the immutable tag supplied by the catalog, while
+        // choice and its immutable ID while
         // overlapping tag resolution with the preview list read.
         const [workerTag, previewsReply] = await Promise.all([
           resolveWorkerTag(accountId, selectedScript, context),

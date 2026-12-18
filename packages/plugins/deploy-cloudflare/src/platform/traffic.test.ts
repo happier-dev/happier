@@ -63,8 +63,8 @@ it.each(['promote', 'rollback'] as const)('changes Worker traffic for %s to the 
       return { status: 200, headers: {}, body: new Uint8Array() };
     }
     const path = new URL(request.url).pathname;
-    const result = path.endsWith('/scripts/selected-worker/subdomain') ? { enabled: true }
-      : path.endsWith('/workers/subdomain') ? { subdomain: 'account-name' }
+    const result = path.endsWith('/workers/workers/selected-worker') ? { id: 'worker-id', name: 'selected-worker',
+      subdomain: { enabled: true, url: 'https://selected-worker.account-name.workers.dev' } }
       : path.endsWith('/versions') ? { items: [{ id: 'native-version' }] }
       : path.endsWith('/builds/builds') ? { builds: { 'native-version': { build_uuid: 'prior-native' } } }
         : { id: 'traffic-deployment', strategy: 'percentage', versions: [{ version_id: 'native-version', percentage: 100 }] };
@@ -79,8 +79,7 @@ it.each(['promote', 'rollback'] as const)('changes Worker traffic for %s to the 
       ['GET', '/client/v4/accounts/account/workers/scripts/selected-worker/versions'],
       ['GET', '/client/v4/accounts/account/builds/builds'],
       ['POST', '/client/v4/accounts/account/workers/scripts/selected-worker/deployments'],
-      ['GET', '/client/v4/accounts/account/workers/scripts/selected-worker/subdomain'],
-      ['GET', '/client/v4/accounts/account/workers/subdomain'],
+      ['GET', '/client/v4/accounts/account/workers/workers/selected-worker'],
       ['GET', '/'],
     ]);
     expect(new URL(requests[0]!.url).searchParams.get('deployable')).toBe('true');

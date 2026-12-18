@@ -174,9 +174,14 @@ async function create(input: CreateInput, context: PluginAccountActionContext, p
   if (product === 'workers' && git && repository && branch) {
     if (!builds?.repositoryId || !builds.namespaceId) throw new PluginError({ code: 'invalid_parameters',
       details: { phase: 'link', requiredDraftPath: 'providerEnvironment.selection.builds' } });
-    buildTokenUuid = await resolveWorkerBuildToken(io, accountId, builds.buildTokenChoice);
-    await requireWorkersRepositoryAccess(io, accountId, branch, { kind: git.kind,
-      namespaceId: builds.namespaceId, repositoryId: builds.repositoryId });
+    const [token, access] = await Promise.allSettled([
+      resolveWorkerBuildToken(io, accountId, builds.buildTokenChoice),
+      requireWorkersRepositoryAccess(io, accountId, branch, { kind: git.kind,
+        namespaceId: builds.namespaceId, repositoryId: builds.repositoryId }),
+    ]);
+    if (token.status === 'rejected') throw token.reason;
+    if (access.status === 'rejected') throw access.reason;
+    buildTokenUuid = token.value;
     // https://developers.cloudflare.com/api/resources/workers_builds/subresources/repos/subresources/connections/methods/upsert/
     const connection = await buildsWrite(io, accountId, '/builds/repos/connections', 'PUT', {
       provider_type: git.kind, provider_account_id: builds.namespaceId, provider_account_name: git.owner,

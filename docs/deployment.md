@@ -814,8 +814,9 @@ deployment response can confirm alias assignment while the project's alias field
 Cloudflare **Create new** enables the Worker's public `workers.dev` route when it
 creates the script and leaves preview URLs disabled. **Use existing** observes and
 preserves the existing route configuration. After Cloudflare confirms the version
-is serving and the route is enabled, Happier makes one public GET to the Worker's
-name and the account's actual subdomain. A successful response or redirect confirms
+is serving, Happier reads the selected Worker's route with one exact Worker GET.
+An enabled `workers.dev` route gets one credential-free public GET. A successful
+response or redirect confirms
 the address for the receipt. A disabled route records an empty list. An unsuccessful
 address check leaves the address unknown and keeps the confirmed deployment result.
 A serving platform receipt with no provider URL leads to the Environment's Domains

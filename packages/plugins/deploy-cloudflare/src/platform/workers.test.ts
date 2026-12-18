@@ -44,7 +44,7 @@ it.each([
   enabled, status, addresses,
 }) => {
   const h = fixture([{ deployments: [{ versions: [{ version_id: 'exact', percentage: 100 }] }] },
-    { enabled, previews_enabled: false }, ...(enabled ? [{ subdomain: 'my-account' }] : [])], status);
+    { id: workerTag, name: 'app', subdomain: { enabled, url: 'https://app.my-account.workers.dev' } }], status);
   const result = DeploymentTargetRoleResultV1ProtocolSchema.parse(
     await entry.observeUploadedWorker({ ...scope, providerDeploymentId: 'version:exact' }, h.context));
   expect(result.state).toBe('succeeded');
@@ -69,7 +69,7 @@ it('preserves proven activation when optional address discovery is cancelled', a
   const h = fixture([{ deployments: [{ versions: [{ version_id: 'exact', percentage: 100 }] }] }]);
   const read = h.request.getMockImplementation()!;
   h.request.mockImplementation(async request => {
-    if (request.url.endsWith('/subdomain')) {
+    if (request.url.endsWith('/workers/workers/app')) {
       h.controller.abort();
       throw h.controller.signal.reason;
     }

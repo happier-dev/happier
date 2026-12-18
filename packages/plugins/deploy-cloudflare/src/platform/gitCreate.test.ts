@@ -165,13 +165,22 @@ it.each([
 
 it.each(['github', 'gitlab'] as const)('creates a Worker with a %s Builds trigger on its reviewed production branch', async kind => {
   const calls: Record<string, unknown>[] = [];
+  let repositoryReadStarted = false;
+  let repositoryReadOverlappedTokenRead = false;
   const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: {
     http: createPluginHttpFixture({ async request(request) {
       const path = new URL(request.url).pathname;
       const body: unknown = request.body === undefined ? undefined : JSON.parse(new TextDecoder().decode(request.body));
       calls.push({ path, method: request.method, body });
-      if (path.endsWith('/builds/tokens')) return buildsListFixture();
-      if (path.endsWith('/config_autofill')) return configAutofillFixture();
+      if (path.endsWith('/builds/tokens')) {
+        await new Promise<void>(resolve => setImmediate(resolve));
+        repositoryReadOverlappedTokenRead = repositoryReadStarted;
+        return buildsListFixture();
+      }
+      if (path.endsWith('/config_autofill')) {
+        repositoryReadStarted = true;
+        return configAutofillFixture();
+      }
       const result = path.endsWith('/connections') ? workerConnection(kind)
         : path.endsWith('/triggers') ? { trigger_uuid: triggerUuid }
         : path.endsWith('/scripts') ? [{ id: 'my-project', tag: 'worker-tag' }]
@@ -182,6 +191,7 @@ it.each(['github', 'gitlab'] as const)('creates a Worker with a %s Builds trigge
   try {
     const draft = workersGitInput(kind);
     const result = await kit.invokeAction('workers-create', draft);
+    expect(repositoryReadOverlappedTokenRead).toBe(true);
     expect(result).toMatchObject({ sourceMethod: 'gitIntegration', repositoryAccess: { status: 'ready', repository: draft.repository },
       providerIdentity: { providerResourceId: 'worker-tag' }, preparedNative: { projectName: 'my-project', triggerUuid } });
     expect(calls).toEqual([
@@ -363,13 +373,13 @@ it.each(['one', 'many', 'none'] as const)('resolves %s available build tokens be
       await expect(create()).rejects.toMatchObject({ code: 'cloudflare_build_token_missing',
         details: { remedy: expect.stringContaining('Cloudflare') } });
       await expect(create('a'.repeat(43))).rejects.toMatchObject({ code: 'cloudflare_build_token_missing' });
-      expect(calls).toEqual(['GET', 'GET']);
+      expect(calls).toEqual(['GET', 'GET', 'GET', 'GET']);
       return;
     }
     let choice: JsonValue | undefined;
     if (scenario === 'many') {
       await expect(create()).rejects.toMatchObject({ code: 'cloudflare_build_token_choice_required' });
-      expect(calls).toEqual(['GET', 'GET']);
+      expect(calls).toEqual(['GET', 'GET', 'GET']);
       expect(digest).toHaveBeenCalledTimes(0);
       const result = await kit.invokeAction('target-options-read', { credentialRef,
         credentialPrincipal: { ...draft.credentialPrincipal, purpose: { ...draft.credentialPrincipal.purpose, consumer: {

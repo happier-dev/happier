@@ -124,9 +124,13 @@ it.each([
   const requests: HttpRequest[] = [];
   const http = createPluginHttpFixture({ async request(request) {
     requests.push(request);
-    if (new URL(request.url).pathname.endsWith('/previews')) return json([]);
-    return new URL(request.url).pathname.endsWith('/workers/workers/worker-tag')
-      ? json({ id: 'worker-tag', name: 'selected-worker' }) : json([row]);
+    const path = new URL(request.url).pathname;
+    if (path.endsWith('/previews')) return json([]);
+    if (path.endsWith('/workers/workers/worker-tag') || path.endsWith('/workers/workers/selected-worker')) {
+      return json({ id: 'worker-tag', name: 'selected-worker' });
+    }
+    if (path.endsWith(endpoint)) return json([row]);
+    throw new Error(`Unexpected path: ${path}`);
   } });
   const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: { http } });
   try {
@@ -229,9 +233,11 @@ it('keeps Worker names and immutable tags distinct, filters scripts by search an
   const requests: HttpRequest[] = [];
   const http = createPluginHttpFixture({ async request(request) {
     requests.push(request);
-    return request.url.endsWith('/triggers')
-      ? json([{ trigger_uuid: 'trigger-id', external_script_id: 'immutable-tag', branch_includes: ['main'] }])
-      : json([{ id: 'hello-worker', tag: 'immutable-tag' }, { id: 'other-worker', tag: 'other-tag' }]);
+    if (request.url.endsWith('/triggers')) {
+      return json([{ trigger_uuid: 'trigger-id', external_script_id: 'immutable-tag', branch_includes: ['main'] }]);
+    }
+    if (request.url.endsWith('/workers/workers/hello-worker')) return json({ id: 'immutable-tag', name: 'hello-worker' });
+    return json([{ id: 'hello-worker', tag: 'immutable-tag' }, { id: 'other-worker', tag: 'other-tag' }]);
   } });
   const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: { http } });
   try {
@@ -250,7 +256,7 @@ it('keeps Worker names and immutable tags distinct, filters scripts by search an
       .toEqual({ options: [{ value: 'trigger-id', label: 'trigger-id' }] });
     expect(requests.slice(2).map(request => new URL(request.url).pathname)).toEqual([
       '/client/v4/accounts/account/builds/workers/immutable-tag/triggers',
-      '/client/v4/accounts/account/workers/scripts',
+      '/client/v4/accounts/account/workers/workers/hello-worker',
       '/client/v4/accounts/account/builds/workers/immutable-tag/triggers',
       '/client/v4/accounts/account/builds/workers/immutable-tag/triggers',
     ]);
@@ -413,8 +419,10 @@ it('binds a draft Worker tag to the native script before producing Link content'
     requests.push(request);
     const path = new URL(request.url).pathname;
     if (path.endsWith('/workers/workers/native-a')) return json({ id: 'native-a', name: 'worker-a' });
-    if (path.endsWith('/workers/workers/native-b')) return json({ id: 'native-b', name: 'worker-b' });
-    return json([{ id: 'worker-a', tag: 'native-a' }, { id: 'worker-b', tag: 'native-b' }]);
+    if (path.endsWith('/workers/workers/native-b') || path.endsWith('/workers/workers/worker-b')) {
+      return json({ id: 'native-b', name: 'worker-b' });
+    }
+    throw new Error(`Unexpected path: ${path}`);
   } });
   const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: { http } });
   const inspect = (providerResourceId?: string, workerTag?: string) => kit.invokeAction('workers-inspect', {
@@ -437,7 +445,7 @@ it('binds a draft Worker tag to the native script before producing Link content'
       '/client/v4/accounts/account/workers/workers/native-b',
       '/client/v4/accounts/account/workers/workers/native-a',
       '/client/v4/accounts/account/workers/workers/native-a',
-      '/client/v4/accounts/account/workers/scripts',
+      '/client/v4/accounts/account/workers/workers/worker-b',
     ]);
   } finally { await kit.dispose(); }
 });
@@ -452,7 +460,7 @@ it('overlaps Worker script tag resolution and preview list reads in one wave', a
     await new Promise<void>(resolve => { gates.push(resolve); });
     inFlight -= 1;
     const path = new URL(request.url).pathname;
-    if (path.endsWith('/workers/scripts')) return json([{ id: 'hello-worker', tag: 'tag-1' }]);
+    if (path.endsWith('/workers/workers/hello-worker')) return json({ id: 'tag-1', name: 'hello-worker' });
     if (path.endsWith('/workers/workers/hello-worker/previews')) return json([{ id: 'preview-1', name: 'pr-1', slug: 'pr-1' }]);
     throw new Error(`Unexpected path: ${path}`);
   } });

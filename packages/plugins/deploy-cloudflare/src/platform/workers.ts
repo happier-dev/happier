@@ -34,19 +34,25 @@ export async function readWorkerScripts(accountId: string, context: WorkerContex
   return scripts;
 }
 
+/** The exact Worker endpoint accepts either the script name or immutable ID. */
+async function readWorker(accountId: string, identifier: string, context: WorkerContext, phase: 'link' | 'observe') {
+  const reply = await request(context, accountId, `/workers/workers/${encodeURIComponent(identifier)}`, phase);
+  if ('code' in reply) return reply;
+  if (!isObject(reply.value) || !text(reply.value.id) || !text(reply.value.name)) return failure('provider_response_invalid', phase);
+  return { id: reply.value.id, name: reply.value.name, subdomain: reply.value.subdomain };
+}
+
 export async function resolveWorkerTag(accountId: string, scriptName: string, context: WorkerContext) {
-  const scripts = await readWorkerScripts(accountId, context);
-  if ('code' in scripts) return scripts;
-  const selected = scripts.find(script => script.scriptName === scriptName);
-  return selected?.workerTag ?? failure('deployment_unavailable', 'link');
+  const worker = await readWorker(accountId, scriptName, context, 'link');
+  if ('code' in worker) return worker;
+  return worker.name === scriptName ? worker.id : failure('deployment_unavailable', 'link');
 }
 
 /** Inspect verifies the name of a selected immutable Worker before any name-addressed operation. */
 export async function verifyWorkerTag(accountId: string, scriptName: string, workerTag: string, context: WorkerContext) {
-  const reply = await request(context, accountId, `/workers/workers/${encodeURIComponent(workerTag)}`, 'link');
-  if ('code' in reply) return reply;
-  if (!isObject(reply.value) || !text(reply.value.id) || !text(reply.value.name)) return failure('provider_response_invalid', 'link');
-  return reply.value.id === workerTag && reply.value.name === scriptName ? workerTag : failure('deployment_unavailable', 'link');
+  const worker = await readWorker(accountId, workerTag, context, 'link');
+  if ('code' in worker) return worker;
+  return worker.id === workerTag && worker.name === scriptName ? workerTag : failure('deployment_unavailable', 'link');
 }
 
 /** Git and Upload preparation name the same selected provider Environment. */
@@ -129,21 +135,21 @@ async function observation(value: unknown, input: WorkerObservation, context: Wo
 }
 
 /** Verify the public address separately from native version activation.
- * https://developers.cloudflare.com/api/resources/workers/subresources/scripts/subresources/subdomain/
- * https://developers.cloudflare.com/api/resources/workers/subresources/subdomains/
+ * https://developers.cloudflare.com/api/workers/methods/get/
  */
 export async function withWorkerAddress(result: DeploymentTargetRoleResultV1, input: WorkerObservation, context: WorkerContext): Promise<DeploymentTargetRoleResultV1> {
   if (input.providerEnvironment.selection.kind !== 'script') return result;
   try {
     const accountId = input.providerIdentity.providerAccountId;
     const scriptName = input.providerEnvironment.selection.scriptName;
-    const route = await request(context, accountId, `/workers/scripts/${encodeURIComponent(scriptName)}/subdomain`, 'observe');
-    // A failed address read must not turn proven activation into a failed deployment or claim no address exists.
-    if ('code' in route || !isObject(route.value) || typeof route.value.enabled !== 'boolean') return result;
-    if (!route.value.enabled) return { ...result, urls: [], builtInUrls: [] };
-    const account = await request(context, accountId, '/workers/subdomain', 'observe');
-    if ('code' in account || !isObject(account.value) || !text(account.value.subdomain)) return result;
-    const url = `https://${scriptName}.${account.value.subdomain}.workers.dev`;
+    const worker = await readWorker(accountId, scriptName, context, 'observe');
+    // A failed address read leaves proven activation intact and address availability unknown.
+    if ('code' in worker || worker.name !== scriptName || !isObject(worker.subdomain)) return result;
+    if (worker.subdomain.enabled === false) return { ...result, urls: [], builtInUrls: [] };
+    if (worker.subdomain.enabled !== true || !text(worker.subdomain.url)) return result;
+    const hostname = /^(?:https:\/\/)?([a-z0-9-]+\.[a-z0-9-]+\.workers\.dev)\/?$/i.exec(worker.subdomain.url)?.[1];
+    if (!hostname?.toLowerCase().startsWith(`${scriptName.toLowerCase()}.`)) return result;
+    const url = `https://${hostname}`;
     // A route can be enabled before the deployed Worker serves its public hostname.
     const response = await context.http.request({ url, method: 'GET', redirect: 'manual', responseBody: 'discard' },
       { signal: context.signal });
