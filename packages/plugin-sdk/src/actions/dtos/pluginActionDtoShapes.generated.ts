@@ -33685,6 +33685,12 @@ export type ActionDtoShape_8e42c441a8579a86 = [
         ref: ActionDtoShape_184f76cfcb6f0df2;
     }
 ][0];
+export type ActionDtoShape_8e43a459a158c343 = [
+    {
+        open: boolean;
+        pendingRevenue: boolean;
+    }
+][0];
 export type ActionDtoShape_8e43b44c6d8f605c = [
     undefined | ActionDtoShape_8e288c95f9b588a2
 ][0];
@@ -47380,6 +47386,9 @@ export type ActionDtoShape_c949dc4bf1ff7037 = [
         pluginId: string;
         contributionId: string;
     }
+][0];
+export type ActionDtoShape_c94aea717210cf8e = [
+    undefined | ActionDtoShape_8e43a459a158c343
 ][0];
 export type ActionDtoShape_c94ec8ec9f47d7a4 = [
     {
