@@ -1,5 +1,6 @@
 import type { NormalizedVerifiedEmail } from '@happier-dev/protocol/auth/verifiedEmail';
 import type { Tx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 
 /**
  * Consuming admission, invitation or sign-in-email-change transactions call
@@ -51,6 +52,16 @@ export async function accountOwnsVerifiedMailboxInTx(tx: Tx, params: Readonly<{
         select: { accountId: true },
     });
     return evidence !== null;
+}
+
+/** Account IDs with verified mailbox evidence, without selecting the delivery addresses. */
+export async function readAccountsWithVerifiedMailboxesInTx(tx: Tx, accountIds: readonly string[]): Promise<ReadonlySet<string>> {
+    const withMailboxes = new Set<string>();
+    for (const chunk of portableQueryChunks({ values: [...new Set(accountIds)], bindingsPerValue: 1 })) {
+        const rows = await tx.accountEmail.groupBy({ by: ['accountId'], where: { accountId: { in: [...chunk] } } });
+        for (const row of rows) withMailboxes.add(row.accountId);
+    }
+    return withMailboxes;
 }
 
 /** A verified address for Account-owned transactional notices. */

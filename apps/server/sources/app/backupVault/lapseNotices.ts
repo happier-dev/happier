@@ -3,7 +3,7 @@ import { normalizeVerifiedEmail } from '@happier-dev/protocol/auth/verifiedEmail
 
 import { sendAccountExpoPushMessages } from '@/app/activity/accountPushTransport';
 import { writeAccountNotice } from '@/app/activity/writeAccountNotice';
-import { readAccountVerifiedMailboxInTx } from '@/app/auth/verifiedMailboxEvidence';
+import { readAccountsWithVerifiedMailboxesInTx, readAccountVerifiedMailboxInTx } from '@/app/auth/verifiedMailboxEvidence';
 import type { AuthEmailDelivery } from '@/app/auth/email/authEmailDelivery';
 import { createHomeAuthEmailDelivery } from '@/app/auth/email/homeAuthEmailDelivery';
 import { createPolarClient, readPolarConfig, type PolarClient } from '@/app/billing/polarClient';
@@ -15,7 +15,7 @@ import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { log } from '@/utils/logging/log';
 import { lapsePurchaseKey, parseBackupVaultLapsePurchase } from './lapsePurchase';
-import { BACKUP_VAULT_WARNING_MS, backupVaultDeletionDeadline, backupVaultLapseKey } from './lapseWindow';
+import { BACKUP_VAULT_GRACE_MS, BACKUP_VAULT_WARNING_MS, backupVaultDeletionDeadline, backupVaultLapseKey } from './lapseWindow';
 
 const logModule = 'backup-vault-notices';
 const source = { kind: 'host', topic: 'backup_vault' } as const;
@@ -108,10 +108,23 @@ export async function deliverDueBackupVaultLapseNotices(input: NoticeDelivery & 
         }));
     }
     const sent = new Map(receipts.map(row => [row.key, row]));
-    for (const candidate of candidates) {
+    const pending = candidates.flatMap(candidate => {
         const phases = candidate.phases.filter(({ artifactKey, pushKey, emailKey }) =>
             !sent.has(artifactKey) || !sent.has(pushKey) || sent.get(emailKey)?.value !== 'sent');
-        if (phases.length > 0) await deliverPendingNotices(input, { ...candidate, phases }, sent);
+        if (phases.length === 0) return [];
+        // Erasure can follow this sweep after grace. Keep the point-in-time delivery check there.
+        const mailboxOnly = now < candidate.lapsedMs + BACKUP_VAULT_GRACE_MS
+            && phases.every(({ artifactKey, pushKey, emailKey }) =>
+                sent.has(artifactKey) && sent.has(pushKey) && sent.get(emailKey)?.value === noAddress);
+        return [{ ...candidate, phases, mailboxOnly }];
+    });
+    const accountsToCheck = pending.filter(candidate => candidate.mailboxOnly).map(candidate => candidate.accountId);
+    const withMailboxes = accountsToCheck.length > 0
+        ? await inReadSnapshot(tx => readAccountsWithVerifiedMailboxesInTx(tx, accountsToCheck)).catch(() => null)
+        : null;
+    for (const candidate of pending) {
+        if (candidate.mailboxOnly && withMailboxes && !withMailboxes.has(candidate.accountId)) continue;
+        await deliverPendingNotices(input, candidate, sent);
     }
 }
 
