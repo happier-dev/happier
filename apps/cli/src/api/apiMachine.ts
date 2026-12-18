@@ -8101,10 +8101,16 @@ export class ApiMachineClient {
                     Object.fromEntries(ownMachineChanges.map(change => [change.entityId, change.cursor])),
                     () => true, () => this.heldOwnMachineChangeCursor,
                 );
+                let hasPresetAcquisitionChange = false;
                 const managedPolicyIds = changes.flatMap(change => {
                     if (change.kind !== 'account' || asRecord(change.hint)?.managedMachinePolicy !== true) return [];
                     const hint = ManagedMachinePolicyChangeHintV1Schema.safeParse(change.hint);
-                    return hint.success && (hint.data.machineId === undefined || hint.data.machineId === this.machine.id) ? [change.entityId] : [];
+                    if (!hint.success || (hint.data.machineId !== undefined && hint.data.machineId !== this.machine.id)) return [];
+                    if (hint.data.presetAcquisition) {
+                        hasPresetAcquisitionChange = true;
+                        return [];
+                    }
+                    return [change.entityId];
                 });
                 const accountSettingsVersions = changes
                     .filter((c) => c.kind === 'account' && c.entityId === 'self')
@@ -8481,7 +8487,7 @@ export class ApiMachineClient {
                 const machineIds = changes.filter(change => isMachineProjectionChangeKindV1(change.kind)
                     && (change.kind !== 'machine' || change.entityId !== this.machine.id)).map(change => change.entityId);
                 const currentness = hasRelevantMachineChange ? { currentness: true as const } : {};
-                if (reason !== 'live' || hasTeamChange) {
+                if (reason !== 'live' || hasTeamChange || hasPresetAcquisitionChange) {
                     await this.notifyManagedMachinePolicyInvalidated(signal);
                 } else if (managedPolicyIds.length) {
                     await this.notifyManagedMachinePolicyInvalidated(signal, { kind: 'managed', managedIds: managedPolicyIds,
