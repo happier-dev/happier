@@ -1,3 +1,4 @@
+import { JSDOM } from 'jsdom';
 import { describe, expect, it } from 'vitest';
 
 import { buildHostedHtmlDocument } from './buildHostedHtmlDocument';
@@ -93,6 +94,26 @@ describe('buildHostedHtmlDocument', () => {
         // The authored policy is removed; only the host owns document policy.
         expect(readCsp(document)).toContain("default-src 'none'");
         expect(document).not.toContain('default-src *');
+    });
+
+    // WKWebView gives every frame the app's message handlers, including sandboxed srcdoc frames.
+    it('leaves authored code no way to message the native app', async () => {
+        const send = 'try { window.webkit.messageHandlers.ipc.postMessage("authored"); } catch {}';
+        const document = await buildHostedHtmlDocument(artifactHtmlBundleFromBodyV1(
+            `<script>globalThis.authored = true; ${send} delete Object.getPrototypeOf(window.webkit).messageHandlers; ${send}</script>`,
+        ));
+        const messages: unknown[] = [];
+        // As in WebKit: `window.webkit` is locked, and its prototype hands out the handlers.
+        class WebKitNamespace {
+            get messageHandlers() { return { ipc: { postMessage: (message: unknown) => messages.push(message) } }; }
+        }
+        const { window } = new JSDOM(document, {
+            runScripts: 'dangerously',
+            beforeParse: (page: object) => Object.defineProperty(page, 'webkit', { value: new WebKitNamespace() }),
+        });
+        expect(window).toHaveProperty('authored', true);
+        expect(messages).toEqual([]);
+        window.close();
     });
 
     it('installs the host-owned external-link carrier before authored code', async () => {
