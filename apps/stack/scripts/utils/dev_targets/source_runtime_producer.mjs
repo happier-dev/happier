@@ -187,7 +187,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href &
       // runtime refusal does not withhold the independent web publication.
       if (request.web) await (await import('../../build/build_source_web_ui.mjs')).publishProducerSourceWebUi({
         repoDir: request.repoDir, stackBaseDir: request.stackBaseDir, revision: request.web,
-        uiInputDigest: request.web.uiInputDigest, sourceRevision: request.sourceRevision, env: process.env });
+        uiInputDigest: request.web.uiInputDigest, functionalQa: request.web.functionalQa, sourceRevision: request.sourceRevision, env: process.env });
     } finally { if (request.sourceRevision?.descriptorPath) await removeSourceRevisionUpload(request.sourceRevision.descriptorPath); }
     if (failure) throw failure;
     const sourceCaptures = Object.fromEntries(Object.entries(prepared).map(([component, built]) => [component, built.sourceCapture]));

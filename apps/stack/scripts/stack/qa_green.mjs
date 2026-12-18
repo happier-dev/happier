@@ -136,17 +136,17 @@ export async function nameQaCut({ repoDir, stateDir, ref, replaces }) {
 }
 
 /** Admission is controller-owned; workers consume this result without consulting their own cut logs. */
-export async function admitQaUiExport({ repoDir, stateDir, revision, candidateReason, env = process.env, log = console.log }) {
+export async function admitQaUiExport({ repoDir, stateDir, revision, candidateReason, functionalQa = false, env = process.env, log = console.log }) {
   const reason = String(candidateReason ?? '').trim();
   if (reason && REVISION.test(revision?.revision ?? '')) {
     const { userInfo } = await import('node:os');
     await log(JSON.stringify({ event: 'ui_export_candidate', requester: env.USER || env.USERNAME || userInfo().username,
-      revision: revision.revision, overlayDigest: revision.overlayDigest ?? null, reason }));
-    return { revision: revision.revision, candidate: true };
+      revision: revision.revision, overlayDigest: revision.overlayDigest ?? null, reason, functionalQa }));
+    return { revision: revision.revision, candidate: true, functionalQa };
   }
   stateDir ??= await resolveQaGreenStateDir({ repoDir, env });
   if (!revision?.overlayDigest && await isNamedQaCut({ stateDir, revision: revision?.revision })) {
-    return { revision: revision.revision, candidate: false };
+    return { revision: revision.revision, candidate: false, functionalQa };
   }
   const { projectBorrowedExpoWebappEnv } = await import('../runtime/shared/borrowed_expo.mjs');
   const borrowed = await projectBorrowedExpoWebappEnv({ rootDir: repoDir,

@@ -2408,6 +2408,12 @@ exception even on a named revision. An unnamed export returns
 `?happier_hmr=0` for functional and visual QA. The single exception flag,
 `--ui-export-candidate=<reason>`, logs the requester, revision and reason through
 the existing Stack log owner; it does not create an approval workflow.
+For a functional-only export, add `--ui-export-functional-qa` to the admitted
+start or reload. The producer reuses a completed standard export when available.
+Otherwise it skips precompression and the server sends the original asset bytes.
+Use the standard export for performance evidence. A subsequent standard request
+for the same retained cut adds sidecars to the captured output in the shared
+producer without running Metro again.
 Admitted exports first adopt an existing destination publication, then try the
 configured nl3 producer's completed publication for the selected revision and overlay. The controller relays its static
 export through the existing SSH artifact transfer; the source-web reader verifies

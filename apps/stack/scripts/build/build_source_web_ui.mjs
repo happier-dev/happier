@@ -1,7 +1,7 @@
 import { readGreenSourceRuntimeCandidateGroups, sourceRuntimeCaptureUnavailable } from './source_runtime_last_green.mjs';
 import { existsSync } from 'node:fs';
 import { allocateRegisteredScratch, reclaimScratchBeforeAllocation, removeRegisteredScratch } from '../utils/dev_targets/registered_scratch.mjs';
-import { removeOwnedDirectorySync } from '../utils/fs/fs.mjs';
+import { removeOwnedDirectorySync, setBundleReadOnly } from '../utils/fs/fs.mjs';
 import { cp, lstat, mkdir, mkdtemp, readFile, readdir, realpath, symlink, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
@@ -56,11 +56,11 @@ export async function prepareSourceQaWebUi({ mode, retainsSelection = false, ...
  * Explicit outputDir callers keep their private finite producer boundary. */
 export async function exportSourceWebUi({ repoDir, baseDir, outputDir, stackBaseDir, pending,
   replaceUiDir = null, env = process.env, signal = pending?.signal, runImpl, sourceCapturedAfter, requireLastGreen = false, reuseOnly = false,
-  sourceRevision, revision }) {
+  sourceRevision, revision, functionalQa = false }) {
   if (stackBaseDir && !pending?.requestId) throw new Error('[source-ui] shared export requires its pending Stack start');
   if (stackBaseDir) {
     let built = await exportSharedSourceWebUi({ repoDir, stackBaseDir, requestId: pending.requestId,
-      env, signal, sourceCapturedAfter, requireLastGreen, reuseOnly, sourceRevision, revision });
+      env, signal, sourceCapturedAfter, requireLastGreen, reuseOnly, sourceRevision, revision, functionalQa });
     if (!built) return null;
     if (replaceUiDir) built = await pending.publishPreparation(() =>
       replaceSourceWebUi({ built, replaceUiDir, repoDir, env, signal }));
@@ -158,11 +158,11 @@ function sourceWebCandidateKey({ repoDir, buildOptions }) {
   return `web-${createHash('sha256').update(JSON.stringify([repoDir, buildOptions])).digest('hex')}`;
 }
 
-/** The export of one revision (+overlay): every Stack on that revision adopts it.
- * Orchestrator decision (11-13 ruling): a Stack's own UI build options never fork
- * the shared export, so revision and UI-input keys carry no build options. */
-export function sourceWebRevisionCandidateKey({ repoDir, revisionKey }) {
-  return `web-rev-${createHash('sha256').update(JSON.stringify([repoDir, revisionKey])).digest('hex')}`;
+/** The export of one revision (+overlay) is independent of each Stack's UI options.
+ * Only functional QA readers can select the publication without sidecars. */
+export function sourceWebRevisionCandidateKey({ repoDir, revisionKey, functionalQa = false }) {
+  const prefix = functionalQa ? 'web-rev-functional' : 'web-rev';
+  return `${prefix}-${createHash('sha256').update(JSON.stringify([repoDir, revisionKey])).digest('hex')}`;
 }
 
 /** The export of one UI-input digest: later revisions with identical UI inputs reuse it. */
@@ -202,7 +202,8 @@ async function webOutputDigests(directory, prefix = '') {
 }
 
 export async function readReusableSourceWebUi({ repoDir, outputDir, record, buildOptions, env, inputIdentity, requireCurrentSource, sourceCapturedAfter, revision,
-  candidate, uiInputDigest }) {
+  candidate, uiInputDigest, functionalQa = false }) {
+  if (record.functionalQa === true && !functionalQa) return null;
   // The producer's revision export serves every Stack on that revision with the
   // producer's options; checkout-keyed exports still match the caller's options.
   if (record.component !== 'web' || (!revision && !uiInputDigest && record.buildOptions !== buildOptions)
@@ -249,22 +250,25 @@ async function pinSourceWebUi({ stackBaseDir, requestId, outputDir, signal }) {
 }
 
 async function adoptReusableSourceWebUi({ repoDir, bundleRoot, stackBaseDir, requestId, inputIdentity, buildOptions, env, signal,
-  sourceCapturedAfter, requireCurrentSource = false, requireLastGreen = false, revision, uiInputDigest, aliasRevision }) {
+  sourceCapturedAfter, requireCurrentSource = false, requireLastGreen = false, revision, uiInputDigest, aliasRevision,
+  functionalQa = false, select }) {
   const { adoptReusableSourceBundle, publishSourceBundleCandidate } = await import('./build_source_runtime.mjs');
-  const adopt = publishedCandidate => adoptReusableSourceBundle({ bundleRoot, component: 'web', env, signal, publishedCandidate,
-    candidateKey: uiInputDigest ? sourceWebUiInputCandidateKey({ repoDir, uiInputDigest })
-      : revision ? sourceWebRevisionCandidateKey({ repoDir, revisionKey: sourceRevisionKey(revision) })
-      : inputIdentity ? sourceWebBuildFingerprint({ inputIdentity, buildOptions }) : sourceWebCandidateKey({ repoDir, buildOptions }),
+  const key = uiInputDigest ? sourceWebUiInputCandidateKey({ repoDir, uiInputDigest })
+    : revision ? sourceWebRevisionCandidateKey({ repoDir, revisionKey: sourceRevisionKey(revision) })
+    : inputIdentity ? sourceWebBuildFingerprint({ inputIdentity, buildOptions }) : sourceWebCandidateKey({ repoDir, buildOptions });
+  const adopt = (candidateKey, publishedCandidate, functional = false) => adoptReusableSourceBundle({ bundleRoot, component: 'web', env, signal, publishedCandidate,
+    candidateKey,
     verify: async ({ record, outputDir, candidate }) => {
       const reusable = await readReusableSourceWebUi({ repoDir, record, outputDir, buildOptions, env,
-        inputIdentity, requireCurrentSource, sourceCapturedAfter, revision, candidate, uiInputDigest });
+        inputIdentity, requireCurrentSource, sourceCapturedAfter, revision, candidate, uiInputDigest, functionalQa: functional });
       if (!reusable) return null;
       if (reusable.built.dependencyPublication) {
         await assertBuildInputDependencies({ sourceDir: repoDir, env, state: reusable.built.dependencyPublication });
       }
-      return reusable;
+      return { ...reusable, candidate };
     },
-    publish: async ({ built, outputDir, record }) => {
+    publish: async ({ built, outputDir, record, candidate }) => {
+      if (select) return await select({ built, outputDir, record, candidate });
       if (inputIdentity && !revision) await publishSourceBundleCandidate({ bundleRoot, outputDir, record,
         candidateKey: sourceWebCandidateKey({ repoDir, buildOptions }) });
       if (aliasRevision) await publishSourceBundleCandidate({ bundleRoot, outputDir, record,
@@ -274,20 +278,28 @@ async function adoptReusableSourceWebUi({ repoDir, bundleRoot, stackBaseDir, req
       return built;
     },
   });
-  if (!requireLastGreen || revision || uiInputDigest) return await adopt();
-  const key = sourceWebCandidateKey({ repoDir, buildOptions });
+  if (revision && functionalQa) return await adopt(key) ?? await adopt(
+    sourceWebRevisionCandidateKey({ repoDir, revisionKey: sourceRevisionKey(revision), functionalQa: true }), undefined, true);
+  if (!requireLastGreen || revision || uiInputDigest) return await adopt(key);
+  const greenKey = sourceWebCandidateKey({ repoDir, buildOptions });
   const groups = await readGreenSourceRuntimeCandidateGroups({ bundleRoot });
   for (const group of groups) {
-    const candidate = group.candidates.get(key);
+    const candidate = group.candidates.get(greenKey);
     if (!candidate) continue;
-    const reusable = await adopt(candidate);
+    const reusable = await adopt(greenKey, candidate);
     if (reusable) return reusable;
   }
   return null;
 }
 
+/** Relay and serving use the same validated revision lookup. */
+export async function selectSourceWebRevisionPublication({ repoDir, stackBaseDir, revision, functionalQa, env = process.env, signal }, select) {
+  return await adoptReusableSourceWebUi({ repoDir, bundleRoot: join(dirname(stackBaseDir), 'source-bundles'),
+    revision, functionalQa, env, signal, select });
+}
+
 async function exportSharedSourceWebUi({ repoDir, stackBaseDir, requestId, env, signal, sourceCapturedAfter, requireLastGreen, reuseOnly,
-  sourceRevision, revision }) {
+  sourceRevision, revision, functionalQa }) {
   repoDir = resolve(repoDir);
   stackBaseDir = resolve(stackBaseDir);
   const bundleRoot = join(dirname(stackBaseDir), 'source-bundles');
@@ -298,7 +310,7 @@ async function exportSharedSourceWebUi({ repoDir, stackBaseDir, requestId, env, 
   const requireCurrentSource = reuseOnly || context.consumerStackName === context.producerStackName;
   const adopt = async () => {
     const built = await adoptReusableSourceWebUi({ repoDir, bundleRoot, stackBaseDir, requestId, buildOptions,
-      env: context.env, signal, sourceCapturedAfter, requireCurrentSource, requireLastGreen, revision });
+      env: context.env, signal, sourceCapturedAfter, requireCurrentSource, requireLastGreen, revision, functionalQa });
     if (built) console.error(`[source-ui] adopted producer=${context.producerStackName} rev=${built.sourceCapture?.revision ?? 'checkout'}${revision && built.sourceCapture?.revision !== revision.revision ? ` for requested rev ${revision.revision} (identical UI inputs)` : ''} capturedAt=${built.sourceCapture?.capturedAt} inputIdentity=${built.sourceCapture?.inputIdentity}${built.buildOptions && built.buildOptions !== buildOptions ? ' (built with the producer\'s UI options; this Stack\'s differ)' : ''}`);
     return built;
   };
@@ -312,7 +324,7 @@ async function exportSharedSourceWebUi({ repoDir, stackBaseDir, requestId, env, 
   if (requireLastGreen && !revision) throw sourceRuntimeProducerUnavailable(sourceRuntimeCaptureUnavailable(), context);
   const built = await runSharedSourceWebExport({ repoDir, context, signal, inputs: { repoDir,
     baseDir: join(context.producerStackBaseDir, 'source-runtime'), stackBaseDir: context.producerStackBaseDir,
-    consumerStackBaseDir: stackBaseDir, requestId, buildOptions, sourceCapturedAfter, requireCurrentSource, sourceRevision, revision } });
+    consumerStackBaseDir: stackBaseDir, requestId, buildOptions, sourceCapturedAfter, requireCurrentSource, sourceRevision, revision, functionalQa } });
   // The admitted producer has validated and pinned this result in our
   // pending request before releasing custody. Consume that owner result.
   console.error(`[source-ui] adopted producer=${context.producerStackName} capturedAt=${built.sourceCapture?.capturedAt} inputIdentity=${built.sourceCapture?.inputIdentity}`);
@@ -339,7 +351,7 @@ export async function readSourceWebRevisionInputDigest({ repoDir, revision }) {
  * producer, on HEAD advance). A revision whose UI-input digest equals an earlier
  * export's is an alias of it (no export); otherwise it exports once. */
 export async function publishProducerSourceWebUi({ repoDir, stackBaseDir, revision, uiInputDigest, sourceRevision,
-  env = process.env, signal, logger = console }) {
+  functionalQa = false, env = process.env, signal, logger = console }) {
   const { resolveSourceRuntimeProducerContext } = await import('./build_source_runtime.mjs');
   repoDir = resolve(repoDir);
   stackBaseDir = resolve(stackBaseDir);
@@ -349,7 +361,7 @@ export async function publishProducerSourceWebUi({ repoDir, stackBaseDir, revisi
   revision = { revision: revision.revision, overlayDigest: null };
   const lookup = { repoDir, bundleRoot: join(dirname(stackBaseDir), 'source-bundles'), stackBaseDir,
     buildOptions: await sourceWebBuildOptions({ repoDir, env: context.env }), env: context.env, signal };
-  const exact = await adoptReusableSourceWebUi({ ...lookup, revision });
+  const exact = await adoptReusableSourceWebUi({ ...lookup, revision, functionalQa });
   if (exact) {
     logger.error(`[source-ui] producer rev=${revision.revision}: shared export already published (rev=${exact.sourceCapture?.revision})`);
     return { exported: false, built: exact };
@@ -363,7 +375,7 @@ export async function publishProducerSourceWebUi({ repoDir, stackBaseDir, revisi
   const built = await runSharedSourceWebExport({ repoDir, context, signal, inputs: { repoDir,
     baseDir: join(context.producerStackBaseDir, 'source-runtime'), stackBaseDir: context.producerStackBaseDir,
     consumerStackBaseDir: stackBaseDir, buildOptions: lookup.buildOptions, requireCurrentSource: false,
-    sourceRevision, revision, uiInputDigest } });
+    sourceRevision, revision, uiInputDigest, functionalQa } });
   logger.error(`[source-ui] producer rev=${revision.revision}: published shared export ${built.uiDir}`);
   return { exported: true, built };
 }
@@ -400,11 +412,14 @@ async function runSharedSourceWebExport({ repoDir, context, signal, inputs }) {
 }
 
 async function prepareSharedSourceWebUi({ repoDir, baseDir, stackBaseDir, consumerStackBaseDir = stackBaseDir, requestId,
-  buildOptions, sourceCapturedAfter, requireCurrentSource, sourceRevision, revision, uiInputDigest, env, signal }) {
+  buildOptions, sourceCapturedAfter, requireCurrentSource, sourceRevision, revision, uiInputDigest, functionalQa = false, env, signal }) {
+  // Functional QA is a property of a selected cut. Moving checkout and release
+  // exports continue producing both serving encodings.
+  functionalQa = Boolean(revision && functionalQa);
   const bundleRoot = join(dirname(stackBaseDir), 'source-bundles');
   const inputs = { repoDir, bundleRoot, stackBaseDir: consumerStackBaseDir, requestId,
     buildOptions, sourceCapturedAfter, requireCurrentSource, revision, env, signal };
-  const current = await adoptReusableSourceWebUi(inputs);
+  const current = await adoptReusableSourceWebUi({ ...inputs, functionalQa });
   if (current) return current;
   // A revision export is keyed by its revision; a checkout export by its moving inputs.
   const inputIdentity = revision ? null : await sourceWebInputIdentity({ repoDir });
@@ -430,11 +445,14 @@ async function prepareSharedSourceWebUi({ repoDir, baseDir, stackBaseDir, consum
     // capture that repairs the moving checkout from a revision description.
     const tree = revision && sourceRevision?.treeDir ? { dir: resolve(sourceRevision.treeDir), revision } : null;
     try {
-      const descriptorPath = !revision || tree ? undefined : sourceRevision?.descriptorPath ?? await writeSourceRevisionDescriptor({ repoDir,
-        identity: await resolveSourceRevisionIdentity({ repoDir, rev: sourceRevision?.rev ?? revision.revision, overlay: sourceRevision?.overlay ?? [] }),
-        outputDir: descriptorDir = await mkdtemp(join(await mkdir(baseDir, { recursive: true }).then(() => baseDir), 'revision-')), components: ['expo'] });
-      const { built, captured } = await consumeSourceWebUiInputs({ repoDir, baseDir, outputDir, env, signal,
-        revision: descriptorPath && { descriptorPath }, tree, installPins });
+      const promoted = !functionalQa && revision && await promoteFunctionalQaWebUi({ ...inputs, outputDir });
+      const { built, captured } = promoted || await (async () => {
+        const descriptorPath = !revision || tree ? undefined : sourceRevision?.descriptorPath ?? await writeSourceRevisionDescriptor({ repoDir,
+          identity: await resolveSourceRevisionIdentity({ repoDir, rev: sourceRevision?.rev ?? revision.revision, overlay: sourceRevision?.overlay ?? [] }),
+          outputDir: descriptorDir = await mkdtemp(join(await mkdir(baseDir, { recursive: true }).then(() => baseDir), 'revision-')), components: ['expo'] });
+        return await consumeSourceWebUiInputs({ repoDir, baseDir, outputDir, env, signal,
+          revision: descriptorPath && { descriptorPath }, tree, installPins, functionalQa });
+      })();
       if (revision && (captured.revision?.revision !== revision.revision
         || (captured.revision.overlayDigest ?? null) !== (revision.overlayDigest ?? null))) {
         throw new Error(`[source-ui] export capture revision ${captured.revision?.key} differs from the Stack's ${sourceRevisionKey(revision)}`);
@@ -447,21 +465,26 @@ async function prepareSharedSourceWebUi({ repoDir, baseDir, stackBaseDir, consum
       }
       // The shared product contains only its serving closure. Compiler candidates
       // belong to the export context; captured source has already been retired.
-      const record = { ...built, component: 'web', inputIdentity: captured.inputIdentity, buildOptions,
-        outputDigests: await webOutputDigests(built.uiDir), reuseFingerprint: fingerprint,
+      const outputBuildOptions = promoted ? promoted.buildOptions : buildOptions;
+      const record = { ...built, component: 'web', inputIdentity: captured.inputIdentity, buildOptions: outputBuildOptions,
+        outputDigests: await webOutputDigests(built.uiDir),
+        reuseFingerprint: promoted ? sourceWebRevisionBuildFingerprint({ revision, buildOptions: outputBuildOptions }) : fingerprint,
+        ...(functionalQa ? { functionalQa: true } : {}),
         ...(uiInputDigest && revision && !revision.overlayDigest ? { uiInputDigest } : {}) };
       return await withSourceBundlePublication({ stackBaseDir, repoDir, outputDir, record, signal, dependencySourceDir: built.dependencyRootDir ?? repoDir, dependencyEnv: env }, async () => {
         signal.throwIfAborted();
         const producerCompletedAt = new Date().toISOString();
-        const producerCandidateKey = sourceWebCandidateKey({ repoDir, buildOptions });
-        await publishSourceBundleCandidate({ bundleRoot, outputDir, record, producerCompletedAt, producerCandidateKey,
-          candidateKey: sourceWebBuildFingerprint({ inputIdentity: captured.inputIdentity, buildOptions }) });
         if (revision) await publishSourceBundleCandidate({ bundleRoot, outputDir, record,
-          candidateKey: sourceWebRevisionCandidateKey({ repoDir, revisionKey: sourceRevisionKey(revision) }) });
-        if (record.uiInputDigest) await publishSourceBundleCandidate({ bundleRoot, outputDir, record,
-          candidateKey: sourceWebUiInputCandidateKey({ repoDir, uiInputDigest }) });
-        if (!revision?.overlayDigest) await publishSourceBundleCandidate({ bundleRoot, outputDir, record, producerCompletedAt, producerCandidateKey,
-          candidateKey: producerCandidateKey });
+          candidateKey: sourceWebRevisionCandidateKey({ repoDir, revisionKey: sourceRevisionKey(revision), functionalQa }) });
+        if (!functionalQa) {
+          const producerCandidateKey = sourceWebCandidateKey({ repoDir, buildOptions: outputBuildOptions });
+          await publishSourceBundleCandidate({ bundleRoot, outputDir, record, producerCompletedAt, producerCandidateKey,
+            candidateKey: sourceWebBuildFingerprint({ inputIdentity: captured.inputIdentity, buildOptions: outputBuildOptions }) });
+          if (record.uiInputDigest) await publishSourceBundleCandidate({ bundleRoot, outputDir, record,
+            candidateKey: sourceWebUiInputCandidateKey({ repoDir, uiInputDigest }) });
+          if (!revision?.overlayDigest) await publishSourceBundleCandidate({ bundleRoot, outputDir, record, producerCompletedAt, producerCandidateKey,
+            candidateKey: producerCandidateKey });
+        }
         if (requestId) await pinSourceWebUi({ stackBaseDir: consumerStackBaseDir, requestId, outputDir, signal });
         return built;
       });
@@ -479,6 +502,22 @@ async function prepareSharedSourceWebUi({ repoDir, baseDir, stackBaseDir, consum
     staleAfterMs: Infinity, env, signal, errorLabel: 'source-web build lock' });
 }
 
+/** A protected cut can add sidecars to the same Metro output. The QA server
+ * may still be serving the immutable original, so publish through normal custody. */
+async function promoteFunctionalQaWebUi({ outputDir, ...inputs }) {
+  const promoted = await adoptReusableSourceWebUi({ ...inputs, functionalQa: true, select: async ({ built, record }) => {
+    if (record.functionalQa !== true) return null;
+    const uiDir = join(outputDir, 'web');
+    await cp(built.uiDir, uiDir, { recursive: true });
+    return { built: { uiDir, entrypoint: built.entrypoint, runtimeMode: built.runtimeMode, sourceCapture: built.sourceCapture },
+      captured: { ...built.sourceCapture, revision: inputs.revision }, buildOptions: record.buildOptions };
+  } });
+  if (!promoted) return null;
+  await setBundleReadOnly(promoted.built.uiDir, false);
+  await finishSourceWebPayload(promoted.built.uiDir, false);
+  return promoted;
+}
+
 async function exportSourceWebUiOnce({ repoDir, baseDir, outputDir, env, signal, runImpl }) {
   if (!runImpl) {
     const stdout = await runSourceBuildCommand({ repoDir, scriptPath: fileURLToPath(import.meta.url),
@@ -493,7 +532,7 @@ async function exportSourceWebUiOnce({ repoDir, baseDir, outputDir, env, signal,
   return built;
 }
 
-async function consumeSourceWebUiInputs({ repoDir, baseDir, outputDir, env, signal, runImpl, revision, tree, installPins: sharedPins }) {
+async function consumeSourceWebUiInputs({ repoDir, baseDir, outputDir, env, signal, runImpl, revision, tree, installPins: sharedPins, functionalQa }) {
   const installPins = sharedPins ?? [];
   try {
   const dependencyRootDir = tree?.dir ?? (revision ? await resolveRevisionDependencyRoot({ pins: installPins, repoDir,
@@ -501,7 +540,7 @@ async function consumeSourceWebUiInputs({ repoDir, baseDir, outputDir, env, sign
     treesRoot: sourceRevisionTreesRoot(dirname(baseDir)), env, signal }) : repoDir);
   const consume = (env, publication) => withSourceWebUiInputs({ repoDir, baseDir, env, signal, revision, tree, dependencyRootDir }, async ({ captured, inventoryPath, uiProjectDir }) => {
     const built = await exportCapturedSourceWebUiInputs({ repoDir: captured.dependencyRootDir ?? dependencyRootDir, baseDir, outputDir,
-      inventoryPath, uiProjectDir, env, signal, runImpl }).catch(error => {
+      inventoryPath, uiProjectDir, env, signal, runImpl, functionalQa }).catch(error => {
         removeOwnedDirectorySync(resolve(outputDir, 'web'));
         throw error;
       });
@@ -569,7 +608,14 @@ export async function withSourceWebUiInputs({ repoDir, baseDir, env = process.en
     signal, errorLabel: 'source-web capture lock' });
 }
 
-async function exportCapturedSourceWebUiInputs({ repoDir, baseDir, outputDir, inventoryPath, uiProjectDir, env, signal, runImpl }) {
+async function finishSourceWebPayload(uiDir, functionalQa) {
+  await assertWebArtifactPayload({ payloadDir: uiDir, entrypoint: 'index.html' });
+  const started = performance.now();
+  if (!functionalQa) await precompressUiWebAssets({ dir: uiDir });
+  console.log(`[source-ui] phase=web-precompression status=${functionalQa ? 'skipped' : 'completed'} elapsedMs=${Math.round(performance.now() - started)}`);
+}
+
+async function exportCapturedSourceWebUiInputs({ repoDir, baseDir, outputDir, inventoryPath, uiProjectDir, env, signal, runImpl, functionalQa }) {
   const { resolveExpoBin, prepareExpoCommandEnv } = await import('../utils/expo/command.mjs');
   const { env: isolatedEnv } = await prepareExpoCommandEnv({
     baseDir, kind: 'source-web-export', projectDir: join(repoDir, 'apps/ui'),
@@ -601,8 +647,7 @@ async function exportCapturedSourceWebUiInputs({ repoDir, baseDir, outputDir, in
       const { default: { stageWebVadAssets } } = await import(pathToFileURL(join(uiProjectDir, 'tools/voice/webVadAssets.cjs')).href);
       await stageWebVadAssets({ outputRoot: uiDir });
     }
-    await assertWebArtifactPayload({ payloadDir: uiDir, entrypoint: 'index.html' });
-    await precompressUiWebAssets({ dir: uiDir });
+    await finishSourceWebPayload(uiDir, functionalQa);
     console.log(`[source-ui] phase=web-export elapsedMs=${Math.round(performance.now() - exportStartedAt)}`);
     return { uiDir, entrypoint: 'index.html', runtimeMode: 'source' };
   } finally {

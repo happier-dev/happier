@@ -51,13 +51,14 @@ test('temporary Stack reports typed export refusal and candidate admission throu
   const refusal = JSON.parse(await readFile(join(stackBaseDir, 'source-runtime/reload.json'), 'utf8'));
   assert.equal(refusal.code, 'source_ui_export_not_named_cut');
   const admitted = await prepareSourceRuntimeReload({ ...options,
-    args: [...options.args, '--ui-export-candidate=approved owner-boundary smoke'] });
+    args: [...options.args, '--ui-export-candidate=approved owner-boundary smoke', '--ui-export-functional-qa'] });
   assert.equal(admitted.ui, null);
   const { readdir } = await import('node:fs/promises');
   const logs = await Promise.all((await readdir(join(stackBaseDir, 'logs'))).map(file => readFile(join(stackBaseDir, 'logs', file), 'utf8')));
   const event = logs.join('\n').split('\n').filter(line => line.startsWith('{')).map(line => JSON.parse(line))
     .find(value => value.event === 'ui_export_candidate');
   assert.equal(event.reason, 'approved owner-boundary smoke');
+  assert.equal(event.functionalQa, true);
   assert.match(event.revision, /^[a-f0-9]{40}$/);
   assert.ok(event.requester);
   const admission = await qa.admitQaUiExport({ repoDir, revision: { revision: event.revision },

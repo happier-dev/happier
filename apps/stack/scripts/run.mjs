@@ -261,6 +261,7 @@ async function main() {
   let sourceUi = sourceSnapshot ? resolveSourceQaUiMode({ uiMode: kv.get('--ui') ?? (flags.has('--ui') ? '' : undefined),
     noUi: flags.has('--no-ui'), consumerStackName: autostart.stackName,
     producerStackName: process.env.HAPPIER_STACK_EXPO_SOURCE_STACK }) : null;
+  let functionalWebRevision;
   if (sourceUi === 'export' && !reuseSourceRuntime && !json) {
     const { admitQaUiExport } = await import('./stack/qa_green.mjs');
     const { resolveSourceRevisionIdentity, parseSourceOverlayPaths } = await import('./build/source_revision.mjs');
@@ -268,7 +269,9 @@ async function main() {
     const revision = await resolveSourceRevisionIdentity({ repoDir, rev: kv.get('--rev') || 'HEAD',
       overlay: parseSourceOverlayPaths(kv.get('--overlay') ?? process.env.HAPPIER_STACK_SOURCE_OVERLAY ?? '') });
     // The existing Stack process tee retains candidate diagnostics from stdout.
-    await admitQaUiExport({ repoDir, revision, candidateReason: kv.get('--ui-export-candidate'), env: process.env });
+    const admitted = await admitQaUiExport({ repoDir, revision, candidateReason: kv.get('--ui-export-candidate'),
+      functionalQa: flags.has('--ui-export-functional-qa'), env: process.env });
+    if (admitted.functionalQa) functionalWebRevision = revision;
   }
   if (sourceSnapshot && controlledPlacement?.target) {
     await runControlledRemoteStack({ rootDir, argv, flags, json, autostart, runtimeSnapshot: null,
@@ -375,7 +378,9 @@ async function main() {
         const { prepareSourceQaWebUi, publishSourceWebUi } = await import('./build/build_source_web_ui.mjs');
         const { mode, built } = await prepareSourceQaWebUi({ mode: sourceUi, repoDir, baseDir: sourceRoot,
           stackBaseDir: autostart.baseDir, pending: pendingSourceStart, env: process.env,
-          signal: pendingSourceStart?.signal, sourceCapturedAfter: kv.get('--source-after') });
+          signal: pendingSourceStart?.signal, sourceCapturedAfter: kv.get('--source-after'),
+          functionalQa: Boolean(functionalWebRevision), revision: functionalWebRevision,
+          sourceRevision: functionalWebRevision && { overlay: Object.keys(functionalWebRevision.overlay) } });
         sourceUi = mode;
         if (built) sourceUiLaunch = await publishSourceWebUi({ built, uiDir: join(sourceRoot, 'ui'), pending: pendingSourceStart });
       }

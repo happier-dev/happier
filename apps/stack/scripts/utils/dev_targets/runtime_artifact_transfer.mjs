@@ -25,7 +25,7 @@ export async function transferRuntimeFile({ target, direction, localPath, remote
 /** Controller relay: the canonical nl3 publication, never a new export job.
  * Both endpoints use the source-web publication owner; SSH only moves bytes. */
 export async function reuseSourceWebPublicationFromTarget({ sourceTarget, destinationTarget, repoDir,
-  producerStackBaseDir, producerStackName, revision, buildOnSource, controlPreparation, env = process.env, signal, logger = console },
+  producerStackBaseDir, producerStackName, revision, functionalQa, buildOnSource, controlPreparation, env = process.env, signal, logger = console },
   { transferFile = transferRuntimeFile, runCommand } = {}) {
   if (!revision) return false;
   const { resolveRemoteStackStatePaths } = await import('./remote_commands.mjs');
@@ -51,10 +51,10 @@ export async function reuseSourceWebPublicationFromTarget({ sourceTarget, destin
   if (destinationTarget) {
     const destination = paths(destinationTarget);
     if (succeeded(await execute(destinationTarget, 'has', { repoDir: destinationTarget.repoDir,
-      stackBaseDir: destination.stackBaseDir, revision }))) return true;
+      stackBaseDir: destination.stackBaseDir, revision, functionalQa }))) return true;
   } else {
     const { hasSourceWebPublication } = await import('../../build/source_web_transfer.mjs');
-    if (await hasSourceWebPublication({ repoDir, stackBaseDir: producerStackBaseDir, revision, env, signal })) return true;
+    if (await hasSourceWebPublication({ repoDir, stackBaseDir: producerStackBaseDir, revision, functionalQa, env, signal })) return true;
   }
   if (!sourceTarget || sourceTarget.name === destinationTarget?.name) return false;
   const source = paths(sourceTarget);
@@ -66,7 +66,7 @@ export async function reuseSourceWebPublicationFromTarget({ sourceTarget, destin
   let step = 'pack';
   try {
     const pack = () => execute(sourceTarget, 'pack', { repoDir: sourceTarget.repoDir,
-      stackBaseDir: source.stackBaseDir, revision, archivePath: remoteArchive });
+      stackBaseDir: source.stackBaseDir, revision, functionalQa, archivePath: remoteArchive });
     let packed = await pack();
     const missing = result => result.code === 0 && String(result.stdout ?? result.out ?? '').split('\n')
       .includes('HSTACK_SOURCE_WEB_TRANSFER {"ok":false}');
@@ -97,7 +97,7 @@ export async function reuseSourceWebPublicationFromTarget({ sourceTarget, destin
       await transferFile({ target: destinationTarget, direction: 'upload', localPath, remotePath: destinationArchive, signal });
       step = 'import';
       const result = await execute(destinationTarget, 'import', { repoDir: destinationTarget.repoDir,
-        stackBaseDir: destination.stackBaseDir, revision, archivePath: destinationArchive });
+        stackBaseDir: destination.stackBaseDir, revision, functionalQa, archivePath: destinationArchive });
       if (!succeeded(result)) throw Object.assign(new Error('transferred publication rejected'), {
         exitCode: result.code, stderrTail: result.err ?? result.stderr,
       });
@@ -105,7 +105,7 @@ export async function reuseSourceWebPublicationFromTarget({ sourceTarget, destin
     } else {
       step = 'import';
       const { importSourceWebPublication } = await import('../../build/source_web_transfer.mjs');
-      imported = await importSourceWebPublication({ repoDir, stackBaseDir: producerStackBaseDir, revision, archivePath: localPath, env, signal });
+      imported = await importSourceWebPublication({ repoDir, stackBaseDir: producerStackBaseDir, revision, functionalQa, archivePath: localPath, env, signal });
     }
     if (!imported) throw new Error('transferred publication rejected');
     logger.error(`[source-ui] nl3 publication imported rev=${revision.revision} host=${destinationTarget?.name ?? 'local'}`);

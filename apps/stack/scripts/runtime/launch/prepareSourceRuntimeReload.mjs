@@ -180,7 +180,7 @@ export async function prepareSourceRuntimeReload({ stackName, stackBaseDir, repo
     }
     if (uiMode === 'export' && !uiExportAdmission) {
       uiExportAdmission = await admitQaUiExport({ repoDir, revision: selectedRevision,
-        candidateReason: kv.get('--ui-export-candidate'), env, log });
+        candidateReason: kv.get('--ui-export-candidate'), functionalQa: flags.has('--ui-export-functional-qa'), env, log });
     }
     // Activation starts this live launcher after incumbent retirement. Exercise
     // its real load now, while refusal can still preserve the incumbent.
@@ -267,7 +267,7 @@ export async function prepareSourceRuntimeReload({ stackName, stackBaseDir, repo
           const sourceTarget = placement.config.targets.find(target => target.name === 'nl3');
           await reuseSourceWebPublicationFromTarget({ sourceTarget,
             destinationTarget: placement.target, repoDir, producerStackBaseDir: placement.authority.producerStackBaseDir,
-            producerStackName: placement.authority.producerStackName, revision: webRevision, controlPreparation,
+            producerStackName: placement.authority.producerStackName, revision: webRevision, functionalQa: uiExportAdmission?.functionalQa, controlPreparation,
             env, signal: pending.signal, logger,
             buildOnSource: webRevision.overlayDigest ? undefined : async () => {
               const { readSourceWebRevisionInputDigest } = await import('../../build/build_source_web_ui.mjs');
@@ -278,7 +278,7 @@ export async function prepareSourceRuntimeReload({ stackName, stackBaseDir, repo
               await prepareSourceRuntimeProducerOnTarget({ target: sourceTarget, repoDir,
                 producerStackBaseDir: placement.authority.producerStackBaseDir, producerStackName: placement.authority.producerStackName,
                 components: [], sourceRevisionDescriptorPath: descriptorPath, controlPreparation,
-                web: { revision: webRevision.revision,
+                web: { revision: webRevision.revision, functionalQa: uiExportAdmission?.functionalQa,
                   uiInputDigest: await readSourceWebRevisionInputDigest({ repoDir, revision: webRevision.revision }) },
                 env, signal: pending.signal, logger });
             } });
@@ -323,7 +323,7 @@ export async function prepareSourceRuntimeReload({ stackName, stackBaseDir, repo
       // On a source tree it is built from that server tree, never the moving checkout.
       const serverTree = sourceTree ? components.server : null;
       const ui = components.server ? (await prepareSourceQaWebUi({ mode: uiMode, repoDir, baseDir: sourceRoot,
-        stackBaseDir, pending, retainsSelection: true, env, signal: pending.signal, sourceCapturedAfter,
+        stackBaseDir, pending, retainsSelection: true, env, signal: pending.signal, sourceCapturedAfter, functionalQa: uiExportAdmission?.functionalQa,
         sourceRevision: serverTree ? { ...sourceRevision, treeDir: serverTree.sourceTree.dir } : sourceRevision,
         requireLastGreen: sourceCapturedAfter == null,
         revision: serverTree ? { revision: serverTree.sourceCapture.revision, overlayDigest: serverTree.sourceCapture.overlayDigest ?? null }

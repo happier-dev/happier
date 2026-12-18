@@ -644,24 +644,44 @@ await writeFile(join(web,'app.js'),await readFile(join(process.cwd(),'sources/ap
   // `--ui=export` on a QA Stack whose revision the producer has not exported yet
   // (Usage r182, servers-deploy #167, 2026-11-16) requests that revision's
   // producer-owned export once; later Stacks on the revision adopt it.
-  await writeFile(uiInput, 'export const admissionInput = "requested-before-publication";');
+  const requestedBytes = 'export const admissionInput = "requested-before-publication";\n' + '// compressible QA fixture\n'.repeat(300);
+  await writeFile(uiInput, requestedBytes);
   const requested = commit('ui change the producer has not reached');
-  const requestExport = async () => {
+  const requestExport = async (functionalQa = false) => {
     const stackBaseDir = fixture.path(`stacks/consumer-${pendings.length}`);
     const pending = await beginPendingSourceStart({ stackBaseDir });
     pendings.push(pending);
-    return await exportShared({ repoDir, stackBaseDir, pending, reuseOnly: false, signal: cancellation.signal,
+    return await exportShared({ repoDir, stackBaseDir, pending, reuseOnly: false, functionalQa, signal: cancellation.signal,
       baseDir: fixture.path(`consumer-state-${pendings.length}`), revision: { revision: requested, overlayDigest: null },
       env: { ...env, HAPPIER_STACK_STACK: `consumer-${pendings.length}` } });
   };
-  const exported = await requestExport();
-  assert.match(await readFile(join(exported.uiDir, 'app.js'), 'utf8'), /requested-before-publication/);
-  assert.equal(await exports(), 3, 'an explicit request exports its revision once');
+  const exported = await requestExport(true);
+  assert.equal(await readFile(join(exported.uiDir, 'app.js'), 'utf8'), requestedBytes);
+  await assert.rejects(access(join(exported.uiDir, 'app.js.br')), { code: 'ENOENT' });
+  await assert.rejects(access(join(exported.uiDir, 'app.js.gz')), { code: 'ENOENT' });
+  assert.equal(await exports(), 3, 'a functional request exports its revision once');
   assert.equal(JSON.parse(await readFile(counter, 'utf8')).at(-1).stack, 'producer', 'the export runs as the repository producer');
-  assert.equal((await requestExport()).uiDir, exported.uiDir, 'a second explicit request adopts it');
-  assert.equal((await adopt(requested)).uiDir, exported.uiDir, 'default Stacks on that revision adopt it');
-  assert.equal((await publish(requested)).exported, false, 'the producer does not export that revision again');
-  assert.equal(await exports(), 3);
+  assert.equal((await requestExport(true)).uiDir, exported.uiDir, 'a second functional request adopts it');
+  assert.equal(await adopt(requested), null, 'the general-purpose serving lookup needs the compressed output');
+  const { hasSourceWebPublication, importSourceWebPublication, packSourceWebPublication } = await import('./source_web_transfer.mjs');
+  const transfer = { repoDir, stackBaseDir: producerBaseDir, revision: { revision: requested, overlayDigest: null },
+    archivePath: fixture.path('functional-web.tar'), env, signal: cancellation.signal };
+  assert.equal(await packSourceWebPublication(transfer), false, 'the general-purpose relay cannot pack a functional publication');
+  assert.equal(await packSourceWebPublication({ ...transfer, functionalQa: true }), true);
+  const destination = { ...transfer, stackBaseDir: fixture.path('destination/stacks/producer') };
+  assert.equal(await importSourceWebPublication(destination), false, 'the general-purpose relay cannot import a functional archive');
+  assert.equal(await importSourceWebPublication({ ...destination, functionalQa: true }), true);
+  assert.equal(await hasSourceWebPublication(destination), false);
+  assert.equal(await hasSourceWebPublication({ ...destination, functionalQa: true }), true);
+
+  const compressed = await publish(requested);
+  assert.equal(compressed.exported, true);
+  assert.equal(brotliDecompressSync(await readFile(join(compressed.built.uiDir, 'app.js.br'))).toString(), requestedBytes);
+  assert.equal(gunzipSync(await readFile(join(compressed.built.uiDir, 'app.js.gz'))).toString(), requestedBytes);
+  assert.equal((await adopt(requested)).uiDir, compressed.built.uiDir);
+  assert.equal((await requestExport(true)).uiDir, compressed.built.uiDir, 'a functional request can adopt the completed general-purpose output');
+  await assert.rejects(access(join(exported.uiDir, 'app.js.br')), { code: 'ENOENT' });
+  assert.equal(await exports(), 3, 'adding sidecars to a published revision does not run Metro again');
   // A QA Stack on a source tree requests its revision's export. The request carries
   // the revision description made before the admission wait, and the checkout keeps
   // moving (commits and edits) during that wait (INFRA-RESPONDER-3, 2026-11-16 19:20Z:
