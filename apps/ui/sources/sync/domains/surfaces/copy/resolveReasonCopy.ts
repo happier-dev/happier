@@ -417,6 +417,7 @@ const WIDGET_KEYS = {
     widget_definition_unavailable: 'projects.widgets.definitionUnavailable',
     widget_definition_account_mismatch: 'projects.widgets.definitionUnavailable',
     widget_definition_owner_only: 'projects.widgets.definitionOwnerOnly',
+    widget_definition_not_found: 'projects.widgets.definitionUnavailable',
 } as const;
 
 /**

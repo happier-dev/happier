@@ -130,7 +130,7 @@ function UnavailableWidgetFact(props: Readonly<{
     testID: string;
     kind: 'definition' | 'plugin';
     title: string;
-    reason: string;
+    reason?: string;
     diagnosticCode: string | null;
     action?: SurfaceStateAction;
 }>): React.ReactElement {
@@ -189,8 +189,10 @@ export function UnavailableInstalledWidget(props: Readonly<{
         reasonKind: props.reasonKind,
         reasonCode: props.unresolved.reasonCode,
     });
+    const reasonCode = props.unresolved.reasonCode;
+    const definitionReadUnavailable = reasonCode === 'widget_definition_not_found' || reasonCode === 'artifact_access_forbidden';
     const definitionFact = props.reasonKind === 'widget' && props.unresolved.state === 'unavailable'
-        && DEFINITION_FACT_CODES.has(props.unresolved.reasonCode ?? '');
+        && (definitionReadUnavailable || DEFINITION_FACT_CODES.has(reasonCode ?? ''));
     useWidgetManagementCommand(props.unresolved.state === 'unavailable' && !definitionFact ? props.onManagePlugin : undefined, props.testID);
     // Only `loading` and `unavailable` reach this component, and both produce a
     // replacement card. The fallback keeps a truthful state on screen rather
@@ -205,10 +207,14 @@ export function UnavailableInstalledWidget(props: Readonly<{
         );
     }
     if (definitionFact) {
-        const ownerOnly = props.unresolved.reasonCode === 'widget_definition_owner_only';
-        return <UnavailableDefinitionFact testID={props.testID} title={t('projects.widgets.definitionUnavailable')}
+        const title = t('projects.widgets.definitionUnavailable');
+        if (definitionReadUnavailable) {
+            return <UnavailableWidgetFact testID={props.testID} kind="definition" title={title}
+                diagnosticCode={presentation.diagnosticCode} />;
+        }
+        return <UnavailableDefinitionFact testID={props.testID} title={title}
             diagnosticCode={presentation.diagnosticCode} owner={props.definitionOwner}
-            reason={ownerOnly ? presentation.card?.title : undefined} />;
+            reason={reasonCode === 'widget_definition_owner_only' ? presentation.card?.title : undefined} />;
     }
     const card = presentation.card ?? Object.freeze({
         kind: 'unavailable' as const,

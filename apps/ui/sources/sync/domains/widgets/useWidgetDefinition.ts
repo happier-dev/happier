@@ -7,6 +7,7 @@ import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { readWidgetDefinitionArtifactV1 } from '@happier-dev/protocol/widgets/widgetDefinitionArtifactV1';
 import { useArtifactBody } from '@/components/artifacts/useArtifactBody';
+import { HappyError } from '@/utils/errors/errors';
 
 /** The row a page of another Home already opened for a saved widget. That Home's Account is the surface's `accountLifetime`. */
 export type AddressedWidgetDefinition = Readonly<{ artifact: DecryptedArtifact }>;
@@ -22,8 +23,9 @@ export function useWidgetDefinition(scope: WidgetSurfaceRefV1, reference: Widget
     const viewer = lifetime?.scope ?? null;
     const artifactId = reference.kind === 'artifact' ? reference.artifactId : '';
     const stored = useArtifact(artifactId);
-    const current = enabled && !!lifetime?.isCurrent() && !!viewer && areServerProfileIdentifiersEquivalent(viewer.serverId, scope.serverId)
-        && (viewer.accountId === scope.accountId || reference.kind === 'inline' && areServerAccountScopesEqual(viewer, admittedViewer));
+    const currentHome = enabled && !!lifetime?.isCurrent() && !!viewer && areServerProfileIdentifiersEquivalent(viewer.serverId, scope.serverId);
+    // The host identifies the viewer. The exact Artifact read decides which saved definitions they can open.
+    const current = currentHome && (viewer.accountId === scope.accountId || areServerAccountScopesEqual(viewer, admittedViewer));
     // A surface of another Home reads the row through that Home's Account; this device's store holds the current Home's rows.
     const otherHome = !addressed && !!accountLifetime && !areServerAccountScopesEqual(accountLifetime.scope, activeLifetime?.scope);
     const reads = !addressed && current && !!artifactId;
@@ -35,28 +37,24 @@ export function useWidgetDefinition(scope: WidgetSurfaceRefV1, reference: Widget
     const artifact = addressed ? addressed.artifact : otherHome ? body.result?.artifact ?? null : stored;
     const opened = React.useMemo<MountedWidgetDefinitionV1>(() => {
         if (body.state === 'missing') return { definition: null, state: 'unavailable', reasonCode: 'widget_definition_not_found' };
-        if (!artifact) return { definition: null, state: body.state === 'failed' ? 'unavailable' : 'loading',
-            ...(body.state === 'failed' ? { reasonCode: 'widget_definition_unavailable' } : {}) };
-        if (!artifact.ownerAccountId || artifact.access === undefined) return { definition: null, state: body.state === 'failed' ? 'unavailable' : 'loading',
-            ...(body.state === 'failed' ? { reasonCode: 'widget_definition_unavailable' } : {}) };
+        if (body.state === 'failed') return { definition: null, state: 'unavailable',
+            reasonCode: body.failure instanceof HappyError ? body.failure.code ?? 'widget_definition_unavailable' : 'widget_definition_unavailable' };
+        if (!artifact?.ownerAccountId || artifact.access === undefined) return { definition: null, state: 'loading' };
         if (artifact.id !== artifactId || artifact.ownerAccountId !== scope.accountId)
             return { definition: null, state: 'unavailable', reasonCode: 'widget_definition_account_mismatch' };
         if (!artifact.isDecrypted || !artifact.rawHeader || artifact.body === null
             || artifact.body !== undefined && typeof artifact.body !== 'string')
             return { definition: null, state: 'unavailable', reasonCode: 'widget_definition_unavailable' };
-        if (artifact.body === undefined) return { definition: null, state: body.state === 'failed' ? 'unavailable' : 'loading',
-            ...(body.state === 'failed' ? { reasonCode: 'widget_definition_unavailable' } : {}) };
+        if (artifact.body === undefined) return { definition: null, state: 'loading' };
         try {
             return { definition: readWidgetDefinitionArtifactV1({ artifactId, header: artifact.rawHeader, body: artifact.body }), state: 'available', artifact };
         } catch {
             return { definition: null, state: 'unavailable', reasonCode: 'widget_definition_unavailable' };
         }
-    }, [artifact, artifactId, scope.accountId, body.state]);
+    }, [artifact, artifactId, scope.accountId, body.state, body.failure]);
     if (!current) {
-        // A saved widget opens only for its owner. Sharing its Artifact does not admit a guest
-        // to open it on a live surface.
-        const privateToOwner = enabled && reference.kind === 'artifact' && !!lifetime?.isCurrent() && !!viewer
-            && areServerProfileIdentifiersEquivalent(viewer.serverId, scope.serverId) && viewer.accountId !== scope.accountId;
+        // A foreign surface without viewer admission cannot start an exact definition read.
+        const privateToOwner = currentHome && reference.kind === 'artifact';
         return { definition: null, state: 'unavailable', reasonCode: privateToOwner ? 'widget_definition_owner_only' : 'widget_scope_unavailable' };
     }
     if (reference.kind === 'inline') return { definition: reference.definition, state: 'available' };

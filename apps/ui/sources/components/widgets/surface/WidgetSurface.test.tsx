@@ -59,6 +59,10 @@ import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAc
 import { useWidgetFrameTitle } from '@/components/widgets/frame/widgetFrameTitle';
 import { AppShellPluginUiProjectionValueProvider } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
+import { ArtifactReadBatchHttpInputV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { createArtifactReadBatchHttpResponse } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { useWidgetDefinition } from '@/sync/domains/widgets/useWidgetDefinition';
+import { parseToken } from '@/utils/auth/parseToken';
 
 // Statically imported surface consumers reach Sync; install its external Socket boundary before that graph loads.
 vi.mock('socket.io-client', async importOriginal =>
@@ -170,9 +174,7 @@ it('explains another Account\u2019s saved definition as a neutral durable fact w
     try {
         const cards = screen.tree.root.findAllByType(SurfaceStateCard);
         expect(cards).toHaveLength(1);
-        // The mounted viewer is on the owner's Home and cannot open the saved widget from a shared layout.
-        expect(cards[0]!.props).toMatchObject({ kind: 'unavailable', replacesContent: true, title: t('projects.widgets.definitionUnavailable'),
-            reason: 'Only its owner can open this widget.' });
+        expect(cards[0]!.props).toMatchObject({ kind: 'unavailable', replacesContent: true, diagnosticCode: 'widget_definition_not_found' });
         await screen.pressByTestIdAsync('private-definition-about');
         expect(about).toHaveBeenCalledTimes(1);
     } finally { await screen.unmount(); await connection.dispose(); }
@@ -205,6 +207,53 @@ it('mounts the exact installed app widget from a multi-machine Home union and re
         expect(screen.tree.root.findAllByProps({ testID: 'latest-admitted-reference' })).toHaveLength(0);
         expect(http.writes).toEqual([]);
     } finally { await screen.unmount(); if (!disconnected) await connection.dispose(); }
+});
+
+it.each([
+    { accountId: 'owner', mayRead: true },
+    { accountId: 'viewer', mayRead: true },
+    { accountId: 'board-only-viewer', mayRead: false },
+])('opens the exact saved definition only with an Artifact grant for $accountId', async ({ accountId, mayRead }) => {
+    const saved = WidgetDefinitionV1Schema.parse({ v: 1, id: 'shared-definition', name: 'Board marks',
+        sizeDeclaration: { sizes: ['medium'], defaultSize: 'medium' }, inputs: { fields: [] },
+        inputSchema: { type: 'object', additionalProperties: false }, provenance: { source: { kind: 'authored' } },
+        body: { kind: 'declarative', document: { version: 1, root: { kind: 'text', text: 'Granted by the owner' } } } });
+    const owner = 'owner';
+    const definition = createLayoutArtifactHttpBoundary(owner, { artifactId: saved.id, kind: 'widget-definition.v1',
+        defaultLayout: saved, parseLayout: WidgetDefinitionV1Schema.parse, buildHeader: buildWidgetDefinitionArtifactHeaderV1 });
+    definition.seed(saved);
+    const home = createHomeHubArtifactHttpBoundary(accountId, undefined, { sessionList: () => [] });
+    const callers = new Set<string>();
+    const connection = await restoreServerAccountForTest({ serverUrl: `https://shared-definition-${accountId}.test`, accountId, request: (url, init) => {
+        const path = new URL(String(url)).pathname;
+        const batch = path === '/v1/artifacts/read'
+            ? ArtifactReadBatchHttpInputV1Schema.parse(JSON.parse(String(init?.body))) : null;
+        if (path !== `/v1/artifacts/${saved.id}` && !batch?.artifactIds.includes(saved.id)) return home.request(url, init);
+
+        const headers = init?.headers;
+        const authorization = headers && 'get' in headers && typeof headers.get === 'function'
+            ? headers.get('authorization') : new Headers(headers).get('authorization');
+        const caller = authorization?.startsWith('Bearer ') ? parseToken(authorization.slice(7)) : 'unsigned';
+        callers.add(caller);
+        // The Home conceals a saved Artifact without a grant on both exact transports.
+        if (caller !== owner && caller !== 'viewer') {
+            if (batch) return Promise.resolve(createArtifactReadBatchHttpResponse(batch,
+                artifactId => ({ artifactId, ok: false, error: 'artifact_not_found', status: 404, retryable: false })));
+            return Promise.resolve(Response.json({ error: 'Artifact not found' }, { status: 404 }));
+        }
+        definition.setCallerAccess(caller === owner ? 'owner' : 'view');
+        return definition.request(url, init);
+    } });
+    const viewer = getActiveServerAccountScope()!;
+    const scope = { serverId: viewer.serverId, accountId: owner, owner: { kind: 'workBoard' as const, boardId: 'shared-board' } };
+    const hook = await renderHook(() => useWidgetDefinition(scope, { kind: 'artifact', artifactId: saved.id }, true,
+        accountId === owner ? undefined : viewer));
+    try {
+        await vi.waitFor(() => expect(hook.getCurrent().state).not.toBe('loading'));
+        if (mayRead) expect(hook.getCurrent()).toMatchObject({ state: 'available', definition: saved });
+        else expect(hook.getCurrent()).toEqual({ state: 'unavailable', definition: null, reasonCode: 'widget_definition_not_found' });
+        expect(callers).toEqual(new Set([accountId]));
+    } finally { await hook.unmount(); await connection.dispose(); }
 });
 
 it('renders an exact saved definition while unrelated layout reads remain pending', async () => {
