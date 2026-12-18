@@ -27,7 +27,7 @@ import { getServerComponentName } from '../../utils/server/server.mjs';
 import { resolveDevServerConnection } from '../../utils/dev/resolveDevServerConnection.mjs';
 import { resolveStackServerEndpoint } from '../../utils/server/urls.mjs';
 import { emitSourceReloadRefusal, formatSourceReloadRefusal, recordSourceReloadRefusal } from '../shared/source_reload_refusal.mjs';
-import { preflightSourceRuntimeMigrations } from './preflightSourceRuntimeMigrations.mjs';
+import { preflightSourceRuntimeMigrations, sourceRuntimeMigrationEnv, usesSharedDatabase } from './preflightSourceRuntimeMigrations.mjs';
 import { resolveRevisionDependencyRoot } from '../../build/source_revision_install.mjs';
 import { recordSourceSelectionRollback } from '../shared/source_selection_rollback.mjs';
 import { emitSourceRuntimeSourceTimes, formatSourceRuntimeSourceTimes } from '../shared/source_bundle_record.mjs';
@@ -50,8 +50,11 @@ export async function withHostStackDatabaseConnection({ stackBaseDir, env }) {
 
 /** A first placed start retains no Stack yet; its server start preflights after
  * target initialization writes the host env. Shared consumers check the ledger without deploying. */
-export function shouldPreflightRetainedDatabase({ server, retainedHostStack = true }) {
-  return Boolean(server) && retainedHostStack;
+export function retainedDatabasePreflightPhase({ server, env, currentServerDir, retainedHostStack = true }) {
+  if (!server || !retainedHostStack) return null;
+  // Only a read-only ledger check may precede the replacement smoke.
+  const shared = usesSharedDatabase(sourceRuntimeMigrationEnv({ server, env, currentServerDir }));
+  return shared ? 'before' : 'after';
 }
 
 /** Normalize once at the reload boundary, before dispatch to execution hosts. */
@@ -336,6 +339,14 @@ export async function prepareSourceRuntimeReload({ stackName, stackBaseDir, repo
       const uiSelection = ui ?? (components.server && uiMode === 'auto' ? null : undefined);
       const retainedControl = stackControl && Object.keys(components).length
         ? await retainPlacedStackControl({ stackBaseDir, stackControl, pending }) : undefined;
+      const migration = { server: components.server, env: serverEnv, stackBaseDir,
+        currentServerDir: join(repoDir, 'apps/server'), signal: pending.signal };
+      const preflightPhase = retainedDatabasePreflightPhase({ ...migration, retainedHostStack });
+      const preflight = async () => {
+        await preflightSourceRuntimeMigrations(migration);
+        finishPhase('retained-db-preflight');
+      };
+      if (preflightPhase === 'before') await preflight();
       const check = () => admitSourceRuntimeReload({ stackBaseDir, components, ui: uiSelection, pending, stackControl: retainedControl,
         env: { ...serverEnv, HAPPIER_STACK_REPO_DIR: repoDir }, logger });
       let admitted;
@@ -349,11 +360,7 @@ export async function prepareSourceRuntimeReload({ stackName, stackBaseDir, repo
         admitted = await check();
       }
       finishPhase('replacement-checks');
-      if (shouldPreflightRetainedDatabase({ server: components.server, retainedHostStack })) {
-        await preflightSourceRuntimeMigrations({ server: components.server, env: serverEnv, stackBaseDir,
-          currentServerDir: join(repoDir, 'apps/server'), signal: pending.signal });
-        finishPhase('retained-db-preflight');
-      }
+      if (preflightPhase === 'after') await preflight();
       const sourceCaptures = { ...remote?.sourceCaptures, ...Object.fromEntries(Object.entries(components)
         .map(([component, built]) => [component, built.sourceCapture ?? null])) };
       if (ui) sourceCaptures.ui = ui.sourceCapture ?? null;

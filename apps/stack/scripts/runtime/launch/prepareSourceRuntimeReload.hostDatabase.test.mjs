@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { shouldPreflightRetainedDatabase, withHostStackDatabaseConnection } from './prepareSourceRuntimeReload.mjs';
+import { retainedDatabasePreflightPhase, withHostStackDatabaseConnection } from './prepareSourceRuntimeReload.mjs';
 import { applyRuntimeServerDatabaseEnv } from '../../utils/server/apply_runtime_server_database_env.mjs';
 
 const POSTGRES_URL = 'postgresql://qa:secret@127.0.0.1:55432/happier';
@@ -76,8 +76,11 @@ test('an explicit worker connection wins, and a host without a retained file is 
 // host env after preparation, and the server start preflights against it then.
 test('the reload worker preflights a retained database only when the host retains a Stack', () => {
   const server = { serverComponent: 'happier-server-light', dbProvider: 'postgres' };
-  assert.equal(shouldPreflightRetainedDatabase({ server, env: {}, retainedHostStack: true }), true);
-  assert.equal(shouldPreflightRetainedDatabase({ server, env: {}, retainedHostStack: false }), false);
-  assert.equal(shouldPreflightRetainedDatabase({ server, env: { HAPPIER_STACK_SHARED_DB_SOURCE_STACK: 'repo-dev' }, retainedHostStack: true }), true);
-  assert.equal(shouldPreflightRetainedDatabase({ server: null, env: {}, retainedHostStack: true }), false);
+  const shared = { HAPPIER_STACK_SHARED_DB_SOURCE_STACK: 'repo-dev' };
+  assert.equal(retainedDatabasePreflightPhase({ server, env: {} }), 'after');
+  assert.equal(retainedDatabasePreflightPhase({ server, env: shared }), 'before');
+  assert.equal(retainedDatabasePreflightPhase({ server, env: shared, retainedHostStack: false }), null);
+  assert.equal(retainedDatabasePreflightPhase({ server: null, env: shared }), null);
+  assert.equal(retainedDatabasePreflightPhase({ server: { ...server, env: { HAPPIER_STACK_SHARED_DB_SOURCE_STACK: '' } },
+    env: shared }), 'after');
 });

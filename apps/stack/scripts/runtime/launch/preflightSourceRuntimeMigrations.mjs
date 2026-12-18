@@ -10,6 +10,14 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
+export function sourceRuntimeMigrationEnv({ server, env, currentServerDir }) {
+  return { ...env, ...(server.lastGreen && currentServerDir ? {} : server.env) };
+}
+
+export function usesSharedDatabase(env) {
+  return Boolean(String(env.HAPPIER_STACK_SHARED_DB_SOURCE_STACK ?? '').trim());
+}
+
 /** The reload owner invokes this on the server host before retiring its incumbent.
  * Shared-source environment projection disables deploy; the existing ledger owner
  * still checks every required migration before that consumer can activate. */
@@ -22,12 +30,12 @@ export async function preflightSourceRuntimeMigrations({ server, env, stackBaseD
   // An explicit dev restart can retain executable code while FINAL migrations
   // have advanced. Deploy the current checkout, never the older bundle catalog.
   const retainedRestart = server.lastGreen && currentServerDir;
-  const serverEnv = { ...env, ...(retainedRestart ? {} : server.env) };
+  const serverEnv = sourceRuntimeMigrationEnv({ server, env, currentServerDir });
   if (server.serverComponent === 'happier-server-light') {
     applyServerLightEnvDefaults({ baseEnv: serverEnv, serverEnv, baseDir: stackBaseDir });
   }
   applyRuntimeServerDatabaseEnv({ env: serverEnv, serverDir: retainedRestart ? currentServerDir : server.serverDir });
-  if (!String(serverEnv.HAPPIER_STACK_SHARED_DB_SOURCE_STACK ?? '').trim()) {
+  if (!usesSharedDatabase(serverEnv)) {
     // An explicit reload deploys its own current source before activation, even
     // when ordinary server-start auto migration is disabled.
     serverEnv.RUN_MIGRATIONS = '1';
