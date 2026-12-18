@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { expect, it } from 'vitest';
+import { expect, it, onTestFailed } from 'vitest';
 
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -22,8 +22,9 @@ import { waitFor } from '../../src/testkit/timing';
 
 const run = createRunDirs({ runLabel: 'core' });
 const nativeTurnWaitMs = 60_000;
+const journeyTimeoutMs = 480_000;
 
-it.for(['claude', 'codex'] as const)('wakes an idle %s lead once with its settled Delegate Run report', async (agentId, { onTestFailed }) => {
+async function assertIdleLeadWake(agentId: 'claude' | 'codex') {
   let checkpoint = 'start the disposable Postgres Home';
   onTestFailed(() => { console.info(`Work Loop fixture checkpoint: ${checkpoint}`); });
   const testDir = run.testDir(`work-loop-delegate-and-report-${agentId}`);
@@ -229,4 +230,10 @@ it.for(['claude', 'codex'] as const)('wakes an idle %s lead once with its settle
       throw new AggregateError(failure ? [failure, ...errors] : errors, 'Work Loop journey cleanup failed');
     }
   }
-}, 480_000);
+}
+
+it('wakes an idle claude lead once with its settled Delegate Run report', { timeout: journeyTimeoutMs },
+  () => assertIdleLeadWake('claude'));
+
+it('wakes an idle codex lead once with its settled Delegate Run report', { timeout: journeyTimeoutMs },
+  () => assertIdleLeadWake('codex'));
