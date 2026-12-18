@@ -26,12 +26,12 @@ export type ModelPreferencesActionInputById = {
                     modelId: string;
                 };
             };
+            reasoningEffort?: string | undefined;
             catalogAgentId?: string | undefined;
             builtInAgentId?: null | string | undefined;
             configuredBackendId?: null | string | undefined;
             backendLabel?: string | undefined;
             modelLabel?: string | undefined;
-            reasoningEffort?: string | undefined;
             providerDisplaySnapshot?: undefined | ActionDtoShape_a05a37902c7d74cf;
             addedAtMs?: number | undefined;
         };
