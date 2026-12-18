@@ -2580,35 +2580,31 @@ describe('workflow editor body', () => {
         await oneShared.unmount();
     });
 
-    it('keeps Undo and Redo as icon controls on a phone, their labels only as accessible names (DESIGN-6 N20)', async () => {
+    it('keeps Undo and Redo in the phone\'s "…" menu, so an edit never moves Run now out of the navigation bar', async () => {
         viewport.window = { width: 390, height: 700 };
         paneState.detailsAvailable = false;
         const harness = await loadHarness();
         const undo = vi.fn();
-        const screen = await renderBody(harness, { onRunNow: () => {}, onSave: () => {},
-            history: { undoLabel: 'Rename step', redoLabel: null, undo, redo: () => {} } });
-        const control = screen.findAll((node) => node.props?.testID === 'workflow-editor-undo' && node.props?.iconName !== undefined);
-        expect(control.length).toBeGreaterThan(0);
-        // The label is the accessible name, never visible text in the document.
-        expect(screen.getTextContent()).not.toContain('workflows.editor.undoAction');
-        await screen.pressByTestIdAsync('workflow-editor-undo');
-        expect(undo).toHaveBeenCalledTimes(1);
-    });
-
-    it('carries Undo and Redo in the phone navigation bar, never as an orphan row above the page (WAVE-ACCEPT-1117C)', async () => {
-        viewport.window = { width: 390, height: 700 };
-        paneState.detailsAvailable = false;
-        const harness = await loadHarness();
-        const undo = vi.fn();
-        const screen = await renderBody(harness, { onRunNow: () => {}, onSave: () => {},
-            history: { undoLabel: 'Rename step', redoLabel: null, undo, redo: () => {} } });
-        // The phone's pages live in the bottom bar, so with Undo and Redo moved out the row is not drawn.
-        expect(screen.findHostByTestId('workflow-editor-page-tabs')).toBeNull();
+        const listeners = new Set<() => void>();
+        const history = { undoLabel: null as string | null, redoLabel: null, undo, redo: () => {},
+            subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; } };
+        const screen = await renderBody(harness, { onRunNow: () => {}, onSave: () => {}, history });
         const { NavigationHeaderActions } = await import('@/components/ui/layout/NavigationHeaderActions');
-        const trailing = screen.findAllByType(NavigationHeaderActions).map((node) => node.props.trailing).find((node) => node != null);
-        expect(trailing).toBeDefined();
-        const bar = await renderScreen(<>{trailing}</>);
-        await bar.pressByTestIdAsync('workflow-editor-undo');
+        const bar = () => screen.findAllByType(NavigationHeaderActions).map((node) => node.props).find((props) => props.primary != null);
+        const row = (id: string) => (screen.findAll((node) => node.props?.testID === 'workflow-editor-menu' && Array.isArray(node.props?.actions))[0]!
+            .props.actions as ReadonlyArray<{ id: string; disabled?: boolean; onSelect: () => void }>).find((action) => action.id === id);
+        expect(bar()?.primary.testID).toBe('workflow-editor-run-now');
+        expect(row('undo')?.disabled).toBe(true);
+
+        history.undoLabel = 'Rename step';
+        await act(async () => { for (const listener of listeners) listener(); });
+        // Nothing joins the bar beside Run now, so it keeps its place.
+        expect(bar()?.primary.testID).toBe('workflow-editor-run-now');
+        expect(bar()?.trailing ?? null).toBeNull();
+        expect(screen.findHostByTestId('workflow-editor-page-tabs')).toBeNull();
+        expect(row('undo')?.disabled).toBe(false);
+        expect(row('redo')?.disabled).toBe(true);
+        await act(async () => row('undo')!.onSelect());
         expect(undo).toHaveBeenCalledTimes(1);
     });
 

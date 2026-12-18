@@ -797,7 +797,7 @@ export function HappierWorkMapView<TNode extends HappierWorkMapNode>(props: Happ
           presentation,
           rowWidth: frameWidth - 2 * S.besidePadding,
           frameStyle: [styles.frame, spineStyles.besideFrame, presentation.failurePath === true ? spineStyles.failureFrame : null],
-          ...(presentation.failurePath === true ? { labelColor: theme.colors.danger.foreground } : {}),
+          ...(presentation.failurePath === true ? { labelColor: theme.colors.danger.textForeground ?? theme.colors.danger.foreground } : {}),
           // Its heading leads straight into its first step (lab `.wc-grp.err`): the place to add is after each.
           children: renderSpineColumn(node.nodeId, formatHappierWorkMapNodeName(node), node.childNodeIds,
             spineMeasure!.column(node.childNodeIds), slotsFor(node, presentation), { trail: SPINE_TRAIL }),
@@ -914,7 +914,7 @@ export function HappierWorkMapView<TNode extends HappierWorkMapNode>(props: Happ
         presentation,
         rowWidth: extent.l + extent.r - 2 * S.framePadding,
         frameStyle: [styles.frame, spineStyles.frame, presentation.failurePath === true ? spineStyles.failureFrame : null],
-        ...(presentation.failurePath === true ? { labelColor: theme.colors.danger.foreground } : {}),
+        ...(presentation.failurePath === true ? { labelColor: theme.colors.danger.textForeground ?? theme.colors.danger.foreground } : {}),
         // A step's frame (a loop) holds a place before its first step; what runs after the run leads straight in.
         children: renderSpineColumn(node.nodeId, label, node.childNodeIds,
           { l: extent.l - S.framePadding, r: extent.r - S.framePadding }, slotsFor(node, presentation),

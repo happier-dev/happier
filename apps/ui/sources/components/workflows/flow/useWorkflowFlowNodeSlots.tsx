@@ -255,7 +255,7 @@ function createNodeSlots(props: FlowNodeInputs) {
             if (containerGlyph !== undefined) {
                 const failurePath = node.kind === 'stepFailure' || node.kind === 'onRunFailure';
                 leading = <Icon name={containerGlyph} size={ICON_SIZE.sm}
-                    color={failurePath ? theme.colors.state.danger.foreground : theme.colors.text.secondary} />;
+                    color={failurePath ? theme.colors.state.danger.textForeground : theme.colors.text.secondary} />;
             }
             return props.bindLeading === undefined ? leading : props.bindLeading(node, leading);
         })(),

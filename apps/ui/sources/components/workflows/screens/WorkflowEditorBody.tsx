@@ -90,7 +90,7 @@ import {
 } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { insertWorkflowStarterExample, type WorkflowEditorDraft, type WorkflowStarterExampleInsertion } from '@/sync/domains/workflows/workflowEditorDraft';
 import type { WorkflowStarterExampleSelection } from '@happier-dev/protocol/workflows/builtins/examples';
-import { useWorkflowEditorHistoryLabels, type WorkflowEditorHistoryControls } from '../editor/useWorkflowEditorHistory';
+import { useWorkflowEditorHistoryAvailability, useWorkflowEditorHistoryLabels, type WorkflowEditorHistoryControls } from '../editor/useWorkflowEditorHistory';
 import { useWorkflowEditorSelector, type WorkflowEditorDraftStore } from '../editor/workflowEditorDraftStore';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import {
@@ -783,6 +783,9 @@ function WorkflowEditorIdentity(props: Readonly<{
     const description = joinReadOnlyDescription([summary ?? undefined, ...(props.readOnlyFacts ?? [])]);
     const title = name.trim().length > 0 ? name : t('workflows.page.untitled');
     const { band, titleEditor } = props;
+    const { theme } = useUnistyles();
+    // The reason under the band starts on the name's edge: past the mark, and Back where the page has one.
+    const [bandMarkWidth, setBandMarkWidth] = React.useState(HEADER_BAND_IDENTITY_MARK_PX);
     return (
         <>
         {props.hasPageCommands ? <Stack.Screen options={props.chromeOptions} /> : null}
@@ -792,7 +795,7 @@ function WorkflowEditorIdentity(props: Readonly<{
             <PaneHeader
                 testID={props.header.testID}
                 title={title}
-                leading={<WorkflowEditorBandMark />}
+                leading={<WorkflowEditorBandMark onWidth={setBandMarkWidth} />}
                 {...(titleEditor === null ? {} : {
                     titleControl: <InlineTextField editor={{ ...titleEditor, value: name }} style={styles.bandTitleInput} restingLines={1} />,
                 })}
@@ -808,7 +811,8 @@ function WorkflowEditorIdentity(props: Readonly<{
             />
         ) : null}
         {band?.reason ? (
-            <Text testID={`${props.testIDPrefix}-save-reason`} accessibilityRole="alert" style={styles.bandReason}>{band.reason}</Text>
+            <Text testID={`${props.testIDPrefix}-save-reason`} accessibilityRole="alert"
+                style={[styles.bandReason, { paddingLeft: HEADER_BAND_HORIZONTAL_PADDING_PX + bandMarkWidth + theme.space.s8 }]}>{band.reason}</Text>
         ) : null}
         {band ? null : (
             <PageHeader
@@ -825,11 +829,11 @@ function WorkflowEditorIdentity(props: Readonly<{
 }
 
 /** The band's leading slot: Back where the page has one (no Workflows column beside it), then the workflow's mark. */
-function WorkflowEditorBandMark(): React.ReactElement {
+function WorkflowEditorBandMark(props: Readonly<{ onWidth: (width: number) => void }>): React.ReactElement {
     const { theme } = useUnistyles();
     const BackControl = useNavigationBackControl();
     return (
-        <View style={styles.bandLeading}>
+        <View style={styles.bandLeading} onLayout={(event) => props.onWidth(Math.round(event.nativeEvent.layout.width))}>
             {BackControl ? <BackControl style={null} /> : null}
             <Icon name="tree-structure" size={HEADER_BAND_IDENTITY_MARK_PX} color={theme.colors.text.secondary} />
         </View>
@@ -1812,7 +1816,14 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     // as on a phone, so the view switch keeps room for the open view's name.
     const testRunBeside = toolBand && !bandNarrow;
     const testRunDisabled = props.testRunPending === true || runPending === true;
+    // A phone's bar holds one primary: Undo and Redo lead "…", so an edit never pushes Run now out of it (FINAL-1211).
+    const phoneHistory = phoneNavigation && hasPageCommands ? props.history : undefined;
+    const { canUndo, canRedo } = useWorkflowEditorHistoryAvailability(phoneHistory);
     const pageMenuActions: readonly PageHeaderMenuAction[] = [
+        ...(phoneHistory === undefined ? [] : [
+            { id: 'undo', title: t('workflows.editor.undo'), testID: `${testIDPrefix}-undo`, disabled: !canUndo, onSelect: phoneHistory.undo },
+            { id: 'redo', title: t('workflows.editor.redo'), testID: `${testIDPrefix}-redo`, disabled: !canRedo, onSelect: phoneHistory.redo },
+        ]),
         // On a phone Test run is an occasional check in `⋯`, its launcher anchored to that menu. The wide band
         // draws it as the bordered secondary beside Run now (lab `wc-eh`).
         ...(props.onTestRun !== undefined && !testRunBeside ? [{ id: 'test-run', title: t('workflows.testRun.title'),
@@ -1856,11 +1867,6 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         title: t('workflows.editor.runNow'), onPress: submitRun, disabled: runUnavailable, testID: `${testIDPrefix}-run-now`,
         preserveFocusOnPress: true,
     } : undefined;
-    // A phone's Undo and Redo: frequent controls at the navigation bar's trailing edge (WAVE-ACCEPT-1117C), one stable
-    // element so the bar is not re-published per edit; the icons subscribe to the history themselves.
-    const phoneHistoryIcons = React.useMemo(() => !phoneNavigation || !hasPageCommands || props.history === undefined ? null
-        : <WorkflowEditorHistoryIcons testIDPrefix={testIDPrefix} history={props.history} />,
-    [hasPageCommands, phoneNavigation, props.history, testIDPrefix]);
     const phonePageControls = compactLayout && (props.runNowAction !== undefined || duplicateButton !== null)
         ? <>{duplicateButton}{props.runNowAction ?? null}</> : null;
 
@@ -1956,7 +1962,6 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                 // A phone's navigation bar carries what it can describe (Run now, the menu); a host-drawn
                 // control (a built-in's session chooser) and Duplicate stay on the page's title row.
                 ...(phoneRunNowAction === undefined ? {} : { primaryAction: phoneRunNowAction }),
-                ...(phoneHistoryIcons === null ? {} : { navigationTrailing: phoneHistoryIcons }),
                 ...(phonePageControls === null ? {} : { actionsPlacement: 'page' as const }),
                 actions: !hasPageCommands ? menu : compactLayout ? (phonePageControls === null ? menu : (
                     <View style={styles.headerActionRow}>{menu}{phonePageControls}</View>
