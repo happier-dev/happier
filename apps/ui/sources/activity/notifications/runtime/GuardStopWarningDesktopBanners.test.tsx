@@ -60,6 +60,70 @@ function stoppingNamed(stopAt: number): Session {
 }
 
 describe('GuardStopWarningDesktopBanners', () => {
+    it('demands Guard views only for visible Machines and admits a newly published visible Machine', async () => {
+        const live = createMachineFixture({ id: 'banner-live', active: true, activeAt: Date.now() });
+        const revoked = createMachineFixture({ id: 'banner-revoked', revokedAt: Date.now(), active: true, activeAt: Date.now() });
+        const runner = createMachineFixture({ id: 'banner-runner', kind: 'ephemeral_session_runner', active: true, activeAt: Date.now() });
+        const next = createMachineFixture({ id: 'banner-next', active: true, activeAt: Date.now() });
+        transport.rpc.mockImplementation(async ({ payload }: { payload: Record<string, unknown> }) =>
+            payload.since === undefined ? { changed: true, since: 1, view: createMachineGuardViewFixture() } : new Promise(() => {}));
+        await publishMachineInventoryForTest({ serverId: homeId, accountId: 'owner' }, [live, revoked, runner]);
+        const demand = vi.spyOn(machineGuardStore, 'demandView');
+        const screen = await renderScreen(<GuardStopWarningDesktopBanners />);
+        try {
+            await vi.waitFor(() => expect(machineGuardStore.getView({ serverId: homeId, expectedAccountId: 'owner', machineId: live.id }).status).toBe('ready'));
+            const demandedIds = () => [...new Set(demand.mock.calls.map(([key]) => key.machineId))].sort();
+            expect(demandedIds()).toEqual([live.id]);
+            await act(async () => {
+                await publishMachineInventoryForTest({ serverId: homeId, accountId: 'owner' }, [live, revoked, runner, next]);
+            });
+            await vi.waitFor(() => expect(machineGuardStore.getView({ serverId: homeId, expectedAccountId: 'owner', machineId: next.id }).status).toBe('ready'));
+            expect(demandedIds()).toEqual([live.id, next.id]);
+        } finally { await screen.unmount(); demand.mockRestore(); }
+    });
+
+    it('visits zero Machine rows for Session-only publications while still announcing their warnings', async () => {
+        const machines = Array.from({ length: 128 }, (_, index) => createMachineFixture({
+            id: `banner-inventory-${index}`, active: true, activeAt: Date.now(),
+        }));
+        transport.rpc.mockImplementation(async ({ payload }: { payload: Record<string, unknown> }) =>
+            payload.since === undefined ? { changed: true, since: 1, view: createMachineGuardViewFixture() } : new Promise(() => {}));
+        await publishMachineInventoryForTest({ serverId: homeId, accountId: 'owner' }, machines);
+        let listRowReads = 0;
+        let recordRowEnumerations = 0;
+        storage.setState(state => ({
+            machineListByServerId: { ...state.machineListByServerId, [homeId]: new Proxy(state.machineListByServerId[homeId]!, {
+                get(target, property, receiver) {
+                    if (typeof property === 'string' && /^\d+$/.test(property)) listRowReads++;
+                    return Reflect.get(target, property, receiver);
+                },
+            }) },
+            machineRecordsByServerId: { ...state.machineRecordsByServerId, [homeId]: new Proxy(state.machineRecordsByServerId[homeId]!, {
+                getOwnPropertyDescriptor(target, property) {
+                    recordRowEnumerations++;
+                    return Reflect.getOwnPropertyDescriptor(target, property);
+                },
+            }) },
+        }));
+        const screen = await renderScreen(<GuardStopWarningDesktopBanners />);
+        const shows = () => os.invoke.mock.calls.filter(([command]) => command === 'desktop_notification_show');
+        try {
+            await vi.waitFor(() => expect(machines.every(machine => machineGuardStore.getView({
+                serverId: homeId, expectedAccountId: 'owner', machineId: machine.id,
+            }).status === 'ready')).toBe(true));
+            listRowReads = 0;
+            recordRowEnumerations = 0;
+            const stopAt = Date.now() + 11 * 60_000;
+            for (let publication = 0; publication < 3; publication++) {
+                await act(async () => storage.setState({ sessions: {
+                    'inventory-cost-session': { ...stopping(stopAt + publication * 60_000), id: 'inventory-cost-session' },
+                } }));
+                await vi.waitFor(() => expect(shows()).toHaveLength(publication + 1));
+            }
+            expect({ listRowReads, recordRowEnumerations }).toEqual({ listRowReads: 0, recordRowEnumerations: 0 });
+        } finally { await screen.unmount(); }
+    });
+
     it('announces terminal warnings away from the terminal view through the shared watch and exact terminal actions', async () => {
         let stopAt = Date.now() + 5 * 60_000;
         const terminal = { terminalId: 'desktop-terminal', terminalKey: 'machine-shell:m:1', label: 'Build shell',

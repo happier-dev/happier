@@ -278,8 +278,10 @@ export function createMachineResourceStore(clients: MachineResourceClients, nowM
                 const retainDetails = input.view === 'summary';
                 let result: MachineResourceRpcResult<MachineVitalsWatchResultV1> | undefined;
                 if (clients.streamClient && activeViews && !activeViews.legacyWatch) {
+                    let receivedFrame = getHeldState(input).snapshot !== null;
                     const stream = await clients.streamClient({ ...input, signal, onDispatched: markDispatched,
                         onUpdate(update) {
+                            receivedFrame = true;
                             const publishedAttention = publishedAttentions.get(machineKey(input));
                             publish(update.kind === 'snapshot'
                                 ? { kind: 'snapshot', snapshot: publishedAttention ? { ...update.snapshot, attention: publishedAttention } : update.snapshot, retainDetails }
@@ -287,7 +289,9 @@ export function createMachineResourceStore(clients: MachineResourceClients, nowM
                         },
                     }).catch(error => ({ kind: 'closed' as const, reasonCode: projectMachineDaemonRpcFailure(error).errorCode ?? 'live_stream_relay_start_failed' }));
                     if (signal?.aborted) return { status: 'unavailable' };
-                    if (stream.kind === 'unsupported') {
+                    // Frame one owns hydration. If relay startup never hydrated this resource,
+                    // reuse its finite transport without treating refusals as unsupported.
+                    if (stream.kind === 'unsupported' || (!receivedFrame && stream.reasonCode === 'live_stream_relay_start_failed')) {
                         activeViews.legacyWatch = true;
                         await store.read(input, { nowMs });
                         if (signal?.aborted || unsupported.has(machineKey(input))

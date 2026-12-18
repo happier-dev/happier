@@ -169,6 +169,7 @@ describe('machine resources subscription owner', () => {
         return { kind: 'closed' as const, reasonCode: 'viewer_closed' };
       });
       const store = createMachineResourceStore({ snapshotClient: h.snapshotClient, watchClient: h.watchClient, historyClient: h.historyClient, streamClient: open });
+      await store.read(key);
       const release = store.demand(key);
       try {
         await settle();
@@ -211,23 +212,22 @@ describe('machine resources subscription owner', () => {
     { ok: false as const, reason: 'older_happier' as const, errorCode: 'method_not_found' },
     { ok: false as const, reason: 'request_failed' as const, errorCode: 'account_mode_downgrade_unverified',
       recovery: { kind: 'needs_recovery' as const, reason: 'account_mode_downgrade_unverified' as const, step: 'keep_encryption_keys_and_reconnect' as const } },
-  ])('does not open live demand for an Off, unsupported or locked read (%j)', async result => {
+  ])('does not open a legacy watch for an Off, unsupported or locked finite read (%j)', async result => {
     const h = harness();
     h.snapshotClient.mockResolvedValueOnce(result);
-    const open = vi.fn();
-    const store = createMachineResourceStore({ snapshotClient: h.snapshotClient, watchClient: h.watchClient, historyClient: h.historyClient, streamClient: open });
-    const release = store.demand(key);
+    const release = h.store.demand(key);
     try {
       await settle();
       expect(h.snapshotClient).toHaveBeenCalledOnce();
-      expect(open).not.toHaveBeenCalled();
       expect(h.watchClient).not.toHaveBeenCalled();
-    } finally { release(); store.reset(); }
+    } finally { release(); h.store.reset(); }
   });
 
   it.each([
     { kind: 'unsupported' as const, reasonCode: 'capture_source_unavailable', legacy: true },
     { kind: 'closed' as const, reasonCode: 'capture_source_denied', legacy: false },
+    { kind: 'closed' as const, reasonCode: 'grant_missing', legacy: false },
+    { kind: 'closed' as const, reasonCode: 'account_mode_downgrade_unverified', legacy: false },
   ])('uses the old watch only when live streaming is unsupported ($reasonCode)', async ({ kind, reasonCode, legacy }) => {
     const h = harness();
     const open = vi.fn(async () => ({ kind, reasonCode }));
@@ -249,6 +249,95 @@ describe('machine resources subscription owner', () => {
         expect(h.snapshotClient).not.toHaveBeenCalled();
         expect(store.getState(input).errorCode).toBe(reasonCode);
       }
+    } finally { release(); store.reset(); }
+  });
+
+  it.each(['answer', 'throw'] as const)(
+    'hydrates one shared finite fallback when live relay start fails before its first frame (%s)',
+    async failure => {
+      vi.useFakeTimers();
+      const h = harness();
+      const started = createDeferred<void>();
+      const open = vi.fn(async () => {
+        await started.promise;
+        if (failure === 'throw') throw new Error('relay start failed');
+        return { kind: 'closed' as const, reasonCode: 'live_stream_relay_start_failed' };
+      });
+      const store = createMachineResourceStore({ snapshotClient: h.snapshotClient, watchClient: h.watchClient, historyClient: h.historyClient, streamClient: open });
+      const overview = { ...key, view: 'overview' as const };
+      const releaseSummary = store.demand(key);
+      const releaseOverview = store.demand(overview);
+      try {
+        await settle();
+        expect(h.snapshotClient).not.toHaveBeenCalled();
+        started.resolve();
+        await settle();
+        await settle();
+        expect(store.getState(overview)).toMatchObject({ status: 'ready', snapshot: { sample: { sampledAt: 60_000 } } });
+        expect(store.getState(key)).toBe(store.getState(overview));
+        expect(h.snapshotClient).toHaveBeenCalledOnce();
+        expect(h.watches).toHaveLength(1);
+        h.watches[0]!.answer.resolve({ ok: true, value: { changed: true, samples: [sample(62_000)] } });
+        await settle();
+        expect(store.getState(key).summary?.sampledAt).toBe(62_000);
+        const reads = h.snapshotClient.mock.calls.length;
+        const watches = h.watchClient.mock.calls.length;
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(h.snapshotClient).toHaveBeenCalledTimes(reads);
+        expect(h.watchClient).toHaveBeenCalledTimes(watches);
+        expect(open).toHaveBeenCalledOnce();
+        releaseSummary();
+        releaseOverview();
+        await settle();
+        expect(h.watches.at(-1)?.input.signal?.aborted).toBe(true);
+      } finally { releaseSummary(); releaseOverview(); store.reset(); }
+    },
+  );
+
+  it('retains the live result without finite fallback when a later relay start fails', async () => {
+    const outcome = { kind: 'closed' as const, reasonCode: 'live_stream_relay_start_failed' };
+    const h = harness();
+    const ended = createDeferred<void>();
+    const open = vi.fn(async (_request: Parameters<NonNullable<import('./machineResourceStore').MachineResourceClients['streamClient']>>[0]) => outcome);
+    open.mockImplementationOnce(async request => {
+      request.onDispatched();
+      request.onUpdate({ v: 1, kind: 'snapshot', snapshot: snapshot(75_000) });
+      await ended.promise;
+      return outcome;
+    });
+    const store = createMachineResourceStore({ snapshotClient: h.snapshotClient, watchClient: h.watchClient, historyClient: h.historyClient, streamClient: open });
+    const release = store.demand(key);
+    try {
+      await settle();
+      await settle();
+      expect(store.getState(key).snapshot?.sample?.sampledAt).toBe(75_000);
+      ended.resolve();
+      await settle();
+      await settle();
+      expect(store.getState(key)).toMatchObject({ snapshot: { sample: { sampledAt: 75_000 } }, errorCode: outcome.reasonCode });
+      expect(h.snapshotClient).not.toHaveBeenCalled();
+      expect(h.watchClient).not.toHaveBeenCalled();
+      expect(open).toHaveBeenCalledTimes(2);
+    } finally { release(); store.reset(); }
+  });
+
+  it('does not hydrate fallback when live demand ends during relay start', async () => {
+    const h = harness();
+    const started = createDeferred<void>();
+    const open = vi.fn(async () => {
+      await started.promise;
+      return { kind: 'closed' as const, reasonCode: 'live_stream_relay_start_failed' };
+    });
+    const store = createMachineResourceStore({ snapshotClient: h.snapshotClient, watchClient: h.watchClient, historyClient: h.historyClient, streamClient: open });
+    const release = store.demand(key);
+    try {
+      await settle();
+      release();
+      await settle();
+      started.resolve();
+      await settle();
+      expect(h.snapshotClient).not.toHaveBeenCalled();
+      expect(h.watchClient).not.toHaveBeenCalled();
     } finally { release(); store.reset(); }
   });
 

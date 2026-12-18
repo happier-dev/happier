@@ -3,6 +3,7 @@ import * as React from 'react';
 import { isDesktopMainWindowFocused } from '@/desktop/window/desktopMainWindowPresence';
 import { selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
 import { storage, useStorage } from '@/sync/domains/state/storageStore';
+import { useMachineListByServerId } from '@/sync/store/hooks';
 import { readSessionListGuardState } from '@/sync/domains/session/listing/sessionListRenderable';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { isSessionSurfaceVisible } from '@/sync/domains/session/sessionSurfaceVisibility';
@@ -64,11 +65,6 @@ function selectWarnings(state: ReturnType<typeof storage.getState>, isSessionVis
     return warnings === null ? '[]' : JSON.stringify(warnings);
 }
 
-function selectTerminalTargets(state: ReturnType<typeof storage.getState>): string {
-    return JSON.stringify(Object.entries(state.machineRecordsByServerId).flatMap(([serverId, machines]) =>
-        Object.keys(machines).map(machineId => ({ serverId, machineId }))));
-}
-
 /**
  * The guard's stop warning on the computer you are at (plan 50 GRD-7, lab `rg` G3-4): phones get the push
  * with Keep running and Stop now; a desktop gets this banner once per warning, unless the Session is
@@ -79,8 +75,9 @@ export function GuardStopWarningDesktopBanners(): null {
     const selectVisibleWarnings = React.useCallback((state: ReturnType<typeof storage.getState>) =>
         selectWarnings(state, isSessionVisible), [isSessionVisible]);
     const sessionSignature = useStorage(selectVisibleWarnings);
-    const targetsSignature = useStorage(selectTerminalTargets);
-    const inputs = React.useMemo(() => JSON.parse(targetsSignature) as MachineDaemonReadTargetInput[], [targetsSignature]);
+    const machinesByServerId = useMachineListByServerId();
+    const inputs = React.useMemo<MachineDaemonReadTargetInput[]>(() => Object.entries(machinesByServerId)
+        .flatMap(([serverId, machines]) => (machines ?? []).map(machine => ({ serverId, machineId: machine.id }))), [machinesByServerId]);
     const targets = useMachineDaemonReadIdentities(inputs);
     const subscribe = React.useCallback((listener: () => void) => {
         const releases = targets.filter(target => target.enabled).flatMap(({ key }) => [

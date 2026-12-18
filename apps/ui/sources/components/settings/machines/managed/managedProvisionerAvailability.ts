@@ -112,8 +112,11 @@ export function readManagedProvisionerAvailabilities(input: ReadInput, checks: r
             const cancel = () => {
                 release();
                 if (operation.readers.size === 0 && operation.approval && entries.get(key) === selected) {
-                    entries.delete(key);
-                    retireEntry(selected);
+                    for (const [operationKey, entry] of entries) {
+                        if (entry.operation !== operation) continue;
+                        entries.delete(operationKey);
+                        retireEntry(entry);
+                    }
                 }
                 resolve(aborted);
             };
