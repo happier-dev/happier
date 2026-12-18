@@ -20,7 +20,7 @@ import { createTempFixture } from '../testkit/core/temp_fixture.mjs';
 import { withPatchedProcessEnv } from '../testkit/core/env_scope.mjs';
 import { inspectDependencyRefresh, resolveDependencyRefreshMarkerPath } from '../utils/proc/dependency_refresh.mjs';
 import { generateServerClients, installServerGeneratorFixture, readGeneratedClientFields, writeServerSchemas, FIXTURE_MACHINE_SCHEMA } from '../testkit/core/server_generator_fixture.mjs';
-import { resolveSourceRevision, resolveSourceRevisionIdentity, writeSourceRevisionDescriptor } from './source_revision.mjs';
+import { deriveOverlayServerClients, resolveSourceRevision, resolveSourceRevisionIdentity, writeSourceRevisionDescriptor } from './source_revision.mjs';
 import { resolveCliRuntimeLaunchSpec } from '../runtime/launch/resolveCliRuntimeLaunchSpec.mjs';
 import { prepareSourceRuntimeReload } from '../runtime/launch/prepareSourceRuntimeReload.mjs';
 import { beginPendingSourceStart } from '../runtime/shared/pending_source_start.mjs';
@@ -1043,6 +1043,26 @@ test('a later preparation releases a refused reload\'s tree and keeps the select
   assert.equal(await exists(refused.serverDir), false, 'the refused reload\'s tree is released');
   assert.equal(await exists(selected.entrypoint), true, 'the selected tree stays');
   assert.equal(await exists(next.entrypoint), true, 'the new preparation keeps its own tree');
+});
+
+test('a capture under a directory alias launches its server generator once for all providers', async t => {
+  const fixture = await createTempFixture(t);
+  const physical = fixture.path('physical');
+  await installServerGeneratorFixture(physical);
+  const captureDir = fixture.path('alias');
+  await symlink(physical, captureDir, process.platform === 'win32' ? 'junction' : 'dir');
+  // Captured revisions guard main by comparing the entry URL with argv[1].
+  const generator = join(physical, 'apps/server/scripts/generateClients.ts');
+  await writeFile(generator, `import { pathToFileURL } from 'node:url';
+if (import.meta.url !== pathToFileURL(process.argv[1]).href) process.exit(0);
+` + await readFile(generator, 'utf8'));
+  const log = fixture.path('runs');
+  const options = { captureDir, overlay: { 'apps/server/prisma/schema.prisma': FIXTURE_MACHINE_SCHEMA },
+    env: { ...process.env, HSTACK_TEST_GENERATOR_LOG: log } };
+  await deriveOverlayServerClients(options);
+  assert.deepEqual(await readGeneratedClientFields(physical), { default: ['id'], sqlite: ['id'], mysql: ['id'] });
+  await deriveOverlayServerClients(options);
+  assert.equal((await readFile(log, 'utf8')).trim().split('\n').length, 1);
 });
 
 // 2026-11-15: a runtime labelled with a clean revision ran clients generated from

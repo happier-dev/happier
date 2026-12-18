@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
 import { createWriteStream, existsSync, readFileSync } from 'node:fs';
-import { lstat, mkdir, mkdtemp, readdir, readFile, readlink, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, posix } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -574,7 +574,10 @@ async function generateMountedServerClients({ captureDir, env, signal, started, 
     if (link?.isSymbolicLink()) await rm(cache, { force: true });
     for (const { client } of clients) await rm(join(captureDir, client), { recursive: true, force: true });
   }
-  await run(process.execPath, sourceBuildNodeArgs({ repoDir: captureDir, scriptPath: join(captureDir, 'apps/server/scripts/generateClients.ts') }), {
+  // Node resolves the module URL through aliases such as macOS /var. Captured
+  // generators compare that URL to argv[1] before running their entry point.
+  const scriptPath = await realpath(join(captureDir, 'apps/server/scripts/generateClients.ts'));
+  await run(process.execPath, sourceBuildNodeArgs({ repoDir: captureDir, scriptPath }), {
     cwd: join(captureDir, 'apps/server'), signal, stdio: ['ignore', 'ignore', 'inherit'], captureFailureDiagnostic: true,
     // Schema sync only checks: the capture's schemas are the revision's bytes.
     env: { ...env, HAPPIER_BUILD_DB_PROVIDERS: 'all', HAPPIER_DEV_TARGET_EXECUTION: '1' } });
