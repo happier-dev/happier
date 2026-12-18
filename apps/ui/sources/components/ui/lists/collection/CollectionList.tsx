@@ -365,6 +365,7 @@ const collectionListShellColumnHost: HappierCollectionListHost = {
 const collectionListTouchHost: HappierCollectionListHost = {
     ...collectionListHost,
     Text: createCollectionListText({ ...textRoleStyleKeys, groupTitle: 'groupTitleTouch', subgroupTitle: 'subgroupTitleTouch' }),
+    groupTitleLineHeight: HAPPIER_COLLECTION_LIST_TEXT.groupTitleTouch.lineHeight,
 };
 
 const collectionListPhonePageHost: HappierCollectionListHost = {

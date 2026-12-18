@@ -116,6 +116,12 @@ export type HappierCollectionListHost = Readonly<{
    * follows the host's theme. A host without one draws no chevron and keeps the label's press.
    */
   useGroupGlyphColor?: () => string;
+  /**
+   * The line the host's `Text` draws the `groupTitle` role on, when it draws that role in another step than the
+   * column's (a phone's section labels: `HAPPIER_COLLECTION_LIST_TEXT.groupTitleTouch`). The label keeps its one
+   * height (`groupLabelHeight`) with its line on the block's floor, whatever that line's height.
+   */
+  groupTitleLineHeight?: number;
 }>;
 
 export type HappierCollectionListSearch = Readonly<{
@@ -237,9 +243,9 @@ const COLUMN_GROUP_LABEL_HEIGHT_PX = 28;
 /** A column row's fill gutter (see `rowInset`). */
 const COLUMN_ROW_INSET_PX = 8;
 /**
- * The column's one gap rhythm: the rail's step, centre to centre (owner 2026-11-16, r2 item 3). The title row to the
- * first row, a row to the next group's label, and the title row to a group label directly under it are each one
- * step, so the header gap and the gap between sections read alike.
+ * The column's header rhythm: the rail's step, centre to centre (owner 2026-11-16, r2 item 3). The title row to the
+ * first row and the title row to a group label directly under it are each one step. A row to the next section's label
+ * is the section pause instead (`groupLabelPaddingTop`, owner 2026-12-10): half a row, 12, then half a label.
  */
 const COLUMN_HEADER_GAP_PX = HAPPIER_SHELL_RAIL_STEP_PX - COLUMN_TITLE_ROW_HEIGHT_PX / 2 - COLUMN_ROW_MIN_HEIGHT_PX / 2;
 
@@ -741,6 +747,8 @@ const groupLabelRowStyle: ViewStyle = {
   justifyContent: 'space-between',
 };
 const GROUP_LABEL_LINE_PX = HAPPIER_COLLECTION_LIST_TEXT.groupTitle.lineHeight;
+/** The air above a group label's title line of this height, so the label stays one height with its line on the floor. */
+const groupLabelPaddingTopPx = (linePx: number) => Math.max(0, M.groupLabelHeight - linePx - M.groupLabelPaddingBottom);
 const groupLabelStyle: ViewStyle = {
   ...groupLabelRowStyle,
   // One block of the label's height, its line on the block's floor so the label sits close over its first row.
@@ -749,7 +757,7 @@ const groupLabelStyle: ViewStyle = {
   paddingLeft: M.contentInset,
   // Hover actions end on the gutter, so their glyphs sit on the rows' trailing text edge.
   paddingRight: M.rowInset,
-  paddingTop: M.groupLabelHeight - GROUP_LABEL_LINE_PX - M.groupLabelPaddingBottom,
+  paddingTop: groupLabelPaddingTopPx(GROUP_LABEL_LINE_PX),
   paddingBottom: M.groupLabelPaddingBottom,
 };
 const groupLabelFirstStyle: ViewStyle = { marginTop: M.groupLabelFirstPaddingTop };
@@ -1180,6 +1188,7 @@ export function HappierCollectionListGroupLabel(props: Readonly<{
     : props.presentation === 'menu'
       ? groupLabelMenuStyle
       : [groupLabelStyle,
+          props.host.groupTitleLineHeight === undefined ? null : { paddingTop: groupLabelPaddingTopPx(props.host.groupTitleLineHeight) },
           props.level === 'subgroup' ? (props.first ? subgroupLabelFirstStyle : subgroupLabelStyle) : props.first ? groupLabelFirstStyle : null,
           props.indentPx ? { paddingLeft: M.contentInset + props.indentPx } : null];
   // The title is the group's name: a long detail (a Machine, "offline") yields its width first.

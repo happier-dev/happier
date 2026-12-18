@@ -3,7 +3,7 @@
 import * as React from 'react';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { View } from 'react-native';
+import { Dimensions, View } from 'react-native';
 import { afterEach, expect, it, vi } from 'vitest';
 
 import { HappierCollectionSpacesStrip, HAPPIER_SHELL_RAIL_STEP_PX as RAIL_STEP } from '@happier-dev/plugin-ui/presentation';
@@ -29,6 +29,7 @@ let root: Root | null = null;
 let host: HTMLElement | null = null;
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   await act(async () => root?.unmount());
   root = null;
   host?.remove();
@@ -39,12 +40,25 @@ const centre = (rect: Readonly<{ top: number; bottom: number }>) =>
   (rect.top + rect.bottom) / 2;
 
 /**
- * Owner feedback 2026-11-16 (r2 items 2 and 3, 588c34cf / 735a6668): a column's title sat above the line its header
- * controls and the rail's first icon share, and the first group stood further below the rows above it than the
- * first row stood below the header. One header line; one rail step from the header to the first row and from a
- * row to the next group's label.
+ * DESIGN.md (sidebar column, owner 2026-12-10): rows are 30, and a section label is about 28 tall, 12 after the
+ * section above. A row's centre therefore stands 15 + 12 + 14 = 41 above the next section label's, on a phone
+ * (whose labels draw in the touch heading step) as on the desktop.
  */
-it('centres the title on its controls and keeps one rail step from the header to the first row and to the next group', async () => {
+const ROW_PX = 30;
+const SECTION_PAUSE_PX = 12;
+const SECTION_LABEL_PX = 28;
+const ROW_TO_NEXT_LABEL_PX = ROW_PX / 2 + SECTION_PAUSE_PX + SECTION_LABEL_PX / 2;
+
+/**
+ * Owner feedback 2026-11-16 (r2 items 2 and 3, 588c34cf / 735a6668): a column's title sat above the line its header
+ * controls and the rail's first icon share. One header line and one rail step from the header to the first row; the
+ * next group's label then stands one section pause under the rows above it, at a phone's width and a desktop's.
+ */
+it.each([
+  { name: 'phone', width: 320 },
+  { name: 'desktop', width: 1024 },
+])('centres the title on its controls, keeps one rail step to the first row and one section pause to the next group ($name)', async ({ width }) => {
+  vi.spyOn(Dimensions, 'get').mockReturnValue({ width, height: 640, scale: 1, fontScale: 1 });
   const { CollectionList, CollectionListGroupLabel } =
     await import('./CollectionList');
   const { Item } = await import('@/components/ui/lists/Item');
@@ -82,7 +96,7 @@ it('centres the title on its controls and keeps one rail step from the header to
     ),
   );
   const layout = await measureWebLayout(host, {
-    viewport: { width: 320, height: 640 },
+    viewport: { width, height: 640 },
     texts: ['Machines'],
     settle: (replay) => act(replay),
   });
@@ -96,11 +110,12 @@ it('centres the title on its controls and keeps one rail step from the header to
         RAIL_STEP,
     ),
   ).toBeLessThanOrEqual(0.5);
+  expect(layout.rect('next-group').bottom - layout.rect('next-group').top).toBeCloseTo(SECTION_LABEL_PX, 0);
   expect(
     Math.abs(
       centre(layout.rect('next-group')) -
         centre(layout.rect('first-row')) -
-        RAIL_STEP,
+        ROW_TO_NEXT_LABEL_PX,
     ),
   ).toBeLessThanOrEqual(0.5);
 });
