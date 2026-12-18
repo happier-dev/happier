@@ -35,7 +35,7 @@ const makeWork = (html: string, assetId?: string) => {
     });
 };
 
-function setup() {
+function setup(beforeRead?: (id: string) => void | Promise<void>) {
     type Row = { header: { kind: string }; revision: typeof revision; body: string | { mime: string }; bytes?: Uint8Array };
     const rows = new Map<string, Row>();
     function seed<Snapshot extends { kind: string }>(id: string, snapshot: Snapshot, bytes?: Uint8Array) {
@@ -50,6 +50,7 @@ function setup() {
         }) {
             if (id === 'artifact.get') {
                 const { artifactId } = ArtifactActionInputSchemasV1['artifact.get'].parse(value);
+                if (beforeRead) await beforeRead(artifactId);
                 const row = rows.get(artifactId);
                 if (row?.bytes) options?.artifactBinaryTransfer?.opened?.(artifactId, row.bytes);
                 return { artifact: row ? { artifactId, ...row } : null };
@@ -117,6 +118,41 @@ it('writes the verified media as one payload when renaming a packaged Work', asy
     expect(saved.assets.get(image.assetId)?.bytes).toEqual(image.bytes);
     expect(saved.assets.get(secondImage.assetId)?.bytes).toEqual(secondImage.bytes);
     expect(JSON.parse(saved.snapshot)).toEqual(snapshot);
+});
+
+it('opens the source System for insertion while the destination Work read is held', async () => {
+    let releaseWork!: () => void;
+    const workPending = new Promise<void>(resolve => { releaseWork = resolve; });
+    const reads: string[] = [];
+    const { seed, invoke, readWork } = setup(id => {
+        reads.push(id);
+        if (id === 'target') return workPending;
+    });
+    const library = { ...system, assets: [image.assetId] };
+    seed('system', library, encodeDesignPackageV1({ snapshot: JSON.stringify(library), assets: [image] }));
+    const insertion = invoke(ids.insertImage, { ref: ref('target'), expectedRevision: revision, frameId: 'frame',
+        systemRef: ref('system'), assetId: image.assetId, alt: 'Logo' });
+    const readsBeforeWorkSettled = [...reads];
+    releaseWork();
+    await insertion;
+    expect(readsBeforeWorkSettled).toEqual(['target', 'system']);
+    expect(readWork('target').assets).toContain(image.assetId);
+});
+
+it('returns the stale destination refusal when the source System also fails while the Work read is held', async () => {
+    let releaseWork!: () => void;
+    const workPending = new Promise<void>(resolve => { releaseWork = resolve; });
+    const { rows, invoke, readWork } = setup(id => id === 'target' ? workPending : undefined);
+    rows.delete('system');
+    const original = readWork('target');
+    const insertion = invoke(ids.insertImage, { ref: ref('target'), expectedRevision: { ...revision, bodyVersion: 2 },
+        frameId: 'frame', systemRef: ref('system'), assetId: image.assetId, alt: 'Logo' });
+    const outcome = insertion.then(() => null, (error: unknown) => error);
+    // Let the unavailable System settle before releasing the independently held destination read.
+    await new Promise<void>(resolve => setImmediate(resolve));
+    releaseWork();
+    expect(await outcome).toMatchObject({ code: 'version_mismatch' });
+    expect(readWork('target')).toEqual(original);
 });
 
 it('retains the packaged System images when changing tokens and inserts a library image into a Work', async () => {

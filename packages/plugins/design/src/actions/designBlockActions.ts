@@ -67,6 +67,14 @@ async function openSystemMutation(context: PluginAccountActionContext, input: z.
     return basis;
 }
 
+async function openBlockInsertion(context: PluginAccountActionContext, input: z.infer<z.ZodObject<typeof workMutation>>) {
+    const basis = readMutation(context, input);
+    const system = openSystem(context, input.systemRef);
+    // Both reads are authorized separately. Report the destination Work's refusal first if both fail.
+    void system.catch(() => {});
+    return { basis: await basis, system: await system };
+}
+
 function readBlock(basis: SystemBasis, blockId: string): DesignBlockV1 {
     const block = basis.system.blocks?.find(entry => entry.id === blockId);
     if (!block) invalid('The reusable Design block is missing.');
@@ -315,8 +323,7 @@ export const designBlockActions = {
     [ids.insert]: defineDesignAccountAction(ids.insert, 'Insert reusable Design block', z.strictObject({
         ...workMutation, blockId: designId, ...placement,
     }), true, async (input, context) => {
-        const basis = await readMutation(context, input);
-        const system = await openSystem(context, input.systemRef);
+        const { basis, system } = await openBlockInsertion(context, input);
         const block = readBlock(system, input.blockId);
         const { layerTree, parameters } = placeDesignBlock(block, input.systemRef.artifactId, () => globalThis.crypto.randomUUID());
         const operations: DesignLayerEditV1[] = [
@@ -330,8 +337,7 @@ export const designBlockActions = {
     [ids.insertImage]: defineDesignAccountAction(ids.insertImage, 'Insert an image from a Design System', z.strictObject({
         ...workMutation, ...placement, assetId: designId, alt: z.string(),
     }), true, async (input, context) => {
-        const basis = await readMutation(context, input);
-        const system = await openSystem(context, input.systemRef);
+        const { basis, system } = await openBlockInsertion(context, input);
         const asset = requireAsset(system.media?.assets, input.assetId);
         if (!DESIGN_IMAGE_MIME_TYPES.some(mime => mime === asset.mime)) invalid('Select an image from the Design System.');
         const nodeId = globalThis.crypto.randomUUID();
