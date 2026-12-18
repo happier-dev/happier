@@ -1,4 +1,5 @@
 import { createDeferred, waitForTestEvent } from '@/dev/testkit';
+import { acceptHostedVoiceProcessing } from '@happier-dev/protocol/voice/settings/providerSelection';
 import { resolveVoiceSurfaceState } from '@/components/voice/surface/resolveVoiceSurfaceState';
 import { resolveVoiceSurfaceStatusPresentation } from '@/components/voice/surface/resolveVoiceSurfaceStatusPresentation';
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
@@ -23,8 +24,14 @@ import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSession
 import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
-import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import {
+  configureConnectedServerSocketBoundary,
+  installDisconnectedServerSocketBoundary,
+  restoreServerAccountForTest,
+  setSocketInitialCurrentnessBoundary,
+} from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { ACP_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { refreshAcpCatalog } from '@/sync/engine/settings/acpCatalogEngine';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -32,6 +39,11 @@ import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/session
 import { observeMachinePresenceForTest } from '@/dev/testkit/harness/machinePresence';
 import { answerVoiceRealtimePreparationHttpRequest } from '@/dev/testkit/harness/voiceRealtimePreparationHttpBoundary';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
+import {
+  SESSION_CONSUMPTION_REPLACE_EVENT,
+  SessionConsumptionReplaceAckV1Schema,
+  SessionConsumptionReplaceV1Schema,
+} from '@happier-dev/protocol/sessions/sessionConsumptionV1';
 import { parseToken } from '@/utils/auth/parseToken';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
@@ -42,6 +54,7 @@ import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSch
 import { writeVoiceConversationBindingMetadata } from '@/voice/binding/voiceConversationBindingMetadata';
 import { writeVoiceConversationScopeMetadata } from '@/voice/persistence/voiceConversationScopeMetadata';
 import { VOICE_CONVERSATION_SYSTEM_SESSION_KEY } from '@happier-dev/protocol/voice/sessionBinding';
+import { buildVoiceConversationBirthMetadataV1 } from '@happier-dev/protocol/voice/voiceConversationBirthV1';
 import type { AgentSessionRealtimeWatchResultV1 } from '@happier-dev/protocol/voice/realtime/agentSession';
 
 vi.mock('socket.io-client', async importOriginal => (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
@@ -63,15 +76,17 @@ function subscribeRpc(notify: () => void) {
 // framing real. Only the Socket.IO network's authenticated daemon reply changes.
 installDisconnectedServerSocketBoundary((socket, serverUrl) => {
   let timeoutMs: number | null = null;
-  vi.mocked(socket.connect).mockImplementation(() => {
-    socket.connected = true;
-    for (const listener of socket.listeners('connect')) listener();
-    return socket;
-  });
+  configureConnectedServerSocketBoundary(socket);
   // This cold external transport exists for its entire Socket lifetime. Keep
   // its native network methods installed after per-test spy restoration.
   socket.timeout = vi.fn<typeof socket.timeout>(value => { timeoutMs = value ?? null; return socket; });
   socket.emitWithAck = vi.fn<typeof socket.emitWithAck>(async (event, payload: unknown) => {
+    if (event === SESSION_CONSUMPTION_REPLACE_EVENT) {
+      return SessionConsumptionReplaceAckV1Schema.parse({
+        ...SessionConsumptionReplaceV1Schema.parse(payload),
+        ok: true,
+      });
+    }
     if (event !== SOCKET_RPC_EVENTS.CALL) return { v: 1, ok: true, admittedSessionIds: [] };
     if (!payload || typeof payload !== 'object' || !('method' in payload) || typeof payload.method !== 'string' || !('params' in payload)) {
       throw new Error('Expected a framed Socket RPC');
@@ -207,7 +222,9 @@ function installDirectSessionState() {
   });
   const settings = settingsParse({
     ...settingsDefaults,
-    ...normalizeVoiceSettingsLocalDelta({ voice }, settingsDefaults),
+    // This journey starts on a previously configured Voice Account. The
+    // first-use processing confirmation has its own composed tests.
+    ...normalizeVoiceSettingsLocalDelta({ voice: acceptHostedVoiceProcessing(voice) }, settingsDefaults),
   });
   storage.setState((current) => ({
     ...current,
@@ -256,6 +273,8 @@ describe('realtime_codex normal web composed gate', () => {
     // document already persisted by the actual settings owner.
     const settingsRevision = (storage.getState().settingsVersion ?? 0) + 1;
     await globalCreationAccount?.dispose();
+    const currentness = createPlainAccountEncryptionCurrentnessFixture();
+    setSocketInitialCurrentnessBoundary(() => currentness);
     globalCreationAccount = await restoreServerAccountForTest({
       serverUrl: getActiveServerSnapshot().serverUrl,
       accountId: 'codex-composed-account',
@@ -279,7 +298,7 @@ describe('realtime_codex normal web composed gate', () => {
         const sessionResponse = sessionHttp.handle(input, init);
         if (sessionResponse) return sessionResponse;
         if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
-        if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+        if (path === '/v1/account/encryption/currentness') return Response.json(currentness);
         if (path === '/v1/features') return Response.json(FeaturesResponseSchema.parse({ features: {}, capabilities: {} }));
         if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: globalCreationSettings }, version: settingsRevision });
         if (path === ACP_CATALOG_ROWS_ROUTE_V1) return Response.json({ status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, definitions: [] } } });
@@ -294,7 +313,7 @@ describe('realtime_codex normal web composed gate', () => {
           const row = createPlainMachineRowFixture({ id: machineId, accountId: 'codex-composed-account' });
           return Response.json({ machineId, custodian: row.access!.custodian, access: row.access, canManage: true, grants: [], ownDirectGrant: false, ownAccessSources: [] });
         }
-        return await transcriptRequest(input, init);
+        return createEmptyAccountBootstrapHttpResponse(path, init) ?? await transcriptRequest(input, init);
       }),
     });
     activeServerId = globalCreationAccount.home.id;
@@ -398,6 +417,7 @@ describe('realtime_codex normal web composed gate', () => {
 
   afterEach(async () => {
     await globalCreationAccount?.dispose();
+    setSocketInitialCurrentnessBoundary(() => null);
     restoreExecutorModuleLoader?.();
     persistenceCleanup?.();
     resetRuntimeFetch();
@@ -1087,7 +1107,7 @@ describe('realtime_codex normal web composed gate', () => {
     daemonMachines = { [globalMachine.id]: globalMachine };
     storage.setState((current) => ({
       ...current,
-      settings: settingsParse({ ...settingsDefaults, ...normalizeVoiceSettingsLocalDelta({ voice }, settingsDefaults) }),
+      settings: settingsParse({ ...settingsDefaults, ...normalizeVoiceSettingsLocalDelta({ voice: acceptHostedVoiceProcessing(voice) }, settingsDefaults) }),
     }) as never);
     observeMachinePresenceForTest({ serverId: activeServerId, accountId: 'codex-composed-account' }, [globalMachine.id]);
     globalCreationSettings = storage.getState().settings;
@@ -1410,7 +1430,7 @@ describe('realtime_codex normal web composed gate', () => {
       ...current,
       settings: settingsParse({
         ...settingsDefaults,
-        ...normalizeVoiceSettingsLocalDelta({ voice }, settingsDefaults),
+        ...normalizeVoiceSettingsLocalDelta({ voice: acceptHostedVoiceProcessing(voice) }, settingsDefaults),
       }),
       sessions: {
         ...current.sessions,
@@ -1465,7 +1485,18 @@ describe('realtime_codex normal web composed gate', () => {
       if (input.method === RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT) return createExistingSessionDirectoryPreflightResult(input.payload);
       const sessionId = spawnedSessionIds[events.filter(event => event.startsWith('spawn:')).length];
       if (!sessionId) throw new Error('unexpected trusted Global spawn');
-      const directory = SessionSpawnNewInputV2Schema.parse(input.payload).directory;
+      const spawn = SessionSpawnNewInputV2Schema.parse(input.payload);
+      const { directory, initialVoiceConversation, agentSessionStartupInstructionsV1 } = spawn;
+      // The daemon commits Voice birth metadata with creation. The first
+      // response models a daemon that created a row without that commit.
+      const birthMetadata = sessionId === 'hidden-global-failed' ? {} : buildVoiceConversationBirthMetadataV1({
+        initialVoiceConversation,
+        agentSessionStartupInstructionsMarkerV1: agentSessionStartupInstructionsV1 ? {
+          v: agentSessionStartupInstructionsV1.v,
+          id: agentSessionStartupInstructionsV1.id,
+          revision: agentSessionStartupInstructionsV1.revision,
+        } : null,
+      });
       events.push(`spawn:${sessionId}`);
       daemonSessions[sessionId] = createSessionFixture({
         id: sessionId,
@@ -1478,8 +1509,9 @@ describe('realtime_codex normal web composed gate', () => {
           host: 'global.test.local',
           flavor: 'codex',
           connectedServices,
+          ...birthMetadata,
         },
-        permissionMode: input.payload.permissionMode,
+        permissionMode: spawn.permissionMode,
       });
       sessionHttp.replaceSession(sessionId);
       expect(storage.getState().sessions[sessionId]).toBeUndefined();
@@ -1492,8 +1524,6 @@ describe('realtime_codex normal web composed gate', () => {
         initialInput: { status: 'notRequested' as const },
       };
     });
-    sessionHttp.rejectNextPatch('hidden-global-failed', patch => patch.mode === 'owner'
-      && patch.ownerMetadata.t === 'plain' && patch.ownerMetadata.v.system?.voiceConversationScopeV1?.kind === 'voice_home');
 
     let resolveWatch!: (value: unknown) => void;
     const assertFinalizedHiddenSession = (sessionId: string): void => {
