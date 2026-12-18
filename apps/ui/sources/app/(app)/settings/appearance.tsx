@@ -4,7 +4,7 @@ import { Platform, View } from 'react-native';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
-import { useSettingMutable, useLocalSettingMutable } from '@/sync/domains/state/storage';
+import { useSettingMutable, useLocalSetting, useLocalSettingMutable } from '@/sync/domains/state/storage';
 import { useRouter } from 'expo-router';
 import * as Localization from 'expo-localization';
 import { useUnistyles } from 'react-native-unistyles';
@@ -103,7 +103,7 @@ export default React.memo(function AppearanceSettingsScreen() {
     const [showFlavorIcons, setShowFlavorIcons] = useSettingMutable('showFlavorIcons');
     const [showChatCodeBlockWrapControls, setShowChatCodeBlockWrapControls] = useSettingMutable('showChatCodeBlockWrapControls');
     const [wrapChatCodeBlocks, setWrapChatCodeBlocks] = useSettingMutable('wrapChatCodeBlocks');
-    const [themePreference, setThemePreference] = useLocalSettingMutable('themePreference');
+    const themePreference = useLocalSetting('themePreference');
     const [themeProfiles, setThemeProfiles] = useThemeProfilesMutable();
     const [uiFontScale, setUiFontScale] = useLocalSettingMutable('uiFontScale');
     const [uiItemDensity, setUiItemDensity] = useLocalSettingMutable('uiItemDensity');
@@ -279,27 +279,27 @@ export default React.memo(function AppearanceSettingsScreen() {
         setUiFontScale(UI_FONT_SCALE_PRESETS[itemId]);
     }, [setUiFontScale]);
 
-    const applyThemeSelection = useApplyThemeSelection({ themePreference, setThemePreference, setThemeProfiles, reduceMotion });
+    const applyThemeSelection = useApplyThemeSelection({ themePreference, setThemeProfiles, reduceMotion });
 
     const selectCurrentTheme = React.useCallback((option: ThemeSelectionOption) => {
         if (option.kind === 'adaptive') {
-            applyThemeSelection('adaptive', safeThemeProfiles);
+            applyThemeSelection(safeThemeProfiles, 'adaptive');
             return;
         }
 
         applyThemeSelection(
-            option.preferredMode,
             setActiveThemeProfileForMode(
                 safeThemeProfiles,
                 option.preferredMode,
                 option.kind === 'base' ? null : option.id,
             ),
+            option.preferredMode,
         );
     }, [applyThemeSelection, safeThemeProfiles]);
 
     const selectThemeProfileForMode = React.useCallback((mode: ThemeProfileMode, profileId: string | null) => {
-        applyThemeSelection(themePreference, setActiveThemeProfileForMode(safeThemeProfiles, mode, profileId));
-    }, [applyThemeSelection, safeThemeProfiles, themePreference]);
+        applyThemeSelection(setActiveThemeProfileForMode(safeThemeProfiles, mode, profileId));
+    }, [applyThemeSelection, safeThemeProfiles]);
 
     // Ensure we have a valid style for display, defaulting to gradient for unknown values
     const displayStyle = normalizeAvatarStyleId(avatarStyle);

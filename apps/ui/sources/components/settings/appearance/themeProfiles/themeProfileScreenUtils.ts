@@ -5,7 +5,7 @@ import type { ThemeProfileMode, ThemeProfilesLocalStateV1, ThemeProfileV1 } from
 import { activateThemeProfile } from '@/theme/profiles/themeProfileRuntime';
 import { clearActiveThemeProfileReferences, parseThemeProfile } from '@/theme/profiles/themeProfilePersistence';
 import { createThemeProfileNavigationParams, type ThemeProfileView } from '@/sync/domains/settings/themeProfiles';
-import { readThemeProfileAppearance } from '@/sync/store/settingsWriters';
+import { readThemeProfileAppearance, type ThemeProfileWriter } from '@/sync/store/settingsWriters';
 
 export { createThemeProfileId } from '@/theme/profiles/themeProfileImportExport';
 
@@ -16,8 +16,8 @@ export const themeProfileEditorRoute = (profileId: string, view?: ThemeProfileVi
     params: createThemeProfileNavigationParams(view, profileId),
 });
 
-export const savedThemeProfileEditorRoute = (profileId: string, view: ThemeProfileView) =>
-    view.state.profiles.some(profile => profile.id === profileId) ? themeProfileEditorRoute(profileId, view) : null;
+export const savedThemeProfileEditorRoute = (profileId: string, view: ThemeProfileView | null) =>
+    view?.state.profiles.some(profile => profile.id === profileId) ? themeProfileEditorRoute(profileId, view) : null;
 
 export const upsertThemeProfile = (
     state: ThemeProfilesLocalStateV1,
@@ -58,8 +58,7 @@ export const activateThemeProfileFromSettingsScreen = async (input: Readonly<{
     themePreference: ThemePreference;
     nextThemePreference?: ThemePreference;
     themeProfiles: ThemeProfilesLocalStateV1;
-    setThemePreference?: (themePreference: ThemePreference) => void | Promise<void>;
-    setThemeProfiles: (state: ThemeProfilesLocalStateV1) => ThemeProfileView | Promise<ThemeProfileView>;
+    setThemeProfiles: ThemeProfileWriter;
     forceAnimate?: boolean;
     reduceMotion?: boolean;
 }>): Promise<ThemeProfileView | undefined> => {
@@ -75,10 +74,9 @@ export const activateThemeProfileFromSettingsScreen = async (input: Readonly<{
             themeProfiles: input.themeProfiles,
         }),
         saveLocalSettings: async (settings: LocalSettings) => {
-            await input.setThemeProfiles(settings.themeProfiles);
-            await input.setThemePreference?.(settings.themePreference);
+            const accepted = await input.setThemeProfiles(settings.themeProfiles, input.nextThemePreference);
             const { themePreference, themeProfileView } = readThemeProfileAppearance();
-            committedView = themeProfileView;
+            if (accepted) committedView = themeProfileView;
             return { ...settings, themePreference, themeProfiles: themeProfileView.state };
         },
     });

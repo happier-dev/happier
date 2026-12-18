@@ -14,7 +14,7 @@ import { SettingsActionFooter } from '@/components/ui/settingsSurface/SettingsAc
 import { Text, TextInput } from '@/components/ui/text/Text';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { Modal } from '@/modal';
-import { useLocalSettingMutable } from '@/sync/domains/state/storage';
+import { useLocalSetting } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { BUILT_IN_THEME_PROFILES } from '@/theme/profiles/builtInThemeProfiles';
 import { createThemeProfileDraft, resetThemeProfileDraftMode, resetThemeProfileDraftToken, updateThemeProfileDraftColor } from '@/theme/profiles/createThemeProfileDraft';
@@ -98,7 +98,7 @@ export const ThemeProfileEditorScreen = React.memo(function ThemeProfileEditorSc
     const router = useRouter();
     const params = useLocalSearchParams();
     const reduceMotion = useReducedMotionPreference();
-    const [themePreference, setThemePreference] = useLocalSettingMutable('themePreference');
+    const themePreference = useLocalSetting('themePreference');
     const [themeProfiles, setThemeProfiles, themeProfileView] = useThemeProfilesMutable();
     const routeProfileId = getProfileIdParam(params.profileId);
     const routeIdentity = getProfileIdParam(params.themeProfileIdentity);
@@ -277,7 +277,6 @@ export const ThemeProfileEditorScreen = React.memo(function ThemeProfileEditorSc
             profileMode: assetAppearance,
             themePreference,
             themeProfiles: nextThemeProfiles,
-            setThemePreference,
             setThemeProfiles: editSession.setThemeProfiles,
             forceAnimate: true,
             reduceMotion,
@@ -288,25 +287,29 @@ export const ThemeProfileEditorScreen = React.memo(function ThemeProfileEditorSc
         if (!acceptedId || !accepted.state.profiles.some(profile => profile.id === acceptedId)) return;
         committedRef.current = true;
         editSessionRef.current = { routeKey, themeProfiles: accepted.state, themeProfileView: accepted,
-            setThemeProfiles: next => applyThemeProfilesFromUi(next, accepted) };
+            setThemeProfiles: (next, preference) => applyThemeProfilesFromUi(next, accepted, preference) };
         setDraft(current => current ? { ...current, id: acceptedId } : current);
-    }, [assetAppearance, draft, readonly, reduceMotion, routeKey, saveDisabled, setThemePreference, themePreference]);
+    }, [assetAppearance, draft, readonly, reduceMotion, routeKey, saveDisabled, themePreference]);
+
+    const applyCommittedAppearance = React.useCallback(() => {
+        const { themePreference: committedPreference, themeProfileView } = readThemeProfileAppearance();
+        committedRef.current = true;
+        applyThemeRuntimeSelection({
+            themePreference: committedPreference,
+            themeProfiles: themeProfileView.state,
+            systemTheme: Appearance.getColorScheme() === 'dark' ? 'dark' : 'light',
+        });
+    }, []);
 
     const deactivate = React.useCallback(async () => {
         if (draft) {
             const editSession = editSessionRef.current;
             const nextThemeProfiles = clearActiveThemeProfileReferences(editSession.themeProfiles, draft.id);
-            await editSession.setThemeProfiles(nextThemeProfiles);
-            const { themePreference: committedPreference, themeProfileView } = readThemeProfileAppearance();
-            committedRef.current = true;
-            applyThemeRuntimeSelection({
-                themePreference: committedPreference,
-                themeProfiles: themeProfileView.state,
-                systemTheme: Appearance.getColorScheme() === 'dark' ? 'dark' : 'light',
-            });
+            if (!await editSession.setThemeProfiles(nextThemeProfiles)) return;
+            applyCommittedAppearance();
         }
         router.back();
-    }, [draft, router]);
+    }, [applyCommittedAppearance, draft, router]);
 
     const previewThemeProfiles = React.useMemo(() => {
         if (!draft || readonly) return themeProfiles;
@@ -332,15 +335,10 @@ export const ThemeProfileEditorScreen = React.memo(function ThemeProfileEditorSc
         );
         if (!confirmed) return;
         const nextThemeProfiles = removeThemeProfile(editSession.themeProfiles, draft.id);
-        const accepted = await editSession.setThemeProfiles(nextThemeProfiles);
-        committedRef.current = true;
-        applyThemeRuntimeSelection({
-            themePreference,
-            themeProfiles: accepted.state,
-            systemTheme: Appearance.getColorScheme() === 'dark' ? 'dark' : 'light',
-        });
+        if (!await editSession.setThemeProfiles(nextThemeProfiles)) return;
+        applyCommittedAppearance();
         router.back();
-    }, [draft, readonly, router, setThemeProfiles, themePreference, themeProfiles]);
+    }, [applyCommittedAppearance, draft, readonly, router]);
 
     React.useEffect(() => {
         if (!draft || !previewThemeProfiles || readonly || hasInvalidColor || hasInvalidProfileName || hasProfileLimitReached) return;

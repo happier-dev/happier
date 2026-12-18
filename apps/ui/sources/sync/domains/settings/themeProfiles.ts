@@ -23,7 +23,7 @@ export function canUseLegacyThemeProfiles(legacyScope: AccountSettingsScope | nu
     return !legacyScope || areAccountSettingsScopesEqual(legacyScope, scope);
 }
 
-const sameScope = (a: AccountSettingsScope | null, b: AccountSettingsScope | null) => (
+export const areThemeProfileScopesEqual = (a: AccountSettingsScope | null, b: AccountSettingsScope | null) => (
     a === null && b === null || areAccountSettingsScopesEqual(a, b)
 );
 
@@ -60,7 +60,7 @@ export function resolveThemeProfileNavigationId(
         const scope = origin === null ? null : origin && typeof origin === 'object' && 'serverId' in origin && 'accountId' in origin
             ? createAccountSettingsScope(origin.serverId, origin.accountId) ?? undefined : undefined;
         const target = value.target;
-        if (scope === undefined || !sameScope(scope, view.scope) || !target || typeof target !== 'object'
+        if (scope === undefined || !areThemeProfileScopesEqual(scope, view.scope) || !target || typeof target !== 'object'
             || !('kind' in target) || !('id' in target) || typeof target.id !== 'string'
             || (target.kind !== 'legacy' && target.kind !== 'account')) return null;
         return resolveTargetId(view, { kind: target.kind, id: target.id });
@@ -80,7 +80,8 @@ export function resolveAccountThemeProfileView(input: Readonly<{
 }>): ThemeProfileView {
     const legacy = canUseLegacyThemeProfiles(input.legacyScope, input.scope)
         ? input.legacy : DEFAULT_THEME_PROFILES_LOCAL_STATE;
-    const merged = mergeThemeProfileLibraries(input.profiles,
+    const accountProfiles = input.pendingProfiles ?? input.profiles;
+    const merged = mergeThemeProfileLibraries(accountProfiles,
         input.pendingIntent?.acknowledged ? DEFAULT_THEME_PROFILES_LOCAL_STATE : legacy);
     const legacyProfileIds = new Map<string, string>();
     const representedLegacyProfileIds = new Map<string, string>();
@@ -90,7 +91,7 @@ export function resolveAccountThemeProfileView(input: Readonly<{
             for (const [original, displayed] of Object.entries(input.pendingIntent.representedLegacyProfileIds ?? {})) representedLegacyProfileIds.set(original, displayed);
         }
     } else {
-        const accountIds = new Set(input.profiles.map(profile => profile.id));
+        const accountIds = new Set(accountProfiles.map(profile => profile.id));
         for (const [original, displayed] of merged.legacyProfileIds) {
             (accountIds.has(displayed) ? representedLegacyProfileIds : legacyProfileIds).set(original, displayed);
         }
@@ -116,7 +117,7 @@ export function rebaseThemeProfileUiChange(
     captured: ThemeProfileView, next: ThemeProfilesLocalStateV1, current: ThemeProfileView,
 ): ThemeProfilesLocalStateV1 {
     const before = captured.state;
-    if (!sameScope(captured.scope, current.scope)) {
+    if (!areThemeProfileScopesEqual(captured.scope, current.scope)) {
         throw new Error('This theme edit belongs to an inactive account');
     }
     const resolveId = (id: string) => {

@@ -1,9 +1,9 @@
 import type { ThemeProfilesLocalStateV1 } from '@/theme/profiles/themeProfileTypes';
 import { areAccountSettingsJsonValuesEqual } from '../domains/settings/accountSettingsStructuralEquality';
-import { canUseLegacyThemeProfiles, createThemeProfileMigrationEdits, encodeThemeProfileSelection, rebaseThemeProfileUiChange, resolveAccountThemeProfileView, type ThemeProfileView } from '../domains/settings/themeProfiles';
+import { areThemeProfileScopesEqual, canUseLegacyThemeProfiles, createThemeProfileMigrationEdits, encodeThemeProfileSelection, rebaseThemeProfileUiChange, resolveAccountThemeProfileView, type ThemeProfileView } from '../domains/settings/themeProfiles';
 import { areAccountSettingsScopesEqual } from '../domains/settings/scope/accountSettingsScope';
-import { loadPendingAccountSettingsState } from '../domains/state/accountSettingsPersistence';
-import { loadLocalSettings } from '../domains/state/persistence';
+import { loadActiveAccountSettingsScope, loadPendingAccountSettingsState } from '../domains/state/accountSettingsPersistence';
+import { isBrowserLocalSettingsRuntime, loadLocalSettings } from '../domains/state/persistence';
 import React from 'react';
 
 import type { LocalSettings } from '../domains/settings/localSettings';
@@ -31,11 +31,14 @@ export function useApplyLocalSettings(): typeof applyLocalSettingsFromUi {
     return applyLocalSettingsFromUi(delta);
   }, []);
 }
-function captureThemeProfileView(state = getStorage().getState()): ThemeProfileView {
-  const pending = state.settingsScope ? loadPendingAccountSettingsState(state.settingsScope) : null;
+function captureThemeProfileView(
+  state = getStorage().getState(),
+  local = state.localSettings,
+  pending = state.settingsScope ? loadPendingAccountSettingsState(state.settingsScope) : null,
+): ThemeProfileView {
   return resolveAccountThemeProfileView({ profiles: state.settings.themeProfiles,
-    legacy: state.localSettings.themeProfiles, selection: state.localSettings.themeProfileSelection,
-    legacyScope: state.localSettings.themeProfileLegacyAccountScope, scope: state.settingsScope,
+    legacy: local.themeProfiles, selection: local.themeProfileSelection,
+    legacyScope: local.themeProfileLegacyAccountScope, scope: state.settingsScope,
     pendingProfiles: pending?.settings.themeProfiles, pendingIntent: pending?.themeProfileMigration });
 }
 
@@ -44,45 +47,64 @@ export function readThemeProfileAppearance() {
   return { themePreference: state.localSettings.themePreference, themeProfileView: captureThemeProfileView(state) };
 }
 
-export async function applyThemeProfilesFromUi(value: ThemeProfilesLocalStateV1, before: ThemeProfileView): Promise<ThemeProfileView> {
-  let state = getStorage().getState();
+export type ThemeProfileWriter = (
+  value: ThemeProfilesLocalStateV1,
+  themePreference?: LocalSettings['themePreference'],
+) => Promise<ThemeProfileView | null>;
+
+export async function applyThemeProfilesFromUi(
+  value: ThemeProfilesLocalStateV1,
+  before: ThemeProfileView,
+  themePreference?: LocalSettings['themePreference'],
+): Promise<ThemeProfileView | null> {
+  const state = getStorage().getState();
   const scope = state.settingsScope;
-  if (scope && areAccountSettingsScopesEqual(scope, before.scope)
-    && !state.localSettings.themeProfileLegacyAccountScope && state.localSettings.themeProfiles.profiles.length > 0) {
-    rebaseThemeProfileUiChange(before, value, captureThemeProfileView(state));
+  if (!areThemeProfileScopesEqual(scope, before.scope)) {
+    throw new Error('This theme edit belongs to an inactive account');
+  }
+  const canCommit = () => areThemeProfileScopesEqual(scope, getStorage().getState().settingsScope)
+    // Another tab can clear Account persistence before this tab retires its own projection.
+    && (!scope || !isBrowserLocalSettingsRuntime() || loadActiveAccountSettingsScope() !== null);
+  const local = loadLocalSettings();
+  if (scope && !local.themeProfileLegacyAccountScope && local.themeProfiles.profiles.length > 0) {
+    rebaseThemeProfileUiChange(before, value, captureThemeProfileView(state, local));
     await state.applyLocalSettings(current => (
-      current.themeProfileLegacyAccountScope === null && areAccountSettingsScopesEqual(getStorage().getState().settingsScope, scope)
+      current.themeProfileLegacyAccountScope === null && canCommit()
         ? { themeProfileLegacyAccountScope: scope } : null
     ), { source: 'ui' });
-    // Another edit can commit while the first device library claim waits for the browser writer.
-    state = getStorage().getState();
-    if (!areAccountSettingsScopesEqual(state.settingsScope, scope)
-      || !areAccountSettingsScopesEqual(loadLocalSettings().themeProfileLegacyAccountScope, scope)) {
-      return captureThemeProfileView(state);
+    if (!canCommit() || !areAccountSettingsScopesEqual(loadLocalSettings().themeProfileLegacyAccountScope, scope)) {
+      return null;
     }
   }
-  const hasLegacy = canUseLegacyThemeProfiles(state.localSettings.themeProfileLegacyAccountScope, state.settingsScope)
-    && state.localSettings.themeProfiles.profiles.length > 0;
-  const pending = state.settingsScope ? loadPendingAccountSettingsState(state.settingsScope) : null;
-  const view = captureThemeProfileView(state);
-  value = rebaseThemeProfileUiChange(before, value, view);
-  if (!state.settingsScope && !state.localSettings.themeProfileLegacyAccountScope) {
-    // Before an Account is active, retain the existing device library as migration input.
-    await applyLocalSettingsFromUi({ themeProfiles: value, themeProfileSelection: null });
-    return captureThemeProfileView();
-  }
-  if (!areAccountSettingsJsonValuesEqual(view.state.profiles, value.profiles)) {
-    if (!state.settingsScope) throw new Error('An active account is required to change this theme library');
-    getSyncSingleton().applySettings({ themeProfiles: value.profiles }, { source: 'ui', durability: 'immediate',
-      ...(state.settingsScope && (hasLegacy || pending?.themeProfileMigration)
-        ? { themeProfileMigration: { edits: createThemeProfileMigrationEdits(view.state, value, view.legacyProfileIds),
-            legacyProfileIds: Object.fromEntries(view.legacyProfileIds),
-            representedLegacyProfileIds: Object.fromEntries(view.representedLegacyProfileIds) } } : {}),
-    });
-  }
-  const selection = encodeThemeProfileSelection(value, view.legacyProfileIds);
-  if (!areAccountSettingsJsonValuesEqual(state.localSettings.themeProfileSelection, selection)) {
-    await applyLocalSettingsFromUi({ themeProfileSelection: selection });
-  }
-  return captureThemeProfileView();
+
+  let accepted = false;
+  await state.applyLocalSettings(current => {
+    if (!canCommit()) return null;
+    const active = getStorage().getState();
+    const pending = scope ? loadPendingAccountSettingsState(scope) : null;
+    const view = captureThemeProfileView(active, current, pending);
+    const next = rebaseThemeProfileUiChange(before, value, view);
+    const delta: Partial<LocalSettings> = {};
+    if (themePreference !== undefined && themePreference !== current.themePreference) delta.themePreference = themePreference;
+    const includesUnclaimedLibrary = !scope && !current.themeProfileLegacyAccountScope;
+    if (includesUnclaimedLibrary) {
+      // Before an Account is active, retain the existing device library as migration input.
+      if (!areAccountSettingsJsonValuesEqual(current.themeProfiles, next)) delta.themeProfiles = next;
+    } else if (!areAccountSettingsJsonValuesEqual(view.state.profiles, next.profiles)) {
+      if (!scope) throw new Error('An active account is required to change this theme library');
+      const hasLegacy = canUseLegacyThemeProfiles(current.themeProfileLegacyAccountScope, scope) && current.themeProfiles.profiles.length > 0;
+      getSyncSingleton().applySettings({ themeProfiles: next.profiles }, { source: 'ui', durability: 'immediate',
+        ...(hasLegacy || pending?.themeProfileMigration
+          ? { themeProfileMigration: { edits: createThemeProfileMigrationEdits(view.state, next, view.legacyProfileIds),
+              legacyProfileIds: Object.fromEntries(view.legacyProfileIds),
+              representedLegacyProfileIds: Object.fromEntries(view.representedLegacyProfileIds) } } : {}),
+      });
+    }
+    const selection = includesUnclaimedLibrary ? null : encodeThemeProfileSelection(next, view.legacyProfileIds);
+    if (!areAccountSettingsJsonValuesEqual(current.themeProfileSelection, selection)) delta.themeProfileSelection = selection;
+    accepted = true;
+    return Object.keys(delta).length > 0 ? delta : null;
+  }, { source: 'ui' });
+  const current = getStorage().getState();
+  return accepted && canCommit() ? captureThemeProfileView(current) : null;
 }

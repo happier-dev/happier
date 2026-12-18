@@ -13,7 +13,7 @@ import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropd
 import { useApplyThemeSelection } from '@/components/settings/appearance/useApplyThemeSelection';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { Modal } from '@/modal';
-import { useLocalSettingMutable } from '@/sync/domains/state/storage';
+import { useLocalSetting } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { createThemeProfileDraft } from '@/theme/profiles/createThemeProfileDraft';
 import { THEME_PROFILE_MAX_PROFILES } from '@/theme/profiles/themeProfileConstants';
@@ -36,7 +36,7 @@ export const ThemeProfilesSettingsScreen = React.memo(function ThemeProfilesSett
     const { theme } = useUnistyles();
     const router = useRouter();
     const reduceMotion = useReducedMotionPreference();
-    const [themePreference, setThemePreference] = useLocalSettingMutable('themePreference');
+    const themePreference = useLocalSetting('themePreference');
     const [themeProfiles, setThemeProfiles, themeProfileView] = useThemeProfilesMutable();
     const [builtInDropdownOpen, setBuiltInDropdownOpen] = React.useState(false);
     const presetOptions = React.useMemo(() => buildThemePresetSourceOptions(themeProfiles), [themeProfiles]);
@@ -52,7 +52,7 @@ export const ThemeProfilesSettingsScreen = React.memo(function ThemeProfilesSett
         router.push(themeProfileEditorRoute('new'));
     }, [router]);
 
-    const applyThemeSelection = useApplyThemeSelection({ themePreference, setThemePreference, setThemeProfiles, reduceMotion });
+    const applyThemeSelection = useApplyThemeSelection({ themePreference, setThemeProfiles, reduceMotion });
 
     const duplicateTheme = React.useCallback(async (option: ThemePresetSourceOption) => {
         if (profileLimitReached) return;
@@ -70,12 +70,12 @@ export const ThemeProfilesSettingsScreen = React.memo(function ThemeProfilesSett
     }, [profileLimitReached, router, setThemeProfiles, themeProfiles]);
 
     const selectBaseTheme = React.useCallback((mode: ThemeProfileMode) => {
-        applyThemeSelection(themePreference, setActiveThemeProfileForMode(themeProfiles, mode, null));
-    }, [applyThemeSelection, themePreference, themeProfiles]);
+        applyThemeSelection(setActiveThemeProfileForMode(themeProfiles, mode, null));
+    }, [applyThemeSelection, themeProfiles]);
 
     const selectProfile = React.useCallback((option: ThemePresetSourceOption) => {
-        applyThemeSelection(themePreference, setActiveThemeProfileForMode(themeProfiles, option.preferredMode, option.id));
-    }, [applyThemeSelection, themePreference, themeProfiles]);
+        applyThemeSelection(setActiveThemeProfileForMode(themeProfiles, option.preferredMode, option.id));
+    }, [applyThemeSelection, themeProfiles]);
 
     const activatePresetOption = React.useCallback((option: ThemePresetSourceOption) => {
         if (option.id === 'light' || option.id === 'dark') {
@@ -95,11 +95,11 @@ export const ThemeProfilesSettingsScreen = React.memo(function ThemeProfilesSett
 
         const nextThemeProfiles = removeThemeProfile(themeProfiles, profile.id);
         if (isThemeProfileActive(themeProfiles, profile.id)) {
-            applyThemeSelection(themePreference, nextThemeProfiles);
+            applyThemeSelection(nextThemeProfiles);
             return;
         }
         await setThemeProfiles(nextThemeProfiles);
-    }, [applyThemeSelection, setThemeProfiles, themePreference, themeProfiles]);
+    }, [applyThemeSelection, setThemeProfiles, themeProfiles]);
 
     const isPresetOptionActive = React.useCallback((option: ThemePresetSourceOption): boolean => {
         if (option.id === 'light') return themeProfiles.activeProfileIds.light === null;

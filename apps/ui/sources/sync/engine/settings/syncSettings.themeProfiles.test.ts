@@ -166,7 +166,7 @@ describe('account theme library migration', () => {
         expect(serverLibrary.map(entry => entry.id)).toEqual(['cloud']);
     });
 
-    it('retains a newer account edit while acknowledged migration waits to clear the device backup', async () => {
+    it('retains other-tab theme edits and in-memory edits while migration waits to clear the device backup', async () => {
         const pending = queueLibrary([profile('local', 'Edited local')]);
         let latestPending = pending;
         const cleanupWaiting = createDeferred<void>();
@@ -187,7 +187,14 @@ describe('account theme library migration', () => {
                 getLatestPendingSettings: () => latestPending,
                 clearPendingSettings: next => { latestPending = next; savePendingAccountSettings(scope, next); } });
             await Promise.race([cleanupWaiting.promise, syncing]);
-            expect(loadPendingAccountSettingsState(scope).themeProfileMigration?.acknowledged).toBe(true);
+            const checkpoint = loadPendingAccountSettingsState(scope);
+            expect(checkpoint.themeProfileMigration?.acknowledged).toBe(true);
+            const added = profile('second-tab');
+            const nextProfiles = [...(checkpoint.settings.themeProfiles ?? []), added];
+            savePendingAccountSettings(scope, { ...checkpoint.settings, themeProfiles: nextProfiles }, {
+                ...checkpoint.themeProfileMigration!,
+                edits: [{ target: { kind: 'account', id: added.id }, profile: added }],
+            });
             applySettingsLocalDelta({ delta: { analyticsOptOut: true }, settingsSecretsKey: null,
                 getPendingSettings: () => latestPending, setPendingSettings: next => { latestPending = next; },
                 schedulePendingSettingsFlush: () => {},
@@ -195,8 +202,11 @@ describe('account theme library migration', () => {
             releaseCleanup.resolve();
             await syncing;
 
-            expect(latestPending).toEqual({ analyticsOptOut: true });
-            expect(loadPendingAccountSettings(scope)).toEqual({ analyticsOptOut: true });
+            expect(latestPending).toEqual({ analyticsOptOut: true, themeProfiles: nextProfiles });
+            expect(loadPendingAccountSettingsState(scope)).toMatchObject({
+                settings: { analyticsOptOut: true, themeProfiles: nextProfiles },
+                themeProfileMigration: { edits: [{ target: { kind: 'account', id: added.id }, profile: added }] },
+            });
         } finally {
             releaseCleanup.resolve();
             Object.defineProperty(Platform, 'OS', { configurable: true, value: originalPlatform });

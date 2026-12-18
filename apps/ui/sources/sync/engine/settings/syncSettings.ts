@@ -104,11 +104,13 @@ export async function syncSettings(params: SyncSettingsParams): Promise<void> {
     const maxRetries = 3;
     let retryCount = 0;
     let lastVersionMismatch: { expectedVersion: number; currentVersion: number; pendingKeys: string[] } | null = null;
+    const submittedAccountPending = settingsScope ? loadPendingAccountSettingsState(settingsScope) : null;
+    const submittedThemeProfiles = submittedAccountPending?.settings.themeProfiles;
+    const pendingForScope = mergePendingSettings(submittedThemeProfiles ? { themeProfiles: submittedThemeProfiles } : {}, pendingSettings);
     const pendingServerSettings = stripMigratedSessionOrganizationSettings(
-        stripLocalOnlyAccountSettings(pendingSettings) as Record<string, unknown>,
+        stripLocalOnlyAccountSettings(pendingForScope) as Record<string, unknown>,
     ) as Partial<Settings>;
-    const submittedThemeIntent = settingsScope
-        ? loadPendingAccountSettingsState(settingsScope).themeProfileMigration : null;
+    const submittedThemeIntent = submittedAccountPending?.themeProfileMigration ?? null;
     const submittedThemeEdits = submittedThemeIntent?.edits ?? [];
 
     let migrationLocalSettings = loadLocalSettings();
@@ -181,11 +183,20 @@ export async function syncSettings(params: SyncSettingsParams): Promise<void> {
         };
     }
 
-    function loadPendingSettingsForCapturedScope(): Partial<Settings> {
+    function mergePendingSettings(persisted: Partial<Settings>, memory: Partial<Settings>): Partial<Settings> {
+        if (!settingsScope) return { ...persisted, ...memory };
+        // Scoped theme edits are written immediately. A different tab can have
+        // committed one while this tab still has the previous array in memory.
+        const { themeProfiles: _themeProfiles, ...unflushed } = memory;
+        return { ...persisted, ...unflushed };
+    }
+
+    function loadPendingSettingsForCapturedScope(
         // Pre-auth/bootstrap calls may not have a captured account scope yet. Authenticated
         // sync paths always pass a scope and therefore use scoped pending settings.
-        const persisted = settingsScope ? loadPendingAccountSettings(settingsScope) : loadPendingSettings();
-        return { ...persisted, ...params.getLatestPendingSettings?.() };
+        persisted = settingsScope ? loadPendingAccountSettings(settingsScope) : loadPendingSettings(),
+    ): Partial<Settings> {
+        return mergePendingSettings(persisted, params.getLatestPendingSettings?.() ?? {});
     }
 
     function applySettingsForCapturedScope(nextSettings: Settings, nextVersion: number): void {
@@ -557,9 +568,17 @@ export async function syncSettings(params: SyncSettingsParams): Promise<void> {
         const pendingBeforeCleanup = loadPendingSettingsForCapturedScope();
         await finishThemeProfileMigration(theme.legacyProfileIds);
         // Keep edits made while clearing the device backup without re-queuing the acknowledgement checkpoint.
-        const editsDuringCleanup = removeCommittedPendingSettings(loadPendingSettingsForCapturedScope(), pendingBeforeCleanup);
-        const nextPendingSettings = { ...remainingPendingSettings, ...editsDuringCleanup };
-        if (settingsScope) savePendingAccountSettings(settingsScope, nextPendingSettings, null);
+        const current = settingsScope ? loadPendingAccountSettingsState(settingsScope) : null;
+        const editsDuringCleanup = removeCommittedPendingSettings(loadPendingSettingsForCapturedScope(current?.settings), pendingBeforeCleanup);
+        let nextPendingSettings = { ...remainingPendingSettings, ...editsDuringCleanup };
+        if (settingsScope && current) {
+            const { themeProfiles: _checkpoint, ...otherSettings } = nextPendingSettings;
+            const { themeProfileMigration: intent } = current;
+            const completed = intent?.acknowledged && intent.edits.length === 0;
+            nextPendingSettings = !completed && current.settings.themeProfiles
+                ? { ...otherSettings, themeProfiles: current.settings.themeProfiles } : otherSettings;
+            savePendingAccountSettings(settingsScope, nextPendingSettings, completed ? null : intent);
+        }
         clearPendingSettings(nextPendingSettings);
     }
 

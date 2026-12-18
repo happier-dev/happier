@@ -49,8 +49,8 @@ export const ThemeProfileImportScreen = React.memo(function ThemeProfileImportSc
         }
         setError(null);
         setWarnings(result.warnings.length);
-        await setThemeProfiles(upsertThemeProfile(themeProfiles, result.profile));
-        if (result.warnings.length === 0) {
+        const accepted = await setThemeProfiles(upsertThemeProfile(themeProfiles, result.profile));
+        if (accepted?.state.profiles.some(profile => profile.id === result.profile.id) && result.warnings.length === 0) {
             router.back();
         }
     }, [json, router, setThemeProfiles, themeProfiles]);

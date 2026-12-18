@@ -1,27 +1,18 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderSettingsView, standardCleanup } from '@/dev/testkit';
 import { BUILT_IN_THEME_PROFILES } from '@/theme/profiles/builtInThemeProfiles';
-import type { ThemeProfilesLocalStateV1 } from '@/theme/profiles/themeProfileTypes';
+import { getPersistenceStorage, loadLocalSettings } from '@/sync/domains/state/persistence';
+import { storage } from '@/sync/domains/state/storageStore';
+import { readThemeProfileAppearance } from '@/sync/store/settingsWriters';
 import { installSessionSettingsEntryModuleMocks, resetSessionSettingsEntryState, sessionSettingsEntryState } from './sessionSettingsEntryTestHelpers';
 
 const testGlobal = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean };
 testGlobal.IS_REACT_ACT_ENVIRONMENT = true;
 
 const shared = vi.hoisted(() => ({
-    settingsState: {
-        themePreference: 'light',
-        uiFontScale: 1,
-        uiItemDensity: 'comfortable',
-        uiMultiPanePanelsEnabled: true,
-        detailsPaneTabsBehavior: 'preview',
-        avatarStyle: 'gradient',
-        showFlavorIcons: true,
-        preferredLanguage: null,
-        themeProfiles: { activeProfileIds: { light: null, dark: null }, profiles: [] },
-    } as Record<string, unknown>,
     setAdaptiveThemes: vi.fn(),
     setTheme: vi.fn(),
     setRootViewBackgroundColor: vi.fn(),
@@ -30,17 +21,6 @@ const shared = vi.hoisted(() => ({
     startViewTransition: vi.fn(),
     documentElementAnimate: vi.fn(),
 }));
-
-type MutableSettingHook = (key: string) => [unknown, (next: unknown) => void];
-
-const createMutableSettingHook = (settingsState: Record<string, unknown>): MutableSettingHook => {
-    return (key: string) => [
-        Object.prototype.hasOwnProperty.call(settingsState, key) ? settingsState[key] : null,
-        (next: unknown) => {
-            settingsState[key] = next;
-        },
-    ];
-};
 
 installSessionSettingsEntryModuleMocks({
     reactNative: async () => {
@@ -73,28 +53,7 @@ installSessionSettingsEntryModuleMocks({
             SUPPORTED_LANGUAGES: { en: true },
         };
     },
-    storageModule: async (importOriginal) => {
-        const { createStorageModuleMock } = await import('@/dev/testkit/mocks/storage');
-        const mutableSetting = createMutableSettingHook(shared.settingsState);
-        const { resolveAccountThemeProfileView } = await import('@/sync/domains/settings/themeProfiles');
-        const resolveView = (state: ThemeProfilesLocalStateV1) => resolveAccountThemeProfileView({
-            profiles: [], legacy: state, selection: null, legacyScope: null, scope: null,
-        });
-        return createStorageModuleMock({
-            importOriginal,
-            overrides: {
-                useSettingMutable: mutableSetting as typeof import('@/sync/domains/state/storage')['useSettingMutable'],
-                useThemeProfilesMutable: () => {
-                    const before = resolveView(shared.settingsState.themeProfiles as ThemeProfilesLocalStateV1);
-                    return [before.state, async next => {
-                        shared.settingsState.themeProfiles = next;
-                        return resolveView(next);
-                    }, before];
-                },
-                useLocalSettingMutable: mutableSetting as typeof import('@/sync/domains/state/storage')['useLocalSettingMutable'],
-            },
-        });
-    },
+    storageModule: importOriginal => importOriginal(),
     useDeviceType: 'desktop',
 });
 
@@ -122,22 +81,28 @@ vi.mock('@/theme', async (importOriginal) => {
     };
 });
 
+const initialStorageState = storage.getState();
+
+beforeEach(async () => {
+    await storage.getState().applyLocalSettings({ themePreference: 'light' });
+    shared.startViewTransition.mockImplementation((update: () => void | Promise<void>) => {
+        const committed = Promise.resolve(update());
+        return { ready: committed, updateCallbackDone: committed };
+    });
+});
+
 afterEach(() => {
     standardCleanup();
     resetSessionSettingsEntryState();
     Reflect.deleteProperty(globalThis, 'document');
-    shared.settingsState.themePreference = 'light';
-    shared.settingsState.themeProfiles = { activeProfileIds: { light: null, dark: null }, profiles: [] };
+    getPersistenceStorage().clearAll();
+    storage.setState(initialStorageState, true);
     shared.setAdaptiveThemes.mockClear();
     shared.setTheme.mockClear();
     shared.setRootViewBackgroundColor.mockClear();
     shared.setStatusBarStyle.mockClear();
     shared.setSystemBackgroundColorAsync.mockClear();
-    shared.startViewTransition.mockClear();
-    shared.startViewTransition.mockImplementation((update: () => void) => {
-        update();
-        return { ready: Promise.resolve() };
-    });
+    shared.startViewTransition.mockReset();
     shared.documentElementAnimate.mockClear();
 });
 
@@ -171,7 +136,7 @@ describe('Appearance settings theme preference', () => {
     });
 
     it('shows light and dark slot dropdowns only when adaptive mode is selected', async () => {
-        shared.settingsState.themePreference = 'adaptive';
+        await storage.getState().applyLocalSettings({ themePreference: 'adaptive' });
 
         const mod = await import('@/app/(app)/settings/appearance');
         const screen = await renderSettingsView(React.createElement(mod.default), {
@@ -220,7 +185,7 @@ describe('Appearance settings theme preference', () => {
             themeDropdown!.props.onSelect('dark');
         });
 
-        expect(shared.settingsState.themePreference).toBe('dark');
+        expect(loadLocalSettings().themePreference).toBe('dark');
         expect(shared.setTheme).toHaveBeenCalledWith('dark');
         expect(shared.setStatusBarStyle).toHaveBeenCalledWith('light', true);
     });
@@ -266,15 +231,15 @@ describe('Appearance settings theme preference', () => {
             themeDropdown!.props.onSelect('premiumDark');
         });
 
-        const themeProfiles = shared.settingsState.themeProfiles as { activeProfileIds: { light: string | null; dark: string | null }; profiles: Array<{ id: string; overrides: { dark: Record<string, string> } }> };
-        expect(shared.settingsState.themePreference).toBe('dark');
+        const themeProfiles = readThemeProfileAppearance().themeProfileView.state;
+        expect(loadLocalSettings().themePreference).toBe('dark');
         expect(themeProfiles.activeProfileIds).toEqual({ light: null, dark: 'premiumDark' });
         expect(themeProfiles.profiles).toEqual([]);
         expect(shared.setTheme).toHaveBeenCalledWith('dark');
     });
 
     it('assigns a curated dark theme from the adaptive dark slot without changing appearance mode', async () => {
-        shared.settingsState.themePreference = 'adaptive';
+        await storage.getState().applyLocalSettings({ themePreference: 'adaptive' });
 
         const mod = await import('@/app/(app)/settings/appearance');
         const screen = await renderSettingsView(React.createElement(mod.default), {
@@ -287,20 +252,15 @@ describe('Appearance settings theme preference', () => {
             themeDropdown!.props.onSelect('nightDark');
         });
 
-        const themeProfiles = shared.settingsState.themeProfiles as { activeProfileIds: { light: string | null; dark: string | null }; profiles: Array<{ id: string }> };
-        expect(shared.settingsState.themePreference).toBe('adaptive');
+        const themeProfiles = readThemeProfileAppearance().themeProfileView.state;
+        expect(loadLocalSettings().themePreference).toBe('adaptive');
         expect(themeProfiles.activeProfileIds).toEqual({ light: null, dark: 'nightDark' });
         expect(themeProfiles.profiles).toEqual([]);
         expect(shared.setAdaptiveThemes).toHaveBeenCalledWith(true);
     });
 
     it('animates same-mode built-in theme switches from the dark slot dropdown', async () => {
-        shared.settingsState.themePreference = 'dark';
-        shared.settingsState.themeProfiles = { activeProfileIds: { light: null, dark: 'premiumDark' }, profiles: [] };
-        shared.startViewTransition.mockImplementation((mutation: () => void) => {
-            mutation();
-            return { ready: Promise.resolve() };
-        });
+        await storage.getState().applyLocalSettings({ themePreference: 'dark', themeProfileSelection: { light: null, dark: 'premiumDark' } });
         Object.defineProperty(globalThis, 'document', {
             configurable: true,
             value: {
@@ -324,7 +284,7 @@ describe('Appearance settings theme preference', () => {
 
         expect(shared.startViewTransition).toHaveBeenCalledOnce();
         expect(shared.documentElementAnimate).toHaveBeenCalled();
-        expect((shared.settingsState.themeProfiles as { activeProfileIds: { light: string | null; dark: string | null } }).activeProfileIds).toEqual({
+        expect(readThemeProfileAppearance().themeProfileView.state.activeProfileIds).toEqual({
             light: null,
             dark: 'nightDark',
         });

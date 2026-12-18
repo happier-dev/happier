@@ -7,7 +7,7 @@ import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { resolveAccountThemeProfileView } from '@/sync/domains/settings/themeProfiles';
 import { sync } from '@/sync/sync';
 import { applyThemeProfilesFromUi } from './settingsWriters';
-import { getPersistenceStorage } from '@/sync/domains/state/persistence';
+import { getPersistenceStorage, loadLocalSettings } from '@/sync/domains/state/persistence';
 import type { ThemeProfileV1 } from '@/theme/profiles/themeProfileTypes';
 
 // Load the real Sync owner through Vitest so Expo dependencies use its platform adapters.
@@ -17,6 +17,27 @@ const profile = (id: string): ThemeProfileV1 => ({
     schemaVersion: 1, id, name: id, createdAt: '2026-10-01', updatedAt: '2026-10-01',
     base: { light: 'light', dark: 'dark' }, overrides: { light: {}, dark: {} },
 });
+
+function holdBrowserWrites() {
+    const release = createDeferred<void>();
+    const platform = Platform.OS;
+    Object.defineProperty(Platform, 'OS', { configurable: true, value: 'web' });
+    vi.stubGlobal('window', {});
+    vi.stubGlobal('document', {});
+    let lastWrite = release.promise;
+    vi.stubGlobal('navigator', { locks: { request: (_name: string, write: () => void) => {
+        lastWrite = lastWrite.then(write);
+        return lastWrite;
+    } } });
+    return {
+        release: release.resolve,
+        restore: () => {
+            release.resolve();
+            Object.defineProperty(Platform, 'OS', { configurable: true, value: platform });
+            vi.unstubAllGlobals();
+        },
+    };
+}
 
 describe('theme profile UI edit basis', () => {
     const initial = storage.getState();
@@ -49,34 +70,74 @@ describe('theme profile UI edit basis', () => {
     it('keeps both Account duplicates when they wait on the first legacy library claim', async () => {
         const scope = { serverId: 'server', accountId: 'account' };
         const legacy = { ...localSettingsDefaults.themeProfiles, profiles: [profile('legacy')] };
-        storage.setState({ settingsScope: scope, settings: { ...settingsDefaults }, localSettings: { ...localSettingsDefaults } });
+        storage.getState().activateSettingsScope(scope);
         await storage.getState().applyLocalSettings({ themeProfiles: legacy });
         const before = resolveAccountThemeProfileView({ profiles: [], legacy, selection: null, legacyScope: null, scope });
-        const release = createDeferred<void>();
-        const platform = Platform.OS;
-        Object.defineProperty(Platform, 'OS', { configurable: true, value: 'web' });
-        vi.stubGlobal('window', {});
-        vi.stubGlobal('document', {});
-        let lastWrite = release.promise;
-        vi.stubGlobal('navigator', { locks: { request: (_name: string, write: () => void) => {
-            lastWrite = lastWrite.then(write);
-            return lastWrite;
-        } } });
+        const browser = holdBrowserWrites();
         try {
             const duplicate = (id: string) => applyThemeProfilesFromUi({
                 ...before.state, profiles: [...before.state.profiles, profile(id)],
             }, before);
             const first = duplicate('first');
             const second = duplicate('second');
-            release.resolve();
+            browser.release();
 
             const [, current] = await Promise.all([first, second]);
-            expect(current.state.profiles.map(entry => entry.id)).toEqual(expect.arrayContaining(['first', 'second']));
+            expect(current?.state.profiles.map(entry => entry.id)).toEqual(expect.arrayContaining(['first', 'second']));
             expect(storage.getState().settings.themeProfiles.map(entry => entry.id)).toEqual(expect.arrayContaining(['first', 'second']));
         } finally {
-            release.resolve();
-            Object.defineProperty(Platform, 'OS', { configurable: true, value: platform });
-            vi.unstubAllGlobals();
+            browser.restore();
+        }
+    });
+
+    it('preserves both appearance slots when their writes wait behind the browser lock', async () => {
+        const scope = { serverId: 'server', accountId: 'account' };
+        const legacy = localSettingsDefaults.themeProfiles;
+        storage.getState().activateSettingsScope(scope);
+        const before = resolveAccountThemeProfileView({ profiles: [], legacy, selection: null, legacyScope: null, scope });
+        const browser = holdBrowserWrites();
+        try {
+            const dark = applyThemeProfilesFromUi({ ...before.state, activeProfileIds: { light: null, dark: 'premiumDark' } }, before);
+            const light = applyThemeProfilesFromUi({ ...before.state, activeProfileIds: { light: 'premiumLight', dark: null } }, before);
+            browser.release();
+            await Promise.all([dark, light]);
+            expect(storage.getState().localSettings.themeProfileSelection).toEqual({ light: 'premiumLight', dark: 'premiumDark' });
+        } finally {
+            browser.restore();
+        }
+    });
+
+    it('preserves both Device profiles added while their writes wait behind the browser lock', async () => {
+        storage.setState({ settingsScope: null, settings: { ...settingsDefaults }, localSettings: { ...localSettingsDefaults } });
+        const before = resolveAccountThemeProfileView({ profiles: [], legacy: localSettingsDefaults.themeProfiles,
+            selection: null, legacyScope: null, scope: null });
+        const browser = holdBrowserWrites();
+        try {
+            const first = applyThemeProfilesFromUi({ ...before.state, profiles: [profile('first')] }, before);
+            const second = applyThemeProfilesFromUi({ ...before.state, profiles: [profile('second')] }, before);
+            browser.release();
+            await Promise.all([first, second]);
+            expect(storage.getState().localSettings.themeProfiles.profiles.map(entry => entry.id)).toEqual(['first', 'second']);
+        } finally {
+            browser.restore();
+        }
+    });
+
+    it('does not repopulate Account appearance after a different tab clears persisted Account state', async () => {
+        const scope = { serverId: 'server', accountId: 'account' };
+        const legacy = localSettingsDefaults.themeProfiles;
+        storage.getState().activateSettingsScope(scope);
+        const before = resolveAccountThemeProfileView({ profiles: [], legacy, selection: null, legacyScope: null, scope });
+        const browser = holdBrowserWrites();
+        try {
+            const queued = applyThemeProfilesFromUi({ ...before.state, activeProfileIds: { light: null, dark: 'premiumDark' } }, before);
+            // This tab has not yet observed the other tab's account reset.
+            getPersistenceStorage().clearAll();
+            browser.release();
+            await queued;
+            expect(loadLocalSettings().themeProfileSelection).toBeNull();
+        } finally {
+            browser.restore();
         }
     });
 });

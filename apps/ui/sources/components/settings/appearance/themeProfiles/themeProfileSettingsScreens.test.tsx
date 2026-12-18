@@ -557,6 +557,29 @@ describe('Theme profile editor', () => {
         expect(shared.routerBack).toHaveBeenCalled();
     });
 
+    it('applies the current appearance after the profile delete confirmation', async () => {
+        await setThemeProfiles({ activeProfileIds: { light: 'ocean', dark: null }, profiles: [baseProfile('ocean')] });
+        const screen = await renderEditorScreen('ocean');
+        const confirmation = createDeferred<boolean>();
+        const confirming = createDeferred<void>();
+        shared.modalConfirm.mockImplementationOnce(() => {
+            confirming.resolve();
+            return confirmation.promise;
+        });
+        const deletion = screen.pressByTestIdAsync('settings-theme-profile-delete');
+        try {
+            await confirming.promise;
+            await seedLocalSettings({ themePreference: 'dark' });
+            shared.setTheme.mockClear();
+        } finally {
+            confirmation.resolve(true);
+            await deletion;
+        }
+
+        expect(getThemeProfiles().profiles).toEqual([]);
+        expect(shared.setTheme).toHaveBeenLastCalledWith('dark');
+    });
+
     it('saves and activates through the runtime profile activation path', async () => {
         await setThemeProfiles({ activeProfileIds: { light: null, dark: null }, profiles: [baseProfile('ocean')] });
         const screen = await renderEditorScreen('ocean');
