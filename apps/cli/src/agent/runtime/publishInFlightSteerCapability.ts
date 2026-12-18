@@ -35,21 +35,29 @@ export function publishInFlightSteerCapability(opts: {
   runtime: InFlightSteerCapabilityRuntime;
   logPrefix?: string;
   nowMs?: () => number;
+  isCurrent?: () => boolean;
 }): Promise<boolean> {
-  const capabilityFields = buildInFlightSteerCapabilityFields({
-    runtime: opts.runtime,
-    nowMs: opts.nowMs,
-  });
   try {
-    const result = opts.session.updateAgentState((currentState) => ({
-      ...currentState,
-      capabilities: {
-        ...(currentState.capabilities && typeof currentState.capabilities === 'object' ? currentState.capabilities : {}),
-        ...capabilityFields,
-      },
-    }));
+    let applied = true;
+    const result = opts.session.updateAgentState((currentState) => {
+      if (opts.isCurrent && !opts.isCurrent()) {
+        applied = false;
+        return currentState;
+      }
+      const capabilityFields = buildInFlightSteerCapabilityFields({
+        runtime: opts.runtime,
+        nowMs: opts.nowMs,
+      });
+      return {
+        ...currentState,
+        capabilities: {
+          ...(currentState.capabilities && typeof currentState.capabilities === 'object' ? currentState.capabilities : {}),
+          ...capabilityFields,
+        },
+      };
+    });
     return Promise.resolve(result).then(
-      () => true,
+      () => applied,
       (error) => {
         void updateAgentStateBestEffort(
           { updateAgentState: () => Promise.reject(error) },

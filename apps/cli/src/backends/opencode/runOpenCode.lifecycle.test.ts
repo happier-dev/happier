@@ -607,6 +607,21 @@ describe('OpenCode runner lifecycle affinity', () => {
 
       await runtime.cancel();
       await promptPromise.catch(() => undefined);
+
+      // Reset (/clear) must publish unavailable steer capability under the new generation and recover independently.
+      failNextAgentStateWrite = true;
+      (session as unknown as { isSessionSocketOnline?: () => boolean }).isSessionSocketOnline = () => false;
+      await runtime.reset();
+      await config.onAfterReset?.({ session, runtime });
+      await vi.waitFor(() => {
+        expect(metadataRecoveryResolver.resolve).not.toBeNull();
+      });
+      metadataRecoveryResolver.resolve?.(true);
+      await vi.waitFor(() => {
+        expect(currentAgentState.capabilities).toMatchObject({
+          inFlightSteerAvailable: false,
+        });
+      });
     } finally {
       await runtime.reset();
       await config.onDispose?.({ session, runtime });

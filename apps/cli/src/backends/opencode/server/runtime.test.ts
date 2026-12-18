@@ -14709,39 +14709,43 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
       createClient: async () => client as unknown as OpenCodeServerRuntimeClient,
     });
 
-    await runtime.startOrLoad({});
-    runtime.beginTurn();
-    const promptPromise = (runtime as unknown as {
-      sendPromptWithMeta: (params: { text: string; localId: string }) => Promise<void>;
-    }).sendPromptWithMeta({ text: 'hello', localId: 'local-prepost-base' });
-    void promptPromise.catch(() => undefined);
-    await expect.poll(() => client.sessionPromptAsync.mock.calls.length).toBe(1);
-
+    let promptPromise: Promise<void> | null = null;
     try {
-      // Simulate pre-POST rejection (e.g., OpenCodeSkillIdentityError / marked pre-POST failure from client.ts).
-      const { OpenCodeSkillIdentityError } = await import('./client');
-      client.sessionPromptAsync.mockRejectedValueOnce(new OpenCodeSkillIdentityError());
-      const onProviderPromptRejected = vi.fn();
-      const err = await runtime.steerPrompt('steer with missing skill', {
-        localId: 'local-prepost-skill',
-        onProviderPromptRejected,
-      }).then(() => null, (e: unknown) => e);
-      expect(err).toBeInstanceOf(ProviderPromptSubmissionRejectedBeforeEffectError);
-      expect(onProviderPromptRejected).toHaveBeenCalledTimes(1);
+      try {
+        await runtime.startOrLoad({});
+        runtime.beginTurn();
+        promptPromise = (runtime as unknown as {
+          sendPromptWithMeta: (params: { text: string; localId: string }) => Promise<void>;
+        }).sendPromptWithMeta({ text: 'hello', localId: 'local-prepost-base' });
+        void promptPromise.catch(() => undefined);
+        await expect.poll(() => client.sessionPromptAsync.mock.calls.length).toBe(1);
 
-      // Even after rollback syncInFlightSteerState(), lastPublishedInFlightSteerState was cleared so
-      // a subsequent busy observation repairs any corrective bounce write.
-      const beforeCount = availabilityEvents.length;
-      await client.__emit({
-        directory: '/tmp',
-        payload: { type: 'session.status', properties: { sessionID: 'ses_1', status: { type: 'busy' } } },
-      });
-      await expect.poll(() => availabilityEvents.length).toBeGreaterThan(beforeCount);
-      expect(availabilityEvents.at(-1)).toBe(true);
+        // Simulate pre-POST rejection (e.g., OpenCodeSkillIdentityError / marked pre-POST failure from client.ts).
+        const { OpenCodeSkillIdentityError } = await import('./client');
+        client.sessionPromptAsync.mockRejectedValueOnce(new OpenCodeSkillIdentityError());
+        const onProviderPromptRejected = vi.fn();
+        const err = await runtime.steerPrompt('steer with missing skill', {
+          localId: 'local-prepost-skill',
+          onProviderPromptRejected,
+        }).then(() => null, (e: unknown) => e);
+        expect(err).toBeInstanceOf(ProviderPromptSubmissionRejectedBeforeEffectError);
+        expect(onProviderPromptRejected).toHaveBeenCalledTimes(1);
+
+        // Even after rollback syncInFlightSteerState(), lastPublishedInFlightSteerState was cleared so
+        // a subsequent busy observation repairs any corrective bounce write.
+        const beforeCount = availabilityEvents.length;
+        await client.__emit({
+          directory: '/tmp',
+          payload: { type: 'session.status', properties: { sessionID: 'ses_1', status: { type: 'busy' } } },
+        });
+        await expect.poll(() => availabilityEvents.length).toBeGreaterThan(beforeCount);
+        expect(availabilityEvents.at(-1)).toBe(true);
+      } finally {
+        await runtime.cancel().catch(() => {});
+        await promptPromise?.catch(() => undefined);
+        await runtime.reset().catch(() => {});
+      }
     } finally {
-      await runtime.cancel();
-      await promptPromise.catch(() => undefined);
-      await runtime.reset();
       restoreEnv();
     }
   });
@@ -14854,5 +14858,147 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
       await runtime.reset().catch(() => {});
       restoreEnv();
     }
+  });
+
+  it('pauses the idle-failure timer while a steer POST is pending and settles cleanly after 409 rollback', async () => {
+    const restoreEnv = withEnvForTest({
+      HAPPIER_OPENCODE_SERVER_STATUS_POLL_ENABLED: '0',
+      // Intentionally shorter than the pending steer POST wait to prove the idle-failure timer pauses while pending.
+      HAPPIER_OPENCODE_SERVER_IDLE_WITHOUT_TERMINAL_ASSISTANT_TIMEOUT_MS: '50',
+    });
+    const client = createFakeClient();
+    const session = createFakeSession();
+    const runtime = createOpenCodeServerRuntime({
+      directory: '/tmp',
+      session,
+      messageBuffer: new MessageBuffer(),
+      mcpServers: {},
+      permissionHandler: createFakePermissionHandler() as unknown as ProviderEnforcedPermissionHandler,
+      onThinkingChange: vi.fn(),
+    }, {
+      createClient: async () => client as unknown as OpenCodeServerRuntimeClient,
+    });
+
+    let promptPromise: Promise<void> | null = null;
+    try {
+      try {
+        await runtime.startOrLoad({});
+        runtime.beginTurn();
+        promptPromise = (runtime as unknown as {
+          sendPromptWithMeta: (params: { text: string; localId: string }) => Promise<void>;
+        }).sendPromptWithMeta({ text: 'first step', localId: 'local-slow-post-u1' });
+        const outcome = observePromiseSettlement(promptPromise);
+        void promptPromise.catch(() => undefined);
+        await expect.poll(() => client.sessionPromptAsync.mock.calls.length).toBe(1);
+        const u1MessageId = readOpenCodePromptAsyncCall(client, 0).messageId;
+
+        let rejectSlowSteer!: (error: Error) => void;
+        client.sessionPromptAsync.mockImplementationOnce(
+          () => new Promise<void>((_resolve, reject) => {
+            rejectSlowSteer = reject;
+          }),
+        );
+        const steerPromise = runtime.steerPrompt('slow steer', { localId: 'local-slow-post-u2' });
+        await expect.poll(() => client.sessionPromptAsync.mock.calls.length).toBe(2);
+
+        // Original reply completes and session.idle arrives while the steer POST is still pending.
+        await emitAssistantMessageUpdated(client, {
+          messageId: 'msg_a1',
+          finish: 'stop',
+          extraInfo: { parentID: u1MessageId, time: { created: 100, completed: 110 } },
+        });
+        await client.__emit({
+          directory: '/tmp',
+          payload: { type: 'session.idle', properties: { sessionID: 'ses_1' } },
+        });
+
+        // Wait longer than the 50ms idle-failure timer; turn must NOT fail while steer POST is pending.
+        await new Promise((resolve) => setTimeout(resolve, 90));
+        expect(outcome.status).toBe('pending');
+        expect(sentAgentMessagesOfType(session, 'turn_failed')).toHaveLength(0);
+
+        // Now the steer POST rejects with 409; turn must settle cleanly using the original reply.
+        rejectSlowSteer(new Error('OpenCode HTTP POST /api/session/ses_1/prompt failed: 409 Conflict'));
+        await expect(steerPromise).rejects.toBeInstanceOf(ProviderPromptSubmissionRejectedBeforeEffectError);
+        await expect(promptPromise).resolves.toBeUndefined();
+        expect(sentAgentMessagesOfType(session, 'task_complete')).toHaveLength(1);
+      } finally {
+        await runtime.cancel().catch(() => {});
+        await promptPromise?.catch(() => undefined);
+        await runtime.reset().catch(() => {});
+      }
+    } finally {
+      restoreEnv();
+    }
+  });
+
+  it('rejects steer targeting an expired turn token and rechecks eligibility in beforePostCheck', async () => {
+    const client = createFakeClient();
+    const session = createFakeSession();
+    const runtime = createOpenCodeServerRuntime({
+      directory: '/tmp',
+      session,
+      messageBuffer: new MessageBuffer(),
+      mcpServers: {},
+      permissionHandler: createFakePermissionHandler() as unknown as ProviderEnforcedPermissionHandler,
+      onThinkingChange: vi.fn(),
+    }, {
+      createClient: async () => client as unknown as OpenCodeServerRuntimeClient,
+    });
+
+    await runtime.startOrLoad({});
+    runtime.beginTurn();
+    const turn1Token = runtime.getActiveTurnToken();
+    expect(turn1Token).not.toBeNull();
+    const prompt1 = (runtime as unknown as {
+      sendPromptWithMeta: (params: { text: string; localId: string }) => Promise<void>;
+    }).sendPromptWithMeta({ text: 'turn 1', localId: 'local-token-u1' });
+    void prompt1.catch(() => undefined);
+    await expect.poll(() => client.sessionPromptAsync.mock.calls.length).toBe(1);
+
+    // beforePostCheck sees a permission prompt that arrived after buildOpenCodePromptParts and rejects pre-POST.
+    client.sessionPromptAsync.mockImplementationOnce(async ({ beforePostCheck }) => {
+      await client.__emit({
+        directory: '/tmp',
+        payload: {
+          type: 'permission.asked',
+          properties: { id: 'perm_mid_lookup', sessionID: 'ses_1', permission: 'bash', patterns: ['ls'], always: [], metadata: {} },
+        },
+      });
+      beforePostCheck?.();
+    });
+    const onRejectedDuringCheck = vi.fn();
+    await expect(runtime.steerPrompt('late steer', {
+      localId: 'local-token-perm',
+      expectedTurnToken: turn1Token,
+      onProviderPromptRejected: onRejectedDuringCheck,
+    })).rejects.toBeInstanceOf(ProviderPromptSubmissionRejectedBeforeEffectError);
+    expect(onRejectedDuringCheck).toHaveBeenCalledTimes(1);
+
+    await runtime.cancel().catch(() => {});
+    await prompt1.catch(() => undefined);
+
+    // Start turn 2; turn 1's token must be rejected without touching turn 2.
+    runtime.beginTurn();
+    const turn2Token = runtime.getActiveTurnToken();
+    expect(turn2Token).not.toBe(turn1Token);
+    const prompt2 = (runtime as unknown as {
+      sendPromptWithMeta: (params: { text: string; localId: string }) => Promise<void>;
+    }).sendPromptWithMeta({ text: 'turn 2', localId: 'local-token-u2' });
+    void prompt2.catch(() => undefined);
+    await expect.poll(() => client.sessionPromptAsync.mock.calls.length).toBe(2);
+
+    const onRejectedStaleTurn = vi.fn();
+    await expect(runtime.steerPrompt('stale turn 1 steer', {
+      localId: 'local-token-stale',
+      expectedTurnToken: turn1Token,
+      onProviderPromptRejected: onRejectedStaleTurn,
+    })).rejects.toBeInstanceOf(ProviderPromptSubmissionRejectedBeforeEffectError);
+    expect(onRejectedStaleTurn).toHaveBeenCalledTimes(1);
+    expect(client.sessionPromptAsync).toHaveBeenCalledTimes(2);
+
+    await runtime.cancel().catch(() => {});
+    await prompt2.catch(() => undefined);
+    await runtime.reset().catch(() => {});
   });
 });

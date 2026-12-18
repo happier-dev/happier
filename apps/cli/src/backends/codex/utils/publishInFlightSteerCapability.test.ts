@@ -138,4 +138,39 @@ describe('publishInFlightSteerCapability — unavailable-reason seam (lane P, O-
     expect(captured.state.capabilities?.inFlightSteerAvailable).toBe(true);
     expect(typeof captured.state.capabilities?.inFlightSteerStateAt).toBe('number');
   });
+
+  it('evaluates capability fields when updateAgentState runs and skips superseded updates', async () => {
+    const { publishInFlightSteerCapability } = await import('@/agent/runtime/publishInFlightSteerCapability');
+    let canSteer = true;
+    let isCurrent = true;
+    let state: AgentState = { capabilities: { inFlightSteerAvailable: false } };
+    let pendingUpdater: ((current: AgentState) => AgentState) | null = null;
+    const session = {
+      updateAgentState: (updater: (current: AgentState) => AgentState) => {
+        pendingUpdater = updater;
+      },
+    };
+
+    const firstWrite = publishInFlightSteerCapability({
+      session: session as any,
+      runtime: { supportsInFlightSteer: () => true, canSteerPrompt: () => canSteer } as any,
+      isCurrent: () => isCurrent,
+    });
+    // Window closes before socket runs updater: should commit false rather than stale true.
+    canSteer = false;
+    state = pendingUpdater!(state);
+    await expect(firstWrite).resolves.toBe(true);
+    expect(state.capabilities?.inFlightSteerAvailable).toBe(false);
+
+    // Superseded lifecycle skips mutation and resolves false.
+    const secondWrite = publishInFlightSteerCapability({
+      session: session as any,
+      runtime: { supportsInFlightSteer: () => true, canSteerPrompt: () => true } as any,
+      isCurrent: () => isCurrent,
+    });
+    isCurrent = false;
+    state = pendingUpdater!(state);
+    await expect(secondWrite).resolves.toBe(false);
+    expect(state.capabilities?.inFlightSteerAvailable).toBe(false);
+  });
 });

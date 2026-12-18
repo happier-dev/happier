@@ -79,6 +79,7 @@ type RuntimeForLoop = {
   isProviderNativeCommand?: InFlightSteerController['isProviderNativeCommand'];
   supportsInFlightSteer?: () => boolean;
   canSteerPrompt?: () => boolean;
+  getActiveTurnToken?: () => unknown;
   isTurnInFlight?: () => boolean;
   steerPrompt?: (
     message: string,
@@ -402,6 +403,8 @@ export async function runStandardAcpProvider(
         ? runtimeForInFlightSteer.canSteerPrompt() === true
         : (runtimeForInFlightSteer?.supportsInFlightSteer?.() === true && runtimeForInFlightSteer?.isTurnInFlight?.() === true)
     ),
+    getActiveTurnToken: () => runtimeForInFlightSteer?.getActiveTurnToken?.(),
+    getClaimedSteerTurnToken: () => providerInputConsumer.getActiveDrainClaimTurnToken?.() ?? runtimeForInFlightSteer?.getActiveTurnToken?.(),
     isTurnInFlight: () => runtimeForInFlightSteer?.isTurnInFlight?.() === true,
     isProviderNativeCommand: (text) => runtimeForInFlightSteer?.isProviderNativeCommand?.(text) ?? false,
     isLocallyAnsweredCommand: (text) => describeProviderAccountSlashCommand(config.flavor, text, config.providerName) !== null,

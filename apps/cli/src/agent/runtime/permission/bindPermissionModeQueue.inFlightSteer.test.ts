@@ -1539,4 +1539,40 @@ describe('registerPermissionModeMessageQueueBinding (steer-bounce corrective pub
     });
     expect(agentState.capabilities?.inFlightSteerUnavailableReason).toBeUndefined();
   });
+
+  it('blocks conditional steer when the claimed turn token no longer matches the active turn token', async () => {
+    const { queue } = createQueue();
+    const { session, emitUserMessage } = createSessionHarness();
+    const steerText = vi.fn(async () => {});
+    const turn1 = { id: 'turn-1' };
+    const turn2 = { id: 'turn-2' };
+
+    registerPermissionModeMessageQueueBinding({
+      session: session as any,
+      queue,
+      getCurrentPermissionMode: () => 'default',
+      setCurrentPermissionMode: () => {},
+      inFlightSteer: {
+        isTurnInFlight: () => true,
+        supportsInFlightSteer: () => true,
+        canSteerPrompt: () => true,
+        getActiveTurnToken: () => turn2,
+        getClaimedSteerTurnToken: () => turn1,
+        steerText,
+      },
+    } as any);
+
+    emitUserMessage(
+      { content: { text: 'steer from turn 1' }, localId: 'local-stale-turn-token', meta: {} },
+      { pendingProviderAction: 'steer', pendingRequestedAction: { v: 1, kind: 'steer_if_active' } },
+    );
+    await waitForSteerWork();
+
+    expect(steerText).not.toHaveBeenCalled();
+    expect(session.blockPendingMessageDelivery).toHaveBeenCalledWith({
+      localIds: ['local-stale-turn-token'],
+      reason: 'steering_unavailable',
+      providerEffect: 'none',
+    });
+  });
 });

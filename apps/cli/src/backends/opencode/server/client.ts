@@ -333,6 +333,7 @@ export type OpenCodeServerRuntimeClient = Readonly<{
     variant?: string;
     config?: Record<string, unknown>;
     delivery?: 'steer' | 'queue';
+    beforePostCheck?: () => void;
   }) => Promise<void>;
   sessionCommand: (opts: {
     sessionId: string;
@@ -344,6 +345,7 @@ export type OpenCodeServerRuntimeClient = Readonly<{
     model?: OpenCodeModelRef;
     variant?: string;
     delivery?: 'steer' | 'queue';
+    beforePostCheck?: () => void;
   }) => Promise<void>;
   sessionSummarize: (opts: {
     sessionId: string;
@@ -1432,7 +1434,7 @@ async function createOpenCodeServerRuntimeClientUnderLock(
         }, timeoutMs: httpTimeoutMs,
       });
     },
-    sessionPromptAsync: async ({ sessionId, messageId, parts, agent, model, variant, config, delivery }) => {
+    sessionPromptAsync: async ({ sessionId, messageId, parts, agent, model, variant, config, delivery, beforePostCheck }) => {
       let api: OpenCodeApiGeneration;
       let normalizedVariant = '';
       let prompt: Record<string, unknown> | null = null;
@@ -1456,6 +1458,7 @@ async function createOpenCodeServerRuntimeClientUnderLock(
         } else if (delivery) {
           throw new Error('OpenCode V1 prompt delivery does not support steer or queue modes');
         }
+        beforePostCheck?.();
       } catch (error) {
         throw markRejectedBeforePost(error);
       }
@@ -1480,7 +1483,7 @@ async function createOpenCodeServerRuntimeClientUnderLock(
         timeoutMs: httpTimeoutMs,
       });
     },
-    sessionCommand: async ({ sessionId, command, arguments: commandArguments, messageId, parts, agent, model, variant, delivery }) => {
+    sessionCommand: async ({ sessionId, command, arguments: commandArguments, messageId, parts, agent, model, variant, delivery, beforePostCheck }) => {
       let api: OpenCodeApiGeneration;
       let body: Record<string, unknown>;
       try {
@@ -1515,6 +1518,7 @@ async function createOpenCodeServerRuntimeClientUnderLock(
             ...(parts && parts.length > 0 ? { parts } : {}),
           };
         }
+        beforePostCheck?.();
       } catch (error) {
         throw markRejectedBeforePost(error);
       }

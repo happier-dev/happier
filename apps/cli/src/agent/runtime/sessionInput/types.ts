@@ -40,6 +40,7 @@ export type DrainPendingOptions = {
   reason?: string | undefined;
   abortSignal?: AbortSignal | undefined;
   shouldContinue?: (() => boolean) | undefined;
+  claimTurnToken?: unknown;
   logPrefix?: string | undefined;
   activeTurnSteerability?: PendingForegroundSteerability | undefined;
   resolveActiveTurnSteerability?: (() => PendingForegroundSteerability) | undefined;
@@ -93,5 +94,6 @@ export interface SessionProviderInputConsumer<Mode, Message> {
   closeProviderInputAdmissionAndWaitForDispatches(): Promise<void>;
   drainPending(opts?: DrainPendingOptions): Promise<DrainPendingResult>;
   pumpPendingWhileActive(opts: ActiveTurnPendingPumpOptions): Promise<void>;
+  getActiveDrainClaimTurnToken?: () => unknown;
   rebindSession?(nextSession: SessionProviderInputConsumerSession): void;
 }

@@ -57,6 +57,14 @@ export type InFlightSteerController = StructuredInputCatalogReaders & Readonly<{
    * initial prompt is dispatched or while waiting on a permission/question prompt).
    */
   canSteerPrompt?: (() => boolean) | undefined;
+  /**
+   * Optional: opaque identity token of the currently steerable turn instance.
+   */
+  getActiveTurnToken?: (() => unknown) | undefined;
+  /**
+   * Optional: opaque identity token of the turn on whose behalf an active-turn drain claimed input.
+   */
+  getClaimedSteerTurnToken?: (() => unknown) | undefined;
   isProviderNativeCommand?: (text: string) => boolean | Promise<boolean>;
   /** Text the prompt loop answers itself (e.g. the agent's own sign-in commands); it is never steered. */
   isLocallyAnsweredCommand?: (text: string) => boolean;
@@ -89,6 +97,7 @@ export type InFlightSteerDeliveryIdentity = Readonly<{
 
 export type InFlightSteerPromptOptions = InFlightSteerDeliveryIdentity & Readonly<{
   metadata?: unknown;
+  expectedTurnToken?: unknown;
 }>;
 
 export function registerPermissionModeMessageQueueBinding(opts: {
@@ -210,6 +219,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
     }
 
     const isClaimedSteer = claimedProviderAction === 'steer';
+    const claimedSteerTurnToken = isClaimedSteer ? steer?.getClaimedSteerTurnToken?.() : undefined;
     const queueUnavailableSteer = async () => {
       if (isConditionalPendingSteerClaim({
         requestedAction: deliveryInfo?.pendingRequestedAction,
@@ -223,6 +233,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
     const canSteerNow = () => Boolean(
       steer
       && (steer.canSteerPrompt ? steer.canSteerPrompt() : (steer.supportsInFlightSteer() && steer.isTurnInFlight()))
+      && (claimedSteerTurnToken === undefined || !steer.getActiveTurnToken || steer.getActiveTurnToken() === claimedSteerTurnToken)
       && !isNonSteerablePromptPayload(text)
       && steer.isLocallyAnsweredCommand?.(text) !== true
       && (!didChangePermissionMode || typeof steer.applyConfigDeltaInFlight === 'function'),
@@ -325,10 +336,14 @@ export function registerPermissionModeMessageQueueBinding(opts: {
                   settleReplaySeedOnProviderAcceptance,
                 )
             : null;
-          const steerOptions = providerMetadata && typeof providerMetadata === 'object'
-            && Object.keys(providerMetadata).length > 0
-            ? { ...deliveryIdentity.steerOptions, metadata: providerMetadata }
-            : deliveryIdentity.steerOptions;
+          const baseSteerOptions = {
+            ...(deliveryIdentity.steerOptions ?? {}),
+            ...(providerMetadata && typeof providerMetadata === 'object' && Object.keys(providerMetadata).length > 0
+              ? { metadata: providerMetadata }
+              : {}),
+            ...(claimedSteerTurnToken !== undefined ? { expectedTurnToken: claimedSteerTurnToken } : {}),
+          };
+          const steerOptions = Object.keys(baseSteerOptions).length > 0 ? baseSteerOptions : undefined;
           if (steerOptions === undefined) {
             if (onProviderPromptAccepted) {
               await steer.steerText(providerText, undefined, { onProviderPromptAccepted });

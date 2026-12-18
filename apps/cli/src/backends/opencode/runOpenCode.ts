@@ -79,6 +79,11 @@ export function createOpenCodeProviderConfig(opts: OpenCodeRunOptions): Standard
       session: targetSession,
       runtime,
       logPrefix: '[opencode]',
+      isCurrent: () => (
+        generation === capabilityLifecycleGeneration
+        && (!currentRuntime || currentRuntime === runtime)
+        && (!currentSession || currentSession === targetSession)
+      ),
     }).then((published) => {
       if (
         published
@@ -137,7 +142,8 @@ export function createOpenCodeProviderConfig(opts: OpenCodeRunOptions): Standard
         settled = true;
         unsubscribeConnection?.();
         unsubscribeConnection = null;
-        if (!shouldRetry) {
+        const wasSuperseded = controller.signal.aborted || generation !== capabilityLifecycleGeneration;
+        if (!shouldRetry || wasSuperseded) {
           if (steerCapabilityRecoveryAbort === controller) {
             steerCapabilityRecoveryAbort = null;
           }
@@ -152,8 +158,7 @@ export function createOpenCodeProviderConfig(opts: OpenCodeRunOptions): Standard
           steerCapabilityRecoveryAbort = null;
         }
         if (
-          generation !== capabilityLifecycleGeneration
-          || (currentRuntime && currentRuntime !== runtime)
+          (currentRuntime && currentRuntime !== runtime)
           || (currentSession && currentSession !== targetSession)
         ) {
           return;
@@ -305,32 +310,43 @@ export function createOpenCodeProviderConfig(opts: OpenCodeRunOptions): Standard
       if (!openCodeSessionId) return;
 
       // Do not block first prompt on metadata readiness; publish in the background.
+      const startGeneration = capabilityLifecycleGeneration;
       void (async () => {
         if (backendMode === 'server') {
-          const steerCapabilityFields = buildInFlightSteerCapabilityFields({
-            runtime: {
-              supportsInFlightSteer: () => (
-                typeof (runtime as { supportsInFlightSteer?: () => boolean }).supportsInFlightSteer === 'function'
-                  ? (runtime as { supportsInFlightSteer: () => boolean }).supportsInFlightSteer() === true
-                  : false
-              ),
-              canSteerPrompt: () => (
-                typeof (runtime as { canSteerPrompt?: () => boolean }).canSteerPrompt === 'function'
-                  ? (runtime as { canSteerPrompt: () => boolean }).canSteerPrompt() === true
-                  : false
-              ),
-            },
-          });
+          const capabilityRuntime = {
+            supportsInFlightSteer: () => (
+              typeof (runtime as { supportsInFlightSteer?: () => boolean }).supportsInFlightSteer === 'function'
+                ? (runtime as { supportsInFlightSteer: () => boolean }).supportsInFlightSteer() === true
+                : false
+            ),
+            canSteerPrompt: () => (
+              typeof (runtime as { canSteerPrompt?: () => boolean }).canSteerPrompt === 'function'
+                ? (runtime as { canSteerPrompt: () => boolean }).canSteerPrompt() === true
+                : false
+            ),
+          };
           updateAgentStateBestEffort(
             session,
-            (currentState) => ({
-              ...currentState,
-              capabilities: {
-                ...(currentState.capabilities && typeof currentState.capabilities === 'object' ? currentState.capabilities : {}),
-                askUserQuestionAnswersInPermission: true,
-                ...steerCapabilityFields,
-              },
-            }),
+            (currentState) => {
+              if (
+                startGeneration !== capabilityLifecycleGeneration
+                || currentRuntime !== runtime
+                || currentSession !== session
+              ) {
+                return currentState;
+              }
+              const steerCapabilityFields = buildInFlightSteerCapabilityFields({
+                runtime: capabilityRuntime,
+              });
+              return {
+                ...currentState,
+                capabilities: {
+                  ...(currentState.capabilities && typeof currentState.capabilities === 'object' ? currentState.capabilities : {}),
+                  askUserQuestionAnswersInPermission: true,
+                  ...steerCapabilityFields,
+                },
+              };
+            },
             '[opencode]',
             'initial_agent_state',
           );
@@ -377,6 +393,10 @@ export function createOpenCodeProviderConfig(opts: OpenCodeRunOptions): Standard
       lastPublishedOpenCodeSessionMetadata.serverBaseUrl = null;
       lastPublishedOpenCodeSessionMetadata.serverBaseUrlExplicit = false;
       lastPublishedOpenCodeSessionMetadata.managedServerLaunchFingerprint = null;
+      if (backendMode === 'server' && currentSession && serverRuntime) {
+        serverRuntime.invalidatePublishedInFlightSteerState?.();
+        publishOpenCodeSteerCapabilityWithRecovery(currentSession, serverRuntime);
+      }
     },
     onDispose: async () => {
       capabilityLifecycleGeneration += 1;

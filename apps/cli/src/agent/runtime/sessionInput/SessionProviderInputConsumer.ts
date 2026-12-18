@@ -243,6 +243,7 @@ export function createSessionProviderInputConsumer<Mode, Message>(
 
   let currentSession = opts.session;
   let sessionRebindWaitController = new AbortController();
+  let currentDrainClaimTurnToken: unknown = undefined;
 
   const admissionTrackedSession: SessionProviderInputConsumerSession = {
     materializeNextPendingMessageSafely: async (materializeOpts) => {
@@ -390,20 +391,26 @@ export function createSessionProviderInputConsumer<Mode, Message>(
         return { materialized: 0, stoppedReason: 'drain_disallowed' };
       }
       const callerShouldContinue = drainOpts?.shouldContinue;
-      return await drainPendingMessages(withDefaultDrainOptions(
-        admissionTrackedSession,
-        opts.activeTurnSteerability,
-        opts.resolveActiveTurnSteerability,
-        opts.pendingQueueDeliveryTiming,
-        opts.resolvePendingQueueDeliveryTiming,
-        {
-          ...drainOpts,
-          shouldContinue: () => (
-            providerInputAdmissionOpen
-            && (callerShouldContinue?.() ?? true)
-          ),
-        },
-      ));
+      const previousDrainClaimTurnToken = currentDrainClaimTurnToken;
+      currentDrainClaimTurnToken = drainOpts?.claimTurnToken;
+      try {
+        return await drainPendingMessages(withDefaultDrainOptions(
+          admissionTrackedSession,
+          opts.activeTurnSteerability,
+          opts.resolveActiveTurnSteerability,
+          opts.pendingQueueDeliveryTiming,
+          opts.resolvePendingQueueDeliveryTiming,
+          {
+            ...drainOpts,
+            shouldContinue: () => (
+              providerInputAdmissionOpen
+              && (callerShouldContinue?.() ?? true)
+            ),
+          },
+        ));
+      } finally {
+        currentDrainClaimTurnToken = previousDrainClaimTurnToken;
+      }
     } finally {
       releaseTurn();
     }
@@ -472,6 +479,7 @@ export function createSessionProviderInputConsumer<Mode, Message>(
         drainPending,
       });
     },
+    getActiveDrainClaimTurnToken: () => currentDrainClaimTurnToken,
     rebindSession(nextSession) {
       if (currentSession === nextSession) return;
       currentSession = nextSession;
