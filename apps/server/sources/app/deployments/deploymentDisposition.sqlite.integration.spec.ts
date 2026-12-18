@@ -4,7 +4,7 @@ import * as privacyKit from 'privacy-kit';
 import nacl from 'tweetnacl';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent,
     computeDeploymentTransitionRequestDigestV1, signMachineInstallationProof, DeploymentPendingDeployV1Schema,
-    type DeploymentTransitionInputV1 } from '@happier-dev/protocol';
+    buildDeploymentAccountChangeV1, type DeploymentTransitionInputV1 } from '@happier-dev/protocol';
 import { createDeploymentEnvironmentV1 } from '@happier-dev/deployments/testing/v1';
 import { AutomationDefinitionCreateRequestSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { ExternalActionExecutionAuthorizationBindingV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
@@ -244,9 +244,17 @@ it.each(['delete', 'unlink'] as const)('allows %s with explicit detach after Sto
         .toMatchObject({ ok: true, deployment: { id: receipt.id, state: 'outcome_unknown', cancelRequestedAtMs: expect.any(Number) } });
 });
 
-it('publishes receipt cancellation availability from the admitted lifecycle owner without changing protected content', async () => {
+it.each([false, true])('publishes selective cancellation changes with pending deploy=%s', async hasPending => {
     const f = await fixture();
     const receipt = await f.receipt('running');
+    if (hasPending) {
+        const pending = DeploymentPendingDeployV1Schema.parse({ t: 'plain', v: {
+            sourceIntent: { kind: 'repository', projectSourceId: f.source.id, sourceRevision: f.source.revision,
+                sha: 'a'.repeat(40), compose: { path: 'compose.yaml', profiles: [], services: [] } },
+            targetLinkId: f.link.id, requestKey: crypto.randomUUID(), actionOperationId: crypto.randomUUID(),
+        } });
+        await db.deploymentEnvironment.update({ where: { id: f.environment.id }, data: { pendingDeployContent: { pendingDeploy: pending } } });
+    }
     const artifactId = receipt.contentArtifactId;
     if (!artifactId) throw new Error('Expected the running Receipt to have private content');
     const input = { serverId, environmentId: f.environment.id, deploymentId: receipt.id };
@@ -257,6 +265,7 @@ it('publishes receipt cancellation availability from the admitted lifecycle owne
     expect(await read(f.reader.id)).toMatchObject({ ok: true, cancellable: false });
     expect(await read(f.foreign.id)).toMatchObject({ ok: false });
     const contentBefore = await db.artifact.findUniqueOrThrow({ where: { id: artifactId } });
+    const before = await db.account.findUniqueOrThrow({ where: { id: f.owner.id }, select: { seq: true } });
     let receiptReads = 0;
     const stop = observeSqliteRequests({ before: ({ model, action }) => {
         if (model === 'Deployment' && action.startsWith('find')) receiptReads++;
@@ -270,6 +279,16 @@ it('publishes receipt cancellation availability from the admitted lifecycle owne
     expect(await read()).toMatchObject({ ok: true, cancellable: false,
         deployment: { cancelRequestedAtMs: expect.any(Number) } });
     expect(await db.artifact.findUniqueOrThrow({ where: { id: artifactId } })).toEqual(contentBefore);
+    const publications = await db.accountChange.findMany({ where: {
+        accountId: f.owner.id, kind: 'account', cursor: { gt: before.seq },
+    }, select: { entityId: true, hint: true } });
+    const environment = { projectSourceId: f.source.id, environmentId: f.environment.id };
+    const environmentChange = buildDeploymentAccountChangeV1({ ...environment, revision: f.environment.revision });
+    const receiptChange = buildDeploymentAccountChangeV1({ ...environment,
+        deploymentId: receipt.id, revision: receipt.revision + 1 });
+    expect(publications).toContainEqual({ entityId: receiptChange.entityId, hint: receiptChange.hint });
+    expect(publications.some(change => change.entityId === environmentChange.entityId)).toBe(hasPending);
+
     const settled = await f.receipt('succeeded');
     expect(await inTx(tx => readDeploymentReceiptInTx(tx, f.owner.id, { ...input, deploymentId: settled.id })))
         .toMatchObject({ ok: true, cancellable: false });

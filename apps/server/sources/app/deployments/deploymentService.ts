@@ -173,10 +173,11 @@ export async function requestCancelDeploymentInTx(tx: Tx, actorAccountId: string
         data: { ...stopped, revision: { increment: 1 } } });
     if (changed.count !== 1) throw new Error('Locked deployment receipt changed during cancellation');
     const current = { ...row, ...stopped, revision: row.revision + 1 };
-    // Wake the existing pending/controller readers. Protected member evidence,
-    // membership and the last uniform receipt stay untouched.
     const accountIds = await resolveProjectSourceAudienceInTx(tx, [loaded.admission.source], { knownActiveAccountIds: [actorAccountId] });
-    await publishDeploymentChangesInTx(tx, loaded.admission, loaded.row.id, loaded.row.revision, undefined, false, accountIds);
+    if (loaded.row.pendingDeployContent !== null) {
+        // A pending deploy waits on the Environment until the active receipt yields its slot.
+        await publishDeploymentChangesInTx(tx, loaded.admission, loaded.row.id, loaded.row.revision, undefined, false, accountIds);
+    }
     await publishDeploymentChangesInTx(tx, loaded.admission, loaded.row.id, current.revision, current.id,
         !isDeepStrictEqual(projectDeploymentReceiptActivityV1(previousState), projectDeploymentReceiptActivityV1(state)), accountIds,
         projectDeploymentReceiptCompletionV1(previousState,
