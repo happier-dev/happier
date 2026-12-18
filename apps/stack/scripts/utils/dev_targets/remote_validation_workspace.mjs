@@ -1,4 +1,4 @@
-import { resolveDependencyRefreshLockPath, waitForDependencyRefresh, withDependencyConsumption } from '../proc/dependency_refresh.mjs';
+import { withDependencyConsumption } from '../proc/dependency_refresh.mjs';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { SOURCE_UI_ASSET_RECORD_FILENAME } from '../../../../ui/scripts/sourceUiAssetPaths.mjs';
 import { join, relative, resolve, sep } from 'node:path';
@@ -11,6 +11,7 @@ import { resolveRemoteCommandPolicy } from './remote_commands.mjs';
 import { writeJsonAtomic } from '../fs/json.mjs';
 import { resolveRemoteValidationPreparationEnv } from './validation_env.mjs';
 import { resolveRemoteValidationPreparationComponents } from './validation_preparation_policy.mjs';
+import { prepareServerSourceAssets } from './remote_server_source_preparation.mjs';
 export { resolveRemoteValidationPreparationEnv } from './validation_env.mjs';
 export { sourceTestNativeScope } from './compiler_test_suites.mjs';
 
@@ -162,27 +163,8 @@ export async function prepareRemoteValidationWorkspace({
       await prepareUiSourceAssets({ repoDir, env, signal, focusedTest, pairedUiAssets,
         includeLocaleBundles: !authored, uiAssetPreparation });
     }
-    const rendererPrep = join(componentDir, 'scripts/preparePublicRendererAssets.mjs');
-    if (normalizedComponentPath === 'apps/server' && existsSync(rendererPrep)) {
-      if (focusedTest && executionPlacement === 'local') {
-        await withDependencyConsumption({ installDir: repoDir, env, signal }, async () => {
-          const { preparePublicRendererAssets } = await import(pathToFileURL(rendererPrep).href);
-          await preparePublicRendererAssets({ projectDir: componentDir });
-        });
-        return { ok: true, built: [], skipped: ['workspace-source-test'] };
-      }
-      // Ordinary remote setup precedes payload admission. Use the existing
-      // package build grant and reader together; exact phases inherit their slot.
-      await waitForDependencyRefresh({ installDir: repoDir, env, signal });
-      const result = await runWorkspaceBuildAdmission({
-        command: process.execPath, args: [rendererPrep], cwd: repoDir, env, signal,
-        locks: [{ kind: 'dependency', installDir: repoDir, path: resolveDependencyRefreshLockPath(repoDir, env) }],
-        stdio: 'inherit',
-      });
-      if (result.error) throw result.error;
-      if (result.status !== 0 || result.signal) {
-        throw Object.assign(new Error('Server renderer preparation failed'), { commandResult: result, exitCode: result.status, signal: result.signal });
-      }
+    if (normalizedComponentPath === 'apps/server') {
+      await prepareServerSourceAssets({ repoDir, executionPlacement, focusedTest, env, signal });
     }
     return { ok: true, built: [], skipped: ['workspace-source-test'] };
   }

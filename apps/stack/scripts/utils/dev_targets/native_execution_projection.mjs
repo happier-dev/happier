@@ -228,17 +228,10 @@ export async function prepareCommandProtocolExports({
 }) {
   repository = resolve(repository);
   executorRepository = resolve(executorRepository);
-  const packageRoot = join(repository, 'packages/protocol');
-  const generator = join(packageRoot, 'scripts/generate-exports.mjs');
-  if (!existsSync(generator)) return;
-  const prepare = async () => {
-    // Export formats belong to the target checkout, including historical worktrees.
-    signal?.throwIfAborted();
-    const { prepareProtocolExports } = await import(pathToFileURL(generator).href);
-    const { resolveWorkspaceBundlePublicationMode } = await import('../../../../../scripts/workspaces/workspaceBundlePublication.mjs');
-    await prepareProtocolExports({ packageRoot, env, signal, publicationMode: resolveWorkspaceBundlePublicationMode({ argv, env }) });
-    signal?.throwIfAborted();
-  };
+  const { resolveProtocolExportsPreparation, prepareInstalledProtocolExports } = await import('./remote_server_source_preparation.mjs');
+  const protocol = resolveProtocolExportsPreparation(repository);
+  if (!protocol) return;
+  const prepare = () => prepareInstalledProtocolExports(protocol, { argv, env, signal });
   if (repository === executorRepository || !existsSync(join(repository, 'package.json'))) return await prepare();
 
   const { inspectBorrowedNodeModulesLink, inspectDependencyInputs, inspectDependencyRefresh,

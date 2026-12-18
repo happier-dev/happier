@@ -3014,11 +3014,22 @@ if [ "$requires_remote_dependencies" -eq 1 ]; then
     remote_setup_script=$remote_dependency_setup
   fi
 fi
-if [ "$requires_remote_dependencies" -eq 1 ] || [ "$requires_remote_workspace_preparation" -eq 1 ]; then
-  # The synchronized checkout owns its generator and export contract. Run the
-  # canonical preparation only where its dependencies are now available;
-  # worker mode retains verification rather than repairing authored inputs.
+remote_server_source_preparation=0
+if [ "$requires_remote_workspace_preparation" -eq 1 ] && [ "$remote_validation_kind:$preparation_component_relative_dir" = source-test:apps/server ]; then
+  remote_server_source_preparation=1
+fi
+if [ "$remote_server_source_preparation" -eq 1 ]; then
+  # Prefer the target's phase when present. The synchronized executor supplies
+  # the admission phase for predecessors, with the target's installed tools.
+  server_source_owner=apps/stack/scripts/utils/dev_targets/remote_server_source_preparation.mjs
+  remote_protocol_preparation="cd -- $(quote_remote "$remote_repo"); HAPPIER_ADMISSION_PREPARES_CLASS=$(quote_remote "$heavyweight_remote_class") node \"\$(if [ -f $(quote_remote "$remote_repo/$server_source_owner") ]; then printf '%s' $(quote_remote "$remote_repo/$server_source_owner"); else printf '%s' $(quote_remote "$remote_executor_repo/$server_source_owner"); fi)\" $(quote_remote "$remote_repo")"
+elif [ "$requires_remote_dependencies" -eq 1 ] || [ "$requires_remote_workspace_preparation" -eq 1 ]; then
+  # Worker verification for other routes retains the target tool preparation.
   remote_protocol_preparation="node $(quote_remote "$remote_executor_repo/apps/stack/scripts/utils/dev_targets/native_execution_projection.mjs") --prepare-protocol-exports $(quote_remote "$remote_repo")"
+else
+  remote_protocol_preparation=
+fi
+if [ -n "$remote_protocol_preparation" ]; then
   for protocol_argument do
     remote_protocol_preparation="$remote_protocol_preparation $(quote_remote "$protocol_argument")"
   done
@@ -3030,17 +3041,19 @@ if [ "$requires_remote_workspace_preparation" -eq 1 ]; then
   if [ -n "$policy_requiredTools" ]; then
     remote_validation_preparation_options="$remote_validation_preparation_options $(quote_remote "--required-tools=$(printf '%s' "$policy_requiredTools" | tr ' ' ',')")"
   fi
-  remote_setup_script="$remote_setup_script cd -- $(quote_remote "$remote_repo"); export HAPPIER_STACK_PM_CACHE_BASE_DIR=$(quote_remote "$remote_home/cache"); HAPPIER_ADMISSION_PREPARES_CLASS=$(quote_remote "$heavyweight_remote_class") node \"\$(if [ -f $(quote_remote "$remote_repo/apps/stack/scripts/utils/dev_targets/remote_validation_preparation.mjs") ]; then printf '%s' $(quote_remote "$remote_repo/apps/stack/scripts/utils/dev_targets/remote_validation_preparation.mjs"); else printf '%s' $(quote_remote "$remote_executor_repo/apps/stack/scripts/utils/dev_targets/remote_validation_preparation.mjs"); fi)\"$remote_validation_preparation_options $(quote_remote "--default-build-mode=$remote_preparation_build_mode");"
-  if [ -n "$policy_uiAssetPreparation" ]; then
-    remote_setup_script="${remote_setup_script%;} $(quote_remote "--ui-asset-preparation=$policy_uiAssetPreparation");"
-  fi
-  # Focused UI assets prepare inline. Server renderer builds still need admission.
-  if heavyweight_focused_test_class "$policy_heavyClass"; then
-    remote_setup_script="${remote_setup_script%;} --focused-test"
-    if [ -n "$policy_vitestConfig" ]; then
-      remote_setup_script="$remote_setup_script $(quote_remote "--vitest-config=$policy_vitestConfig")"
+  if [ "$remote_server_source_preparation" -eq 0 ]; then
+    remote_setup_script="$remote_setup_script cd -- $(quote_remote "$remote_repo"); export HAPPIER_STACK_PM_CACHE_BASE_DIR=$(quote_remote "$remote_home/cache"); HAPPIER_ADMISSION_PREPARES_CLASS=$(quote_remote "$heavyweight_remote_class") node \"\$(if [ -f $(quote_remote "$remote_repo/apps/stack/scripts/utils/dev_targets/remote_validation_preparation.mjs") ]; then printf '%s' $(quote_remote "$remote_repo/apps/stack/scripts/utils/dev_targets/remote_validation_preparation.mjs"); else printf '%s' $(quote_remote "$remote_executor_repo/apps/stack/scripts/utils/dev_targets/remote_validation_preparation.mjs"); fi)\"$remote_validation_preparation_options $(quote_remote "--default-build-mode=$remote_preparation_build_mode");"
+    if [ -n "$policy_uiAssetPreparation" ]; then
+      remote_setup_script="${remote_setup_script%;} $(quote_remote "--ui-asset-preparation=$policy_uiAssetPreparation");"
     fi
-    remote_setup_script="$remote_setup_script;"
+    # Focused UI assets prepare inline.
+    if heavyweight_focused_test_class "$policy_heavyClass"; then
+      remote_setup_script="${remote_setup_script%;} --focused-test"
+      if [ -n "$policy_vitestConfig" ]; then
+        remote_setup_script="$remote_setup_script $(quote_remote "--vitest-config=$policy_vitestConfig")"
+      fi
+      remote_setup_script="$remote_setup_script;"
+    fi
   fi
 fi
 remote_setup_script="$remote_setup_script cd -- $(quote_remote "$remote_cwd");"

@@ -4,8 +4,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { once } from 'node:events';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, statSync, symlinkSync, unlinkSync, watch, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, symlinkSync, unlinkSync, watch, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { createServer } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -20,12 +20,13 @@ import { resolveTypeScriptCliInvocation } from '../../../../../scripts/workspace
 import { prepareWorkspaceTypecheckDeclarations } from '../../../../../scripts/workspaces/prepareReferencedTypecheckDeclarations.mjs';
 import { runWorkspaceBuildAdmission } from '../proc/workspace_build_admission.mjs';
 import { runAdmissionCommand } from '../proc/admission_client.mjs';
-import { resolveHeavyweightMemoryFloorKiB, resolveRemoteCommandPolicy } from './remote_commands.mjs';
+import { buildRemoteExecCommand, resolveHeavyweightMemoryFloorKiB, resolveRemoteCommandPolicy } from './remote_commands.mjs';
 
 import { prepareRemoteValidationWorkspace } from './remote_validation_preparation.mjs';
 import { sourceTestNativeScope } from './compiler_test_suites.mjs';
 import { resolveCliBundledWorkspacePackageNames } from '../../../../cli/scripts/buildSharedDeps.mjs';
-import { resolveDependencyRefreshLockPath, withDependencyRefresh } from '../proc/dependency_refresh.mjs';
+import { resolveDependencyRefreshLockPath, withDependencyRefresh, withDependencyRefreshLock } from '../proc/dependency_refresh.mjs';
+import { dependencyWriterEnv } from '../proc/dependency_consumption.mjs';
 
 const declarationFixtureBuild = `node ${JSON.stringify(fileURLToPath(new URL('../../../../../scripts/workspaces/buildTypeScriptPackageDist.mjs', import.meta.url)))} -p tsconfig.json`;
 
@@ -104,40 +105,166 @@ if (process.argv[1] === ${JSON.stringify(renderer)}) await preparePublicRenderer
   await assertNativeAdmissionIdle(native);
 });
 
-test('Server source renderers run under one real grant for ordinary and inherited focused preparation', {
+test('Server Protocol and renderers run in order under one real grant', {
   skip: process.platform !== 'linux',
 }, async t => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-renderer-admission-' });
   const native = await installWorkspaceAdmissionProcessFixture(t, fixture.root);
-  const renderer = fixture.path('apps/server/scripts/preparePublicRendererAssets.mjs');
-  const result = fixture.path('renderer.json');
-  mkdirSync(join(renderer, '..'), { recursive: true });
-  // Observe the broker from the compiler boundary in the worker checkout.
-  writeFileSync(renderer, `import { writeFileSync } from 'node:fs';
+  const repoDir = fixture.path('worker checkout');
+  const trace = fixture.path('compiler-events.jsonl');
+  const renderer = join(repoDir, 'apps/server/scripts/preparePublicRendererAssets.mjs');
+  const generator = join(repoDir, 'packages/protocol/scripts/generate-exports.mjs');
+  const preparation = fileURLToPath(new URL('./remote_validation_preparation.mjs', import.meta.url));
+  const preparationEntry = join(repoDir, 'apps/stack/scripts/utils/dev_targets/remote_validation_preparation.mjs');
+  const executorDir = fileURLToPath(new URL('../../../../../', import.meta.url));
+  for (const path of [generator, renderer, preparationEntry]) mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(preparationEntry, `process.argv[1] = ${JSON.stringify(preparation)};
+await import(${JSON.stringify(pathToFileURL(preparation).href)});`);
+  const linkTargetTool = relativePath => {
+    const destination = join(dirname(preparationEntry), relativePath);
+    mkdirSync(dirname(destination), { recursive: true });
+    symlinkSync(new URL(relativePath, import.meta.url), destination);
+  };
+  for (const script of ['./remote_execution_custody.sh', './native_execution_signals.sh',
+    '../proc/native_process_identity.sh', '../proc/native_process_priority.sh']) linkTargetTool(script);
+  // The target checkout's compiler leaves report their broker slot. The
+  // dispatchers, workspace preparation and broker all run their real code.
+  const observe = String.raw`import { appendFileSync, readFileSync, readlinkSync } from 'node:fs';
 import { requestAdmissionSample } from ${JSON.stringify(pathToFileURL(native.admissionClientPath).href)};
-export async function preparePublicRendererAssets() {
+const observe = async (compiler, metadata) => {
   const { activeCount } = await requestAdmissionSample(${JSON.stringify(native.admissionRoot)});
-  writeFileSync(${JSON.stringify(result)}, JSON.stringify({ activeCount, slot: process.env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT }));
+  appendFileSync(${JSON.stringify(trace)}, JSON.stringify({ compiler, activeCount, ...metadata,
+    slot: process.env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT ?? null }) + '\n');
+};`;
+  writeFileSync(generator, String.raw`${observe}
+export async function prepareProtocolExports(options) {
+  if (process.env.HAPPIER_TEST_PROTOCOL_TARGET_TOOLS === '1') await import('typescript');
+  await observe('protocol', { publicationMode: options.publicationMode, workerVerification: options.env.HAPPIER_DEV_TARGET_EXECUTION === '1' });
+  // Optional incident diagnostic on the isolated pre-grant RED. Keep the
+  // permanent regression independent of the full tree's analysis cache.
+  if (!process.env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT && process.env.HAPPIER_TEST_PROTOCOL_PEAK === '1') {
+    const started = Date.now();
+    const real = await import(${JSON.stringify(new URL('../../../../../packages/protocol/scripts/generate-exports.mjs', import.meta.url).href)});
+    await real.prepareProtocolExports({ ...options, packageRoot: ${JSON.stringify(join(executorDir, 'packages/protocol'))} });
+    const children = readFileSync('/proc/self/task/' + process.pid + '/children', 'utf8').trim().split(/\s+/u);
+    const esbuildPeakKiB = children.filter(Boolean).flatMap(pid => {
+      try {
+        if (!readlinkSync('/proc/' + pid + '/exe').endsWith('/esbuild')) return [];
+        return [Number(/^VmHWM:\s+(\d+)/mu.exec(readFileSync('/proc/' + pid + '/status', 'utf8'))?.[1] ?? 0)];
+      } catch (error) { if (error.code !== 'ENOENT') throw error; return []; }
+    });
+    console.error('Protocol RED process census', JSON.stringify({ started, elapsedMs: Date.now() - started,
+      nodePeakKiB: process.resourceUsage().maxRSS, esbuildPeakKiB }));
+  }
+}`);
+  writeFileSync(renderer, `${observe}
+export async function preparePublicRendererAssets() {
+  await observe('profile-renderer');
+  await observe('share-renderer');
 }
-if (process.argv[1] === ${JSON.stringify(renderer)}) await preparePublicRendererAssets();
-`);
-  const options = { repoDir: fixture.root, componentRelativeDir: 'apps/server',
-    validationKind: 'source-test', focusedTest: true };
+if (process.argv[1] === ${JSON.stringify(renderer)}) await preparePublicRendererAssets();`);
+  const rendererOrder = ['profile-renderer', 'share-renderer'];
+  const readTrace = () => readFileSync(trace, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  const verify = ({ expectedSlot, publicationMode, expectedOrder = rendererOrder } = {}) => {
+    const rows = readTrace();
+    assert.deepEqual(rows.map(row => row.compiler), expectedOrder);
+    assert.ok(rows.every(row => row.activeCount === 1), `a compiler started outside the broker grant: ${JSON.stringify(rows)}`);
+    if (publicationMode) {
+      assert.equal(rows[0].publicationMode, publicationMode);
+      assert.equal(rows[0].workerVerification, true);
+    }
+    assert.ok(rows[0].slot);
+    assert.ok(rows.every(row => row.slot === (expectedSlot ?? rows[0].slot)), 'Protocol and both renderers share a slot');
+  };
   await assertNativeAdmissionIdle(native);
-  await prepareRemoteValidationWorkspace({ ...options, env: native.env });
-  assert.equal(JSON.parse(readFileSync(result, 'utf8')).activeCount, 1, 'ordinary renderer needs its own grant');
-  await assertNativeAdmissionIdle(native);
-  unlinkSync(result);
-  const source = `import { prepareRemoteValidationWorkspace } from ${JSON.stringify(new URL('./remote_validation_preparation.mjs', import.meta.url).href)};
-    await prepareRemoteValidationWorkspace(${JSON.stringify(options)});
-    const { readFileSync } = await import('node:fs');
-    const observed = JSON.parse(readFileSync(${JSON.stringify(result)}, 'utf8'));
-    if (observed.activeCount !== 1 || observed.slot !== process.env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT) process.exitCode = 1;`;
-  const phase = await runWorkspaceBuildAdmission({
-    cwd: fixture.root, env: native.env, admissionClass: 'focused-validation',
-    command: process.execPath, args: ['--input-type=module', '--eval', source], signal: t.signal,
+  const runNative = (env = native.env) => {
+    // Feed the real native SSH setup body to its worker shell. Only SSH and
+    // earlier dependency bootstrap are outside this fixture's boundary.
+    const launcher = readFileSync(new URL('../../../bin/hstack-exec', import.meta.url), 'utf8');
+    const quoting = launcher.slice(launcher.indexOf('\nquote_remote() {'), launcher.indexOf('\nproject_inherited_command_environment()'));
+    const setup = launcher.slice(launcher.indexOf('\nremote_setup_script=\n'), launcher.indexOf('\nremote_command_environment=\n'));
+    const commandPolicy = fileURLToPath(new URL('./native_command_policy.sh', import.meta.url));
+    return spawnSync('/bin/bash', ['-euc', `
+. "$1"
+remote_repo=$2 remote_cwd=$2 remote_executor_repo=$3 remote_home=$4
+shift 4
+requires_remote_dependencies=0 requires_remote_workspace_preparation=1
+remote_validation_kind=source-test preparation_component_relative_dir=apps/server
+remote_preparation_build_mode=strict policy_preparationScope= policy_requiredTools=
+heavyweight_remote_class=focused-validation policy_heavyClass=focused-validation
+policy_uiAssetPreparation= policy_vitestConfig=
+${quoting}
+${setup}
+eval "$remote_setup_script"`, 'server-setup', commandPolicy, repoDir, executorDir, fixture.root,
+    '--artifact'], { cwd: repoDir, env, encoding: 'utf8' });
+  };
+  await t.test('native remote worker', async nativeTest => {
+    const run = runNative();
+    if (process.env.HAPPIER_TEST_PROTOCOL_PEAK === '1' && run.stderr) nativeTest.diagnostic(run.stderr.trim());
+    assert.equal(run.status, 0, run.stderr);
+    verify({ publicationMode: 'artifact', expectedOrder: ['protocol', ...rendererOrder] });
   });
-  assert.equal(phase.status, 0, 'exact renderer must reuse the enclosing phase grant');
+  await assertNativeAdmissionIdle(native);
+  if (existsSync(trace)) unlinkSync(trace);
+  await t.test('JS remote worker', () => {
+    const command = buildRemoteExecCommand({ name: 'fixture', platform: 'posix', repoDir,
+      ssh: 'unused', cliHomeDir: fixture.path('worker-home'), remotePath: [join(process.execPath, '..')] }, {
+      executionId: '4bf4249e-c4c2-46e7-9e29-52efa603a11c',
+      commandArgs: ['/usr/bin/true'],
+      preparation: { componentRelativeDir: 'apps/server', validationKind: 'source-test' },
+    });
+    const run = spawnSync('/bin/bash', ['-c', command], { cwd: repoDir, env: { ...native.env, TMPDIR: fixture.root }, encoding: 'utf8' });
+    assert.equal(run.status, 0, run.stderr);
+    verify();
+  });
+  await assertNativeAdmissionIdle(native);
+  if (existsSync(trace)) unlinkSync(trace);
+  await t.test('inherited exact preparation', async () => {
+    const options = { repoDir, componentRelativeDir: 'apps/server', validationKind: 'source-test', focusedTest: true };
+    const parentSlot = fixture.path('parent-slot');
+    const source = `import { prepareRemoteValidationWorkspace } from ${JSON.stringify(pathToFileURL(preparation).href)};
+      import { writeFileSync } from 'node:fs';
+      await prepareRemoteValidationWorkspace(${JSON.stringify(options)});
+      writeFileSync(${JSON.stringify(parentSlot)}, process.env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT);`;
+    const phase = await runWorkspaceBuildAdmission({
+      cwd: repoDir, env: native.env, admissionClass: 'focused-validation',
+      command: process.execPath, args: ['--input-type=module', '--eval', source], signal: t.signal,
+    });
+    assert.equal(phase.status, 0, 'exact preparation must reuse the enclosing phase grant');
+    verify({ expectedSlot: readFileSync(parentSlot, 'utf8') });
+  });
+  await assertNativeAdmissionIdle(native);
+  if (existsSync(trace)) unlinkSync(trace);
+  await t.test('cold executor uses mounted target tools for a Protocol-only predecessor', async () => {
+    unlinkSync(renderer);
+    // The target CLI entry must evaluate under the target writer. The ordinary
+    // redirect would open the enclosing exact runner's install under a different
+    // custody token. Copy only the entry so its relative root is the target's.
+    copyFileSync(preparation, preparationEntry);
+    for (const module of ['./remote_validation_workspace.mjs', '../proc/dependency_refresh.mjs', '../proc/proc.mjs']) linkTargetTool(module);
+    const modules = join(generator, '../../node_modules');
+    mkdirSync(modules);
+    symlinkSync(new URL('../', import.meta.resolve('typescript')), join(modules, 'typescript'));
+    const coldExecutor = fixture.path('cold-executor-tools.mjs');
+    // Model physically absent compiler tools at the executor's module boundary.
+    // The target has its own mounted TypeScript and actual dependency custody.
+    writeFileSync(coldExecutor, `import { registerHooks } from 'node:module';
+registerHooks({ resolve(specifier, context, next) {
+  if (specifier === 'typescript' && !context.parentURL?.startsWith(${JSON.stringify(pathToFileURL(repoDir + '/').href)})) {
+    throw Object.assign(new Error('Executor has no TypeScript installation'), { code: 'ERR_MODULE_NOT_FOUND' });
+  }
+  return next(specifier, context);
+} });`);
+    await withDependencyRefreshLock({ installDir: repoDir, env: native.env }, custody => {
+      const env = dependencyWriterEnv(custody.lockPath, custody.owner, {
+        ...native.env, HAPPIER_TEST_PROTOCOL_PEAK: '', HAPPIER_TEST_PROTOCOL_TARGET_TOOLS: '1',
+        NODE_OPTIONS: `${native.env.NODE_OPTIONS} --import=${pathToFileURL(coldExecutor).href}`,
+      });
+      const run = runNative(env);
+      assert.equal(run.status, 0, run.stderr);
+      verify({ publicationMode: 'artifact', expectedOrder: ['protocol'] });
+    });
+  });
   await assertNativeAdmissionIdle(native);
 });
 
