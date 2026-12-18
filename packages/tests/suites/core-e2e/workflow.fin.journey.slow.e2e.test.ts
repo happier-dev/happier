@@ -10,8 +10,9 @@ import { DaemonTerminalEnsureResponseSchema } from '@happier-dev/protocol/daemon
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { HomeRetentionDryRunResultV1Schema } from '@happier-dev/protocol/home/governance';
 import { WorkflowDefinitionCreateResultV1Schema, WorkflowDefinitionGetResultV1Schema, WorkflowDefinitionListResultV1Schema,
-  WorkflowInvocationGetResultV1Schema, WorkflowInvocationListResultV1Schema, WorkflowRunGetResultV1Schema,
-  WorkflowRunListResultV1Schema, WorkflowRunStartResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+  WorkflowInvocationGetResultV1Schema, WorkflowInvocationListResultV1Schema, WorkflowRunCancelResultV1Schema, WorkflowRunGetResultV1Schema,
+  WorkflowRunListResultV1Schema, WorkflowRunStartResultV1Schema, WorkflowRunWaitResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { WORKFLOW_RUN_CLEANUP_MACHINE_OFFLINE_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { WORKFLOW_STARTER_EXAMPLES_V1 } from '@happier-dev/protocol/workflows/builtins/examples';
 import { resolveSessionAgentPickerSelectionFields } from '../../../../apps/ui/sources/components/sessions/agentPicker/sessionAgentPickerSelectionFields';
@@ -256,6 +257,116 @@ describe('FIN saved Workflow journeys through UI Actions and a real daemon', () 
       progress: { reason: { code: 'condition_false' } },
     });
     expect(step('continued')).toMatchObject({ index: { lifecycle: 'completed' } });
+  });
+
+  it('QA-TEAM-3-1216 Row 13 retains both native failures while Group and root Always cleanup settle', async () => {
+    const body = command('exit 7').blocks[0];
+    const groupAlways = command('exit 23').blocks[0];
+    const { run: { id: runId } } = WorkflowRunStartResultV1Schema.parse(await act('workflow.run.start', {
+      runId: randomUUID(),
+      source: { kind: 'inline', definition: {
+        version: 1,
+        blocks: [{
+          kind: 'group', id: 'failing-group',
+          body: [{ ...body, id: 'group-body-failure' }],
+          always: [{ ...groupAlways, id: 'group-always-failure' }],
+        }],
+        alwaysAtEnd: [{ kind: 'action', id: 'root-always', actionId: 'machines.list', input: {} }],
+      } },
+    }));
+    expect(await act('workflow.run.wait', { runId, conditions: ['terminal'] }))
+      .toMatchObject({ observation: 'terminal', run: { id: runId, state: 'failed' } });
+
+    const history = WorkflowInvocationListResultV1Schema.parse(await act('workflow.run.invocations.list', {
+      runId, includeContent: true,
+    }));
+    const step = (id: string) => history.invocationDetails?.find(row => row.progress.invocationPath.blockId === id);
+    expect(step('group-body-failure')).toMatchObject({
+      index: { lifecycle: 'failed' },
+      progress: { reason: { code: 'command_failed' }, result: { exitCode: 7 } },
+    });
+    expect(step('group-always-failure')).toMatchObject({
+      index: { lifecycle: 'failed' },
+      progress: { reason: { code: 'command_failed' }, result: { exitCode: 23 } },
+    });
+    expect(step('root-always')).toMatchObject({ index: { lifecycle: 'completed' } });
+  });
+
+  it('QA-TEAM-3-1216 Row 13 cancels offline reviewed Workflows without admitting later or cleanup work', async () => {
+    const workflow = (withCleanup: boolean) => {
+      const firstMarker = `first-${randomUUID()}`;
+      const laterMarker = `later-${randomUUID()}`;
+      const cleanupMarker = `cleanup-${randomUUID()}`;
+      const first = command(`printf ${firstMarker}`).blocks[0];
+      const later = command(`printf ${laterMarker}`).blocks[0];
+      const cleanup = command(`printf ${cleanupMarker}`).blocks[0];
+      return {
+        firstMarker, withCleanup,
+        definition: {
+          version: 1,
+          blocks: [
+            { ...first, id: 'first-command' },
+            { kind: 'wait', id: 'authored-wait', document: { text: 'Review the command output', references: [], attachments: [] } },
+            { ...later, id: 'later-command' },
+          ],
+          ...(withCleanup ? { alwaysAtEnd: [{ ...cleanup, id: 'root-always-command' }] } : {}),
+        },
+      };
+    };
+    const variants = [workflow(true), workflow(false)];
+    const runs = await Promise.all(variants.map(async variant => {
+      const { run } = WorkflowRunStartResultV1Schema.parse(await act('workflow.run.start', {
+        runId: randomUUID(), source: { kind: 'inline', definition: variant.definition },
+      }));
+      expect(WorkflowRunWaitResultV1Schema.parse(await act('workflow.run.wait', { runId: run.id, conditions: ['attention'] })))
+        .toMatchObject({ observation: 'needs_attention', run: { id: run.id } });
+      await waitFor(async () => {
+        const { run: current } = WorkflowRunGetResultV1Schema.parse(await act('workflow.run.get', { runId: run.id }, 'account'));
+        return current.state === 'waiting_for_review';
+      }, { context: `Run ${run.id} settles the authored Wait before the Machine is stopped`, failFast: true });
+      const history = WorkflowInvocationListResultV1Schema.parse(await act('workflow.run.invocations.list', {
+        runId: run.id, includeContent: true,
+      }, 'account'));
+      const step = (id: string) => history.invocationDetails?.find(row => row.progress.invocationPath.blockId === id);
+      expect(step('first-command')).toMatchObject({
+        index: { lifecycle: 'completed' }, progress: { result: { exitCode: 0, stdout: variant.firstMarker } },
+      });
+      expect(step('authored-wait')).toMatchObject({ index: { lifecycle: 'waiting_for_review' } });
+      expect(step('later-command')).toBeUndefined();
+      return {
+        ...variant,
+        run: WorkflowRunGetResultV1Schema.parse(await act('workflow.run.get', { runId: run.id }, 'account')).run,
+      };
+    }));
+
+    await machine.daemon.stop();
+    await waitFor(() => ui!.isMachineActive(machine.target.machineId) === false,
+      { context: 'the paired daemon is offline before signed Workflow cancellation' });
+    const cancelled = await Promise.all(runs.map(async ({ run }) => WorkflowRunCancelResultV1Schema.parse(
+      await act('workflow.run.cancel', { runId: run.id, expectedRevision: run.revision }, 'account'),
+    )));
+
+    for (const [index, variant] of variants.entries()) {
+      const run = runs[index]!.run;
+      const result = cancelled[index]!;
+      expect(result).toMatchObject({ intent: 'cancelled', run: { id: run.id, state: 'cancelled' } });
+      if (!('run' in result)) throw new Error('Account Cancel did not return the retained Run');
+      const expectedCleanupError = variant.withCleanup ? WORKFLOW_RUN_CLEANUP_MACHINE_OFFLINE_V1 : null;
+      expect(result.run.errorCode ?? null).toBe(expectedCleanupError);
+      const history = WorkflowInvocationListResultV1Schema.parse(await act('workflow.run.invocations.list', {
+        runId: run.id, includeContent: true,
+      }, 'account'));
+      const step = (id: string) => history.invocationDetails?.find(row => row.progress.invocationPath.blockId === id);
+      expect(step('first-command')).toMatchObject({
+        index: { lifecycle: 'completed' }, progress: { result: { exitCode: 0, stdout: variant.firstMarker } },
+      });
+      expect(step('authored-wait')).toMatchObject({ index: { lifecycle: 'cancelled' } });
+      expect(step('later-command')).toBeUndefined();
+      expect(step('root-always-command')).toBeUndefined();
+      const current = WorkflowRunGetResultV1Schema.parse(await act('workflow.run.get', { runId: run.id }, 'account'));
+      expect(current.run).toMatchObject({ id: run.id, state: 'cancelled' });
+      expect(current.run.errorCode ?? null).toBe(expectedCleanupError);
+    }
   });
 
   it('QA-TEAM-3-1216: mounted Programs Stop terminates exactly the selected detected session listener', async () => {
