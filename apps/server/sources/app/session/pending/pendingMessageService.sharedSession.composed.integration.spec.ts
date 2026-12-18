@@ -978,6 +978,37 @@ describe("pendingMessageService (shared sessions)", () => {
         });
     });
 
+    it('retires the exact edited encrypted Pending row when its admission assertion is refused', async () => {
+        const owner = await createAccount('edited-pending-refusal');
+        const session = await createSession(owner.id);
+        const context = { actorUserId: owner.id, sessionId: session.id };
+        const localId = 'edited-input';
+        const publisherAuthority = await createCurrentPendingPublisher({ accountId: owner.id, sessionId: session.id });
+        await expect(enqueuePendingMessage({ ...context, localId,
+            content: { t: 'encrypted', c: 'original-opaque-input' } })).resolves.toMatchObject({ ok: true });
+        await expect(updatePendingMessage({ ...context, localId, ciphertext: 'edited-opaque-input', messageRole: 'user' }))
+            .resolves.toMatchObject({ ok: true, localId });
+        await expect(enqueuePendingMessage({ ...context, localId: 'following-input',
+            content: { t: 'encrypted', c: 'following-opaque-input' } })).resolves.toMatchObject({ ok: true });
+        await expect(materializeNextPendingMessage({ ...context, publisherAuthority })).resolves.toMatchObject({
+            ok: true, didMaterialize: true, message: { localId, content: { t: 'encrypted', c: 'edited-opaque-input' } },
+        });
+        const settle = () => settlePendingInputAdmission({ ...context, localId, publisherAuthority,
+            decision: { kind: 'reject', code: 'session_input_untrusted_assertion' } });
+        const refused = { ok: true, result: { status: 'rejected', code: 'session_input_untrusted_assertion' }, pendingCount: 1 };
+        await expect(settle()).resolves.toMatchObject(refused);
+        await expect(settle()).resolves.toMatchObject(refused);
+        const where = { sessionId_localId: { sessionId: session.id, localId } };
+        await expect(db.sessionMessage.findUnique({ where })).resolves.toBeNull();
+        await expect(db.sessionPendingMessage.findUnique({ where })).resolves.toMatchObject({
+            status: 'discarded', discardedReason: 'session_input_untrusted_assertion',
+            content: { t: 'encrypted', c: 'edited-opaque-input' }, requestEqualityEvidenceV1: null,
+        });
+        await expect(materializeNextPendingMessage({ ...context, publisherAuthority })).resolves.toMatchObject({
+            ok: true, didMaterialize: true, message: { localId: 'following-input' },
+        });
+    });
+
     it("limits direct transcript permission modes for opaque input from a shared editor", async () => {
         const owner = await createAccount("direct-permission-owner");
         const editor = await createAccount("direct-permission-editor");

@@ -2652,6 +2652,7 @@ async function bindAutonomousExchangeInputRootInTx(tx: Tx, input: Readonly<{
 
 type QueuedPendingInputForRejection = Readonly<{
     targetExecutionRunId?: string | null;
+    turnStartWitnessId?: string | null;
     status: string;
     deliveryState: string | null;
     content: unknown;
@@ -2675,6 +2676,16 @@ async function rejectQueuedPendingInputInTx(params: Readonly<{
     let requestEqualityEvidenceV1: StoredPendingRequestEqualityEvidenceV1 | undefined;
     // A publisher refusing this exact claim leaves its original content and equality evidence intact.
     const preDispatchRefusal = isPreDispatchInputRejectionCodeV1(params.code);
+    // A Main encrypted input may have no equality tag after an edit. A
+    // refusal of its exact claimed assertion archives the existing bytes,
+    // just as cancelling an existing input does; neither supplies new content.
+    const canKeepMissingEncryptedEvidence = requestContent.t === "encrypted"
+        && params.existing.requestEqualityEvidenceV1 == null
+        && (params.code === "session_input_cancelled"
+            || (params.code === "session_input_untrusted_assertion"
+                && params.existing.targetExecutionRunId === null
+                && params.existing.turnStartWitnessId === null
+                && params.existing.deliveryState === "delivering"));
     if (!preDispatchRefusal && requestContent.t === "plain") {
         const derived = derivePlainRequestEqualityEvidence({
             content: requestContent,
@@ -2682,18 +2693,13 @@ async function rejectQueuedPendingInputInTx(params: Readonly<{
         });
         if (!derived) return null;
         requestEqualityEvidenceV1 = derived;
-    } else if (!preDispatchRefusal && (requestContent.t !== "encrypted"
-        || params.code !== "session_input_cancelled" || params.existing.requestEqualityEvidenceV1 != null)) {
+    } else if (!preDispatchRefusal && !canKeepMissingEncryptedEvidence) {
         const parsed = StoredPendingRequestEqualityEvidenceV1Schema.safeParse(
             params.existing.requestEqualityEvidenceV1,
         );
         if (!parsed.success || parsed.data.kind === "plainDigest") return null;
         requestEqualityEvidenceV1 = parsed.data;
     }
-
-    // Main encrypted inputs can enter custody before an equality tag exists.
-    // Cancelling that exact retained row introduces no replacement content to
-    // compare. Keep its missing tag rather than blocking withdrawal or inventing one.
 
     const discardedFields = pendingDeliveryStatusToPersistence({
         status: "discarded",
