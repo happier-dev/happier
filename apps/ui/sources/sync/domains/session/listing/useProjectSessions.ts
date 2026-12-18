@@ -37,9 +37,9 @@ export function useProjectSessions(project: QualifiedProjectKeyV1 | null, filter
     const scopeKeys = React.useMemo(() => project
         ? [...resolveSessionProjectScopeV1(project, refs, workspaceRefResolutionContextV1().normalizeServerId).projectKeys].sort() : null,
     [project?.serverId, project?.projectKey, refs]);
-    const queryFilters = React.useMemo(() => project && scopeKeys ? { ...filters,
-        projects: { include: scopeKeys.map(projectKey => ({ serverId: project.serverId, projectKey })), exclude: [] } } : filters,
-    [filters, project?.serverId, scopeKeys]);
+    const queryFilters = React.useMemo(() => project && viewer && scopeKeys ? { ...filters,
+        projects: { include: scopeKeys.map(projectKey => ({ serverId: viewer.serverId, projectKey })), exclude: [] } } : filters,
+    [filters, project?.serverId, scopeKeys, viewer?.serverId]);
     const projectHomes = React.useMemo(() => buildSessionListFilterQueryHomes(queryFilters, {
         storage: 'active', includeInactive: true, mountedHomeServerIds: homeIds, projectFacet: 'query',
     }), [queryFilters, homeIds]);

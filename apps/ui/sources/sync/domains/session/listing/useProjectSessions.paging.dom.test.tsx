@@ -11,6 +11,7 @@ import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeature
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { storage } from '@/sync/domains/state/storageStore';
+import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { useProjectSessions, type ProjectSessionsState } from './useProjectSessions';
 
 vi.mock('socket.io-client', async (importOriginal) => (
@@ -114,13 +115,13 @@ describe('Project Session roster paging', () => {
     it.each([true, false])('keeps finding Project members without the Project selector (filtered listing: %s)', async (filteredListingEnabled) => {
         const home = boundary.serverIds[0]!;
         await advertiseProjectSelector(home, null, filteredListingEnabled);
-        const reads: string[] = [];
+        const reads: Array<{ path: string; cursor: string | null }> = [];
         for (const path of ['/v2/sessions', '/v2/sessions/query']) {
             boundary.http.answer(home, path, { select(input, request) {
                 const query = (input ?? {}) as Readonly<{ projectKeys?: unknown; cursor?: string }>;
                 expect(query.projectKeys).toBeUndefined();
                 const cursor = query.cursor ?? (request.url ? new URL(request.url, 'https://home.test').searchParams.get('cursor') : null);
-                reads.push(path);
+                reads.push({ path, cursor });
                 const page = cursor ? Number(cursor.split(':')[1]) : 0;
                 const isMember = page === 2;
                 const session = createSessionFixture({ id: isMember ? 'member' : `other-${page}`,
@@ -136,6 +137,8 @@ describe('Project Session roster paging', () => {
             // through the real Sync path before the Project consumes that frontier.
             await sync.refreshSessions({ awaitSessionListHydration: true });
         }
+        // Measure the roster's reads after the ordinary owner's explicit fixture refresh.
+        const bootstrapReadCount = reads.length;
         const roster = await mountRoster(home);
         try {
             await waitForSessionListQueryState(() => {
@@ -144,9 +147,10 @@ describe('Project Session roster paging', () => {
                     lifecycle: sync.readOrdinarySessionListLifecycle(), reads }).toMatchObject({ items: ['member'],
                     state: { phase: 'ready', hasNext: false } });
             });
-            expect(reads).toHaveLength(3);
+            const path = filteredListingEnabled ? '/v2/sessions/query' : '/v2/sessions';
+            const cursors = [null, 'cursor_v2_page:1', 'cursor_v2_page:2'];
+            expect(reads.slice(bootstrapReadCount)).toEqual(cursors.map(cursor => ({ path, cursor })));
             expect(roster.state.current?.items.map(item => item.sessionId)).toEqual(['member']);
-            expect(reads.every(path => path === (filteredListingEnabled ? '/v2/sessions/query' : '/v2/sessions'))).toBe(true);
         } finally { await roster.unmount(); }
     });
 
@@ -173,7 +177,14 @@ describe('Project Session roster paging', () => {
         } finally { await roster.unmount(); setScreenSharingPrivacyActive(false); }
     });
     it("asks the Home for every key the Project's Sessions may carry: its anchor and each joined checkout's own key", async () => {
+        // Establish the portable identity before restoring its Account. The
+        // accepted Project keeps the saved profile alias, as existing refs may.
+        await boundary.dispose();
+        boundary = await createSessionListQuerySourceHarness({ serverIdentityId: 'srv_project_roster_paging' });
         const home = boundary.serverIds[0]!;
+        const canonicalHome = resolveServerProfileScopeIdForIdentifier(home);
+        expect(home).not.toBe(canonicalHome);
+        expect(storage.getState().profileScope).toEqual({ serverId: canonicalHome, accountId: boundary.accountId(home) });
         await advertiseProjectSelector(home);
         const reads = answerUnrelatedCorpus(home);
         const ref = (id: string) => ({ id, serverId: home, projectKey: 'project-without-sessions', machineId: 'machine',
@@ -181,9 +192,14 @@ describe('Project Session roster paging', () => {
         applyProjectAccountRowsFixture(storage, { workspaceRefs: [ref('project-without-sessions'), ref('joined')] });
         const roster = await mountRoster(home);
         try {
+            await waitForSessionListQueryState(() => {
+                expect(roster.state.current?.access).toBe('available');
+                expect(reads, 'SCM_QUERY_ALIAS_ANCHOR_AND_JOINED_KEYS').toContainEqual({
+                    path: '/v2/sessions/query', cursor: null,
+                    projectKeys: { include: ['joined', 'project-without-sessions'], exclude: [] },
+                });
+            });
             await waitForSessionListQueryState(() => expect(roster.state.current?.presentation.kind).toBe('ready'));
-            const scoped = reads.filter(read => read.projectKeys !== null) as Array<Read & { projectKeys: { include: string[] } }>;
-            expect([...scoped.at(-1)!.projectKeys.include].sort()).toEqual(['joined', 'project-without-sessions']);
         } finally {
             await roster.unmount();
         }

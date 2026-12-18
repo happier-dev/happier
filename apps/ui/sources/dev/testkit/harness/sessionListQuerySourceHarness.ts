@@ -46,7 +46,7 @@ export function waitForSessionListQueryState<T>(assertion: () => T | Promise<T>)
 }
 
 /** Real Home/Account, controller, store and Socket lifetimes; only network replies are synthetic. */
-export async function createSessionListQuerySourceHarness() {
+export async function createSessionListQuerySourceHarness(options: Readonly<{ serverIdentityId?: string }> = {}) {
     await initializeRealAppRuntimeForTests();
     const previousState = storage.getState();
     storage.setState(storage.getInitialState(), true);
@@ -107,7 +107,9 @@ export async function createSessionListQuerySourceHarness() {
         }
     };
     const setFeatures = (serverId: string, followingEnabled: boolean) => {
-        const features = createRootLayoutFeaturesResponse({ features: {
+        const features = createRootLayoutFeaturesResponse({ capabilities: {
+            serverIdentity: { serverIdentityId: getServerProfileById(serverId)?.serverIdentityId ?? null },
+        }, features: {
             sessions: { enabled: true, filteredListing: { enabled: true }, following: { enabled: followingEnabled } },
             workflows: { enabled: false }, automations: { enabled: false },
             social: { friends: { enabled: false } }, encryption: { plaintextStorage: { enabled: true } },
@@ -126,7 +128,9 @@ export async function createSessionListQuerySourceHarness() {
     });
     for (const [index, serverUrl] of urls.entries()) {
         const accountId = `query-account-${index}`;
-        const serverId = await http.addHome({ name: `Query Home ${index}`, serverUrl, accountId, active: false });
+        const serverId = await http.addHome({ name: `Query Home ${index}`, serverUrl, accountId, active: false,
+            ...(index === 0 && options.serverIdentityId ? { serverIdentityId: options.serverIdentityId } : {}),
+        });
         serverIds.push(serverId);
         accountIds.set(serverId, accountId);
         setReachable(serverId, true);
@@ -159,6 +163,7 @@ export async function createSessionListQuerySourceHarness() {
     }
     const connection = await restoreServerAccountForTest({
         serverUrl: urls[0]!, accountId: accountIds.get(serverIds[0]!)!,
+        serverIdentityId: options.serverIdentityId,
         request: http.request, additionalRequestOrigins: urls.slice(1), configureSocket,
     });
     installHomeGovernanceBoundaries(http);
