@@ -3,6 +3,7 @@ import { recordCanvasPngText } from '../../src/testkit/uiE2e/recordCanvasPngText
 import { createUsageWidgetPresets, flattenWidgetLayoutWidgetsV1, WidgetAreaPresetV1Schema, type UsageWidgetPresetId } from '@happier-dev/protocol/widgets';
 import { AccountPqEnrollmentMutationResponseV1Schema, enrollAccountFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features';
+import { ActionFailureCauseV1Schema } from '@happier-dev/protocol/actions/actionFailureCauseV1';
 import { AccountEncryptionModeResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { UsageAnalyticsQueryResponseSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import {
@@ -18,9 +19,10 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { usageViewReadyExpression } from '../../../../apps/stack/scripts/perf/journeys/usage.mjs';
 import { createRunDirs } from '../../src/testkit/runDir';
+import { writeFakeCodexAppServerScript } from '../../src/testkit/codexAppServerRemoteHarness';
 import { createTestAccountRecoveryAuth, createTestAuth, createTestTerminalAuth } from '../../src/testkit/auth';
 import { fetchJson } from '../../src/testkit/http';
-import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
+import { resolveTestDbProvider, startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { resolveUiWebBeforeAllTimeoutMs, startUiWeb, type StartedUiWeb } from '../../src/testkit/process/uiWeb';
 import { writeUsageEvent } from '../../src/testkit/usageAnalytics';
 import {
@@ -94,7 +96,7 @@ test.describe('ui e2e: usage dashboard', () => {
     return startServerLight({
       testDir,
       port,
-      dbProvider: 'sqlite',
+      dbProvider: resolveTestDbProvider(process.env, { fallbackProvider: 'sqlite' }),
       extraEnv: {
         HAPPIER_PUBLIC_SERVER_URL: `http://127.0.0.1:${port}`,
         HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: '1',
@@ -617,6 +619,101 @@ test.describe('ui e2e: usage dashboard', () => {
       });
     } catch (error) {
       throw appendBrowserDiagnostics(error, diagnostics());
+    }
+  });
+
+  test('generates a story from native Usage and exports the same total as PNG', { tag: '@usage' }, async ({ page }) => {
+    test.setTimeout(540_000);
+    if (!server || !uiBaseUrl) throw new Error('missing fixtures');
+    const serverUrl = server.baseUrl;
+    const webUrl = uiBaseUrl;
+    const account = await createUsageAccount(serverUrl, 'e2ee');
+    await installAuthBootstrapStorageSnapshot(page, account.authSnapshot);
+
+    const testDir = run.testDir('usage-recap-story');
+    const cliHomeDir = join(testDir, 'cli-home');
+    const workspace = join(testDir, 'workspace');
+    await mkdir(workspace, { recursive: true });
+    const paired = await enrollUsageTerminal(page, testDir, cliHomeDir, account);
+    const nativeExecutable = await writeFakeCodexAppServerScript({
+      dir: testDir, requestLogPath: join(testDir, 'vendor-requests.jsonl'),
+      turnResponseUsage: { inputTokens: 17, outputTokens: 7, totalTokens: 24 },
+    });
+    const env = {
+      ...withWorkspaceSourceRuntime(process.env), CI: '1', HAPPIER_VARIANT: 'dev', HAPPIER_DISABLE_CAFFEINATE: '1',
+      HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
+      HAPPIER_HOME_DIR: cliHomeDir, HAPPIER_SERVER_URL: serverUrl, HAPPIER_WEBAPP_URL: webUrl,
+      HAPPIER_CODEX_APP_SERVER_BIN: nativeExecutable, HAPPIER_CODEX_PATH: nativeExecutable, HAPPIER_CODEX_BACKEND_MODE: 'appServer',
+    };
+    const daemon = await startTestDaemon({ testDir, happyHomeDir: cliHomeDir, env, requireMachineControlReady: true });
+    try {
+      // Only the vendor response is scripted. The native runtime is
+      // responsible for accounting, Home for reading it, and Usage for the story.
+      const startMs = Date.now();
+      const session = await runCliJson({ testDir, cliHomeDir, serverUrl, webappUrl: webUrl, env, label: 'recap-native-turn', acceptedExitCodes: [1],
+        args: ['session', 'create', '--path', workspace, '--agent', 'codex', '--machine-id', paired.machineId,
+          '--terminal-json', '{"mode":"plain"}', '--prompt', 'Count this turn in Recap.', '--json'],
+      });
+      if (!session.ok) {
+        const error = session.error;
+        const code = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
+          ? error.code : 'unknown';
+        const cause = ActionFailureCauseV1Schema.safeParse(
+          error && typeof error === 'object' && 'failureCause' in error ? error.failureCause : undefined,
+        );
+        const reason = cause.success ? [cause.data.phase, cause.data.errorCode].filter(Boolean).join(' ') : '';
+        throw new Error(`Could not start the Recap witness turn (${[code, reason].filter(Boolean).join(', ')})`);
+      }
+      await expect.poll(async () => {
+        const response = await fetchJson<unknown>(`${serverUrl}/v2/usage/query`, {
+          method: 'POST', headers: account.headers,
+          body: JSON.stringify({ dateRange: { startMs, endMs: Date.now() } }),
+        });
+        expect(response.status).toBe(200);
+        return UsageAnalyticsQueryResponseSchema.parse(response.data).totals.tokens.total;
+      }, { timeout: 60_000 }).toBe(24);
+
+      await test.step('Read the downloaded story PNG', async () => {
+        const recapUrl = `${webUrl}/settings/usage?happier_hmr=0&layoutId=${recap}&metric=tokens`;
+        await gotoDomContentLoadedWithRetries(page, recapUrl);
+        await waitForAuthenticatedRouteUi({ page, targetUrl: recapUrl, expectedPathname: '/settings/usage',
+          requiredTestIds: ['usage-page.header', `${widget(recap, 'usage_recap')}.frame.title`],
+        });
+        const recapBody = `${widget(recap, 'usage_recap')}.body`;
+        await page.getByTestId(`${recapBody}.play`).click();
+        const story = page.getByTestId('usage-recap-story-slide-usage');
+        await expect(story.getByTestId('usage-recap-story-facts')).toHaveAccessibleName(/\b24\b/u);
+        await page.getByTestId('usage-recap-story-share').click();
+        await expect(story).toHaveCount(0);
+        await page.getByTestId('usage-recap-format:story').click();
+        for (const field of ['names', 'dollars']) {
+          await expect(page.getByTestId(`usage-recap-field-${field}.switch`)).toHaveAttribute('aria-checked', 'false');
+        }
+        const readPaintedText = await recordCanvasPngText(page);
+        const save = page.getByTestId('usage-recap-composer.save');
+        const saveImage = async () => {
+          const [download] = await Promise.all([
+            page.waitForEvent('download'),
+            save.click(),
+          ]);
+          expect(download.suggestedFilename()).toMatch(/-story-.*\.png$/u);
+          const imagePath = await download.path();
+          if (!imagePath) throw new Error('Recap download has no local PNG');
+          const png = await readFile(imagePath);
+          expect(png.subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a');
+          const text = await readPaintedText(png);
+          await expect(page.getByTestId('usage-recap-image.modal')).toHaveCount(0);
+          await expect(save).toBeEnabled();
+          return { png, text };
+        };
+        const exported = await saveImage();
+        expect(exported.text).toMatch(/\b24\b/u);
+        expect(exported.text).not.toContain('gpt-5.4');
+        expect(exported.text).not.toMatch(/[$€£]/u);
+        expect(exported.png.readUInt32BE(16)).toBeLessThan(exported.png.readUInt32BE(20));
+      });
+    } finally {
+      await daemon.stop();
     }
   });
 
