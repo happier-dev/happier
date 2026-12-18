@@ -145,8 +145,8 @@ export interface UsageCollaborationToolEvidence {
     observedAtMs: number | null;
     nativeAgentId: string | null;
 }
-const launchOriginReadSchema = createStoredReadSchema(ExecutionRunLaunchOriginSchema);
-const targetReadSchema = createStoredReadSchema(BackendTargetRefV2InputSchema);
+const launchOriginReadSchema = lazyZodSchema(() => createStoredReadSchema(ExecutionRunLaunchOriginSchema));
+const targetReadSchema = lazyZodSchema(() => createStoredReadSchema(BackendTargetRefV2InputSchema));
 const id = (value: unknown) => typeof value === 'string' && value.trim() ? value : null;
 const timestamp = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
 
