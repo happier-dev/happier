@@ -19124,6 +19124,23 @@ from existing private progress on recovery. Definitions and snapshots without
 the reference keep their existing shape. Earlier strict development readers
 reject the new arm, so update the authoring and execution readers together.
 
+### Native Store Restore outcome
+
+Billing Restore reports `restored: true` when the signed Account Plan confirms
+an entitlement returned by the Store, or the detached Supporter code is applied.
+`restored: false` without `supporterCodeStatus` means an Account-billed restore
+has not yielded a confirmed entitlement. The optional code status is still
+present for a pending or revoked detached code. The native Action producer and
+strict result readers ship together in the unpublished 0.3 cut.
+
+When the native review displays a Store price, the App's confirmed checkout
+Action carries it as optional `expectedStorePrice`. The Store purchase owner
+compares that quote with the resolved current product before opening the Store.
+A `store_price_changed` refusal carries the localized current price in Action
+failure details so the person can review it before confirming again. Earlier callers omit the optional field and keep the Store's own
+confirmation. This field is local to the checkout Action, never sent to Home's
+billing checkout route.
+
 ### Team Seats after sale is withdrawn
 
 The 0.3 Team summary can carry `hasPaidSeats: true` for its billing owner. The

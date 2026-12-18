@@ -145,7 +145,7 @@ export function createPlanActionDeps(account: LazyActionAccountContext | undefin
         },
         [TEAM_BILLING_CHECKOUT_OPEN_ACTION_ID_V1]: openTeamBillingLink(postTeamBillingCheckout, 'checkout_unavailable', 'checkout_open_failed'),
         [TEAM_BILLING_PORTAL_OPEN_ACTION_ID_V1]: openTeamBillingLink(postTeamBillingPortal, 'portal_unavailable', 'portal_open_failed'),
-        [BILLING_CHECKOUT_OPEN_ACTION_ID_V1]: ({ input: { offerId, interval, amountMinor, storeProductId }, context }) =>
+        [BILLING_CHECKOUT_OPEN_ACTION_ID_V1]: ({ input: { offerId, interval, amountMinor, storeProductId, expectedStorePrice }, context }) =>
             withActionAccountRequestSignal(account, context.signal, async (signal) => {
                 const active = captureFocusedAccount();
                 if (!active) return refusal('checkout_unavailable');
@@ -154,14 +154,16 @@ export function createPlanActionDeps(account: LazyActionAccountContext | undefin
                 const fixedPrice = amountMinor === undefined && storeProductId === undefined;
                 let result;
                 if (offerId.startsWith(HOSTED_VOICE_PACK_OFFER_PREFIX_V1)) {
-                    if (interval !== 'once' || !fixedPrice) return refusal('checkout_unavailable');
+                    if (interval !== 'once' || !fixedPrice || expectedStorePrice !== undefined) return refusal('checkout_unavailable');
                     result = await openHappierVoicePackCheckout({ offerId, accountId }, transport);
                 } else {
                     const offers = (await readFocusedPlan(active))?.offers;
                     if (!offers) return refusal('checkout_unavailable');
                     if (interval === 'month' && fixedPrice && offers.backupVault?.some(offer => offer.offerId === offerId)) {
+                        if (expectedStorePrice !== undefined) return refusal('checkout_unavailable');
                         result = await openBackupVaultCheckout({ offerId, accountId }, transport);
                     } else if (offerId === 'supporter' && offers.supporter && interval !== 'year') {
+                        if (expectedStorePrice !== undefined) return refusal('checkout_unavailable');
                         try {
                             result = await openSupporterCheckout({
                                 offer: offers.supporter, interval: interval === 'month' ? 'monthly' : 'once', accountId, amountMinor, storeProductId,
@@ -173,15 +175,16 @@ export function createPlanActionDeps(account: LazyActionAccountContext | undefin
                     } else {
                         const offer = offers.plans.find(candidate => candidate.id === offerId);
                         if (!offer || interval === 'once' || !fixedPrice) return refusal('checkout_unavailable');
-                        result = await openPlanCheckout({ plan: offer, interval, accountId }, transport);
+                        result = await openPlanCheckout({ plan: offer, interval, accountId, expectedStorePrice }, transport);
                     }
                 }
                 if (result === 'opened') return opened;
                 if (typeof result === 'object') {
+                    if ('kind' in result) return { ...refusal(result.kind), details: { price: result.price } };
                     if ('error' in result) return refusal(result.error);
                     return { ...opened, ...result };
                 }
-                if (result === 'store_subscription_active' || result === 'polar_subscription_active' || result === 'plan_capacity_reached') return refusal(result);
+                if (result === 'store_subscription_active' || result === 'polar_subscription_active' || result === 'plan_capacity_reached' || result === 'store_price_changed') return refusal(result);
                 return refusal(result === 'unavailable' ? 'checkout_unavailable' : 'checkout_open_failed');
             }),
         [BILLING_PLAN_CHANGE_ACTION_ID_V1]: ({ input, context }) => withActionAccountRequestSignal(account, context.signal, async (signal) => {

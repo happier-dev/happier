@@ -65,6 +65,7 @@ const BillingCheckoutOpenInputSchema = z.strictObject({
   interval: z.enum([...PLAN_INTERVALS_V1, 'once']),
   amountMinor: z.optional(z.int().check(z.positive())),
   storeProductId: z.optional(trimmed),
+  expectedStorePrice: z.optional(z.string().check(z.minLength(1))),
 });
 const BillingManageOpenInputSchema = z.strictObject({ target: z.optional(trimmed) });
 const SupporterCodeApplyInputSchema = lazyZodSchema(() => z.strictObject({ code: SupporterCodeV1Schema }));

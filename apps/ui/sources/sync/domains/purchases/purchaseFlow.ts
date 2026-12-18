@@ -1,5 +1,5 @@
-import { readPlanStoreProductId, type BillingCheckoutReceiptV1, type NativeReferralOfferV1,
-    type PlanDefinitionV1, type PlanPriceV1, type SupporterOfferV1 } from '@happier-dev/protocol/plans/accountPlanV1';
+import { normalizePlanBillingSource, readPlanStoreProductId, type BillingCheckoutReceiptV1, type NativeReferralOfferV1,
+    type AccountPlanResponseV1, type PlanDefinitionV1, type PlanPriceV1, type SupporterOfferV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import { isSupporterPurchaseKind, SupporterCodeV1Schema, type SupporterCodeStatusV1 } from '@happier-dev/protocol/plans/supporterV1';
 import { HAPPIER_CLOUD_ORIGIN, isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
 import { Platform } from 'react-native';
@@ -15,6 +15,7 @@ import {
     putAccountSupporter,
 } from '@/sync/api/account/apiAccountPlan';
 import { getAccountPlanEntry, readCurrentAccountPlan, refreshAccountPlan, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { openExternalUrl } from '@/utils/url/openExternalUrl';
@@ -24,9 +25,11 @@ import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { HAPPIER_APP_LINK_ORIGIN } from '@/constants/downloadUrls';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { captureActiveServerAccountScopeCurrentness, captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { getManagementURL, purchaseProduct, readNativePurchaseStore, readNativeStoreBillingReference, readSupporterStorePackages, restorePurchases as restoreNativePurchases, supportsNativeStorePurchases } from '@/sync/engine/purchases/syncPurchases';
+import { getManagementURL, purchaseProduct, readNativePurchaseStore, readNativeStoreBillingReference, readPlanStorePrice, readSupporterStorePackages, restorePurchases as restoreNativePurchases, supportsNativeStorePurchases } from '@/sync/engine/purchases/syncPurchases';
 import { serverFetch, type ServerFetch } from '@/sync/http/client';
 import * as z from 'zod/mini';
+
+import type { StorePriceChanged } from './types';
 
 /**
  * Web and desktop purchases for plans and the Supporter pack (plan 03, F1, F4, F6).
@@ -39,8 +42,8 @@ import * as z from 'zod/mini';
  * The native store uses the same reference as its Home's hosted checkout.
  */
 
-export type CheckoutOpenResult = 'opened' | 'unavailable' | 'failed' | 'store_subscription_active' | 'polar_subscription_active' | 'plan_capacity_reached';
-type PurchaseOpenResult = CheckoutOpenResult | Readonly<{ checkoutId: string }> | Readonly<{ storePurchaseCompleted: true }> | Readonly<{ error: string }>;
+export type CheckoutOpenResult = 'opened' | 'unavailable' | 'failed' | 'store_subscription_active' | 'polar_subscription_active' | 'plan_capacity_reached' | 'store_price_changed';
+type PurchaseOpenResult = CheckoutOpenResult | StorePriceChanged | Readonly<{ checkoutId: string }> | Readonly<{ storePurchaseCompleted: true }> | Readonly<{ error: string }>;
 export type SupporterCodeApplyResult = 'applied' | 'invalid' | 'not_found' | 'revoked' | 'conflict' | 'in_use' | 'failed';
 
 type PurchaseTransport = Readonly<{ request: ServerFetch; signal?: AbortSignal }>;
@@ -110,7 +113,7 @@ type StoreScope = NonNullable<Awaited<ReturnType<typeof resolveSupporterStoreSco
 
 async function openStoreCheckout(params: Parameters<typeof purchaseProduct>[0] & StoreScope): Promise<PurchaseOpenResult> {
     const result = await purchaseProduct(params);
-    if (!result.success) return 'failed';
+    if (!result.success) return result.priceChanged ?? 'failed';
     if (params.shouldContinue?.() !== false) {
         fireAndForget(settlePurchaseReference(params), { tag: 'refreshStorePurchase' });
     }
@@ -218,12 +221,34 @@ export function canPurchasePlanHere(plan: PlanDefinitionV1, interval: PlanPriceV
     return store !== null && getNativeStoreBillingReference() === 'account' && Boolean(price && (readPlanStoreProductId(price, store) || price.storeOfferingId));
 }
 
+/** The Plan publishes its provider using the same store family used by Restore. */
+export function isCurrentNativeStorePlan(plan: AccountPlanResponseV1['plan']): boolean {
+    const store = readNativePurchaseStore();
+    const source = store === 'play_store' ? 'play' : store;
+    return source !== null && plan?.via === 'account' && normalizePlanBillingSource(plan.source) === source;
+}
+
+/** Quote the requested period from the current signed Plan projection. */
+export async function readNativePlanPrice(planId: string, interval: PlanPriceV1['interval'], scope: ServerAccountScopeLifetime, signal: AbortSignal): Promise<string | null> {
+    const store = readNativePurchaseStore();
+    const entry = getAccountPlanEntry();
+    const plan = entry.status === 'ready' ? entry.data?.offers?.plans.find(candidate => candidate.id === planId) : undefined;
+    const price = plan?.prices.find(candidate => candidate.interval === interval);
+    if (!store || !price || plan?.full) return null;
+    return readPlanStorePrice({ appUserId: scope.scope.accountId, shouldContinue: () => !signal.aborted && scope.isCurrent() }, {
+        offeringId: price.storeOfferingId, productId: readPlanStoreProductId(price, store),
+    });
+}
+
 export async function openPlanCheckout(params: Readonly<{
     plan: PlanDefinitionV1;
     interval: PlanPriceV1['interval'];
     accountId: string;
+    expectedStorePrice?: string;
 }>, transport?: PurchaseTransport): Promise<PurchaseOpenResult> {
+    const { expectedStorePrice } = params;
     if (supportsHostedCheckout()) {
+        if (expectedStorePrice !== undefined) return 'unavailable';
         const price = params.plan.prices.find((candidate) => candidate.interval === params.interval);
         if (params.interval === 'year' && (!price || !supportsHostedYearlyPlanCheckout())) return 'unavailable';
         return openCheckout({
@@ -249,11 +274,16 @@ export async function openPlanCheckout(params: Readonly<{
         try {
             const offer = await postNativeReferralOffer({ planId: params.plan.id, store });
             if (!scope.shouldContinue()) return 'unavailable';
+            if ((offer.kind === 'apple_offer_code' || offer.kind === 'web_discount') && expectedStorePrice !== undefined) {
+                const currentPrice = await readPlanStorePrice(scope, { productId, offeringId: price.storeOfferingId });
+                if (!currentPrice || !scope.shouldContinue()) return 'unavailable';
+                if (currentPrice !== expectedStorePrice) return { kind: 'store_price_changed', price: currentPrice };
+            }
             if (offer.kind === 'apple_offer_code' && store === 'app_store') {
                 return await openAppleReferralCode(offer);
             }
             if (offer.kind === 'play_offer' && store === 'play_store' && offer.productId === productId) {
-                return openStoreCheckout({ ...scope, productId: offer.productId,
+                return openStoreCheckout({ ...scope, productId: offer.productId, expectedStorePrice,
                     playOffer: { basePlanId: offer.basePlanId, offerId: offer.offerId } });
             }
             if (offer.kind === 'web_discount' && store === 'app_store') {
@@ -270,7 +300,7 @@ export async function openPlanCheckout(params: Readonly<{
             return 'failed';
         }
     }
-    return openStoreCheckout({ ...scope, productId, offeringId: price.storeOfferingId });
+    return openStoreCheckout({ ...scope, productId, offeringId: price.storeOfferingId, expectedStorePrice });
 }
 
 export async function openSupporterCheckout(params: Readonly<{
@@ -419,11 +449,22 @@ export async function openBillingManage(portalUrl: string | null, native?: { acc
 
 export async function restoreStorePurchases(accountId: string, transport?: PurchaseTransport) {
     const scope = await resolveSupporterStoreScope(accountId);
-    if (!scope || transport?.signal?.aborted || !await restoreNativePurchases(scope)) return null;
+    if (!scope || transport?.signal?.aborted) return null;
+    const restored = await restoreNativePurchases(scope);
+    if (!restored) return null;
     const { supporterCodeStatus } = await settlePurchaseReference(scope, transport);
     if (!scope.shouldContinue() || transport?.signal?.aborted) return null;
-    if (supporterCodeStatus === 'pending' || supporterCodeStatus === 'revoked') return { restored: false as const, supporterCodeStatus };
-    return { restored: true as const };
+    if (scope.billingReference === 'supporter_code') {
+        if (supporterCodeStatus === 'applied') return { restored: true as const };
+        return { restored: false as const, supporterCodeStatus: supporterCodeStatus ?? 'pending' };
+    }
+    const { status, data } = getAccountPlanEntry();
+    if (status !== 'ready' || !data) return { restored: false as const };
+    const entitlements = restored.entitlements.all;
+    const planRestored = data.plan && isCurrentNativeStorePlan(data.plan) && entitlements[data.plan.id]?.isActive === true;
+    const supporterRestored = data.supporter.active && data.supporter.number !== null
+        && data.supporterKind === 'supporter_once' && entitlements.supporter?.isActive === true;
+    return planRestored || supporterRestored ? { restored: true as const } : { restored: false as const };
 }
 
 async function settleSupporterCodeFromCloud(shouldContinue: () => boolean, code: string, transport?: PurchaseTransport): Promise<SupporterCodeStatusV1 | undefined> {

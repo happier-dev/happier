@@ -125,9 +125,9 @@ export const BillingRestoreResultV1Schema = lazyZodSchema(() => z.discriminatedU
   z.strictObject({ restored: z.literal(true) }),
   z.strictObject({
     restored: z.literal(false),
-    supporterCodeStatus: lazyZodSchema(() => z.enum(
+    supporterCodeStatus: z.optional(lazyZodSchema(() => z.enum(
       SupporterCodeStatusV1Schema.options.filter(status => status !== 'applied'),
-    )),
+    ))),
   }),
 ]));
 

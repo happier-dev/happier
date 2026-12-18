@@ -5,22 +5,25 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { HAPPIER_CLOUD_ORIGIN } from '@happier-dev/cli-common/happierCloud';
 import type { AccountPlanResponseV1 } from '@happier-dev/protocol';
-import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
+import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1, BILLING_RESTORE_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
 import { AccountSupporterPutRequestV1Schema, SupporterCodeV1Schema, type SupporterRecordFactsV1 } from '@happier-dev/protocol/plans/supporterV1';
 
 import { renderScreen } from '@/dev/testkit';
+import { ModalChromeHost } from '@/dev/testkit/harness/modalChromeHost';
+import { Modal, type CustomModalChromeConfig, type CustomModalInjectedProps } from '@/modal';
+import { PlanUpgradeSheet, type PlanUpgradeSheetProps } from '@/components/plans/offer/PlanUpgradeSheet';
 import { pressTestInstanceAsync } from '@/dev/testkit/render/renderScreen';
 import { Item } from '@/components/ui/lists/Item';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntime';
 import { primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
-import { resetAccountPlanResourceForTests } from '@/sync/domains/plans/accountPlanResource';
+import { invalidateAccountPlan, resetAccountPlanResourceForTests } from '@/sync/domains/plans/accountPlanResource';
 import { resetLeavingSessionsResourceForTests } from '@/sync/domains/session/retention/leavingSessionsResource';
-import { getActiveServerSnapshot, HAPPIER_CLOUD_SERVER_URL } from '@/sync/domains/server/serverProfiles';
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverProfiles';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
+import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { t } from '@/text';
-import { Modal } from '@/modal';
 
 import { PlanSupporterScreen } from './PlanSupporterScreen';
 
@@ -37,6 +40,10 @@ const storeSdk = vi.hoisted(() => ({
     configure: vi.fn<({ appUserID }: { appUserID: string }) => void>(),
     logIn: vi.fn(async (_id: string) => ({})),
     restorePurchases: vi.fn<() => Promise<unknown>>(),
+    getOfferings: vi.fn<() => Promise<unknown>>(),
+    getProducts: vi.fn<(products: string[]) => Promise<unknown>>(),
+    purchaseSubscriptionOption: vi.fn<(option: unknown) => Promise<unknown>>(),
+    purchasePackage: vi.fn<(pkg: unknown) => Promise<unknown>>(),
 }));
 vi.mock('react-native-purchases', () => ({ default: storeSdk, LOG_LEVEL: storeSdk.LOG_LEVEL }));
 
@@ -80,16 +87,148 @@ describe('PlanSupporterScreen › Restore purchases', () => {
         Platform.OS = platformOS;
     });
 
+    it.each(['review', 'settlement', 'changed price', 'changed offer', 'changed Play referral'] as const)('uses the Store product and signed Plan for native purchase %s', async (step) => {
+        const isPlayReferral = step === 'changed Play referral';
+        if (isPlayReferral) Platform.OS = 'android';
+        const accountId = 'purchase-account';
+        const homes = createHomeGovernanceHarness();
+        installHomeGovernanceBoundaries(homes);
+        const serverId = await homes.addHome({
+            name: 'Account-billed Home', serverUrl: 'https://native-purchase.example.test', accountId,
+            accountEncryptionMode: 'plain', currentAccount: true, active: true, plansEnabled: true, paidPlansEnabled: true,
+        });
+        const binding = await activateStorageAccountScope({ accountId, serverId });
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        const features = createRootLayoutFeaturesResponse({ features: {
+            plans: { enabled: true, paid: { enabled: true } }, supporter: { enabled: true },
+        } });
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+        homes.answer(serverId, '/v1/features', { body: features });
+        homes.answer(serverId, '/v1/features/authenticated', { body: features });
+        const free = freeWithStoreOffer();
+        const product = { identifier: isPlayReferral ? 'plus:monthly' : 'plus.ios', price: 8.49, priceString: 'CA$8.49', currencyCode: 'CAD', title: 'Plus', description: 'Monthly subscription' };
+        const pkg = { identifier: '$rc_monthly', packageType: 'MONTHLY', product };
+        const offering = { identifier: 'plus-ios', availablePackages: [pkg] };
+        let plan: AccountPlanResponseV1['plan'] = null;
+        let offerId = 'plus-ios';
+        let productId = product.identifier;
+        let currentOffering = offering;
+        storeSdk.getOfferings.mockReset().mockImplementation(async () => ({
+            all: { [offerId]: currentOffering }, current: currentOffering,
+        }));
+        storeSdk.purchasePackage.mockReset().mockResolvedValue({ customerInfo: { ...restoredCustomer, originalAppUserId: accountId } });
+        homes.answer(serverId, 'GET /v1/account/plan', { select: () => ({ body: {
+            ...free, plan, offers: {
+                ...free.offers, baseLimits: free.limits,
+                plans: [{ id: 'plus', name: 'Plus', limits: free.limits, prices: [
+                    { interval: 'month', currency: 'usd', amountMinor: 699, storeOfferingId: offerId, storeProductIds: { appStore: productId, playStore: 'plus:monthly' } },
+                ] }],
+            },
+        } }) });
+        const referralOption = { id: 'monthly:friend', productId: 'plus', isBasePlan: false };
+        storeSdk.getProducts.mockReset().mockResolvedValue([{ ...product, subscriptionOptions: [referralOption] }]);
+        storeSdk.purchaseSubscriptionOption.mockReset().mockResolvedValue({ customerInfo: { ...restoredCustomer, originalAppUserId: accountId } });
+        homes.answer(serverId, 'POST /v1/billing/referral-offer', { body: isPlayReferral ? {
+            kind: 'play_offer', productId: 'plus:monthly', basePlanId: 'monthly', offerId: 'friend',
+        } : { kind: 'none' } });
+        homes.answer(serverId, 'POST /v1/billing/refresh', { body: { ok: true } });
+        const shows = vi.mocked(Modal.show).mock.calls;
+        const before = shows.length;
+        const thankYous = () => shows.slice(before).filter(([config]) => config.props?.editionLabel === 'Plus');
+        try {
+            await homes.setActionPolicy(serverId, BILLING_CHECKOUT_OPEN_ACTION_ID_V1, 'ui', 'allowed');
+            const screen = await renderScreen(<PlanSupporterScreen plans supporter />);
+            try {
+                await waitForHomeGovernance(() => expect(screen.findByTestId('plan-ladder-cta-plus')).toBeTruthy());
+                await screen.pressByTestIdAsync('plan-ladder-cta-plus');
+                const review = shows.slice(before).find(([modal]) => modal.component === PlanUpgradeSheet)?.[0];
+                expect(review).toBeDefined();
+                const reviewProps = review?.props as Omit<Extract<PlanUpgradeSheetProps, { current: unknown }>, keyof CustomModalInjectedProps>;
+                const onChrome = vi.fn<(chrome: CustomModalChromeConfig | null) => void>();
+                const sheet = await renderScreen(
+                    <ModalChromeHost onChrome={onChrome}>{setChrome => <PlanUpgradeSheet {...reviewProps} setChrome={setChrome} onClose={vi.fn()} />}</ModalChromeHost>,
+                );
+                try {
+                    if (isPlayReferral) {
+                        await waitForHomeGovernance(() => expect(sheet.getTextContent()).toContain('CA$8.49'));
+                        storeSdk.getProducts.mockResolvedValue([{
+                            ...product, price: 9.49, priceString: 'CA$9.49', subscriptionOptions: [referralOption],
+                        }]);
+                        const confirm = () => sheet.root.findAll(node => node.props.testID === 'plan-upgrade-confirm' && typeof node.props.onPress === 'function')[0];
+                        await act(async () => confirm().props.onPress());
+                        expect(storeSdk.purchaseSubscriptionOption).not.toHaveBeenCalled();
+                        await waitForHomeGovernance(() => expect(sheet.getTextContent()).toContain('CA$9.49'));
+                        await act(async () => confirm().props.onPress());
+                        await waitForHomeGovernance(() => expect(storeSdk.purchaseSubscriptionOption).toHaveBeenCalledExactlyOnceWith(referralOption));
+                    } else if (step === 'review') {
+                        await waitForHomeGovernance(() => expect(sheet.getTextContent()).toContain('CA$8.49'));
+                        expect(sheet.getTextContent()).not.toContain('$6.99');
+                        expect(storeSdk.purchasePackage).not.toHaveBeenCalled();
+                    } else if (step === 'changed price' || step === 'changed offer') {
+                        await waitForHomeGovernance(() => expect(sheet.getTextContent()).toContain('CA$8.49'));
+                        if (step === 'changed offer') {
+                            offerId = 'revised-plus-ios';
+                            productId = 'plus.ios.new';
+                        }
+                        const newProduct = { ...product, identifier: productId, price: 9.49, priceString: 'CA$9.49' };
+                        const newPackage = { ...pkg, product: newProduct };
+                        currentOffering = { identifier: offerId, availablePackages: [newPackage] };
+                        const confirm = () => sheet.root.findAll(node => node.props.testID === 'plan-upgrade-confirm' && typeof node.props.onPress === 'function')[0];
+                        await act(async () => confirm().props.onPress());
+                        expect(storeSdk.purchasePackage).not.toHaveBeenCalled();
+                        await waitForHomeGovernance(() => expect(sheet.getTextContent()).toContain('CA$9.49'));
+                        expect(sheet.getTextContent()).not.toContain('CA$8.49');
+                        await act(async () => confirm().props.onPress());
+                        await waitForHomeGovernance(() => expect(storeSdk.purchasePackage).toHaveBeenCalledExactlyOnceWith(newPackage));
+                    } else {
+                        await waitForHomeGovernance(() => expect(sheet.getTextContent()).toContain('CA$8.49'));
+                        const confirm = sheet.root.findAll(node => node.props.testID === 'plan-upgrade-confirm' && typeof node.props.onPress === 'function')[0];
+                        expect(confirm).toBeDefined();
+                        await act(async () => confirm.props.onPress());
+                        await waitForHomeGovernance(() => expect(homes.requestsFor('/v1/billing/refresh')).toHaveLength(1));
+                        expect(storeSdk.purchasePackage).toHaveBeenCalledExactlyOnceWith(pkg);
+                        expect(thankYous()).toHaveLength(0);
+                        await waitForHomeGovernance(() => expect(onChrome).toHaveBeenLastCalledWith(expect.objectContaining({
+                            title: t('planSurface.restorePendingLine'), subtitle: null,
+                        })));
+                        expect(screen.getTextContent()).toContain(t('planSurface.restorePendingLine'));
+                        plan = { id: 'plus', name: 'Plus', source: 'app_store', via: 'account', interval: 'month', endsAt: null, renews: true, graceEndsAt: null, overdue: false };
+                        await act(async () => invalidateAccountPlan());
+                        await waitForHomeGovernance(() => expect(thankYous()).toHaveLength(1));
+                    }
+                } finally {
+                    await sheet.unmount();
+                }
+            } finally {
+                await screen.unmount();
+            }
+        } finally {
+            binding.dispose();
+            await homes.reset();
+        }
+    });
+
     it('says when the store cannot restore, and clears that once a retry restores', async () => {
         const accountId = 'restore-account';
         const homes = createHomeGovernanceHarness();
         installHomeGovernanceBoundaries(homes);
         const serverId = await homes.addHome({
-            name: 'Cloud', serverUrl: HAPPIER_CLOUD_SERVER_URL, accountId,
+            name: 'Account-billed Home', serverUrl: 'https://native-restore.example.test', accountId,
             accountEncryptionMode: 'plain', currentAccount: true, active: true,
         });
         const binding = await activateStorageAccountScope({ accountId, serverId });
-        homes.answer(serverId, '/v1/account/plan', { body: freeWithStoreOffer() });
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        const features = createRootLayoutFeaturesResponse({ features: {
+            plans: { enabled: true, paid: { enabled: false } }, supporter: { enabled: true },
+        } });
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+        homes.answer(serverId, '/v1/features', { body: features });
+        homes.answer(serverId, '/v1/features/authenticated', { body: features });
+        let restored = false;
+        homes.answer(serverId, 'GET /v1/account/plan', { select: () => ({ body: restored ? {
+            ...freeWithStoreOffer(), supporterKind: 'supporter_once',
+            supporter: { active: true, number: 44, since: Date.now(), recurringSince: null },
+        } : freeWithStoreOffer() }) });
         homes.answer(serverId, 'POST /v1/billing/refresh', { body: { ok: true } });
         try {
             const screen = await renderScreen(<PlanSupporterScreen plans={false} supporter />);
@@ -100,12 +239,51 @@ describe('PlanSupporterScreen › Restore purchases', () => {
             await vi.waitFor(() => expect(texts(screen.root)).toContain(t('planSurface.checkFailed')));
             expect(homes.requestsFor('/v1/billing/refresh')).toHaveLength(0);
 
-            storeSdk.restorePurchases.mockResolvedValueOnce(restoredCustomer);
+            restored = true;
+            storeSdk.restorePurchases.mockResolvedValueOnce({ ...restoredCustomer,
+                entitlements: { all: { supporter: { isActive: true, identifier: 'supporter' } } },
+            });
             await screen.pressByTestIdAsync('plan-restore-purchases');
             await vi.waitFor(() => expect(homes.requestsFor('/v1/billing/refresh')).toHaveLength(1));
             expect(storeSdk.restorePurchases).toHaveBeenCalledTimes(2);
             await vi.waitFor(() => expect(texts(screen.root)).not.toContain(t('planSurface.checkFailed')));
             await screen.unmount();
+        } finally {
+            binding.dispose();
+            await homes.reset();
+        }
+    });
+
+    it('reports the signed Account outcome after the Store restores', async () => {
+        const accountId = 'restore-projection-account';
+        const homes = createHomeGovernanceHarness();
+        installHomeGovernanceBoundaries(homes);
+        const serverId = await homes.addHome({
+            name: 'Account-billed Home', serverUrl: 'https://restore-projection.example.test', accountId,
+            accountEncryptionMode: 'plain', currentAccount: true, active: true,
+        });
+        const binding = await activateStorageAccountScope({ accountId, serverId });
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        const free = freeWithStoreOffer();
+        const monthlyStorePlan = {
+            id: 'plus', name: 'Plus', source: 'app_store', via: 'account', interval: 'month',
+            endsAt: null, renews: true, graceEndsAt: null, overdue: false,
+        } satisfies NonNullable<AccountPlanResponseV1['plan']>;
+        let plan: AccountPlanResponseV1['plan'] = null;
+        storeSdk.restorePurchases.mockResolvedValue({
+            ...restoredCustomer, originalAppUserId: accountId, activeSubscriptions: ['plus.ios'], entitlements: { all: { plus: { isActive: true, identifier: 'plus' } } },
+        });
+        homes.answer(serverId, 'GET /v1/account/plan', { select: () => ({ body: { ...free, plan } }) });
+        homes.answer(serverId, 'POST /v1/billing/refresh', { body: { ok: true } });
+        const actions = createDefaultActionExecutor();
+        const restore = () => actions.execute(BILLING_RESTORE_ACTION_ID_V1, {}, { surface: 'ui', serverId, expectedAccountId: accountId });
+        try {
+            await homes.setActionPolicy(serverId, BILLING_RESTORE_ACTION_ID_V1, 'ui', 'allowed');
+            const pending = await restore();
+            expect(pending).toMatchObject({ ok: true, result: { restored: false } });
+            expect(homes.requestsFor('/v1/billing/refresh')).toHaveLength(1);
+            plan = monthlyStorePlan;
+            expect(await restore()).toMatchObject({ ok: true, result: { restored: true } });
         } finally {
             binding.dispose();
             await homes.reset();

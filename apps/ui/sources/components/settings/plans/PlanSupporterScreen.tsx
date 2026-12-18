@@ -17,7 +17,7 @@ import { showSupporterThanks } from '@/components/plans/offer/SupporterThanks';
 import { openSupporterGitHubLink } from '@/components/plans/offer/openSupporterGitHubLink';
 import { PlanIntervalSwitch } from '@/components/plans/offer/PlanIntervalSwitch';
 import { PlanLadder, planLadderFootnote } from '@/components/plans/offer/PlanLadder';
-import { showPlanUpgradeSheet } from '@/components/plans/offer/PlanUpgradeSheet';
+import { showPlanUpgradeSheet, type PlanUpgradeConfirmation } from '@/components/plans/offer/PlanUpgradeSheet';
 import { AccountPlanRefreshNotice } from './AccountPlanRefreshNotice';
 import { CompanyPassGroup, PlanAddOns } from './PlanAddOns';
 import { GoldChip } from './GoldChip';
@@ -58,7 +58,7 @@ import { resolveLocalFeaturePolicyEnabled } from '@/sync/domains/features/featur
 import { refreshAccountPlan, useAccountPlan, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
 import { hasSupporterPerks, shouldEnableSupporterRingForPurchase } from '@/sync/domains/plans/supporterPerks';
 import { useAccountSupporterRingVisible } from '@/sync/domains/plans/useAccountSupporterRingVisible';
-import { type CheckoutOpenResult, canApplySupporterCode, completeSupporterGitHubClaim, supportsHostedCheckout, supportsStoreCheckout, usesAccountBilling } from '@/sync/domains/purchases/purchaseFlow';
+import { canApplySupporterCode, completeSupporterGitHubClaim, isCurrentNativeStorePlan, readNativePlanPrice, supportsHostedCheckout, supportsStoreCheckout, usesAccountBilling } from '@/sync/domains/purchases/purchaseFlow';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { useStorage } from '@/sync/domains/state/storage';
 import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
@@ -169,6 +169,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     const [pendingCheckout, setPendingCheckout] = React.useState<({
         kind: 'plan';
         checkoutId?: string;
+        nativeStore?: true;
         planId: string;
         interval: PlanInterval;
         planAtOpen: AccountPlanResponseV1['plan'];
@@ -230,8 +231,8 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     }, [data, openSupporterSheet, props.prefilledSupporterCode, props.showSupporterOffer]);
 
     const startCheckout = React.useCallback(async (
-        chosenId: string, interval: PlanInterval, scope = captureActiveServerAccountScopeLifetime(), changeSubscription = false,
-    ): Promise<CheckoutOpenResult | 'changed'> => {
+        chosenId: string, interval: PlanInterval, scope = captureActiveServerAccountScopeLifetime(), changeSubscription = false, expectedStorePrice?: string,
+    ): Promise<PlanUpgradeConfirmation> => {
         if (!scope?.isCurrent()) return 'unavailable';
         setBusyPlanId(chosenId);
         setInlineError(null);
@@ -249,16 +250,22 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                 return 'changed';
             }
             const enableRingByDefault = shouldEnableSupporterRingForPurchase(data);
-            const result = await actions.executeConfirmed(BILLING_CHECKOUT_OPEN_ACTION_ID_V1, { offerId: chosenId, interval }, context);
+            const result = await actions.executeConfirmed(BILLING_CHECKOUT_OPEN_ACTION_ID_V1, {
+                offerId: chosenId, interval, ...(expectedStorePrice !== undefined ? { expectedStorePrice } : {}),
+            }, context);
             if (!scope.isCurrent()) return 'unavailable';
-            if (!result.ok) return planCheckoutActionFailure(result.errorCode);
-            const opened = BillingCheckoutOpenResultV1Schema.parse(result.result);
-            if (opened.storePurchaseCompleted) {
-                showSupporterThanks({ editionLabel, profileName: firstName ?? null, scope, enableRingByDefault });
-                return 'changed';
+            if (!result.ok) {
+                const { errorCode, details } = result;
+                if (errorCode === 'store_price_changed' && details && typeof details === 'object'
+                    && 'price' in details && typeof details.price === 'string' && details.price) {
+                    return { kind: errorCode, price: details.price };
+                }
+                return planCheckoutActionFailure(errorCode);
             }
-            setPendingCheckout({ kind: 'plan', checkoutId: opened.checkoutId, planId: chosenId, interval, planAtOpen: projectedPlan, editionLabel, scope, enableRingByDefault });
-            return 'opened';
+            const opened = BillingCheckoutOpenResultV1Schema.parse(result.result);
+            setPendingCheckout({ kind: 'plan', checkoutId: opened.checkoutId, planId: chosenId, interval, planAtOpen: projectedPlan,
+                ...(opened.storePurchaseCompleted ? { nativeStore: true } : {}), editionLabel, scope, enableRingByDefault });
+            return opened.storePurchaseCompleted ? 'store_pending' : 'opened';
         } finally {
             setBusyPlanId(null);
         }
@@ -370,6 +377,26 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
         && projectedPlan?.id === pendingPlan.planId && projectedPlan.via === 'account' && projectedPlan.source === 'polar'
         && (projectedPlan.interval === undefined || projectedPlan.interval === pendingPlan.interval)
         && !sameCheckoutPlanPublication(pendingPlan.planAtOpen, projectedPlan) ? projectedPlan : null;
+    const planAtOpen = pendingPlan?.planAtOpen;
+    const matchingNativePlan = entry.status === 'ready' && pendingPlan?.nativeStore === true
+        && projectedPlan?.id === pendingPlan.planId && isCurrentNativeStorePlan(projectedPlan)
+        && (projectedPlan.interval === undefined || projectedPlan.interval === pendingPlan.interval)
+        && (planAtOpen?.id !== projectedPlan.id || planAtOpen.source !== projectedPlan.source
+            || planAtOpen.interval !== projectedPlan.interval || planAtOpen.endsAt !== projectedPlan.endsAt);
+    React.useEffect(() => {
+        if (!pendingPlan?.nativeStore) return;
+        const retirement = pendingPlan.scope.onRetire(clearPendingCheckout);
+        if (matchingNativePlan && pendingPlan.scope.isCurrent()) {
+            clearPendingCheckout();
+            showSupporterThanks({
+                editionLabel: pendingPlan.editionLabel,
+                profileName: firstName ?? null,
+                scope: pendingPlan.scope,
+                enableRingByDefault: pendingPlan.enableRingByDefault,
+            });
+        }
+        return () => retirement.dispose();
+    }, [clearPendingCheckout, firstName, matchingNativePlan, pendingPlan]);
     const awaitingGitHub = pendingCheckout === null && githubClaimPending;
     const leftForBrowser = React.useRef(false);
     const checkedPlanPublication = React.useRef<{
@@ -488,8 +515,10 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     const lapsedPlanId = data.plan && data.plan.via === 'account' && !data.plan.renews && data.plan.graceEndsAt !== null
         ? data.plan.id
         : null;
-    const reportCheckout = (result: CheckoutOpenResult | 'changed') => {
-        if (result !== 'opened' && result !== 'changed') setInlineError(formatPlanCheckoutError(result));
+    const reportCheckout = (result: PlanUpgradeConfirmation) => {
+        if (result !== 'opened' && result !== 'changed' && result !== 'store_pending') {
+            setInlineError(formatPlanCheckoutError(typeof result === 'object' ? result.kind : result));
+        }
     };
     // The switch exists only where a plan has a yearly price; it opens on how the person already pays.
     const yearlyOffered = ladder.some((column) => column.yearlyPrice);
@@ -517,7 +546,10 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                 estimateScope,
                 loadSwitchEstimate: (period: PlanInterval, signal: AbortSignal) => loadEstimate(chosenId, period, signal),
             } : {}),
-            onConfirm: (period) => startCheckout(chosenId, period, checkoutScope, changeSubscription),
+            ...(storeCheckout && !hostedCheckout && checkoutScope ? {
+                loadStorePrice: (period: PlanInterval, signal: AbortSignal) => readNativePlanPrice(chosenId, period, checkoutScope, signal),
+            } : {}),
+            onConfirm: (period, expectedStorePrice) => startCheckout(chosenId, period, checkoutScope, changeSubscription, expectedStorePrice),
             checkout: sheetCheckout,
         });
     };
@@ -630,7 +662,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                         </PlanFootnote>
                     </PlanFootnotes>
                     {pendingPlan?.scope.isCurrent() ? (
-                        <PendingCheckoutLine browserCheckout checking={checking} onCheckAgain={checkAgain} onCancel={clearPendingCheckout} />
+                        <PendingCheckoutLine browserCheckout={!pendingPlan.nativeStore} checking={checking} onCheckAgain={checkAgain} onCancel={clearPendingCheckout} />
                     ) : null}
                 </ItemGroup>
             ) : null}
