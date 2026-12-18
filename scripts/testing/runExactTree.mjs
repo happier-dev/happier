@@ -11,11 +11,10 @@ import { withRemoteValidationDependencies } from '../../apps/stack/scripts/utils
 import { isDirectVitestCommand, resolveCommandWorkspaceLocks, resolveDirectVitestConfig } from '../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs';
 import { isRoutedCommandScratch } from '../../apps/stack/scripts/utils/proc/dependency_refresh.mjs';
 import { redactFailureDiagnostic, runCommand } from '../../apps/stack/scripts/utils/proc/proc.mjs';
-import { withWorkspaceBuildResources } from '../../apps/stack/scripts/utils/proc/workspace_build_admission.mjs';
 import { commitLockfile, DEPENDENCY_INPUT } from '../workspaces/commitLockfile.mjs';
 import {
   CLI_SOURCE_INTEGRATION_VITEST_CONFIG, CLI_UNIT_VITEST_CONFIG,
-  exactTestFilesAreRegular, exactTreePhases, prepareExactTreeRequest, readExactTreeCommand,
+  exactTestFilesAreRegular, exactTreeLayoutChanged, exactTreeLayoutDiff, exactTreePhases, prepareExactTreeRequest, readExactTreeCommand,
 } from './lib/exactTreeInput.mjs';
 import { shouldSubmitExactTreeService, submitExactTreeService } from './lib/exactTreeService.mjs';
 import { executedCount, reportPairVerdict } from './lib/exactTreeVerdict.mjs';
@@ -266,6 +265,7 @@ async function executeAdmittedPhase([name, tree, revision, expected, requestedAt
         if (workspaceCustody) {
           // The phase already holds capacity and the dependency view. Its
           // private checkout is the namespace the nested CLI will consume.
+          const { withWorkspaceBuildResources } = await import('../../apps/stack/scripts/utils/proc/workspace_build_admission.mjs');
           const locks = resolveCommandWorkspaceLocks(workspaceCustody, source, env);
           await withWorkspaceBuildResources({ locks, env, signal }, runPayload);
         } else await runPayload(env);
@@ -314,7 +314,7 @@ async function executeWorker(request, { ref, phase, repository, scratch }, signa
     throw new Error('Exact tree testing requires Linux worker scratch custody');
   }
   const { component, resourceClass, requiredTools, red, green, command, tests, queueFirst, validationKind,
-    measureCliCompilerMemory, cliTestPreparations } = request;
+    measureCliCompilerMemory, cliTestPreparations, uiPairLayoutChanged } = request;
   const phases = exactTreePhases(request);
   const selectedPhases = phase === undefined ? phases : phases.filter(({ name }) => name === phase);
   if (!selectedPhases.length) throw new Error(`Unknown exact phase ${phase}`);
@@ -340,12 +340,11 @@ async function executeWorker(request, { ref, phase, repository, scratch }, signa
       checkedDependencyTree = tree;
     }
   }
-  // Added, removed or type-changed paths can alter the bundler's resolution
-  // without changing the bytes of its previously recorded inputs.
-  const layout = phase === undefined && red && validationKind !== 'typecheck' ? await run('git', [
-    'diff', '--quiet', '--no-ext-diff', '--no-renames', '--diff-filter=ADT', red, green, '--',
-  ], { cwd: repository, signal }) : 1;
-  if (layout > 1) throw new Error(`Could not compare exact tree path layout (Git exit ${layout})`);
+  // Older requests leave the layout comparison to the paired worker.
+  const reuseUiAssets = phase === undefined && red && validationKind !== 'typecheck'
+    && !(uiPairLayoutChanged ?? exactTreeLayoutChanged(await run('git', exactTreeLayoutDiff(red, green), {
+      cwd: repository, signal,
+    })));
   for (const { name, tree, expected } of selectedPhases) {
     if (phase === undefined && name === 'RED' && resumePhase === 'GREEN') continue;
     signal.throwIfAborted();
@@ -369,7 +368,7 @@ async function executeWorker(request, { ref, phase, repository, scratch }, signa
       `--judged-trees=${tree}`, ...tests.map(file => `--judged-file=${join(component, file)}`), '--',
       process.execPath, entry, '--admitted', name, tree, commits.get(tree), String(expected), String(Date.now()),
       ...flags,
-      ...(layout === 0 ? ['--paired-ui-assets'] : []),
+      ...(reuseUiAssets ? ['--paired-ui-assets'] : []),
     ], { cwd: toolingRoot, signal });
     if (red) {
       try {

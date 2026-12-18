@@ -2493,9 +2493,11 @@ and dispatch counts. Scoped-capable residents also report `pendingExact`,
 socket closes, the next caller starts the upgraded controller at the same
 address. Linked worktrees using the same primary share this transition.
 
-Paired UI source runs keep RED and GREEN together on the existing worker
-path. That worker compares the two tree layouts and can reuse UI preparation
-in one command scratch directory when the layouts allow it.
+Paired UI source runs with a stable path layout or explicit `--server-source`
+keep RED and GREEN in one worker command so they can reuse preparation.
+When the judged trees add, remove, or change the type of a path, eligible UI
+pairs that only prepare UI submit RED and GREEN for separate grants. Each
+phase prepares its own checkout after admission.
 
 For named CLI tests, the runner inspects each judged tree before placement.
 A regular-file selection that matches the runner's source Vitest setup and
@@ -2505,8 +2507,9 @@ inputs, placed Session helpers, and raw commands keep the existing reservation
 history and resolve preparation on the worker. Brokers that predate the separate
 history keep the original Vitest reservation and recording key.
 
-Other Linux exact invocations, including these UI pairs, can recover once from SSH loss while
-waiting for admission. It spreads reconnects over one minute, keeping the
+Linux exact invocations using the older worker path, including UI pairs that
+keep both phases in one command, can recover once from SSH loss while waiting
+for admission. It spreads reconnects over one minute, keeping the
 original arrival, priority, worker and transferred trees. Recovery needs the
 worker's unconsumed waiting phase after the old job exits. A waiting GREEN
 resumes without repeating RED. Cancellation, missing evidence, a lost result

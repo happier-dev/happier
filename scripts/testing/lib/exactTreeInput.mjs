@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { basename, isAbsolute, join, posix, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -107,6 +107,16 @@ export function readExactTreeCommand(command) {
   return { argv: command.slice(index), environment };
 }
 
+// The comparison includes the whole tree because a path elsewhere can change module resolution.
+export function exactTreeLayoutDiff(red, green) {
+  return ['diff', '--quiet', '--no-ext-diff', '--no-renames', '--diff-filter=ADT', red, green, '--'];
+}
+
+export function exactTreeLayoutChanged(status) {
+  if (status !== 0 && status !== 1) throw new Error(`Could not compare exact tree path layout (Git exit ${status})`);
+  return status === 1;
+}
+
 export function prepareExactTreeInput(cwd, argv) {
   const separator = argv.indexOf('--');
   const { values } = parseArgs({ options, args: separator < 0 ? argv : argv.slice(0, separator) });
@@ -185,11 +195,20 @@ export function prepareExactTreeInput(cwd, argv) {
   }
   const preparationComponent = component.startsWith('apps/') ? component.split('/').slice(0, 2).join('/') : component;
   const placement = resolveExactTreeRunnerPlacement(command, { repoRoot: repo, cwd: component, env, resourceClass: values.class });
+  let uiPairLayoutChanged;
+  if (red && preparationComponent === 'apps/ui' && placement.validationKind !== 'typecheck') {
+    const { error, status } = spawnSync('git', exactTreeLayoutDiff(red, green), {
+      cwd: repo, env, stdio: ['ignore', 'ignore', 'inherit'],
+    });
+    if (error) throw error;
+    uiPairLayoutChanged = exactTreeLayoutChanged(status);
+  }
   const tools = new Set(preparationComponent === 'apps/cli' && placement.validationKind !== 'typecheck' ? ['go'] : []);
   for (const tool of placement.requiredTools?.split(/\s+/u) ?? []) if (tool) tools.add(tool);
   for (const tool of declaredTools) tools.add(tool);
   const requiredTools = [...tools].join(',') || undefined;
   return { repo, base, red, green, component, preparationComponent, resourceClass: placement.resourceClass, requiredTools, tests,
+    ...(uiPairLayoutChanged !== undefined ? { uiPairLayoutChanged } : {}),
     ...(cliTestPreparations ? { cliTestPreparations } : {}),
     ...(placement.validationKind ? { validationKind: placement.validationKind } : {}),
     ...(placement.prepareUiCompilerBundles ? { prepareUiCompilerBundles: true } : {}),

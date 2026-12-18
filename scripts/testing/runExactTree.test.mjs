@@ -1547,20 +1547,27 @@ workerTest('prepares the Server run-local Prisma clients for every tree whose te
   assert.equal(result.status, 0, output);
 });
 
-workerTest('the public exact runner shares UI pair preparation and asks for scoped endpoints for a single phase', t => {
-  const { repo, baseTree, patch, greenPatch } = fixture(t, {
-    component: 'apps/ui', changeLayout: false,
-    setupSource(repo) {
-      writeFileSync(join(repo, 'apps/ui/check.mjs'), 'process.exitCode = 0;\n');
-      writeFileSync(join(repo, 'apps/ui/check with private-argument.mjs'), 'process.exitCode = 0;\n');
-    },
-  });
-  const launcher = join(repo, 'apps/stack/bin/hstack-exec');
-  mkdirSync(dirname(launcher), { recursive: true });
-  // Observe both real placement entry points without contacting a worker.
-  writeFileSync(launcher, `#!/bin/sh
+workerTest('the public exact runner places UI pairs according to their preparation custody', t => {
+  function uiFixture(changeLayout) {
+    const input = fixture(t, {
+      component: 'apps/ui', changeLayout,
+      setupSource(repo) {
+        writeFileSync(join(repo, 'apps/ui/check.mjs'), 'process.exitCode = 0;\n');
+        writeFileSync(join(repo, 'apps/ui/check with private-argument.mjs'), 'process.exitCode = 0;\n');
+      },
+    });
+    const launcher = join(input.repo, 'apps/stack/bin/hstack-exec');
+    mkdirSync(dirname(launcher), { recursive: true });
+    // The launcher boundary records the endpoint choice and supplies no runnable worker.
+    writeFileSync(launcher, `#!/bin/sh
 printf '%s\\n' "$1" >> placement.log
 case "$1" in
+  --execution-worker-endpoints=*)
+    if [ "$EXACT_FIXTURE_ENDPOINT_ERROR" = 1 ]; then
+      printf '%s\\n' 'fixture endpoint configuration is invalid' >&2
+      exit 64
+    fi
+    ;;
   --execution-workers-with-resource-floors=*)
     printf '%s\\0' nl1 linux-fixture /dev/null /tmp/fixture-cli /bin 0 0
     ;;
@@ -1573,6 +1580,10 @@ case "$1" in
     ;;
 esac
 `, { mode: 0o700 });
+    return input;
+  }
+  const stable = uiFixture(false);
+  const addedPath = uiFixture(true);
   const sourceLoader = new URL('../../packages/cli-common/registerSourceRuntime.mjs', import.meta.url);
   const bridge = new URL('../../packages/cli-common/workspaceBundleLock.mjs', import.meta.url);
   const placementModule = new URL('../workspaces/commitPackageTypecheck.mjs', import.meta.url);
@@ -1607,32 +1618,45 @@ esac
     } });
   `);
   const runner = new URL('./runExactTree.mjs', import.meta.url);
-  function placement({ worker = 'nl1', paired = false, preload, script = 'check.mjs' } = {}) {
+  function placement({ input = stable, worker = 'nl1', paired = false, preload, script = 'check.mjs',
+    server = false, endpointError = false } = {}) {
+    const { repo, baseTree, patch, greenPatch } = input;
     writeFileSync(join(repo, 'placement.log'), '');
     const result = spawnSync(process.execPath, ['--conditions=happier-source', `--import=${sourceLoader.href}`,
       ...(preload ? [preload] : []), runner.pathname,
       '--foreground', '--base', baseTree, '--component', 'apps/ui', '--class=focused-validation-ui',
-      ...(paired ? ['--red-patch', patch] : []), '--patch', greenPatch, '--', process.execPath, script], {
+      ...(paired ? ['--red-patch', patch] : []), '--patch', greenPatch, ...(server ? ['--server-source'] : []),
+      '--', process.execPath, script], {
       cwd: repo, encoding: 'utf8', env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_WORKERS: worker,
-        HAPPIER_COMMIT_TYPECHECK_DIR: join(repo, 'state') },
+        HAPPIER_COMMIT_TYPECHECK_DIR: join(repo, 'state'), EXACT_FIXTURE_ENDPOINT_ERROR: endpointError ? '1' : '0' },
     });
     if (preload === legacyProjection) assert.match(result.stdout, /^fixture: legacy broker projection$/mu);
     assert.equal(result.status, 1, result.stderr);
-    assert.match(result.stderr, /worker-unavailable/u);
+    if (endpointError) {
+      assert.match(result.stderr, /fixture endpoint configuration is invalid/u);
+      assert.doesNotMatch(result.stderr, /worker-unavailable/u);
+    } else {
+      assert.match(result.stderr, /worker-unavailable/u);
+    }
     assert.doesNotMatch(result.stdout, /phaseRequestedAt=/u);
     return readFileSync(join(repo, 'placement.log'), 'utf8').trim().split('\n');
   }
   const ordinary = ['--execution-workers-with-resource-floors=focused-validation-ui', '--select-git-worker'];
-  const placementIdentity = () => readFileSync(join(repo, 'placement-identity.log'), 'utf8').trim().split('\n');
+  const scoped = ['--execution-worker-endpoints=focused-validation-ui'];
+  const placementIdentity = ({ repo }) => readFileSync(join(repo, 'placement-identity.log'), 'utf8').trim().split('\n');
   assert.deepEqual(placement({ paired: true }), ordinary);
-  assert.deepEqual(placementIdentity(), ['--identity-arg=node', '--identity-arg=check.mjs']);
-  // An empty scoped inventory must not cause another attempt through the old selector.
-  assert.deepEqual(placement(), ['--execution-worker-endpoints=focused-validation-ui']);
-  assert.deepEqual(placement({ worker: 'nl3' }), ['--execution-worker-endpoints=focused-validation-ui']);
+  assert.deepEqual(placementIdentity(stable), ['--identity-arg=node', '--identity-arg=check.mjs']);
+  assert.deepEqual(placement({ input: addedPath, paired: true, server: true }), ordinary);
+  assert.deepEqual(placement(), scoped);
+  assert.deepEqual(placement({ worker: 'nl3' }), scoped);
   for (const preload of [cachedPriorBridge, legacyProjection]) {
-    assert.deepEqual(placement({ paired: true, preload, script: 'check with private-argument.mjs' }), ordinary);
-    assert.deepEqual(placementIdentity(), ['--identity-arg=node']);
+    assert.deepEqual(placement({ input: addedPath, paired: true, preload, script: 'check with private-argument.mjs' }), ordinary);
+    assert.deepEqual(placementIdentity(addedPath), ['--identity-arg=node']);
   }
+  // An added tracked path prevents sharing UI preparation. An empty or
+  // invalid scoped inventory must not send the pair to the old selector.
+  assert.deepEqual(placement({ input: addedPath, paired: true }), scoped);
+  assert.deepEqual(placement({ input: addedPath, paired: true, endpointError: true }), scoped);
 });
 
 workerTest('exact UI pairs share preparation custody and only prepare Server when requested', async t => {
@@ -1641,10 +1665,10 @@ workerTest('exact UI pairs share preparation custody and only prepare Server whe
     { server: false, changeLayout: false, label: 'UI alone' },
     { server: false, changeLayout: true, label: 'added tracked path' },
   ]) await t.test(label, async t => {
-    const { request, start } = await workerFixture(t, {
+    const { request, start, git, remote, ref, green } = await workerFixture(t, {
       component: 'apps/ui',
       changeLayout,
-      inputCommand: [...(server ? ['--server-source'] : []), '--', 'sh', '-c', 'node check.mjs'],
+      inputCommand: [...(server ? ['--server-source'] : []), '--', process.execPath, 'check.mjs'],
       setupSource(repo) {
         // The selected checkout supplies its own UI preparation and Server generator.
         const utils = join(repo, 'apps/stack/scripts/utils');
@@ -1653,11 +1677,12 @@ workerTest('exact UI pairs share preparation custody and only prepare Server whe
         mkdirSync(join(repo, 'apps/server/prisma'), { recursive: true });
         writeFileSync(join(repo, 'apps/server/prisma/schema.prisma'), 'fixture');
         writeFileSync(join(utils, 'dev_targets/remote_validation_workspace.mjs'), `
-          import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+          import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
           import { join } from 'node:path';
           export async function prepareRemoteValidationWorkspace({ repoDir, componentRelativeDir, pairedUiAssets }) {
             if (!pairedUiAssets) {
-              writeFileSync(join(repoDir, componentRelativeDir, 'ui-ready'), 'cold');
+              const ui = join(repoDir, componentRelativeDir);
+              writeFileSync(join(ui, 'ui-ready'), existsSync(join(ui, 'alias')) ? 'cold alias' : 'cold regular');
               return;
             }
             const { directory, installIdentity, retain } = pairedUiAssets;
@@ -1687,18 +1712,37 @@ workerTest('exact UI pairs share preparation custody and only prepare Server whe
           import { existsSync, readFileSync, writeFileSync } from 'node:fs';
           const client = '../server/generated/client';
           console.log('UI=' + readFileSync('ui-ready', 'utf8') + ' SERVER=' + (existsSync(client) ? readFileSync(client, 'utf8') : 'absent'));
+          console.log('SCRATCH=' + process.env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP);
           if (existsSync(client)) writeFileSync(client, 'changed by test');
           process.exitCode = readFileSync('value', 'utf8') === 'red\\n' ? 1 : 0;
         `);
       },
     });
     let output = '';
-    const result = await start(request.command, undefined, data => { output += data; });
+    const result = await start(request.command, t.signal, data => { output += data; });
     assert.equal(result.status, 0, output);
     assert.deepEqual(output.match(/^UI=.+$/gmu), server
       ? ['UI=built SERVER=fixture', 'UI=reused SERVER=reused fixture']
-      : changeLayout ? ['UI=cold SERVER=absent', 'UI=cold SERVER=absent']
+      : changeLayout ? ['UI=cold regular SERVER=absent', 'UI=cold alias SERVER=absent']
         : ['UI=built SERVER=absent', 'UI=reused SERVER=absent'], output);
+    if (!changeLayout) return;
+
+    const scratchRoots = [];
+    for (const [phase, commit, ui] of [['RED', `${green}^`, 'regular'], ['GREEN', green, 'alias']]) {
+      git('push', '--quiet', remote, `${commit}:refs/heads/${ref}`);
+      let phaseOutput = '';
+      const separated = await start(request.command, t.signal, data => { phaseOutput += data; }, {
+        args: ['--worker', `--ref=${ref}`, `--phase=${phase}`],
+      });
+      assert.equal(separated.status, 0, phaseOutput);
+      assert.deepEqual(phaseOutput.match(/^UI=.+$/gmu), [`UI=cold ${ui} SERVER=absent`], phaseOutput);
+      const scratch = /^SCRATCH=(.+)$/mu.exec(phaseOutput)?.[1];
+      assert.ok(scratch, phaseOutput);
+      assert.equal(existsSync(scratch), false);
+      assert.equal(git('--git-dir', remote, 'for-each-ref', `refs/heads/${ref}`), '');
+      scratchRoots.push(scratch);
+    }
+    assert.notEqual(scratchRoots[0], scratchRoots[1]);
   });
 });
 
