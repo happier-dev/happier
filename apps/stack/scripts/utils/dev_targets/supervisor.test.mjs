@@ -42,6 +42,16 @@ import { resolveSourceRuntimeReloadArguments } from '../../runtime/launch/prepar
 const successfulDependencyBootstrap = async () => ({ code: 0 });
 const repoDir = fileURLToPath(new URL('../../../../../', import.meta.url));
 
+// Source snapshots check placement over SSH before starting the worker.
+function withRetainedServerData(runProcess) {
+  return async input => {
+    if (input.command === 'ssh' && input.args.at(-1).includes('--check-placement')) {
+      return { code: 0, out: JSON.stringify({ retainedRemoteData: true }) };
+    }
+    return runProcess(input);
+  };
+}
+
 for (const startsHome of [true, false]) {
 test(startsHome ? 'a split source reload waits for its Home before launching a signed-out daemon'
   : 'a daemon-only source reload forwards to the configured existing Home', {
@@ -101,13 +111,11 @@ test(startsHome ? 'a split source reload waits for its Home before launching a s
     },
     env,
   }, {
-    runProcess: async ({ command, args }) => {
-      if (command === 'ssh' && args.at(-1).includes('--check-placement')) return { code: 0,
-        out: JSON.stringify({ retainedRemoteData: true }) };
+    runProcess: withRetainedServerData(async ({ command, args }) => {
       if (command === 'ssh' && args.at(-1).includes('sourceRuntimeIdentities')) return { code: 0,
         out: JSON.stringify({ sourceRuntimeIdentities: { server: { selected: 'home-source', loaded: 'home-source' } } }) };
       return { code: 0 };
-    },
+    }),
     spawnProcess: input => {
       const completion = Promise.withResolvers();
       const child = { ...input, exitCode: null, completion: completion.promise, finish: completion.resolve };
@@ -484,7 +492,6 @@ for (const occupied of [false, true]) {
     const states = [];
     let started;
     const running = new Promise(resolve => { started = resolve; });
-    let retired = false;
     let selections = 0;
     const controller = await startStackDevTargets({ stackName: 'stable-controller', stackBaseDir: fixture.root,
       sourceDir: repoDir, localServerPort: 3038, instanceId: 987654, sourceSnapshot: true,
@@ -500,22 +507,22 @@ for (const occupied of [false, true]) {
     }, {
       // SSH and process lifetime are the boundaries. Execute the real generated
       // port-selection command against actual sockets; do not stub allocation.
-      runProcess: async input => {
+      runProcess: withRetainedServerData(async input => {
         const command = String(input.args?.at(-1) ?? '');
         if (input.command === 'ssh' && command.includes('selectStackServicePort')) {
           selections++;
-          assert.equal(retired, true, 'native teardown must finish before probing the previous port');
           const result = await promisify(execFile)('bash', ['-c', command]);
           return { code: 0, out: result.stdout };
         }
-        if (input.command === 'ssh' && command.includes('hasTrustedStackRuntimeLifecycle')) retired = true;
+        if (input.command === 'ssh' && command.includes('stack stop')) {
+          assert.ok(states.some(state => state.status === 'running'), 'only shutdown may stop the source runtime');
+        }
         if (input.command === 'ssh' && command.includes('runtime_identity_missing')) {
           return { code: 0, out: JSON.stringify({ startedAt: new Date().toISOString(),
             sourceRuntimeIdentities: { server: { selected: 'fixture-source', loaded: 'fixture-source' } } }) };
         }
         return { code: 0 };
-      },
-      runCommand: async () => ({ code: 0, out: JSON.stringify({ retainedRemoteData: true }) }),
+      }),
       spawnProcess: input => {
         let finish;
         const child = { ...input, exitCode: null, completion: new Promise(resolve => { finish = resolve; }) };
@@ -563,7 +570,7 @@ for (const authMode of ['native', 'remote-login']) {
       startedAt: new Date().toISOString(), sourceRuntimeIdentities: { daemon: { selected: 'fixture-source', loaded: 'fixture-source' } },
     }));
     const probeCommand = buildRemoteDaemonReadinessProbeCommand(target, { stackName, runtimeMode: 'source-snapshot' });
-    let retirements = 0;
+    let replacementStarts = 0;
     let transfers = 0;
     let probes = 0;
     for (let restart = 0; restart < (authenticated ? 2 : 1); restart++) {
@@ -597,7 +604,6 @@ for (const authMode of ['native', 'remote-login']) {
             try { const result = await promisify(execFile)('/bin/bash', ['-lc', command]); return { code: 0, out: result.stdout }; }
             catch (error) { return { code: error.code, out: error.stdout, err: error.stderr }; }
           }
-          if (input.command === 'ssh' && command.includes('stack stop')) retirements++;
           if (input.command === 'ssh' && command.includes('runtime_identity_missing')) {
             return { code: 0, out: JSON.stringify({ startedAt: new Date().toISOString(),
               sourceRuntimeIdentities: { daemon: { selected: 'fixture-source', loaded: 'fixture-source' } } }) };
@@ -606,6 +612,8 @@ for (const authMode of ['native', 'remote-login']) {
         },
         spawnProcess: input => {
           if (input.command === 'ssh' && !input.args.includes('-N')) {
+            assert.match(input.args.at(-1), /stack start .*--restart/);
+            replacementStarts++;
             // Native startup is the OS fixture boundary; execute its observer
             // through the actual generated attach shell, with no inherited scope.
             const child = spawnProc(input.label, 'bash', ['-c', buildRemoteStackAttachCommand(target, { stackName, runtimeMode: 'source-snapshot' })],
@@ -640,7 +648,7 @@ for (const authMode of ['native', 'remote-login']) {
           assert.equal(probes, 0, 'one probe moves retained startup to credentials without readiness re-polls');
         }
         assert.equal(transfers, 0, 'retained native authentication does not require controller credential transfer');
-        assert.ok(retirements > restart, 'each replacement passes the native Stop boundary');
+        assert.equal(replacementStarts, restart + 1, 'each replacement delegates retirement to the native worker');
         if (authenticated) assert.equal((await stat(credentialFile)).mtimeMs, before.mtimeMs, 'restart preserves the retained credential');
         else {
           const workersBeforeLogin = children.length;
@@ -679,8 +687,7 @@ test('superseded source worker terminates its controller without retries or reti
     targetPlans: [{ target, services: { server: true, daemon: false, expo: false } }],
     onTargetStateChange: state => states.push(state), env: {},
   }, {
-    runProcess: async input => { commands.push(input); return { code: 0 }; },
-    runCommand: async () => ({ code: 0, out: JSON.stringify({ retainedRemoteData: true }) }),
+    runProcess: withRetainedServerData(async input => { commands.push(input); return { code: 0 }; }),
     spawnProcess: input => {
       let finish;
       const child = { ...input, exitCode: null, completion: new Promise(resolve => { finish = resolve; }), finish: value => finish(value) };
@@ -1045,7 +1052,7 @@ test(`source server readiness waits for native loaded publication (${publication
       },
     }, {
       waitForServerReady: undefined,
-      runProcess: async input => {
+      runProcess: withRetainedServerData(async input => {
         const command = String(input.args?.at(-1) ?? '');
         if (input.command === 'ssh' && command.includes('runtime_identity_missing')) {
           probes++;
@@ -1055,8 +1062,7 @@ test(`source server readiness waits for native loaded publication (${publication
           } catch (error) { return { code: error.code, err: error.stderr }; }
         }
         return { code: 0 };
-      },
-      runCommand: async () => ({ code: 0, out: JSON.stringify({ retainedRemoteData: true }) }),
+      }),
       spawnProcess: input => {
         if (input.command === 'ssh' && !input.args.includes('-N')) {
           const child = spawnProc(input.label, 'bash', ['-c', buildRemoteStackAttachCommand(target,
@@ -1186,7 +1192,7 @@ test(`control tunnel recovery with a real serving runtime (${recovery})`, { time
   }, {
     // SSH/Mutagen are external process boundaries. The service process, TCP
     // forwarding, HTTP readiness and generated identity probe all remain real.
-    runProcess: async ({ command, args }) => {
+    runProcess: withRetainedServerData(async ({ command, args }) => {
       const remote = String(args.at(-1));
       if (command === 'ssh' && remote.includes('sourceRuntimeIdentities')) {
         identityProbes++;
@@ -1198,8 +1204,7 @@ test(`control tunnel recovery with a real serving runtime (${recovery})`, { time
       if (command === 'ssh' && remote.includes('stack stop')) { stops++; await stop(workers.at(-1)); }
       else if (command === 'ssh' && remote.includes('stack.runtime.json')) return { code: workers.length && workers.at(-1).exitCode == null && workers.at(-1).signalCode == null ? 1 : 0 };
       return { code: 0 };
-    },
-    runCommand: async () => ({ code: 0, out: JSON.stringify({ retainedRemoteData: true }) }),
+    }),
     spawnProcess: input => {
       if (input.command !== 'ssh') return { exitCode: null };
       const forward = input.args.includes('-N');
@@ -1529,7 +1534,7 @@ test(`startup rollback keeps adopted daemon custody (${loseReceipt ? 'lost Stop 
 }
 
 for (const mode of ['foreground', 'background-ready', 'background-starting']) {
-test(`next source start settles retirement and preserve-daemon close retains the native daemon (${mode})`, async t => {
+test(`next source start delegates retirement and preserve-daemon close retains the native daemon (${mode})`, async t => {
   const { root } = await createTempFixture(t, { prefix: 'hstack-deferred-retirement-start-' });
   const statePath = join(root, 'stack.runtime.json');
   const target = { name: 'linux3', platform: 'posix', ssh: 'linux3-ssh', repoDir: '/remote/repo', cliHomeDir: '/remote/home' };
@@ -1538,8 +1543,8 @@ test(`next source start settles retirement and preserve-daemon close retains the
       status: 'retirement-pending', serviceStatus: { server: 'retirement-pending', daemon: 'retirement-pending' } } } });
   const credentialPath = join(root, 'credential');
   await writeFile(credentialPath, '{}');
-  let nativeAlive = true;
-  let retirementConfirmed = false;
+  let replacementStarted = false;
+  let daemonPreserved = false;
   let running;
   const ready = new Promise(resolve => { running = resolve; });
   let releaseStartup;
@@ -1555,23 +1560,23 @@ test(`next source start settles retirement and preserve-daemon close retains the
     }, env: {},
   };
   const dependencies = {
-    runProcess: async ({ command, args }) => {
+    runProcess: withRetainedServerData(async ({ command, args }) => {
       const remote = String(args.at(-1));
       if (command === 'ssh' && remote.includes('sourceRuntimeIdentities')) return { code: 0,
         out: JSON.stringify({ sourceRuntimeIdentities: { server: { selected: 'server', loaded: 'server' },
           daemon: { selected: 'daemon', loaded: 'daemon' } } }) };
       if (command === 'ssh' && remote.includes('stack stop')) {
         assert.ok(remote.includes('/remote/home/stack-state/agent-qa/cli'), 'retirement uses the retained native scope');
-        if (!remote.includes('--preserve-daemon')) nativeAlive = false;
-        retirementConfirmed = true;
-      } else if (command === 'ssh' && remote.includes('stack.runtime.json')) return { code: nativeAlive ? 1 : 0 };
+        assert.ok(replacementStarted, 'the controller must leave the incumbent serving until native replacement');
+        assert.match(remote, /--preserve-daemon/);
+        daemonPreserved = true;
+      }
       return { code: 0 };
-    },
-    runCommand: async () => ({ code: 0, out: JSON.stringify({ retainedRemoteData: true }) }),
+    }),
     spawnProcess: input => {
-      if (input.command === 'ssh') {
-        assert.equal(retirementConfirmed, true, 'no replacement transport can reach the old daemon before retirement');
-        nativeAlive = true;
+      if (input.command === 'ssh' && !input.args.includes('-N')) {
+        assert.match(input.args.at(-1), /stack start .*--restart/);
+        replacementStarted = true;
       }
       return { ...input, exitCode: null };
     },
@@ -1581,6 +1586,7 @@ test(`next source start settles retirement and preserve-daemon close retains the
     waitForRetry: async () => await new Promise(() => {}), logger: { error() {} },
   };
   const controller = mode !== 'foreground' ? startStackDevTargetsInBackground(options, {
+    waitForRetry: async () => assert.fail('retirement must settle on the first startup'),
     // Keep both supervisor owners real; only their process/network boundaries
     // are fixtures. Hold completion to exercise close during source startup.
     startStackDevTargetsImpl: async input => {
@@ -1590,7 +1596,8 @@ test(`next source start settles retirement and preserve-daemon close retains the
     },
   }) : await startStackDevTargets(options, dependencies);
   try {
-    await ready;
+    if (mode === 'foreground') await ready;
+    else await Promise.race([ready, controller.ready]);
     if (mode === 'background-ready') {
       releaseStartup();
       await controller.ready;
@@ -1598,13 +1605,13 @@ test(`next source start settles retirement and preserve-daemon close retains the
     const state = await readStackRuntimeStateFile(statePath);
     assert.equal(state.remoteTargets.linux3.status, 'running');
     assert.equal(state.remoteTargets.linux3.serviceStatus.daemon, 'running');
-    assert.equal(retirementConfirmed, true);
+    assert.equal(replacementStarted, true);
   } finally {
     const closing = controller.close({ preserveDaemon: true });
     releaseStartup();
     await closing;
   }
-  assert.equal(nativeAlive, true, 'supervisor shutdown preserves the remote daemon');
+  assert.equal(daemonPreserved, true, 'supervisor shutdown requests native daemon preservation');
   const retained = await readStackRuntimeStateFile(statePath);
   assert.equal(retained.remoteTargets.linux3.serviceStatus.daemon, 'running');
   assert.equal(retained.remoteTargets.linux3.serviceStatus.server, 'stopped');
@@ -1632,7 +1639,7 @@ test(`source preparation phase followed by worker death retries only after remot
     targetPlans: [{ target, services: { server: true, daemon: false, expo: false } }], env: {},
   }, {
     // SSH, remote filesystem state and process lifetimes are system boundaries.
-    runProcess: async ({ command, args }) => {
+    runProcess: withRetainedServerData(async ({ command, args }) => {
       const remote = String(args.at(-1));
       if (command === 'ssh' && remote.includes('sourceRuntimeIdentities')) {
         return { code: runtimeState === 'unreachable' ? 255 : 1,
@@ -1640,12 +1647,11 @@ test(`source preparation phase followed by worker death retries only after remot
       }
       if (command === 'ssh' && remote.includes('stack stop')) stops.push(remote);
       else if (command === 'ssh' && remote.includes('stack.runtime.json')) {
-        absenceProbes += 1;
+        absenceProbes++;
         return { code: workers.length === 0 || runtimeState === 'absent' ? 0 : runtimeState === 'unreachable' ? 255 : 1 };
       }
       return { code: 0 };
-    },
-    runCommand: async () => ({ code: 0, out: JSON.stringify({ retainedRemoteData: true }) }),
+    }),
     spawnProcess: input => {
       const child = { ...input, exitCode: null };
       if (input.command === 'ssh' && input.args.at(-1).includes('stack start')) {
@@ -1668,11 +1674,12 @@ test(`source preparation phase followed by worker death retries only after remot
   try {
     workers[0].onLine({ stream: 'stdout', line: 'HSTACK_SOURCE_PREPARATION_PHASE={"phase":"queued","component":"server"}' });
     assert.ok(states.some(state => state.sourcePreparation?.phase === 'queued'));
+    const probesBeforeExit = absenceProbes;
     workers[0].exitCode = 1;
     failLaunch({ code: 1 });
     assert.equal(await retried, runtimeState === 'absent' ? 'launched' : 'blocked');
     assert.equal(workers.length, runtimeState === 'absent' ? 2 : 1);
-    assert.ok(absenceProbes >= 2, 'a diagnostic phase cannot bypass the retry absence probe');
+    assert.ok(absenceProbes > probesBeforeExit, 'a diagnostic phase cannot bypass the retry absence probe');
     assert.equal(states.findLast(state => state.status === 'retrying')?.sourcePreparation, null,
       'worker failure retires preparation diagnostics');
     assert.equal(stops.length, 0, 'retry must not retire a runtime whose absence is unverified');
@@ -1776,7 +1783,7 @@ test(`source worker crash ${preparedSourceReload ? 'refuses prepared reload with
     env: preparedSourceReload ? { HAPPIER_STACK_PREPARED_SOURCE_RELOAD: '1' } : {},
   }, {
     // SSH, process lifetimes and the remote runtime record are system boundaries.
-    runProcess: async ({ command, args }) => {
+    runProcess: withRetainedServerData(async ({ command, args }) => {
       const remote = String(args.at(-1));
       if (command === 'mutagen' && args[1] === 'flush') flushes += 1;
       if (command === 'ssh' && remote.includes('sourceRuntimeIdentities')) return { code: 0,
@@ -1787,8 +1794,7 @@ test(`source worker crash ${preparedSourceReload ? 'refuses prepared reload with
         return { code: workers.some(worker => worker.exitCode == null) ? 1 : 0 };
       }
       return { code: 0 };
-    },
-    runCommand: async () => ({ code: 0, out: JSON.stringify({ retainedRemoteData: true }) }),
+    }),
     spawnProcess: input => {
       const child = { ...input, exitCode: null };
       if (input.command === 'ssh' && input.args.at(-1).includes('stack start')) {
@@ -1886,7 +1892,7 @@ test('source refresh waits for the successor runtime incarnation while incumbent
   }, {
     // Execute the real generated identity probe against the remote-state fixture.
     // SSH transport, remote state, process lifetime and HTTP health are boundaries.
-    runProcess: async input => {
+    runProcess: withRetainedServerData(async input => {
       const { command, args } = input;
       const remote = String(args.at(-1));
       if (command === 'ssh' && remote.includes('sourceRuntimeIdentities')) {
@@ -1900,8 +1906,7 @@ test('source refresh waits for the successor runtime incarnation while incumbent
         return result;
       }
       return { code: 0 };
-    },
-    runCommand: async () => ({ code: 0, out: JSON.stringify({ retainedRemoteData: true }) }),
+    }),
     spawnProcess: input => {
       const child = { ...input, exitCode: null };
       if (input.command === 'ssh' && input.args.at(-1).includes('stack start')) {
@@ -1976,14 +1981,13 @@ test(`source recovery preserves daemon custody and reuses selected server, daemo
     }, env: {},
   }, {
     // SSH/network/process lifetimes are genuine system boundaries.
-    runProcess: async ({ command, args }) => {
+    runProcess: withRetainedServerData(async ({ command, args }) => {
       const remote = String(args.at(-1));
       if (command === 'ssh' && remote.includes('sourceRuntimeIdentities')) return { code: 0, out: JSON.stringify({sourceRuntimeIdentities: identities, sourceUi: 'export', sourceUiLaunch: {uiDir}}) };
       if (command === 'ssh' && remote.includes('stack stop')) { stops.push(remote); remoteAlive = false; }
       else if (command === 'ssh' && remote.includes('stack.runtime.json')) return {code: remoteAlive ? 1 : 0};
       return { code: 0 };
-    },
-    runCommand: async () => ({ code: 0, out: JSON.stringify({retainedRemoteData:true}) }),
+    }),
     spawnProcess: input => {
       const child = { ...input, exitCode: null };
       if (input.command === 'ssh' && !input.args.includes('-N')) {
@@ -6432,7 +6436,7 @@ test('a failed cold server releases its forward before retrying a generated port
   }, {
     // SSH/process and HTTP readiness are the external boundaries. The first worker
     // cannot bind its generated port; no runtime exists to retain on the retry.
-    runProcess: async input => {
+    runProcess: withRetainedServerData(async input => {
       if (String(input.args?.at(-1)).includes('selectStackServicePort')) {
         if (portSelections) assert.equal(tunnels[0].exitCode, 0, 'retire the failed forward before selecting its replacement');
         // The target socket selector owns the free port after the collision.
@@ -6440,8 +6444,7 @@ test('a failed cold server releases its forward before retrying a generated port
         return { code: 0, out: JSON.stringify({ port: 3038 + portSelections++ }) };
       }
       return { code: 0 };
-    },
-    runCommand: async () => ({ code: 0, out: JSON.stringify({ retainedRemoteData: true }) }),
+    }),
     spawnProcess: input => {
       let finish;
       const child = { ...input, exitCode: null, completion: new Promise(resolve => { finish = resolve; }),
