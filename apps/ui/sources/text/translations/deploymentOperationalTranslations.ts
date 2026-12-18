@@ -67,6 +67,8 @@ export const deploymentOperationalTranslations = {
   pl: {
     receivingImageStagingDisk: 'Wolne miejsce na odbierane archiwa obrazów',
     receivingImageArchiveSize: ({ size }: { size: string }) => `Archiwa obrazów: ${size}`,
+    receivingImageDiskNeeds: ({ importing, loading, total }: { importing: string; loading: string; total: string }) =>
+      `Dane archiwum największego obrazu: ${importing} podczas importu, ${loading} podczas ładowania do Dockera. Miejsce potrzebne jednocześnie: ${total}.`,
     imageDistribution: "Przed wdrożeniem każdy serwer pobiera obrazy dla swojej platformy. Maszyna budująca używa natywnego środowiska lub wolniejszej emulacji. Obrazy trafiają przez rejestr z prawem wysyłania i pobierania albo bezpośrednio z maszyny budującej.",
     migrationTitle: 'Migracje', migrationBody: 'Uruchom jedno polecenie w nowej usłudze przed jej udostępnieniem. Wycofanie go nie powtarza.',
     migrationService: 'Usługa', migrationCommand: 'Polecenie migracji', migrationArgumentsBody: 'Jeden argument w wierszu, zaczynając od programu. Argumenty są przekazywane dosłownie, bez powłoki.',
@@ -87,6 +89,8 @@ export const deploymentOperationalTranslations = {
   es: {
     receivingImageStagingDisk: 'Espacio libre para los archivos de imagen entrantes',
     receivingImageArchiveSize: ({ size }: { size: string }) => `Archivos de imagen: ${size}`,
+    receivingImageDiskNeeds: ({ importing, loading, total }: { importing: string; loading: string; total: string }) =>
+      `Datos del archivo de la imagen más grande: ${importing} durante la importación y ${loading} durante la carga en Docker. Espacio necesario a la vez: ${total}.`,
     imageDistribution: "Cada servidor obtiene las imágenes de su plataforma antes del despliegue. La máquina de compilación las genera de forma nativa o con emulación, más lenta. Se distribuyen mediante un registro con acceso de subida y descarga, o directamente desde la máquina de compilación.",
     migrationTitle: 'Migraciones', migrationBody: 'Ejecuta un comando en el servicio candidato antes de publicar. La reversión no lo repite.',
     migrationService: 'Servicio', migrationCommand: 'Comando de migración', migrationArgumentsBody: 'Un argumento por línea, empezando por el ejecutable. Se pasan literalmente, sin intérprete de comandos.', migrationPending: 'Comprobar migraciones pendientes',
@@ -106,6 +110,8 @@ export const deploymentOperationalTranslations = {
   fr: {
     receivingImageStagingDisk: 'Espace libre pour les archives d’images reçues',
     receivingImageArchiveSize: ({ size }: { size: string }) => `Archives d’images : ${size}`,
+    receivingImageDiskNeeds: ({ importing, loading, total }: { importing: string; loading: string; total: string }) =>
+      `Données d’archive de la plus grande image : ${importing} pendant l’importation et ${loading} pendant le chargement dans Docker. Espace nécessaire simultanément : ${total}.`,
     imageDistribution: "Chaque serveur reçoit les images de sa plateforme avant le déploiement. La machine de compilation utilise le mode natif ou une émulation plus lente. Un registre avec accès en publication et téléchargement distribue les images ; sinon, les serveurs les copient directement depuis cette machine.",
     migrationTitle: 'Migrations', migrationBody: 'Exécutez une commande dans le service candidat avant sa mise en ligne. Un retour arrière ne la relance jamais.', migrationService: 'Service', migrationCommand: 'Commande de migration',
     migrationArgumentsBody: 'Un argument par ligne, en commençant par l’exécutable. Les arguments sont transmis littéralement, sans interpréteur.', migrationPending: 'Vérifier les migrations en attente', migrationPendingBody: 'Commande facultative, un argument par ligne. Le code 0 ignore la migration. Le code 7 la lance. Les autres codes arrêtent le déploiement.',
@@ -125,6 +131,8 @@ export const deploymentOperationalTranslations = {
   it: {
     receivingImageStagingDisk: 'Spazio libero per gli archivi delle immagini in arrivo',
     receivingImageArchiveSize: ({ size }: { size: string }) => `Archivi delle immagini: ${size}`,
+    receivingImageDiskNeeds: ({ importing, loading, total }: { importing: string; loading: string; total: string }) =>
+      `Dati dell’archivio dell’immagine più grande: ${importing} durante l’importazione e ${loading} durante il caricamento in Docker. Spazio necessario contemporaneamente: ${total}.`,
     imageDistribution: "Ogni server riceve le immagini per la sua piattaforma prima del rilascio. La macchina di compilazione usa la modalità nativa o un’emulazione più lenta. Le immagini passano da un registro con accesso in invio e download, oppure direttamente dalla macchina di compilazione.",
     migrationTitle: 'Migrazioni', migrationBody: 'Esegui un comando nel servizio candidato prima di pubblicarlo. Il ripristino del codice non lo ripete.', migrationService: 'Servizio', migrationCommand: 'Comando di migrazione',
     migrationArgumentsBody: 'Un argomento per riga, iniziando dall’eseguibile. Gli argomenti sono passati letteralmente, senza shell.', migrationPending: 'Verifica migrazioni in attesa', migrationPendingBody: 'Comando facoltativo, un argomento per riga. Il codice 0 salta la migrazione. Il codice 7 la avvia. Gli altri codici interrompono il deployment.',
@@ -144,6 +152,8 @@ export const deploymentOperationalTranslations = {
   pt: {
     receivingImageStagingDisk: 'Espaço livre para os arquivos de imagem recebidos',
     receivingImageArchiveSize: ({ size }: { size: string }) => `Arquivos de imagem: ${size}`,
+    receivingImageDiskNeeds: ({ importing, loading, total }: { importing: string; loading: string; total: string }) =>
+      `Dados do arquivo da maior imagem: ${importing} durante a importação e ${loading} durante o carregamento no Docker. Espaço necessário ao mesmo tempo: ${total}.`,
     imageDistribution: "Cada servidor recebe as imagens da sua plataforma antes da implantação. A máquina de compilação usa execução nativa ou emulação, mais lenta. As imagens passam por um registro com acesso de envio e download ou diretamente da máquina de compilação.",
     migrationTitle: 'Migrações', migrationBody: 'Execute um comando no serviço candidato antes de publicar. Reverter o código não o executa novamente.', migrationService: 'Serviço', migrationCommand: 'Comando de migração',
     migrationArgumentsBody: 'Um argumento por linha, começando pelo executável. Os argumentos são passados literalmente, sem shell.', migrationPending: 'Verificar migrações pendentes', migrationPendingBody: 'Comando opcional, um argumento por linha. O código 0 ignora a migração. O código 7 a executa. Os demais códigos interrompem a implantação.',
@@ -163,6 +173,8 @@ export const deploymentOperationalTranslations = {
   ca: {
     receivingImageStagingDisk: 'Espai lliure per als arxius d’imatges entrants',
     receivingImageArchiveSize: ({ size }: { size: string }) => `Arxius d’imatges: ${size}`,
+    receivingImageDiskNeeds: ({ importing, loading, total }: { importing: string; loading: string; total: string }) =>
+      `Dades de l’arxiu de la imatge més gran: ${importing} durant la importació i ${loading} durant la càrrega a Docker. Espai necessari alhora: ${total}.`,
     imageDistribution: "Cada servidor rep les imatges de la seva plataforma abans del desplegament. La màquina de compilació les genera de manera nativa o amb emulació, més lenta. Es distribueixen mitjançant un registre amb accés de pujada i baixada, o directament des de la màquina de compilació.",
     migrationTitle: 'Migracions', migrationBody: 'Executa una ordre al servei candidat abans de publicar. La reversió no la repeteix.', migrationService: 'Servei', migrationCommand: 'Ordre de migració', migrationArgumentsBody: 'Un argument per línia, començant per l’executable. Es passen literalment, sense intèrpret.',
     migrationPending: 'Comprova migracions pendents', migrationPendingBody: 'Ordre opcional, un argument per línia. El codi 0 omet la migració. El codi 7 la posa en marxa. La resta de codis aturen el desplegament.', migrationBackup: 'Fes una còpia de la base abans de migrar', migrationRecovery: 'Si un desplegament falla després de la migració', migrationAsk: 'Pregunta-m’ho', migrationRestore: 'Restaura la còpia i reverteix el codi', migrationCode: 'Reverteix només el codi',
@@ -181,6 +193,8 @@ export const deploymentOperationalTranslations = {
   de: {
     receivingImageStagingDisk: 'Freier Speicher für eingehende Image-Archive',
     receivingImageArchiveSize: ({ size }: { size: string }) => `Image-Archive: ${size}`,
+    receivingImageDiskNeeds: ({ importing, loading, total }: { importing: string; loading: string; total: string }) =>
+      `Archivdaten des größten Images: ${importing} beim Import und ${loading} beim Laden in Docker. Gleichzeitig benötigter Speicherplatz: ${total}.`,
     imageDistribution: "Vor der Bereitstellung erhält jeder Server die Images für seine Plattform. Die Build-Maschine erstellt sie nativ oder mit langsamerer Emulation. Ein Registry mit Push- und Pull-Zugriff verteilt die Images; andernfalls kopieren die Server sie direkt von der Build-Maschine.",
     migrationTitle: 'Migrationen', migrationBody: 'Ein Befehl läuft im neuen Dienst, bevor er Anfragen bedient. Ein Rollback führt ihn nicht erneut aus.', migrationService: 'Dienst', migrationCommand: 'Migrationsbefehl', migrationArgumentsBody: 'Ein Argument pro Zeile, zuerst die ausführbare Datei. Argumente werden wörtlich und ohne Shell übergeben.',
     migrationPending: 'Ausstehende Migrationen prüfen', migrationPendingBody: 'Optionaler Befehl, ein Argument pro Zeile. Exitcode 0 überspringt die Migration. Exitcode 7 führt sie aus. Alle anderen Codes stoppen das Deployment.', migrationBackup: 'Datenbank vor der Migration sichern', migrationRecovery: 'Wenn ein Deployment nach seiner Migration fehlschlägt', migrationAsk: 'Mich fragen', migrationRestore: 'Backup wiederherstellen und Code zurücksetzen', migrationCode: 'Nur Code zurücksetzen',
@@ -199,6 +213,8 @@ export const deploymentOperationalTranslations = {
   'zh-Hans': {
     receivingImageStagingDisk: '接收镜像归档的可用空间',
     receivingImageArchiveSize: ({ size }: { size: string }) => `镜像归档：${size}`,
+    receivingImageDiskNeeds: ({ importing, loading, total }: { importing: string; loading: string; total: string }) =>
+      `最大镜像的归档数据：导入时为 ${importing}，加载到 Docker 时为 ${loading}。同时所需的总空间：${total}。`,
     imageDistribution: "部署前，每台服务器会获取适合其平台的镜像。构建机器采用原生构建或较慢的模拟构建。镜像通过具有推送和拉取权限的镜像仓库分发；否则，服务器直接从构建机器复制镜像。",
     migrationTitle: '迁移', migrationBody: '在候选服务开始提供请求前运行一次命令。回滚不会重新运行。', migrationService: '服务', migrationCommand: '迁移命令', migrationArgumentsBody: '每行一个参数，第一行是可执行文件。参数按原样传递，不经过 shell。', migrationPending: '待迁移检查', migrationPendingBody: '可选命令，每行一个参数。退出码 0 跳过迁移，退出码 7 运行迁移。其他退出码会停止部署。',
     registryGenericName: '镜像仓库',
@@ -216,6 +232,8 @@ export const deploymentOperationalTranslations = {
   'zh-Hant': {
     receivingImageStagingDisk: '接收映像檔封存的可用空間',
     receivingImageArchiveSize: ({ size }: { size: string }) => `映像檔封存：${size}`,
+    receivingImageDiskNeeds: ({ importing, loading, total }: { importing: string; loading: string; total: string }) =>
+      `最大映像檔的封存資料：匯入時為 ${importing}，載入 Docker 時為 ${loading}。同時所需的總空間：${total}。`,
     imageDistribution: "部署前，每台伺服器會取得適合其平台的映像檔。建置機器採用原生建置或較慢的模擬建置。映像檔透過具有推送及提取權限的登錄庫分發；否則，伺服器直接從建置機器複製映像檔。",
     migrationTitle: '遷移', migrationBody: '在候選服務開始處理請求前執行一次命令。回復版本不會重新執行。', migrationService: '服務', migrationCommand: '遷移命令', migrationArgumentsBody: '每行一個引數，第一行是可執行檔。引數按原樣傳遞，不經過 shell。', migrationPending: '待遷移檢查', migrationPendingBody: '選用命令，每行一個引數。結束碼 0 會跳過遷移，結束碼 7 會執行遷移。其他結束碼會停止部署。',
     registryGenericName: '映像檔登錄檔',
@@ -233,6 +251,8 @@ export const deploymentOperationalTranslations = {
   ja: {
     receivingImageStagingDisk: '受信するイメージアーカイブ用の空き容量',
     receivingImageArchiveSize: ({ size }: { size: string }) => `イメージアーカイブ：${size}`,
+    receivingImageDiskNeeds: ({ importing, loading, total }: { importing: string; loading: string; total: string }) =>
+      `最大のイメージのアーカイブデータ：インポート時は ${importing}、Docker への読み込み時は ${loading}。同時に必要な容量：${total}。`,
     imageDistribution: "公開前に各サーバーが自分のプラットフォーム用のイメージを取得します。ビルドマシンではネイティブ、または低速なエミュレーションでビルドします。プッシュとプルが可能なレジストリで配布し、利用しない場合はビルドマシンから直接コピーします。",
     migrationTitle: 'マイグレーション', migrationBody: '候補サービスの公開前にコマンドを1回実行します。ロールバックでは再実行しません。', migrationService: 'サービス', migrationCommand: 'マイグレーションコマンド', migrationArgumentsBody: '実行ファイルから始めて、1行に1つの引数を入力します。シェルを使わず、そのまま渡します。', migrationPending: '未適用の確認', migrationPendingBody: '任意のコマンド。1行に1つずつ引数を入力します。終了コード0はマイグレーションを省略し、7は実行します。それ以外はデプロイを停止します。',
     registryGenericName: 'レジストリ',
