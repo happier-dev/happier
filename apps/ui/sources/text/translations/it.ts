@@ -9963,6 +9963,13 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
         machineUnreachable: "Impossibile impostare il modello perché la macchina non era raggiungibile.",
       },
     },
+    providerEndpointFailure: {
+      rateLimited: "Il provider sta limitando le richieste. Riprova tra poco.",
+      unreachable: "Happier non ha potuto raggiungere il provider. Controlla la connessione e riprova.",
+      unavailable: "Il provider non è disponibile. Riprova tra poco.",
+      authRequired: "Il provider richiede una credenziale. Aggiungine una prima di inviare di nuovo il messaggio.",
+      unauthorized: "Il provider ha rifiutato la credenziale. Aggiornala prima di inviare di nuovo il messaggio.",
+    },
     startFailure: {
       editAndResend: 'Modifica e invia di nuovo',
       continueWithHistory: "Continua con la cronologia",

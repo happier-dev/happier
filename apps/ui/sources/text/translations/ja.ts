@@ -10043,6 +10043,13 @@ localTailscale: {
         machineUnreachable: "マシンに接続できなかったため、モデルを設定できませんでした。",
       },
     },
+    providerEndpointFailure: {
+      rateLimited: "プロバイダーがリクエスト数を制限しています。少し待ってからもう一度お試しください。",
+      unreachable: "Happier はプロバイダーに接続できませんでした。接続を確認してからもう一度お試しください。",
+      unavailable: "プロバイダーを利用できません。少し待ってからもう一度お試しください。",
+      authRequired: "このプロバイダーには認証情報が必要です。追加してからメッセージを再送信してください。",
+      unauthorized: "プロバイダーが認証情報を拒否しました。更新してからメッセージを再送信してください。",
+    },
     startFailure: {
       editAndResend: '編集して再送信',
       continueWithHistory: "履歴を引き継いで続ける",

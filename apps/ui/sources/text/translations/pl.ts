@@ -9574,6 +9574,13 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
         machineUnreachable: "Nie udało się ustawić modelu, ponieważ maszyna była nieosiągalna.",
       },
     },
+    providerEndpointFailure: {
+      rateLimited: "Dostawca ogranicza liczbę żądań. Spróbuj ponownie za chwilę.",
+      unreachable: "Happier nie mógł połączyć się z dostawcą. Sprawdź połączenie i spróbuj ponownie.",
+      unavailable: "Dostawca jest niedostępny. Spróbuj ponownie za chwilę.",
+      authRequired: "Dostawca wymaga danych uwierzytelniających. Dodaj je przed ponownym wysłaniem wiadomości.",
+      unauthorized: "Dostawca odrzucił dane uwierzytelniające. Zaktualizuj je przed ponownym wysłaniem wiadomości.",
+    },
     startFailure: {
       editAndResend: 'Edytuj i wyślij ponownie',
       continueWithHistory: "Kontynuuj z historią",

@@ -9763,6 +9763,13 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
             machineUnreachable: "Das Modell konnte nicht gesetzt werden, weil der Rechner nicht erreichbar war.",
           },
         },
+        providerEndpointFailure: {
+          rateLimited: "Der Provider begrenzt gerade die Anfragen. Versuche es in Kürze erneut.",
+          unreachable: "Happier konnte den Provider nicht erreichen. Prüfe die Verbindung und versuche es erneut.",
+          unavailable: "Der Provider ist nicht verfügbar. Versuche es in Kürze erneut.",
+          authRequired: "Der Provider benötigt Zugangsdaten. Füge sie hinzu, bevor du die Nachricht erneut sendest.",
+          unauthorized: "Der Provider hat die Zugangsdaten abgelehnt. Aktualisiere sie, bevor du die Nachricht erneut sendest.",
+        },
         startFailure: {
           editAndResend: 'Bearbeiten und erneut senden',
           continueWithHistory: "Mit Verlauf fortsetzen",

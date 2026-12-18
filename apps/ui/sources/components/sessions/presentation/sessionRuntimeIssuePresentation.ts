@@ -23,7 +23,7 @@ import { describeManagedAcquisitionRefusal } from '@/sync/ops/actions/managedAcq
 import { teamCredentialReconnectPresentation } from '@/components/settings/teams/credentials/sourceHealthPresentation';
 import { resourceStateLabel } from '@/components/settings/teams/credentials/readinessPresentation';
 import { formatMoment } from '@/utils/datetime/formatMoment';
-import { createProviderErrorV1, ProviderErrorCodeV1Schema } from '@happier-dev/protocol/providers/errors';
+import { createProviderErrorV1, ProviderErrorCodeV1Schema, type ProviderErrorCodeV1 } from '@happier-dev/protocol/providers/errors';
 import type { PendingActivationFailureDetailsV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import { presentProviderError } from '@/providers/connection/errorPresentation';
 import { describeAgentReadinessCause } from '@/components/sessions/model/sessionReadinessPresentation';
@@ -475,6 +475,16 @@ const MODEL_TRANSITION_FAILURE_WITHOUT_RESTART = {
     owner_unavailable: 'session.modelTransitionFailure.withoutRestart.machineUnreachable',
 } as const satisfies Record<SessionModelTransitionFailureStatusV1, TranslationKeyNoParams>;
 
+// The daemon retains its diagnostic preview for the CLI and Technical details. Session history
+// uses the typed endpoint code to say what happened and what the person can do about it.
+const PROVIDER_ENDPOINT_TRANSCRIPT_COPY: Readonly<Partial<Record<ProviderErrorCodeV1, TranslationKeyNoParams>>> = {
+    provider_endpoint_rate_limited: 'session.providerEndpointFailure.rateLimited',
+    provider_endpoint_unreachable: 'session.providerEndpointFailure.unreachable',
+    provider_endpoint_unavailable: 'session.providerEndpointFailure.unavailable',
+    provider_endpoint_auth_required: 'session.providerEndpointFailure.authRequired',
+    provider_endpoint_unauthorized: 'session.providerEndpointFailure.unauthorized',
+} satisfies Record<Extract<ProviderErrorCodeV1, `provider_endpoint_${string}`>, TranslationKeyNoParams>;
+
 /** Present the typed cause, reported reset and recovery supported by the carried Connected Account context. */
 export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null | undefined, context?: Readonly<{
     /** The surface's own failure text that wraps this issue (a worker's result), when it has one. */
@@ -490,6 +500,8 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
      * text (SDK output, local paths, payload dumps) is never this line; it stays in `details`.
      */
     summary: string | null;
+    /** When present, replaces the stored diagnostic preview in Session history. */
+    transcriptSummary: string | null;
     /** True when no known cause explains the failure, so `summary` is only the plain fallback line. */
     unexplained: boolean;
     cause: string | null;
@@ -502,6 +514,11 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
     providerFailure?: Readonly<{ sourceLabel: string; recovery: ProviderConnectionReviewRecovery }>;
 }> {
     const providerCode = ProviderErrorCodeV1Schema.safeParse(issue?.code);
+    const directTranscriptCopy = providerCode.success ? PROVIDER_ENDPOINT_TRANSCRIPT_COPY[providerCode.data] : undefined;
+    const carriedCauseCode = directTranscriptCopy ? undefined : issue?.failureCause?.code;
+    const carriedProviderCode = carriedCauseCode ? ProviderErrorCodeV1Schema.safeParse(carriedCauseCode) : undefined;
+    const transcriptCopy = directTranscriptCopy
+        ?? (carriedProviderCode?.success ? PROVIDER_ENDPOINT_TRANSCRIPT_COPY[carriedProviderCode.data] : undefined);
     const nestedProviderCode = ProviderErrorCodeV1Schema.safeParse(`provider_${issue?.failureCause?.providerErrorCode}`);
     const providerRecovery = providerCode.success ? createProviderErrorV1(providerCode.data).action
         : nestedProviderCode.success ? createProviderErrorV1(nestedProviderCode.data).action : null;
@@ -548,6 +565,7 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
         recoveryAction,
         ...(providerFailure ? { providerFailure } : {}),
         summary,
+        transcriptSummary: transcriptCopy ? t(transcriptCopy) : null,
         unexplained: summary === t('errors.agentStoppedWithError'),
         cause: message,
         details: issue ? [raw !== summary ? raw : null, issue.code, issue.failureCause?.code, issue.failureCause?.providerErrorCode,

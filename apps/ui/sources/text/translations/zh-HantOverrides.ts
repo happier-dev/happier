@@ -8063,6 +8063,13 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
               machineUnreachable: "機器無法連線，因此未能設定模型。",
             },
           },
+          providerEndpointFailure: {
+            rateLimited: "提供者正在限制請求頻率。請稍後再試。",
+            unreachable: "Happier 無法連線到提供者。請檢查連線後再試一次。",
+            unavailable: "提供者無法使用。請稍後再試。",
+            authRequired: "此提供者需要憑證。請先新增憑證，再重新傳送訊息。",
+            unauthorized: "提供者拒絕了憑證。請先更新憑證，再重新傳送訊息。",
+          },
           startFailure: {
             editAndResend: '編輯並重新傳送',
             continueWithHistory: "帶著歷史記錄繼續",

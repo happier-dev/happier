@@ -62,11 +62,6 @@ export function resolveTranscriptMessageDisplayText(
     return { text, unsupportedContentText, isVoiceAgentTurn };
 }
 
-function unexplainedRuntimeIssueSummary(issue: SessionRuntimeIssueV1): string | null {
-    const presented = presentSessionRuntimeIssue(issue);
-    return presented.unexplained ? presented.summary : null;
-}
-
 /** The host's failure line ends in the bare code when the Agent gave no words (`runtimeFailureTranscript`). */
 function rowSaysOnlyTheCode(issue: SessionRuntimeIssueV1, text: string): boolean {
     const line = text.trim();
@@ -103,6 +98,8 @@ export function prepareTranscriptMessageBody(
         : usageLimitIssue
         // Worded like the usage card's cause; the card owns the recovery action.
         ? formatSessionFailureLine([usageLimitIssue.summary, usageLimitIssue.reset])
+        : presentedIssue?.transcriptSummary
+        ? formatSessionFailureLine([presentedIssue.transcriptSummary])
         : runtimeIssue?.code === 'provider_model_not_found' || readAgentStartupFailureCode(runtimeIssue?.code) !== null
         ? formatSessionFailureLine([presentedIssue?.message], runtimeIssue?.failureCause?.providerErrorMessage)
         // A refused model change reads as its status; the Agent's own words wait in the row's Details.
@@ -116,7 +113,7 @@ export function prepareTranscriptMessageBody(
         // the row would only repeat its code ("Codex turn failed: codex_continuation_unreachable").
         : runtimeIssue ? (rowSaysOnlyTheCode(runtimeIssue, message.text)
             ? formatSessionFailureLine([presentedIssue?.summary])
-            : unexplainedRuntimeIssueSummary(runtimeIssue)) : null;
+            : presentedIssue?.unexplained ? presentedIssue.summary : null) : null;
     let text: string | null;
     if (teamDenial) text = formatSessionFailureLine([teamDenial.title, teamDenial.body]);
     else if (agentAuth) text = formatSessionFailureLine([agentAuth.title, agentAuth.message]);

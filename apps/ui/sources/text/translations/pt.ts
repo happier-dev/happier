@@ -9840,6 +9840,13 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
         machineUnreachable: "Não foi possível definir o modelo porque a máquina estava inacessível.",
       },
     },
+    providerEndpointFailure: {
+      rateLimited: "O provedor está limitando as solicitações. Tente novamente em instantes.",
+      unreachable: "O Happier não conseguiu se conectar ao provedor. Verifique a conexão e tente novamente.",
+      unavailable: "O provedor está indisponível. Tente novamente em instantes.",
+      authRequired: "O provedor exige uma credencial. Adicione uma antes de enviar a mensagem novamente.",
+      unauthorized: "O provedor rejeitou a credencial. Atualize-a antes de enviar a mensagem novamente.",
+    },
     startFailure: {
       editAndResend: 'Editar e reenviar',
       continueWithHistory: "Continuar com o histórico",

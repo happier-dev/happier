@@ -9574,6 +9574,13 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
         machineUnreachable: "Impossible de définir le modèle, car la machine était injoignable.",
       },
     },
+    providerEndpointFailure: {
+      rateLimited: "Le provider limite le nombre de requêtes. Réessaie dans un instant.",
+      unreachable: "Happier n’a pas pu joindre le provider. Vérifie la connexion, puis réessaie.",
+      unavailable: "Le provider est indisponible. Réessaie dans un instant.",
+      authRequired: "Le provider exige un identifiant. Ajoute-en un avant de renvoyer le message.",
+      unauthorized: "Le provider a refusé l’identifiant. Mets-le à jour avant de renvoyer le message.",
+    },
     startFailure: {
       editAndResend: 'Modifier et renvoyer',
       continueWithHistory: "Continuer avec l’historique",

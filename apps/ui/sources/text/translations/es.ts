@@ -9734,6 +9734,13 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
         machineUnreachable: "No se pudo establecer el modelo porque la máquina no estaba disponible.",
       },
     },
+    providerEndpointFailure: {
+      rateLimited: "El proveedor está limitando las solicitudes. Vuelve a intentarlo en unos instantes.",
+      unreachable: "Happier no pudo contactar con el proveedor. Comprueba la conexión y vuelve a intentarlo.",
+      unavailable: "El proveedor no está disponible. Vuelve a intentarlo en unos instantes.",
+      authRequired: "El proveedor requiere una credencial. Añade una antes de volver a enviar el mensaje.",
+      unauthorized: "El proveedor rechazó la credencial. Actualízala antes de volver a enviar el mensaje.",
+    },
     startFailure: {
       editAndResend: 'Editar y reenviar',
       continueWithHistory: "Continuar con el historial",

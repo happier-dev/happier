@@ -63,25 +63,38 @@ const runtimeMeta = { source: 'runtime', runtimeIssueCode: 'acp_turn_failed', ru
 
 describe('MessageView runtime failure rows', () => {
     it.each([
-        ['opencode_provider_session_error', 'model_not_found'],
-        ['codex_request_failed', 'permission_denied'],
-        ['agent_session_error', 'permission_denied'],
-        ['codex_app_server_turn_failed', 'plan_invalid'],
-        ['team_credential', 'access_removed'],
-        ['acp_turn_failed', 'API_KEY_INVALID'],
-    ])('recovers the committed input for %s only on an explicit action', async (code, providerErrorCode) => {
+        ['opencode_provider_session_error', 'model_not_found', null, null],
+        ['codex_request_failed', 'permission_denied', null, null],
+        ['agent_session_error', 'permission_denied', null, null],
+        ['codex_app_server_turn_failed', 'plan_invalid', null, null],
+        ['team_credential', 'access_removed', null, null],
+        ['acp_turn_failed', 'API_KEY_INVALID', null, null],
+        ['provider_endpoint_rate_limited', null, 'session.providerEndpointFailure.rateLimited', null],
+        ['provider_endpoint_unreachable', null, 'session.providerEndpointFailure.unreachable', null],
+        ['provider_endpoint_unavailable', null, 'session.providerEndpointFailure.unavailable', null],
+        ['provider_endpoint_auth_required', null, 'session.providerEndpointFailure.authRequired', null],
+        ['provider_endpoint_unauthorized', null, 'session.providerEndpointFailure.unauthorized', null],
+        ['nested provider_endpoint_unauthorized', null, 'session.providerEndpointFailure.unauthorized', 'provider_endpoint_unauthorized'],
+    ] as const)('recovers the committed input for %s only on an explicit action', async (scenario, providerErrorCode, endpointCopy, endpointCause) => {
+        const code = endpointCause ? 'agent_session_error' : scenario;
+        const endpointCode = endpointCause ?? code;
         const { MessageView } = await import('./MessageView');
         const { registerSessionComposerPresentationTarget } = await import('../presentation/sessionComposerPresentationTargets');
         const { SESSION_MODEL_PICKER_CHIP_KEY } = await import('../presentation/useSessionModelPickerEntry');
         const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
         const credentialRefused = providerErrorCode === 'API_KEY_INVALID';
+        // The retained OpenCode Workflow step printed the daemon's CLI preview in the old transcript row.
+        const preview = endpointCopy ? `Provider request failed (${endpointCode}). Reload current Provider state and try again.` : undefined;
         const issue = { v: 1, scope: 'primary_session', status: 'failed', code, source: credentialRefused ? 'auth_error' : 'agent_session_error',
+            ...(preview ? { sanitizedPreview: preview } : {}),
             occurredAt: 1_000, ...(providerErrorCode === 'plan_invalid' ? { usageLimit: { v: 1, resetAtMs: null, retryAfterMs: null, quotaScope: 'model', recoverability: 'manual', limitCategory: 'plan_invalid' } } : {}),
             ...(providerErrorCode === 'access_removed' ? { source: 'team_credential', teamCredential: { v: 1, resourceId: 'removed', reasonCode: 'access_removed' } } : {}),
             failureCause: credentialRefused
                 ? { phase: 'authentication', failureReason: 'authentication_required', providerErrorCode, httpStatus: 400 }
-                : { phase: 'turn', failureReason: 'unknown', providerErrorCode } } as const;
-        const failure = projectPersistedRows([{ id: 'failure', data: { type: 'message', message: 'Provider failed' },
+                : endpointCause
+                  ? { phase: 'turn', failureReason: 'unclassified_provider_error', code: endpointCause }
+                  : { phase: 'turn', failureReason: 'unknown', ...(providerErrorCode === null ? {} : { providerErrorCode }) } } as const;
+        const failure = projectPersistedRows([{ id: 'failure', data: { type: 'message', message: preview ? `OpenCode turn failed: ${preview}` : 'Provider failed' },
             meta: { source: 'runtime', runtimeIssueV1: issue } }])[0]!;
         const input: Message = { kind: 'user-text', id: 'committed', seq: 1, localId: 'original', createdAt: 1,
             text: 'Keep my exact committed input' };
@@ -104,7 +117,16 @@ describe('MessageView runtime failure rows', () => {
         try {
             const screen = await renderScreen(<MessageView message={failure} metadata={null} sessionId="s1" serverId="home-a" />, source);
             expect(draft).toBe('');
-            const modelNotFound = ['model_not_found', 'plan_invalid', 'access_removed'].includes(providerErrorCode);
+            if (endpointCopy) {
+                const collapsed = screen.getTextContent();
+                expect(collapsed.toLowerCase()).toContain(endpointCopy.toLowerCase());
+                expect(collapsed).not.toContain(endpointCode);
+                expect(collapsed).not.toContain('Reload current Provider state');
+                await screen.pressByTestIdAsync('transcript-event-runtime-issue-details-toggle');
+                const details = screen.findHostByTestId('transcript-event-runtime-issue-details-toggle.body');
+                expect(details?.findAll(node => node.props.children === endpointCode).length).toBeGreaterThan(0);
+            }
+            const modelNotFound = providerErrorCode !== null && ['model_not_found', 'plan_invalid', 'access_removed'].includes(providerErrorCode);
             const changeModel = screen.findAllByType(RoundButton).find(button => button.props.testID === 'transcript-turn-failure-change-model');
             expect(changeModel?.props.display).toBe(modelNotFound ? 'default' : undefined);
             expect(screen.findAllByType(RoundButton).find(button => button.props.testID === 'transcript-turn-failure-retry')?.props.display).toBe(modelNotFound ? 'secondary' : 'default');

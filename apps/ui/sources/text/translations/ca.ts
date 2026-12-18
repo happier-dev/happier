@@ -9041,6 +9041,13 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
             machineUnreachable: "No s’ha pogut establir el model perquè la màquina no era accessible.",
           },
         },
+        providerEndpointFailure: {
+          rateLimited: "El proveïdor està limitant les sol·licituds. Torna-ho a provar d’aquí a una estona.",
+          unreachable: "Happier no ha pogut contactar amb el proveïdor. Comprova la connexió i torna-ho a provar.",
+          unavailable: "El proveïdor no està disponible. Torna-ho a provar d’aquí a una estona.",
+          authRequired: "El proveïdor requereix una credencial. Afegeix-ne una abans de tornar a enviar el missatge.",
+          unauthorized: "El proveïdor ha rebutjat la credencial. Actualitza-la abans de tornar a enviar el missatge.",
+        },
         startFailure: {
           editAndResend: 'Edita i torna a enviar',
           continueWithHistory: "Continua amb l’historial",

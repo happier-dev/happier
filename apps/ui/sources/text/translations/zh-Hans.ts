@@ -9421,6 +9421,13 @@ export const zhHans: TranslationStructure = {
         machineUnreachable: "机器无法连接，因此未能设置模型。",
       },
     },
+    providerEndpointFailure: {
+      rateLimited: "提供商正在限制请求频率。请稍后重试。",
+      unreachable: "Happier 无法连接到提供商。请检查连接后重试。",
+      unavailable: "提供商不可用。请稍后重试。",
+      authRequired: "此提供商需要凭据。请添加凭据后再重新发送消息。",
+      unauthorized: "提供商拒绝了凭据。请更新凭据后再重新发送消息。",
+    },
     startFailure: {
       editAndResend: '编辑并重新发送',
       continueWithHistory: "带着历史记录继续",

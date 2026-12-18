@@ -10572,6 +10572,13 @@ const enSession = {
       machineUnreachable: "Couldn’t set the model because the machine was unreachable.",
     },
   },
+  providerEndpointFailure: {
+    rateLimited: "The provider is rate limiting requests. Try again shortly.",
+    unreachable: "Happier couldn’t reach the provider. Check the connection, then try again.",
+    unavailable: "The provider is unavailable. Try again shortly.",
+    authRequired: "The provider requires a credential. Add one before sending again.",
+    unauthorized: "The provider rejected the credential. Update it before sending again.",
+  },
   startFailure: {
     editAndResend: 'Edit and resend',
     continueWithHistory: "Continue with history",
