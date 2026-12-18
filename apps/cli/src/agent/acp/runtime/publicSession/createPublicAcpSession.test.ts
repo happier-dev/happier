@@ -61,6 +61,7 @@ import { FX_SESSION_UPDATES } from '../../../../../../../packages/plugins/fx/src
 import { PLUGIN_MANIFEST as GEMINI_PLUGIN_MANIFEST } from '../../../../../../../packages/plugins/gemini/src/manifest';
 import { createGeminiConnectedServiceRuntimeAuthAdapter } from '../../../../../../../packages/plugins/gemini/src/agent/connectedServices/runtimeAuthAdapter';
 import { handleGrokPromptComplete, GROK_PROMPT_COMPLETE_METHOD } from '../../../../../../../packages/plugins/grok/src/agent/acp/completion';
+import { PLUGIN_MANIFEST as GROK_PLUGIN_MANIFEST } from '../../../../../../../packages/plugins/grok/src/manifest';
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import { handleConnectedServiceRuntimeAuthFailure } from '@/daemon/connectedServices/runtimeAuth/handleConnectedServiceRuntimeAuthFailure';
 import { sanitizeConnectedServiceRuntimeFailureClassification } from '@/daemon/connectedServices/runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
@@ -529,7 +530,7 @@ function writePublicComposerAgent(dir: string): string {
                   : undefined,
               authMethods: scenario.startsWith('agy-select-') || scenario.startsWith('agy-api-key-')
                 ? [{ id: 'oauth-personal', name: 'Google OAuth' }, { id: 'gemini-api-key', name: 'Gemini key' }]
-                : scenario === 'bundled-retained-grok' ? [{ id: 'cached_token', name: 'Grok login' }]
+                : scenario === 'bundled-retained-grok' || scenario.startsWith('grok-quota-') ? [{ id: 'cached_token', name: 'Grok login' }]
                 : scenario.startsWith('agy-quota-') || scenario.startsWith('agy-auth-')
                 ? [{ id: 'oauth-personal', name: 'Google OAuth' }]
                 : scenario === 'auth-missing'
@@ -1037,6 +1038,21 @@ function writePublicComposerAgent(dir: string): string {
                 message: 'Internal error: ' + (scenario === 'opencode-quota-error'
                   ? 'Free usage limit reached' : 'Cannot connect to API: Unable to connect. Is the computer able to access the url?'),
                 data: { service: 'session', errorName: 'APIError' },
+              } });
+            } else if (scenario === 'grok-quota-request' || scenario === 'grok-quota-notification') {
+              const legacy = scenario === 'grok-quota-notification';
+              send({ jsonrpc: '2.0', method: '_x.ai/session/prompt_complete', params: {
+                sessionId, promptId: request.params._meta?.promptId, stopReason: 'rate_limit',
+                agentResult: legacy ? { retryAfterMs: 120000, token: 'private-provider-token' } : null,
+              } });
+              if (legacy) ok(request.id, { stopReason: 'end_turn' });
+              else send({ jsonrpc: '2.0', id: request.id, error: {
+                code: -32003,
+                message: 'Rate limited',
+                data: {
+                  message: 'API error (status 429 Too Many Requests): subscription:free-usage-exhausted: You have used all your free usage.',
+                  token: 'private-provider-token',
+                },
               } });
             } else if (scenario.startsWith('provider-limit-request-')) {
               send({ jsonrpc: '2.0', id: request.id, error: {
@@ -8279,6 +8295,49 @@ describe('createPublicAcpSession', () => {
         expect(JSON.stringify(events)).not.toContain('private-provider-token');
         expect(events.some(event => event.kind === 'turn-complete')).toBe(false);
       } finally { subscription.dispose(); await session.dispose(); }
+    });
+  });
+
+  it.each([
+    { source: 'request', limitCategory: 'usage_limit', quotaScope: 'account', retryAfterMs: null },
+    { source: 'notification', limitCategory: 'rate_limit', quotaScope: 'unknown', retryAfterMs: 120000 },
+  ])('settles Grok quota evidence through its registered ACP runtime ($source)', async ({ source, ...quota }) => {
+    await withTempDir('happier-public-acp-grok-quota-', async dir => {
+      const fixture = createFixture(dir, `grok-quota-${source}`);
+      const { signal } = fixture.dependencies;
+      const pluginId = GROK_PLUGIN_MANIFEST.id;
+      const agent = PluginAgentContributionV2Schema.parse(GROK_PLUGIN_MANIFEST.contributes.agents?.[0]);
+      const runtime = await createGrokAgentRuntime({ plugin: { id: pluginId, version: '0.0.0' }, agent: { id: agent.id }, signal });
+      const sessionId = 'host-grok-quota';
+      const dependencies = { ...fixture.dependencies, agentId: agent.id, pluginId };
+      const context = createAcpSessionRuntimeContextFixture({ agent, pluginId, sessionId, directory: dir, signal,
+        protocols: { acp: {
+          open: (request, options) => createPublicAcpSession(request, { ...options, transport: fixture.options.transport }, dependencies),
+          openExecutionRunConversationV1: (request, options) => createPublicAcpExecutionRunConversation(request, options, dependencies),
+        } },
+      });
+      try {
+        const session = await runtime.sessions!.open({
+          kind: 'create', sessionId, cwd: dir, launchEnvironment: { values: { HOME: dir }, unset: [] },
+        }, context.context);
+        const events: AgentSessionRuntimeEvent[] = [];
+        const subscription = session.watch(event => { events.push(event); });
+        try {
+          await session.send({
+            inputIds: ['grok-quota-input'], input: { text: 'continue' },
+            delivery: { kind: 'newTurn', turnId: 'grok-quota-turn' },
+          });
+          await waitForCondition(() => events.some(event => event.kind === 'turn-failed' || event.kind === 'turn-complete' || event.kind === 'input-rejected'),
+            { timeoutMs: 5000, intervalMs: 10, label: 'Grok ACP prompt settlement' });
+          const failures = events.filter(event => event.kind === 'turn-failed' || event.kind === 'input-rejected');
+          expect(failures).toHaveLength(1);
+          const failure = failures[0]!;
+          const issue = classifyPrimarySessionRuntimeIssue({ provider: 'grok', cause: 'session_error', error: failure.diagnostic });
+          expect(issue).toMatchObject({ source: 'usage_limit', usageLimit: { ...quota, resetAtMs: null } });
+          expect(events.some(event => event.kind === 'turn-complete')).toBe(false);
+          expect(JSON.stringify(events)).not.toContain('private-provider-token');
+        } finally { subscription.dispose(); await session.dispose(); }
+      } finally { await context.dispose(); }
     });
   });
 

@@ -308,6 +308,16 @@ export function classifyProviderLimitEvidence(
     });
   }
 
+  // xAI flattens the subscription allowance code into ACP error detail.
+  const xaiFreeUsage = /^(?:api error \(status 429[^)]*\):\s*)?subscription:free-usage-exhausted(?=[:\s]|$)/iu;
+  if ((status === null || status === 429) && textParts.some(part => xaiFreeUsage.test(part.trim()))) {
+    return { ...diagnosticClassification('usage_limit', true), quotaScope: 'account' };
+  }
+
+  if (status === 402 && /\bgrok build usage balance exhausted\b/u.test(text)) {
+    return diagnosticClassification('usage_limit', true);
+  }
+
   const structuredResponseStatus = classifyStructuredResponseStatus(status);
   if (structuredResponseStatus) {
     return structuredClassification(structuredResponseStatus.category, {

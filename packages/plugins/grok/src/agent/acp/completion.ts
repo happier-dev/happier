@@ -1,6 +1,6 @@
 import { redactBugReportSensitiveText, type PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import { classifyProviderLimitEvidence, parseProviderResetAt } from '@happier-dev/plugin-sdk/connected-accounts';
-import type { AgentAcpExtensionContext } from '@happier-dev/plugin-sdk/agents/runtime';
+import { buildAgentProviderLimitDiagnostic, type AgentAcpExtensionContext, type AgentAcpTerminalEvidence } from '@happier-dev/plugin-sdk/agents/runtime';
 
 export const GROK_PROMPT_COMPLETE_METHODS = Object.freeze([
   'x.ai/session/prompt_complete',
@@ -42,6 +42,21 @@ function formatAgentResult(value: unknown): string | null {
   }
 }
 
+export function projectGrokPromptError(evidence: AgentAcpTerminalEvidence): PluginDiagnosticData | null {
+  if (evidence.kind !== 'request_error') return null;
+  const classification = classifyProviderLimitEvidence(evidence.data);
+  if (classification.category !== 'usage_limit' && classification.category !== 'rate_limit') return null;
+  const data = asRecord(evidence.data);
+  const detail = typeof evidence.data === 'string' ? evidence.data : data?.message;
+  const message = formatAgentResult(typeof detail === 'string' ? detail : evidence.message) || 'Grok prompt failed';
+  return buildAgentProviderLimitDiagnostic({
+    message,
+    limitCategory: classification.category,
+    quotaScope: classification.quotaScope === 'project' ? 'unknown' : classification.quotaScope,
+    ...parseProviderResetAt({ body: data, headers: data?.headers, nowMs: Date.now() }),
+  });
+}
+
 export function translateGrokPromptCompletion(params: unknown): Readonly<{
   sessionId: string;
   promptId: string;
@@ -69,6 +84,10 @@ export function translateGrokPromptCompletion(params: unknown): Readonly<{
   }
   if (stopReason === 'refusal') {
     return { sessionId, promptId, outcome: { kind: 'failed', message: 'Grok prompt was refused' } };
+  }
+  // The actual refusal arrives on session/prompt when this notification has no detail.
+  if (stopReason === 'rate_limit' && record.agentResult == null) {
+    return { sessionId, promptId, outcome: { kind: 'ignored' } };
   }
   const summary = stopReason === 'rate_limit'
     ? 'Grok prompt was rate limited'

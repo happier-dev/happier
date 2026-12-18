@@ -36,6 +36,18 @@ describe('Grok prompt completion', () => {
     })).toBe(false);
   });
 
+  it('leaves a detail-free rate-limit notification for the correlated prompt error', () => {
+    const submitCompletionEvidence = vi.fn(() => true);
+    expect(handleGrokPromptComplete({
+      sessionId: 'provider-1', promptId: 'turn-1', stopReason: 'rate_limit', agentResult: null,
+    }, {
+      method: GROK_PROMPT_COMPLETE_METHOD,
+      providerSessionId: 'provider-1',
+      currentTurn: { turnId: 'turn-1', submitCompletionEvidence },
+    })).toBe(false);
+    expect(submitCompletionEvidence).not.toHaveBeenCalled();
+  });
+
   it('translates failure and cancellation without fabricating successful completion', () => {
     expect(translateGrokPromptCompletion({
       sessionId: 'provider-1', promptId: 'turn-1', stopReason: 'rate_limit', agentResult: { retry: true },

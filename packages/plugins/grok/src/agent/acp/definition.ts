@@ -8,7 +8,7 @@ import { createAcpToolNameInferencePreset } from '@happier-dev/plugin-sdk/agents
 
 import { selectGrokAuthentication } from './auth.js';
 import { readGrokConnectedAccountMode } from '../connectedAccount.js';
-import { GROK_PROMPT_COMPLETE_METHODS, handleGrokPromptComplete } from './completion.js';
+import { GROK_PROMPT_COMPLETE_METHODS, handleGrokPromptComplete, projectGrokPromptError } from './completion.js';
 import { GROK_MCP_SERVERS_UPDATED_METHOD, handleGrokMcpServersUpdated } from './mcpServersUpdated.js';
 import {
   projectGrokModel,
@@ -67,6 +67,7 @@ export function buildGrokAcpRuntimeDefinition(
     generatedMedia: {
       projectTerminalOutput: projectGrokGeneratedMedia,
     },
+    sessionUpdates: { project: () => null, projectTerminalEvidence: projectGrokPromptError },
     usage: GROK_PROMPT_USAGE,
     history: GROK_ACP_HISTORY,
     ...(providerBinding ? {

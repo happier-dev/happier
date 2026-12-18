@@ -6,6 +6,30 @@ import {
 } from './providerLimitEvidence.js';
 
 describe('provider limit evidence classification', () => {
+  it('distinguishes xAI free-usage exhaustion from a transient 429', () => {
+    const message = 'API error (status 429 Too Many Requests): subscription:free-usage-exhausted: You have used all your free usage.';
+    for (const data of [message, { message, http_status: 429 }]) {
+      expect(classifyProviderLimitEvidence(data)).toMatchObject({
+        category: 'usage_limit',
+        confidence: 'diagnostic',
+        quotaScope: 'account',
+      });
+    }
+    expect(classifyProviderLimitEvidence({ status: 429, message: 'Too many requests' })).toMatchObject({
+      category: 'rate_limit',
+      quotaScope: 'unknown',
+    });
+  });
+
+  it('requires explicit credit exhaustion before treating a payment refusal as a usage limit', () => {
+    expect(classifyProviderLimitEvidence({
+      http_status: 402,
+      message: 'API error (status 402 Payment Required): Grok Build usage balance exhausted',
+    })).toMatchObject({ category: 'usage_limit', quotaScope: 'unknown' });
+    expect(classifyProviderLimitEvidence({ http_status: 402, message: 'Payment Required' }))
+      .toMatchObject({ category: 'plan_invalid', quotaScope: 'unknown' });
+  });
+
   it('does not promote raw native terminal text into trusted structured evidence', () => {
     expect(Reflect.apply(classifyProviderLimitEvidence, null, [{
       type: 'error',
