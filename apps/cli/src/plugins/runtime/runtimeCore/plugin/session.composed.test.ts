@@ -206,6 +206,81 @@ describe('plugin session runtime adapters', () => {
   beforeEach(async () => {
     await updateMachineRegistration(() => ({ machineId: 'machine-1' }));
   });
+
+  it('lists Codex managed and workspace hooks through Session RPC on the current app-server', async () => {
+    let opens = 0;
+    const plan = await createPublicPluginSessionRuntimePlan({
+      backend: createBackendFixture(),
+      agent: createAgentFixture(),
+      sessionInput: buildPluginSessionBindingInput({ credentials: tokenOnlyCredentials, startedBy: 'daemon', startingMode: 'remote' }),
+      async createSessionRuntime(_intent, host) {
+        const generation = ++opens;
+        const threadId = `codex-thread-${generation}`;
+        const client: DisposableCodexAppServerClient = {
+          onNativeEvent: createCodexNativeEventFixture().onNativeEvent,
+          launchFeatures: { realtimeConversationAdvertised: false },
+          async request(method, params) {
+            if (method === 'thread/start') return { thread: { id: threadId } };
+            if (method !== 'hooks/list') return {};
+            expect(params).toEqual({ threadId });
+            const common = { handlerType: 'command', displayOrder: 0, enabled: true, currentHash: 'sha256:example', timeoutSec: 8 };
+            return { data: [{ cwd: host.directory, warnings: [], errors: [], hooks: [
+              { ...common, key: `managed-${generation}`, eventName: 'sessionStart', source: 'system',
+                sourcePath: '/etc/codex/requirements.toml', isManaged: true, trustStatus: 'managed' },
+              { ...common, key: `workspace-${generation}`, eventName: 'stop', source: 'project',
+                sourcePath: `${host.directory}/.codex/hooks.json`, isManaged: false, trustStatus: 'trusted' },
+            ] }] };
+          },
+          notify: async () => {},
+          registerNotificationHandler: () => () => {},
+          registerRequestHandler: () => () => {},
+          onExit: () => () => {},
+          dispose: async () => {},
+        };
+        const core = createCodexAppServerRuntime({
+          happierSessionId: host.session.sessionId,
+          directory: host.directory,
+          host: { baseProcessEnv: {}, logger: { debug() {}, warn() {} }, createClient: async () => client },
+        });
+        const session = createCodexNativeAppServerSessionRuntime(core, host.session.sessionId);
+        await startCodexAppServerRuntime(core);
+        return createNativeAgentSessionInteractionOperations({
+          session,
+          sessionId: host.session.sessionId,
+          cwd: host.directory,
+          context: {
+            agent: { id: 'codex' },
+            session: { id: host.session.sessionId },
+            signal: new AbortController().signal,
+          } as AgentSessionRuntimeContext,
+          capabilities: { open: ['create'], delivery: ['newTurn'] },
+        });
+      },
+    });
+    const host = createHostFactoryParams();
+    const runtime = (await plan.config.createSessionRuntime!(host)).nativeRuntime!;
+    const handlers = new Map<string, RpcHandler>();
+    registerSessionControlHandlers({ registerHandler: (method, handler) => { handlers.set(method, handler); } }, {
+      sessionRuntimeControls: runtime.manageSessionHooks ? { manageSessionHooks: runtime.manageSessionHooks.bind(runtime) } : {},
+    });
+    const list = handlers.get(SESSION_RPC_METHODS.SESSION_MANAGED_HOOKS);
+    try {
+      await expect(list?.({ operation: 'list' })).resolves.toMatchObject({
+        ok: true, sessionId: host.session.sessionId, hooks: [
+          { id: 'managed-1', event: 'sessionStart', scope: 'managed', policyReadOnly: true },
+          { id: 'workspace-1', event: 'stop', scope: 'workspace', policyReadOnly: false },
+        ],
+      });
+      await runtime.resetOrDisposeRuntime('runtime_recovery', { kind: 'create' });
+      await expect(list?.({ operation: 'list' })).resolves.toMatchObject({
+        ok: true, hooks: [
+          { id: 'managed-2', scope: 'managed' },
+          { id: 'workspace-2', scope: 'workspace' },
+        ],
+      });
+    } finally { await runtime.resetOrDisposeRuntime(); }
+  });
+
   it('preserves native command classification across Session runtime replacement', async () => {
     let opens = 0;
     const plan = await createPublicPluginSessionRuntimePlan({

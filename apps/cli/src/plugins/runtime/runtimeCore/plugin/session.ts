@@ -375,6 +375,15 @@ function bindReplaceableNativeAgentSessionOperations(params: Readonly<{
                 return await currentOperations.controlNativeSubagent?.(...args) ?? { status: 'unsupported' as const };
             },
         } : {}),
+        ...(currentOperations.manageSessionHooks ? {
+            async manageSessionHooks(
+                ...args: Parameters<NonNullable<PluginRuntimeHookOperations['manageSessionHooks']>>
+            ): ReturnType<NonNullable<PluginRuntimeHookOperations['manageSessionHooks']>> {
+                if (runtimeClosed) return { ok: false, diagnostic: { code: 'session_unavailable', retryable: false } };
+                return await currentOperations.manageSessionHooks?.(...args)
+                    ?? { ok: false, diagnostic: { code: 'unsupported', retryable: false } };
+            },
+        } : {}),
         readSessionCompactionCapability: () => runtimeClosed
             ? null : currentOperations.readSessionCompactionCapability?.() ?? null,
         get compactContext() {
