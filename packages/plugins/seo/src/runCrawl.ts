@@ -2,7 +2,7 @@ import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-s
 import { defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
 import { createCrawlRecord, persistMachineCrawl } from './crawlRepository.js';
 import { createMachineCrawlLookup } from './crawlTransport.js';
-import { crawlSite } from './crawler.js';
+import type { crawlSite } from './crawler.js';
 import { openSeoDatabase } from './database.js';
 import { notifyCriticalRegression } from './history.js';
 import { integer, readHistoryPlacement, readSite, text, writeSiteHistory } from './sites.js';
@@ -35,6 +35,7 @@ export async function runCrawl(
     if (context.chosenMachine?.machineId !== site.homeMachineId) {
         throw new PluginError({ code: 'seo_history_machine_unavailable', details: { homeMachineId: site.homeMachineId } });
     }
+    const { crawlSite } = await import('./crawler.js');
     const db = await openSeoDatabase(context);
     const crawlId = globalThis.crypto.randomUUID();
     const startedAt = Date.now();

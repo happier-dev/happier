@@ -5,7 +5,7 @@ import { defineProtocolLiteral, defineProtocolObject, defineProtocolUnion } from
 import { publicCrawlConnection } from './crawlTransport.js';
 import { cwvInput, cwvTarget, cwvTargetFields, type CwvPeriod, type LabDiff, type LabHistory, type LabMetrics, type LabRun } from './cwvHistory.js';
 import { collectPages, insertSeoRows, openSeoDatabase, readJsonPage } from './database.js';
-import { evidence } from './html.js';
+import { evidence } from './pageEvidence.js';
 import { readLabDeploy } from './history.js';
 import { collectLocalLighthouse } from './localLighthouse.js';
 import { readSite, text, writeSiteHistory } from './sites.js';
