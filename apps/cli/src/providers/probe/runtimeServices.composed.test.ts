@@ -386,7 +386,7 @@ describe('runtime provider services', () => {
     await services.scheduleDemandRefresh(identity, 'picker_open');
   });
 
-  it('reports an Account-created empty Gateway as configuration requiring review and settles without endpoint requests', async () => {
+  it('reports an Account-enabled empty Gateway draft as configuration requiring review and settles without endpoint requests', async () => {
     const gatewayDefinition = ProviderContributionV1Schema.parse({ ...definition,
       catalog: { ...definition.catalog, sourceRegistryVersion: 'empty-gateway-test:v1' },
       connectedAccounts: [{ purpose: 'upstream', service: { pluginId: 'acme.accounts', localId: 'upstream' }, required: false }],
@@ -400,9 +400,13 @@ describe('runtime provider services', () => {
       readDefinitions: async () => [{ contributionKey, definition: gatewayDefinition, provenance: 'external' }],
       writeCatalog: async input => { catalog = input.catalog; return { status: 'updated' }; },
     });
+    // Enabled Create refuses an empty slot map; the reachable empty row is a saved draft enabled afterwards.
     expect(await execute(parseProviderActionRequestV1('providers.connections.create_contribution', {
       action: 'createContribution', connectionId, contributionKey, displayName: 'Empty Gateway', savedSecretId: null,
-      enable: true, deployment: { kind: 'managedLocal', purposeBindingDefaults: {} },
+      enable: false, deployment: { kind: 'managedLocal', purposeBindingDefaults: {} },
+    }), {})).toMatchObject({ ok: true });
+    expect(await execute(parseProviderActionRequestV1('providers.connections.enabled.set', {
+      action: 'setEnabled', connectionId, enabled: true, scope: 'account',
     }), {})).toMatchObject({ ok: true });
     const snapshot = providerSnapshot(composeProviderSettingsV1(catalog, {}));
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-empty-gateway-probe-'));
