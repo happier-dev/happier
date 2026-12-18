@@ -226,7 +226,7 @@ it.each([
       stored = ApprovalRequestV2Schema.parse(request);
       return { artifactId: 'provider-approval' };
     },
-    approvalsGet: async () => structuredClone(stored),
+    approvalsGet: async () => stored ? structuredClone(stored) : null,
     approvalsUpdate: async ({ request, expectedStatus }) => {
       if (!stored) throw new Error('Missing approval');
       const next = ApprovalRequestV2Schema.parse(request);
