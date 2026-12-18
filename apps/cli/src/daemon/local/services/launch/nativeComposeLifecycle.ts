@@ -59,7 +59,6 @@ import { assertServiceOutputRedactionForHost } from './serviceOutputRedaction';
 import type { AdmittedServiceExecContextV1, ServiceCommandV1 } from './serviceCommand';
 import type { HostDeploymentRuntimeProjectionV1 } from '@/deployments/secrets/deploymentExecEnvPort';
 import { createNativeRuntimeProjectionForHost, type NativeComposeTelemetryProjectionFact } from './candidateRuntimeProjection';
-import { readDeploymentSourceIdentityForHost } from '@/deployments/targets/ownServer/paths';
 import { admitNativeResticCommand, type NativeResticCommandInput } from './nativeResticCommand';
 import { RESTIC_RUNTIME_V1 } from '@happier-dev/deployments';
 import { createNativeComposeActivatedProject } from './nativeComposeActivatedProject';
@@ -403,74 +402,53 @@ export function readNativeComposeAccountingBatches(captures: readonly NativeComp
 }
 
 /** Docker 29.9 inspect arrays retain immutable IDs even after the Compose YAML is removed. */
+export function projectNativeComposeContainers(value: unknown, project?: string): readonly Container[] | null {
+    if (!Array.isArray(value)) return null;
+    const result: Container[] = [];
+    for (const item of value) {
+        if (!record(item) || typeof item.Id !== 'string' || !/^[a-f0-9]{64}$/u.test(item.Id)
+            || !record(item.Config) || !record(item.Config.Labels)
+            || typeof item.Config.Labels['com.docker.compose.project'] !== 'string'
+            || !item.Config.Labels['com.docker.compose.project']
+            || project !== undefined && item.Config.Labels['com.docker.compose.project'] !== project
+            || typeof item.Config.Labels['com.docker.compose.service'] !== 'string'
+            || !record(item.State) || typeof item.State.Status !== 'string'
+            || !record(item.NetworkSettings) || item.NetworkSettings.Ports !== null && !record(item.NetworkSettings.Ports)) return null;
+        if (item.State.Health !== undefined && (!record(item.State.Health) || typeof item.State.Health.Status !== 'string')) return null;
+        const policy = record(item.HostConfig) && record(item.HostConfig.RestartPolicy) ? item.HostConfig.RestartPolicy : undefined;
+        const startedAtMs = typeof item.State.StartedAt === 'string' ? Date.parse(item.State.StartedAt) : NaN;
+        const healthSince = record(item.State.Health) ? item.State.Health.Since : undefined;
+        const configurationMatches = typeof item.configurationMatches === 'boolean' ? item.configurationMatches : undefined;
+        const networkNames = record(item.NetworkSettings.Networks) ? Object.keys(item.NetworkSettings.Networks) : undefined;
+        const nativeImageId = typeof item.Image === 'string' && /^sha256:[a-f0-9]{64}$/u.test(item.Image) ? item.Image : undefined;
+        result.push({ ...(configurationMatches === undefined ? {} : { configurationMatches }), id: item.Id,
+            ...(item.configurationDetails ? { configurationDetails: item.configurationDetails as NonNullable<ProjectNativeRuntimeFacts['configurationDetails']>[number] } : {}),
+            composeProject: item.Config.Labels['com.docker.compose.project'], service: item.Config.Labels['com.docker.compose.service'], state: item.State.Status,
+            ...(Number.isSafeInteger(startedAtMs) && startedAtMs > 0 && item.State.Status === 'running' ? { startedAtMs } : {}),
+            ...(typeof healthSince === 'number' && Number.isSafeInteger(healthSince) && healthSince > 0 ? { healthSince } : {}),
+            ...(typeof item.Name === 'string' && item.Name.startsWith('/') && item.Name.length > 1
+                ? { containerName: nativeComposeContainerDnsName(item.Id, item.Name.slice(1)) } : {}),
+            ...(networkNames ? { networkNames } : {}),
+            ...(typeof item.Config.Labels['com.docker.compose.project.working_dir'] === 'string'
+                ? { workingDirectory: item.Config.Labels['com.docker.compose.project.working_dir'] } : {}),
+            ...(nativeImageId ? { nativeImageId } : {}),
+            ...(typeof item.State.Pid === 'number' && Number.isSafeInteger(item.State.Pid) && item.State.Pid > 0 ? { pid: item.State.Pid } : {}),
+            ...(typeof item.RestartCount === 'number' && Number.isSafeInteger(item.RestartCount) && item.RestartCount >= 0 ? { restartCount: item.RestartCount } : {}),
+            ...(policy && typeof policy.Name === 'string' ? { restartPolicy: { name: policy.Name,
+                ...(typeof policy.MaximumRetryCount === 'number' && Number.isSafeInteger(policy.MaximumRetryCount) && policy.MaximumRetryCount >= 0
+                    ? { maximumRetryCount: policy.MaximumRetryCount } : {}) } } : {}),
+            health: record(item.State.Health) ? String(item.State.Health.Status) : '', ports: item.NetworkSettings.Ports ?? {} });
+    }
+    return new Set(result.map(item => item.id)).size === result.length ? result : null;
+}
+
 function containers(stdout: string, project?: string): readonly Container[] | null {
     try {
-        const value: unknown = JSON.parse(stdout);
-        if (!Array.isArray(value)) return null;
-        const result: Container[] = [];
-        for (const item of value) {
-            if (!record(item) || typeof item.Id !== 'string' || !/^[a-f0-9]{64}$/u.test(item.Id)
-                || !record(item.Config) || !record(item.Config.Labels)
-                || typeof item.Config.Labels['com.docker.compose.project'] !== 'string'
-                || !item.Config.Labels['com.docker.compose.project']
-                || project !== undefined && item.Config.Labels['com.docker.compose.project'] !== project
-                || typeof item.Config.Labels['com.docker.compose.service'] !== 'string'
-                || !record(item.State) || typeof item.State.Status !== 'string'
-                || !record(item.NetworkSettings) || item.NetworkSettings.Ports !== null && !record(item.NetworkSettings.Ports)) return null;
-            if (item.State.Health !== undefined && (!record(item.State.Health) || typeof item.State.Health.Status !== 'string')) return null;
-            const policy = record(item.HostConfig) && record(item.HostConfig.RestartPolicy) ? item.HostConfig.RestartPolicy : undefined;
-            const startedAtMs = typeof item.State.StartedAt === 'string' ? Date.parse(item.State.StartedAt) : NaN;
-            const healthSince = record(item.State.Health) ? item.State.Health.Since : undefined;
-            const configurationMatches = typeof item.configurationMatches === 'boolean' ? item.configurationMatches : undefined;
-            const networkNames = record(item.NetworkSettings.Networks) ? Object.keys(item.NetworkSettings.Networks) : undefined;
-            const nativeImageId = typeof item.Image === 'string' && /^sha256:[a-f0-9]{64}$/u.test(item.Image) ? item.Image : undefined;
-            result.push({ ...(configurationMatches === undefined ? {} : { configurationMatches }), id: item.Id,
-                ...(item.configurationDetails ? { configurationDetails: item.configurationDetails as NonNullable<ProjectNativeRuntimeFacts['configurationDetails']>[number] } : {}),
-                composeProject: item.Config.Labels['com.docker.compose.project'], service: item.Config.Labels['com.docker.compose.service'], state: item.State.Status,
-                ...(Number.isSafeInteger(startedAtMs) && startedAtMs > 0 && item.State.Status === 'running' ? { startedAtMs } : {}),
-                ...(typeof healthSince === 'number' && Number.isSafeInteger(healthSince) && healthSince > 0 ? { healthSince } : {}),
-                ...(typeof item.Name === 'string' && item.Name.startsWith('/') && item.Name.length > 1
-                    ? { containerName: nativeComposeContainerDnsName(item.Id, item.Name.slice(1)) } : {}),
-                ...(networkNames ? { networkNames } : {}),
-                ...(typeof item.Config.Labels['com.docker.compose.project.working_dir'] === 'string'
-                    ? { workingDirectory: item.Config.Labels['com.docker.compose.project.working_dir'] } : {}),
-                ...(nativeImageId ? { nativeImageId } : {}),
-                ...(typeof item.State.Pid === 'number' && Number.isSafeInteger(item.State.Pid) && item.State.Pid > 0 ? { pid: item.State.Pid } : {}),
-                ...(typeof item.RestartCount === 'number' && Number.isSafeInteger(item.RestartCount) && item.RestartCount >= 0 ? { restartCount: item.RestartCount } : {}),
-                ...(policy && typeof policy.Name === 'string' ? { restartPolicy: { name: policy.Name,
-                    ...(typeof policy.MaximumRetryCount === 'number' && Number.isSafeInteger(policy.MaximumRetryCount) && policy.MaximumRetryCount >= 0
-                        ? { maximumRetryCount: policy.MaximumRetryCount } : {}) } } : {}),
-                health: record(item.State.Health) ? String(item.State.Health.Status) : '', ports: item.NetworkSettings.Ports ?? {} });
-        }
-        return new Set(result.map(item => item.id)).size === result.length ? result : null;
+        return projectNativeComposeContainers(JSON.parse(stdout), project);
     } catch (error) {
         logger.warnLocalFile('[Native Compose] Container parse failed', projectActionFailureCauseV1(error, 'native_compose.containers.parse', { allowUnknownErrorCode: false }));
         return null;
     }
-}
-
-/** Cold logs consume native routing labels, never source or control custody. */
-export function readNativeComposeLogTargetForHost(input: Readonly<{
-    stdout: string; deploymentRoot: string; environmentId: string; environmentInstanceId: string;
-    projectName: string; composeService: string; deploymentId?: string;
-}>): Readonly<{ environmentId: string; deploymentId: string; restorationForDeploymentId?: string;
-    sourcePath: string; project: string; containerIds: readonly string[] }> | null {
-    const rows = containers(input.stdout, input.projectName);
-    if (!rows) return null;
-    const selected = rows.flatMap(row => {
-        if (row.service !== input.composeService || !row.workingDirectory) return [];
-        const identity = readDeploymentSourceIdentityForHost({ deploymentRoot: input.deploymentRoot, sourcePath: row.workingDirectory });
-        return identity?.environmentInstanceId === input.environmentInstanceId
-            && (input.deploymentId === undefined || identity.deploymentId === input.deploymentId) ? [{ row, identity, sourcePath: row.workingDirectory }] : [];
-    });
-    const first = selected[0];
-    if (!first || selected.some(({ row, identity }) => row.composeProject !== first.row.composeProject
-        || identity.deploymentId !== first.identity.deploymentId
-        || identity.restorationForDeploymentId !== first.identity.restorationForDeploymentId)) return null;
-    return { environmentId: input.environmentId, deploymentId: first.identity.deploymentId,
-        ...(first.identity.restorationForDeploymentId ? { restorationForDeploymentId: first.identity.restorationForDeploymentId } : {}),
-        sourcePath: first.sourcePath,
-        project: first.row.composeProject, containerIds: selected.map(({ row }) => row.id) };
 }
 
 function endpoint(rows: readonly Container[]): string | null {

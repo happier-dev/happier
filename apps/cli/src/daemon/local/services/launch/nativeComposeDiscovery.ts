@@ -1,21 +1,47 @@
-import { readNativeComposeLogTargetForHost, type NativeComposeActivatedServiceFacts } from './nativeComposeLifecycle';
+import { projectNativeComposeContainers, type NativeComposeActivatedServiceFacts } from './nativeComposeLifecycle';
 import { projectNativeComposeReview } from '@/workspaces/projectSetup/nativeComposeReview';
 import { isNativeDefinitionRecord as record } from '@/workspaces/projectSetup/nativePackageScripts';
 import { readNativeComposePorts } from './nativeComposePorts';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readPrivateServiceContainerRelayHost } from '@/deployments/targets/ownServer/privateServiceContainerBridge';
 import { logger } from '@/ui/logger';
+import { readDeploymentSourceIdentityForHost } from '@/deployments/targets/ownServer/paths';
 
 type TelemetryRelayCandidate = Readonly<{ host: string; networkIds: readonly string[] }>;
 
-type ColdTarget = NonNullable<ReturnType<typeof readNativeComposeLogTargetForHost>> & Readonly<{
+type NativeComposeLogTarget = Readonly<{
+    environmentId: string; deploymentId: string; restorationForDeploymentId?: string;
+    sourcePath: string; project: string; containerIds: readonly string[];
+}>;
+
+/** Cold logs consume native routing labels, never source or control custody. */
+function readNativeComposeLogTargetForHost(rows: NonNullable<ReturnType<typeof projectNativeComposeContainers>>,
+    input: Readonly<{ deploymentRoot: string; environmentId: string; environmentInstanceId: string;
+        composeService: string; deploymentId?: string }>): NativeComposeLogTarget | null {
+    const selected = rows.flatMap(row => {
+        if (row.service !== input.composeService || !row.workingDirectory) return [];
+        const identity = readDeploymentSourceIdentityForHost({ deploymentRoot: input.deploymentRoot, sourcePath: row.workingDirectory });
+        return identity?.environmentInstanceId === input.environmentInstanceId
+            && (input.deploymentId === undefined || identity.deploymentId === input.deploymentId) ? [{ row, identity, sourcePath: row.workingDirectory }] : [];
+    });
+    const first = selected[0];
+    if (!first || selected.some(({ row, identity }) => row.composeProject !== first.row.composeProject
+        || identity.deploymentId !== first.identity.deploymentId
+        || identity.restorationForDeploymentId !== first.identity.restorationForDeploymentId)) return null;
+    return { environmentId: input.environmentId, deploymentId: first.identity.deploymentId,
+        ...(first.identity.restorationForDeploymentId ? { restorationForDeploymentId: first.identity.restorationForDeploymentId } : {}),
+        sourcePath: first.sourcePath,
+        project: first.row.composeProject, containerIds: selected.map(({ row }) => row.id) };
+}
+
+type ColdTarget = NativeComposeLogTarget & Readonly<{
     configuration: NativeComposeActivatedServiceFacts['configuration'] | undefined;
     telemetryRelayCandidates?: readonly TelemetryRelayCandidate[];
 }>;
 
 /** Native inspection supplies effective ports even when no activation render
  * survives. Never re-open runtime secrets or copy Config.Env/commands/paths. */
-function readColdConfiguration(rows: readonly unknown[], target: NonNullable<ReturnType<typeof readNativeComposeLogTargetForHost>>,
+function readColdConfiguration(rows: readonly unknown[], target: NativeComposeLogTarget,
     composeService: string): ColdTarget['configuration'] {
     const selected = rows.filter((row): row is Record<string, unknown> => record(row)
         && typeof row.Id === 'string' && target.containerIds.includes(row.Id));
@@ -103,8 +129,9 @@ export async function readColdNativeComposeTargetsForHost(input: Readonly<{
     }
     if (!Array.isArray(rows)) return null;
     const inspectedRows: readonly unknown[] = rows;
+    const containers = projectNativeComposeContainers(inspectedRows, input.projectName);
     const targets = input.composeServices.map(composeService => {
-        const target = readNativeComposeLogTargetForHost({ ...input, stdout: inspected.stdout, composeService });
+        const target = containers ? readNativeComposeLogTargetForHost(containers, { ...input, composeService }) : null;
         return target ? { ...target, configuration: readColdConfiguration(inspectedRows, target, composeService),
             ...(input.observeTelemetryRelay ? { telemetryRelayCandidates: readTelemetryRelayCandidates(inspectedRows, target.containerIds) } : {}),
         } : null;

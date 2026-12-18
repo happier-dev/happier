@@ -1,6 +1,7 @@
+import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { logger } from '@/ui/logger';
-import { createNativeComposeLifecycle, readNativeComposeLogTargetForHost } from './nativeComposeLifecycle';
+import { createNativeComposeLifecycle } from './nativeComposeLifecycle';
 import { readColdNativeComposeTargetsForHost } from './nativeComposeDiscovery';
 import { readNativeComposeEngine } from './nativeComposeEngine';
 import { createNativeComposeImageIdentity } from './nativeComposeImageIdentity';
@@ -66,13 +67,29 @@ describe('native Compose local failure diagnostics', () => {
         } finally { await runtime.dispose(); await fixture.dispose(); }
     });
 
+    it('decodes one inspection for all services while preserving each retained source', async () => {
+        const deploymentRoot = resolve('deployments');
+        const specs = Array.from({ length: 5 }, (_, index) => {
+            const deploymentId = `release-${index}`;
+            return { service: `service-${index}`, deploymentId, id: (index + 1).toString().repeat(64),
+                sourcePath: join(deploymentRoot, 'instance', 'releases', deploymentId) };
+        });
+        const inspection = JSON.stringify(specs.map(spec => ({ Id: spec.id, Config: { Labels: {
+            'com.docker.compose.project': 'project', 'com.docker.compose.service': spec.service,
+            'com.docker.compose.project.working_dir': spec.sourcePath,
+        } }, State: { Status: 'running' }, NetworkSettings: { Ports: {} } })));
+        const decode = vi.spyOn(JSON, 'parse');
+        const targets = await readColdNativeComposeTargetsForHost({ ...target, deploymentRoot,
+            composeServices: [...specs.map(spec => spec.service), 'retired'],
+            async run(args) { return { exitCode: 0, stdout: args[0] === 'ps' ? specs.map(spec => spec.id).join('\n') : inspection }; },
+        });
+        expect(targets).toEqual([...specs.map(spec => ({ environmentId: 'environment', deploymentId: spec.deploymentId,
+            sourcePath: spec.sourcePath, project: 'project', containerIds: [spec.id], configuration: undefined })), null]);
+        expect(decode.mock.calls.filter(([value]) => value === inspection)).toHaveLength(1);
+    });
+
     it('retains malformed cold inspection causes while keeping observation unavailable and output private', async () => {
         const diagnostic = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
-        expect(readNativeComposeLogTargetForHost({ ...target, stdout: malformed })).toBeNull();
-        expect(diagnostic).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
-            phase: 'native_compose.containers.parse', errorClass: 'SyntaxError', errorCode: null, httpStatus: null,
-        }));
-        diagnostic.mockClear();
         expect(await readColdNativeComposeTargetsForHost({ ...target, composeServices: ['web'],
             async run(args) { return { exitCode: 0, stdout: args[0] === 'ps' ? 'a'.repeat(64) : malformed }; } })).toBeNull();
         expect(diagnostic).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
