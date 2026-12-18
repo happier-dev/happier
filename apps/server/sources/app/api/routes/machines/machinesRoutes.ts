@@ -856,6 +856,7 @@ export function machinesRoutes(app: Fastify) {
             managedEnrollment,
             ...(restricted ? { restrictedMachine: restricted, installationDataEncryptionKey } : {}),
             legacySignIn: request.authLegacySignIn,
+            legacyPairingId: request.authLegacySignIn ? terminalCredential?.signInId : undefined,
             tokenEpoch: request.authTokenEpoch,
             currentSignInId: request.authSignInId,
             signInId: pendingManagedEnrollment ? pendingManagedSignInId
@@ -888,7 +889,8 @@ export function machinesRoutes(app: Fastify) {
             }
             const wantsInstallationUpdate = Object.keys(installationIdentityUpdate.data).length > 0;
             const wantsAutomaticReplacement = Boolean(verifiedInstallationIdentity?.replacesMachineId);
-            const wantsCredentialBinding = rePairSignIn || Boolean(readMachineRegistrationCredentialToBind(machine, registrationCredential));
+            const wantsCredentialBinding = rePairSignIn || Boolean(registrationCredential.legacyPairingId)
+                || Boolean(readMachineRegistrationCredentialToBind(machine, registrationCredential));
 
             if (
                 !wantsInstallationUpdate

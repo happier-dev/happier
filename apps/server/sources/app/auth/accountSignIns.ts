@@ -214,3 +214,56 @@ export async function recordAccountSignInLastSeen(input: Readonly<{
         data: { lastSeenAt: now, ...(labelChanged ? { label: input.label } : {}) },
     });
 }
+
+
+/** The signed 0.2 pairing selector, not a 0.3 sign-in id. */
+export function readLegacyPairingId(extras: unknown): string | undefined {
+    if (typeof extras !== "object" || extras === null || !("session" in extras)) return undefined;
+    return typeof extras.session === "string" && extras.session.length > 0 ? extras.session : undefined;
+}
+
+export async function isLegacyPairingCurrent(reader: Pick<Tx, "$queryRaw">, accountId: string, id: string): Promise<boolean> {
+    const { sql, identifier } = accountSignInSql();
+    const ended = await reader.$queryRaw<unknown[]>(sql`
+        SELECT ${identifier("machineId")} FROM ${identifier("TerminalSignInMachine")}
+        WHERE ${identifier("accountId")} = ${accountId} AND ${identifier("terminalSignInId")} = ${id}
+            AND ${identifier("endedAt")} IS NOT NULL
+        LIMIT 1
+    `);
+    return ended.length === 0;
+}
+
+/** Called only after Machine ownership/installation admission. An ended link is never revived. */
+export async function linkLegacyPairingToMachineInTx(tx: Tx, input: Readonly<{
+    accountId: string; machineId: string; pairingId: string;
+}>): Promise<boolean> {
+    if (!await isLegacyPairingCurrent(tx, input.accountId, input.pairingId)) return false;
+    const machine = await tx.machine.findFirst({ where: { accountId: input.accountId, id: input.machineId, revokedAt: null }, select: { id: true } });
+    if (!machine) return false;
+    const key = { accountId: input.accountId, machineId: input.machineId, terminalSignInId: input.pairingId };
+    await tx.terminalSignInMachine.upsert({ where: { accountId_terminalSignInId_machineId: key }, create: key, update: {} });
+    return true;
+}
+
+/** Only an installation-proved replacement may keep a shared pairing alive. */
+export async function revokeLegacyMachinePairingsInTx(tx: Tx, accountId: string, machine: Readonly<{
+    id: string; replacedByMachineId: string | null; replacementSource: string | null;
+}>): Promise<void> {
+    const links = await tx.terminalSignInMachine.findMany({ where: { accountId, machineId: machine.id }, select: { terminalSignInId: true } });
+    const ids = links.map(link => link.terminalSignInId).filter(id => id.length > 0);
+    if (ids.length === 0) return;
+    const replacement = machine.replacementSource === "automatic" && machine.replacedByMachineId
+        ? await tx.machine.findFirst({ where: { accountId, id: machine.replacedByMachineId, revokedAt: null }, select: { id: true } }) : null;
+    const retained = replacement ? await tx.terminalSignInMachine.findMany({
+        where: { accountId, machineId: replacement.id, terminalSignInId: { in: ids }, endedAt: null }, select: { terminalSignInId: true },
+    }) : [];
+    const kept = new Set(retained.map(link => link.terminalSignInId));
+    const ending = ids.filter(id => !kept.has(id));
+    if (ending.length === 0) return;
+    await tx.terminalSignInMachine.updateMany({ where: { accountId, machineId: machine.id, terminalSignInId: { in: ending }, endedAt: null }, data: { endedAt: new Date() } });
+    for (const id of ending) await revokeAccountSignInInTx(tx, accountId, id);
+    afterTx(tx, async () => {
+        const { eventRouter } = await import("@/app/events/eventRouter");
+        for (const id of ending) eventRouter.disconnectSignInSockets(accountId, id);
+    });
+}

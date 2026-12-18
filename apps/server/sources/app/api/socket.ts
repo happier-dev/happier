@@ -1,5 +1,6 @@
+import { inTx } from "@/storage/inTx";
 import { publishAccountEncryptionCurrentnessToSocket } from '@/app/encryption/accountEncryptionCurrentness';
-import { recordAccountSignInLastSeen } from "@/app/auth/accountSignIns";
+import { linkLegacyPairingToMachineInTx, readLegacyPairingId, recordAccountSignInLastSeen } from "@/app/auth/accountSignIns";
 import { sanitizeDeviceLabel } from '@happier-dev/protocol/auth/deviceLabel';
 import { SOCKET_PING_INTERVAL_MS, SOCKET_PING_TIMEOUT_MS } from '@happier-dev/protocol/actions/externalActionLimits';
 import { onShutdown } from "@/utils/process/shutdown";
@@ -735,6 +736,13 @@ export function startSocket(app: Fastify, options: Readonly<{
                     await releaseMachineOwnershipIfClaimed();
                     log({ module: 'websocket', event: 'machine_socket_rejected', machineId: admittedMachineId,
                         reason: 'ownership_capability_withdrawal' }, 'Machine socket admission refused');
+                    return rejectHandshake({ statusCode: 403, error: 'invalid-machine' });
+                }
+                const pairingId = verified.legacySignIn ? readLegacyPairingId(verified.extras) : undefined;
+                if (pairingId && !await inTx(tx => linkLegacyPairingToMachineInTx(tx, {
+                    accountId: verified.userId, machineId: admittedMachineId, pairingId,
+                }))) {
+                    await releaseMachineOwnershipIfClaimed();
                     return rejectHandshake({ statusCode: 403, error: 'invalid-machine' });
                 }
                 observeHandshakeStage("ok");

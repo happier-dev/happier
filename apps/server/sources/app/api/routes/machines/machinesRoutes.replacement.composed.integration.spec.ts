@@ -92,6 +92,23 @@ describe("machinesRoutes machine replacement", () => {
         });
     }
 
+    it.each(["POST", "DELETE"] as const)("requires a non-Machine present user for %s replacement", async method => {
+        const token = await signedCredential("account");
+        const sid = (await auth.verifyToken(token))?.signIn?.id;
+        if (!sid) throw new Error("Missing recorded sign-in");
+        await db.machine.update({ where: { id: "m1" }, data: { signInId: sid } });
+        const before = await db.machine.findUniqueOrThrow({ where: { id: "m1" } });
+        await withAuthenticatedTestApp(machinesRoutes, async app => {
+            const response = await app.inject({ method, url: "/v1/machines/m1/replacement",
+                headers: { authorization: `Bearer ${token}` },
+                ...(method === "POST" ? { payload: { replacementMachineId: "m2" } } : {}),
+            });
+            expect(response.statusCode, response.body).toBe(403);
+            expect(response.json()).toEqual({ error: "present_user_required" });
+            expect(await db.machine.findUniqueOrThrow({ where: { id: "m1" } })).toEqual(before);
+        }, { authentication: "real" });
+    });
+
     it("carries the registering terminal credential across automatic replacement and signs it out on removal", async () => {
         const terminal = await signedCredential("terminal", { session: randomUUID() });
         const signInId = (await auth.verifyToken(terminal))?.signIn?.id;

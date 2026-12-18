@@ -1,3 +1,4 @@
+import { requireNonMachinePresentUserSignIn, PresentUserRequiredResponseSchema } from "@/app/api/utils/requirePresentUser";
 import { decodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
 import { applyMachineReplacement, clearMachineReplacement, MachineReplacementWriteConflictError } from "@/app/machines/applyMachineReplacement";
 import { readRestoredMachineRunLifecycleCandidateAutomationIds } from '@/app/automations/automationRunLifecycleAdmission';
@@ -29,8 +30,9 @@ const MACHINE_REPLACEMENT_PRECHECK_SELECT = {
 
 export function registerMachineReplacementRoutes(app: Fastify): void {
     app.post('/v1/machines/:oldMachineId/replacement', {
-        preHandler: app.authenticate,
+        preHandler: [app.authenticate, requireNonMachinePresentUserSignIn],
         schema: {
+            response: { 403: PresentUserRequiredResponseSchema },
             params: z.object({
                 oldMachineId: z.string(),
             }),
@@ -128,8 +130,9 @@ export function registerMachineReplacementRoutes(app: Fastify): void {
     });
 
     app.delete('/v1/machines/:oldMachineId/replacement', {
-        preHandler: app.authenticate,
+        preHandler: [app.authenticate, requireNonMachinePresentUserSignIn],
         schema: {
+            response: { 403: PresentUserRequiredResponseSchema },
             params: z.object({
                 oldMachineId: z.string(),
             }),

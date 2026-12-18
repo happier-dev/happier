@@ -71,7 +71,7 @@ function parseBearerTokenFromRequest(request: ApiRateLimitRequest): string | nul
 
 export function createApiRateLimitKeyGenerator(
     env: Record<string, string | undefined> = {},
-    opts?: Readonly<{ strategy?: ApiRateLimitKeyStrategy; scope?: "route" | "global" }>,
+    opts?: Readonly<{ strategy?: ApiRateLimitKeyStrategy; scope?: "route" | "global"; perSignIn?: boolean }>,
 ): (request: ApiRateLimitRequest) => Promise<string> {
     const strategy =
         opts?.strategy ??
@@ -102,7 +102,9 @@ export function createApiRateLimitKeyGenerator(
             if (typeof userId === "string") {
                 const trimmed = userId.trim();
                 if (trimmed.length > 0 && trimmed.length <= API_RATE_LIMIT_MAX_USER_ID_LENGTH) {
-                    return `uid:${trimmed}`;
+                    const signInId = verified?.signIn?.id ?? verified?.terminalCredential?.signInId;
+                    return `uid:${trimmed}` + (opts?.perSignIn
+                        ? `${signInId ? `:s:${signInId}` : ""}${verified?.tokenEpoch !== undefined ? `:e:${verified.tokenEpoch}` : ""}` : "");
                 }
             }
         } catch {

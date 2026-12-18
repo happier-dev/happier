@@ -65,7 +65,13 @@ export function registerAccountSignInRoutes(app: Fastify): void {
     });
 
     app.post(ACCOUNT_SIGN_INS_REVOKE_LEGACY_HTTP_PATH_V1, {
-        preHandler: revokeOtherSignIns,
+        preHandler: [
+            ...preHandler,
+            async (request, reply) => {
+                if (!request.authSignInId) return reply.code(403).send({ error: "recorded_sign_in_required" });
+            },
+            requireNonMachinePresentUserSignIn,
+        ],
         schema: {
             body: RevokeLegacyAccountSignInsInputSchema,
             response: {

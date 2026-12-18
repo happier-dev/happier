@@ -2,10 +2,10 @@ import { isOriginalAccountSessionSpawnCustodyV1, isOriginalSessionInputExternalA
 import { ManagedTerminalEnrollmentScopeSchema, pendingManagedTerminalEnrollmentIsCurrentInTx,
     type ManagedTerminalEnrollmentScope } from "./managedTerminalEnrollment";
 import { matchesWorkflowRequesterConfirmationInputV1 } from '@happier-dev/protocol/workflows/actionsV1';
-import { CREDENTIAL_LAST_USED_UPDATE_INTERVAL_MS, createAccountSignInInTx, hasVerifiedMachineBinding, readSignedAccountSignIn, retireSignInBoundStateInTx } from "./accountSignIns";
+import { CREDENTIAL_LAST_USED_UPDATE_INTERVAL_MS, createAccountSignInInTx, hasVerifiedMachineBinding, readSignedAccountSignIn, retireSignInBoundStateInTx, revokeAccountSignInInTx, readLegacyPairingId, isLegacyPairingCurrent } from "./accountSignIns";
 import type { MachineDrivePolicy } from "@/app/machines/machineDriveReach";
 import { isSignedCredentialAccountCurrent, isSignedCredentialRecordCurrent } from "./signedCredentialCurrentness";
-import { issueRefreshCredentialInTx, type RefreshCredentialMintContext } from './refreshCredentials';
+import { RefreshCredentialBootstrapRefusedError, issueRefreshCredentialInTx, type RefreshCredentialMintContext } from './refreshCredentials';
 import * as privacyKit from "privacy-kit";
 import { decodeProtectedHeader } from 'jose';
 import { createServerAuthPurposeKeyReader, readLegacyServerMasterSecret, readServerKeyrings } from '@/modules/serverKeyring';
@@ -53,7 +53,8 @@ import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity
 import { assertAccountActive } from "./accountStatus";
 import { admitExternalActionBrowserSessionInTx } from './externalActionBrowserAdmission';
 import { isActiveHomeAccountStatus } from '@happier-dev/protocol/home/governance';
-import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
+import { afterTx, inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
+import { eventRouter } from "@/app/events/eventRouter";
 import { MACHINE_PRESET_PREPARE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
 import { isMachinePresetFiniteOperationActionIdV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionIdsV1';
 import { log, warn } from "@/utils/logging/log";
@@ -1703,8 +1704,18 @@ class AuthModule {
         extras: unknown | undefined,
         options: CreateTokenOptions,
     ): Promise<Readonly<{ token: string; refreshCredential: string }>> {
+        const pairingId = typeof options.signIn === "object" && "replaces" in options.signIn
+            && !options.signIn.replaces.signInId ? readLegacyPairingId(extras) : undefined;
+        if (pairingId && !await isLegacyPairingCurrent(tx, userId, pairingId)) throw new RefreshCredentialBootstrapRefusedError();
         const issued = await this.createTokenInternalInTx(tx, userId, extras, options, 24 * 60 * 60);
         if (!issued.signInId) throw new AccountSignInMissingError();
+        if (pairingId) {
+            const links = await tx.terminalSignInMachine.findMany({ where: { accountId: userId, terminalSignInId: pairingId, endedAt: null }, select: { machineId: true } });
+            for (const { machineId } of links) {
+                const key = { accountId: userId, terminalSignInId: issued.signInId, machineId };
+                await tx.terminalSignInMachine.upsert({ where: { accountId_terminalSignInId_machineId: key }, create: key, update: {} });
+            }
+        }
         return { token: issued.token, refreshCredential: await issueRefreshCredentialInTx(tx, issued.signInId, issued.refreshContext) };
     }
 
@@ -1718,7 +1729,7 @@ class AuthModule {
             || credential.terminalCredential?.machineId || credential.predecessorMachine
             || !credential.legacySignIn || credential.tokenEpoch === undefined) return null;
         const current = await this.isSignedCredentialCurrent(tx, {
-            accountId: credential.userId, tokenEpoch: credential.tokenEpoch, legacySignIn: true, predecessorMachine: scope,
+            accountId: credential.userId, tokenEpoch: credential.tokenEpoch, legacySignIn: true, predecessorMachine: scope, terminal: { extras: credential.extras },
         });
         if (!current) return null;
         return await this.tokens.generator.new({
@@ -1729,6 +1740,7 @@ class AuthModule {
                 }),
                 tokenEpoch: credential.tokenEpoch,
                 predecessorMachine: scope,
+                ...(readLegacyPairingId(credential.extras) ? { session: readLegacyPairingId(credential.extras) } : {}),
             },
         });
     }
@@ -2503,13 +2515,15 @@ class AuthModule {
             select: { tokenEpoch: true, status: true, legacySignInsRevoked: true },
         });
         if (!isSignedCredentialRecordCurrent({ tokenEpoch, signInId, expectedAccountMode, legacySignIn }, account)) return null;
+        const pairingId = legacySignIn && terminal ? readLegacyPairingId(terminal.extras) : undefined;
+        if (pairingId && !await isLegacyPairingCurrent(reader, accountId, pairingId)) return null;
         const legacyScope = legacySignIn ? { legacySignIn: true as const } : {};
         if (predecessorMachine) {
             if (!legacySignIn || signInId) return null;
             const { readMachinePredecessorInstallationInTx } = await import("@/app/machines/machinePredecessorInstallations");
             const installation = await readMachinePredecessorInstallationInTx(reader, accountId, predecessorMachine.machineId);
             return installation?.installationId === predecessorMachine.installationId
-                ? { ...legacyScope, predecessorMachine } : null;
+                ? { ...legacyScope, predecessorMachine, ...(pairingId ? { terminalCredential: { signInId: pairingId, pendingDeploymentAppEnrollment: false } } : {}) } : null;
         }
         const signIn = joined?.signIn;
         if (terminal && (!signIn || Object.hasOwn(this.asTokenExtras(terminal.extras) ?? {}, "deploymentAppEnrollment"))) {
@@ -2600,6 +2614,9 @@ class AuthModule {
                 where: { id: accountId, legacySignInsRevoked: false },
                 data: { legacySignInsRevoked: true },
             });
+            const upgraded = await tx.accountSignIn.findMany({ where: { accountId, method: "upgraded", id: { not: currentSignInId } }, select: { id: true } });
+            for (const { id } of upgraded) await revokeAccountSignInInTx(tx, accountId, id);
+            afterTx(tx, () => { for (const { id } of upgraded) eventRouter.disconnectSignInSockets(accountId, id); });
             if (retired.count) {
                 await retireSignInBoundStateInTx(tx, accountId, "legacy");
                 await completeAccountContentRootUpgradeInTx(tx, accountId);

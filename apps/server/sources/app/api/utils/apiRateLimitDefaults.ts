@@ -14,7 +14,7 @@ export type ApiRateLimitDefaults = Readonly<{
     /**
      * How to key the rate limit. Defaults to `user` (verified user id with IP fallback).
      */
-    keyMode?: "user" | "ip";
+    keyMode?: "user" | "ip" | "sign-in";
 }>;
 
 export const API_HOT_ENDPOINT_RATE_LIMIT_DEFAULTS = {
@@ -52,6 +52,7 @@ export const API_HOT_ENDPOINT_RATE_LIMIT_DEFAULTS = {
     "diagnostics.bugReportSnapshot": { defaultMax: 30, defaultWindow: "1 minute", keyMode: "user" },
     "voice.token": { defaultMax: 10, defaultWindow: "1 minute", keyMode: "user" },
     "voice.sessionComplete": { defaultMax: 60, defaultWindow: "1 minute", keyMode: "user" },
+    "auth.signOutEverywhere": { defaultMax: 10, defaultWindow: "1 minute", keyMode: "sign-in" },
     "auth.pairing.start": { defaultMax: 60, defaultWindow: "1 minute", keyMode: "user" },
     "auth.pairing.status": { defaultMax: 240, defaultWindow: "1 minute", keyMode: "user" },
     "auth.pairing.consume": { defaultMax: 60, defaultWindow: "1 minute", keyMode: "user" },
@@ -237,7 +238,7 @@ export const API_ROUTE_RATE_LIMIT_SERVER_CONFIG: readonly ServerConfigEntry[] = 
                 type: "int",
                 default: defaults.defaultMax,
                 bounds: { min: 0 },
-                description: `Requests allowed per window on \`${id}\` (keyed by ${defaults.keyMode === "ip" ? "IP" : "user, else IP"}); 0 turns it off.`,
+                description: `Requests allowed per window on \`${id}\` (keyed by ${defaults.keyMode === "ip" ? "IP" : defaults.keyMode === "sign-in" ? "sign-in and epoch, else IP" : "user, else IP"}); 0 turns it off.`,
             },
             {
                 ...shared,

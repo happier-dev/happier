@@ -1,6 +1,6 @@
 import { auth } from "@/app/auth/auth";
 import { deleteMachineSessionSecretGrantsInTx } from "@/app/session/secretGrants/sessionSecretGrants";
-import { revokeAccountSignInInTx } from "@/app/auth/accountSignIns";
+import { linkLegacyPairingToMachineInTx, revokeLegacyMachinePairingsInTx, revokeAccountSignInInTx } from "@/app/auth/accountSignIns";
 import { decodeMachineStoredContent, encodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
 import { removeAutomationMachineAssignmentsTx } from "@/app/automations/automationMachineAssignmentRemoval";
 import { type MachineKind, isPersistentMachine } from '@happier-dev/protocol/machines/machineKind';
@@ -149,6 +149,7 @@ export type MachineRegistrationCredential = Readonly<{
     legacySignIn?: true;
     tokenEpoch?: number;
     currentSignInId?: string;
+    legacyPairingId?: string;
     managedEnrollment?: MachineEnrollmentCorrelationV1;
     signInId?: string;
     rePairInstallation?: VerifiedMachineInstallationIdentity;
@@ -233,6 +234,10 @@ export async function bindMachineRegistrationCredentialInTx(
     machine: MachineTerminalBinding,
     credential: MachineRegistrationCredential,
 ): Promise<void> {
+    if (credential.legacySignIn && credential.legacyPairingId
+        && !await linkLegacyPairingToMachineInTx(tx, { accountId: machine.accountId, machineId: machine.id, pairingId: credential.legacyPairingId })) {
+        throw new MachineRegistrationReplacementError(403, MACHINE_REGISTRATION_SIGN_IN_REQUIRED);
+    }
     const explicitlyRePairing = credential.rePairInstallation;
     const signInId = explicitlyRePairing ? credential.signInId : readMachineRegistrationCredentialToBind(machine, credential);
     const previousSignInId = machine.signInId;
@@ -540,6 +545,7 @@ export async function revokeMachineInTx(
         },
     });
 
+    await revokeLegacyMachinePairingsInTx(tx, params.accountId, updated);
     if (updated.signInId) await revokeAccountSignInInTx(tx, params.accountId, updated.signInId);
     if (withdrawsContentReader) await completeAccountContentRootUpgradeInTx(tx, params.accountId);
     await invalidateManagedWakeControllerInTx(tx, updated.id);

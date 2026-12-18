@@ -99,6 +99,19 @@ describe("Machine installation registration at the 0.3 cutover", () => {
         return { account, legacyBearer, register, id, installation, proposal, storePredecessor };
     }
 
+    it("links an admitted predecessor registration so Remove ends its pairing", async () => {
+        const f = await fixture();
+        await f.storePredecessor(f.installation.publicKey);
+        const registered = await f.register(f.legacyBearer, f.proposal());
+        expect(registered.statusCode, registered.body).toBe(200);
+        expect(await auth.verifyTokenForRoute(f.legacyBearer)).not.toBeNull();
+        const person = await auth.createToken(f.account.id, undefined, { signIn: "new", kind: "account", authority: "present_user" });
+        const removed = await app.inject({ method: "POST", url: `/v1/machines/${f.id}/revoke`, headers: { authorization: `Bearer ${person}` } });
+        expect(removed.statusCode, removed.body).toBe(200);
+        expect(await auth.verifyTokenForRoute(f.legacyBearer)).toBeNull();
+        expect(await auth.verifyTokenForRoute(person)).not.toBeNull();
+    });
+
     it("projects the persisted Access class through opted-in Machine readers", async () => {
         const f = await fixture();
         await f.storePredecessor(f.installation.publicKey);

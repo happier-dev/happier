@@ -7,6 +7,10 @@ import { createPersistentTokenGenerator } from "privacy-kit";
 import { startSocket } from "@/app/api/socket";
 import type { Fastify as AppFastify } from "@/app/api/types";
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
+import { RefreshCredentialBootstrapRefusedError } from "@/app/auth/refreshCredentials";
+import { inTx } from "@/storage/inTx";
+import { revokeMachineInTx } from "@/app/machines/machineMutations";
+import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import { auth } from "@/app/auth/auth";
 import { db } from "@/storage/db";
 import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
@@ -63,7 +67,7 @@ it("groups pre-update sign-ins and withdraws their access while keeping the curr
         ...createAccountServerActionDeps({ token: current, serverHttpBaseUrl, serverId: "legacy-sign-ins-test" }),
         actionAutomations: createEmptyActionAutomationPort(account.id),
     });
-    const context = { surface: "agent", authority: "account_automation", runtimeAccountId: account.id } as const;
+    const context = { surface: "cli", authority: "present_user", runtimeAccountId: account.id } as const;
 
     const request = (token: string, url: string) => app.inject({
         method: "POST",
@@ -113,4 +117,93 @@ it("groups pre-update sign-ins and withdraws their access while keeping the curr
         legacySocket.disconnect();
         await app.close();
     }
+});
+
+
+it("ends a carried-over pairing and its upgraded sign-in when its Machine is removed", async () => {
+    const account = await db.account.create({ data: { encryptionMode: "plain" } });
+    const machine = await db.machine.create({ data: { id: "machine-carried", accountId: account.id, metadata: "{}" } });
+    // Seed the released 0.2 storage boundary, including on the pre-port RED tree.
+    await db.$executeRawUnsafe('CREATE TABLE IF NOT EXISTS "TerminalSignInMachine" ("accountId" TEXT NOT NULL, "terminalSignInId" TEXT NOT NULL, "machineId" TEXT NOT NULL, "endedAt" DATETIME, "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY ("accountId", "terminalSignInId", "machineId"))');
+    await db.$executeRawUnsafe('INSERT INTO "TerminalSignInMachine" ("accountId", "terminalSignInId", "machineId") VALUES (?, ?, ?)', account.id, "carried-pairing", machine.id);
+    const generator = await createPersistentTokenGenerator({ service: "handy", seed: process.env.HANDY_MASTER_SECRET! });
+    const token = await generator.new({ user: account.id, extras: { session: "carried-pairing" } });
+    const other = await generator.new({ user: account.id, extras: { session: "other-pairing" } });
+    expect(await auth.verifyTokenForRoute(token)).not.toBeNull();
+    const app = Fastify().withTypeProvider<ZodTypeProvider>() as unknown as AppFastify;
+    app.setValidatorCompiler(validatorCompiler);
+    app.setSerializerCompiler(serializerCompiler);
+    enableAuthentication(app);
+    authRoutes(app);
+    try {
+        const upgraded = await app.inject({ method: "POST", url: "/v1/auth/refresh/bootstrap", headers: { authorization: `Bearer ${token}` } });
+        expect(upgraded.statusCode, upgraded.body).toBe(200);
+        expect(await auth.verifyTokenForRoute(upgraded.json().token)).not.toBeNull();
+        expect(await inTx(tx => revokeMachineInTx(tx, { accountId: account.id, machineId: machine.id }))).toMatchObject({ ok: true });
+        expect(await auth.verifyTokenForRoute(token)).toBeNull();
+        expect(await auth.verifyTokenForRoute(upgraded.json().token)).toBeNull();
+        expect(await auth.verifyTokenForRoute(other)).not.toBeNull();
+        // The mint transaction must also refuse a bearer verified before Remove.
+        await expect(inTx(tx => auth.createRefreshableTokenInTx(tx, account.id, { session: "carried-pairing" }, {
+            kind: "terminal", authority: "account_automation", signIn: { replaces: { tokenEpoch: 0 } },
+        }))).rejects.toBeInstanceOf(RefreshCredentialBootstrapRefusedError);
+        const retry = await app.inject({ method: "POST", url: "/v1/auth/refresh/bootstrap", headers: { authorization: `Bearer ${token}` } });
+        expect(retry.statusCode).toBe(401);
+        expect(retry.json()).toEqual({ error: "invalid_refresh_credential" });
+    } finally { await app.close(); }
+});
+
+it.each(["manual", "automatic"])("keeps a carried-over pairing only for an automatic replacement (%s)", async source => {
+    const account = await db.account.create({ data: { encryptionMode: "plain" } });
+    const replacement = await db.machine.create({ data: { id: `machine-replacement-${source}`, accountId: account.id, metadata: "{}" } });
+    const old = await db.machine.create({ data: { id: `machine-old-${source}`, accountId: account.id, metadata: "{}", replacedByMachineId: replacement.id, replacementSource: source } });
+    await db.$executeRawUnsafe('CREATE TABLE IF NOT EXISTS "TerminalSignInMachine" ("accountId" TEXT NOT NULL, "terminalSignInId" TEXT NOT NULL, "machineId" TEXT NOT NULL, "endedAt" DATETIME, "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY ("accountId", "terminalSignInId", "machineId"))');
+    for (const id of [old.id, replacement.id]) await db.$executeRawUnsafe('INSERT INTO "TerminalSignInMachine" ("accountId", "terminalSignInId", "machineId") VALUES (?, ?, ?)', account.id, "replacement-pairing", id);
+    const generator = await createPersistentTokenGenerator({ service: "handy", seed: process.env.HANDY_MASTER_SECRET! });
+    const token = await generator.new({ user: account.id, extras: { session: "replacement-pairing" } });
+    expect(await auth.verifyTokenForRoute(token)).not.toBeNull();
+    await inTx(tx => revokeMachineInTx(tx, { accountId: account.id, machineId: old.id }));
+    if (source === "automatic") expect(await auth.verifyTokenForRoute(token)).not.toBeNull();
+    else expect(await auth.verifyTokenForRoute(token)).toBeNull();
+});
+
+it("isolates Sign out everywhere budgets while ordinary routes retain the Account budget", async () => {
+    const account = await db.account.create({ data: { encryptionMode: "plain" } });
+    const first = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user", signIn: { replaces: { tokenEpoch: 0 } } });
+    const second = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user", signIn: { replaces: { tokenEpoch: 0 } } });
+    const env = { HAPPIER_API_RATE_LIMITS_ENABLED: "1" };
+    // Use the existing catalog boundary so this also detects missing route policy.
+    const ordinary = resolveApiHotEndpointRateLimit(env, "machines");
+    const signOut = resolveApiHotEndpointRateLimit(env, "auth.signOutEverywhere" as Parameters<typeof resolveApiHotEndpointRateLimit>[1]);
+    expect(signOut).not.toBe(false);
+    if (!ordinary || !signOut || !ordinary.keyGenerator || !signOut.keyGenerator) throw new Error("Missing rate-limit policy");
+    const request = (token: string) => ({ ip: "192.0.2.1", headers: { authorization: `Bearer ${token}` } });
+    expect(await ordinary.keyGenerator(request(first))).toBe(await ordinary.keyGenerator(request(second)));
+    const before = await signOut.keyGenerator(request(first));
+    expect(before).not.toBe(await signOut.keyGenerator(request(second)));
+    const generator = await createPersistentTokenGenerator({ service: "handy", seed: process.env.HANDY_MASTER_SECRET! });
+    const paired = await generator.new({ user: account.id, extras: { session: "rate-pairing-a", tokenEpoch: 0 } });
+    const sibling = await generator.new({ user: account.id, extras: { session: "rate-pairing-b", tokenEpoch: 0 } });
+    const pairingKey = await signOut.keyGenerator(request(paired));
+    expect(pairingKey).not.toBe(await signOut.keyGenerator(request(sibling)));
+    expect(await ordinary.keyGenerator(request(paired))).toBe(await ordinary.keyGenerator(request(sibling)));
+    // Keep the pairing selector identical so omitting the epoch cannot pass.
+    await db.account.update({ where: { id: account.id }, data: { tokenEpoch: 1 } });
+    const renewed = await generator.new({ user: account.id, extras: { session: "rate-pairing-a", tokenEpoch: 1 } });
+    expect(await auth.verifyTokenForRoute(renewed)).not.toBeNull();
+    expect(pairingKey).not.toBe(await signOut.keyGenerator(request(renewed)));
+});
+
+
+it("withdraws earlier Upgraded devices while keeping the upgraded device in hand", async () => {
+    const account = await db.account.create({ data: { encryptionMode: "plain" } });
+    const options = { kind: "account", authority: "present_user", signIn: { replaces: { tokenEpoch: 0 } } } as const;
+    const current = await auth.createToken(account.id, undefined, options);
+    const earlier = await auth.createToken(account.id, undefined, options);
+    const sid = (await auth.verifyToken(current))?.signIn?.id;
+    if (!sid) throw new Error("Missing upgraded sign-in");
+    expect(await auth.verifyToken(earlier)).not.toBeNull();
+    expect(await auth.signOutLegacySignIns(account.id, sid)).toBe(true);
+    expect(await auth.verifyToken(earlier)).toBeNull();
+    expect(await auth.verifyToken(current)).not.toBeNull();
 });

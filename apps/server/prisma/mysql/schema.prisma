@@ -28,6 +28,7 @@ model Account {
     communityIndexFollowing CommunityIndexFollow[] @relation("CommunityIndexFollowFollower")
     legalAcceptances AccountLegalAcceptance[]
     signIns AccountSignIn[]
+    terminalSignInMachines TerminalSignInMachine[]
     referralAttribution AccountReferralAttribution?
     appleReferralCodeAllocation AppleReferralCodeAllocation?
     customerReferralCode String? @unique
@@ -111,6 +112,7 @@ model Account {
     /// Default drive reach inherited by Machines without an override.
     machineDriveReach Json?
     cloudMachineDefaultAccess String @default("full")
+    signInEpoch     Int         @default(0)
     tokenEpoch      Int         @default(0)
     legacySignInsRevoked Boolean @default(false)
     terminalPresentUserPolicy String @default("allowed")
@@ -6246,4 +6248,18 @@ model CommunityIndexFollow {
 
     @@id([creatorAccountId, followerAccountId])
     @@index([followerAccountId, creatorAccountId], map: "community_follow_follower_first")
+}
+
+
+// Retained 0.2 pairing-to-Machine links; selectors have no Machine foreign key.
+model TerminalSignInMachine {
+    accountId String
+    terminalSignInId String
+    machineId String
+    endedAt DateTime?
+    createdAt DateTime @default(now())
+    account Account @relation(fields: [accountId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+
+    @@id([accountId, terminalSignInId, machineId])
+    @@index([accountId, machineId])
 }
