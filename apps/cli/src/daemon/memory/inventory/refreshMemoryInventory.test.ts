@@ -190,6 +190,27 @@ describe('refreshMemoryInventoryOnce', () => {
     expect(isMemorySessionOnMachine({ ...input, accountEncryptionMode: mode === 'plain' ? 'e2ee' : 'plain' })).toBe(false);
   });
 
+  it.each(['new_only', 'all_history'] as const)('uses the local revision when concurrent %s pages see different Machines for one Session', async backfillPolicy => {
+    const secret = new Uint8Array(32).fill(19);
+    const locality = createMemorySessionLocalityReader({ machineId: 'here',
+      credentials: { token: 'test', encryption: { type: 'legacy', secret } } });
+    const revision = (seq: number, machineId: string) => row('moving', {
+      seq, archivedAt: seq === 3 ? 500 : null, encryptionMode: 'e2ee', metadataLayoutVersion: 1,
+      ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+        ownerMetadata: SessionOwnerMetadataV1Schema.parse({ v: 1, workspace: { machineId, path: '/workspace' } }),
+        material: { type: 'legacy', secret }, randomBytes: n => new Uint8Array(n).fill(seq),
+      }),
+    });
+    const { fetchSessionsPage } = createFetcher({
+      active: [{ sessions: [revision(2, 'elsewhere')], nextCursor: null, hasNext: false }],
+      archived: [{ sessions: [revision(3, 'here')], nextCursor: null, hasNext: false }],
+    });
+    const pass = await refreshMemoryInventoryOnce({ ...BASE, includeArchivedSessions: true, backfillPolicy,
+      fetchSessionsPage, isSessionEligible: async session => locality.isOnMachine(session, 'e2ee') });
+    expect([...pass.observedSeqBySessionId]).toEqual([['moving', 3]]);
+  });
+
   it('observes sequences of already-seen sessions without re-admitting them', async () => {
     const { fetchSessionsPage } = createFetcher({ active: [{ sessions: [row('seen', { seq: 8, updatedAt: 12 })],
       nextCursor: null, hasNext: false }] });

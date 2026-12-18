@@ -1,11 +1,12 @@
 import { createHash } from 'node:crypto';
 
-import type { MemorySettingsV1 } from '@happier-dev/protocol';
+import type { MemorySettingsV1, SessionOwnerMetadataV1 } from '@happier-dev/protocol';
 
 import type { RawSessionListRow } from '@/session/transport/http/sessionsHttp';
 import type { StoredCredentials } from '@/persistence';
+import type { ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
 import type { RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
-import { readSessionOwnerLocality, tryDecryptSessionOwnerMetadata, tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
+import { readSessionOwnerLocality, readSessionOwnerMetadataWithHistory, readSessionRowsPredecessorHistory, tryDecryptSessionOwnerMetadata, tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 
@@ -41,25 +42,40 @@ function updateLocalityHashField(hash: ReturnType<typeof createHash>, value: unk
   hash.update('\0');
 }
 
-/** Locality comes from the canonical opened owner metadata, including E2EE. */
-export function isMemorySessionOnMachine(params: Readonly<{
+type MemoryLocalityInput = Readonly<{
   session: RawSessionListRow;
   machineId: string;
   credentials: StoredCredentials;
   accountEncryptionMode: 'plain' | 'e2ee';
-  /** The pass's recovery history, for a Session sealed before a recovery-key replacement. */
-  predecessorHistory?: RecoverySelectedResealHistory;
-}>): boolean {
+}>;
+
+function isLocalOwner(owner: SessionOwnerMetadataV1 | null, machineId: string): boolean {
+  return owner?.workspace?.machineId === machineId;
+}
+
+/** Locality comes from the canonical opened owner metadata, including E2EE. */
+export function isMemorySessionOnMachine(params: MemoryLocalityInput & { predecessorHistory?: RecoverySelectedResealHistory }): boolean {
   const input = {
     credentials: params.credentials, accountEncryptionMode: params.accountEncryptionMode, rawSession: params.session,
-    ...(params.predecessorHistory ? { predecessorHistory: params.predecessorHistory } : {}),
+    predecessorHistory: params.predecessorHistory,
   };
   // Machine locality is owner-private; the shared presentation envelope is unrelated.
   if (params.session.metadataLayoutVersion === SESSION_METADATA_LAYOUT_VERSION_V1) {
-    return tryDecryptSessionOwnerMetadata(input)?.workspace?.machineId === params.machineId;
+    return isLocalOwner(tryDecryptSessionOwnerMetadata(input), params.machineId);
   }
   const metadata = tryDecryptSessionOwnerMetadataView(input);
   return readSessionOwnerLocality({ metadata, rawSession: params.session })?.machineId === params.machineId;
+}
+
+export async function readMemorySessionLocality(params: MemoryLocalityInput, history: ResourceDataKeyHistory): Promise<boolean> {
+  if (params.session.metadataLayoutVersion === SESSION_METADATA_LAYOUT_VERSION_V1) {
+    const owner = await readSessionOwnerMetadataWithHistory({ credentials: params.credentials,
+      accountEncryptionMode: params.accountEncryptionMode, rawSession: params.session, history });
+    return isLocalOwner(owner, params.machineId);
+  }
+  const predecessorHistory = await readSessionRowsPredecessorHistory({ credentials: params.credentials,
+    accountEncryptionMode: params.accountEncryptionMode, rows: [params.session], history });
+  return isMemorySessionOnMachine({ ...params, predecessorHistory });
 }
 
 export function createMemorySessionLocalityReader(params: Readonly<{
@@ -113,21 +129,17 @@ export function createMemorySessionLocalityReader(params: Readonly<{
     return contentDigest;
   };
   return {
-    /** A row whose retained decision still holds is answered without opening it again. */
-    isDecided: (session: RawSessionListRow, accountEncryptionMode: 'plain' | 'e2ee'): boolean => {
-      const contentDigest = readContentDigest(session, accountEncryptionMode);
-      return contentDigest !== null && ownerLocality.get(session.id)?.key === contentDigest;
-    },
-    isOnMachine: (session: RawSessionListRow, accountEncryptionMode: 'plain' | 'e2ee',
-      predecessorHistory?: RecoverySelectedResealHistory) => {
+    isOnMachine: (session: RawSessionListRow, accountEncryptionMode: 'plain' | 'e2ee', history?: ResourceDataKeyHistory) => {
       const contentDigest = readContentDigest(session, accountEncryptionMode);
       const retained = ownerLocality.get(session.id);
       if (contentDigest !== null && retained?.key === contentDigest) return retained.local;
-      const local = isMemorySessionOnMachine({ ...params, session, accountEncryptionMode,
-        ...(predecessorHistory ? { predecessorHistory } : {}) });
-      if (contentDigest !== null) ownerLocality.set(session.id, { key: contentDigest, local });
-      else ownerLocality.delete(session.id);
-      return local;
+      const remember = (local: boolean) => {
+        if (contentDigest !== null) ownerLocality.set(session.id, { key: contentDigest, local });
+        else ownerLocality.delete(session.id);
+        return local;
+      };
+      const input = { ...params, session, accountEncryptionMode };
+      return history ? readMemorySessionLocality(input, history).then(remember) : remember(isMemorySessionOnMachine(input));
     },
     forget: (sessionIds: readonly string[]) => { for (const id of sessionIds) ownerLocality.delete(id); },
     clear: () => { ownerLocality.clear(); },
@@ -276,7 +288,7 @@ export async function refreshMemoryInventoryOnce(params: Readonly<{
   state: MemoryInventoryState;
   seenSessionIds: ReadonlySet<string>;
   fetchSessionsPage: MemoryInventoryPageFetcher;
-  isSessionEligible?: (session: RawSessionListRow) => boolean;
+  isSessionEligible?: (session: RawSessionListRow) => boolean | Promise<boolean>;
   signal?: AbortSignal;
 }>): Promise<MemoryInventoryRefresh> {
   const scopes = resolveMemoryInventoryScopes(params.includeArchivedSessions);
@@ -315,6 +327,22 @@ export async function refreshMemoryInventoryOnce(params: Readonly<{
     scopeSignal.throwIfAborted();
     const scopeState = params.state[scope];
     const eligibilities: MemoryInventorySessionEligibility[] = [];
+    const collectEligible = async (rows: Iterable<RawSessionListRow>) => {
+      for (const row of rows) {
+        // Consume this revision's decision directly. The other scope may see a
+        // different revision of the same Session while history is being read.
+        const local = params.isSessionEligible?.(row) ?? true;
+        if (!(typeof local === 'boolean' ? local : await local)) continue;
+        const eligibility = resolveMemoryInventorySessionEligibility({
+          session: row,
+          backfillPolicy: params.backfillPolicy,
+          includeArchivedSessions: params.includeArchivedSessions,
+          enabledAtMs,
+          nowMs: params.nowMs,
+        });
+        if (eligibility) eligibilities.push(eligibility);
+      }
+    };
     if (isSnapshot) {
       let cursor: string | undefined;
       const seenCursors = new Set<string>();
@@ -326,17 +354,7 @@ export async function refreshMemoryInventoryOnce(params: Readonly<{
           signal: scopeSignal,
         });
         scopeSignal.throwIfAborted();
-        for (const row of page.sessions) {
-          if (params.isSessionEligible && !params.isSessionEligible(row)) continue;
-          const eligibility = resolveMemoryInventorySessionEligibility({
-            session: row,
-            backfillPolicy: params.backfillPolicy,
-            includeArchivedSessions: params.includeArchivedSessions,
-            enabledAtMs,
-            nowMs: params.nowMs,
-          });
-          if (eligibility) eligibilities.push(eligibility);
-        }
+        await collectEligible(page.sessions);
         // The first active page may prepend pinned rows ahead of its
         // meaningful-activity ordering. Its final row still belongs to the
         // ordered page used to derive nextCursor, so only that row can prove
@@ -378,20 +396,13 @@ export async function refreshMemoryInventoryOnce(params: Readonly<{
       const id = readSessionId(row);
       if (!rowsById.has(id)) rowsById.set(id, row);
     }
-    for (const id of selected.sessionIds) {
-      if (!id) continue;
-      const row = rowsById.get(id);
-      if (!row) continue;
-      if (params.isSessionEligible && !params.isSessionEligible(row)) continue;
-      const eligibility = resolveMemoryInventorySessionEligibility({
-        session: row,
-        backfillPolicy: params.backfillPolicy,
-        includeArchivedSessions: params.includeArchivedSessions,
-        enabledAtMs,
-        nowMs: params.nowMs,
-      });
-      if (eligibility) eligibilities.push(eligibility);
+    function* selectedRows() {
+      for (const id of selected.sessionIds) {
+        const row = rowsById.get(id);
+        if (row) yield row;
+      }
     }
+    await collectEligible(selectedRows());
 
     const nextCursorState: MemoryInventoryScopeCursorV1 = !scopeState.hasNext
       ? { cursor: null, hasNext: false }

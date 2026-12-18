@@ -15,7 +15,7 @@ import { SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION } from '@happier-dev/protoco
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { readServerFeaturesSnapshotForRead } from '@/features/serverFeaturesSnapshotStore';
-import { readSessionOwnerLocality, readSessionRowsPredecessorHistory, tryDecryptSessionOwnerMetadata, tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
+import { readSessionOwnerLocality, readSessionRowsPredecessorHistory, readSessionOwnerMetadataWithHistory, tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { withCliReadRecoveryHistory } from '@/api/client/accountKvJsonTransport';
 import type { StoredCredentials } from '@/persistence';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
@@ -143,8 +143,6 @@ export async function syncMemoryDocuments(params: Readonly<{
     // One lazy history lease for the sync: read once, only when a Session current custody cannot open is listed.
     return await withCliReadRecoveryHistory({ credentials: params.credentials, admittedCurrentness: currentness,
       ...(params.signal ? { signal: params.signal } : {}) }, async (history) => {
-      const predecessorHistory = await readSessionRowsPredecessorHistory({ credentials: params.credentials,
-        accountEncryptionMode: accountMode, rows: [...sessions.values()], history });
       return await withCliPromptLibraryArtifactReader(async reader => {
         const home = await reader.readScope();
         if (!home) throw new Error('context_source_unavailable');
@@ -180,15 +178,15 @@ export async function syncMemoryDocuments(params: Readonly<{
                 return;
               }
             }
-            const input = { credentials: params.credentials, accountEncryptionMode: accountMode, rawSession: session,
-            ...(predecessorHistory ? { predecessorHistory } : {}) };
+            const input = { credentials: params.credentials, accountEncryptionMode: accountMode, rawSession: session };
             if (session.metadataLayoutVersion === SESSION_METADATA_LAYOUT_VERSION_V1) {
               // Context and locality are Account-owned. A historical Session's
               // shared-content key is independent and need not be available here.
-              const ownerMetadata = tryDecryptSessionOwnerMetadata(input);
+              const ownerMetadata = await readSessionOwnerMetadataWithHistory({ ...input, history });
               metadata = ownerMetadata ? projectSessionOwnerCompatibilityViewV1({ ownerMetadata, sharedMetadata: { v: 1 } }) : null;
             } else {
-              metadata = tryDecryptSessionOwnerMetadataView(input);
+              const predecessorHistory = await readSessionRowsPredecessorHistory({ ...input, rows: [session], history });
+              metadata = tryDecryptSessionOwnerMetadataView({ ...input, predecessorHistory });
             }
             if (!metadata) throw Object.assign(new Error('context_source_unavailable'), {
               code: session.metadataLayoutVersion === SESSION_METADATA_LAYOUT_VERSION_V1

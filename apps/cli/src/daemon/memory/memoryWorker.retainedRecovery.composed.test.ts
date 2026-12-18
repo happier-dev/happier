@@ -1,7 +1,8 @@
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { buildSessionWorkspaceLocationV1 } from '@happier-dev/protocol/sessions/metadata/sessionWorkspaceLocationV1';
-import { afterEach, describe, expect, it, onTestFinished } from 'vitest';
+import * as ownerEnvelopes from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import * as persistence from '@/persistence';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
@@ -95,6 +96,29 @@ async function pairedMemoryDaemon(dir: string) {
 }
 
 describe('memory on a Machine paired again after two recovery-key replacements', () => {
+  it('retains a historical owner on this Machine even when shared presentation cannot open', async () => {
+    await withTempDir('rotated-memory-', async dir => {
+      const d = await pairedMemoryDaemon(dir);
+      await d.store('retained', d.original);
+      await d.store('current', d.credentials);
+      const current = d.home.state.sessions.get('current')!;
+      const retained = d.home.state.sessions.get('retained')!;
+      // Only the owner envelope needs history. Keep a current Session key but
+      // ciphertext it cannot open, without another row lending its history.
+      d.home.state.sessions.delete('current');
+      d.home.state.sessions.set('retained', { ...retained, dataEncryptionKey: current.dataEncryptionKey });
+      d.indexed('retained');
+      const scope = await d.counted(() => d.worker.resolveDocumentSearchScope!({ type: 'global' }));
+      expect.soft(scope).toMatchObject({ result: { state: 'ready' }, historyReads: 1 });
+      const changed = await d.counted(() => d.worker.noteSessionChanged!({ sessionId: 'retained' }));
+      expect.soft(changed.historyReads).toBe(1);
+      expect.soft(d.searchable()).toEqual(['retained']);
+      await d.worker.reconcileRetainedSessionAccess();
+      expect(d.searchable()).toEqual(['retained']);
+      expect(d.home.state.unexpected).toEqual([]);
+    });
+  });
+
   it('keeps a retained Session indexed through an inventory pass and admits its documents, one history read each', async () => {
     await withTempDir('rotated-memory-', async dir => {
       const d = await pairedMemoryDaemon(dir);
@@ -104,9 +128,18 @@ describe('memory on a Machine paired again after two recovery-key replacements',
       await d.store('current', d.credentials);
       d.indexed('current');
       // An explicit global refresh is one inventory pass followed by one global document sync.
-      expect(await d.counted(() => d.worker.ensureUpToDate())).toMatchObject({ historyReads: 0 });
-      expect(await d.counted(() => d.worker.resolveDocumentSearchScope!({ type: 'global' })), unexpected())
-        .toMatchObject({ result: { state: 'ready' }, historyReads: 0 });
+      const opens = vi.spyOn(ownerEnvelopes, 'openAdmittedSessionOwnerMetadataEnvelopeV1');
+      try {
+        expect(await d.counted(() => d.worker.ensureUpToDate())).toMatchObject({ historyReads: 0 });
+        expect.soft(opens.mock.calls.length).toBe(2);
+        opens.mockClear();
+        expect(await d.counted(() => d.worker.resolveDocumentSearchScope!({ type: 'global' })), unexpected())
+          .toMatchObject({ result: { state: 'ready' }, historyReads: 0 });
+        expect.soft(opens.mock.calls.length).toBe(1);
+        opens.mockClear();
+        await d.worker.noteSessionChanged!({ sessionId: 'current' });
+        expect.soft(opens.mock.calls.length).toBe(1);
+      } finally { opens.mockRestore(); }
 
       // The same Machine's Session written before the replacements, already indexed here.
       await d.store('retained', d.original);

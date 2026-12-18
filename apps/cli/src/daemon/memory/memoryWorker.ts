@@ -19,7 +19,7 @@ import { DEFAULT_MEMORY_SETTINGS, readMemorySettingsFromDisk, type MemorySetting
 import { subscribeOptionalRuntimeInstallSuccess } from '@/packagedRuntime/installables/optionalRuntimes';
 import { startSingleFlightIntervalLoop, type SingleFlightIntervalLoopHandle } from '@/daemon/lifecycle/singleFlightIntervalLoop';
 import type { SessionLaunchActivity } from '@/daemon/spawn/spawnRequestCoalescer';
-import { readSessionRowsPredecessorHistory, resolveSessionEncryptionContextFromCredentials, resolveSessionStoredContentEncryptionMode } from '@/session/transport/encryption/sessionEncryptionContext';
+import { resolveSessionEncryptionContextFromCredentials, resolveSessionStoredContentEncryptionMode } from '@/session/transport/encryption/sessionEncryptionContext';
 import { withCliReadRecoveryHistory } from '@/api/client/accountKvJsonTransport';
 import { fetchSessionById, fetchSessionRecordsBatch, isSessionReadBatchUnsupported, type RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION } from '@happier-dev/protocol/sessions/control/contract';
@@ -45,7 +45,7 @@ import { runMemoryHintsExecutionRun } from './hints/runMemoryHintsExecutionRun';
 import type { ConnectMemoryIndexer, MemoryIndexerConnection, MemoryIndexerHost, MemoryIndexerSnapshot, MemorySessionInventoryObservation } from './memoryIndexerBoundary';
 import type { MemoryQueryEmbedding } from './deepIndex/embeddings/embeddingsProviderTypes';
 import { applyMemoryIndexerPublication } from './memoryIndexerBoundary';
-import { isMemorySessionOnMachine, resolveMemoryInventorySessionEligibility } from './inventory/refreshMemoryInventory';
+import { readMemorySessionLocality, resolveMemoryInventorySessionEligibility } from './inventory/refreshMemoryInventory';
 
 type MemorySessionChange = Pick<SessionChangeNotification, 'sessionId' | 'memoryInputsChanged' | 'pushed'>;
 type DeferredMemorySessionChange = MemorySessionChange & Readonly<{
@@ -703,12 +703,12 @@ export async function prepareMemoryWorker(params: Readonly<{
       // Locality is a read: one lazy history lease for the batch, read only for a Session current custody cannot open.
       const localSessionIds = await withCliReadRecoveryHistory({ credentials: params.credentials,
         admittedCurrentness: currentness, signal }, async (history) => {
-        const rows = [...sessions.values()].filter(session => session !== null);
-        const predecessorHistory = await readSessionRowsPredecessorHistory({ credentials: params.credentials,
-          accountEncryptionMode: currentness.mode, rows, history });
-        return new Set(rows.filter(session => isMemorySessionOnMachine({ ...params, session,
-          accountEncryptionMode: currentness.mode, ...(predecessorHistory ? { predecessorHistory } : {}) }))
-          .map(session => session.id));
+        const local = new Set<string>();
+        for (const session of sessions.values()) {
+          if (!session) continue;
+          if (await readMemorySessionLocality({ ...params, session, accountEncryptionMode: currentness.mode }, history)) local.add(session.id);
+        }
+        return local;
       });
       for (const { change, request } of requests) {
         signal.throwIfAborted();

@@ -4,7 +4,7 @@ import { ENCRYPTED_DATA_KEY_V1_BYTES } from '@happier-dev/protocol/crypto/encryp
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { openAdmittedSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import type { RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
-import { projectSessionOwnerCompatibilityViewV1, SESSION_METADATA_LAYOUT_VERSION_V1, SessionSharedMetadataV1Schema, StoredSessionOwnerMetadataEnvelopeV1Schema, type SessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { projectSessionOwnerCompatibilityViewV1, SESSION_METADATA_LAYOUT_VERSION_V1, SessionSharedMetadataV1Schema, StoredSessionOwnerMetadataEnvelopeV1Schema, type SessionOwnerMetadataEnvelopeV1, type SessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { resolveUnavailableSessionEnvelopeCause } from '@happier-dev/protocol/sessions/awareness/availability';
 import { serializeSessionInputRequestEqualityIntentV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -395,7 +395,7 @@ function readSessionMetadataContent(params: Readonly<{
   }
 }
 
-export function tryOpenSessionOwnerMetadata(params: Readonly<{
+type SessionOwnerMetadataInput = Readonly<{
   credentials: StoredCredentials;
   accountEncryptionMode: 'plain' | 'e2ee';
   rawSession: Readonly<{
@@ -404,11 +404,23 @@ export function tryOpenSessionOwnerMetadata(params: Readonly<{
   }>;
   /** A read's recovery history, for owner metadata sealed before a recovery-key replacement. */
   predecessorHistory?: RecoverySelectedResealHistory;
-}>) {
-  if (params.rawSession.metadataLayoutVersion !== 1) return null;
-  const parsed = StoredSessionOwnerMetadataEnvelopeV1Schema.safeParse(params.rawSession.ownerMetadata);
-  if (!parsed.success) return null;
-  const envelope = parsed.data;
+}>;
+
+function parseSessionOwnerEnvelope(rawSession: SessionOwnerMetadataInput['rawSession']) {
+  if (rawSession.metadataLayoutVersion !== SESSION_METADATA_LAYOUT_VERSION_V1) return null;
+  const parsed = StoredSessionOwnerMetadataEnvelopeV1Schema.safeParse(rawSession.ownerMetadata);
+  return parsed.success ? parsed.data : null;
+}
+
+export function tryOpenSessionOwnerMetadata(params: SessionOwnerMetadataInput) {
+  const envelope = parseSessionOwnerEnvelope(params.rawSession);
+  return envelope && openParsedSessionOwnerMetadata(params, envelope);
+}
+
+function openParsedSessionOwnerMetadata(
+  params: SessionOwnerMetadataInput,
+  envelope: SessionOwnerMetadataEnvelopeV1,
+) {
   const scope = resolveSessionOwnerContentReadScope(params.accountEncryptionMode, envelope);
   // The history opens a predecessor root's envelope through current custody.
   const readScope = scope === 'predecessor' && params.predecessorHistory ? 'current' : scope;
@@ -421,6 +433,20 @@ export function tryOpenSessionOwnerMetadata(params: Readonly<{
 
 export function tryDecryptSessionOwnerMetadata(params: Parameters<typeof tryOpenSessionOwnerMetadata>[0]): SessionOwnerMetadataV1 | null {
   return tryOpenSessionOwnerMetadata(params)?.ownerMetadata ?? null;
+}
+
+/** Owner-only reads do not depend on the Session key or shared presentation. */
+export async function readSessionOwnerMetadataWithHistory(
+  params: SessionPresentationContentInput & Readonly<{ history: ResourceDataKeyHistory }>,
+): Promise<SessionOwnerMetadataV1 | null> {
+  const envelope = parseSessionOwnerEnvelope(params.rawSession);
+  if (!envelope) return null;
+  const current = openParsedSessionOwnerMetadata(params, envelope);
+  if (current || !ownsSealedOwnerMetadata(params)) return current?.ownerMetadata ?? null;
+  const predecessorHistory = await params.history.read();
+  return predecessorHistory
+    ? openParsedSessionOwnerMetadata({ ...params, predecessorHistory }, envelope)?.ownerMetadata ?? null
+    : null;
 }
 
 export function tryDecryptSessionOwnerMetadataView(params: SessionPresentationContentInput): Record<string, unknown> | null {
