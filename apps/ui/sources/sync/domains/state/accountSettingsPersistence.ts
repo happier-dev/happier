@@ -489,11 +489,17 @@ export function savePendingAccountSettings(scope: AccountSettingsScope, settings
     }));
 }
 
-/** Ordinary flushes can lag behind another tab's immediately persisted theme edits. */
-export function savePendingAccountSettingsPreservingTheme(scope: AccountSettingsScope, settings: Partial<Settings>): void {
+/** Scoped theme edits become durable before any ordinary settings flush. */
+export function replacePendingAccountThemeProfiles(
+    settings: Partial<Settings>,
+    themeProfiles: Settings['themeProfiles'] | undefined,
+): Partial<Settings> {
     const { themeProfiles: _memoryTheme, ...ordinaryPending } = settings;
+    return themeProfiles === undefined ? ordinaryPending : { ...ordinaryPending, themeProfiles };
+}
+
+export function savePendingAccountSettingsPreservingTheme(scope: AccountSettingsScope, settings: Partial<Settings>): void {
     const persisted = loadPendingAccountSettingsState(scope);
-    const themeProfiles = persisted.settings.themeProfiles;
-    savePendingAccountSettings(scope, themeProfiles ? { ...ordinaryPending, themeProfiles } : ordinaryPending,
+    savePendingAccountSettings(scope, replacePendingAccountThemeProfiles(settings, persisted.settings.themeProfiles),
         persisted.themeProfileMigration);
 }

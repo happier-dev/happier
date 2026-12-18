@@ -21,6 +21,7 @@ import {
     loadAccountSettings,
     loadPendingAccountSettings,
     loadPendingAccountSettingsState,
+    replacePendingAccountThemeProfiles,
     savePendingAccountSettings,
     savePendingAccountSettingsPreservingTheme,
 } from '@/sync/domains/state/accountSettingsPersistence';
@@ -106,8 +107,9 @@ export async function syncSettings(params: SyncSettingsParams): Promise<void> {
     let retryCount = 0;
     let lastVersionMismatch: { expectedVersion: number; currentVersion: number; pendingKeys: string[] } | null = null;
     const submittedAccountPending = settingsScope ? loadPendingAccountSettingsState(settingsScope) : null;
-    const submittedThemeProfiles = submittedAccountPending?.settings.themeProfiles;
-    const pendingForScope = mergePendingSettings(submittedThemeProfiles ? { themeProfiles: submittedThemeProfiles } : {}, pendingSettings);
+    const pendingForScope = submittedAccountPending
+        ? replacePendingAccountThemeProfiles(pendingSettings, submittedAccountPending.settings.themeProfiles)
+        : pendingSettings;
     const pendingServerSettings = stripMigratedSessionOrganizationSettings(
         stripLocalOnlyAccountSettings(pendingForScope) as Record<string, unknown>,
     ) as Partial<Settings>;
@@ -184,20 +186,13 @@ export async function syncSettings(params: SyncSettingsParams): Promise<void> {
         };
     }
 
-    function mergePendingSettings(persisted: Partial<Settings>, memory: Partial<Settings>): Partial<Settings> {
-        if (!settingsScope) return { ...persisted, ...memory };
-        // Scoped theme edits are written immediately. A different tab can have
-        // committed one while this tab still has the previous array in memory.
-        const { themeProfiles: _themeProfiles, ...unflushed } = memory;
-        return { ...persisted, ...unflushed };
-    }
-
     function loadPendingSettingsForCapturedScope(
         // Pre-auth/bootstrap calls may not have a captured account scope yet. Authenticated
         // sync paths always pass a scope and therefore use scoped pending settings.
         persisted = settingsScope ? loadPendingAccountSettings(settingsScope) : loadPendingSettings(),
     ): Partial<Settings> {
-        return mergePendingSettings(persisted, params.getLatestPendingSettings?.() ?? {});
+        const merged = { ...persisted, ...params.getLatestPendingSettings?.() };
+        return settingsScope ? replacePendingAccountThemeProfiles(merged, persisted.themeProfiles) : merged;
     }
 
     function applySettingsForCapturedScope(nextSettings: Settings, nextVersion: number): void {

@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { profileDefaults } from '@/sync/domains/profiles/profile';
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
 import { EncryptionMaterialUnavailableError } from '@/sync/encryption/encryption';
+import { savePendingAccountSettings } from '@/sync/domains/state/accountSettingsPersistence';
+import type { ThemeProfileV1 } from '@/theme/profiles/themeProfileTypes';
 
 vi.mock('expo-constants', () => ({
     default: {},
@@ -58,6 +60,50 @@ describe('handleUpdateAccountSocketUpdate settingsV2 (plain)', () => {
             5,
         );
         expect(encryption.hasEncryptionMaterial()).toBe(false);
+    });
+
+    it('uses the durable theme edit when the socket applies an Account settings update', async () => {
+        const { handleUpdateAccountSocketUpdate } = await import('./syncAccount');
+        const encryption = await createEncryptionFromAuthCredentials({ token: 'plain-token' });
+        const scope = { serverId: 'server-a', accountId: 'account-a' };
+        const applySettings = vi.fn();
+        const theme = (id: string): ThemeProfileV1 => ({
+            schemaVersion: 1, id, name: id,
+            createdAt: '2026-10-01T00:00:00.000Z', updatedAt: '2026-10-01T00:00:00.000Z',
+            base: { light: 'light', dark: 'dark' }, assetAppearance: 'dark', overrides: { light: {}, dark: {} },
+        });
+
+        const update = (version: number) => handleUpdateAccountSocketUpdate({
+            accountUpdate: {
+                settingsV2: { content: { t: 'plain', v: { themeProfiles: [theme('server')] } }, version },
+            },
+            updateCreatedAt: 123,
+            currentProfile: { ...profileDefaults },
+            encryption,
+            settingsScope: scope,
+            applyProfile: vi.fn(),
+            applySettings,
+            getPendingSettings: () => ({ analyticsOptOut: true, themeProfiles: [theme('stale-tab')] }),
+            log: { log: vi.fn() },
+        });
+
+        try {
+            savePendingAccountSettings(scope, { themeProfiles: [theme('durable-tab')] });
+            await update(6);
+            expect(applySettings).toHaveBeenLastCalledWith(expect.objectContaining({
+                analyticsOptOut: true,
+                themeProfiles: [theme('durable-tab')],
+            }), 6);
+
+            savePendingAccountSettings(scope, {});
+            await update(7);
+            expect(applySettings).toHaveBeenLastCalledWith(expect.objectContaining({
+                analyticsOptOut: true,
+                themeProfiles: [theme('server')],
+            }), 7);
+        } finally {
+            savePendingAccountSettings(scope, {});
+        }
     });
 
     it('rejects encrypted socket settings when account encryption material is absent', async () => {
