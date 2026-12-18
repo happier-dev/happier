@@ -42,7 +42,7 @@ import { deriveWorkflowDestinationsV1, resolveWorkflowDestinationsV1 } from '../
 import { resolveWorkflowDefinitionRefV1, resolveWorkflowPluginSourceV1 } from '../../workflows/workflowDefinitionResolverV1.js';
 import type { CoordinationMessageRefV1 } from '../../discussions/messageRefs.js';
 import { normalizeWorkflowActionThrownError } from './workflowAccountActions.js';
-import { createActionExecuteFailureError } from '../actionExecutionResult.js';
+import { createActionExecuteFailureError, isActionExecuteFailure } from '../actionExecutionResult.js';
 import { isConfirmedActionWriteRefusal } from './actionFailureEnvelope.js';
 import { workflowStoredContentReadErrorCodeV1 } from '../../workflows/workflowStoredContentV1.js';
 import { admitAgentStartV1 } from '../../account/settings/admitAgentStartV1.js';
@@ -576,6 +576,7 @@ export function createWorkflowDefinitionActions(params: Readonly<{
           ...(actor ? { savedBy: actor } : {}),
         });
       } catch (error) {
+        if (isActionExecuteFailure(error) && error.effectAttempted === false) throw error;
         // A lost response or same-id race may have committed the Artifact.
         // Rejoin only its exact normalized semantic content; an absent row
         // leaves the original transport failure intact.

@@ -452,6 +452,7 @@ export const WORKFLOW_VALIDATE_ACTION_ID_V1 = 'workflow.validate' as const;
 export const WORKFLOW_RUN_CANCEL_ACTION_ID_V1 = 'workflow.run.cancel' as const;
 export const WORKFLOW_DEFINITION_LIST_ACTION_ID_V1 = 'workflow.definition.list' as const;
 export const WORKFLOW_DEFINITION_GET_ACTION_ID_V1 = 'workflow.definition.get' as const;
+export const WORKFLOW_DEFINITION_CREATE_ACTION_ID_V1 = 'workflow.definition.create' as const;
 export const WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1 = 'workflow.definition.update' as const;
 export const WORKFLOW_STORE_ACTION_IDS_V1 = { adopt: 'workflow.store.adopt', version: 'workflow.store.version',
   check: 'workflow.store.updates.check', apply: 'workflow.store.updates.apply' } as const;
@@ -463,7 +464,7 @@ export const WORKFLOW_ACTION_IDS_V1 = [
   'workflow.run.pause', WORKFLOW_RUN_RESUME_ACTION_ID_V1, WORKFLOW_RUN_CANCEL_ACTION_ID_V1, 'workflow.run.invocations.list',
   'workflow.run.invocations.get', WORKFLOW_RUN_INVOCATIONS_RETRY_ACTION_ID_V1, 'workflow.run.delete',
   'workflow.run.invocations.publish_draft', 'workflow.run.invocations.complete_review',
-  WORKFLOW_DEFINITION_LIST_ACTION_ID_V1, WORKFLOW_DEFINITION_GET_ACTION_ID_V1, 'workflow.definition.create',
+  WORKFLOW_DEFINITION_LIST_ACTION_ID_V1, WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_DEFINITION_CREATE_ACTION_ID_V1,
   WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1, 'workflow.definition.edit', 'workflow.definition.delete',
   'workflow.definition.import', 'workflow.definition.export', 'workflow.definition.capture',
   'workflow.trigger.list', 'workflow.trigger.add', 'workflow.trigger.update', 'workflow.trigger.remove',

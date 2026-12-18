@@ -158,7 +158,7 @@ type TokenProjection = ExternalActionRequesterAccountProjectionV1 & {
   [requesterTokenContentAdmitted]?: boolean;
 };
 
-const E2EE_MACHINE_REQUIRED = { ok: false, errorCode: 'e2ee_machine_required', error: 'e2ee_machine_required' } as const;
+const E2EE_MACHINE_REQUIRED = { ok: false, errorCode: 'e2ee_machine_required', error: 'e2ee_machine_required', effectAttempted: false } as const;
 
 /** Whether the signed grant records the person's consent for this remote assistant, on their own Machine.
  * Home can't forge the consent: with this Machine's Account key, `hasRemoteAssistantContentConsent` also

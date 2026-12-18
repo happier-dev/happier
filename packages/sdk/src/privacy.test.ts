@@ -791,6 +791,22 @@ describe('SDK protected invocation lifecycle through real HTTP', () => {
       expectsContentAccess: false,
     },
     {
+      caseName: 'Workflow definition creation with a Project schedule',
+      actionId: 'workflow.definition.create',
+      input: {
+        definitionId: 'c0cc39e1-a511-4168-a533-ff1f4f28a473',
+        metadata: { title: 'Scheduled review' },
+        definition: { version: 1, blocks: [{ kind: 'step', id: 'review',
+          document: { text: 'Review the changes', references: [], attachments: [] }, result: { kind: 'text' } }] },
+        schedule: { project: { machineId: 'machine-1', directory: '/workspace/project' }, triggers: [{
+          triggerId: '7dc5735c-2924-4a63-ae9a-bd025ab40fdd', trigger: { kind: 'schedule', enabled: true,
+            schedule: { kind: 'interval', everyMs: 86_400_000, scheduleExpr: null, timezone: null } },
+        }] },
+      },
+      options: undefined,
+      expectsContentAccess: true,
+    },
+    {
       caseName: 'session.spawn_new with software setup',
       actionId: 'session.spawn_new',
       input: {

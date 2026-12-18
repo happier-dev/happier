@@ -1249,6 +1249,15 @@ export const WorkflowActionFailureV1Schema = lazyZodSchema(() => {
     errorCode: z.literal('cancelled'),
   }),
   z.extend(envelope, {
+    errorCode: z.literal('client_required'),
+    effectAttempted: z.literal(false),
+    details: z.strictObject({ requiredFact: z.literal('api_token_encryption_access'), remedy: z.string() }),
+  }),
+  z.extend(envelope, {
+    errorCode: z.literal('e2ee_machine_required'),
+    effectAttempted: z.literal(false),
+  }),
+  z.extend(envelope, {
     errorCode: z.literal('workflow_http_error'),
     details: WorkflowHttpErrorDetailsV1Schema,
   }),

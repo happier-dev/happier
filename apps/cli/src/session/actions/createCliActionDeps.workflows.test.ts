@@ -3,6 +3,7 @@ import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actio
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createHash } from 'node:crypto';
@@ -1673,7 +1674,67 @@ describe('createCliActionDeps workflow boundary', () => {
     }
   });
 
-  it('creates an armed Project schedule through the credentialed CLI Action without starting work', async () => {
+  it.each([
+    { carrier: 'API', homeMcp: undefined, errorCode: 'client_required' },
+    { carrier: 'Home MCP', homeMcp: true, errorCode: 'e2ee_machine_required' },
+  ] as const)('refuses a keyless external Workflow schedule over $carrier with its custody cause before writing', async ({ homeMcp, errorCode }) => {
+    const actionId = 'workflow.definition.create';
+    const definitionId = 'c0cc39e1-a511-4168-a533-ff1f4f28a473';
+    const triggerId = '7dc5735c-2924-4a63-ae9a-bd025ab40fdd';
+    const machineId = 'schedule-machine';
+    const homeId = 'srv_composer';
+    const serverHttpBaseUrl = 'http://workflow-home.test';
+    const app = Fastify();
+    onTestFinished(() => app.close());
+    registerAccountHomeHttp(app, { accountId: 'account-1', serverId: homeId, encryptionMode: 'e2ee' });
+    const artifacts = registerPlainArtifactRoutes(app, 'account-1');
+    const writes: string[] = [];
+    app.addHook('onRequest', (request, _reply, done) => {
+      if (request.method === 'POST' && (request.url === '/v1/artifacts' || request.url.startsWith('/v3/automations'))) {
+        writes.push(request.url);
+      }
+      done();
+    });
+    const inject = async (method: 'GET' | 'POST', url: string, payload?: object) => {
+      const target = new URL(url);
+      const response = await app.inject({ method, url: target.pathname + target.search, ...(payload ? { payload } : {}) });
+      return { status: response.statusCode, data: response.json() };
+    };
+    http.get.mockImplementation((url: string) => inject('GET', url));
+    http.post.mockImplementation((url: string, data: object) => inject('POST', url, data));
+    http.request.mockImplementation(({ method, url, data }: { method: 'GET' | 'POST'; url: string; data?: object }) => inject(method, url, data));
+
+    const installation = createMachineInstallationIdentityFixture();
+    const target = { kind: 'machine' as const, machineId };
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-schedule-request', binding: {
+      accountId: 'account-1', principalId: 'account-1', custodianAccountId: 'account-1',
+      credentialId: '11111111-1111-4111-8111-111111111111',
+      grant: { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [actionId] } },
+      accountEncryptionMode: 'e2ee', serverIdentityId: homeId, machineId, installationId: installation.installationId,
+      actionId, requestId: 'schedule-request', requestEnvelopeDigest: 'a'.repeat(43), target,
+      ...(homeMcp ? { homeMcp } : {}),
+    } });
+    const credentials = { token: workflowAccountPersonToken, encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(17) },
+      credentialProvenance: 'stored_session' as const };
+    const executor = createCliActionExecutorFromCredentials({ credentials, serverId: configuration.activeServerId,
+      serverApiUrl: serverHttpBaseUrl, serverIdentityId: homeId, machineId, resolveServerFeaturesSnapshot: () => enabledFeatures });
+    const result = await executor.execute(actionId, {
+      definitionId, metadata: { title: 'Scheduled review' },
+      definition: { version: 1, blocks: [{ kind: 'wait', id: 'review', document: { text: 'Review the changes', references: [], attachments: [] } }] },
+      schedule: { project: { machineId, directory: '/workspace/reviews' }, triggers: [{ triggerId, trigger: { kind: 'schedule', enabled: true,
+        schedule: { kind: 'interval', everyMs: 86_400_000, scheduleExpr: null, timezone: null } } }] },
+    }, { surface: homeMcp ? 'mcp' : 'api', authority: 'account_automation', actionRequestId: authorization.binding.requestId,
+      actionCaller: { kind: 'host' }, externalActionTarget: target, externalActionExecutionAuthorization: authorization });
+    expect(artifacts.read(definitionId)).toBeUndefined();
+    expect(writes).toEqual([]);
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode, effectAttempted: false,
+      ...(homeMcp ? {} : { details: { requiredFact: 'api_token_encryption_access' } }) });
+  });
+
+  it.each([
+    { scenario: 'arms a Project schedule without starting work', conflicts: false },
+    { scenario: 'retains the saved definition after a confirmed schedule conflict', conflicts: true },
+  ])('$scenario through the credentialed CLI Action', async ({ conflicts }) => {
     const definitionId = 'c0cc39e1-a511-4168-a533-ff1f4f28a473';
     const triggerId = '7dc5735c-2924-4a63-ae9a-bd025ab40fdd';
     const project = { machineId: 'schedule-machine', directory: '/workspace/reviews' };
@@ -1703,10 +1764,11 @@ describe('createCliActionDeps workflow boundary', () => {
       } };
     });
     const armed = new Map<string, ReturnType<typeof AutomationDefinitionDetailSchema.parse>>();
-    app.post('/v3/automations', async request => {
+    app.post('/v3/automations', async (request, reply) => {
       const row = AutomationDefinitionCreateRequestSchema.parse(request.body);
       if (!row.executionRecipe) throw new Error('Expected the sealed Workflow recipe');
       expect(artifacts.read(definitionId)).toBeDefined();
+      if (conflicts) return reply.code(409).send({ error: 'automation_create_conflict' });
       expect(armed.has(row.automationId)).toBe(false);
       const saved = AutomationDefinitionDetailSchema.parse({
         id: row.automationId, workflowDefinitionId: row.workflowDefinitionId ?? null, scopeSessionId: row.scopeSessionId ?? null,
@@ -1737,6 +1799,13 @@ describe('createCliActionDeps workflow boundary', () => {
     const execution = await createActionExecutor(deps).execute('workflow.definition.create', input,
       { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } });
     expect(boundaryErrors).toEqual([]);
+    if (conflicts) {
+      expect(execution, JSON.stringify(execution)).toMatchObject({ ok: false, errorCode: 'currentness_conflict', effectAttempted: true,
+        workflowScheduleRecovery: { definitionId }, failureCause: { httpStatus: 409 } });
+      expect(artifacts.read(definitionId)).toBeDefined();
+      expect([...armed.values()]).toEqual([]);
+      return;
+    }
     expect(execution, execution.ok ? undefined : JSON.stringify(execution))
         .toMatchObject({ ok: true, result: { definitionId, metadata: { title: 'Scheduled review' } } });
     expect([...armed.values()]).toMatchObject([{ id: definitionId, workflowDefinitionId: definitionId, enabled: true,

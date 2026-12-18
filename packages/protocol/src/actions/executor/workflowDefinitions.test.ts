@@ -830,7 +830,7 @@ describe('shared workflow definition create', () => {
     const actions = createWorkflowDefinitionActions({ artifactStore: store, encodeListCursor: () => 'cursor', assertDefinitionWriteAllowed: () => {} });
     const created = await actions.create({ definitionId, definition, metadata: { title: 'Fast create' } }, undefined, { surface: 'ui' });
     expect(created).toMatchObject({ definitionId, revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: 'Fast create' } });
-    // Exactly 1 pre-create existence check, 0 post-create self-re-reads.
-    expect(reads).toBe(1);
+    // A successful create needs neither an existence probe nor a self-read.
+    expect(reads).toBe(0);
   });
 });

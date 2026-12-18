@@ -128,6 +128,7 @@ export function normalizeWorkflowActionThrownError(error: unknown, diagnostic?: 
   const result: WorkflowActionFailureV1 = failure.success ? failure.data
     : { ok: false, errorCode: 'storage_unavailable', error: WORKFLOW_OPERATION_PROBLEM_COPY_V1.storage_unavailable.text,
       failureCause: sourceCause ?? projectActionFailureCauseV1(error, phase, { allowUnknownErrorCode: true }) };
+  if (result.errorCode === 'client_required' || result.errorCode === 'e2ee_machine_required') return result;
   if (result.errorCode === 'github_webhook_home_unreachable' || result.error === result.errorCode || result.error === rawCode) {
     result.error = result.errorCode === 'cancelled' ? 'The Workflow request was cancelled.'
       : readWorkflowOperationProblemCopyV1(result.errorCode, 'details' in result ? result.details : undefined).text;
