@@ -87,11 +87,9 @@ export function computeNextSessionModelsSeedMetadata(params: Readonly<{
     seed: SessionModelsSeed;
 }>): Metadata {
     if (readSessionModelsState(params.metadata) !== null) return params.metadata;
-    const state = { v: 1 as const, ...params.seed };
     return {
         ...params.metadata,
-        sessionModelsV1: state,
-        acpSessionModelsV1: state,
+        sessionModelsV1: { v: 1, ...params.seed },
     };
 }
 

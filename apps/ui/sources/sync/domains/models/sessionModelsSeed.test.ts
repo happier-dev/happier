@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import type { Metadata } from '@happier-dev/session-core/state';
+import { MetadataSchema, type Metadata } from '@happier-dev/session-core/state';
+import { createSessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { projectComposerOptionsInputV1 } from '@happier-dev/protocol/embed';
+import { readSessionModelsState } from '@/sync/domains/sessionControl/readSessionControlMetadata';
+import { getModelOptionsForSession } from './modelOptions';
 import {
     buildSessionModelsSeedRequest,
     computeNextSessionModelsSeedMetadata,
@@ -55,7 +59,7 @@ describe('sessionModelsSeed', () => {
         })).toBeNull();
     });
 
-    it('seeds both metadata aliases without replacing runtime-owned model state', () => {
+    it('stores one catalog and preserves existing canonical and legacy model selections', () => {
         const metadata = { path: '/repo', host: 'host' } as Metadata;
         const seed = {
             agentId: 'pi',
@@ -65,12 +69,27 @@ describe('sessionModelsSeed', () => {
         } as const;
         const seeded = computeNextSessionModelsSeedMetadata({ metadata, seed });
 
-        expect(seeded.sessionModelsV1).toEqual({ v: 1, ...seed });
-        expect(seeded.acpSessionModelsV1).toEqual({ v: 1, ...seed });
-        expect(computeNextSessionModelsSeedMetadata({ metadata: seeded, seed })).toBe(seeded);
+        const stored = createSessionOwnerMetadataV1({ metadata: seeded });
+        if (!stored.ok) throw new Error('seed must be valid owner metadata');
+        const runtime = stored.ownerMetadata.runtime;
+        expect(runtime?.sessionModelsV1).toEqual({ v: 1, ...seed });
+        expect(runtime).not.toHaveProperty('acpSessionModelsV1');
+        const newerSeed = { ...seed, currentModelId: 'other', updatedAt: 456 };
+        expect(computeNextSessionModelsSeedMetadata({ metadata: seeded, seed: newerSeed })).toBe(seeded);
+
+        // 0.2 (16995e6819f3) storageTypes.ts accepts provider on the ACP-only catalog.
+        const legacy = MetadataSchema.parse({
+            ...metadata,
+            acpSessionModelsV1: {
+                v: 1, provider: 'pi', updatedAt: 100, currentModelId: 'prior',
+                availableModels: [{ id: 'prior', name: 'Previous model' }],
+            },
+        });
+        expect(computeNextSessionModelsSeedMetadata({ metadata: legacy, seed })).toBe(legacy);
+        expect(readSessionModelsState(legacy)?.currentModelId).toBe('prior');
     });
 
-    it('carries model-scoped option descriptors into both seeded metadata aliases', () => {
+    it('keeps the selected model and its option groups available to the picker', () => {
         const thinking = {
             id: 'reasoning_effort',
             name: 'Thinking',
@@ -108,8 +127,11 @@ describe('sessionModelsSeed', () => {
             seed,
         });
 
-        expect(seeded.sessionModelsV1?.availableModels[0]?.modelOptions).toEqual([thinking]);
-        expect(seeded.acpSessionModelsV1?.availableModels[0]?.modelOptions).toEqual([thinking]);
+        const input = projectComposerOptionsInputV1(seeded);
+        const selected = readSessionModelsState(input)?.currentModelId;
+        expect(selected).toBe(seed.currentModelId);
+        const option = getModelOptionsForSession('pi', input).find(model => model.value === selected);
+        expect(option?.modelOptions).toMatchObject([thinking]);
     });
 
     it('publishes through the selected server metadata authority', async () => {
