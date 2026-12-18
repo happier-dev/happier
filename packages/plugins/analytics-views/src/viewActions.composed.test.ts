@@ -22,6 +22,7 @@ import { createRegisteredWorkbenchFixture, definitionRead, sourceRefusalCode } f
 import { plugin as registeredPlugin } from './manifest.js';
 import { ANALYTICS_VIEW_HOSTED_REQUIRES_VERIFIED_REVISION_V1 } from './viewContract.js';
 import { ANALYTICS_VIEW_ARTIFACT_KIND_V1 } from './viewArtifact.js';
+import { analyticsViewContext, AnalyticsViewDetailSchema } from './viewDetail.js';
 import { DatabaseOperationResultV1Schema as nativeDatabaseOperationResult } from '../../../plugin-sdk/src/database/schemas/databaseOperations.js';
 
 const artifactId = 'c0aecc53-6cca-4a2d-b103-f3d0947abedf';
@@ -676,6 +677,28 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
             expect(artifactWatchers.size).toBe(1);
             await subscription.dispose();
             expect(artifactWatchers.size).toBe(0);
+
+            const detailResource = kit.registration('resources', ANALYTICS_VIEW_DETAIL_RESOURCE_ID);
+            if (!detailResource) throw new Error('The saved-view detail is unavailable');
+            let observedAtMs: number | undefined;
+            const coldOpen = createTestResourceInvocationContext({
+                context: { kind: 'surface', mountInstanceKey: 'saved-view-second-window', launchInput: { artifactId } },
+                readAction: async (ref, input) => {
+                    const value = await kit.invokeAction(ref.localId, input, viewer);
+                    expect(value).toMatchObject({ observedAtMs: expect.any(Number) });
+                    observedAtMs = (value as { observedAtMs: number }).observedAtMs;
+                    return { ok: true, result: value };
+                },
+            });
+            const payload = JSON.parse(String(await detailResource.read(coldOpen)));
+            expect(payload.document.root.children).toEqual(expect.arrayContaining([
+                expect.objectContaining({ kind: 'status', label: 'Saved query revision', value: String(repinnedSource.savedQuery.revision) }),
+                expect.objectContaining({ kind: 'status', label: 'Observed at', value: new Date(observedAtMs!).toISOString() }),
+            ]));
+            expect(analyticsViewContext({ artifactId }, AnalyticsViewDetailSchema.parse(payload.detail)).detail).toEqual({
+                viewId: artifactId, sourceKind: 'database-query', dimensions: [],
+                sourceRevision: repinnedSource.savedQuery.revision, observedAtMs,
+            });
         } finally {
             try { await kit.dispose(); }
             finally { await workbench.dispose(); }

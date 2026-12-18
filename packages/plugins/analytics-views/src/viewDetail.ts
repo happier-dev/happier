@@ -1,7 +1,7 @@
 import type { PluginClientApi } from '@happier-dev/plugin-sdk';
 import type { PluginActionDefinition } from '@happier-dev/plugin-sdk/actions';
 import {
-    defineProtocolArray, defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion,
+    defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion,
     projectNativeJsonValueForTransport, type ProtocolSchemaOutput,
 } from '@happier-dev/plugin-sdk/protocol';
 import type { PluginUiContextEnrichmentV1 } from '@happier-dev/plugin-sdk/ui';
@@ -15,6 +15,8 @@ import { AnalyticsViewRangeV1Schema } from './viewContract.js';
 export const AnalyticsViewDetailSchema = defineProtocolObject({
     sourceKind: defineProtocolUnion([defineProtocolLiteral('database-query'), defineProtocolLiteral('product-analytics')]),
     dimensions: defineProtocolArray(defineProtocolString()),
+    sourceRevision: defineProtocolNumber({ integer: true, minimum: 1 }).optional(),
+    observedAtMs: defineProtocolNumber({ integer: true, minimum: 0 }).optional(),
     period: AnalyticsViewRangeV1Schema.optional(),
     environmentId: defineProtocolString({ minLength: 1 }).optional(),
     chartSelection: defineProtocolObject({

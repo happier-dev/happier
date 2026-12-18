@@ -18,7 +18,8 @@ export type HostedReportDisplay = Readonly<
 
 function displayChart(label: string, style: 'line' | 'bar', rows: ReadonlyArray<{ key: string; value: number; partial: boolean }>): PluginDeclarativeDataNodeV1 {
     return { kind: 'chart', label, style, data: { kind: 'value', value: [...rows] }, rows: [],
-        x: { path: ['key'], type: 'string' }, y: { path: ['value'], type: 'number' } };
+        x: { path: ['key'], type: 'string' }, y: { path: ['value'], type: 'number' },
+        partial: { field: { path: ['partial'], type: 'boolean' }, label: '(to date)' } };
 }
 
 function nativeChart(definition: HostedAnalyticsViewSource, projection: unknown, scheduledFor: number) {

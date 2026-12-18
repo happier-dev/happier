@@ -210,6 +210,26 @@ it('renders a cold Board View from the Collector on its mounted Machine', async 
     } finally { await dispose(); }
 });
 
+it('reads the Collector on the Machine already admitted by the signed View Action', async () => {
+    const { bindRequester, view, nativeRead, dispose } = await collectorViewFixture(queries[0]);
+    try {
+        const input = { artifactId, range: { from: 0, to: bucketMs } };
+        const invocation = { ...bindRequester(requesterAccountId, machineId, 'daemon'), surface: 'cli' as const };
+        await expect(view.invokeAction(ANALYTICS_VIEW_ACTION_IDS.read, input, invocation)).resolves.toMatchObject({
+            chart: { rows: [{ key: new Date(0).toISOString(), value: 1, partial: false }] },
+        });
+        expect(nativeRead).toHaveBeenCalledTimes(1);
+
+        const refused = { ...bindRequester('other-account', machineId, 'daemon'), surface: 'cli' as const };
+        await expect(view.invokeAction(ANALYTICS_VIEW_ACTION_IDS.read, input, refused))
+            .rejects.toMatchObject({ code: 'source_access_denied' });
+
+        const accountRoute = { ...bindRequester(requesterAccountId, otherMachineId, 'account'), surface: 'cli' as const };
+        await expect(view.invokeAction(ANALYTICS_VIEW_ACTION_IDS.read, input, accountRoute))
+            .resolves.toMatchObject({ chart: { rows: [{ value: 1 }] } });
+    } finally { await dispose(); }
+});
+
 it('shows why a mounted Board View on another Machine is unavailable without opening a remote watch', async () => {
     const { resource, bindResource, nativeRead, store, partition, dispose } = await collectorViewFixture(queries[0]);
     const invalidate = vi.fn();

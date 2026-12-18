@@ -167,8 +167,13 @@ function renderReportNode(node: unknown, charts: ReportChart[]): ReturnType<type
                 return createElement('section', null, createElement('h3', null, label), series.map(entry =>
                     createElement('div', { key: entry.id },
                         namedSeries ? createElement('h4', null, entry.label) : null,
-                        createElement('ul', null, entry.points.map((point, index) => createElement('li', { key: index },
-                            `${point.x}: ${point.y === null ? '' : formatReportValue(point.y)}${point.annotation ? ` (${point.annotation})` : ''}`))))));
+                        createElement('ul', null, entry.points.map((point, index) => {
+                            const coordinate = String(point.x);
+                            const annotation = point.annotation && !coordinate.endsWith(` ${point.annotation}`)
+                                ? ` (${point.annotation})` : '';
+                            const value = point.y === null ? '' : formatReportValue(point.y);
+                            return createElement('li', { key: index }, `${coordinate}: ${value}${annotation}`);
+                        })))));
             }
             if (record.kind === 'table' || record.kind === 'rows') {
                 return createElement('table', { style: { width: '100%', borderCollapse: 'collapse', fontSize: 14 } },
@@ -220,9 +225,17 @@ function renderReportChartsSvg(charts: readonly ReportChart[]): string {
                         run = [];
                     }
                 }
-                return runs.map((samples, index) => samples.length === 1
+                const strokes = runs.map((samples, index) => samples.length === 1
                     ? createElement('circle', { key: `${series.id}-${index}`, cx: samples[0]!.x, cy: samples[0]!.y, r: 2, fill: color })
                     : createElement('path', { key: `${series.id}-${index}`, d: buildHappierSeriesPath(samples), fill: 'none', stroke: color, strokeWidth: 3, strokeLinecap: 'round', strokeLinejoin: 'round' }));
+                const partialIds = new Set(series.points.filter(point => point.annotation).map(point => point.id));
+                const marks = points.flatMap((point, index) => {
+                    const { id } = geometry.buckets[index]!;
+                    if (!point || !partialIds.has(id)) return [];
+                    return [createElement('circle', { key: `${series.id}-partial-${id}`, cx: point.x, cy: point.y,
+                        r: 3.5, fill: '#ffffff', stroke: color, strokeWidth: 1.6 })];
+                });
+                return [...strokes, ...marks];
             });
             return createElement('g', { key: chartIndex },
                 createElement('text', { x: 36, y: originY - 10, fill: '#24222a', fontSize: 14, fontWeight: 600 }, chart.label),

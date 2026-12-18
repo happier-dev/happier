@@ -51,7 +51,8 @@ export async function readProductAnalyticsChart(
     const query = withPeriod(view.source.query, range);
     const placement = productAnalyticsSource(view, query);
     const source = range ? { ...view.source, query } : view.source;
-    if (mounted && collectorViewIsRemote(placement, context.chosenMachine?.machineId)) {
+    const remoteCollector = collectorViewIsRemote(placement, context.chosenMachine?.machineId);
+    if (mounted && remoteCollector) {
         return { title: view.title, source, unavailable: collectorViewUnavailable } as const;
     }
     if (query.operation === 'funnel') {
@@ -68,8 +69,8 @@ export async function readProductAnalyticsChart(
     const { measure } = view.presentation;
     if (measure === 'conversionFromStart') throw new PluginError({ code: 'analytics_view_invalid' });
     const output = placement.kind === 'collector'
-        // A mounted Resource already runs on the Collector admitted above. Only an external reader routes by Machine.
-        ? await context.services.actions.execute(placement.action, placement.input, mounted ? { signal } : { signal, machineId: placement.machineId })
+        // Reuse the invoking Machine's admission when it is this Collector.
+        ? await context.services.actions.execute(placement.action, placement.input, remoteCollector ? { signal, machineId: placement.machineId } : { signal })
         : await executeHostedAnalytics(query, context);
     if (isPluginActionApprovalRequestCreated(output)) return output;
     // Collector Actions validate the specific operation result. The hosted Action validates a union of results.

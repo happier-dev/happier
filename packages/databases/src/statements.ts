@@ -1,4 +1,4 @@
-import { DatabaseStatementError, projectDatabaseParameterSlots, scanSqlStatements, type DatabaseLexicalToken,
+import { projectDatabaseParameterSlots, scanSqlStatements, type DatabaseLexicalToken,
     type DatabaseStatementParameterSlotV1, type DatabaseStatementRange, type MysqlLexicalOptions } from './lexer.js';
 import { psqlInputScanner } from './postgresql/input.js';
 
@@ -13,7 +13,7 @@ export function databaseStatementRangesV1(sql: string, engine: string, options?:
     if (!sql.trim()) return [];
     if (engine === 'postgresql') return postgresqlStatementRanges(sql);
     if (engine === 'mysql' || engine === 'sqlite') return scanSqlStatements(sql, engine, options).ranges;
-    throw new DatabaseStatementError('unsupported_database_engine');
+    return [providerStatementRange(sql)];
 }
 
 /** Statement boundaries and parameter slots from the same lexical pass. */
@@ -40,11 +40,16 @@ export function databaseConsoleStatementsV1(sql: string, engine: string, options
             return { ...range, parameterSlots: projectDatabaseParameterSlots(sql, engine, tokens, start, cursor) };
         });
     }
-    throw new DatabaseStatementError('unsupported_database_engine');
+    return [{ ...providerStatementRange(sql), parameterSlots: [] }];
 }
 
 export function postgresqlStatementRanges(sql: string): readonly DatabaseStatementRange[] {
     const ranges: DatabaseStatementRange[] = [];
     psqlInputScanner('statements', { statement: range => ranges.push(range) }).write(sql, true);
     return ranges;
+}
+
+/** Contributed engines own their parser. Keep the editor draft intact for that parser. */
+function providerStatementRange(sql: string): DatabaseStatementRange {
+    return { start: 0, end: sql.length };
 }

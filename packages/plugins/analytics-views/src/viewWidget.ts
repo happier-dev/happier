@@ -98,6 +98,15 @@ const productMeasureLabels = {
     conversionFromStart: 'Conversion rate',
 } satisfies Record<ProductChart['measure'], string>;
 
+function addSourceObservation(children: PluginUiDeclarativeNodeV2[], observedAtMs?: number, sourceRevision?: number) {
+    if (sourceRevision !== undefined) children.push({ kind: 'status', label: 'Saved query revision', value: String(sourceRevision) });
+    if (observedAtMs !== undefined) children.push({ kind: 'status', label: 'Observed at', value: new Date(observedAtMs).toISOString() });
+    return {
+        ...(sourceRevision === undefined ? {} : { sourceRevision }),
+        ...(observedAtMs === undefined ? {} : { observedAtMs }),
+    };
+}
+
 function renderAnalyticsViewResource(detailPage: boolean): PluginDynamicResourceRuntime {
     const readResource: PluginDynamicResourceRuntime['read'] = async ({ context, readAction: read, signal }) => {
         const input = AnalyticsViewWidgetInputV1Schema.parse(context.kind === 'surface' ? context.launchInput : null);
@@ -135,19 +144,21 @@ function renderAnalyticsViewResource(detailPage: boolean): PluginDynamicResource
         }
         if (value && typeof value === 'object' && 'chart' in value && 'title' in value
             && 'source' in value && 'measure' in value && typeof value.title === 'string') {
-            const { chart, measure, source } = value as ProductChart;
+            const { chart, measure, source, observedAtMs } = value as ProductChart;
             const { query } = source;
-            const document = renderChart([
+            const children: PluginUiDeclarativeNodeV2[] = [
                 { kind: 'text', text: value.title },
                 { kind: 'text', text: 'Source: Product Analytics' },
                 ...openView,
-            ], productMeasureLabels[measure], chart, query.operation === 'breakdown' ? 'category' : 'period');
+            ];
+            const observation = detailPage ? addSourceObservation(children, observedAtMs) : undefined;
+            const document = renderChart(children, productMeasureLabels[measure], chart, query.operation === 'breakdown' ? 'category' : 'period');
             if (!detailPage) return JSON.stringify(document);
             return resourceContent(document, {
                 sourceKind: source.kind, dimensions: query.operation === 'breakdown' ? [query.input.dimension.kind] : ['period'],
                 period: { from: query.input.since, to: query.input.until },
                 environmentId: query.input.environmentId,
-                chartSelection: { style: chart.style, measure },
+                chartSelection: { style: chart.style, measure }, ...observation,
             });
         }
         if (!value || typeof value !== 'object' || !('result' in value) || !('title' in value) || typeof value.title !== 'string') {
@@ -168,14 +179,16 @@ function renderAnalyticsViewResource(detailPage: boolean): PluginDynamicResource
                 ...(status === 'draft' ? { tone: 'warning' as const } : {}) });
         }
         if (!result.ok) throw new PluginError({ code: result.code, details: result });
+        const observedAtMs = 'observedAtMs' in value && typeof value.observedAtMs === 'number' ? value.observedAtMs : undefined;
+        const observation = detailPage ? addSourceObservation(children, observedAtMs, result.provenance?.savedQuery.revision) : undefined;
         if (result.completeness?.complete === false) children.push({ kind: 'text', text: 'Some results are unavailable.' });
-        if ('chartSeries' in value && 'observedAtMs' in value && typeof value.observedAtMs === 'number') {
+        if ('chartSeries' in value && observedAtMs !== undefined) {
             const mapping = value.chartSeries as AnalyticsViewSeriesMappingV1;
-            const chart = projectDatabaseViewChart({ mapping, range: input.range, observedAtMs: value.observedAtMs, result });
+            const chart = projectDatabaseViewChart({ mapping, range: input.range, observedAtMs, result });
             const document = renderChart(children, mapping.measureColumn, chart, 'period');
             return resourceContent(document, {
                 sourceKind: 'database-query', dimensions: ['period'], period: input.range,
-                chartSelection: { style: chart.style, measure: mapping.measureColumn },
+                chartSelection: { style: chart.style, measure: mapping.measureColumn }, ...observation,
             });
         }
         const displayed: Array<{ table: Extract<PluginUiDeclarativeNodeV2, { kind: 'table' }>; rows: Array<Record<string, string>>; statement: typeof result.results[number] }> = [];
@@ -222,7 +235,7 @@ function renderAnalyticsViewResource(detailPage: boolean): PluginDynamicResource
             if (statement.completeness.complete && rows.length === statement.rows.length) delete table.incomplete;
         }
         return resourceContent(definePluginDeclarativeDocumentV1(document), {
-            sourceKind: 'database-query', dimensions: [], period: input.range,
+            sourceKind: 'database-query', dimensions: [], period: input.range, ...observation,
         });
     };
     return {

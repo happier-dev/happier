@@ -13363,6 +13363,11 @@ Hosted trend alert publication pins the chart’s saved measure with the consent
 View revision. The hosted evaluator reads the measure from the existing source
 definition. Older hosted publications without it use the existing renewal path.
 
+In unreleased 0.3, the saved Analytics View detail can include the read timestamp
+and, for a saved query, its exact query revision. Earlier detail results without
+those fields remain readable. Use matching Analytics Views and UI hosts for
+these development additions.
+
 In unreleased 0.3, the Account-scoped V3 Automation Run detail can include the
 exact `hostedDataViewArtifactId` from a hosted Run's publication pin. It lets
 the person open the saved View through the existing Artifact path and renew
