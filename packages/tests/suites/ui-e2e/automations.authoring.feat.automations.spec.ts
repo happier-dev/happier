@@ -1435,6 +1435,84 @@ test.describe('ui e2e: automations authoring', () => {
         }
     });
 
+    test('Canvas reparents a nested step and the saved order reopens in phone List', async ({ page }) => {
+        test.setTimeout(900_000);
+        const context = await startP04AuthoringCase(page, 'canvas-reparent');
+        const title = `Canvas reparent ${run.runId}`;
+        const document = (text: string) => ({ text, references: [], attachments: [] });
+        const root = {
+            kind: 'step' as const, id: 'root-step',
+            document: document('Return the root marker.'), input: [], result: { kind: 'text' as const },
+        };
+        const nested = {
+            ...root, id: 'nested-step', name: 'Moved marker', document: document('Return the moved marker.'),
+        };
+        const wait = {
+            kind: 'wait' as const, id: 'group-wait', document: document('Confirm the grouped marker.'),
+        };
+        const group = { kind: 'group' as const, id: 'group', body: [nested, wait] };
+        const finish = { kind: 'finish' as const, id: 'finish', outcome: 'no_work' as const };
+        const saved = await createP04Workflow(context, 'canvas-seed', title, {
+            version: 1, inputs: [], blocks: [root, group, finish],
+            defaults: {
+                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+            },
+            finalOutput: { kind: 'result', producer: { blockId: root.id, scope: { kind: 'current' } }, path: [] },
+        });
+        const editorUrl = `${context.uiBaseUrl}/workflows/${saved.definitionId}`;
+        await gotoDomContentLoadedWithRetries(page, editorUrl);
+        await page.getByTestId('workflow-editor-view:flow').click();
+        const canvas = (id: string) => page.getByTestId(`workflow-editor-flow-${id}`);
+        await canvas('zoom-fit').click();
+        const moved = canvas('node-nested-step');
+        await expect(moved).toHaveAccessibleName(/inside Group/);
+        const drag = async (source: string, destination: string) => {
+            const from = await canvas(source).boundingBox();
+            const to = await canvas(destination).boundingBox();
+            if (!from || !to) throw new Error(`The Canvas must show both ${source} and ${destination}`);
+            const x = from.x + from.width / 2;
+            const y = from.y + from.height / 2;
+            const targetX = to.x + to.width / 2;
+            const targetY = to.y + to.height / 2;
+            await page.mouse.move(x, y);
+            await page.mouse.down();
+            try {
+                await page.mouse.move(x + 16, y + 6, { steps: 4 });
+                // The second dragover reaches the registered drop target after the browser starts carrying.
+                await page.mouse.move(targetX, targetY, { steps: 12 });
+                await page.mouse.move(targetX + 1, targetY + 1);
+                await page.mouse.move(targetX, targetY);
+            } finally {
+                await page.mouse.up();
+            }
+        };
+        await drag('grip-group', 'slot-group-0');
+        await expect(moved, 'Dropping Group inside itself preserves the original nesting').toHaveAccessibleName(/inside Group/);
+        await drag('grip-nested-step', 'slot-root-2');
+        await expect(moved).toHaveAccessibleName(/Moved marker, step 3 of/);
+        await expect(moved).not.toHaveAccessibleName(/inside Group/);
+        await page.getByTestId('workflow-editor-save').click();
+
+        let readAttempt = 0;
+        await expect.poll(async () => {
+            const response = await invokeP04Action(context, `canvas-saved-${++readAttempt}`, 'workflow.definition.get',
+                { definitionId: saved.definitionId });
+            expect(response.ok, 'Read the Workflow definition saved by the editor').toBe(true);
+            return WorkflowDefinitionGetResultV1Schema.parse(response.data).definition.blocks;
+        }, { timeout: 60_000, message: 'Save commits the new root order and preserves the remaining Group child' }).toMatchObject([
+            root, { ...group, body: [wait] }, nested, finish,
+        ]);
+
+        await page.setViewportSize({ width: 390, height: 844 });
+        await gotoDomContentLoadedWithRetries(page, editorUrl);
+        const phoneList = page.getByTestId('workflow-editor-steps-presentation');
+        await expect(phoneList, 'Cold phone reopen renders the saved definition in List').toBeVisible({ timeout: 60_000 });
+        await expect(phoneList.getByTestId('workflow-editor-step-nested-step-open'))
+            .toHaveAccessibleName('Moved marker, step 3 of 4');
+        await expect(phoneList.getByTestId('workflow-editor-wait-group-wait-open'))
+            .toHaveAccessibleName('Confirm the grouped marker., step 1 of 1');
+    });
+
     test('a disabled Session attention filter keeps both choices after a cold reopen', async ({ page }) => {
         test.setTimeout(900_000);
         const context = await startP04AuthoringCase(page, 'disabled-attention-filter');
