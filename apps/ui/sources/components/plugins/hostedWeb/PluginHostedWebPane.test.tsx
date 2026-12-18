@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import type { PluginUiLaunchInputV1, PluginUiSurfaceContextV1 } from '@happier-dev/protocol/plugins/ui';
 import { artifactHtmlBundleFromBodyV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
@@ -8,6 +8,7 @@ import type { PluginSurfaceTarget, SurfaceContext } from '@happier-dev/plugin-sd
 
 import { renderScreen } from '@/dev/testkit';
 import { createPluginSurfaceMountLifetimeFixture } from '@/dev/testkit/fixtures/pluginSurfaceMountLifetimeFixture';
+import { stubBrowserEventWindowForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 import { createTestMessageChannel } from '@/dev/testkit/mocks/messageChannel';
 import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurface';
 
@@ -162,6 +163,11 @@ function readFrameWireIdentity(screen: RenderedScreen) {
 }
 
 describe('PluginHostedWebPane', () => {
+    beforeAll(async () => {
+        // These cases exercise the mounted frame after its lazy module has loaded.
+        await import('./PluginHostedWebFrame');
+    });
+
     afterEach(() => {
         vi.useRealTimers();
     });
@@ -1312,8 +1318,10 @@ describe('PluginHostedWebPane', () => {
     });
 
     it.each(['url', 'inlineHtml'] as const)('keeps %s available while bridge readiness is pending', async (sourceKind) => {
+        const hostUrl = new URL('https://app.happier.test/');
         const inlineDocument = sourceKind === 'inlineHtml' ? artifactHtmlBundleFromBodyV1('<p>No SDK</p>') : undefined;
         if (inlineDocument !== undefined) {
+            stubBrowserEventWindowForTests(hostUrl.href);
             const { loadPluginUiHostSupport } = await import('@/components/plugins/hostApi/loadPluginUiHostSupport');
             await loadPluginUiHostSupport();
             const { buildHostedHtmlDocument } = await import('./buildHostedHtmlDocument');
@@ -1322,14 +1330,14 @@ describe('PluginHostedWebPane', () => {
             await buildHostedHtmlDocument(inlineDocument, {
                 identity: { instanceId: 'timeout-document-preload', mountNonce: 'timeout-document-preload' },
                 frameOrigin: 'null',
-                hostOrigin: 'https://app.happier.test',
+                hostOrigin: hostUrl.origin,
             });
         }
         vi.useFakeTimers();
         const previousLocation = Object.getOwnPropertyDescriptor(globalThis, 'location');
         Object.defineProperty(globalThis, 'location', {
             configurable: true,
-            value: { origin: 'https://app.happier.test' },
+            value: hostUrl,
         });
         onTestFinished(() => {
             if (previousLocation) Object.defineProperty(globalThis, 'location', previousLocation);
@@ -1337,6 +1345,12 @@ describe('PluginHostedWebPane', () => {
         });
         const { PluginHostedWebPane } = await import('./PluginHostedWebPane');
         const handleRequest = vi.fn();
+        const frameWindow = {
+            postMessage: vi.fn(),
+            get document(): never {
+                throw new DOMException('Cross-origin frame', 'SecurityError');
+            },
+        };
         const screen = await renderScreen(<PluginHostedWebPane mountLifetime={mountLifetime} interactionEnabled
             contributionId="hostedWeb:acme.preview:preview-web"
             surfaceContext={surfaceContext}
@@ -1352,31 +1366,34 @@ describe('PluginHostedWebPane', () => {
                 channel: 'internal',
                 handleRequest,
             }}
-        />);
+        />, { createNodeMock: (element) => element.type === 'iframe' ? { contentWindow: frameWindow } : null });
 
-        expect(screen.findByTestId('plugin-hosted-web-frame')).toBeTruthy();
-
-        if (sourceKind === 'inlineHtml') {
-            const shell = screen.root.findAllByType('iframe').find((node) => (
-                node.props['data-testid'] === 'plugin-hosted-web-frame-navigation-shell'
-            ));
-            expect(shell).toBeDefined();
+        const frame = findHostedWebIframe(screen);
+        if (inlineDocument !== undefined) {
+            expect(new URL(String(frame.props.src)).pathname).toBe('/mcp-app-sandbox.html');
+            const notifyHost = (method: string) => {
+                const event = new MessageEvent('message', { origin: 'null', data: { jsonrpc: '2.0', method } });
+                Object.defineProperty(event, 'source', { value: frameWindow });
+                window.dispatchEvent(event);
+            };
             await act(async () => {
-                // A real browser supplies its loaded shell document before the
-                // engine can attach the opaque guest to that document's body.
-                shell?.props.onLoad({ currentTarget: { contentDocument: { body: {} } } });
+                notifyHost('ui/notifications/sandbox-proxy-ready');
             });
+            expect(frameWindow.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+                method: 'ui/notifications/sandbox-resource-ready',
+                params: expect.objectContaining({ html: expect.stringContaining('<p>No SDK</p>') }),
+            }), '*');
+            await act(async () => { notifyHost('ui/notifications/sandbox-document-loaded'); });
+        } else {
+            await act(async () => { frame.props.onLoad(); });
         }
-        await act(async () => {
-            findHostedWebIframe(screen).props.onLoad?.();
-        });
 
         await act(async () => {
             await vi.advanceTimersByTimeAsync(60_000);
         });
 
         expect(screen.findByTestId('plugin-hosted-web-unavailable')).toBeNull();
-        expect(screen.findByTestId('plugin-hosted-web-frame')).toBeTruthy();
+        expect(findHostedWebIframe(screen)).toBe(frame);
         expect(handleRequest).not.toHaveBeenCalled();
     });
 
@@ -1415,13 +1432,11 @@ describe('PluginHostedWebPane', () => {
     it('presents an origin-less URL implementation with its own recovery guidance while retaining its bounded diagnostic', async () => {
         const { PluginHostedWebPane } = await import('./PluginHostedWebPane');
         const previousUrl = globalThis.URL;
-        class OriginlessHttpsUrl {
-            readonly protocol = 'https:';
-            readonly origin = '';
-
-            constructor(_input: string) {
-                // This platform-boundary fixture models a URL implementation that cannot
-                // supply an addressable frame origin; the pane must fail closed before use.
+        const endpointUrl = 'https://preview.happier.test/plugin/acme/';
+        class OriginlessHttpsUrl extends previousUrl {
+            override get origin() {
+                // Preserve platform URL behavior for unrelated work, including Vitest's loader.
+                return this.href === endpointUrl ? '' : super.origin;
             }
         }
         Object.defineProperty(globalThis, 'URL', {
@@ -1433,7 +1448,7 @@ describe('PluginHostedWebPane', () => {
                 contributionId="hostedWeb:acme.preview:preview-web"
                 surfaceContext={surfaceContext}
                 pluginUiProjection={projection}
-                endpointUrl="https://preview.happier.test/plugin/acme/"
+                endpointUrl={endpointUrl}
                 platform="web"
             />);
 
