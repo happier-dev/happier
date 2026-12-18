@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
 import { buildApprovalExecutionOriginV1 } from '@happier-dev/protocol/actions/actionExecutor';
@@ -176,7 +176,7 @@ it('shows a ready Machine beside a checking Machine and waits to offer confirmat
         const id = `bulk-progress-${machineId}`;
         return storeBulkInstallRequest(id, machineId, buildBulkInstallRequest({ id, machineId, now }));
     });
-    const second = Promise.withResolvers<void>();
+    const second = createDeferred<void>();
     try {
         const screen = await openBulkInstallReview(rows, now, second.promise);
         const prefix = 'settings.plugins.installOnMachines';
