@@ -38379,16 +38379,6 @@ export type ActionDtoShape_a257c2f40c1c3d05 = [
 export type ActionDtoShape_a25ed3effc2b8e8e = [
     undefined | ActionDtoShape_6296913edec41f16
 ][0];
-export type ActionDtoShape_a25fdd5be0764918 = [
-    {
-        key: null | string;
-        observedAccounts: number;
-        accountsWithPositiveRevenue: number;
-        revenue: ActionDtoShape_c33d625251202152[];
-        recordedCostCents: null | number;
-        costsPartial: boolean;
-    }
-][0];
 export type ActionDtoShape_a26a93305b51de5d = [
     {
         parameter: string;
