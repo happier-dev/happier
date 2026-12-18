@@ -20,7 +20,7 @@ import * as design from '../manifest.js';
 import { resolveDesignRenderScene } from '../render/resolveDesignRenderScene.js';
 import { readRepoDesignEditor } from '../ui/repoDesignEditor.js';
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
-import { DESIGN_REPO_MEDIA_CHUNK_BYTES, DesignRepoListResultSchema, DesignRepoReadResultSchema } from './designRepoContracts.js';
+import { DESIGN_REPO_MEDIA_CHUNK_BYTES, DesignRepoListResultSchema, DesignRepoReadResultSchema, DesignRepoWorkReadResultSchema } from './designRepoContracts.js';
 import { copyDesignWorkToRepo, listDesignRepoWorks, openDesignRepoWork, saveDesignRepoWork, type DesignRepoCheckout } from './designRepoWork.js';
 
 const ref = { kind: 'repo', workspaceId: 'site', machineId: 'laptop', path: '.happier/designs/launch/work.json' } as const;
@@ -768,12 +768,24 @@ it('transfers a 20 MiB repo media asset through the chunked carrier within the p
         expect(publicResponses.length).toBeGreaterThanOrEqual(2);
         const recovered = opened.media?.assets.get(largeImage.assetId)?.bytes;
         expect(recovered?.length).toBe(largeBytes.length);
-        expect(computeSha256HexDigest(recovered!)).toBe(computeSha256HexDigest(largeBytes));
+        expect(Buffer.from(recovered!).equals(Buffer.from(largeBytes))).toBe(true);
         const largePath = folder + manifest.assets[largeImage.assetId]!.file;
         expect(io.reads.flat().filter(path => path === largePath)).toHaveLength(1);
         expect(io.ranges.filter(range => range.path === largePath).reduce((sum, range) => sum + range.size, 0)).toBe(largeBytes.length);
         // Undemanded asset was never read from disk.
         expect(io.reads.flat()).not.toContain(folder + manifest.assets[unused.assetId]!.file);
+
+        const deferred = DesignRepoWorkReadResultSchema.parse(publicResponses[0]).media?.assets
+            .find(entry => entry.assetId === largeImage.assetId);
+        if (!deferred || !('transfer' in deferred)) throw new Error('Expected deferred repository media.');
+        expect(io.ranges[0]).toEqual({ path: largePath, size: deferred.transfer.chunkBytes });
+        io.ranges.length = 0;
+        const refusal = await account.invokeAction(DESIGN_ACTION_IDS.read, { ref, assetChunk: {
+            assetId: deferred.assetId, offset: deferred.transfer.sizeBytes - 1, length: deferred.transfer.chunkBytes + 1,
+            expectedHash: deferred.transfer.sha256,
+        } }, { surface: 'ui', accountScope }).then(() => null, (error: unknown) => error);
+        expect(refusal).toMatchObject({ code: 'result_too_large' });
+        expect(io.ranges).toEqual([]);
     } finally {
         await account.dispose();
         await daemon.dispose();

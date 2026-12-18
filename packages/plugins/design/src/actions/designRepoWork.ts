@@ -187,8 +187,10 @@ export async function readDesignRepoAssetChunk(
     const entry = Object.hasOwn(manifest.assets, request.assetId) ? manifest.assets[request.assetId] : undefined;
     if (!entry) return missing(`assets/${request.assetId}`);
     if (!checkout.readFileRange) return fail('source_unavailable', 'This Machine does not support repository media transfer.');
-    const range = await checkout.readFileRange({ path: folderPath(ref) + entry.file, offset: request.offset,
-        length: Math.min(request.length, DESIGN_REPO_MEDIA_CHUNK_BYTES) });
+    if (request.length > DESIGN_REPO_MEDIA_CHUNK_BYTES) {
+        return fail('result_too_large', 'Requested repository media range exceeds the Action response limit.');
+    }
+    const range = await checkout.readFileRange({ path: folderPath(ref) + entry.file, offset: request.offset, length: request.length });
     if (!range) return missing(entry.file);
     if (request.offset > range.sizeBytes) {
         return fail('design_invalid_edit', 'Requested media offset exceeds the asset size.');
