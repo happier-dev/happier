@@ -1,6 +1,6 @@
 import { acquireAccountChangePublicationLocksInTx, markAccountChanged, markAccountChangesBatch, type AccountChangePublication, type MarkAccountChangeBatchEntry } from "@/app/changes/markAccountChanged";
 import { acquireSessionAccountCursorLocksInTx } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
-import { buildWorkflowFolderAssignmentChangeEntityIdV1, SESSION_ORGANIZATION_FOLDERS_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
+import { buildSessionFolderAssignmentChangeEntityIdV1, buildWorkflowFolderAssignmentChangeEntityIdV1, SESSION_ORGANIZATION_FOLDERS_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import type { Tx } from "@/storage/inTx";
 import { SESSION_ORGANIZATION_ROW_CHANGE_ENTITY_IDS } from "@/app/changes/sessionOrganizationChangeHint";
 
@@ -56,20 +56,6 @@ export function buildSessionOrganizationHint(params: Readonly<{
         ...(params.scopeKeys ? { scopeKeys: [...params.scopeKeys] } : {}),
         ...(params.spaceIds ? { spaceIds: [...params.spaceIds] } : {}),
         ...(params.resourceIds ? { resourceIds: [...params.resourceIds] } : {}),
-    };
-}
-
-export function buildSessionFolderAssignmentHint(params: Readonly<{
-    sessionId: string;
-    folderId: string | null;
-}>) {
-    return {
-        sessionFolderAssignment: true,
-        sessionOrganization: true,
-        scope: "folderAssignments",
-        sessionIds: [params.sessionId],
-        ...(params.folderId ? { folderIds: [params.folderId] } : {}),
-        folderId: params.folderId,
     };
 }
 
@@ -179,8 +165,8 @@ export async function markSessionOrganizationDisplayMigrationChanged(
 }
 
 /**
- * Each Session keeps its own folder-assignment row in the change feed, which clients read by
- * Session id; a batch chunk bumps the organization checkpoint once for all of them.
+ * Each Session keeps a scoped organization feed row so pending input and transcript activity
+ * cannot replace its folder assignment before the client reads it.
  */
 export async function markSessionFolderAssignmentChanged(
     tx: Tx,
@@ -195,9 +181,13 @@ export async function markSessionFolderAssignmentChanged(
     for (const sessionId of params.sessionIds) {
         await markAccountChanged(tx, {
             accountId: params.accountId,
-            kind: "session",
-            entityId: sessionId,
-            hint: buildSessionFolderAssignmentHint({ sessionId, folderId: params.folderId }),
+            kind: "account",
+            entityId: buildSessionFolderAssignmentChangeEntityIdV1(sessionId),
+            hint: buildSessionOrganizationHint({
+                scope: "folderAssignments",
+                sessionIds: [sessionId],
+                ...(params.folderId !== null ? { folderIds: [params.folderId] } : {}),
+            }),
         });
     }
 }

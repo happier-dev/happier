@@ -204,6 +204,31 @@ describe('Home Account change subscriptions', () => {
         expect(publishHomeAccountChangeWake('draft-home', { t: 'account-change', changeKinds: ['account'], entityIds: ['unknown-row'] }, source))
             .toMatchObject({ accountSettingsAffects: true });
     });
+    it('keeps a single Session folder move scoped on the wake and the feed', () => {
+        const change = {
+            kind: 'account' as const,
+            entityId: 'session-folder-assignments:moved-session',
+            cursor: 9,
+            changedAt: 0,
+            hint: { sessionOrganization: true, scope: 'folderAssignments', sessionIds: ['moved-session'], folderIds: ['occupied-folder'] },
+        };
+        for (const source of ['socket', 'catch-up-pending'] as const) {
+            const event = publishHomeAccountChangeWake('folder-home', {
+                t: 'account-change', changeKinds: ['account'], entityIds: [change.entityId],
+            }, source);
+            expect(event).toMatchObject({ accountSettingsAffects: false, publicProfileAffects: false,
+                profileCatalogAffects: false, machineResourcesAffect: false });
+        }
+
+        // The destination may contain other Sessions. Only the moved Session needs its assignment read.
+        const planned = changePlanner.planSyncActionsFromChanges([change]);
+        expect(planned.invalidate.sessionFolderAssignments).toBe(true);
+        expect(planned.sessionFolderAssignmentSessionIds).toEqual(['moved-session']);
+        expect(planned.sessionOrganization.mode).toBe('none');
+        expect(changePlanner.classifyChangeForCheckpoint(change, {
+            isSessionMessagesLoaded: () => false,
+        }).materializationProof).toBe('session-folder-assignment-refresh');
+    });
     it('retains exact saved Workflow candidates with the definition owner identity vocabulary', () => {
         const observer = vi.fn();
         const dispose = subscribeHomeAccountChange(observer);

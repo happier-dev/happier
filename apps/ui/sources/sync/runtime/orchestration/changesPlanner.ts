@@ -23,6 +23,7 @@ import {
     readAccountSettingsVersionChangeV1,
     isMachineProjectionChangeKindV1,
     SessionOrganizationChangeHintSchema,
+    readSessionFolderAssignmentChangeSessionIdV1,
     readWorkflowFolderAssignmentChangeEntityIdV1,
     SESSION_ORGANIZATION_FOLDERS_CHANGE_ENTITY_ID_V1,
     TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1,
@@ -468,6 +469,11 @@ export function classifyChangeForCheckpoint(
         };
     }
 
+    if (readSessionFolderAssignmentChangeSessionIdV1(change) !== null) {
+        return { kind, cursor, entityId, decision: 'critical', plannerOwner: 'sessions',
+            snapshotDomain: 'session-folder-assignments', materializationProof: 'session-folder-assignment-refresh' };
+    }
+
     if ((kind === 'account' || kind === 'session') && hasSessionOrganizationHint(change)) {
         return {
             kind,
@@ -688,6 +694,13 @@ export function planSyncActionsFromChanges(
         // A content-free wake names only the draft row (each composer keystroke writes one);
         // its feed row carries the hint above. It changes neither Settings nor the profile.
         if (kind === 'account' && readSessionDraftAccountChangeEntityIdV2(change.entityId) !== null) continue;
+
+        const folderAssignmentSessionId = readSessionFolderAssignmentChangeSessionIdV1(change);
+        if (folderAssignmentSessionId !== null) {
+            invalidateSessionFolderAssignments = true;
+            sessionFolderAssignmentSessionIds.add(folderAssignmentSessionId);
+            continue;
+        }
 
         if (isSessionSystemRecordChangeKind(kind)) {
             if (kind === 'session' && hasSessionFolderAssignmentHint(change)) {

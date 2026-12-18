@@ -410,7 +410,17 @@ export function readProviderAccountUsageRefreshRecordIdV1(change: Readonly<{ kin
 export const EPHEMERAL_RUNNER_ACTIVATION_ACCOUNT_CHANGE_ENTITY_ID_V1 = 'ephemeral-runner-activation' as const;
 
 export const SESSION_ORGANIZATION_FOLDERS_CHANGE_ENTITY_ID_V1 = 'session-organization-folders';
+const SESSION_FOLDER_ASSIGNMENT_CHANGE_PREFIX_V1 = 'session-folder-assignments:';
 const WORKFLOW_FOLDER_ASSIGNMENT_CHANGE_PREFIX_V1 = 'session-organization-workflow:';
+
+export function buildSessionFolderAssignmentChangeEntityIdV1(sessionId: string): string {
+  return SESSION_FOLDER_ASSIGNMENT_CHANGE_PREFIX_V1 + sessionId;
+}
+
+export function readSessionFolderAssignmentChangeSessionIdV1(change: Readonly<{ kind: string; entityId: string }>): string | null {
+  if (change.kind !== 'account' || !change.entityId.startsWith(SESSION_FOLDER_ASSIGNMENT_CHANGE_PREFIX_V1)) return null;
+  return change.entityId.slice(SESSION_FOLDER_ASSIGNMENT_CHANGE_PREFIX_V1.length) || null;
+}
 
 export function buildWorkflowFolderAssignmentChangeEntityIdV1(workflowId: string): string {
   return WORKFLOW_FOLDER_ASSIGNMENT_CHANGE_PREFIX_V1 + workflowId;

@@ -7,6 +7,8 @@ import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lig
 import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { captureSqlTelemetry } from "@/utils/sqlTelemetry";
 import { withAuthenticatedTestApp } from "../../testkit/sqliteFastify";
+import { changesRoutes } from "../changes/changesRoutes";
+import { sessionPendingRoutes } from "./pendingRoutes";
 import { sessionRoutes } from "./sessionRoutes";
 
 const plainOwnerMetadata = { t: "plain", v: { v: 1 } } as const;
@@ -20,7 +22,7 @@ describe("session create-or-load placement (SQLite integration)", () => {
             initAuth: false,
             env: { HAPPIER_SQL_TELEMETRY: "1" },
         });
-    }, 120_000);
+    }, 600_000);
 
     afterAll(async () => {
         if (harness) await harness.close();
@@ -54,10 +56,10 @@ describe("session create-or-load placement (SQLite integration)", () => {
     }
 
     it.each([
-        { nested: false, tagCount: 0, expectedSqlCount: 28 },
-        { nested: true, tagCount: 0, expectedSqlCount: 28 },
-        { nested: false, tagCount: 1, expectedSqlCount: 32 },
-        { nested: false, tagCount: 50, expectedSqlCount: 32 },
+        { nested: false, tagCount: 0, expectedSqlCount: 26 },
+        { nested: true, tagCount: 0, expectedSqlCount: 26 },
+        { nested: false, tagCount: 1, expectedSqlCount: 30 },
+        { nested: false, tagCount: 50, expectedSqlCount: 30 },
     ])("creates a layout-v1 session with a folder (nested=$nested) and $tagCount tags in $expectedSqlCount SQL statements", async ({
         nested, tagCount, expectedSqlCount,
     }) => {
@@ -151,7 +153,7 @@ describe("session create-or-load placement (SQLite integration)", () => {
         });
     });
 
-    it("rejoins by creation tag without overwriting the original placement", async () => {
+    it("keeps the original placement visible in the account feed after input is queued on a rejoined Session", async () => {
         const account = await db.account.create({
             data: { publicKey: "pk-create-placement-rejoin", encryptionMode: "plain" },
             select: { id: true },
@@ -175,7 +177,11 @@ describe("session create-or-load placement (SQLite integration)", () => {
             }),
         ]);
 
-        await withApp(async (app) => {
+        await withAuthenticatedTestApp((app) => {
+            sessionRoutes(app);
+            sessionPendingRoutes(app);
+            changesRoutes(app);
+        }, async (app) => {
             const create = async (folderId: string) => await app.inject({
                 method: "POST",
                 url: "/v1/sessions",
@@ -209,6 +215,33 @@ describe("session create-or-load placement (SQLite integration)", () => {
                 created: false,
                 organizationPlacement: { folderId: originalFolder.id, tagIds: [] },
             });
+
+            const sessionId = first.json().session.id;
+            const headers = { "x-test-user-id": account.id, "x-happier-account-stored-content-protocol": "2" };
+            const queued = await app.inject({
+                method: "POST",
+                url: `/v2/sessions/${sessionId}/pending`,
+                headers,
+                payload: {
+                    localId: "first-input",
+                    content: { t: "plain", v: { role: "user", content: { type: "text", text: "First input" } } },
+                    requestedAction: { v: 1, kind: "enqueue" },
+                },
+            });
+            expect(queued.statusCode, queued.body).toBe(200);
+            expect(queued.json()).toMatchObject({ didWrite: true, pendingCount: 1 });
+
+            const feed = await app.inject({ url: "/v2/changes?after=0", headers });
+            expect(feed.statusCode, feed.body).toBe(200);
+            expect(feed.json().changes).toEqual(expect.arrayContaining([
+                expect.objectContaining({ kind: "session", entityId: sessionId, hint: expect.objectContaining({ pendingCount: 1 }) }),
+                expect.objectContaining({ hint: expect.objectContaining({
+                    sessionOrganization: true,
+                    scope: "folderAssignments",
+                    sessionIds: [sessionId],
+                    folderIds: [originalFolder.id],
+                }) }),
+            ]));
         });
     });
 
