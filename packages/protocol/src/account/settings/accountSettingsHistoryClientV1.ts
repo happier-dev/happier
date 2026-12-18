@@ -11,7 +11,7 @@ import type { AccountSettingsPersistedObject } from './accountSettings.js';
 import type { AccountEncryptionCurrentnessResponse } from '../encryptionMode.js';
 import type { RecoverySelectedResealHistory } from '../../auth/recoveryHistoryV1.js';
 import { createAccountScopedStoredContentHistoryReader, openAccountScopedStoredContentWithHistory, type AccountScopedBlobKind, type AccountScopedContentCryptoMaterial,
-  type ReadAccountScopedPredecessorHistory } from '../../crypto/accountScopedCipher.js';
+  type AccountScopedPredecessorHistorySource } from '../../crypto/accountScopedCipher.js';
 import { PROFILE_TRANSFER_ACCOUNT_SCOPED_BLOB_KIND_V1 } from '../../profiles/profileTransferSchemaV1.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { PROFILE_TRANSFER_ROUTE_V1, ProfileTransferRowReadResponseV1Schema, openProfileTransferContentV1 } from '../../profiles/profileTransferV1.js';
@@ -171,7 +171,7 @@ export function areAccountSettingsHistoryRecoveryInputsEqualV1(
 
 type TransferStorage = Readonly<{
   material: AccountScopedContentCryptoMaterial | null;
-  readPredecessorHistory?: ReadAccountScopedPredecessorHistory;
+  readPredecessorHistory?: AccountScopedPredecessorHistorySource;
 }>;
 
 /** Platform adapters supply captured transport, lifetime and existing crypto owners only. */
@@ -360,6 +360,7 @@ export async function captureAccountSettingsHistoryDestinationAuthorityV1(input:
   ports: CapturePorts; currentness?: AccountEncryptionCurrentnessResponse;
   destinationAuthority?: AccountSettingsHistoryDestinationAuthorityV1;
 }>): Promise<Readonly<{
+  currentness: AccountEncryptionCurrentnessResponse;
   expectedProfileTransferRevision: number | 'absent'; authority: AccountSettingsHistoryDestinationAuthorityV1;
 }>> {
   const { ports } = input;
@@ -408,7 +409,7 @@ export async function captureAccountSettingsHistoryDestinationAuthorityV1(input:
     }
   }
   const activePrivateCatalogRevisions = await capturePrivateCatalogAuthority(ports, currentness, { material, readPredecessorHistory }, roots);
-  return { expectedProfileTransferRevision: control.status === 'absent' ? 'absent' as const : control.revision,
+  return { currentness, expectedProfileTransferRevision: control.status === 'absent' ? 'absent' as const : control.revision,
     authority: { activeTransferredRoots: [...roots], ...(activeTransferredProfileIds === undefined ? {} : { activeTransferredProfileIds }),
       ...(activePromptLibraryKeys === undefined ? {} : { activePromptLibraryKeys }),
       ...(legacyRoleArtifactTransfers === undefined ? {} : { legacyRoleArtifactTransfers }),

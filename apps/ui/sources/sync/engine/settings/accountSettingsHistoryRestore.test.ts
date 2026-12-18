@@ -604,7 +604,7 @@ describe('classification-aware account settings history restore', () => {
             if (path === '/v2/account/settings') return jsonResponse({ content: { t: 'plain', v: LATEST_BASELINE }, version: 7 });
             throw new Error(`Unexpected request ${path}`);
         });
-        expect(await restoreAccountSettingsFromHistorySnapshot({ credentials, encryption: null, settingsScope: SETTINGS_SCOPE,
+        expect(await restoreAccountSettingsFromHistorySnapshot({ credentials, resolveEncryption: async () => null, settingsScope: SETTINGS_SCOPE,
             historyVersion: 3, expectedSettingsVersion: 7 })).toEqual({ status: 'conflict', currentSettingsVersion: 7 });
         expect(mocks.serverFetch.mock.calls.filter(([path, init]) => path === '/v2/account/settings' && init?.method === 'POST')).toHaveLength(1);
     });
@@ -750,7 +750,7 @@ describe('classification-aware account settings history restore', () => {
             if (path === '/v2/account/settings') return jsonResponse({ content: { t: 'plain', v: LATEST_BASELINE }, version: 7 });
             throw new Error(`Unexpected request ${path}`);
         });
-        expect(await restoreAccountSettingsFromHistorySnapshot({ credentials, encryption: null, settingsScope: SETTINGS_SCOPE,
+        expect(await restoreAccountSettingsFromHistorySnapshot({ credentials, resolveEncryption: async () => null, settingsScope: SETTINGS_SCOPE,
             historyVersion: 3, expectedSettingsVersion: 7 })).toEqual({ status: 'applied', settingsVersion: 8 });
         const post = mocks.serverFetch.mock.calls.find(([path, init]) => path === '/v2/account/settings' && init?.method === 'POST');
         expect(JSON.parse(String(post?.[1]?.body)).content).toEqual({ t: 'plain', v: {
@@ -783,7 +783,7 @@ describe('classification-aware account settings history restore', () => {
 
         await expect(restoreAccountSettingsFromHistorySnapshot({
             credentials,
-            encryption: null,
+            resolveEncryption: async () => null,
             settingsScope: SETTINGS_SCOPE,
             historyVersion: 3,
             expectedSettingsVersion: 7,
@@ -824,7 +824,7 @@ describe('classification-aware account settings history restore', () => {
             throw new Error(`Unexpected request: ${path}`);
         });
         await restoreAccountSettingsFromHistorySnapshot({
-            credentials, encryption: null, settingsScope: SETTINGS_SCOPE,
+            credentials, resolveEncryption: async () => null, settingsScope: SETTINGS_SCOPE,
             historyVersion: 3, expectedSettingsVersion: 7,
             destinationAuthority: { activeTransferredRoots: ['profiles'] },
         });
@@ -859,7 +859,7 @@ describe('classification-aware account settings history restore', () => {
 
         await expect(restoreAccountSettingsFromHistorySnapshot({
             credentials,
-            encryption: null,
+            resolveEncryption: async () => null,
             settingsScope: SETTINGS_SCOPE,
             historyVersion: 3,
             expectedSettingsVersion: 7,
@@ -897,7 +897,7 @@ describe('classification-aware account settings history restore', () => {
 
         await expect(restoreAccountSettingsFromHistorySnapshot({
             credentials,
-            encryption: null,
+            resolveEncryption: async () => null,
             settingsScope: SETTINGS_SCOPE,
             historyVersion: 3,
             expectedSettingsVersion: 7,
@@ -941,7 +941,7 @@ describe('classification-aware account settings history restore', () => {
 
         await expect(restoreAccountSettingsFromHistorySnapshot({
             credentials,
-            encryption,
+            resolveEncryption: async () => encryption,
             settingsScope: SETTINGS_SCOPE,
             historyVersion: 3,
             expectedSettingsVersion: 7,
@@ -985,7 +985,7 @@ describe('classification-aware account settings history restore', () => {
 
         await expect(restoreAccountSettingsFromHistorySnapshot({
             credentials,
-            encryption: null,
+            resolveEncryption: async () => null,
             settingsScope: SETTINGS_SCOPE,
             historyVersion: 3,
             expectedSettingsVersion: 7,
@@ -1007,7 +1007,7 @@ describe('classification-aware account settings history restore', () => {
 
         const restore = restoreAccountSettingsFromHistorySnapshot({
             credentials,
-            encryption: null,
+            resolveEncryption: async () => null,
             settingsScope: SETTINGS_SCOPE,
             historyVersion: 3,
             expectedSettingsVersion: 7,
@@ -1065,7 +1065,7 @@ describe('classification-aware account settings history restore', () => {
             return new Response(null, { status: 404 });
         });
         const restore = restoreAccountSettingsFromHistorySnapshot({
-            credentials, encryption: null, settingsScope: SETTINGS_SCOPE, historyVersion: 3, expectedSettingsVersion: 7,
+            credentials, resolveEncryption: async () => null, settingsScope: SETTINGS_SCOPE, historyVersion: 3, expectedSettingsVersion: 7,
         });
         await vi.waitFor(() => expect(mocks.serverFetch.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(true));
         if (presentation === 'retired') {

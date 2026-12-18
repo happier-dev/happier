@@ -96,8 +96,6 @@ import { AccountEncryptionModeChangedError, convertAccountEncryptionMode } from 
 import { ROTATED_E2EE_REENABLE_UNAVAILABLE } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { fetchAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
-import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
-import { isTokenOnlyAuthCredentials } from '@/auth/storage/tokenStorage';
 import { assertUiAccountEncryptionModeAllowed } from '@/sync/domains/settings/clientEncryptionRequirement';
 import { AccountSettingsHistoryRestoreInvalidError, restoreAccountSettingsFromHistorySnapshot } from '@/sync/engine/settings/accountSettingsHistoryRestore';
 import type { SettingOperationResult } from '@/components/settings/catalog/settingDeclarations';
@@ -2518,11 +2516,10 @@ function deferActionPort<T>(create: () => T): () => T {
             throwIfAborted(signal); accountContext.assertCurrent();
             try {
               return await accountContext.runPrepared(async (): Promise<SettingOperationResult> => {
-                // Plain Accounts may still hold genuine material for an encrypted historical snapshot.
-                const encryption = isTokenOnlyAuthCredentials(accountContext.credentials) ? null
-                  : await createEncryptionFromAuthCredentials(accountContext.credentials);
                 const result = await restoreAccountSettingsFromHistorySnapshot({
-                  credentials: accountContext.credentials, encryption, settingsScope: accountContext.accountLifetime.scope,
+                  credentials: accountContext.credentials, settingsScope: accountContext.accountLifetime.scope,
+                  resolveEncryption: async (identity, restoreSignal) =>
+                    (await accountContext.resolveAccountEncryption(restoreSignal, identity)).encryption,
                   historyVersion: input.historyVersion, expectedSettingsVersion: input.expectedSettingsVersion, signal,
                 });
                 return { status: 'completed', value: result };

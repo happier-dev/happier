@@ -1,10 +1,11 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { ACCOUNT_SETTINGS_SUPPORTED_SCHEMA_VERSION } from '@happier-dev/protocol/account/settings/accountSettings';
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { ACCOUNT_RECOVERY_HISTORY_PATH_V1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 import { admitAccountWritePolicy, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
-import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
+import { PROFILE_TRANSFER_ROUTE_V1, sealProfileTransferContentV1 } from '@happier-dev/protocol/profiles/profileTransferV1';
 import tweetnacl from 'tweetnacl';
 import { expect, it, vi } from 'vitest';
 
@@ -16,18 +17,21 @@ import { encodeBase64 } from '@/encryption/base64';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { readScopedAccountEncryption } from '@/sync/encryption/scopedAccountEncryption';
 
-import { restoreAccountSettingsFromHistorySnapshot } from './accountSettingsHistoryRestore';
-
 vi.mock('socket.io-client', async (importOriginal) =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 
 installDisconnectedServerSocketBoundary();
 
-it.each(['current', 'retained'] as const)('restores %s Settings using only the necessary history reads', async (source) => {
-    const homeId = source === 'current' ? 'srv_01jbr9mpvxt8a3h4nq6y7k5w2z' : 'srv_01jbr9mpvxt8a3h4nq6y7k5w3z';
+it.each([
+    { source: 'current', homeSuffix: '2z', retained: false, transferred: false },
+    { source: 'retained', homeSuffix: '3z', retained: true, transferred: false },
+    { source: 'retained-with-transfer', homeSuffix: '4z', retained: true, transferred: true },
+])('restores $source Settings using only the necessary authority reads', async ({ source, homeSuffix, retained, transferred }) => {
+    const homeId = `srv_01jbr9mpvxt8a3h4nq6y7k5w${homeSuffix}`;
     const sourceUrl = `https://settings-history-${source}.example.test`;
     const accountId = `settings-history-${source}`;
     const previousSecret = new Uint8Array(32).fill(41);
+    const previousRoot = deriveAccountContentRootV2(previousSecret);
     const intermediateRoot = deriveAccountContentRootV2(new Uint8Array(32).fill(42));
     const currentSecret = new Uint8Array(32).fill(43);
     const currentRoot = deriveAccountContentRootV2(currentSecret);
@@ -46,41 +50,60 @@ it.each(['current', 'retained'] as const)('restores %s Settings using only the n
             randomBytes: tweetnacl.randomBytes,
         }),
     });
-    const revision = sealSettings(source === 'current' ? currentRoot : deriveAccountContentRootV2(previousSecret), {
+    const revision = sealSettings(retained ? previousRoot : currentRoot, {
         preferredLanguage: 'de', profiles: [{ id: 'old-profile' }], schemaVersion: ACCOUNT_SETTINGS_SUPPORTED_SCHEMA_VERSION,
     });
     const baseline = { preferredLanguage: 'en', profiles: [{ id: 'kept-profile' }], schemaVersion: ACCOUNT_SETTINGS_SUPPORTED_SCHEMA_VERSION };
+    const transferRevision = 2;
+    const transferControl = transferred ? {
+        status: 'present', revision: transferRevision,
+        content: sealProfileTransferContentV1({
+            mode: 'e2ee', material: { type: 'contentRoot', contentRoot: previousRoot }, writePolicy,
+            record: { v: 1, phase: 'active', sourceSettingsVersion: 3, migratedLogicalRevision: 1, inventory: [] },
+        }),
+    } : { status: 'absent' };
     const settings = createAccountSettingsHttpBoundary({ serverUrl: sourceUrl,
         initialAccounts: [{ accountId, snapshot: { content: null, version: 0 } }],
     });
     let version = 0;
-    let historyReads = 0;
-    let revisionReads = 0;
-    let settingsWrites = 0;
+    let backgroundHistoryReads = 0;
+    // Real Account startup may still do its own reads. Measure this restore's requests from revision selection.
+    const restoreRequests = new AsyncLocalStorage<{
+        revisionReads: number; currentnessReads: number; historyReads: number; writes: number;
+    }>();
+    const measure = async <T>(restore: () => Promise<T>) => {
+        const counts = { revisionReads: 0, currentnessReads: 0, historyReads: 0, writes: 0 };
+        return { result: await restoreRequests.run(counts, restore), counts };
+    };
     const fixture = await restoreServerAccountForTest({
         serverUrl: sourceUrl, serverIdentityId: homeId, accountId, credentials,
         request: async (url, init) => {
             const path = new URL(String(url)).pathname;
+            const counts = restoreRequests.getStore();
             if (path === '/v1/account/encryption') return Response.json({ mode: 'e2ee', updatedAt: 0 });
             if (path === '/v1/account/encryption/currentness') {
+                if (counts?.revisionReads) counts.currentnessReads += 1;
                 return Response.json({ ...rotated.currentness, accountScopedWriteV2At: 12, settingsVersion: version });
             }
             if (path === '/v1/account/profile') return Response.json(AccountProfileSchema.parse({ id: accountId }));
-            if (path === PROFILE_TRANSFER_ROUTE_V1) return Response.json({ status: 'absent' });
+            if (path === PROFILE_TRANSFER_ROUTE_V1) return Response.json(transferControl);
             if (path === ACCOUNT_RECOVERY_HISTORY_PATH_V1) {
-                historyReads += 1;
+                if (counts) counts.historyReads += 1;
+                else backgroundHistoryReads += 1;
                 expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${credentials.token}`);
                 expect(JSON.parse(String(init?.body))).toEqual({ homeId, accountId, locator: rotated.recoveryLocator });
                 return Response.json(rotated.historyResponse);
             }
             if (path === '/v2/account/settings/history/3') {
-                revisionReads += 1;
+                if (counts) counts.revisionReads += 1;
                 expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${credentials.token}`);
                 return Response.json({ content: revision, version: 3, createdAt: '2026-01-01T00:00:00.000Z' });
             }
             const response = settings.handle(url, init);
-            if (response?.ok && init?.method === 'POST' && path === '/v2/account/settings') {
-                settingsWrites += 1;
+            if (response?.ok && init?.method === 'POST' && path === '/v2/account/settings' && counts?.revisionReads) {
+                expect(JSON.parse(String(init.body)).expectedProfileTransferRevision)
+                    .toBe(transferred ? transferRevision : 'absent');
+                counts.writes += 1;
             }
             return response ?? null;
         },
@@ -91,20 +114,26 @@ it.each(['current', 'retained'] as const)('restores %s Settings using only the n
         const encryption = readScopedAccountEncryption(fixture.serverId);
         if (!encryption) throw new Error('Expected the applied Account cipher');
         await expect(encryption.borrowAdmittedRotatedContentRoot(rotated.currentness.rotatedContentKeyFingerprint)).resolves.toEqual(currentRoot);
-        expect(historyReads).toBe(0);
+        expect(backgroundHistoryReads).toBe(0);
 
         version = 7;
         settings.replaceAccountSettings(accountId, {
-            version, content: sealSettings(source === 'current' ? currentRoot : intermediateRoot, baseline),
+            version, content: sealSettings(retained ? intermediateRoot : currentRoot, baseline),
         });
-        const previousSettingsWrites = settingsWrites;
-        await expect(restoreAccountSettingsFromHistorySnapshot({
-            credentials: fixture.credentials, encryption, settingsScope,
-            historyVersion: 3, expectedSettingsVersion: version,
-        })).resolves.toEqual({ status: 'applied', settingsVersion: 8 });
-        expect(revisionReads).toBe(1);
-        expect(historyReads).toBe(source === 'retained' ? 1 : 0);
-        expect(settingsWrites - previousSettingsWrites).toBe(1);
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        const executor = createDefaultActionExecutor();
+        const restore = (expectedSettingsVersion: number) => measure(() => executor.execute('settings.invoke', {
+            anchor: 'account.settingsHistory',
+            input: { kind: 'account_settings_history_restore', historyVersion: 3, expectedSettingsVersion },
+        }, {
+            serverId: fixture.serverId, surface: 'ui', authority: 'present_user',
+            actionCaller: { kind: 'host' }, presentUserConfirmation: { actionId: 'settings.invoke' },
+        }));
+        const changed = await restore(version);
+        expect(changed.result).toMatchObject({
+            ok: true, result: { status: 'completed', value: { status: 'applied', settingsVersion: 8 } },
+        });
+        expect.soft(changed.counts).toEqual({ revisionReads: 1, currentnessReads: 2, historyReads: retained ? 1 : 0, writes: 1 });
 
         const saved = settings.handle(`${sourceUrl}/v2/account/settings`, {
             headers: { authorization: `Bearer ${credentials.token}` },
@@ -112,9 +141,19 @@ it.each(['current', 'retained'] as const)('restores %s Settings using only the n
         const snapshot = AccountSettingsV2GetResponseSchema.parse(await saved?.json());
         expect(snapshot.version).toBe(8);
         if (snapshot.content?.t !== 'encrypted') throw new Error('Expected an encrypted Settings write');
-        expect(openAccountScopedBlobCiphertext({
+        const opened = openAccountScopedBlobCiphertext({
             kind: 'account_settings', ciphertext: snapshot.content.c, material: { type: 'contentRoot', contentRoot: currentRoot },
-        })).toMatchObject({ format: 'account_scoped_v2', value: { ...baseline, preferredLanguage: 'de' } });
+        });
+        expect(opened).toMatchObject({ format: 'account_scoped_v2', value: { preferredLanguage: 'de' } });
+        if (transferred) expect(opened?.value).not.toHaveProperty('profiles');
+        else expect(opened?.value).toHaveProperty('profiles', baseline.profiles);
+
+        version = 8;
+        const unchanged = await restore(version);
+        expect(unchanged.result).toMatchObject({
+            ok: true, result: { status: 'completed', value: { status: 'unchanged', settingsVersion: 8 } },
+        });
+        expect(unchanged.counts).toEqual({ revisionReads: 1, currentnessReads: 2, historyReads: retained ? 1 : 0, writes: 0 });
     } finally {
         await fixture.dispose();
     }

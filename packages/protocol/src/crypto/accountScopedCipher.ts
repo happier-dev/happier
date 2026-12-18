@@ -674,10 +674,8 @@ export async function openAccountScopedBlobCiphertextWithHistory(params: Paramet
 }
 
 /** Open a finite selection at current custody, sharing one history lease for exact older ciphertexts. */
-export function createAccountScopedBlobHistoryReader(
-  readPredecessorHistory?: () => Promise<RecoverySelectedResealHistory | null>,
-) {
-  const history = createRecoverySelectedResealHistoryReader(readPredecessorHistory);
+export function createAccountScopedBlobHistoryReader(readPredecessorHistory?: AccountScopedPredecessorHistorySource) {
+  const history = useAccountScopedPredecessorHistory(readPredecessorHistory);
   const openPredecessor = async (params: AccountScopedStoredCiphertext): Promise<AccountScopedOpenResult> => {
     if (!hasAccountScopedPredecessorPurpose(params)) return null;
     const selected = await history.read();
@@ -702,6 +700,15 @@ export function createAccountScopedBlobHistoryReader(
 }
 
 export type ReadAccountScopedPredecessorHistory = () => Promise<RecoverySelectedResealHistory | null>;
+/** A callback gives this reader its own lease. A finite owner may lend a reader it disposes itself. */
+export type AccountScopedPredecessorHistorySource = ReadAccountScopedPredecessorHistory
+  | Pick<ReturnType<typeof createRecoverySelectedResealHistoryReader>, 'read'>;
+
+function useAccountScopedPredecessorHistory(source?: AccountScopedPredecessorHistorySource) {
+  return typeof source === 'object'
+    ? { read: source.read, dispose: () => {} }
+    : createRecoverySelectedResealHistoryReader(source);
+}
 
 type AccountScopedStoredContent = Readonly<{
   kind: AccountScopedBlobKind;
@@ -713,8 +720,8 @@ type AccountScopedStoredContent = Readonly<{
 type OpenStoredContent<T> = (predecessorHistory?: RecoverySelectedResealHistory) => T;
 
 /** A finite typed catalog read shares authenticated recovery custody across retained rows. */
-export function createAccountScopedStoredContentHistoryReader(readPredecessorHistory?: ReadAccountScopedPredecessorHistory) {
-  const history = createRecoverySelectedResealHistoryReader(readPredecessorHistory);
+export function createAccountScopedStoredContentHistoryReader(readPredecessorHistory?: AccountScopedPredecessorHistorySource) {
+  const history = useAccountScopedPredecessorHistory(readPredecessorHistory);
   return {
     async open<T extends Readonly<{ status: string }>>(
       input: AccountScopedStoredContent,
@@ -747,7 +754,7 @@ export function createAccountScopedStoredContentHistoryReader(readPredecessorHis
 
 /** Retry one typed catalog decoder for a retained, purpose-bound encrypted row. */
 export async function openAccountScopedStoredContentWithHistory<T extends Readonly<{ status: string }>>(
-  input: AccountScopedStoredContent & Readonly<{ readPredecessorHistory?: ReadAccountScopedPredecessorHistory }>,
+  input: AccountScopedStoredContent & Readonly<{ readPredecessorHistory?: AccountScopedPredecessorHistorySource }>,
   decode: OpenStoredContent<T>,
 ): Promise<T> {
   const reader = createAccountScopedStoredContentHistoryReader(input.readPredecessorHistory);

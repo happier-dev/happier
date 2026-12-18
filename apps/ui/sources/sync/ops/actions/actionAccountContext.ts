@@ -3,6 +3,7 @@ import { demoUnavailableError } from '@/sync/runtime/demoUnavailable';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { pick } from 'zod/mini';
 import type { CoordinationMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
+import type { AccountEncryptionIdentity } from '@happier-dev/sync-client';
 import { TokenStorage, areCredentialsEqual, isTokenOnlyAuthCredentials, withAccountE2eeCustody, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -686,8 +687,10 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
             });
         };
         const resolveAccountMode = async (operationSignal?: AbortSignal) => (await resolveAccountModeWitness(operationSignal)).mode;
-        const loadAccountEncryption = async (operationSignal?: AbortSignal) => {
-            const { mode: accountMode, pqEnrollmentAvailable, identity } = await resolveAccountModeWitness(operationSignal);
+        const loadAccountEncryption = async (operationSignal?: AbortSignal, admittedIdentity?: AccountEncryptionIdentity) => {
+            const { mode: accountMode, pqEnrollmentAvailable, identity } = admittedIdentity
+                ? { mode: admittedIdentity.mode, pqEnrollmentAvailable: admittedIdentity.pqEnrollmentAvailable, identity: admittedIdentity }
+                : await resolveAccountModeWitness(operationSignal);
             const encryption = accountMode === 'plain' ? null : identity?.rotatedContentKeyFingerprint
                 ? await resolveScopedAccountEncryption({ serverId, serverUrl: endpointUrl, credentials, observedIdentity: identity })
                 : await createEncryptionFromAuthCredentials(credentials);
@@ -698,9 +701,10 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
         type CapturedAccountEncryption = Awaited<ReturnType<typeof loadAccountEncryption>>;
         let accountEncryption: CapturedAccountEncryption | null = null;
         const accountEncryptionReads = createScopedResolutionSingleFlight<CapturedAccountEncryption>();
-        const resolveAccountEncryption = (operationSignal?: AbortSignal) => {
+        const resolveAccountEncryption = (operationSignal?: AbortSignal, admittedIdentity?: AccountEncryptionIdentity) => {
             assertCurrent();
             throwIfAborted(operationSignal);
+            if (admittedIdentity) return loadAccountEncryption(operationSignal, admittedIdentity);
             if (accountEncryption !== null) return Promise.resolve(accountEncryption);
             return accountEncryptionReads.run('encryption', loadAccountEncryption, {
                 signal: operationSignal,

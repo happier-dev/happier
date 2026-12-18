@@ -60,7 +60,7 @@ import type { CapturedServerReadTransport } from '@/sync/runtime/orchestration/s
 import { readAccountSettingsOpeningMaterial, readAccountSettingsWriteMaterial } from './accountSettingsWriteMaterial';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { applyAccountSettingMutationV1, type AccountSettingMutationV1 } from '@happier-dev/protocol/account/settings/accountSettingMutationV1';
-import { AccountScopedWritePolicyChangedResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
+import { AccountScopedWritePolicyChangedResponseSchema, type AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import {
     ACCOUNT_MACHINE_DRIVE_REACH_PATH_V1,
     SessionAgentSpawnPolicyV1Schema,
@@ -215,6 +215,8 @@ export type SyncSettingsParams<TOneShotMutationValue = never> = {
         readTransport?: CapturedServerReadTransport;
         /** The read lifetime already borrowed by an explicit Settings history restore. */
         readStoredContent?: ReadAccountSettingsStoredContent;
+        /** Restore has already admitted opening. Pre-seal authority is read separately. */
+        admittedOpeningCurrentness?: AccountEncryptionCurrentnessResponse;
         /** Already opened on this captured transport; fresh identity is verified before sealing. */
         admittedBaseline?: Readonly<{
             accountMode: 'plain' | 'e2ee';
@@ -377,7 +379,7 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
         if (admittedBaseline) return admittedBaseline.accountMode;
         writeMaterial ??= await (openingScope
             ? readAccountSettingsOpeningMaterial(materialRequest, openingScope)
-            : readAccountSettingsWriteMaterial(materialRequest));
+            : readAccountSettingsWriteMaterial({ ...materialRequest, admittedWriteCurrentness: requestContext?.admittedOpeningCurrentness }));
         return writeMaterial.identity.mode;
     };
     // A cold read has to fetch the document. Read it on the captured carrier

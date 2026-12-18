@@ -32,7 +32,7 @@ import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { decryptSecretValueForAccount } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
 import type { SecretStringV1 } from '@happier-dev/protocol/crypto/settingsSecretStringSchemasV1';
-import { admitAccountWritePolicy, createAccountScopedBlobHistoryReader, openAccountScopedBlobCiphertext, openAccountScopedStoragePredecessor, type AccountScopedContentCryptoMaterial, type AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, createAccountScopedBlobHistoryReader, openAccountScopedBlobCiphertext, openAccountScopedStoragePredecessor, type AccountScopedContentCryptoMaterial, type AccountScopedCryptoMaterial, type AccountScopedPredecessorHistorySource } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { decodePlainMachineStoredContent, isMachineDataEncryptionKeyTransferableV1, resolvePublishedMachineDataEncryptionKeyV1 } from '@happier-dev/protocol/machines/machineStoredContent';
 import { admitMachineRowPlainMode, type AccountE2eeCustody } from '@happier-dev/sync-client';
 import { MachineContentKeyPreparationErrorV1, prepareMachineContentKeyV1, type MachinePublishedRowV1, type MachineContentKeyTransitionInputV1, type MachineContentKeyTransitionResultV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
@@ -467,10 +467,10 @@ export class Encryption {
     }
 
     /** A finite Settings operation shares one authenticated predecessor read across its envelopes. */
-    createStoredAccountSettingsReader(signal?: AbortSignal) {
+    createStoredAccountSettingsReader(signal?: AbortSignal, predecessorHistory?: AccountScopedPredecessorHistorySource) {
         const fingerprint = this.rotatedContentKeyFingerprint;
         const history = createAccountScopedBlobHistoryReader(fingerprint
-            ? () => this.readAdmittedAccountResealHistory(fingerprint, signal)
+            ? predecessorHistory ?? (() => this.readAdmittedAccountResealHistory(fingerprint, signal))
             : undefined);
         const isCurrent = () => this.isAccountMaterialCurrent() && !signal?.aborted;
         return {

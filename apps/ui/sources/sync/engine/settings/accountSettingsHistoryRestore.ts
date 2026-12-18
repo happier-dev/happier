@@ -7,14 +7,15 @@ import { captureAccountSettingsHistoryDestinationAuthorityV1, normalizeAccountSe
     type AccountSettingsHistorySavedSecretRecoveryV1 } from '@happier-dev/protocol/account/settings/accountSettingsHistoryClientV1';
 import { PROFILE_TRANSFER_ROUTE_V1, ProfileTransferRowReadResponseV1Schema } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
+import { createRecoverySelectedResealHistoryReader } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { SettingsDeclarationOperationInputV1Schema } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { admitReportedAccountMode, projectAccountEncryptionIdentity } from '@happier-dev/sync-client';
+import { admitReportedAccountMode, projectAccountEncryptionIdentity, type AccountEncryptionIdentity } from '@happier-dev/sync-client';
 import tweetnacl from 'tweetnacl';
 import { z } from 'zod/mini';
 
-import { areCredentialsEqual, readAccountE2eeCustody, type AuthCredentials } from '@/auth/storage/tokenStorage';
+import { areCredentialsEqual, isTokenOnlyAuthCredentials, readAccountE2eeCustody, type AuthCredentials } from '@/auth/storage/tokenStorage';
+import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
 import type { Encryption } from '@/sync/encryption/encryption';
 import { resolveAccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
 import { accountSettingsScopeKeySuffix, areAccountSettingsScopesEqual, type AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
@@ -121,9 +122,19 @@ async function fetchHistorySnapshot(
     return parsed.data;
 }
 
+function resolveHistoryTransferStorage(params: Readonly<{
+    request: ServerFetch; credentials: AuthCredentials; encryption: Encryption | null; settingsScope: AccountSettingsScope;
+    signal?: AbortSignal;
+}>, identity: AccountEncryptionIdentity) {
+    return resolveAccountScopedStorageContext(params.credentials, {
+        encryption: params.encryption, request: params.request, serverId: params.settingsScope.serverId,
+        signal: params.signal, usage: 'identity', readIdentity: async () => identity,
+    });
+}
+
 function createHistoryCapturePorts(params: Readonly<{
-    request: ServerFetch; isCurrent: () => boolean; credentials: AuthCredentials; encryption: Encryption | null;
-    settingsScope: AccountSettingsScope;
+    request: ServerFetch; isCurrent: () => boolean; credentials: AuthCredentials;
+    resolveTransferStorage: AccountSettingsHistoryClientPortsV1['resolveTransferStorage'];
 }>): Pick<AccountSettingsHistoryClientPortsV1, 'request' | 'readCurrentness' | 'isCurrent' | 'resolveTransferStorage' | 'unavailable'> {
     return {
         request: async (path, input) => {
@@ -133,22 +144,9 @@ function createHistoryCapturePorts(params: Readonly<{
         },
         readCurrentness: () => fetchAccountEncryptionCurrentness(params.credentials, { request: params.request }),
         isCurrent: params.isCurrent,
-        resolveTransferStorage: currentness => resolveAccountScopedStorageContext(params.credentials, {
-            encryption: params.encryption, request: params.request, serverId: params.settingsScope.serverId, usage: 'identity',
-            readIdentity: async () => projectAccountEncryptionIdentity(currentness),
-        }),
+        resolveTransferStorage: params.resolveTransferStorage,
         unavailable: (status, message) => { throw new AccountSettingsHistoryRestoreUnavailableError(status, message); },
     };
-}
-
-function captureDestinationAuthority(params: Readonly<{
-    request: ServerFetch; isCurrent: () => boolean; credentials: AuthCredentials; encryption: Encryption | null;
-    settingsScope: AccountSettingsScope;
-    currentness?: AccountEncryptionCurrentnessResponse;
-    destinationAuthority?: AccountSettingsHistoryDestinationAuthorityV1;
-}>) {
-    return captureAccountSettingsHistoryDestinationAuthorityV1({ ports: createHistoryCapturePorts(params),
-        currentness: params.currentness, destinationAuthority: params.destinationAuthority });
 }
 
 export type AccountSettingsHistoryCleanupResult = AccountSettingsHistoryCleanupResultV1;
@@ -514,7 +512,10 @@ async function runTrailingHistoryNormalization(own: HistoryNormalizationPass,
     const completed = await normalizeAccountSettingsHistoryClientV1({ destinationAuthority: params.destinationAuthority, checkpoint,
         ...(params.savedSecretRecovery ? { savedSecretRecovery: params.savedSecretRecovery } : {}),
         ...(params.expectedProfileTransferRevision === undefined ? {} : { expectedProfileTransferRevision: params.expectedProfileTransferRevision }), ports: {
-        ...withHandedSnapshots(createHistoryCapturePorts({ ...params, ...captured }), own.fetched),
+        ...withHandedSnapshots(createHistoryCapturePorts({ ...params, ...captured,
+            resolveTransferStorage: currentness => resolveHistoryTransferStorage({ ...params, request: captured.request },
+                projectAccountEncryptionIdentity(currentness)),
+        }), own.fetched),
         readObservedCurrentness: async () => {
             if (headAtStart === null) return null;
             const binding = readAccountEncryptionObservationBinding(captured.request, params.credentials);
@@ -575,7 +576,7 @@ async function runTrailingHistoryNormalization(own: HistoryNormalizationPass,
 
 export type RestoreAccountSettingsFromHistorySnapshotParams = Readonly<{
     credentials: AuthCredentials;
-    encryption: Encryption | null;
+    resolveEncryption: (identity: AccountEncryptionIdentity, signal: AbortSignal) => Promise<Encryption | null>;
     /** The historical snapshot version to restore. */
     historyVersion: number;
     /**
@@ -598,7 +599,12 @@ export async function restoreAccountSettingsFromHistorySnapshot(
     const captured = await captureAccountSettingsRequest(params);
     if (!captured) return throwStaleRestoreScope();
     const { request, isCurrent } = captured;
-    const reader = createAccountSettingsStoredContentReader(params.encryption, captured.signal);
+    const opening: {
+        encryption: Encryption | null;
+        history?: ReturnType<typeof createRecoverySelectedResealHistoryReader>;
+    } = { encryption: null };
+    let historicalEncryption: Encryption | undefined;
+    let reader: ReturnType<typeof createAccountSettingsStoredContentReader> | undefined;
 
     try {
         const detail = await fetchHistorySnapshot(request, params.historyVersion, isCurrent);
@@ -606,9 +612,27 @@ export async function restoreAccountSettingsFromHistorySnapshot(
             // A Home-supplied Plain row carries no authenticated evidence of a Plain period.
             admitReportedAccountMode({ reported: 'plain', custody: readAccountE2eeCustody(params.credentials) });
         }
-        const destination = await captureDestinationAuthority({ ...params, request, isCurrent });
-        // Open an admitted snapshot in its recorded mode. The ordinary writer
-        // below reseals the merged document to the current Account mode.
+        const destination = await captureAccountSettingsHistoryDestinationAuthorityV1({
+            destinationAuthority: params.destinationAuthority,
+            ports: createHistoryCapturePorts({ ...params, request, isCurrent,
+                resolveTransferStorage: async currentness => {
+                    const identity = projectAccountEncryptionIdentity(currentness);
+                    opening.encryption = await params.resolveEncryption(identity, captured.signal);
+                    const storage = await resolveHistoryTransferStorage({ ...params, ...captured, encryption: opening.encryption }, identity);
+                    if (!storage.readPredecessorHistory) return storage;
+                    opening.history = createRecoverySelectedResealHistoryReader(storage.readPredecessorHistory);
+                    return { ...storage, readPredecessorHistory: { read: opening.history.read } };
+                },
+            }),
+        });
+        // Plain Accounts can still hold genuine historical material for an encrypted revision.
+        if (destination.currentness.mode === 'plain' && detail.content?.t === 'encrypted'
+            && !isTokenOnlyAuthCredentials(params.credentials)) {
+            historicalEncryption = await createEncryptionFromAuthCredentials(params.credentials);
+        }
+        if (!isCurrent()) throwStaleRestoreScope();
+        // Open in the recorded mode. The ordinary writer reseals to the current Account mode.
+        reader = createAccountSettingsStoredContentReader(historicalEncryption ?? opening.encryption, captured.signal, opening.history);
         let opened: OpenedAccountSettingsStoredContent;
         try {
             opened = await reader.open({ content: detail.content });
@@ -621,9 +645,9 @@ export async function restoreAccountSettingsFromHistorySnapshot(
 
         const result = await syncSettings({
             credentials: params.credentials,
-            encryption: params.encryption,
+            encryption: opening.encryption,
             settingsScope: params.settingsScope,
-            requestContext: { ...captured, readStoredContent: reader.open },
+            requestContext: { ...captured, readStoredContent: reader.open, admittedOpeningCurrentness: destination.currentness },
             settingsSecretsKey: params.settingsSecretsKey ?? null,
             settingsSecretsReadKeys: params.settingsSecretsReadKeys,
             // Restore never carries pending deltas: unflushed pending settings make
@@ -681,7 +705,9 @@ export async function restoreAccountSettingsFromHistorySnapshot(
         if (!isCurrent()) return throwStaleRestoreScope();
         throw error;
     } finally {
-        reader.dispose();
+        reader?.dispose();
+        opening.history?.dispose();
+        historicalEncryption?.retireAccountMaterial();
         captured.dispose();
     }
 }

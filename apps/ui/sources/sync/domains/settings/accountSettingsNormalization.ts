@@ -2,7 +2,7 @@ import {
     AccountSettingsStoredContentEnvelopeSchema,
     type AccountSettingsStoredContentEnvelope,
 } from '@happier-dev/protocol/account/settings/accountSettingsStoredContentEnvelope';
-import { openAccountScopedBlobCiphertext, type AccountScopedCiphertextFormat, type AccountScopedContentCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { openAccountScopedBlobCiphertext, type AccountScopedCiphertextFormat, type AccountScopedContentCryptoMaterial, type AccountScopedPredecessorHistorySource } from '@happier-dev/protocol/crypto/accountScopedCipher';
 
 import type { RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 
@@ -83,8 +83,12 @@ export function openAccountSettingsStoredContent(
     });
 }
 
-export function createAccountSettingsStoredContentReader(encryption: Encryption | null, signal?: AbortSignal) {
-    const reader = encryption?.createStoredAccountSettingsReader(signal);
+export function createAccountSettingsStoredContentReader(
+    encryption: Encryption | null,
+    signal?: AbortSignal,
+    predecessorHistory?: AccountScopedPredecessorHistorySource,
+) {
+    const reader = encryption?.createStoredAccountSettingsReader(signal, predecessorHistory);
     function open(input: AccountSettingsStoredEnvelopeInput & Readonly<{ content: AccountSettingsStoredContentEnvelope }>):
         Promise<OpenedAccountSettingsStoredContent & Readonly<{ raw: Record<string, unknown> }>>;
     function open(input: AccountSettingsStoredEnvelopeInput): Promise<OpenedAccountSettingsStoredContent>;

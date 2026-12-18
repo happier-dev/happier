@@ -1,5 +1,5 @@
 import { z } from '../../zodRuntimePolicy.js';
-import { AccountScopedContentRootRequiredError, createAccountScopedStoredContentHistoryReader, type AccountScopedContentCryptoMaterial, type ReadAccountScopedPredecessorHistory } from '../../crypto/accountScopedCipher.js';
+import { AccountScopedContentRootRequiredError, createAccountScopedStoredContentHistoryReader, type AccountScopedContentCryptoMaterial, type AccountScopedPredecessorHistorySource } from '../../crypto/accountScopedCipher.js';
 import type { AccountSettingsHistoryLegacyRoleArtifactTransferV1 } from '../../account/settings/accountSettingsApiV2.js';
 import { LEGACY_ROLE_GUIDANCE_SETTINGS_ROOTS_V1 } from '../../account/settings/rolesV1Migration.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
@@ -44,7 +44,7 @@ export type PromptLibrarySourceTransferV1 = Readonly<{
 }>;
 
 type PromptLibraryLoadInputV1 = Readonly<{
-  mode: 'plain' | 'e2ee'; material: AccountScopedContentCryptoMaterial | null; readPredecessorHistory?: ReadAccountScopedPredecessorHistory; signal?: AbortSignal;
+  mode: 'plain' | 'e2ee'; material: AccountScopedContentCryptoMaterial | null; readPredecessorHistory?: AccountScopedPredecessorHistorySource; signal?: AbortSignal;
   readRows(): Promise<ReturnType<typeof PromptLibraryRowsListResponseV1Schema.parse>>;
   transfer?: PromptLibrarySourceTransferV1;
   nowMs?: () => number;
