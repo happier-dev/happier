@@ -16,6 +16,8 @@ import { startDaemonControlServer } from '@/daemon/controlServer';
 import { createDaemonSessionMutationCustody } from '@/daemon/connectedServices/usageLimitRecovery/createDaemonUsageLimitRecoveryMutationCustody';
 import { createBrowserRoutePublication } from './routePublication';
 import { createBrowserDaemonFeatureGate } from '../featureGate';
+import { createBrowserDaemonRuntimeActionExecutor } from '../actions/runtimeActionExecutor';
+import type { BrowserSidecarCdpCommandScope } from '../sidecar/controlAdapter';
 import type { BrowserDaemonControlRoutes } from './routes';
 import type { BrowserContextRoutes } from '../context/routes';
 import type { BrowserAutomationRoutes } from '../automation/routes';
@@ -29,6 +31,7 @@ import {
   EXTENSION_BRIDGE_REPLY_PATH,
 } from '../extensionBridge/nativeHost';
 import type { BrowserSidecarControlAdapterFactory } from '../sidecar/controlAdapter';
+import { createBrowserSidecarInteractions } from '../sidecar/interactions';
 import { createSnapshotMaskingFixture } from '../context/cdp/snapshotMasking.testkit';
 import type { BrowserDaemonControlAdapter } from './types';
 import { createMachineLiveStreamCaptureRegistry } from '../../peer/mediation/stream/captureRegistry';
@@ -409,9 +412,33 @@ describe('daemon live extension bridge wiring (composed)', () => {
     const extensionBridge = createExtensionCdpControlTransport({ custodianAccountId });
     const controlToken = 'test-daemon-ctx-auto-token';
 
+    const managedView = { browserSessionId: 'sess-ext-ctx', viewId: 'view-managed-ctx' };
+    const managedPage = { targetId: 'managed-target', sessionId: 'managed-cdp' };
+    const ownsManagedView = (view: typeof managedView) =>
+      view.browserSessionId === managedView.browserSessionId && view.viewId === managedView.viewId;
+    const resolveManagedPage = (view: typeof managedView) => ownsManagedView(view) ? managedPage : null;
+    const managedClipboardScopes: BrowserSidecarCdpCommandScope[] = [];
+    const managedTransport = {
+      async dispatchPageCommand(command: BrowserSidecarCdpCommandScope & { targetId: string; method: string }) {
+        expect(command.targetId).toBe(managedPage.targetId);
+        if (command.method !== 'Runtime.evaluate') return {};
+        managedClipboardScopes.push(command);
+        return { result: { value: 'Managed selection' } };
+      },
+      async dispatchBrowserCommand() { return {}; },
+      subscribeCdpEvents() { return () => {}; },
+    };
+    const managedInteractions = createBrowserSidecarInteractions({
+      transport: managedTransport,
+      resolvePageHandle: resolveManagedPage,
+      subscribeViewLifecycle(listener) {
+        listener({ type: 'bound', ...managedView });
+        return () => {};
+      },
+    });
     const sidecarAdapter: BrowserDaemonControlAdapter = {
       adapterKind: 'chromiumSidecar',
-      ownsView: () => false,
+      ownsView: ownsManagedView,
       supportsOpenView: (command) =>
         command.target.kind === 'externalUrl' && command.engineOverride !== 'userBrowser',
       dispatchCommand: async (command) => ({
@@ -426,17 +453,14 @@ describe('daemon live extension bridge wiring (composed)', () => {
       ok: true,
       adapter: sidecarAdapter,
       contextCapture: {
-        transport: {
-          dispatchPageCommand: async () => {
-            throw new Error('Sidecar contextCapture must not be called for userBrowserExtension views');
-          },
-        },
-        resolvePageHandle: () => null,
+        transport: managedTransport,
+        resolvePageHandle: resolveManagedPage,
         resolveProfile: () => null,
+        interactions: managedInteractions,
       },
       readProcessRoots: () => [],
       readResourceTargets: () => [],
-      dispose: async () => {},
+      dispose: () => managedInteractions.dispose(),
     });
 
     let publishedControlRoutes: BrowserDaemonControlRoutes | null = null;
@@ -497,6 +521,8 @@ describe('daemon live extension bridge wiring (composed)', () => {
 
     const streamAbort = new AbortController();
     const extensionCdpMethods: string[] = [];
+    const pageEnableParams: unknown[] = [];
+    let clipboardFailure: 'user_revoked' | 'debugger_detached' | undefined;
     try {
       await publication.refreshBrowserRouteOwners();
       expect(publishedControlRoutes).not.toBeNull();
@@ -539,6 +565,7 @@ describe('daemon live extension bridge wiring (composed)', () => {
         if (frame.kind === 'cdp_command' && typeof frame.requestId === 'string') {
           const method = String(frame.method ?? '');
           extensionCdpMethods.push(method);
+          if (method === 'Page.enable') pageEnableParams.push(frame.params);
           let result: unknown = {};
           if (method === 'Page.getNavigationHistory') {
             result = {
@@ -548,10 +575,23 @@ describe('daemon live extension bridge wiring (composed)', () => {
           } else if (method === 'DOMSnapshot.captureSnapshot') {
             result = createSnapshotMaskingFixture();
           } else if (method === 'Runtime.evaluate') {
+            const params = frame.params as Readonly<{ expression?: unknown }> | undefined;
+            const isClipboardRead = typeof params?.expression === 'string'
+              && params.expression.includes('window.getSelection()');
+            if (isClipboardRead && clipboardFailure) {
+              await fetch(`${baseUrl}${EXTENSION_BRIDGE_REPLY_PATH}`, {
+                method: 'POST',
+                headers: authHeaders,
+                body: JSON.stringify({
+                  kind: 'bridge_reply', requestId: frame.requestId, ok: false, errorCode: clipboardFailure,
+                }),
+              });
+              return;
+            }
             result = {
               result: {
                 type: 'string',
-                value: 'Extension Page Content',
+                value: isClipboardRead ? 'Extension selection' : 'Extension Page Content',
               },
             };
           }
@@ -621,6 +661,65 @@ describe('daemon live extension bridge wiring (composed)', () => {
         status: 'succeeded',
       });
       expect(extensionCdpMethods).toContain('Page.getNavigationHistory');
+
+      const interactionView = { v: 1, browserSessionId: 'sess-ext-ctx', viewId: 'view-ext-ctx', navigationGeneration: 0,
+        requestedBy: 'user', requesterRef: { kind: 'streamViewer', id: 'extension-fixture' } };
+      const humanContext = { ...custodianScope, surface: 'ui', authority: 'present_user' } as const;
+      const runtimeExecutor = createBrowserDaemonRuntimeActionExecutor({
+        control: publishedControlRoutes!,
+        automation: publishedAutomationRoutes!,
+        featureGate: { isEnabled: () => true, refresh: async () => {} },
+      });
+      const clipboardRequest = { ...interactionView, actionKind: 'clipboardRead', payload: {} };
+      const managedClipboard = await runtimeExecutor({
+        actionId: 'browser.automation.clipboardRead',
+        input: { ...clipboardRequest, ...managedView, automationRequestId: 'managed-clipboard', requestedBy: 'agent', timeoutMs: 5_000,
+          requesterRef: { kind: 'session', id: managedView.browserSessionId } },
+        context: { ...custodianScope, surface: 'agent', authority: 'account_automation' },
+      });
+      expect(managedClipboard).toMatchObject({
+        status: 'succeeded',
+        interactionResult: { kind: 'clipboard', text: 'Managed selection' },
+      });
+      expect(managedClipboardScopes).toMatchObject([{
+        requester: { actorAccountId: custodianAccountId, custodianAccountId },
+        sessionBrowserAccess: custodianScope.authorization,
+      }]);
+      const extensionClipboardRequest = { ...clipboardRequest, automationRequestId: 'extension-clipboard' };
+      const clipboard = await runtimeExecutor({
+        actionId: 'browser.automation.clipboardRead', input: extensionClipboardRequest, context: humanContext,
+      });
+      expect(clipboard).toMatchObject({
+        status: 'succeeded',
+        interactionResult: { kind: 'clipboard', text: 'Extension selection' },
+      });
+      expect(pageEnableParams).toEqual([{ enableFileChooserOpenedEvent: true }]);
+      expect(extensionCdpMethods).not.toContain('Page.setInterceptFileChooserDialog');
+      const commandsBeforeRefusal = extensionCdpMethods.length;
+      const crossPerson = await runtimeExecutor({
+        actionId: 'browser.automation.clipboardRead', input: extensionClipboardRequest,
+        context: { ...humanContext, authorization: { ...custodianScope.authorization, actorAccountId: 'other-account' } },
+      });
+      expect(crossPerson).toMatchObject({ ok: false, errorCode: 'permission_denied' });
+      expect(extensionCdpMethods).toHaveLength(commandsBeforeRefusal);
+      const commandsBeforeDownload = extensionCdpMethods.length;
+      const state = await publishedAutomationRoutes!.dispatch('browser.automation.getInteractionState', {
+        ...interactionView, automationRequestId: 'extension-state', actionKind: 'getInteractionState', payload: {},
+      }, humanContext);
+      expect(state).toMatchObject({ status: 'succeeded', resultSummary: { unavailable: { download: 'runtime_unavailable' } } });
+      const download = await publishedAutomationRoutes!.dispatch('browser.automation.download', {
+        ...interactionView, automationRequestId: 'extension-download', actionKind: 'download',
+        payload: { downloadId: 'fixture', offset: 0, byteLength: 1 },
+      }, humanContext);
+      expect(download).toMatchObject({ status: 'failed', errorCode: 'runtime_unavailable' });
+      expect(extensionCdpMethods).toHaveLength(commandsBeforeDownload);
+      for (const cause of ['user_revoked', 'debugger_detached'] as const) {
+        clipboardFailure = cause;
+        const refused = await publishedAutomationRoutes!.dispatch('browser.automation.clipboardRead', {
+          ...interactionView, automationRequestId: cause, actionKind: 'clipboardRead', payload: {},
+        }, humanContext);
+        expect(refused).toMatchObject({ status: 'failed', errorCode: cause });
+      }
 
       streamAbort.abort();
       await streamTask;

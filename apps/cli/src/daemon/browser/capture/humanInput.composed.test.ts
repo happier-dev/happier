@@ -112,7 +112,13 @@ describe('human browser input relay', () => {
       expect(input('agent', 0, 'agent')).toEqual({ ok: false, reasonCode: 'input_not_supported' });
       expect(input('one', automation.getStatus(view).controlEpoch, 'first')).toEqual({ ok: true });
       await vi.waitFor(() => expect(commands.filter(command => command.method === 'Input.dispatchMouseEvent'))
-        .toContainEqual(expect.objectContaining({ params: expect.objectContaining({ type: 'mouseWheel', x: 200, y: 50, deltaX: 12, deltaY: 240 }) })));
+        .toContainEqual(expect.objectContaining({
+          params: expect.objectContaining({ type: 'mouseWheel', x: 200, y: 50, deltaX: 12, deltaY: 240 }),
+          requester: { actorAccountId: 'recipient', custodianAccountId: 'account' },
+          sessionBrowserAccess: expect.objectContaining({
+            kind: 'session.browser', sessionId: 'session', actorAccountId: 'recipient', custodianAccountId: 'account',
+          }),
+        })));
       const epoch = automation.getStatus(view).controlEpoch;
       expect(input('two', epoch, 'other')).toEqual({ ok: false, reasonCode: 'viewer_not_controlling' });
       expect(input('one', epoch - 1, 'stale')).toEqual({ ok: false, reasonCode: 'stale_control' });

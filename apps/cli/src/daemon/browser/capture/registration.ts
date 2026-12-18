@@ -4,6 +4,7 @@ import { browserViewKey } from '@happier-dev/protocol/browser/view/key';
 import { machineLiveStreamControlRequiresInputLeaseV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/controlV1';
 import type { BrowserAutomationActionResultV1, BrowserEditableTargetV1, BrowserEventV1, MachineLiveStreamControlSidebandV1 } from '@happier-dev/protocol';
 import type { BrowserAutomationDaemonService } from '../automation/service';
+import { browserCommandScope } from '../control/types';
 import type { BrowserSidecarContextCaptureSurface } from '../sidecar/controlAdapter';
 import type { MachineLiveStreamCaptureRegistry } from '../../peer/mediation/stream/captureRegistry';
 import type { MachineLiveStreamCaptureAdapter } from '../../peer/mediation/stream/captureAdapter';
@@ -31,8 +32,16 @@ export function registerBrowserLiveCapture(input: Readonly<{
             async start(startInput) {
                 const humanViewer = startInput.callerAuthority === 'present_user';
                 const authorization = startInput.startRequest.authorization?.payload;
-                const canDrive = authorization?.v !== 2 || !authorization.sessionBrowserAccess
-                    || authorization.sessionBrowserAccess.effectiveAccess.capabilities.submitAgentInput;
+                const sessionBrowserAccess = authorization?.v === 2 ? authorization.sessionBrowserAccess : undefined;
+                // The relay supplies the accepted grant. V1 grants carry only custodian viewers.
+                const viewerScope = {
+                    ...browserCommandScope({ signal: startInput.signal, authorization: sessionBrowserAccess }),
+                    ...(authorization && !sessionBrowserAccess ? { requester: {
+                        actorAccountId: authorization.v === 2 ? authorization.viewerAccountId : authorization.accountId,
+                        custodianAccountId: authorization.accountId,
+                    } } : {}),
+                };
+                const canDrive = !sessionBrowserAccess || sessionBrowserAccess.effectiveAccess.capabilities.submitAgentInput;
                 const canObserve = () => humanViewer || !(input.resolveInputControl?.(view)
                     ?? input.automation()?.getInputControl(view))?.isObservationHeld();
                 let latest: BrowserCdpScreencastFrame | null = null;
@@ -203,8 +212,8 @@ export function registerBrowserLiveCapture(input: Readonly<{
                             if (viewEvent && viewportOwner) {
                                 const applied = await automation.getInputControl(view).execute({ requestedBy: 'human',
                                     effect: async signal => {
-                                        if (viewEvent.kind === 'viewport') await viewportOwner.setViewport(view, viewEvent, { signal });
-                                        else emitEditableTarget(await viewportOwner.probeEditableAtPoint(view, viewEvent, { signal }));
+                                        if (viewEvent.kind === 'viewport') await viewportOwner.setViewport(view, viewEvent, { ...viewerScope, signal });
+                                        else emitEditableTarget(await viewportOwner.probeEditableAtPoint(view, viewEvent, { ...viewerScope, signal }));
                                     }, classifyCompletion: () => 'known' });
                                 if (!applied.ok || applied.completion === 'unknown') failInput('human_input_failed');
                                 return;
@@ -213,7 +222,7 @@ export function registerBrowserLiveCapture(input: Readonly<{
                             const outcome = await automation.execute(BrowserAutomationActionRequestV1Schema.parse({ v: 1, ...view, automationRequestId: control.eventId,
                                 requestedBy: 'user', requesterRef: { kind: 'streamViewer', id: startInput.streamId },
                                 navigationGeneration: input.contextCapture.getNavigationState?.(view)?.navigationGeneration ?? 0,
-                                ...action }));
+                                ...action }), viewerScope);
                             emitInputResult(outcome);
                             if (outcome.status !== 'succeeded') failInput(outcome.errorCode ?? 'human_input_failed');
                         };

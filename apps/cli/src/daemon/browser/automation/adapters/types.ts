@@ -11,6 +11,7 @@ import type {
 import type { BrowserAutomationSecretFillRequestV1 } from '@happier-dev/protocol/browser/automation/v1';
 import type { ConfidentialSecretFillTarget } from '../../../surfaces/confidentialSecretFill';
 import type { SecretFillSettlementV1 } from '@happier-dev/protocol/computer/v1';
+import type { BrowserCommandScope } from '../../control/types';
 
 export type BrowserConfidentialFillPreparation = ConfidentialSecretFillTarget | Extract<SecretFillSettlementV1, { status: 'refused' }>;
 
@@ -33,10 +34,7 @@ export type BrowserAutomationAdapterExecuteResult = Readonly<{
   interruptionCompletion?: 'stopped' | 'uncertain';
 }>;
 
-export type BrowserAutomationAdapterExecutionContext = Readonly<{
-  signal?: AbortSignal;
-  /** Absolute deadline of the containing action, shared by every CDP phase. */
-  deadlineMs?: number;
+export type BrowserAutomationAdapterExecutionContext = BrowserCommandScope & Readonly<{
   onActiveTarget?: (target: BrowserActiveTargetV1) => void;
 }>;
 

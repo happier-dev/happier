@@ -7,6 +7,7 @@ import type { BrowserAutomationActionKindV1, BrowserInteractionResultV1 } from '
 import type { BrowserAutomationErrorCodeV1 } from '@happier-dev/protocol/browser/automation/errors';
 import { browserAutomationInteractionPayloadSchema } from '@happier-dev/protocol/browser/automation/v1';
 import { browserViewKey } from '@happier-dev/protocol/browser/view/key';
+import { browserCdpOperationFailure } from '../automation/cdpOperationFailure';
 import type {
     BrowserSidecarCdpCommandScope,
     BrowserSidecarCdpEventCapableTransport,
@@ -111,8 +112,10 @@ export async function stageBrowserUploadFiles(files: readonly Readonly<{ name: s
 }
 
 export function createBrowserSidecarInteractions(input: Readonly<{
-    transport: BrowserSidecarCdpEventCapableTransport;
+    transport: Pick<BrowserSidecarCdpEventCapableTransport, 'dispatchPageCommand' | 'subscribeCdpEvents'>
+        & Partial<Pick<BrowserSidecarCdpEventCapableTransport, 'dispatchBrowserCommand'>>;
     resolvePageHandle(view: View): BrowserSidecarCdpPageHandle | null;
+    initializationScope?: Pick<BrowserSidecarCdpCommandScope, 'requester'>;
     subscribeViewLifecycle(listener: BrowserSidecarViewLifecycleSubscriber): () => void;
 }>): BrowserSidecarInteractions {
     const views = new Map<string, LiveView>();
@@ -122,6 +125,7 @@ export function createBrowserSidecarInteractions(input: Readonly<{
     let directory: Promise<string> | undefined;
     let downloadSetupUnavailable = false;
     let disposed = false;
+    const dispatchBrowserCommand = input.transport.dispatchBrowserCommand?.bind(input.transport);
     const key = browserViewKey;
     const track = (task: Promise<unknown>) => {
         work.add(task);
@@ -142,9 +146,10 @@ export function createBrowserSidecarInteractions(input: Readonly<{
     };
     const downloadDirectory = () => directory ??= Promise.resolve().then(() => createHappierTempDir({ purpose: 'browser-download' }));
     const setDownloadBehavior = async (enabled: boolean) => {
+        if (!dispatchBrowserCommand) return;
         const downloadPath = enabled ? await downloadDirectory() : undefined;
         if (enabled && (disposed || views.size === 0)) return;
-        await input.transport.dispatchBrowserCommand({ method: 'Browser.setDownloadBehavior', params: enabled
+        await dispatchBrowserCommand({ method: 'Browser.setDownloadBehavior', params: enabled
             ? { behavior: 'allowAndName', downloadPath, eventsEnabled: true }
             : { behavior: 'default', eventsEnabled: false } });
         // A close during directory creation or the command must not leave idle collection enabled.
@@ -228,13 +233,14 @@ export function createBrowserSidecarInteractions(input: Readonly<{
         if (views.has(viewKey)) return;
         const live: LiveView = { view: { browserSessionId: event.browserSessionId, viewId: event.viewId },
             state: { dialog: null, fileChooser: null, downloads: [],
-                ...(downloadSetupUnavailable && views.size > 0 ? { unavailable: { download: 'runtime_unavailable' as const } } : {}) },
+                ...(!dispatchBrowserCommand || (downloadSetupUnavailable && views.size > 0)
+                    ? { unavailable: { download: 'runtime_unavailable' as const } } : {}) },
             frames: new Map(), uploads: new Set() };
         views.set(viewKey, live);
         if (views.size === 1) {
             downloadSetupUnavailable = false;
             unsubscribeEvents = input.transport.subscribeCdpEvents?.(receive);
-            track(setDownloadBehavior(true).catch(() => {
+            if (dispatchBrowserCommand) track(setDownloadBehavior(true).catch(() => {
                 downloadSetupUnavailable = true;
                 for (const current of views.values()) markUnavailable(current, 'download');
             }));
@@ -244,11 +250,17 @@ export function createBrowserSidecarInteractions(input: Readonly<{
         }
         const handle = input.resolvePageHandle(live.view);
         if (handle) {
-            track(input.transport.dispatchPageCommand({ ...handle, method: 'Page.setInterceptFileChooserDialog', params: { enabled: true } })
-                .catch(() => markUnavailable(live, 'fileChooser')));
-            track(input.transport.dispatchPageCommand({ ...handle, method: 'Page.getFrameTree' })
-                .then((tree) => { if (views.get(viewKey) === live) addFrameTree(live, record(tree).frameTree); })
-                .catch(() => markUnavailable(live, 'download')));
+            if (dispatchBrowserCommand) {
+                track(input.transport.dispatchPageCommand({ ...handle, method: 'Page.setInterceptFileChooserDialog', params: { enabled: true } })
+                    .catch(() => markUnavailable(live, 'fileChooser')));
+                track(input.transport.dispatchPageCommand({ ...handle, method: 'Page.getFrameTree' })
+                    .then((tree) => { if (views.get(viewKey) === live) addFrameTree(live, record(tree).frameTree); })
+                    .catch(() => markUnavailable(live, 'download')));
+            } else {
+                // Personal tabs need event delivery while retaining Chrome's native chooser.
+                track(input.transport.dispatchPageCommand({ ...handle, ...input.initializationScope, method: 'Page.enable' })
+                    .catch(() => markUnavailable(live, 'fileChooser')));
+            }
         }
     });
 
@@ -279,7 +291,8 @@ export function createBrowserSidecarInteractions(input: Readonly<{
             const payload = record(validation.data);
             if ((request.actionKind === 'download' && live.state.unavailable?.download)
                 || (request.actionKind === 'upload' && live.state.unavailable?.fileChooser)) return { ok: false, errorCode: 'runtime_unavailable' };
-            const scope = { ...(request.signal ? { signal: request.signal } : {}), ...(request.deadlineMs !== undefined ? { deadlineMs: request.deadlineMs } : {}) };
+            const { signal, deadlineMs, requester, sessionBrowserAccess, sessionBrowserPolicy } = request;
+            const scope: BrowserSidecarCdpCommandScope = { signal, deadlineMs, requester, sessionBrowserAccess, sessionBrowserPolicy };
             const dispatch = (method: string, params?: Record<string, unknown>) => input.transport.dispatchPageCommand({ ...handle, ...scope, method, ...(params ? { params } : {}) });
             try {
                 if (request.actionKind === 'getInteractionState') return { ok: true, data: { ...live.state } };
@@ -338,8 +351,8 @@ export function createBrowserSidecarInteractions(input: Readonly<{
                     } finally { await file.close(); }
                 }
                 return { ok: false, errorCode: 'unsupported_action' };
-            } catch {
-                return { ok: false, errorCode: request.signal?.aborted ? 'user_canceled' : 'runtime_unavailable' };
+            } catch (error) {
+                return browserCdpOperationFailure(request, error);
             }
         },
         async dispose() {

@@ -29,6 +29,7 @@ import type {
   BrowserSidecarContextCaptureSurface,
 } from '../sidecar/controlAdapter';
 import { createBrowserViewportOwner } from '../sidecar/viewport';
+import { createBrowserSidecarInteractions } from '../sidecar/interactions';
 import {
   redactSidecarContextUrl,
   redactSidecarDiagnosticsHeaders,
@@ -71,7 +72,7 @@ export type ExtensionBridgeControlAdapter = BrowserDaemonControlAdapter & Readon
     platform?: BrowserPlatformV1;
   }>): Readonly<{ browserSessionId: string; viewId: string }>;
   getActiveBrowserSessionId(): string | undefined;
-  dispose(): void;
+  dispose(): Promise<void>;
 }>;
 
 function resolveInitialUrl(command: Extract<BrowserCommandV1, { kind: 'openView' }>): string {
@@ -529,26 +530,32 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
     }
   }
 
+  const boundViewOwner = input.custodianAccountId ? {
+    actorAccountId: input.custodianAccountId,
+    custodianAccountId: input.custodianAccountId,
+  } : undefined;
+  const dispatchPageCommand: ExtensionCdpControlTransport['dispatchPageCommand'] = (cmd) => {
+    // The existing capture and maintenance producers can run from a bound view.
+    // Requester interactions below use the strictly scoped bridge directly.
+    const requester = cmd.requester ?? (hasBoundTarget(cmd.targetId) ? boundViewOwner : undefined);
+    return input.bridge.dispatchPageCommand({
+      ...cmd,
+      ...(requester ? { requester } : {}),
+    });
+  };
+  const subscribeCdpEvents: NonNullable<BrowserSidecarContextCaptureSurface['subscribeCdpEvents']> =
+    (listener) => input.bridge.subscribeCdpEvents!(listener);
+  const interactions = createBrowserSidecarInteractions({
+    transport: { dispatchPageCommand: cmd => input.bridge.dispatchPageCommand(cmd), subscribeCdpEvents },
+    initializationScope: { requester: boundViewOwner },
+    resolvePageHandle,
+    subscribeViewLifecycle,
+  });
   const contextCapture: BrowserSidecarContextCaptureSurface = {
+    interactions,
     transport: {
       closed: input.bridge.closed,
-      dispatchPageCommand: (cmd) => {
-        // Bound views were already admitted under strict custodian custody. Internal
-        // context/automation consumers omit `requester` behind the admission boundary;
-        // explicit requester contexts are always forwarded verbatim so cross-person calls fail closed.
-        const requester =
-          cmd.requester ??
-          (input.custodianAccountId && hasBoundTarget(cmd.targetId)
-            ? {
-                actorAccountId: input.custodianAccountId,
-                custodianAccountId: input.custodianAccountId,
-              }
-            : undefined);
-        return input.bridge.dispatchPageCommand({
-          ...cmd,
-          ...(requester ? { requester } : {}),
-        });
-      },
+      dispatchPageCommand,
       dispatchBrowserCommand: (cmd) => input.bridge.dispatchBrowserCommand(cmd),
       openPage: (cmd) => input.bridge.openPage(cmd),
     },
@@ -565,7 +572,7 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
         canGoForward: false,
       };
     },
-    subscribeCdpEvents: (listener) => input.bridge.subscribeCdpEvents!(listener),
+    subscribeCdpEvents,
     subscribeViewLifecycle,
   };
   const viewportOwner = createBrowserViewportOwner(contextCapture);
@@ -588,7 +595,8 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
       }
       return undefined;
     },
-    dispose() {
+    async dispose() {
+      const retireInteractions = interactions.dispose();
       viewportOwner.dispose();
       unregisterDragInAuthorizer();
       unsubscribeBridgeLifecycle();
@@ -597,6 +605,7 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
       viewsByKey.clear();
       endedViews.clear();
       lifecycleListeners.clear();
+      await retireInteractions;
     },
   };
 }

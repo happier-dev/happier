@@ -14,8 +14,7 @@ import type {
 import type { BrowserContextRoutes } from '../../context/routes';
 import type { BrowserDaemonControlAdapter } from '../../control/types';
 import { BrowserSidecarCdpTransportError, isBrowserSidecarCdpCommandNotDispatched } from '../../sidecar/cdpTransport';
-import { CdpPolicyViolationError } from '../../extensionBridge/cdpPolicy';
-import { ExtensionBridgeTransportError } from '../../extensionBridge/extensionCdpControlTransport';
+import { browserCdpOperationFailure } from '../cdpOperationFailure';
 import { redactSidecarContextUrl } from '../../sidecar/diagnostics/redaction';
 import type { BrowserAutomationAdapterExecuteResult, BrowserAutomationAdapterExecutionContext } from './types';
 import type { BrowserAutomationViewRef } from '../owners';
@@ -478,6 +477,9 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
     return contextCapture.transport.dispatchPageCommand({
       ...(context.signal ? { signal: context.signal } : {}),
       ...(context.deadlineMs !== undefined ? { deadlineMs: context.deadlineMs } : {}),
+      ...(context.requester ? { requester: context.requester } : {}),
+      ...(context.sessionBrowserAccess ? { sessionBrowserAccess: context.sessionBrowserAccess } : {}),
+      ...(context.sessionBrowserPolicy ? { sessionBrowserPolicy: context.sessionBrowserPolicy } : {}),
       targetId: handle.targetId,
       ...(handle.sessionId ? { sessionId: handle.sessionId } : {}),
       method,
@@ -491,35 +493,6 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
       returnByValue: true,
       awaitPromise: false,
     }, context);
-  }
-
-  function operationError(
-    context: BrowserAutomationAdapterExecutionContext,
-    error?: unknown,
-  ): BrowserAutomationCdpPageQueryResult {
-    if (error instanceof CdpPolicyViolationError) {
-      return { ok: false, errorCode: error.code };
-    }
-    if (error instanceof ExtensionBridgeTransportError) {
-      if (
-        error.code === 'user_revoked' ||
-        error.code === 'debugger_detached' ||
-        error.code === 'cdp_method_blocked' ||
-        error.code === 'url_scheme_blocked'
-      ) {
-        return { ok: false, errorCode: error.code };
-      }
-      if (error.code === 'permission_denied') {
-        return { ok: false, errorCode: 'policy_denied' };
-      }
-      if (error.code === 'request_aborted') {
-        return { ok: false, errorCode: 'user_canceled' };
-      }
-      if (error.code === 'request_timeout') {
-        return { ok: false, errorCode: 'timed_out' };
-      }
-    }
-    return { ok: false, errorCode: context.signal?.aborted ? 'user_canceled' : context.deadlineMs !== undefined && Date.now() >= context.deadlineMs ? 'timed_out' : 'runtime_unavailable' };
   }
 
   async function withHandledDialogs(
@@ -546,7 +519,7 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
       const dialog: Dialog = { kind, message, handling: accept ? 'accepted' : 'dismissed' };
       const handling = dispatchPageCommand(handle, 'Page.handleJavaScriptDialog', { accept,
         ...(accept && kind === 'prompt' && response?.promptText !== undefined ? { promptText: response.promptText } : {}),
-      }, { deadlineMs: context.deadlineMs })
+      }, { ...context, signal: undefined })
         .then(() => dialog, error => {
           failed = true;
           if (!isBrowserSidecarCdpCommandNotDispatched(error)) uncertainHandling = true;
@@ -563,7 +536,7 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
         if (dialog) dialogs.push(dialog);
       }
       if (failed) {
-        const error = operationError(context);
+        const error = browserCdpOperationFailure(context);
         return { ...result, status: context.signal?.aborted ? 'canceled' : error.ok === false && error.errorCode === 'timed_out' ? 'timed_out' : 'failed', errorCode: error.ok === false ? error.errorCode : 'runtime_unavailable',
           interruptionCompletion: uncertainHandling || result.interruptionCompletion === 'uncertain' ? 'uncertain' : 'stopped' };
       }
@@ -671,7 +644,7 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
           }
           while (true) {
             const present = evaluateValue(await evaluate(handle, waitForLocatorExpression(selector), query));
-            if (query.signal?.aborted || query.deadlineMs !== undefined && Date.now() >= query.deadlineMs) return operationError(query);
+            if (query.signal?.aborted || query.deadlineMs !== undefined && Date.now() >= query.deadlineMs) return browserCdpOperationFailure(query);
             if (present === true) return { ok: true, data: { present: true } };
             // Direct seam callers have no containing action; they can only request a single probe.
             if (query.deadlineMs === undefined) return { ok: false, errorCode: 'timed_out' };
@@ -682,7 +655,7 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
           return { ok: false, errorCode: 'unsupported_action' };
       }
     } catch (error) {
-      return operationError(query, error);
+      return browserCdpOperationFailure(query, error);
     }
   }
 
@@ -707,6 +680,10 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
     const pointerKey = browserViewKey(command);
     const pointerPhase = command.actionKind === 'drag' && typeof command.payload.phase === 'string' ? command.payload.phase : null;
     const priorPointer = pointerPhase ? viewerPointers.get(pointerKey) : undefined;
+    // Await dispatched input across abort, retaining custody for all resulting commands.
+    const { requester, sessionBrowserAccess, sessionBrowserPolicy, deadlineMs } = command;
+    const custody = { requester, sessionBrowserAccess, sessionBrowserPolicy };
+    const effectScope = { ...custody, deadlineMs };
     const heldInput: { mouse: Record<string, unknown> | null; key: Record<string, unknown> | null } = { mouse: priorPointer?.mouse ?? null, key: null };
     let uncertainEffect = false;
     let cleanupFailed = false;
@@ -722,7 +699,7 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
       try {
         // Once sent, an abort cannot retract CDP input. Await its acknowledgement, then stop at
         // the next checkpoint. Dropping this promise on abort would free admission too early.
-        const result = await dispatchPageCommand(handle, method, params, { deadlineMs: command.deadlineMs });
+        const result = await dispatchPageCommand(handle, method, params, effectScope);
         if (method === 'Input.dispatchMouseEvent' && params?.type === 'mouseReleased') heldInput.mouse = null;
         if (method === 'Input.dispatchKeyEvent' && params?.type === 'keyUp') heldInput.key = null;
         return result;
@@ -739,7 +716,7 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
     const read = async (expression: string, affectsPage = false) => {
       command.signal?.throwIfAborted();
       try {
-        const result = await evaluate(handle, expression, { deadlineMs: command.deadlineMs });
+        const result = await evaluate(handle, expression, effectScope);
         return result;
       } catch (error) {
         if (affectsPage && !isBrowserSidecarCdpCommandNotDispatched(error)) {
@@ -926,7 +903,7 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
           return { ok: false, errorCode: 'unsupported_action' };
       }
     } catch (error) {
-      return operationError(command, error);
+      return browserCdpOperationFailure(command, error);
     } };
     let result: BrowserAutomationCdpInputResult;
     try {
@@ -936,7 +913,7 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
       // action's abort/deadline. A failed acknowledgement is reported as uncertain, never stopped.
       if (heldInput.mouse) {
         try {
-          await dispatchPageCommand(handle, 'Input.dispatchMouseEvent', { ...heldInput.mouse, type: 'mouseReleased', buttons: 0 });
+          await dispatchPageCommand(handle, 'Input.dispatchMouseEvent', { ...heldInput.mouse, type: 'mouseReleased', buttons: 0 }, custody);
           if (pointerPhase) viewerPointers.delete(pointerKey);
         } catch {
           cleanupFailed = true;
@@ -944,7 +921,7 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
         }
       }
       if (heldInput.key) {
-        try { await dispatchPageCommand(handle, 'Input.dispatchKeyEvent', { ...heldInput.key, type: 'keyUp' }); }
+        try { await dispatchPageCommand(handle, 'Input.dispatchKeyEvent', { ...heldInput.key, type: 'keyUp' }, custody); }
         catch { cleanupFailed = true; }
       }
     }

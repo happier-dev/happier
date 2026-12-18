@@ -7,6 +7,7 @@ import type { BrowserAutomationViewRef } from './owners';
 import { BrowserAutomationSecretFillRequestV1Schema } from '@happier-dev/protocol/browser/automation/v1';
 import type { BrowserConfidentialFillPreparation } from './adapters/types';
 import type { SurfaceInputControl } from '../../surfaces/inputControl';
+import { browserCommandScope } from '../control/types';
 
 export type BrowserAutomationRouteFailure = Readonly<{
   ok: false;
@@ -139,7 +140,7 @@ export function createBrowserAutomationRoutes(input: Readonly<{
 
       const requestedBy = resolveBrowserAutomationActionRequester(request.requestedBy, context?.authority);
       if (!requestedBy) return invalidParameters;
-      return input.service.execute({ ...request, requestedBy }, { signal: context?.signal });
+      return input.service.execute({ ...request, requestedBy }, browserCommandScope(context));
     },
   };
 }

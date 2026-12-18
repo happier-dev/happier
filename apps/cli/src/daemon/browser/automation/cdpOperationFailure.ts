@@ -1,0 +1,33 @@
+import type { BrowserAutomationErrorCodeV1 } from '@happier-dev/protocol/browser/automation/errors';
+
+import { CdpPolicyViolationError } from '../extensionBridge/cdpPolicy';
+import { ExtensionBridgeTransportError } from '../extensionBridge/extensionCdpControlTransport';
+
+export function browserCdpOperationFailure(
+  context: Readonly<{ signal?: AbortSignal; deadlineMs?: number }>,
+  error?: unknown,
+): { ok: false; errorCode: BrowserAutomationErrorCodeV1 } {
+  if (error instanceof CdpPolicyViolationError) {
+    return { ok: false, errorCode: error.code };
+  }
+  if (error instanceof ExtensionBridgeTransportError) {
+    if (
+      error.code === 'user_revoked' ||
+      error.code === 'debugger_detached' ||
+      error.code === 'cdp_method_blocked' ||
+      error.code === 'url_scheme_blocked'
+    ) {
+      return { ok: false, errorCode: error.code };
+    }
+    if (error.code === 'permission_denied') {
+      return { ok: false, errorCode: 'policy_denied' };
+    }
+    if (error.code === 'request_aborted') {
+      return { ok: false, errorCode: 'user_canceled' };
+    }
+    if (error.code === 'request_timeout') {
+      return { ok: false, errorCode: 'timed_out' };
+    }
+  }
+  return { ok: false, errorCode: context.signal?.aborted ? 'user_canceled' : context.deadlineMs !== undefined && Date.now() >= context.deadlineMs ? 'timed_out' : 'runtime_unavailable' };
+}

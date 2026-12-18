@@ -11,7 +11,7 @@ import { SecretFillSettlementV1Schema } from '@happier-dev/protocol/computer/v1'
 import type { SecretFillSettlementV1 } from '@happier-dev/protocol/computer/v1';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import type { SurfaceInputAdmissionFailure, SurfaceInputControl, SurfaceInputExecutionResult } from '../../surfaces/inputControl';
-import { classifyBrowserCommandCompletion } from '../control/types';
+import { classifyBrowserCommandCompletion, type BrowserCommandScope } from '../control/types';
 import { logger } from '@/ui/logger';
 import {
   createBrowserAutomationOwnerRegistry,
@@ -71,7 +71,7 @@ export type BrowserControllerAuthority = Readonly<{ authority: 'present_user' | 
 export type BrowserAutomationDaemonService = Readonly<{
   getInputControl(view: BrowserAutomationViewRef): SurfaceInputControl;
   prepareConfidentialFill(request: BrowserAutomationSecretFillRequestV1, context?: ActionExecutorContext): Promise<BrowserConfidentialFillPreparation>;
-  execute(request: BrowserAutomationActionRequestV1, context?: Readonly<{ signal?: AbortSignal }>): Promise<BrowserAutomationActionResultV1>;
+  execute(request: BrowserAutomationActionRequestV1, context?: BrowserCommandScope): Promise<BrowserAutomationActionResultV1>;
   cancelActive(
     input: BrowserAutomationViewRef & BrowserControllerAuthority,
   ): Promise<BrowserAutomationCancelResult>;
@@ -252,7 +252,7 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
     });
   }
 
-  async function execute(request: BrowserAutomationActionRequestV1, context?: Readonly<{ signal?: AbortSignal }>) {
+  async function execute(request: BrowserAutomationActionRequestV1, context?: BrowserCommandScope) {
     const runtime = runtimeFor(request);
     const engineGeneration = input.adapter.getNavigationGeneration?.(request) ?? 0;
     // The request binds the page generation below. A new page alone is not a
@@ -314,7 +314,7 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
           getNavigationGenerationAfter: () => input.adapter.getNavigationGeneration?.(request) ?? navigationGenerationBefore,
           now,
           generateTimelineEntryId,
-          executionContext: { signal, ...(request.timeoutMs === undefined ? {} : { deadlineMs: now() + request.timeoutMs }),
+          executionContext: { ...context, signal, ...(request.timeoutMs === undefined ? {} : { deadlineMs: now() + request.timeoutMs }),
             onActiveTarget: target => {
               if (!mutating || signal.aborted || runtime.activeAutomationRequestId !== request.automationRequestId) return;
               const parsed = BrowserActiveTargetV1Schema.safeParse(target);

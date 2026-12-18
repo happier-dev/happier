@@ -17,6 +17,7 @@ import { createBrowserDaemonControlBroker } from "@/daemon/browser/control/broke
 import { createBrowserDaemonControlRoutes, type BrowserDaemonControlRoutes } from "@/daemon/browser/control/routes";
 import type { BrowserCommandScope, BrowserDaemonControlAdapter, BrowserDaemonControlViewIdentity } from "@/daemon/browser/control/types";
 import { createExtensionBridgeControlAdapter } from "@/daemon/browser/extensionBridge/extensionBridgeBrokerAdapter";
+import type { BrowserSidecarInteractions } from '@/daemon/browser/sidecar/interactions';
 import { createExtensionTabHandoff } from '@/daemon/browser/extensionBridge/extensionTabHandoff';
 import { createExtensionBridgeActionHandler, type CreateExtensionBridgeActionHandlerInput } from "@/daemon/browser/extensionBridge/extensionBridgeActionHandler";
 import { fetchAdmittedSessionBrowserPolicy } from "@/session/transport/http/sessionsHttp";
@@ -467,6 +468,9 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
   >();
   const compositeSurfaceUnsubs = new Set<() => void>();
   const attachedCompositeSurfaces = new WeakSet<BrowserSidecarContextCaptureSurface>();
+  const compositeInteractionListeners = new Set<Parameters<BrowserSidecarInteractions['subscribe']>[0]>();
+  const resolveViewInteractions = (view: BrowserDaemonControlViewIdentity) => getViewContextCaptureSurfaces(view)
+    .find(surface => surface.resolvePageHandle(view) !== null)?.interactions;
 
   function attachSurfaceToCompositeStreams(surface: BrowserSidecarContextCaptureSurface | null): void {
     if (!surface || attachedCompositeSurfaces.has(surface)) return;
@@ -491,15 +495,30 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
       }
     });
     if (unsubLifecycle) compositeSurfaceUnsubs.add(unsubLifecycle);
+    const unsubscribeInteractions = surface.interactions?.subscribe((view) => {
+      for (const listener of compositeInteractionListeners) listener(view);
+    });
+    if (unsubscribeInteractions) compositeSurfaceUnsubs.add(unsubscribeInteractions);
   }
 
   attachSurfaceToCompositeStreams(extensionBridgeControlAdapter?.contextCapture ?? null);
 
   const compositeContextCapture: BrowserSidecarContextCaptureSurface = {
-    get interactions() {
-      return getActiveContextCaptureSurfaces().find(
-        (surface) => surface.interactions,
-      )?.interactions;
+    interactions: {
+      getState: view => resolveViewInteractions(view)?.getState(view) ?? null,
+      subscribe(listener) {
+        compositeInteractionListeners.add(listener);
+        return () => { compositeInteractionListeners.delete(listener); };
+      },
+      async execute(request) {
+        return await resolveViewInteractions(request)?.execute(request) ?? { ok: false, errorCode: 'runtime_unavailable' };
+      },
+      async stageUpload(view, files) {
+        const owner = resolveViewInteractions(view);
+        if (!owner) throw new Error('Browser view is closed');
+        return await owner.stageUpload(view, files);
+      },
+      async dispose() { compositeInteractionListeners.clear(); },
     },
     transport: {
       dispatchPageCommand: (cmd) => {
@@ -1290,7 +1309,10 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
     compositeSurfaceUnsubs.clear();
     compositeCdpEventListeners.clear();
     compositeViewLifecycleListeners.clear();
-    extensionBridgeControlAdapter?.dispose();
+    await compositeContextCapture.interactions?.dispose();
+    await extensionBridgeControlAdapter?.dispose().catch((error: unknown) => {
+      logger.debug('[DAEMON RUN] Failed to stop browser extension interactions.', error);
+    });
     extensionBridgeActionHandler?.dispose();
     contextCaptureTargetOwners.clear();
     await browserCdpScreencastProducer.dispose().catch((error: unknown) => {

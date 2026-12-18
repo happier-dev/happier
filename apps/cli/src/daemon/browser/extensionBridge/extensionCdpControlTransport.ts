@@ -580,7 +580,11 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
     },
     async dispatchPageCommand(input) {
       assertCustody(input);
-      assertExtensionCdpCommandAllowed({ method: input.method, params: input.params });
+      // Re-enabling Page for diagnostics also replaces Chrome's chooser event setting.
+      const params = input.method === 'Page.enable'
+        ? { ...input.params, enableFileChooserOpenedEvent: true }
+        : input.params;
+      assertExtensionCdpCommandAllowed({ method: input.method, params });
       const targetId = readLocalTargetId(input.targetId);
       return await sendBridgeRequest(
         {
@@ -588,7 +592,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
           targetId,
           ...(input.sessionId ? { sessionId: input.sessionId } : {}),
           method: input.method,
-          ...(input.params ? { params: input.params } : {}),
+          ...(params ? { params } : {}),
         },
         { ...input, targetId },
       );
