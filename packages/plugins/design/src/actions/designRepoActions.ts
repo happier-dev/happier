@@ -103,4 +103,4 @@ export const designRepoActions = {
     [DESIGN_ACTION_IDS.repoList]: { ...daemonAction('List Designs in checkout', 'read', DesignRepoCheckoutAddressSchema, DesignRepoListResultSchema,
         async (address, context) => ({ works: await listDesignRepoWorks(await admitDesignRepoCheckout(context, address, 'read'), address) })),
         returnsContent: 'none' },
-};
+} satisfies Record<string, PluginActionDeclaration>;
