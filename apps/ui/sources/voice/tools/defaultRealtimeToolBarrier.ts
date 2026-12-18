@@ -19,8 +19,7 @@ import {
   type VoiceToolHandler,
 } from '@/voice/tools/handlers';
 import type { VoiceCurrentUiToolPort } from '@/voice/tools/currentUiContextToolPort';
-import { listVoiceToolActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
-import { decodeVoiceToolInput, resolveVoiceExecutionToolName, VOICE_ACTION_EXECUTE_TOOL_NAME } from './voiceActionExecution';
+import { decodeVoiceToolInput, resolveVoiceExecutionSpec, VOICE_ACTION_EXECUTE_TOOL_NAME } from './voiceActionExecution';
 import { resolveVoiceToolResultHumanSummary } from '@/voice/context/resolveVoiceToolResultHumanSummary';
 import { isCurrentUiContextActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { VoiceHostTextPlayback } from '@happier-dev/plugin-sdk/voice/client';
@@ -80,7 +79,7 @@ export function createRealtimeToolBarrierForVoiceHandlers(deps: VoiceHandlerBarr
     validateCall: (call) => {
       const rejected = { status: 'rejected' as const, code: 'invalid_tool_call' };
       if (deps.exposure === 'current_ui_only') {
-        const spec = listVoiceToolActionSpecs().find((candidate) => candidate.bindings?.voiceClientToolName === call.toolName);
+        const spec = resolveVoiceExecutionSpec(call.toolName);
         if (!spec || !isCurrentUiContextActionId(spec.id)) return rejected;
       }
       const input = decodeVoiceToolInput(call.toolName, call.arguments);
@@ -99,12 +98,11 @@ export function createRealtimeToolBarrierForVoiceHandlers(deps: VoiceHandlerBarr
     },
     redactResult: (value, call) => (call.toolName === VOICE_ACTION_EXECUTE_TOOL_NAME
       ? redactVoiceActionExecutionResultForProvider : redactVoiceToolResultForProvider)(
-      resolveVoiceExecutionToolName(call.toolName, call.arguments), value, deps.readRedactionPrefs(),
+      resolveVoiceExecutionSpec(call.toolName, call.arguments)?.id ?? call.toolName, value, deps.readRedactionPrefs(),
     ),
     summarizeResult: (value, call) => {
       const prefs = deps.readRedactionPrefs();
-      return resolveVoiceToolResultHumanSummary({ toolName: call.toolName === VOICE_ACTION_EXECUTE_TOOL_NAME
-        ? call.toolName : resolveVoiceExecutionToolName(call.toolName, call.arguments),
+      return resolveVoiceToolResultHumanSummary({ toolName: call.toolName,
         toolInput: redactVoiceToolResultValue(call.arguments, prefs), toolResult: value,
         shareFilePaths: prefs.shareFilePaths, shareSessionSummary: prefs.shareSessionSummary });
     },
@@ -131,13 +129,7 @@ export function createDefaultRealtimeToolBarrier(deps: DefaultRealtimeToolBarrie
     readRedactionPrefs: () => {
       const settings = (storage.getState() as { settings?: unknown }).settings;
       const privacy = readVoicePrivacySettings(settings);
-      return {
-        shareFilePaths: privacy.shareFilePaths,
-        shareSessionSummary: privacy.shareSessionSummary,
-        sharePermissionRequests: privacy.sharePermissionRequests,
-        shareDeviceInventory: privacy.shareDeviceInventory,
-        shareRecentMessages: privacy.shareRecentMessages,
-      };
+      return privacy;
     },
     submitResults: deps.submitResults,
     continueResponse: deps.continueResponse,

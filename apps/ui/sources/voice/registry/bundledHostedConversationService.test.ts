@@ -1,5 +1,14 @@
+import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
+import { acceptHostedVoiceProcessing, hasAcceptedHostedVoiceProcessing } from '@happier-dev/protocol/voice/settings/providerSelection';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
 import { createDeferred } from '@/dev/testkit';
+import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
+import { answerVoiceRealtimePreparationHttpRequest } from '@/dev/testkit/harness/voiceRealtimePreparationHttpBoundary';
+import { settingsDefaults } from '@/sync/domains/settings/settings';
+import { storage } from '@/sync/domains/state/storage';
+import { sync } from '@/sync/sync';
+import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { installVoiceWebRtcBrowserBoundary, TestVoiceAudioContext } from '@/dev/testkit/harness/voiceWebRtcHarness';
 import {
   installDisconnectedServerSocketBoundary,
@@ -33,24 +42,31 @@ describe('createBundledHostedConversationService', () => {
     observedAbort = false;
     mintPurpose = undefined;
     expiresAtMs = 12_000;
+    const accountId = 'hosted-account';
+    const settings = { voiceSettingsV1: acceptHostedVoiceProcessing(settingsDefaults.voice) };
     account = await restoreServerAccountForTest({
       serverUrl: 'https://hosted-service.example.test',
-      accountId: 'hosted-account',
+      accountId,
       credentialScope: 'restored-home',
       request: async (url, init) => {
         const path = new URL(String(url)).pathname;
-        if (path === '/health') return new Response('{}');
-        if (!path.startsWith('/v1/voice/')) return null;
+        if (path === '/v1/account/profile') return Response.json(AccountProfileSchema.parse({ id: accountId }));
+        if (!path.startsWith('/v1/voice/')) {
+          return answerVoiceRealtimePreparationHttpRequest(url, settings)
+            ?? createEmptyAccountBootstrapHttpResponse(path, init);
+        }
         requests.push({ path, body: JSON.parse(String(init?.body)), authorization: new Headers(init?.headers).get('Authorization') });
         if (path === '/v1/voice/token') {
           admissionStarted = true;
           admissionEntered.resolve();
           if (holdAdmission) {
-            await new Promise<void>((resolve) => init?.signal?.addEventListener('abort', () => {
-              observedAbort = init.signal?.aborted === true;
-              resolve();
-            }, { once: true }));
-            throw Object.assign(new Error('aborted'), { code: 'aborted' });
+            const signal = init?.signal;
+            if (!signal) throw new Error('Expected the Hosted token request to be cancellable');
+            if (!signal.aborted) {
+              await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+            }
+            observedAbort = signal.aborted;
+            throwIfAborted(signal);
           }
           return Response.json({ allowed: true, token: 'provider-token', leaseId: 'lease-1', bindingNonce: 'nonce-1', expiresAtMs, endpointUrl: "wss://bridge.example.test/v1/realtime", reservedSeconds: 12, purpose: mintPurpose });
         }
@@ -58,6 +74,8 @@ describe('createBundledHostedConversationService', () => {
         throw new Error(`Unexpected hosted request: ${path}`);
       },
     });
+    await sync.refreshAccountSettingsFromServer(1, storage.getState().settingsScope);
+    expect(hasAcceptedHostedVoiceProcessing(storage.getState().settings.voice)).toBe(true);
   });
 
   afterEach(async () => {

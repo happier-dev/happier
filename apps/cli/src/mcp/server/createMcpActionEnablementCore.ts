@@ -2,6 +2,8 @@ import { getActionRequiredServerFeatureId } from '@happier-dev/protocol/actions/
 import { isActionEnabledByActionsSettings } from '@happier-dev/protocol/actions/actionSettings';
 import { type ActionEnablementDecision, type ActionEnablementReader, isActionEnabledWithSessionMemory } from '@happier-dev/protocol/actions/actionSurfaceAvailability';
 import type { AccountSettings, ActionId, ActionSurfaces } from '@happier-dev/protocol';
+import { findVoiceExecutionActionSpec, type VoiceActionTransport } from '@happier-dev/protocol/actions/actionSpecs';
+import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { SESSION_TASKS_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 
 import { resolveCliFeatureDecision } from '@/features/featureDecisionService';
@@ -64,6 +66,7 @@ export type CreateMcpActionEnablementWithServerFeatureAvailabilityParams = Reado
   actionSettingsProvider: RuntimeActionSettingsProvider;
   surface: keyof ActionSurfaces;
   hasAuthenticatedRuntime: boolean;
+  voiceActionTransport?: VoiceActionTransport;
   authorityScope?: 'account' | 'session';
   /** Supplied only by a bound Session host; evaluated again for each call. */
   readSessionMemoryEnabled?: () => boolean;
@@ -88,7 +91,11 @@ export function createMcpActionEnablementCoreWithServerFeatureAvailability(
     actionSettingsProvider: params.actionSettingsProvider,
     surface: params.surface,
   });
+  const voiceTransport = params.surface === 'voice' ? params.voiceActionTransport ?? 'named_only' : undefined;
   const readDecision = (id: ActionId): ActionEnablementDecision => {
+    if (voiceTransport && !findVoiceExecutionActionSpec(id, voiceTransport) && !parseQualifiedPluginActionId(id)) {
+      return { enabled: false };
+    }
     // A Voice Run's host Session is its carrier. The App owns the working Session's Memory choice.
     if (params.surface !== 'voice' && !isActionEnabledWithSessionMemory(id, params.readSessionMemoryEnabled?.())) return { enabled: false };
     if (!isEnabledByPolicy(id)) return { enabled: false };

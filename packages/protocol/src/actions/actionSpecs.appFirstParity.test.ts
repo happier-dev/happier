@@ -79,11 +79,13 @@ it('keeps app-first reads safe, agent danger/paid work Ask-first, and declared s
       if (expected !== undefined && spec.surfaces[surface] !== expected) {
         failures.push(`${spec.id}: ${surface} must be ${expected ? 'available' : 'unavailable'}`);
       }
+      const catalogued = spec.surfaces[surface] && (surface !== 'voice'
+        || Boolean(spec.bindings?.voiceClientToolName || spec.bindings?.voiceActionById));
       const projected = getActionSpecForCatalogSurface({ id: spec.id, surface });
-      if (spec.surfaces[surface] && projected?.id !== spec.id) {
+      if (catalogued && projected?.id !== spec.id) {
         failures.push(`${spec.id}: ${surface} catalog must expose the same Action id`);
       }
-      if (!spec.surfaces[surface] && projected !== null) {
+      if (!catalogued && projected !== null) {
         failures.push(`${spec.id}: unavailable ${surface} Action leaked into its catalog`);
       }
     }

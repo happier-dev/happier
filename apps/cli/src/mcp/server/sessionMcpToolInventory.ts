@@ -11,7 +11,7 @@ import type { HappyMcpSessionClient } from '@/mcp/startHappyServer';
 import type { ProjectedPluginToolCatalogEntry } from '@/plugins/runtime/toolCatalog';
 import { createSessionActionSettingsView, type RuntimeActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { resolveSessionApprovalProfileReferenceV1 } from '@happier-dev/protocol/actions/approvalProfiles';
-import { createMcpActionEnablementWithServerFeatureAvailability } from './createMcpActionEnablement';
+import { createMcpActionEnablementWithServerFeatureAvailability, resolveMcpVoiceActionTransport } from './createMcpActionEnablement';
 import { mergeRequiredDirectActionIds, resolveProjectComputeDirectActionIds } from './projectComputeToolExposure';
 import { prepareHappierMcpToolInventory } from './registerHappierMcpBuiltInTools';
 import { readCliFeatureBuildPolicyInputs } from '@/features/featureBuildPolicy';
@@ -165,7 +165,9 @@ export function createSessionMcpToolInventory(params: Readonly<{
         }
         return localPolicy;
     };
-    const surface = params.client.getRunActionInvocation?.()?.surface === 'voice' ? 'voice' : 'agent';
+    const actionInvocation = params.client.getRunActionInvocation?.();
+    const surface = actionInvocation?.surface === 'voice' ? 'voice' : 'agent';
+    const voiceActionTransport = resolveMcpVoiceActionTransport(actionInvocation, env);
     const daemonCatalog: Readonly<{
         read: NonNullable<HappyMcpSessionClient['readDaemonPluginToolCatalog']>;
         dispose?: () => void;
@@ -311,6 +313,7 @@ export function createSessionMcpToolInventory(params: Readonly<{
                 actionSettingsProvider: { getActionsSettings: () => inputs.actionsSettings },
                 surface,
                 hasAuthenticatedRuntime: params.hasAuthenticatedRuntime,
+                voiceActionTransport,
                 authorityScope: params.authorityScope,
                 sessionToolsBootstrap: inputs.sessionToolsBootstrap,
                 readAgentId: () => inputs.agentId,

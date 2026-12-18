@@ -2,10 +2,13 @@ import { VOICE_SPAWN_NAMED_MODEL_GUIDANCE } from '../actions/actionInputVoiceGui
 import { loadActionSpecsModuleFromNodeSync } from '../actions/lazyActionSpecValue.js';
 import { z } from '../zodRuntimePolicy.js';
 import type { ActionSpec } from '../actions/specs/definition.js';
+import type { ActionId } from '../actions/actionIds.js';
+import type { VoiceActionTransport } from '../actions/actionSpecs.js';
 
 type VoiceActionSpecsSyncModule = Readonly<{
-  listVoiceActionBlockSpecs: () => readonly ActionSpec[];
-  resolveVoiceClientToolNameAlias: (value: string) => string | null;
+  listVoiceActionBlockSpecs: (transport: VoiceActionTransport) => readonly ActionSpec[];
+  findVoiceExecutionActionSpec: (id: string, transport: VoiceActionTransport) => ActionSpec | undefined;
+  findVoiceExecutionActionSpecByName: (name: string, transport: VoiceActionTransport) => ActionSpec | undefined;
 }>;
 let cachedVoiceActionSpecsModule: VoiceActionSpecsSyncModule | undefined;
 
@@ -25,11 +28,17 @@ function loadVoiceActionSpecsSync(): VoiceActionSpecsSyncModule {
 }
 import { zodSchemaToJsonSchemaObject } from '../actions/actionInputJsonSchema.js';
 import { PluginJsonValueV2Schema } from '../plugins/contributions/jsonSchema.js';
-import { actionInputValidationFailure } from '../actions/executor/actionInputValidation.js';
+import { actionInputIssueFailure, actionInputValidationFailure } from '../actions/executor/actionInputValidation.js';
 
 type VoiceActionInputFailure = ReturnType<typeof actionInputValidationFailure>;
 
 export const VOICE_ACTION_FUNCTION_NAME = 'happier_voice_action' as const;
+/** Generic built-in Action carrier. Contributed Actions keep action.invoke. */
+export const VOICE_ACTION_EXECUTE_TOOL_NAME = 'action_execute' as const;
+export const VoiceActionExecuteInputSchema = z.strictObject({
+  actionId: z.string().check(z.trim(), z.minLength(1)),
+  input: z.optional(z.unknown()),
+});
 
 export type VoiceAssistantAction = Readonly<{
   t: string;
@@ -68,27 +77,24 @@ function unwrapVoiceActionSchema(schema: z.core.$ZodType): z.core.$ZodType {
 }
 
 function listVoiceActionSchemaEntries(): VoiceActionSchemaEntry[] {
-  return loadVoiceActionSpecsSync().listVoiceActionBlockSpecs().flatMap((spec) => {
+  return loadVoiceActionSpecsSync().listVoiceActionBlockSpecs('mounted_client').flatMap((spec) => {
     const toolName = spec.bindings?.voiceClientToolName;
     if (!toolName) return [];
-    return [{ toolName, inputSchema: spec.surfaceBindings?.voice?.inputSchema ?? spec.inputSchema }];
+    return [{ toolName, inputSchema: readVoiceActionInputSchema(spec) }];
   });
 }
 
 function buildVoiceAssistantActionSchema(): z.ZodMiniType<VoiceAssistantAction> {
-  // Centralized: the action block schema is derived from Action Specs.
-  // Each spec that opts into the voice surface must bind a stable voiceClientToolName and inputSchema.
-  const voiceActionBlockOptions = listVoiceActionSchemaEntries().map(({ toolName, inputSchema }) => {
-    return [
-      z.object({
-        t: z.literal(toolName),
-        args: inputSchema,
-      }),
-    ];
+  const wrapped = z.object({
+    t: z.literal(VOICE_ACTION_EXECUTE_TOOL_NAME),
+    args: VoiceActionExecuteInputSchema.check(z.refine(args => {
+      const route = resolveVoiceActionRoute(VOICE_ACTION_EXECUTE_TOOL_NAME, args);
+      return route.ok && readVoiceActionInputSchema(route.spec).safeParse(route.input).success;
+    })),
   });
-
-  const options = voiceActionBlockOptions.flat();
-  return z.discriminatedUnion('t', options as [typeof options[number], ...typeof options[number][]]) as z.ZodMiniType<VoiceAssistantAction>;
+  const named = listVoiceActionSchemaEntries().map(({ toolName, inputSchema }) =>
+    z.object({ t: z.literal(toolName), args: inputSchema }));
+  return z.discriminatedUnion('t', [wrapped, ...named]) as z.ZodMiniType<VoiceAssistantAction>;
 }
 
 let memoizedVoiceAssistantActionSchema: z.ZodMiniType<VoiceAssistantAction> | undefined;
@@ -121,14 +127,27 @@ export function getVoiceActionFunctionTool() {
   return voiceActionFunctionTool ??= buildVoiceActionFunctionTool();
 }
 
-let memoizedVoiceActionSchemaByToolName: ReadonlyMap<string, z.ZodMiniType> | undefined;
-function getVoiceActionSchemaByToolName(): ReadonlyMap<string, z.ZodMiniType> {
-  if (!memoizedVoiceActionSchemaByToolName) {
-    memoizedVoiceActionSchemaByToolName = new Map(
-      listVoiceActionSchemaEntries().map(({ toolName, inputSchema }) => [toolName, inputSchema]),
-    );
-  }
-  return memoizedVoiceActionSchemaByToolName;
+function readVoiceActionInputSchema(spec: ActionSpec): z.ZodMiniType {
+  return spec.surfaceBindings?.voice?.inputSchema ?? spec.inputSchema;
+}
+
+export function resolveVoiceActionRoute(
+  name: string,
+  parameters: unknown,
+  transport: VoiceActionTransport = 'mounted_client',
+) {
+  const catalog = loadVoiceActionSpecsSync();
+  const wrapped = name === VOICE_ACTION_EXECUTE_TOOL_NAME;
+  const envelope = wrapped ? VoiceActionExecuteInputSchema.safeParse(parameters) : undefined;
+  if (envelope?.success === false) return actionInputValidationFailure(envelope.error);
+  const spec = envelope
+    ? catalog.findVoiceExecutionActionSpec(envelope.data.actionId, transport)
+    : catalog.findVoiceExecutionActionSpecByName(name, transport);
+  if (!spec) return actionInputIssueFailure({ code: 'unknown_action', path: wrapped ? ['actionId'] : ['t'] });
+  const toolName = spec.bindings?.voiceClientToolName;
+  const rawInput = envelope ? envelope.data.input : parameters;
+  const input = wrapped && (rawInput === undefined || (toolName && rawInput === null)) ? {} : rawInput;
+  return { ok: true as const, spec, input, toolName, wrapped };
 }
 
 function coerceVoiceActionScalarStrings(value: unknown): unknown {
@@ -195,31 +214,33 @@ function coerceVoiceActionValueForSchema(value: unknown, schema: z.core.$ZodType
   return coerceVoiceActionScalarStrings(value);
 }
 
-function parseVoiceAssistantAction(rawAction: unknown): VoiceAssistantAction | VoiceActionInputFailure {
-  const rawToolName = rawAction && typeof rawAction === 'object' && 't' in rawAction && typeof rawAction.t === 'string'
+function readTransportArguments(value: unknown): unknown {
+  if (typeof value !== 'string') return value;
+  try { return JSON.parse(value) as unknown; } catch { return value; }
+}
+
+export function decodeVoiceActionRequest(
+  rawAction: unknown,
+  transport: VoiceActionTransport = 'mounted_client',
+): Readonly<{ actionId: ActionId; input: unknown; action: VoiceAssistantAction }> | VoiceActionInputFailure {
+  const name = rawAction && typeof rawAction === 'object' && 't' in rawAction && typeof rawAction.t === 'string'
     ? rawAction.t.trim() : '';
-  const toolName = loadVoiceActionSpecsSync().resolveVoiceClientToolNameAlias(rawToolName);
-  const inputSchema = toolName ? getVoiceActionSchemaByToolName().get(toolName) : undefined;
-  if (!inputSchema || !toolName) {
-    const parsed = VoiceAssistantActionSchema.safeParse(rawAction);
-    return parsed.success ? parsed.data : actionInputValidationFailure(parsed.error);
-  }
-
-  let rawArgs = (rawAction as { args?: unknown }).args;
-  // Some model providers JSON-encode the argument object inside the host call.
-  // Decode only this transport value; the canonical Action schema still admits it.
-  if (typeof rawArgs === 'string') {
-    try { rawArgs = JSON.parse(rawArgs) as unknown; } catch { /* Keep the normal content-free validation failure. */ }
-  }
-  const direct = inputSchema.safeParse(rawArgs);
-  if (direct.success) {
-    return { t: toolName, args: direct.data };
-  }
-
-  const coercedArgs = coerceVoiceActionValueForSchema(rawArgs, inputSchema);
-  const coerced = inputSchema.safeParse(coercedArgs);
-  if (!coerced.success) return actionInputValidationFailure(coerced.error);
-  return { t: toolName, args: coerced.data };
+  const rawArgs = rawAction && typeof rawAction === 'object' && 'args' in rawAction ? rawAction.args : undefined;
+  // Some providers JSON-encode the argument object within the call envelope.
+  const route = resolveVoiceActionRoute(name, readTransportArguments(rawArgs), transport);
+  if (!route.ok) return route;
+  const inputSchema = readVoiceActionInputSchema(route.spec);
+  const candidate = route.wrapped && route.toolName ? readTransportArguments(route.input) : route.input;
+  const direct = inputSchema.safeParse(candidate);
+  const parsed = !direct.success && route.toolName
+    ? inputSchema.safeParse(coerceVoiceActionValueForSchema(candidate, inputSchema)) : direct;
+  if (!parsed.success) return actionInputValidationFailure(parsed.error);
+  const actionId = route.spec.id as ActionId;
+  const input = parsed.data;
+  const action = route.wrapped || !route.toolName
+    ? { t: VOICE_ACTION_EXECUTE_TOOL_NAME, args: { actionId, input } }
+    : { t: route.toolName, args: input };
+  return { actionId, input, action };
 }
 
 // This pre-execution refusal belongs here: no executable Action exists for the
@@ -231,9 +252,10 @@ export function decodeVoiceAssistantActions(
   rawActions: readonly unknown[],
   assistantText = '',
   priorFailure?: VoiceActionInputFailure,
+  transport?: VoiceActionTransport,
 ): Readonly<{ assistantText: string; actions: VoiceAssistantAction[]; invalidActionBlock?: true; failure?: VoiceActionInputFailure }> {
-  const parsed = rawActions.map(parseVoiceAssistantAction);
-  const actions = parsed.filter((entry): entry is VoiceAssistantAction => !('ok' in entry));
+  const parsed = rawActions.map(raw => decodeVoiceActionRequest(raw, transport));
+  const actions = parsed.flatMap(entry => 'ok' in entry ? [] : [entry.action]);
   const failure = parsed.find((entry): entry is VoiceActionInputFailure => 'ok' in entry)
     ?? (actions.length === 0 ? priorFailure : undefined);
   // Preserve the existing all-or-nothing request decoding.

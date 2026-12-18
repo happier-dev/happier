@@ -731,6 +731,8 @@ export type ActionExecutorContext = Readonly<{
   /** Re-enters the owning executor from an already issued reviewed child. Host-only; never Action/RPC input. */
   executeHostReviewedChildAction?: (actionId: ActionId, input: unknown,
     context: ActionExecutorContext) => Promise<ActionExecuteResult>;
+  /** Whether this Voice execution surface has a mounted client to answer current-UI Actions. */
+  voiceActionTransport?: import('../actionSpecs.js').VoiceActionTransport;
   /** Host-stamped native Realtime input: ordinary Actions only, never approval decisions. Not Action/RPC input. */
   nativeRealtimeInput?: true;
   /** Host-stamped when a document an agent wrote chose this Action and its input, even if a person clicked inside it.

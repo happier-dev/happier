@@ -79,6 +79,7 @@ import { resolveSessionModeKind } from '@happier-dev/agents/sessionModes';
 import { createSessionActionSettingsView } from '@/settings/actionsSettingsProvider';
 import {
   createMcpActionEnablementWithServerFeatureAvailability,
+  resolveMcpVoiceActionTransport,
   createMcpActionSettingsProvider,
 } from '@/mcp/server/createMcpActionEnablement';
 import type { ProjectedPluginToolCatalogEntry } from '@/plugins/runtime/toolCatalog';
@@ -339,6 +340,7 @@ function createHappierMcpToolRuntime(
   const sessionId = client.sessionId;
   const publishHappierSessionTasks = client.publishHappierSessionTasks;
   const toolSurface = actionInvocation?.surface === 'voice' ? 'voice' as const : 'agent' as const;
+  const voiceActionTransport = resolveMcpVoiceActionTransport(actionInvocation, environment);
   const credentials = opts?.authorityScope === 'session' ? null : opts?.credentials ?? null;
   const sessionCredentials = opts?.sessionCredentials ?? opts?.credentials ?? null;
   const sessionToolsBridge = opts?.sessionToolsBridge;
@@ -373,6 +375,7 @@ function createHappierMcpToolRuntime(
     actionSettingsProvider: sessionActionSettings,
     surface: toolSurface,
     hasAuthenticatedRuntime: sessionCredentials !== null,
+    voiceActionTransport,
     authorityScope: opts?.authorityScope,
     sessionToolsBootstrap,
     readAgentId: () => resolveLiveClientAgentId(client),
@@ -1071,6 +1074,7 @@ function createHappierMcpToolRuntime(
 
   return {
     toolSurface,
+    voiceActionTransport,
     happierToolsEnabled,
     sessionToolsBootstrap,
     sessionToolsBridge,
@@ -1340,6 +1344,7 @@ export function createHappierMcpServer(
 
   if (runtime.happierToolsEnabled) registerHappierMcpResources(mcp, {
     surface: runtime.toolSurface,
+    voiceTransport: runtime.voiceActionTransport,
     isActionEnabled: runtime.isActionEnabled,
     watch: { server: mcp, execute: runtime.actionToolBridge.executeActionByToolName,
       defaultSessionId: client.sessionId, isEnabled: () => runtime.isActionEnabled('wait'),

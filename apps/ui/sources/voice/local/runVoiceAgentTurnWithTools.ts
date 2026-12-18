@@ -41,14 +41,7 @@ type VoiceToolAction = Readonly<{ t?: unknown; args?: unknown }>;
 export type VoiceToolResultPrivacyPrefs = VoiceToolResultRedactionPrefs;
 
 function resolveVoiceToolResultPrivacyPrefs(): VoiceToolResultPrivacyPrefs {
-  const privacy = readVoicePrivacySettings((storage.getState() as { settings?: unknown })?.settings);
-  return {
-    shareFilePaths: privacy.shareFilePaths,
-    shareSessionSummary: privacy.shareSessionSummary,
-    sharePermissionRequests: privacy.sharePermissionRequests,
-    shareDeviceInventory: privacy.shareDeviceInventory,
-    shareRecentMessages: privacy.shareRecentMessages,
-  };
+  return readVoicePrivacySettings(storage.getState().settings);
 }
 
 type VoiceAgentSessionsLike = Readonly<{
@@ -279,7 +272,7 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
       }
 
       const effectId = readVoiceAgentActionEffectId(actionRaw);
-      const effectClass = resolveVoiceToolEffectClass(toolName);
+      const effectClass = resolveVoiceToolEffectClass(toolName, action.args);
       if (!effectId && effectClass !== 'read_only') {
         results.push(createLocalToolErrorResult(
           toolName,

@@ -169,6 +169,7 @@ import {
   type ActionId,
   type PluginDevLoopActionIdV1,
   type RuntimeActionIdV1,
+  isCurrentUiContextActionId,
   isRuntimeActionIdV1,
   isSessionPreparationRootActionIdV1,
   isWorkflowRunActionIdV1,
@@ -2301,7 +2302,46 @@ const readActionCliCommandDeclarations = memoizeActionSpecValue(() => {
 });
 
 export function listVoiceToolActionSpecs(): readonly ActionSpec[] {
-  return listActionSpecsForSurface('voice').filter((spec) => Boolean(spec.bindings?.voiceClientToolName));
+  return readNamedVoiceActionSpecs();
+}
+
+const readNamedVoiceActionSpecs = memoizeActionSpecValue(() => Object.freeze(
+  listActionSpecsForSurface('voice').filter(spec => resolveVoiceActionDisposition(spec, 'mounted_client') === 'named'),
+));
+
+const readVoiceActionsByToolName = memoizeActionSpecValue(() => new Map(
+  listVoiceToolActionSpecs().map(spec => [spec.bindings!.voiceClientToolName!, spec] as const),
+));
+
+export type VoiceActionTransport = 'mounted_client' | 'named_only';
+
+/** Current UI Actions require an answering client even when they have a named tool. */
+function resolveVoiceActionDisposition(
+  spec: Pick<ActionSpec, 'id' | 'surfaces' | 'bindings'>,
+  transport: VoiceActionTransport,
+): 'named' | 'by_id' | undefined {
+  if (!spec.surfaces.voice) return undefined;
+  if (transport === 'named_only' && isCurrentUiContextActionId(spec.id)) return undefined;
+  if (spec.bindings?.voiceClientToolName) return 'named';
+  if (transport === 'mounted_client' && spec.bindings?.voiceActionById) return 'by_id';
+  return undefined;
+}
+
+export function findVoiceExecutionActionSpec(
+  actionId: string,
+  transport: VoiceActionTransport = 'mounted_client',
+): ActionSpec | undefined {
+  const spec = findActionSpec(actionId);
+  return spec && resolveVoiceActionDisposition(spec, transport) ? spec : undefined;
+}
+
+export function findVoiceExecutionActionSpecByName(
+  name: string,
+  transport: VoiceActionTransport = 'mounted_client',
+): ActionSpec | undefined {
+  const normalized = name.trim();
+  const spec = readVoiceActionsByToolName().get(normalized) ?? findActionSpec(normalized);
+  return spec && resolveVoiceActionDisposition(spec, transport) ? spec : undefined;
 }
 
 export { describeActionForVoiceTool } from './actionVoiceToolSummary.js';
@@ -2354,8 +2394,16 @@ export function listVoicePromptHotPathSpecs(): readonly ActionSpec[] {
   return listVoiceToolActionSpecs().filter(isVoicePromptHotPathSpec);
 }
 
-export function listVoiceActionBlockSpecs(): readonly ActionSpec[] {
-  return listVoiceToolActionSpecs();
+const readVoiceActionBlockSpecs = memoizeActionSpecValue(() => Object.freeze(
+  listActionSpecsForSurface('voice').filter(spec => resolveVoiceActionDisposition(spec, 'mounted_client') !== undefined),
+));
+
+const readNamedOnlyVoiceActionSpecs = memoizeActionSpecValue(() => Object.freeze(
+  readNamedVoiceActionSpecs().filter(spec => resolveVoiceActionDisposition(spec, 'named_only') === 'named'),
+));
+
+export function listVoiceActionBlockSpecs(transport: VoiceActionTransport = 'mounted_client'): readonly ActionSpec[] {
+  return transport === 'named_only' ? readNamedOnlyVoiceActionSpecs() : readVoiceActionBlockSpecs();
 }
 
 export function listVoiceClientToolNames(): readonly string[] {
@@ -2367,16 +2415,7 @@ export function listVoiceClientToolNames(): readonly string[] {
 }
 
 export function resolveVoiceClientToolNameAlias(value: string): string | null {
-  const normalized = String(value ?? '').trim();
-  if (!normalized) return null;
-
-  for (const spec of listVoiceToolActionSpecs()) {
-    const toolName = String(spec.bindings?.voiceClientToolName ?? '').trim();
-    if (!toolName) continue;
-    if (toolName === normalized || spec.id === normalized) return toolName;
-  }
-
-  return null;
+  return findVoiceExecutionActionSpecByName(String(value ?? ''))?.bindings?.voiceClientToolName ?? null;
 }
 export { requiresExplicitScmMachineTarget, isScmDiffSummaryRunAction } from './scmGitActionSpecs.js';
 export { isExecutionRunStartRpcPurpose } from './executionRunStartRpcPurpose.js';
@@ -2384,6 +2423,8 @@ export { isExecutionRunStartRpcPurpose } from './executionRunStartRpcPurpose.js'
 registerLoadedActionSpecsModule({
   findActionSpec,
   getActionSpec,
+  findVoiceExecutionActionSpec,
+  findVoiceExecutionActionSpecByName,
   listVoiceActionBlockSpecs,
   resolveVoiceClientToolNameAlias,
 });

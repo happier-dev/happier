@@ -1,4 +1,5 @@
 import type { ActionId, ActionSpec, ActionSurfaces } from '@happier-dev/protocol';
+import type { VoiceActionTransport } from '@happier-dev/protocol/actions/actionSpecs';
 import { listActionSpecsForCatalogSurface, serializeActionSpec } from '@happier-dev/protocol/actions/actionCatalog';
 import { MCP_WATCH_TOOL_NAME, registerMcpWatchSubscriptions, type McpWatchOptions } from './watchSubscriptions';
 
@@ -65,6 +66,7 @@ export function registerHappierMcpResources(
   server: ResourceRegistrar,
   opts?: Readonly<{
     surface?: keyof ActionSurfaces;
+    voiceTransport?: VoiceActionTransport;
     isActionEnabled?: (id: ActionId) => boolean;
     watch?: McpWatchOptions;
   }>,
@@ -89,6 +91,7 @@ export function registerHappierMcpResources(
     async () => {
       const enabledSpecs = listActionSpecsForCatalogSurface({
         surface,
+        voiceTransport: opts?.voiceTransport ?? 'named_only',
         isActionEnabled,
       });
       if (!areSpecListsEqual(cachedSpecs, enabledSpecs) || cachedCatalogText === null) {

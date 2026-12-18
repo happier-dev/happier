@@ -13,7 +13,6 @@ import { announceVoiceApprovalTap } from '@/voice/tools/executeSpokenAction';
 import { readVoiceApprovalGuidance } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import { projectVoiceActionExecutionResult } from '@/voice/tools/voiceActionResult';
 import { resolveToolSessionAddress, resolveToolSessionId } from '@/voice/tools/resolveToolSessionId';
-import { resolveVoiceActionExecution } from '@/voice/tools/voiceActionExecution';
 import { redactVoiceActionExecutionResultForProvider } from '@/voice/context/redactVoiceToolResult';
 import { readVoicePrivacySettings } from '@/sync/domains/settings/readVoicePrivacySettings';
 import { createActionApprovalContinuationObserver, resumeActionExecutionResult } from '@/components/approvals/actionApprovalContinuation';
@@ -105,9 +104,8 @@ export function createVoiceRunActionReverseHandler(handle: VoiceAgentHandle, con
             ? 'action_account_scope_changed' : 'outcome_uncertain');
           return { v: 1 as const, execution: receipt };
         }
-        const toolName = resolveVoiceActionExecution({ actionId: request.actionId, input: request.input })?.toolName ?? '';
         return UiActionDispatchResultV1Schema.parse({ v: 1, execution: redactVoiceActionExecutionResultForProvider(
-          toolName, settled === result.data.execution ? { ...settled, voiceApprovalGuidance } : settled,
+          request.actionId, settled === result.data.execution ? { ...settled, voiceApprovalGuidance } : settled,
           readVoicePrivacySettings(storage.getState().settings)) });
       });
     } catch (error) {

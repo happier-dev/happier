@@ -1,23 +1,12 @@
 import type { LocalVoiceAgentToolResultEntry } from '@/voice/tools/localVoiceEffectOutcomeCustody';
 import { formatVoiceToolResultsFollowUp, VOICE_TOOL_RESULT_INSTRUCTIONS_PREFIX } from '@happier-dev/protocol/voice/toolResultsChannel';
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { ACTION_INVOKE_ACTION_ID_V1, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
+import { FILE_VIEW_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/scopeActionIdsV1';
 import { resolveVoiceToolResultHumanSummary } from './resolveVoiceToolResultHumanSummary';
 import { isHeldApprovalToolResult } from './spokenActionOutcome';
 import { isVoiceToolResultBlockedByPrivacy, redactVoiceActionExecutionResultForProvider, redactVoiceToolResultForProvider, redactVoiceToolResultValue,
   type VoiceToolResultRedactionPrefs } from './redactVoiceToolResult';
-import { resolveVoiceExecutionToolName, VOICE_ACTION_EXECUTE_TOOL_NAME } from '@/voice/tools/voiceActionExecution';
-
-let cachedProviderResultArgumentOmittedToolNames: ReadonlySet<string> | null = null;
-
-function readProviderResultArgumentOmittedToolNames(): ReadonlySet<string> {
-  if (cachedProviderResultArgumentOmittedToolNames === null) {
-    cachedProviderResultArgumentOmittedToolNames = new Set([
-      getActionSpec('action.invoke').bindings?.voiceClientToolName,
-      getActionSpec('ui.current_context.command.invoke').bindings?.voiceClientToolName,
-    ].filter((value): value is string => typeof value === 'string' && value.length > 0));
-  }
-  return cachedProviderResultArgumentOmittedToolNames;
-}
+import { resolveVoiceExecutionSpec, VOICE_ACTION_EXECUTE_TOOL_NAME } from '@/voice/tools/voiceActionExecution';
 
 /** Preserve the owner's selection, paging and completeness; only privacy projects its data. */
 export function projectVoiceToolResultsForFollowUp(
@@ -25,15 +14,17 @@ export function projectVoiceToolResultsForFollowUp(
   prefs: VoiceToolResultRedactionPrefs,
 ): ReadonlyArray<LocalVoiceAgentToolResultEntry> {
   return toolResults.map(entry => {
-    const resultOwner = resolveVoiceExecutionToolName(entry.t, entry.args);
+    const resultOwner = resolveVoiceExecutionSpec(entry.t, entry.args)?.id ?? entry.t;
     if (isVoiceToolResultBlockedByPrivacy(resultOwner, prefs)) {
       return { t: entry.t, args: null, result: { ok: false, errorCode: 'privacy_disabled', errorMessage: 'privacy_disabled' } };
     }
     const result = entry.t === VOICE_ACTION_EXECUTE_TOOL_NAME
       ? redactVoiceActionExecutionResultForProvider(resultOwner, entry.result, prefs)
       : redactVoiceToolResultForProvider(resultOwner, entry.result, prefs);
-    const args = readProviderResultArgumentOmittedToolNames().has(entry.t) ? null : redactVoiceToolResultValue(entry.args, prefs);
-    const summary = resolveVoiceToolResultHumanSummary({ toolName: entry.t, toolInput: args,
+    const omitArguments = resultOwner === ACTION_INVOKE_ACTION_ID_V1 || resultOwner === CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID
+      || (resultOwner === FILE_VIEW_GET_ACTION_ID_V1 && !prefs.shareFilePaths);
+    const args = omitArguments ? null : redactVoiceToolResultValue(entry.args, prefs);
+    const summary = resolveVoiceToolResultHumanSummary({ toolName: entry.t, toolInput: omitArguments ? entry.args : args,
       toolResult: result, shareFilePaths: prefs.shareFilePaths, shareSessionSummary: prefs.shareSessionSummary });
     return {
       t: entry.t,

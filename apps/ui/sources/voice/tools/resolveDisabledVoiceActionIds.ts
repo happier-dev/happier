@@ -1,4 +1,4 @@
-import { listVoiceActionBlockSpecs, listVoiceToolActionSpecs, type ActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { findVoiceExecutionActionSpec, listVoiceActionBlockSpecs, listVoiceToolActionSpecs, type ActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { isCurrentUiContextActionId, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 
 import type { Settings } from '@/sync/domains/settings/settings';
@@ -15,29 +15,38 @@ export function isVoiceActionAvailableInState(
   state: Readonly<{ settings?: Readonly<Partial<Settings>> | null }>,
   actionId: ActionId,
 ): boolean {
-  if (state?.settings) {
-    if (!resolveLocalFeaturePolicyEnabled('voice', state.settings as any)) {
-      return false;
-    }
-    const privacy = readVoicePrivacySettings(state.settings);
-    if (privacy.currentUiContextMode === 'off' && isCurrentUiContextActionId(actionId)) {
-      return false;
-    }
-    if (!privacy.shareDeviceInventory && isInventoryPrivacyAction(actionId)) {
-      return false;
-    }
+  return readVoiceActionAvailability(state)(actionId);
+}
+
+/** Read the local Voice policy once for one discovery or tool projection. */
+export function readVoiceActionAvailability(
+  state: Readonly<{ settings?: Readonly<Partial<Settings>> | null }>,
+): (actionId: ActionId) => boolean {
+  const settings = state?.settings;
+  if (!settings) return () => true;
+  if (!resolveLocalFeaturePolicyEnabled('voice', {
+    experiments: settings.experiments ?? false,
+    featureToggles: settings.featureToggles ?? {},
+  })) {
+    return () => false;
   }
-  return true;
+
+  const privacy = readVoicePrivacySettings(settings);
+  return actionId => !(privacy.currentUiContextMode === 'off'
+    && (isCurrentUiContextActionId(actionId) || findVoiceExecutionActionSpec(actionId)?.bindings?.voiceActionById === 'current_ui'))
+    && (privacy.shareDeviceInventory || !isInventoryPrivacyAction(actionId));
 }
 
 export function resolveEnabledVoiceToolActionSpecsFromState(state: Readonly<{ settings?: Readonly<Partial<Settings>> | null }>): readonly ActionSpec[] {
-  return listVoiceToolActionSpecs().filter((spec) => isVoiceActionAvailableInState(state, spec.id as ActionId));
+  const isAvailable = readVoiceActionAvailability(state);
+  return listVoiceToolActionSpecs().filter(spec => isAvailable(spec.id));
 }
 
 export function resolveDisabledVoiceActionIdsFromState(state: Readonly<{ settings?: Readonly<Partial<Settings>> | null }>): readonly ActionId[] {
+  const isAvailable = readVoiceActionAvailability(state);
   const disabled = listVoiceActionBlockSpecs()
-    .filter((spec) => !isVoiceActionAvailableInState(state, spec.id as ActionId))
-    .map((spec) => spec.id as ActionId)
+    .filter(spec => !isAvailable(spec.id))
+    .map(spec => spec.id)
     .sort((a, b) => String(a).localeCompare(String(b)));
   return disabled;
 }

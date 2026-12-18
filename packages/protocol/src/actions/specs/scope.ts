@@ -1,6 +1,6 @@
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
-import { ScopeActionInputSchemas, ScopeActionOutputSchemas } from '../scopeActionFamily.js';
-import { WORKFLOW_LIBRARY_VIEW_ACTION_IDS, WORKFLOW_RUN_VIEW_ACTION_IDS } from '../scopeActionIdsV1.js';
+import { ScopeActionInputSchemas, ScopeActionOutputSchemas, VoiceFileViewGetInputSchema } from '../scopeActionFamily.js';
+import { FILE_VIEW_GET_ACTION_ID_V1, WORKFLOW_LIBRARY_VIEW_ACTION_IDS, WORKFLOW_RUN_VIEW_ACTION_IDS } from '../scopeActionIdsV1.js';
 import type { ActionSpecProjectionMetadata, PreNormalizedActionSpec } from '../actionSpecs.js';
 
 const clientView = {
@@ -20,6 +20,7 @@ type ScopeActionSpec = {
     id: Id;
     safety: 'safe' | 'danger';
     inputHints: PreNormalizedActionSpec['inputHints'];
+    surfaceBindings?: PreNormalizedActionSpec['surfaceBindings'];
     approval: { result: 'required' };
     inputSchema: (typeof ScopeActionInputSchemas)[Id];
     outputSchema: (typeof ScopeActionOutputSchemas)[Id];
@@ -41,9 +42,10 @@ export const SCOPE_ACTION_SPECS: readonly ScopeActionSpec[] = lazyActionSpecArra
       { path: 'resolution', title: 'Resolution', widget: 'text', required: true, description: 'useMine, useTheirs or discardDraft.' },
     ] },
     inputSchema: ScopeActionInputSchemas['file.editor.resolve'], outputSchema: ScopeActionOutputSchemas['file.editor.resolve'] },
-  { ...clientView, id: 'file.view.get', approval: { result: 'required' }, title: 'Read File page view',
-    examples: { voice: { argsExample: '{}' } }, bindings: { sdkMethod: 'file.view.get' },
-    description: 'Read the mounted File page mode, Changes scope and blame visibility on this client. Omit tabId for the active file.', sideEffectClass: 'read',
+  { ...clientView, id: FILE_VIEW_GET_ACTION_ID_V1, approval: { result: 'required' }, title: 'Read File page view',
+    examples: { voice: { argsExample: '{}' } }, bindings: { sdkMethod: 'file.view.get', voiceActionById: 'current_ui' },
+    description: 'Read the active File page mode, Changes scope and blame visibility on this client.', sideEffectClass: 'read',
+    surfaceBindings: { voice: { inputSchema: VoiceFileViewGetInputSchema, inputHints: { fields: [] } } },
     inputHints: { fields: [{ path: 'tabId', title: 'File tab', widget: 'text', description: 'Mounted file tab id; defaults to the active File page.' }] },
     inputSchema: ScopeActionInputSchemas['file.view.get'], outputSchema: ScopeActionOutputSchemas['file.view.get'] },
   { ...clientView, id: 'file.view.set', approval: { result: 'required' }, title: 'Change File page view',

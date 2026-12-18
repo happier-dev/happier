@@ -19,6 +19,8 @@ import { filterResolvedActionOptions, projectActionDefinitionForExternalDiscover
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1, DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
 import { MANAGED_GITHUB_APP_CLONE_SOURCES_LIST_ACTION_ID_V1 } from '../identity/githubAppsActionIdsV1.js';
 import { readHomeDomainActionErrorV1 } from './homeDomainActionFamily.js';
+import { isCurrentUiContextActionId } from './actionIds.js';
+import { resolveVoiceActionRoute, VOICE_ACTION_EXECUTE_TOOL_NAME } from '../voice/actions.js';
 import { listActionSpecMcpToolBindings, PublicActionIdSchema } from './actionSpecs.js';
 import { zodSchemaToJsonSchemaObject } from './actionInputJsonSchema.js';
 import { prepareExternalActionResponseEnvelopeV1 } from './externalActionApi.js';
@@ -105,6 +107,48 @@ describe('actionCatalog action-definition adapter', () => {
     if (!needsContentDeclaration(output, spec.executionPlacement)) return;
     const definition = projectActionDefinitionSummaryForExternalDiscovery(serializeActionSpec(spec, { includeOutputSchema: false }));
     expect(definition).toHaveProperty('returnsContent');
+  });
+  it.each(['automation', 'workflow_step'] as const)(
+    'preserves Voice transport eligibility for a search requesting %s', async purpose => {
+      const executor = createActionExecutor({});
+      const scope = { surface: 'voice', voiceActionTransport: 'mounted_client', authority: 'account_automation' } as const;
+      const search = (query: string) => executor.execute('action.spec.search', { query, purpose }, scope);
+      const push = 'scm.remote.push';
+      expect(await search(push)).toMatchObject({ ok: true, result: { actionSpecs:
+        expect.not.arrayContaining([expect.objectContaining({ id: push })]),
+      } });
+      expect(await search('file.view.get')).toMatchObject({ ok: true, result: { actionSpecs:
+        expect.arrayContaining([expect.objectContaining({ id: 'file.view.get' })]),
+      } });
+      expect(searchSerializedActionSpecsForSurface({ ...scope, purpose, query: push }))
+        .not.toEqual(expect.arrayContaining([expect.objectContaining({ id: push })]));
+      expect(await executor.execute('action.spec.search', { query: push, purpose }, { surface: 'ui' }))
+        .toMatchObject({ ok: true, result: { actionSpecs:
+          expect.arrayContaining([expect.objectContaining({ id: push })]),
+        } });
+    },
+  );
+
+  it('withholds Current UI Actions from discovery and dispatch on named-only Voice transport', () => {
+    const catalog = (voiceTransport: 'named_only' | 'mounted_client') =>
+      listActionSpecsForCatalogSurface({ surface: 'voice', voiceTransport });
+    const currentUi = catalog('mounted_client').filter(spec => isCurrentUiContextActionId(spec.id));
+    expect(currentUi).toHaveLength(3);
+    const admitted = (voiceTransport: 'named_only' | 'mounted_client') => currentUi.map(spec => ({
+      named: resolveVoiceActionRoute(spec.bindings?.voiceClientToolName ?? '', {}, voiceTransport).ok,
+      generic: resolveVoiceActionRoute(VOICE_ACTION_EXECUTE_TOOL_NAME, { actionId: spec.id, input: {} }, voiceTransport).ok,
+    }));
+
+    expect(admitted('mounted_client')).toEqual(currentUi.map(() => ({ named: true, generic: true })));
+    const namedOnly = catalog('named_only');
+    expect(namedOnly.some(spec => spec.id === 'action.spec.search')).toBe(true);
+    expect({
+      catalog: namedOnly.filter(spec => isCurrentUiContextActionId(spec.id)).map(spec => spec.id),
+      dispatch: admitted('named_only'),
+    }).toEqual({
+      catalog: [],
+      dispatch: currentUi.map(() => ({ named: false, generic: false })),
+    });
   });
 
   it('publishes the implicit Notify destination and explains it to Workflow authors', async () => {

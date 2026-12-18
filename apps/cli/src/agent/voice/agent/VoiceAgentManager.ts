@@ -15,8 +15,7 @@ import {
 import type { ExecutionRunHostRuntime } from '@/agent/runtime/bridges/executionRun/executionRunHostRuntime';
 import { readExecutionRunErrorCode, readExecutionRunRuntimeIssue } from '@/agent/runtime/bridges/executionRun/errors';
 import type { AgentInvocationTurnAdmissionWitness } from '@/plugins/runtime/invocation/services/types';
-import { decodeVoiceAssistantActions, getVoiceActionFunctionTool } from '@happier-dev/protocol/voice/actions';
-import { listVoiceActionBlockSpecs } from '@happier-dev/protocol/actions/actionSpecs';
+import { decodeVoiceActionRequest, decodeVoiceAssistantActions, getVoiceActionFunctionTool } from '@happier-dev/protocol/voice/actions';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { VoiceLocalConversationSchema } from '@happier-dev/protocol/voice/settings/localConversation';
 import { ExecutionRunTurnStreamEventErrorSchema } from '@happier-dev/protocol/execution/runs/streaming';
@@ -323,23 +322,21 @@ export class VoiceAgentManager {
         const trace = instance.activeTurnStream?.trace;
         trace?.({ phase: 'native_tool_start', toolName: tool.name });
         try {
-          const decoded = decodeVoiceAssistantActions([input]);
-          if (decoded.failure) {
-            instance.chatActionFailure = decoded.failure;
-            return projectNativeJsonValueForTransport(decoded.failure);
+          const decoded = decodeVoiceActionRequest(input);
+          if ('ok' in decoded) {
+            instance.chatActionFailure = decoded;
+            return projectNativeJsonValueForTransport(decoded);
           }
           if (!context?.callId.trim()) {
             return { ok: false, errorCode: 'tool_call_identity_required', error: 'tool_call_identity_required' };
           }
           instance.chatBuffer = '';
           instance.chatActionFailure = undefined;
-          const action = decoded.actions[0]!;
-          const spec = listVoiceActionBlockSpecs().find(candidate => candidate.bindings?.voiceClientToolName === action.t)!;
           const runtime = instance.chatBackend;
           if (!runtime.executeAction) {
             return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Native Action execution is unavailable.' };
           }
-          return projectNativeJsonValueForTransport(await runtime.executeAction(spec.id, action.args, context.callId));
+          return projectNativeJsonValueForTransport(await runtime.executeAction(decoded.actionId, decoded.input, context.callId));
         } finally {
           trace?.({ phase: 'native_tool_end', toolName: tool.name });
         }

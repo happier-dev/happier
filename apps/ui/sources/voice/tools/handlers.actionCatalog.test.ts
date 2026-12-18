@@ -49,11 +49,16 @@ import { buildToolResultsFollowUpPrompt } from '@/voice/context/buildVoiceToolRe
 import { SettingsDeclarationActionOutputSchemasV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
 import { isActionDiscoverableOnToolSurface } from '@happier-dev/protocol/actions/actionToolExposure';
 import { settingsDefaults } from '@/sync/domains/settings/settings';
-import { createPlainSessionByIdResponseFixture, createPlainV2SessionRecordFixture, createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createPlainSessionByIdResponseFixture, createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { NotificationChannelCatalogRecordV1Schema, NotificationChannelCatalogMutationV1Schema,
   NOTIFICATION_CHANNELS_ROUTE_V1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
 
 const home = createHomeGovernanceHarness();
+function answerHomeFeatures(serverId: string, features: ReturnType<typeof createRootLayoutFeaturesResponse>) {
+  home.answer(serverId, '/v1/features', { body: features });
+  home.answer(serverId, '/v1/features/authenticated', { body: features });
+}
 installHomeGovernanceBoundaries(home);
 await loadSyncSingletonForTests();
 const { createVoiceToolHandlers, resolveVoiceToolEffectClass } = await import('./handlers');
@@ -85,6 +90,112 @@ describe('Voice Action reference catalog', () => {
     await home.setActionPolicy(serverId, 'session.targets.resolve', 'voice', 'off');
     expect(JSON.parse(await dispatch())).toMatchObject({ ok: false, errorCode: 'action_disabled' });
   });
+  it('withholds Current UI tools when the answering client has no context port', async () => {
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { isCurrentUiContextActionId } = await import('@happier-dev/protocol/actions/actionIds');
+    const { listVoiceToolActionSpecs } = await import('@happier-dev/protocol/actions/actionSpecs');
+    const { createBundledConversationRuntimeHostLease } = await import('@/voice/registry/bundledConversationRuntimeHost');
+    const previousSettings = storage.getState().settings;
+    storage.setState({ settings: {
+      ...previousSettings,
+      experiments: true,
+      featureToggles: { ...previousSettings.featureToggles, voice: true },
+      voice: { ...previousSettings.voice, privacy: { ...previousSettings.voice.privacy, currentUiContextMode: 'on_demand' } },
+    } });
+    const lease = createBundledConversationRuntimeHostLease();
+    try {
+      const currentUiNames = listVoiceToolActionSpecs().filter(spec => isCurrentUiContextActionId(spec.id))
+        .map(spec => spec.bindings?.voiceClientToolName);
+      const handlers = createVoiceToolHandlers({ resolveSessionId: () => null });
+      expect(Object.keys(handlers).filter(name => currentUiNames.includes(name))).toEqual([]);
+      expect(lease.host.getRealtimeClientToolDefinitions({ exposure: 'current_ui_only' })).toEqual([]);
+      const assistantNames = lease.host.getRealtimeClientToolDefinitions({ exposure: 'voice_assistant' }).map(tool => tool.name);
+      expect(assistantNames).toContain('searchActionSpecs');
+      expect(assistantNames.filter(name => currentUiNames.includes(name))).toEqual([]);
+    } finally {
+      lease.revoke();
+      storage.setState({ settings: previousSettings });
+    }
+  });
+
+  it('discovers and reads the mounted File view by Action ID without a named tool', async () => {
+    const serverId = await home.addHome({ name: 'Voice File view', serverUrl: 'https://voice-file-view.test',
+      accountId: 'alice', currentAccount: true });
+    const features = createRootLayoutFeaturesResponse();
+    tryWriteServerEnabledBitInPlace(features, 'voice', true);
+    answerHomeFeatures(serverId, features);
+    home.answer(serverId, 'GET /v2/account/settings', { body: { version: 1, content: {
+      t: 'plain', v: { voice: { ...settingsDefaults.voice, audibleWaitingCue: true } },
+    } } });
+    const { registerFileViewActionOwner } = await import('@/sync/ops/actions/scopeActionFamily');
+    const unregister = registerFileViewActionOwner('voice-file-view', () => ({
+      tabId: 'file:src/main.ts', active: true, serverId, accountId: 'alice', mode: 'changes', blame: true,
+      changesScope: { kind: 'workingTree' }, availableModes: ['view', 'changes'],
+      blameAvailable: true, changesScopeAvailable: true, set: () => false,
+    }));
+    const unregisterRetained = registerFileViewActionOwner('retained-file-view', () => ({
+      tabId: 'file:src/retained.ts', active: false, serverId, accountId: 'alice', mode: 'view', blame: false,
+      availableModes: ['view'], blameAvailable: false, changesScopeAvailable: false, set: () => false,
+    }));
+    const handlers = createVoiceToolHandlers({ resolveSessionId: () => null, currentServerId: serverId });
+    const invoke = async (actionId: string, input: unknown) => JSON.parse(await handlers.action_execute!(
+      { actionId, input }, { serverId, turnOrigin: 'person' },
+    ));
+    try {
+      expect(await invoke('action.spec.get', { id: 'file.view.get' })).toMatchObject({ ok: true });
+      const result = await invoke('file.view.get', {});
+      expect(result).toMatchObject({ ok: true, result: {
+        tabId: 'file:src/main.ts', mode: 'changes', blame: true,
+      } });
+      expect(await invoke('action.spec.get', { id: 'scm.remote.push' })).toMatchObject({ ok: false });
+      expect(await invoke('action.options.resolve', { actionId: 'scm.remote.push', fieldPath: 'remote' }))
+        .toMatchObject({ ok: false, errorCode: 'action_disabled' });
+      expect(await invoke('action.options.resolve', { actionId: 'file.view.get', fieldPath: 'tabId' }))
+        .toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+      const { projectVoiceToolResultsForFollowUp } = await import('@/voice/context/buildVoiceToolResultsFollowUp');
+      const [delivery] = projectVoiceToolResultsForFollowUp([{
+        t: 'action_execute', args: { actionId: 'file.view.get', input: { tabId: 'file:src/main.ts' } }, result,
+      }], { shareFilePaths: false, sharePermissionRequests: false, shareSessionSummary: false });
+      expect(delivery).toEqual({ t: 'action_execute', args: null,
+        result: { ok: true, result: { mode: 'changes', blame: true, changesScope: { kind: 'workingTree' } } } });
+      expect(await invoke('file.view.get', { tabId: 'file:src/retained.ts' }))
+        .toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+      const { invokeScopeAction } = await import('@/sync/ops/actions/scopeActionFamily');
+      expect(await invokeScopeAction('file.view.get', { tabId: 'file:src/retained.ts' },
+        { surface: 'ui', serverId, runtimeAccountId: 'alice' }))
+        .toMatchObject({ tabId: 'file:src/retained.ts', mode: 'view', blame: false });
+      expect(await invoke('file.view.get', { tabId: 7 })).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+      const { createBundledConversationRuntimeHostLease } = await import('@/voice/registry/bundledConversationRuntimeHost');
+      const { voiceSessionBindingStore } = await import('@/voice/binding/voiceConversationBindingStore');
+      const controlSessionId = 'file-view-sdk-control';
+      const adapterId = 'file-view-sdk';
+      const conversationSessionId = 'file-view-voice-carrier';
+      voiceSessionBindingStore.getState().bind({ adapterId, controlSessionId, conversationSessionId,
+        conversationSessionAddress: { serverId, sessionId: conversationSessionId }, targetSessionAddress: null,
+        transcriptMode: 'native_session', updatedAt: 1 });
+      const lease = createBundledConversationRuntimeHostLease();
+      try {
+        const tool = lease.host.getRealtimeClientToolDefinitions({ exposure: 'voice_assistant', controlSessionId, adapterId })
+          .find(definition => definition.name === 'action_execute')!;
+        expect(await tool.execute({ actionId: 'file.view.get', input: {} })).toMatchObject({
+          ok: true, result: { mode: 'changes', blame: true },
+        });
+        const anchor = 'voiceConversations.audibleWaitingCue';
+        expect(await invoke('action.spec.get', { id: 'settings.set' })).toMatchObject({ ok: true });
+        const before = await invoke('settings.get', { anchor });
+        expect(before, JSON.stringify(before)).toMatchObject({ ok: true, result: { value: true } });
+        const beforeWrites = home.requestsFor('/v2/account/settings').filter(request => request.method !== 'GET').length;
+        await expect(tool.execute({ actionId: 'settings.set', input: { anchor, value: !before.result.value } }))
+          .rejects.toThrow('voice_effect_call_custody_required');
+        expect(await invoke('settings.get', { anchor })).toEqual(before);
+        expect(home.requestsFor('/v2/account/settings').filter(request => request.method !== 'GET')).toHaveLength(beforeWrites);
+      } finally {
+        lease.revoke();
+        voiceSessionBindingStore.getState().unbind(conversationSessionId);
+      }
+    } finally { unregisterRetained(); unregister(); }
+  });
+
   it('lets Voice find Memory Save and hear the bound Session’s typed refusal with Memory off', async () => {
     const serverId = await home.addHome({ name: 'Voice Memory policy', serverUrl: 'https://voice-memory-policy.test',
       accountId: 'alice', currentAccount: true });
@@ -232,7 +343,7 @@ describe('Voice Action reference catalog', () => {
     const missing = specs.flatMap(spec => {
       // Routing precedes domain input validation; no effect is invoked by this census.
       const target = resolveVoiceActionExecution({ actionId: spec.id, input: {} });
-      return target?.spec.id === spec.id && typeof handlers[target.toolName] === 'function' ? [] : [spec.id];
+      return target?.spec.id === spec.id && target.toolName && typeof handlers[target.toolName] === 'function' ? [] : [spec.id];
     });
     expect(missing).toEqual([]);
   });
@@ -241,9 +352,9 @@ describe('Voice Action reference catalog', () => {
       accountId: 'alice', currentAccount: true });
     const features = createRootLayoutFeaturesResponse();
     tryWriteServerEnabledBitInPlace(features, 'voice', true);
-    home.answer(serverId, '/v1/features', { body: features });
+    answerHomeFeatures(serverId, features);
     let content: Extract<AccountSettingsStoredContentEnvelope, { t: 'plain' }> = {
-      t: 'plain', v: { voice: { ...settingsDefaults.voice, canApproveRequests: true, audibleWaitingCue: true } },
+      t: 'plain', v: { voiceSettingsV1: { ...settingsDefaults.voiceSettingsV1, canApproveRequests: true, audibleWaitingCue: true } },
     };
     home.answer(serverId, 'GET /v2/account/settings', { select: () => ({ body: { content, version: 1 } }) });
     home.answer(serverId, 'POST /v2/account/settings', { select: raw => {
@@ -262,7 +373,7 @@ describe('Voice Action reference catalog', () => {
       const result = JSON.parse(await handlers.action_execute!({ actionId: 'settings.set',
         input: { anchor: 'voiceConversations.audibleWaitingCue', value: false } },
       { serverId, effectId: 'waiting-sound-off', turnOrigin: 'person' }));
-      expect(result).toMatchObject({ ok: true, result: { value: false } });
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { value: false } });
       expect(content.v).toMatchObject({ voiceSettingsV1: { audibleWaitingCue: false } });
       expect(readBacks).toEqual([]);
       expect(home.artifacts(serverId).list()).toEqual([]);
@@ -272,16 +383,20 @@ describe('Voice Action reference catalog', () => {
     const serverId = await home.addHome({ name: 'Permission readback', serverUrl: 'https://permission-readback.test', accountId: 'alice', currentAccount: true });
     const features = createRootLayoutFeaturesResponse();
     tryWriteServerEnabledBitInPlace(features, 'voice', true);
-    home.answer(serverId, '/v1/features', { body: features });
+    answerHomeFeatures(serverId, features);
     home.answer(serverId, 'GET /v2/account/settings', { body: { version: 1, content: {
       t: 'plain', v: { voice: { ...settingsDefaults.voice, canApproveRequests: true } },
     } } });
-    const session = createSessionFixture({ id: 'permission-target', serverId });
+    const machine = createPlainMachineRowFixture({ id: 'machine-1', accountId: 'alice' });
+    home.answer(serverId, `/v1/machines/${machine.id}`, { body: { machine } });
+    const session = createSessionFixture({ id: 'permission-target', serverId, active: true });
     const { storage } = await import('@/sync/domains/state/storage');
     storage.getState().applySessions([session]);
+    const response = createPlainSessionByIdResponseFixture(session);
     home.answer(serverId, 'POST /v2/sessions/read-batch', { body: { results: [{ sessionId: session.id,
-      detail: { status: 200, body: { session: createPlainV2SessionRecordFixture({ id: session.id, metadata: session.metadata }) } },
+      detail: { status: 200, body: response },
     }] } });
+    home.answer(serverId, `/v2/sessions/${session.id}`, { body: response });
     const { setVoiceSessionSnapshot, resetVoiceSessionStoreForTests } = await import('@/voice/session/voiceSessionStore');
     setVoiceSessionSnapshot({ adapterId: 'local_conversation', sessionId: 'permission-call', status: 'connected', mode: 'listening', canStop: true });
     let readBack = false;
@@ -297,23 +412,24 @@ describe('Voice Action reference catalog', () => {
       const outcome = JSON.parse(await handlers.action_execute!({ actionId: 'session.permission.respond',
         input: { sessionId: session.id, requestId: 'request', decision: 'allow' } },
       { serverId, effectId: 'model-permission-grant', turnOrigin: 'person' }));
-      expect(readBack).toBe(true);
-      expect(outcome).toMatchObject({ ok: false, errorCode: 'cancelled' });
+      expect(readBack, JSON.stringify(outcome)).toBe(true);
+      expect(outcome).toMatchObject({ ok: false, errorCode: 'approval_canceled' });
       expect(home.artifacts(serverId).list()).toEqual([]);
     } finally { resetVoiceSessionStoreForTests(); }
   });
-  it.each(['completed', 'cancelled', 'end', 'unavailable', 'failed'] as const)(
+  it.each(['completed', 'declined', 'end', 'unavailable', 'failed', 'not_reached'] as const)(
     'settles native host-summary playback through the real Action owner (%s)', async playback => {
       const serverId = await home.addHome({ name: 'Native readback', serverUrl: 'https://native-readback.test', accountId: 'alice', currentAccount: true });
       const features = createRootLayoutFeaturesResponse();
       tryWriteServerEnabledBitInPlace(features, 'voice', true);
-      home.answer(serverId, '/v1/features', { body: features });
+      answerHomeFeatures(serverId, features);
       home.answer(serverId, 'GET /v2/account/settings', { body: { version: 1, content: {
         t: 'plain', v: { voice: { ...settingsDefaults.voice, canApproveRequests: true } },
       } } });
       home.answer(serverId, 'POST /v2/account/settings', { body: { success: true, version: 2 } });
       const { setVoiceSessionSnapshot, resetVoiceSessionStoreForTests, getVoiceSessionSpokenActionConfirmation } = await import('@/voice/session/voiceSessionStore');
       setVoiceSessionSnapshot({ adapterId: 'native-conversation', sessionId: 'native-call', status: 'connected', mode: 'listening', canStop: true });
+      let readBacks = 0;
       let finish!: () => void;
       let started!: () => void;
       const speaking = new Promise<void>(resolve => { started = resolve; });
@@ -323,27 +439,36 @@ describe('Voice Action reference catalog', () => {
         createVoiceMachineError({ kind: 'tts_failed', reason: 'fixture_tts_failed' }));
       const handlers = createVoiceToolHandlers({ resolveSessionId: () => null, currentServerId: serverId,
         playHostText: async ({ text }: { text: string; signal: AbortSignal }) => {
+          readBacks++;
           if (playback === 'unavailable') return { status: 'unavailable' as const, code: 'host_text_playback_unavailable' as const };
           expect(text).toBeTruthy();
           expect(getVoiceSessionSpokenActionConfirmation()?.readPending()).not.toBeNull();
           started();
           await drain;
           if (playback === 'failed') throw playbackFailure;
-          return { status: playback === 'cancelled' ? 'cancelled' as const : 'completed' as const };
+          return { status: playback === 'declined' || playback === 'end' ? 'cancelled' as const : 'completed' as const };
         },
       });
       let noteApproval!: () => void;
       const approval = new Promise<void>(resolve => { noteApproval = resolve; });
       home.artifacts(serverId).afterNextCreate(async () => { noteApproval(); });
-      const pending = handlers.action_execute!({ actionId: 'settings.set', input: { anchor: 'voiceConversations.minSpeechMs', value: 1100 } },
-        { serverId, effectId: 'native-readback-request', signal: controller.signal, turnOrigin: 'person' });
+      const pending = handlers.action_execute!({
+        actionId: 'settings.set', input: { anchor: playback === 'not_reached' ? '' : 'voiceConversations.minSpeechMs', value: 1100 },
+      }, { serverId, effectId: 'native-readback-request', signal: controller.signal, turnOrigin: 'person' });
       try {
-        if (playback === 'unavailable') {
+        if (playback === 'not_reached') {
+          expect(JSON.parse(await pending)).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+          expect(readBacks).toBe(0);
+          expect(home.artifacts(serverId).list()).toEqual([]);
+          expect(home.requests.filter(request => request.method === 'POST' && request.path === '/v2/account/settings')).toEqual([]);
+        } else if (playback === 'unavailable') {
           const observed = await Promise.race([approval.then(() => 'ask'), pending.then(() => 'unexpected_settlement')]);
           expect(observed).toBe('ask');
           expect(getVoiceSessionSpokenActionConfirmation()?.readPending()).toBeNull();
         } else {
-          expect(await Promise.race([speaking.then(() => 'speaking'), pending.then(() => 'unexpected_settlement')])).toBe('speaking');
+          const next = await Promise.race([speaking.then(() => 'speaking'), pending]);
+          expect(next).toBe('speaking');
+          expect(readBacks).toBe(1);
           expect(home.requests.filter(request => request.method === 'POST')).toEqual([]);
           if (playback === 'end') resetVoiceSessionStoreForTests();
           finish();
@@ -352,7 +477,10 @@ describe('Voice Action reference catalog', () => {
             expect(getVoiceSessionSpokenActionConfirmation()?.readPending()).toBeNull();
           } else {
             const outcome = JSON.parse(await pending);
-            expect(outcome).toMatchObject(playback === 'completed' ? { ok: true } : { ok: false, errorCode: 'cancelled' });
+            expect(outcome).toMatchObject(playback === 'completed'
+              ? { ok: true }
+              : { ok: false, errorCode: playback === 'declined' ? 'approval_canceled' : 'cancelled' });
+            expect(getVoiceSessionSpokenActionConfirmation()?.readPending() ?? null).toBeNull();
           }
           expect(home.requests.filter(request => request.method === 'POST' && request.path === '/v2/account/settings')).toHaveLength(playback === 'completed' ? 1 : 0);
           expect(home.artifacts(serverId).list()).toEqual([]);
@@ -368,7 +496,7 @@ describe('Voice Action reference catalog', () => {
         accountId: 'alice', currentAccount: true });
       const features = createRootLayoutFeaturesResponse();
       expect(tryWriteServerEnabledBitInPlace(features, 'voice', true)).toBe(true);
-      home.answer(serverId, '/v1/features', { body: features });
+      answerHomeFeatures(serverId, features);
       let content: Extract<AccountSettingsStoredContentEnvelope, { t: 'plain' }> = {
         t: 'plain', v: { voiceSettingsV1: { ...settingsDefaults.voice,
           audibleWaitingCue: source === 'mcp-scalar-setting',
@@ -589,7 +717,7 @@ describe('Voice Action reference catalog', () => {
       accountId: 'alice', currentAccount: true });
     const features = createRootLayoutFeaturesResponse();
     expect(tryWriteServerEnabledBitInPlace(features, 'voice', true)).toBe(true);
-    home.answer(serverId, '/v1/features', { body: features });
+    answerHomeFeatures(serverId, features);
     let content: Extract<AccountSettingsStoredContentEnvelope, { t: 'plain' }> = {
       t: 'plain', v: { voice: { ...settingsDefaults.voice, canApproveRequests: true } },
     };
@@ -883,7 +1011,7 @@ describe('Voice Action reference catalog', () => {
     const serverId = await home.addHome({ name: 'Workflow Voice Home', serverUrl: 'https://workflow-voice.test', accountId: 'alice', currentAccount: true });
     const features = createRootLayoutFeaturesResponse();
     expect(tryWriteServerEnabledBitInPlace(features, 'workflows', true)).toBe(true);
-    home.answer(serverId, '/v1/features', { body: features });
+    answerHomeFeatures(serverId, features);
     const input = { runId: 'run-voice', expectedRevision: 3 };
     let revision = input.expectedRevision;
     home.answer(serverId, 'POST /v3/automations/runs/workflow-storage', { select: operation => {
@@ -915,7 +1043,7 @@ describe('Voice Action reference catalog', () => {
     const features = createRootLayoutFeaturesResponse();
     expect(tryWriteServerEnabledBitInPlace(features, 'workflows', true)).toBe(true);
     expect(tryWriteServerEnabledBitInPlace(features, 'voice', true)).toBe(true);
-    home.answer(serverId, '/v1/features', { body: features });
+    answerHomeFeatures(serverId, features);
 
     const runId = 'run-voice-review';
     const rootId = '00000000-0000-4000-8000-000000000000';
@@ -1393,5 +1521,34 @@ describe('Voice Action reference catalog', () => {
       id: contributedAction.id,
       title: contributedAction.title,
     }));
+  });
+
+  it('reads one privacy policy per bulk Voice tool projection and reflects the next privacy change', async () => {
+    const { readVoicePrivacySettings } = await import('@/sync/domains/settings/readVoicePrivacySettings');
+    const { resolveEnabledVoiceToolActionSpecsFromState } = await import('./resolveDisabledVoiceActionIds');
+    let privacyReads = 0;
+    const project = (currentUiContextMode: 'on_demand' | 'off') => {
+      const settings = { ...settingsDefaults, experiments: true,
+        featureToggles: { ...settingsDefaults.featureToggles, voice: true },
+        voice: { ...settingsDefaults.voice,
+          get privacy() {
+            privacyReads++;
+            return { ...settingsDefaults.voice.privacy, currentUiContextMode };
+          },
+        },
+      };
+      privacyReads = 0;
+      readVoicePrivacySettings(settings);
+      const readsPerPolicy = privacyReads;
+      expect(readsPerPolicy).toBeGreaterThan(0);
+      privacyReads = 0;
+
+      const specs = resolveEnabledVoiceToolActionSpecsFromState({ settings });
+      expect(privacyReads).toBe(readsPerPolicy);
+      return specs.map(spec => spec.id);
+    };
+
+    expect(project('on_demand')).toContain('ui.current_context.read');
+    expect(project('off')).not.toContain('ui.current_context.read');
   });
 });

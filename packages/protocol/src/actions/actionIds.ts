@@ -167,7 +167,16 @@ export function isMachineAgentInventoryReadActionIdV1(actionId: string): boolean
   return actionId === 'machines.agents.list' || actionId === REVIEW_ENGINES_LIST_ACTION_ID_V1;
 }
 export const MACHINE_AGENT_INSTALL_LIST_ACTION_ID_V1 = 'machines.agents.install.list' as const;
-const LIVE_AGENT_INVENTORY_ACTION_IDS_V1 = ['agents.models.list', 'agents.config_options.list'] as const;
+export const ACTION_SPEC_SEARCH_ACTION_ID_V1 = 'action.spec.search' as const;
+export const ACTION_SPEC_GET_ACTION_ID_V1 = 'action.spec.get' as const;
+export const AGENT_BACKENDS_LIST_ACTION_ID_V1 = 'agents.backends.list' as const;
+export const AGENT_MODELS_LIST_ACTION_ID_V1 = 'agents.models.list' as const;
+export const PATHS_LIST_RECENT_ACTION_ID_V1 = 'paths.list_recent' as const;
+export const SESSION_LIST_ACTION_ID_V1 = 'session.list' as const;
+export const SESSION_TARGET_TRACKED_SET_ACTION_ID_V1 = 'session.target.tracked.set' as const;
+export const SESSION_USER_ACTION_ANSWER_ACTION_ID_V1 = 'session.user_action.answer' as const;
+
+const LIVE_AGENT_INVENTORY_ACTION_IDS_V1 = [AGENT_MODELS_LIST_ACTION_ID_V1, 'agents.config_options.list'] as const;
 export function isLiveAgentInventoryActionIdV1(actionId: string): boolean {
   return LIVE_AGENT_INVENTORY_ACTION_IDS_V1.some(id => id === actionId);
 }
@@ -305,7 +314,7 @@ export function isProjectAccountRowActionIdV1(actionId: string): actionId is (ty
 }
 export const DECISION_ACTION_IDS = ['approval.request.decide', 'session.permission.respond'] as const;
 /** Actions that answer a question, plan or setup prompt waiting for a person. */
-export const PERSON_PROMPT_ANSWER_ACTION_IDS = ['session.user_action.answer', 'action.operations.task.respond',
+export const PERSON_PROMPT_ANSWER_ACTION_IDS = [SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, 'action.operations.task.respond',
   'machines.add.ssh.respond', 'machines.managed.bootstrap.respond'] as const;
 import {
   BROWSER_BRIDGE_ACTION_IDS,
@@ -565,7 +574,7 @@ export const ACCOUNT_API_TOKENS_LIST_ACTION_ID_V1 = 'account.apiTokens.list' as 
 
 /** Explicit Session controls use the Account App, without a mounted Session view. */
 export function isSessionClientControlActionId(value: string): boolean {
-  return value === SESSION_TARGET_PRIMARY_SET_ACTION_ID_V1 || value === 'session.target.tracked.set';
+  return value === SESSION_TARGET_PRIMARY_SET_ACTION_ID_V1 || value === SESSION_TARGET_TRACKED_SET_ACTION_ID_V1;
 }
 
 /** Ordered host Actions promoted in the Workflow step picker. */
@@ -732,8 +741,8 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
   account_lifecycle: ACCOUNT_LIFECYCLE_ACTION_IDS,
   artifact_folders: ARTIFACT_FOLDER_ACTION_IDS_V1,
   discovery: [
-    'action.spec.search',
-    'action.spec.get',
+    ACTION_SPEC_SEARCH_ACTION_ID_V1,
+    ACTION_SPEC_GET_ACTION_ID_V1,
     'action.options.resolve',
     ACTION_INVOKE_ACTION_ID_V1,
   ],
@@ -834,7 +843,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
   ],
   inventory: [
     'machines.agents.list',
-    'paths.list_recent',
+    PATHS_LIST_RECENT_ACTION_ID_V1,
     'projects.list',
     'projects.open',
     'projects.context.update',
@@ -852,7 +861,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
   'machines.presence.read',
     SERVERS_LIST_ACTION_ID_V1,
     REVIEW_ENGINES_LIST_ACTION_ID_V1,
-    'agents.backends.list',
+    AGENT_BACKENDS_LIST_ACTION_ID_V1,
     ...LIVE_AGENT_INVENTORY_ACTION_IDS_V1,
     'agents.session_modes.list',
     'sessions.spawn.profiles.list',
@@ -979,8 +988,8 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
   session_targeting: [
     'session.targets.resolve',
     'session.target.primary.set',
-    'session.target.tracked.set',
-    'session.list',
+    SESSION_TARGET_TRACKED_SET_ACTION_ID_V1,
+    SESSION_LIST_ACTION_ID_V1,
     'session.activity.get',
     SESSION_RECENT_MESSAGES_GET_ACTION_ID_V1,
   ],
@@ -1041,7 +1050,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     'session.user_action.remote.answer',
     'session.permission.remote.grants.list',
     'session.permission.remote.grants.revoke',
-    'session.user_action.answer',
+    SESSION_USER_ACTION_ANSWER_ACTION_ID_V1,
     'session.needs_you.raise',
     'session.control.switch',
     'session.mode.set',
@@ -1536,7 +1545,7 @@ export function isSessionAccessActionId(value: string): value is SessionAccessAc
 }
 
 export function isSessionListActionId(value: unknown): value is 'session.list' {
-  return value === 'session.list';
+  return value === SESSION_LIST_ACTION_ID_V1;
 }
 
 /** Session-surface read roots that may read non-transcript Session metadata/widget routes. */

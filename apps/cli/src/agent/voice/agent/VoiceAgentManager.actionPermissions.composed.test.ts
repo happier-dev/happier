@@ -9,6 +9,8 @@ import { installVitestRnShim } from '../../../../../ui/sources/dev/vitestRnShim'
 import { installLocalStorageMock } from '../../../../../ui/sources/auth/storage/tokenStorage.web.testHelpers';
 import { createNativeSessionBoundary, createVoiceSessionRuntimeThroughNativeFactory } from '@/agent/runtime/bridges/executionRun/testkit/nativeSessionContext';
 import { VoiceAgentManager } from './VoiceAgentManager';
+import { createClientActionReverseDispatcher } from '@/session/actions/clientActionReverseDispatch';
+import { voiceRunActionClientRpcMethod } from '@happier-dev/protocol/actions/clientDispatchV1';
 
 // CLI collection has no native stylesheet runtime; preserve the real UI owners
 // beneath their canonical platform boundary.
@@ -106,6 +108,63 @@ describe('native Voice Actions through the canonical client owner', () => {
     } finally { await voice.dispose(); }
   });
 
+  it('settles an unnamed Action through native voice and the answering client', async () => {
+    const serverId = await home.addHome({ name: 'Native File view', serverUrl: 'https://native-file-view.test',
+      accountId: 'alice', currentAccount: true });
+    const { registerFileViewActionOwner } = await import('../../../../../ui/sources/sync/ops/actions/scopeActionFamily');
+    const unregister = registerFileViewActionOwner('native-file-view', () => ({
+      tabId: 'active-file', active: true, serverId, accountId: 'alice', mode: 'changes', blame: true,
+      availableModes: ['view', 'changes'], blameAvailable: true, changesScopeAvailable: true, set: () => false,
+    }));
+    const { captureLazyActionAccountContext } =
+      await import('../../../../../ui/sources/sync/ops/actions/actionAccountContext');
+    const { createVoiceRunActionReverseHandler } =
+      await import('../../../../../ui/sources/voice/agent/voiceRunActionReverseHandler');
+    const { DaemonVoiceAgentClient } = await import('../../../../../ui/sources/voice/agent/daemonVoiceAgentClient');
+    const account = await captureLazyActionAccountContext(serverId);
+    const signal = new AbortController().signal;
+    const sessionId = 'file-view-carrier';
+    let runId = '';
+    const voice = await createNativeVoiceActionHarness(async (actionId, input, callId) => {
+      const receive = createVoiceRunActionReverseHandler({
+        accountLifetime: account.accountLifetime, client: new DaemonVoiceAgentClient(account.accountLifetime.scope, signal),
+        voiceAgentId: runId, rpcSessionId: sessionId, transcriptEpoch: 0, metadataSessionId: null,
+        backend: 'daemon', agentBackendId: 'codex', signal,
+        actionInvocation: { caller: { kind: 'host' }, surface: 'voice', authority: 'account_automation' },
+        toolTurnContext: { current: { turnOrigin: 'person' } },
+      }, 'native-current-file');
+      return createClientActionReverseDispatcher(() => ({
+        hasConnectedClientRpcHandler: method => method === voiceRunActionClientRpcMethod(runId),
+        callConnectedClientRpc: async (method, value, options) => {
+          expect(method).toBe(voiceRunActionClientRpcMethod(runId));
+          options.onIssued();
+          return { ok: true, result: await receive(value, { signal }) };
+        },
+      }), { runId, sessionId, occurrenceId: 'native-file', turnId: 'native-file-turn', actionRequestId: callId })({
+        actionId, input, context: { runtimeAccountId: 'alice', signal },
+      });
+    });
+    try {
+      const started = await voice.manager.start({ backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+        chatModelId: 'fixture', commitModelId: 'fixture', permissionIntent: 'read-only', idleTtlSeconds: 60, initialContext: '' });
+      runId = started.voiceAgentId;
+      const turn = voice.manager.sendTurn({ voiceAgentId: started.voiceAgentId, userText: 'How is the current File displayed?' });
+      void turn.catch(() => {});
+      await voice.native.waitForInputs(1);
+      const tool = voice.native.opens[0]?.functionTools?.find(candidate => candidate.name === 'happier_voice_action');
+      if (!tool) throw new Error('Missing native Voice Action function');
+      for (const [index, input] of [{ t: 'file.view.get', args: {} },
+        { t: 'action_execute', args: { actionId: 'file.view.get', input: {} } }].entries()) {
+        const result = await Promise.resolve().then(() => tool.call(input, { callId: 'native-file-view-' + index }))
+          .catch((error: unknown) => ({ thrown: String(error) }));
+        expect(result).toMatchObject({ ok: true, result: { mode: 'changes', blame: true } });
+      }
+      voice.native.complete('The Changes view is open.');
+      await expect(turn).resolves.toMatchObject({ assistantText: 'The Changes view is open.' });
+      expect(voice.boundaryFailures).toEqual([]);
+    } finally { unregister(); account.dispose(); await voice.dispose(); }
+  });
+
   it('uses the shared Action surface without requiring native functions for an OpenCode Voice turn', async () => {
     const native = createNativeSessionBoundary();
     const manager = new VoiceAgentManager({ createRuntime: options => createVoiceSessionRuntimeThroughNativeFactory({
@@ -132,6 +191,7 @@ describe('native Voice Actions through the canonical client owner', () => {
     const features = createRootLayoutFeaturesResponse();
     expect(tryWriteServerEnabledBitInPlace(features, 'voice', true)).toBe(true);
     home.answer(serverId, '/v1/features', { body: features });
+    home.answer(serverId, '/v1/features/authenticated', { body: features });
     let content: Extract<AccountSettingsStoredContentEnvelope, { t: 'plain' }> = {
       t: 'plain', v: { voice: { ...settingsDefaults.voice, canApproveRequests: true } },
     };

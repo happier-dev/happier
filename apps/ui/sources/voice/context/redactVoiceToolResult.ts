@@ -1,8 +1,23 @@
-import { SESSION_SPAWN_CONNECTED_SERVICES_LIST_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import {
+  ACTION_INVOKE_ACTION_ID_V1,
+  ACTION_OPTIONS_RESOLVE_ACTION_ID_V1,
+  ACTION_SPEC_GET_ACTION_ID_V1,
+  ACTION_SPEC_SEARCH_ACTION_ID_V1,
+  AGENT_BACKENDS_LIST_ACTION_ID_V1,
+  AGENT_MODELS_LIST_ACTION_ID_V1,
+  APPROVAL_REQUEST_GET_ACTION_ID_V1,
+  APPROVAL_REQUEST_LIST_ACTION_ID_V1,
+  CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID,
+  CURRENT_UI_CONTEXT_READ_ACTION_ID,
+  SESSION_SPAWN_CONNECTED_SERVICES_LIST_ACTION_ID_V1,
+  SESSION_SPAWN_NEW_ACTION_ID_V1,
+  WORKFLOW_RUN_START_ACTION_ID_V1,
+} from '@happier-dev/protocol/actions/actionIds';
 import { projectSpokenSpawnModelChoices } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionInputOptionSchema } from '@happier-dev/protocol/actions/actionInputHints';
 import { redactVoicePathLikeData, redactVoicePathLikeString } from '@/voice/shared/redactVoicePathLikeData';
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { findVoiceExecutionActionSpecByName } from '@happier-dev/protocol/actions/actionSpecs';
+import { FILE_VIEW_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/scopeActionIdsV1';
 import { readVoiceApprovalGuidance } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import { readApprovalAutomaticChecksDecision } from '@/components/approvals/approvalAutomaticChecksDecision';
 import { ApprovalRequestPublicReadSchema } from '@happier-dev/protocol/approvals/approvalRequestPublicRead';
@@ -11,6 +26,7 @@ import { SESSION_AWARENESS_OPERATIONAL_PRIMARY_PRECEDENCE_V1, SessionAwarenessPr
 import { SessionActivityCompatibilityResultV1Schema } from '@happier-dev/protocol/sessions/awareness/action';
 import { PluginUiHostApiErrorCodeV1Schema } from '@happier-dev/protocol/plugins/ui';
 import { ActionAutomationNoticeV1Schema, projectActionFailureForAgentV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { VoiceSettings } from '@happier-dev/protocol/voice/settings/voiceSettings';
 import { VoiceAttemptFailureKindSchema, VoiceAttemptRecoveryActionSchema } from '@happier-dev/protocol/voice/attemptPresentation';
 import { ConnectedServiceCredentialHealthStatusV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { SESSION_CONNECTED_SERVICE_AUTH_OPTIONS_SOURCE_ID } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
@@ -32,6 +48,7 @@ export type VoiceToolResultRedactionPrefs = Readonly<{
   sharePermissionRequests: boolean;
   shareDeviceInventory?: boolean;
   shareRecentMessages?: boolean;
+  currentUiContextMode?: VoiceSettings['privacy']['currentUiContextMode'];
 }>;
 
 /**
@@ -56,9 +73,6 @@ const SESSION_SUMMARY_KEYS: ReadonlySet<string> = new Set(['title', 'label', 'na
  * summaries. Projected Account request presentation follows its independent
  * request-sharing permission. Other tools treat these keys as session summaries.
  */
-const MODEL_LIST_ACTION_ID = 'agents.models.list';
-const OPTIONS_ACTION_ID = 'action.options.resolve';
-
 // Options can delegate to an inventory producer even though the lookup Action
 // itself also serves static and non-inventory choices.
 const MODEL_OPTIONS_SOURCE_IDS: ReadonlySet<string> = new Set([
@@ -88,55 +102,10 @@ const INVENTORY_OPTIONS_SOURCE_IDS: ReadonlySet<string> = new Set([
   'usage.filters.projects',
 ]);
 
-type VoiceRedactionToolNames = Readonly<{
-  currentUiContextRead: string;
-  spawnSession: string | undefined;
-  workflowRunStart: string | undefined;
-  modelList: string | undefined;
-  options: string | undefined;
-  connectedServices: string | undefined;
-  settingsList: string;
-  declarationLabels: ReadonlySet<string>;
-  actionCatalog: ReadonlySet<string>;
-  accountRequestRead: ReadonlySet<string>;
-  actionResult: ReadonlySet<string>;
-}>;
-
-let cachedVoiceRedactionToolNames: VoiceRedactionToolNames | null = null;
-
-/** Resolve bound Voice tool names lazily on first Voice redaction instead of at module load time. */
-function readVoiceRedactionToolNames(): VoiceRedactionToolNames {
-  if (cachedVoiceRedactionToolNames !== null) return cachedVoiceRedactionToolNames;
-  cachedVoiceRedactionToolNames = {
-    currentUiContextRead: String(getActionSpec('ui.current_context.read').bindings?.voiceClientToolName ?? '').trim(),
-    spawnSession: getActionSpec(SESSION_SPAWN_NEW_ACTION_ID_V1).bindings?.voiceClientToolName,
-    workflowRunStart: getActionSpec(WORKFLOW_RUN_START_ACTION_ID_V1).bindings?.voiceClientToolName,
-    modelList: getActionSpec(MODEL_LIST_ACTION_ID).bindings?.voiceClientToolName,
-    options: getActionSpec(OPTIONS_ACTION_ID).bindings?.voiceClientToolName,
-    connectedServices: getActionSpec(SESSION_SPAWN_CONNECTED_SERVICES_LIST_ACTION_ID_V1).bindings?.voiceClientToolName,
-    settingsList: String(getActionSpec(SETTINGS_LIST_ACTION_ID_V1).bindings?.voiceClientToolName ?? '').trim(),
-    declarationLabels: new Set(
-      (['agents.backends.list', 'settings.list'] as const).flatMap(id => [
-        id, getActionSpec(id).bindings?.voiceClientToolName ?? '',
-      ]).filter(Boolean),
-    ),
-    actionCatalog: new Set(
-      (['action.spec.search', 'action.spec.get'] as const).flatMap(id => [
-        id, getActionSpec(id).bindings?.voiceClientToolName ?? '',
-      ]).filter(Boolean),
-    ),
-    accountRequestRead: new Set(
-      (['approval.request.list', 'approval.request.get'] as const).flatMap(id => [
-        id, getActionSpec(id).bindings?.voiceClientToolName ?? '',
-      ]).filter(Boolean),
-    ),
-    actionResult: new Set([
-      String(getActionSpec('action.invoke').bindings?.voiceClientToolName ?? '').trim(),
-      String(getActionSpec('ui.current_context.command.invoke').bindings?.voiceClientToolName ?? '').trim(),
-    ].filter((toolName) => toolName.length > 0)),
-  };
-  return cachedVoiceRedactionToolNames;
-}
+const declarationLabelActions: ReadonlySet<string> = new Set([AGENT_BACKENDS_LIST_ACTION_ID_V1, SETTINGS_LIST_ACTION_ID_V1]);
+const actionCatalogActions: ReadonlySet<string> = new Set([ACTION_SPEC_SEARCH_ACTION_ID_V1, ACTION_SPEC_GET_ACTION_ID_V1]);
+const accountRequestReadActions: ReadonlySet<string> = new Set([APPROVAL_REQUEST_LIST_ACTION_ID_V1, APPROVAL_REQUEST_GET_ACTION_ID_V1]);
+const actionResultActions: ReadonlySet<string> = new Set([ACTION_INVOKE_ACTION_ID_V1, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID]);
 
 const ACTION_RESULT_HANDLER_ERROR_CODES: ReadonlySet<string> = new Set([
   'action_unavailable',
@@ -369,9 +338,12 @@ export function isVoiceToolResultBlockedByPrivacy(
   toolName: string,
   prefs: VoiceToolResultRedactionPrefs,
 ): boolean {
-  if (prefs?.sharePermissionRequests !== true && readVoiceRedactionToolNames().accountRequestRead.has(toolName)) return true;
-  if (prefs?.shareDeviceInventory !== true && isInventoryPrivacyVoiceToolName(toolName)) return true;
-  if (prefs?.shareRecentMessages !== true && isRecentMessagesPrivacyVoiceToolName(toolName)) return true;
+  const spec = findVoiceExecutionActionSpecByName(toolName);
+  const actionId = spec?.id ?? toolName;
+  if (spec?.bindings?.voiceActionById === 'current_ui' && prefs?.currentUiContextMode === 'off') return true;
+  if (prefs?.sharePermissionRequests !== true && accountRequestReadActions.has(actionId)) return true;
+  if (prefs?.shareDeviceInventory !== true && isInventoryPrivacyVoiceToolName(actionId)) return true;
+  if (prefs?.shareRecentMessages !== true && isRecentMessagesPrivacyVoiceToolName(actionId)) return true;
   return false;
 }
 
@@ -529,12 +501,12 @@ export function redactVoiceToolResultForProvider(
       errorMessage: voicePrivacyRefusalMessage,
     };
   }
-  const toolNames = readVoiceRedactionToolNames();
-  if (toolNames.actionResult.has(toolName)) {
+  const actionId = findVoiceExecutionActionSpecByName(toolName)?.id ?? toolName;
+  if (actionResultActions.has(actionId)) {
     return projectActionResultForProvider(value);
   }
   let resultRecord = readResultRecord(value);
-  const workflowStart = toolName === toolNames.workflowRunStart || toolName === WORKFLOW_RUN_START_ACTION_ID_V1;
+  const workflowStart = actionId === WORKFLOW_RUN_START_ACTION_ID_V1;
   if (resultRecord.ok === false && (resultRecord.errorCode === 'action_disabled'
     || workflowStart && resultRecord.errorCode === 'invalid_input')) {
     const key = typeof resultRecord.error === 'string' ? 'error' : 'errorMessage';
@@ -553,8 +525,8 @@ export function redactVoiceToolResultForProvider(
     const guidance = readVoiceApprovalGuidance(voiceApprovalGuidance);
     value = guidance && body.ok === true ? { ...body, voiceApprovalGuidance: guidance } : body;
   }
-  const optionsLookup = toolName === toolNames.options || toolName === OPTIONS_ACTION_ID;
-  if (optionsLookup || toolName === toolNames.spawnSession || toolName === SESSION_SPAWN_NEW_ACTION_ID_V1) {
+  const optionsLookup = actionId === ACTION_OPTIONS_RESOLVE_ACTION_ID_V1;
+  if (optionsLookup || actionId === SESSION_SPAWN_NEW_ACTION_ID_V1) {
     const result = readResultRecord(value);
     const { errorCode } = result;
     // Direct delivery uses errorMessage and wrapped Actions use error. Both
@@ -596,19 +568,25 @@ export function redactVoiceToolResultForProvider(
       }
     }
   }
-  if (toolName === toolNames.connectedServices || toolName === SESSION_SPAWN_CONNECTED_SERVICES_LIST_ACTION_ID_V1) {
+  if (actionId === SESSION_SPAWN_CONNECTED_SERVICES_LIST_ACTION_ID_V1) {
     return projectConnectedServicesList(value, prefs);
   }
-  if (toolName === toolNames.modelList || toolName === MODEL_LIST_ACTION_ID) {
+  if (actionId === AGENT_MODELS_LIST_ACTION_ID_V1) {
     return projectModelList(value, prefs);
   }
+  if (actionId === FILE_VIEW_GET_ACTION_ID_V1 && resultRecord.ok !== false) {
+    const { tabId, changesScope, mode, blame } = resultRecord;
+    const { kind } = readResultRecord(changesScope);
+    return { mode, blame, ...(kind ? { changesScope: { kind } } : {}),
+      ...(prefs?.shareFilePaths === true ? { tabId } : {}) };
+  }
   return redactVoiceToolResultValueWithClassification(
-    toolNames.accountRequestRead.has(toolName) ? projectAccountRequestForProvider(value) : projectVoiceAttemptForProvider(value),
+    accountRequestReadActions.has(actionId) ? projectAccountRequestForProvider(value) : projectVoiceAttemptForProvider(value),
     prefs,
-    toolName === toolNames.currentUiContextRead || toolNames.declarationLabels.has(toolName)
-      || toolNames.actionCatalog.has(toolName) || toolNames.accountRequestRead.has(toolName),
-    toolNames.actionCatalog.has(toolName),
-    toolName === toolNames.settingsList || toolName === SETTINGS_LIST_ACTION_ID_V1 ? 'settingsDeclarations' : undefined,
+    actionId === CURRENT_UI_CONTEXT_READ_ACTION_ID || declarationLabelActions.has(actionId)
+      || actionCatalogActions.has(actionId) || accountRequestReadActions.has(actionId),
+    actionCatalogActions.has(actionId),
+    actionId === SETTINGS_LIST_ACTION_ID_V1 ? 'settingsDeclarations' : undefined,
   );
 }
 
@@ -623,7 +601,8 @@ export function redactVoiceActionExecutionResultForProvider(
   if (isVoiceToolResultBlockedByPrivacy(toolName, prefs)) {
     return { ok: false, errorCode: 'privacy_disabled', error: voicePrivacyRefusalMessage };
   }
-  if (readVoiceRedactionToolNames().actionResult.has(toolName)) {
+  const actionId = findVoiceExecutionActionSpecByName(toolName)?.id ?? toolName;
+  if (actionResultActions.has(actionId)) {
     const projected = projectActionResultForProvider(value);
     return projected.ok ? { ok: true, result: projected }
       : { ok: false, errorCode: projected.errorCode, error: projected.errorCode };

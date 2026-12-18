@@ -37,6 +37,7 @@ export const ShellColumnSchema = lazyZodSchema(() => z.enum(['navigation', 'main
 export type ShellColumn = z.infer<typeof ShellColumnSchema>;
 export const FileViewModeSchema = lazyZodSchema(() => z.enum(['view', 'changes', 'preview', 'source', 'edit']));
 export type FileViewMode = z.infer<typeof FileViewModeSchema>;
+export const VoiceFileViewGetInputSchema = z.strictObject({});
 const DiscussionListViewTargetSchema = lazyZodSchema(() => z.strictObject({
   serverId: z.string().check(z.trim(), z.minLength(1)), accountId: z.string().check(z.trim(), z.minLength(1)),
 }));

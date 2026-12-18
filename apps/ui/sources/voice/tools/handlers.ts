@@ -1,9 +1,9 @@
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { CurrentUiContextCommandInvokeInputSchema, CurrentUiContextReadInputSchema, getActionSpec, listVoiceToolActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
+import { CurrentUiContextCommandInvokeInputSchema, CurrentUiContextReadInputSchema, getActionSpec, isVoiceSdkSafeActionSpec, listVoiceToolActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
 import { SETTINGS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/settingsDeclarationActionIdsV1';
 import { parseSessionAwarenessListResultV1 } from '@happier-dev/protocol/sessions/awareness/action';
 import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
-import { CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, CURRENT_UI_CONTEXT_READ_ACTION_ID, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, CURRENT_UI_CONTEXT_READ_ACTION_ID, CURRENT_UI_CONTEXT_REVEAL_ACTION_ID, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, isCurrentUiContextActionId, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { readSessionMemoryEnabledV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
 import type { VoiceAgentHandle } from '@/voice/agent/types';
 import { executeCurrentUiContextAction, projectCurrentUiContextActionOutcome, readCurrentUiContextActionReader } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
@@ -49,7 +49,7 @@ import { resolveVoiceContextSessionFromState } from '@/voice/context/resolveVoic
 import { resolveVoiceActionSessionReference } from './actionImpl/resolveVoiceActionSessionReference';
 import { acquireAdmittedSessionReferenceCorpusOptions } from './actionImpl/admittedSessionReferenceCorpus';
 import type { VoiceCurrentUiToolPort } from './currentUiContextToolPort';
-import { resolveVoiceActionExecution, resolveVoiceExecutionToolName, VOICE_ACTION_EXECUTE_TOOL_NAME } from './voiceActionExecution';
+import { resolveVoiceActionExecution, resolveVoiceExecutionSpec, VOICE_ACTION_EXECUTE_TOOL_NAME } from './voiceActionExecution';
 import { isVoiceActionAvailableInState } from './resolveDisabledVoiceActionIds';
 import { jsonError, jsonOk, serializeVoiceActionExecuteResult, voiceToolDiscoveryResultByteBudget, type VoiceSpawnObservedSession } from './voiceActionResult';
 import { announceVoiceApprovalTap, executeSpokenAction, withSpokenActionAuthority, type SpokenActionTurnOrigin } from './executeSpokenAction';
@@ -181,17 +181,6 @@ function listMatchingPendingRequestsAcrossSessions(
   return matches.filter((entry) => entry.sessionId.length > 0);
 }
 
-const VOICE_TOOL_ACTION_ID_BY_TOOL_NAME: Readonly<Record<string, ActionId>> = (() => {
-  const entries: Array<readonly [string, ActionId]> = [];
-  for (const spec of listVoiceToolActionSpecs()) {
-    const name = String(spec?.bindings?.voiceClientToolName ?? '').trim();
-    const id = String(spec?.id ?? '').trim();
-    if (!name || !id) continue;
-    entries.push([name, id as ActionId] as const);
-  }
-  return Object.freeze(Object.fromEntries(entries));
-})();
-
 const ACTION_INVOKE_ACTION_ID: ActionId = 'action.invoke';
 
 const CURRENT_UI_CONTEXT_READ_TOOL_NAME = String(
@@ -204,10 +193,15 @@ const ACTION_INVOKE_TOOL_NAME = String(
   getActionSpec(ACTION_INVOKE_ACTION_ID).bindings?.voiceClientToolName ?? '',
 ).trim();
 
+export function hasRequiredVoiceCurrentUiPort(actionId: ActionId, port: VoiceCurrentUiToolPort | undefined): boolean {
+  if (!isCurrentUiContextActionId(actionId)) return true;
+  if (!port) return false;
+  return actionId !== CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID || typeof port.invokeCurrentUiCommand === 'function';
+}
+
 export function resolveVoiceToolEffectClass(toolName: string, parameters?: unknown): VoiceToolEffectClass {
-  const actionId = VOICE_TOOL_ACTION_ID_BY_TOOL_NAME[resolveVoiceExecutionToolName(toolName, parameters)];
-  if (!actionId) return 'external';
-  const sideEffectClass = getActionSpec(actionId).sideEffectClass;
+  const sideEffectClass = resolveVoiceExecutionSpec(toolName, parameters)?.sideEffectClass;
+  if (!sideEffectClass) return 'external';
   if (sideEffectClass === 'none' || sideEffectClass === 'read') return 'read_only';
   if (sideEffectClass === 'external') return 'external';
   return 'mutation';
@@ -393,7 +387,8 @@ export function createVoiceToolHandlers(
       return executeCurrentUiContextAction(request, { execute: actionExecute, context: request.context }, port ?? null);
     },
     // Runtime/privacy only: the executor owns effective profiled Actions settings.
-    isActionEnabled: actionId => isVoiceActionAvailableInState(storage.getState(), actionId),
+    isActionEnabled: actionId => (deps.readVoiceAgentHandle || hasRequiredVoiceCurrentUiPort(actionId, deps.currentUiContext))
+      && isVoiceActionAvailableInState(storage.getState(), actionId),
     readSessionMemoryEnabled: context => {
       const target = normalizeSessionAddress(context.serverId, context.defaultSessionId);
       return target ? readSessionMemoryEnabledV1(readVoiceSessionOwnerMetadataFromState(storage.getState(), target)) : undefined;
@@ -402,14 +397,12 @@ export function createVoiceToolHandlers(
   const actionExecute = createFrontDoorActionExecute(undefined, actionExecuteOptions);
 
   const execute = async (
-    toolName: string,
+    actionId: ActionId,
     parameters: unknown,
     ctx?: VoiceToolInvocationContext,
     canonicalResult = false,
     invocationExecute = actionExecute,
   ): Promise<string> => {
-    const actionId = VOICE_TOOL_ACTION_ID_BY_TOOL_NAME[toolName];
-    if (!actionId) return jsonError('unsupported_action', `unsupported_action:${toolName}`);
     const input = asPlainObject(parameters ?? {});
     const currentAddress = deps.resolveCurrentSessionAddress ? await deps.resolveCurrentSessionAddress()
       : deps.currentSessionAddress ?? null;
@@ -489,6 +482,7 @@ export function createVoiceToolHandlers(
     try {
       res = await executeSpokenAction(invocationExecute, actionId, actionInput, {
         surface: 'voice',
+        voiceActionTransport: 'mounted_client',
         ...(actionId === 'session.spawn_new' ? { onSessionCreationPrepared: (selection: Parameters<typeof readVoiceSpawnAlternative>[0]) => {
           spawnAgentTarget = selection.agentTarget;
           spawnSelection = selection;
@@ -518,7 +512,7 @@ export function createVoiceToolHandlers(
     // Preserve the canonical effect disposition after dispatch. Reads remain
     // delivery-cancellable; effects may already have committed or be pending.
     if (ctx?.signal?.aborted && (
-      resolveVoiceToolEffectClass(toolName) === 'read_only'
+      isVoiceSdkSafeActionSpec(getActionSpec(actionId))
       || (!res.ok && res.errorCode === 'cancelled')
     )) {
       return jsonError('tool_cancelled', 'tool_cancelled');
@@ -688,7 +682,7 @@ export function createVoiceToolHandlers(
     }
     // The local App owns both this tool and the current renderer that can reveal the target.
     const input = { includeRevealTargets: parsed.data.includeRevealTargets ?? true };
-    const admitted = JSON.parse(await execute(CURRENT_UI_CONTEXT_READ_TOOL_NAME, input, context, true)) as ActionExecuteResult;
+    const admitted = JSON.parse(await execute(CURRENT_UI_CONTEXT_READ_ACTION_ID, input, context, true)) as ActionExecuteResult;
     if (admitted.ok !== true) return JSON.stringify(admitted);
     const snapshot = admitted.result;
     if (!snapshot) return jsonError('current_ui_context_unavailable', 'current_ui_context_unavailable');
@@ -728,7 +722,7 @@ export function createVoiceToolHandlers(
         }),
       }),
     });
-    const admitted = JSON.parse(await execute(CURRENT_UI_CONTEXT_COMMAND_INVOKE_TOOL_NAME, commandInput, context, true, commandExecute)) as ActionExecuteResult;
+    const admitted = JSON.parse(await execute(CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, commandInput, context, true, commandExecute)) as ActionExecuteResult;
     return admitted.ok === true
       ? jsonOk({ result: asPlainObject(admitted.result)?.value })
       : JSON.stringify(admitted);
@@ -775,25 +769,32 @@ export function createVoiceToolHandlers(
 
   const handlers: Record<string, VoiceToolHandler> = {};
 
-  for (const [toolName, actionId] of Object.entries(VOICE_TOOL_ACTION_ID_BY_TOOL_NAME)) {
+  for (const spec of listVoiceToolActionSpecs()) {
+    const actionId = spec.id as ActionId;
+    const toolName = spec.bindings?.voiceClientToolName;
     if (
-      actionId === CURRENT_UI_CONTEXT_READ_ACTION_ID
+      !toolName
+      || actionId === CURRENT_UI_CONTEXT_READ_ACTION_ID
       || actionId === CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID
       || actionId === ACTION_INVOKE_ACTION_ID
+      || (actionId === CURRENT_UI_CONTEXT_REVEAL_ACTION_ID && (
+        !(deps.readVoiceAgentHandle || hasRequiredVoiceCurrentUiPort(actionId, deps.currentUiContext))
+        || !isVoiceActionAvailableInState(storage.getState(), actionId)
+      ))
     ) continue;
-    handlers[toolName] = async (parameters, context) => await execute(toolName, parameters, context);
+    handlers[toolName] = async (parameters, context) => await execute(actionId, parameters, context);
   }
 
   if (
     CURRENT_UI_CONTEXT_READ_TOOL_NAME
-    && (deps.currentUiContext || deps.readVoiceAgentHandle)
+    && (deps.readVoiceAgentHandle || hasRequiredVoiceCurrentUiPort(CURRENT_UI_CONTEXT_READ_ACTION_ID, deps.currentUiContext))
     && isVoiceActionAvailableInState(storage.getState(), CURRENT_UI_CONTEXT_READ_ACTION_ID)
   ) {
     handlers[CURRENT_UI_CONTEXT_READ_TOOL_NAME] = readCurrentUiContext;
   }
   if (
     CURRENT_UI_CONTEXT_COMMAND_INVOKE_TOOL_NAME
-    && (deps.readVoiceAgentHandle || typeof deps.currentUiContext?.invokeCurrentUiCommand === 'function')
+    && (deps.readVoiceAgentHandle || hasRequiredVoiceCurrentUiPort(CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, deps.currentUiContext))
     && isVoiceActionAvailableInState(storage.getState(), CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID)
   ) {
     handlers[CURRENT_UI_CONTEXT_COMMAND_INVOKE_TOOL_NAME] = invokeCurrentUiCommand;
@@ -812,15 +813,17 @@ export function createVoiceToolHandlers(
   handlers[VOICE_ACTION_EXECUTE_TOOL_NAME] = async (parameters, context) => {
     const target = resolveVoiceActionExecution(parameters);
     if (!target) return JSON.stringify({ ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' });
-    const handler = handlers[target.toolName];
-    if (!handler || !isVoiceActionAvailableInState(storage.getState(), target.spec.id as ActionId)) {
+    const actionId = target.spec.id as ActionId;
+    const handler = target.toolName ? handlers[target.toolName] : undefined;
+    if ((target.toolName && !handler) || !isVoiceActionAvailableInState(storage.getState(), actionId)) {
       return JSON.stringify({ ok: false, errorCode: 'action_unavailable', error: 'action_unavailable' });
     }
-    if (target.spec.id === ACTION_INVOKE_ACTION_ID) return invokeAction(target.input, context, true);
+    if (actionId === ACTION_INVOKE_ACTION_ID) return invokeAction(target.input, context, true);
     // Reuse the same executor and host-captured turn origin for Voice overrides.
-    const isOverride = target.toolName === 'answerUserActionRequest'
-      || handler === readCurrentUiContext || handler === invokeCurrentUiCommand;
-    if (!isOverride) return execute(target.toolName, target.input, context, true);
+    if (!handler || (actionId !== SESSION_USER_ACTION_ANSWER_ACTION_ID_V1
+      && handler !== readCurrentUiContext && handler !== invokeCurrentUiCommand)) {
+      return execute(actionId, target.input, context, true);
+    }
     const result: unknown = JSON.parse(await handler(target.input, context));
     const failure = asPlainObject(result);
     return JSON.stringify(failure?.ok === false

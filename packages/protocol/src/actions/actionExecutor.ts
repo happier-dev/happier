@@ -420,6 +420,8 @@ import {
   pageResolvedStringActionOptions,
   projectActionDefinitionForExternalDiscovery,
   readHostActionDiscoveryDefinition,
+  resolveActionCatalogSearchPurpose,
+  resolveActionCatalogSurfaceProjection,
   searchActionDiscoveryDefinitionsForSurface,
   serializeActionFieldOptions,
 } from './actionCatalog.js';
@@ -7324,7 +7326,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           // The read is admitted on its invoking surface. Automation targets
           // include host-internal effects; their external exposure does not
           // restrict which effects may be selected for hooks.
-          const purpose = data.purpose === 'workflow_step' || data.purpose === 'automation' ? data.purpose : undefined;
+          const purpose = resolveActionCatalogSearchPurpose(ctx.surface, data.purpose);
           const discoveryContext = purpose === 'automation' ? { ...ctx, surface: undefined }
             : purpose === 'workflow_step' ? { ...ctx, surface: 'agent' as const } : ctx;
           return {
@@ -7332,6 +7334,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             result: {
               actionSpecs: searchActionDiscoveryDefinitionsForSurface({
                 surface: ctx.surface ?? null,
+                voiceTransport: ctx.voiceActionTransport ?? 'named_only',
                 purpose,
                 includeOutputSchema: !purpose && ctx.surface !== 'agent' && ctx.surface !== 'mcp' && ctx.surface !== 'cli' && ctx.surface !== 'voice',
                 query: typeof data.query === 'string' ? data.query : '',
@@ -7381,7 +7384,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             // app relay, including for steps with no direct app dispatch.
             const workflowStepRead = ctx.surface === 'ui' && isWorkflowStepActionSpecV1(requestedSpec);
             const requestedAvailability = resolveAvailabilityForContext(requestedSpec, ctx, workflowStepRead);
-            if (requestedAvailability ? !requestedAvailability.available : !isActionEnabled(requestedSpec, ctx)) {
+            if ((ctx.surface === 'voice' && !getActionSpecForCatalogSurface({
+              id: requestedSpec.id as ActionId, surface: 'voice', voiceTransport: ctx.voiceActionTransport ?? 'named_only',
+            })) || (requestedAvailability ? !requestedAvailability.available : !isActionEnabled(requestedSpec, ctx))) {
               return actionDisabled(requestedAvailability);
             }
             return projectDiscovery(readHostActionDiscoveryDefinition(requestedSpec, {
@@ -7552,13 +7557,15 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             const requestedSpec = getActionSpecForCatalogSurface({
               id: actionIdRaw as ActionId,
               surface: ctx.surface ?? null,
+              voiceTransport: ctx.voiceActionTransport ?? 'named_only',
               isActionEnabled: (id) => isActionEnabled(getActionSpec(id), ctx),
             });
             if (!requestedSpec) {
               const disabledSpec = getActionSpec(actionIdRaw as ActionId);
               return actionDisabled(resolveAvailabilityForContext(disabledSpec, ctx));
             }
-            const field = findActionInputFieldHint(requestedSpec, fieldPath);
+            const field = findActionInputFieldHint(ctx.surface === 'voice'
+              ? resolveActionCatalogSurfaceProjection(requestedSpec, 'voice') : requestedSpec, fieldPath);
             if (!field) {
               return actionInputIssueFailure({ code: 'unknown_field', path: ['fieldPath'] });
             }

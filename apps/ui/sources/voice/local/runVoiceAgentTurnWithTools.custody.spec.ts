@@ -18,6 +18,7 @@ import type { VoiceAssistantAction } from '@happier-dev/protocol/voice/actions';
 import { parseVoiceToolResultsFollowUp } from '@happier-dev/protocol/voice/toolResultsChannel';
 import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
 import { readLocalConversationVoiceSettings } from '@/sync/domains/settings/voiceSettings';
+import { readVoicePrivacySettings } from '@/sync/domains/settings/readVoicePrivacySettings';
 import { t } from '@/text';
 
 const restoreHarness = await warmLocalVoiceEngineHarnessGraph();
@@ -124,6 +125,45 @@ describe('runVoiceAgentTurnWithTools local effect custody', () => {
       currentToolSessionAddress: { serverId: localVoiceHomeId, sessionId: 's1' },
       voiceAgentSessions, ...options });
   }
+
+  it.each(['off', 'on_demand', 'automatic'] as const)('projects current File facts to the Local provider with See and use set to %s', async mode => {
+    await prepareSession();
+    const storage = await getStorage();
+    const setMode = (currentUiContextMode: typeof mode) => {
+      const settings = storage.getState().settings;
+      storage.__setState({
+        settings: { ...settings, voice: { ...settings.voice, privacy: { ...settings.voice.privacy, currentUiContextMode } } },
+      });
+      expect(readVoicePrivacySettings(storage.getState().settings).currentUiContextMode).toBe(currentUiContextMode);
+    };
+    setMode(mode === 'off' ? 'on_demand' : mode);
+    const { registerFileViewActionOwner } = await import('@/sync/ops/actions/scopeActionFamily');
+    const unregister = registerFileViewActionOwner('local-provider-file-view', () => ({
+      tabId: 'file:private.ts', active: true, serverId: localVoiceHomeId, accountId: 'account-a',
+      mode: 'changes', blame: true, availableModes: ['view', 'changes'],
+      blameAvailable: true, changesScopeAvailable: false, set: () => false,
+    }));
+    try {
+      queueAction('read-current-file', { t: 'action_execute', args: { actionId: 'file.view.get', input: {} } });
+      queueFinal('Done.');
+      await run('How is the current File displayed?', {
+        onToolResults: ({ toolResults }) => {
+          expect(toolResults[0]?.result).toMatchObject({ ok: true, result: { mode: 'changes', blame: true } });
+          // Withdraw an admitted read's disclosure before the provider receives it.
+          if (mode === 'off') setMode('off');
+        },
+      });
+      expect(wireTurns).toHaveLength(2);
+      const followUp = wireTurns[1]?.displayMessage;
+      expect(parseVoiceToolResultsFollowUp(followUp)).toMatchObject({
+        toolResults: [{ t: 'action_execute', args: null, result: mode === 'off'
+          ? { ok: false, errorCode: 'privacy_disabled' }
+          : { ok: true, result: { mode: 'changes', blame: true } } }],
+      });
+      expect(followUp).not.toContain('private.ts');
+      if (mode === 'off') expect(followUp).not.toContain('"mode":"changes"');
+    } finally { unregister(); }
+  });
 
   it('presents the created Session outcome instead of the model follow-up narration', async () => {
     await prepareSession();

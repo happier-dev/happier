@@ -65,11 +65,15 @@ export async function executeSpokenAction(
       throw error;
     }
     if (context.signal?.aborted || carrier !== getVoiceSessionSpokenActionConfirmation()
-      || carrier.readPending() !== readBack || playback.status === 'cancelled') {
+      || carrier.readPending() !== readBack) {
       if (carrier.readPending() === readBack) carrier.clear();
       return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
     }
-    if (playback.status === 'unavailable') { carrier.clear(); return prepared.invocation.run(); }
+    if (playback.status !== 'completed') {
+      carrier.clear();
+      if (playback.status === 'unavailable') return prepared.invocation.run();
+      return { ok: false, errorCode: 'approval_canceled', error: 'approval_canceled' };
+    }
     if (!carrier.completeReadBack(readBack)) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
     return execute.confirmed(actionId, operation.normalizedInput, {
       ...context, sessionTargetsV1: operation.sessionTargetsV1,

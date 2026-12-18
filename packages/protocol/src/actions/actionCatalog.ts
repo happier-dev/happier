@@ -5,9 +5,11 @@ import { pluginJsonValuesEqual } from '../plugins/contributions/jsonSchemaValues
 import { decodeKeysetCursorV1, encodeKeysetCursorV1 } from '../pagination/keysetCursorV1.js';
 import {
   findActionSpec,
+  findVoiceExecutionActionSpec,
   getActionSpec,
   SecretRequestPublicInputV1Schema,
   isActionEffectHookableV1,
+  listVoiceActionBlockSpecs,
   isWorkflowStepActionSpecV1,
   resolveActionPermissionChangingV1,
   isActionSpecSurfacedOn,
@@ -15,6 +17,7 @@ import {
   type ActionInputFieldHint,
   type ActionSpec,
   type ActionSurfaces,
+  type VoiceActionTransport,
 } from './actionSpecs.js';
 import { getCachedActionSpecDeclaration } from './actionSpecNormalization.js';
 import {
@@ -553,12 +556,20 @@ export function searchActionDefinitionSummaries(
   );
 }
 
-export function listActionSpecsForCatalogSurface(params: Readonly<{
+type ActionCatalogScope = Readonly<{
   surface?: keyof ActionSurfaces | null;
+  voiceTransport?: VoiceActionTransport;
   isActionEnabled?: (id: ActionId) => boolean;
-}>): readonly ActionSpec[] {
-  const isActionEnabled = params.isActionEnabled ?? (() => true);
-  return listActionSpecs().filter((spec) => (!params.surface || isActionSpecSurfacedOn(spec, params.surface)) && isActionEnabled(spec.id as ActionId));
+}>;
+
+export function listActionSpecsForCatalogSurface(params: ActionCatalogScope): readonly ActionSpec[] {
+  if (params.surface === 'voice') {
+    const specs = listVoiceActionBlockSpecs(params.voiceTransport);
+    const isActionEnabled = params.isActionEnabled;
+    return isActionEnabled ? specs.filter(spec => isActionEnabled(spec.id as ActionId)) : specs;
+  }
+  return listActionSpecs().filter(spec => (!params.surface || isActionSpecSurfacedOn(spec, params.surface))
+    && (params.isActionEnabled?.(spec.id as ActionId) ?? true));
 }
 
 type HostActionSearchSummary = Readonly<{
@@ -676,21 +687,31 @@ export function readCachedActionSpecSearchText(
   return getHostActionSearchSummary(spec, surface === 'api' ? { surface: 'api' } : {}).readSearchText();
 }
 
-type ActionSurfaceSearchParams = Readonly<{
-  surface?: keyof ActionSurfaces | null;
-  purpose?: 'workflow_step' | 'automation';
+type ActionCatalogSearchPurpose = 'workflow_step' | 'automation';
+
+export function resolveActionCatalogSearchPurpose(
+  surface: keyof ActionSurfaces | null | undefined,
+  purpose: unknown,
+): ActionCatalogSearchPurpose | undefined {
+  // Voice tools can only discover Actions that their transport can invoke.
+  if (surface === 'voice') return undefined;
+  return purpose === 'workflow_step' || purpose === 'automation' ? purpose : undefined;
+}
+
+type ActionSurfaceSearchParams = ActionCatalogScope & Readonly<{
+  purpose?: ActionCatalogSearchPurpose;
   query?: string | null;
   limit?: number | null;
   /** Tool search discovers summaries; explicit detail reads retain the full contract. */
   includeOutputSchema?: boolean;
-  isActionEnabled?: (id: ActionId) => boolean;
   additionalDefinitions?: readonly ActionDefinitionSummaryV1[];
 }>;
 
 function rankActionSpecsForSurface(params: ActionSurfaceSearchParams): readonly ActionDefinitionSearchCandidate[] {
   const catalog = params.purpose === 'automation' ? { ...params, surface: null }
     : params.purpose === 'workflow_step' ? { ...params, surface: 'agent' as const } : params;
-  const hostDefinitions = listActionSpecsForCatalogSurface(catalog)
+  const specs = listActionSpecsForCatalogSurface(catalog);
+  const hostDefinitions = specs
     .filter(spec => params.purpose !== 'workflow_step' || isWorkflowStepActionSpecV1(spec))
     .map((spec) => getHostActionSearchSummary(spec, params));
   const hostIds = new Set(hostDefinitions.map((summary) => summary.id));
@@ -718,9 +739,11 @@ function usesCompactDiscoverySummary(params: ActionSurfaceSearchParams): boolean
 }
 
 export function searchSerializedActionSpecsForSurface(params: ActionSurfaceSearchParams): readonly SerializedActionSpec[] {
-  const compact = usesCompactDiscoverySummary(params);
-  const includeOutputSchema = params.includeOutputSchema !== false;
-  return rankActionSpecsForSurface(params).map(candidate => candidate.projectSummary?.(includeOutputSchema, compact)
+  const purpose = resolveActionCatalogSearchPurpose(params.surface, params.purpose);
+  const search = purpose === params.purpose ? params : { ...params, purpose };
+  const compact = usesCompactDiscoverySummary(search);
+  const includeOutputSchema = search.includeOutputSchema !== false;
+  return rankActionSpecsForSurface(search).map(candidate => candidate.projectSummary?.(includeOutputSchema, compact)
     ?? compactDiscoverySummary(
       !includeOutputSchema ? candidate.definition! : candidate.project?.() ?? candidate.definition!,
       compact,
@@ -728,47 +751,34 @@ export function searchSerializedActionSpecsForSurface(params: ActionSurfaceSearc
 }
 
 export function searchActionDiscoveryDefinitionsForSurface(params: ActionSurfaceSearchParams): readonly ActionDiscoveryDefinitionSummaryV1[] {
-  const compact = usesCompactDiscoverySummary(params);
-  const includeOutputSchema = params.includeOutputSchema !== false;
-  return rankActionSpecsForSurface(params).map(candidate => candidate.projectDiscovery?.(includeOutputSchema, compact)
+  const purpose = resolveActionCatalogSearchPurpose(params.surface, params.purpose);
+  const search = purpose === params.purpose ? params : { ...params, purpose };
+  const compact = usesCompactDiscoverySummary(search);
+  const includeOutputSchema = search.includeOutputSchema !== false;
+  return rankActionSpecsForSurface(search).map(candidate => candidate.projectDiscovery?.(includeOutputSchema, compact)
     ?? projectActionDefinitionSummaryForExternalDiscovery(compactDiscoverySummary(candidate.definition!, compact)));
 }
 
-export function getActionSpecForCatalogSurface(params: Readonly<{
-  id: ActionId;
-  surface?: keyof ActionSurfaces | null;
-  isActionEnabled?: (id: ActionId) => boolean;
-}>): ActionSpec | null {
-  const spec = getActionSpec(params.id);
-  const isActionEnabled = params.isActionEnabled ?? (() => true);
-  if ((params.surface && !isActionSpecSurfacedOn(spec, params.surface)) || !isActionEnabled(spec.id as ActionId)) {
-    return null;
-  }
+export function getActionSpecForCatalogSurface(params: ActionCatalogScope & Readonly<{ id: ActionId }>): ActionSpec | null {
+  const spec = params.surface === 'voice'
+    ? findVoiceExecutionActionSpec(params.id, params.voiceTransport)
+    : getActionSpec(params.id);
+  if (!spec || (params.surface && params.surface !== 'voice' && !isActionSpecSurfacedOn(spec, params.surface))
+    || params.isActionEnabled?.(params.id) === false) return null;
   return spec;
 }
 
-export function getSerializedActionSpecForSurface(params: Readonly<{
-  id: ActionId;
-  surface?: keyof ActionSurfaces | null;
-  isActionEnabled?: (id: ActionId) => boolean;
-}>): SerializedActionSpec | null {
+export function getSerializedActionSpecForSurface(params: ActionCatalogScope & Readonly<{ id: ActionId }>): SerializedActionSpec | null {
   const spec = getActionSpecForCatalogSurface(params);
   return spec ? serializeActionSpec(spec, params) : null;
 }
 
-export function listActionDefinitionsForCatalogSurface(params: Readonly<{
-  surface?: keyof ActionSurfaces | null;
-  isActionEnabled?: (id: ActionId) => boolean;
-}>): readonly ActionDefinitionV1[] {
+export function listActionDefinitionsForCatalogSurface(params: ActionCatalogScope): readonly ActionDefinitionV1[] {
   return listActionSpecsForCatalogSurface(params)
     .map((spec) => actionSpecToActionDefinitionV1(spec, params));
 }
 
-export function getActionDefinitionForCatalogSurface(params: Readonly<{
-  id: ActionId;
-  surface?: keyof ActionSurfaces | null;
-  isActionEnabled?: (id: ActionId) => boolean;
-}>): ActionDefinitionV1 | null {
+export function getActionDefinitionForCatalogSurface(params: ActionCatalogScope & Readonly<{ id: ActionId }>): ActionDefinitionV1 | null {
   const spec = getActionSpecForCatalogSurface(params);
   return spec ? actionSpecToActionDefinitionV1(spec, params) : null;
 }
