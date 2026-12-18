@@ -1026,7 +1026,7 @@
     "src/api/session/agentStateRecords.test.ts",
     "src/api/session/agentStateRequestSettlement.test.ts",
     "src/api/session/client/createSessionClientUsageObservationPublisher.test.ts",
-    "src/api/session/client/executionRuns/registerSessionClientRuntimeHandlers.admittedMcp.test.ts",
+    "src/api/session/client/executionRuns/registerSessionClientRuntimeHandlers.admittedMcp.integration.test.ts",
     "src/api/session/client/executionRuns/registerSessionClientRuntimeHandlers.ownerHome.test.ts",
     "src/api/session/client/executionRuns/registerSessionClientRuntimeHandlers.skillsRead.test.ts",
     "src/api/session/client/lifecycle/createSessionClientMaterializationRuntime.test.ts",

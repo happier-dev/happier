@@ -33,6 +33,8 @@ export async function prepareAdmittedSessionMcp(input: Parameters<typeof readAdm
   agentId: string;
   capabilitySelection?: McpPreparationInput['capabilitySelection'];
   projectContext?: McpPreparationInput['projectContext'];
+  /** The attached Run has already captured the Session source and admitted Settings. */
+  admittedSource?: AdmittedSessionCapabilitySource;
   /** Canonical attached Run occurrence used only for OAuth issuance. */
   executionRunOccurrence?: Readonly<{ runId: string; occurrenceId: string }>;
   lifetime: AbortSignal;
@@ -45,17 +47,17 @@ export async function prepareAdmittedSessionMcp(input: Parameters<typeof readAdm
   toolControl?: McpPreparationInput['mcpToolControl'];
   requestAuth?: ReturnType<NonNullable<McpPreparationInput['session']['getMcpRequestAuthPort']>>;
   publishNotice: NonNullable<McpPreparationInput['publishAdmittedCapabilityNotice']>;
-}>): Promise<Readonly<{ facts: SelectedMcpFacts; source: AdmittedSessionCapabilitySource; dispose(): Promise<void> }> | null> {
+}>): Promise<Readonly<{ facts: SelectedMcpFacts; dispose(): Promise<void> }> | null> {
   const { bootstrap, sessionId, machineId, directory, agentId, lifetime } = input;
-  const source = await readAdmittedSessionCapabilitySource(input);
+  const source = input.admittedSource ?? await readAdmittedSessionCapabilitySource(input);
   if (!source) return null;
   if (input.capabilitySelection?.mcp
     ? hasExplicitlyEmptyManagedMcpSelection({ mcpSelectionV1: input.capabilitySelection.mcp })
     : hasExplicitlyEmptyManagedMcpSelection(source.metadata)) {
     return { facts: { kind: 'selected_mcp', mcpServers: {}, mcpServerIdentities: {}, mcpToolApprovalSettings: {}, mcpServersStrictMode: false },
-      source, dispose: async () => {} };
+      dispose: async () => {} };
   }
-  if (!await bootstrap.ensureAccountSettingsCurrent(input.signal)) return null;
+  if (!input.admittedSource && !await bootstrap.ensureAccountSettingsCurrent(input.signal)) return null;
   const operationContext = bootstrap.savedSecretOperationContext;
   const serverBinding = { serverId: bootstrap.attribution.serverId, serverUrl: bootstrap.serverHttpBaseUrl };
   const catalog = await createCliMcpServerStoreForOperation({
@@ -145,7 +147,7 @@ export async function prepareAdmittedSessionMcp(input: Parameters<typeof readAdm
       ...(result.admittedOnDemandServers ? { onDemandServers: result.admittedOnDemandServers } : {}),
       mcpToolApprovalSettings: projectMcpToolApprovalSettings(operationContext.readSnapshot()?.mcpServerCatalog ?? null, identities),
       mcpServersStrictMode: result.mcpServersStrictMode ?? snapshot.settings.mcpServersStrictMode === true });
-    return { facts: publishedFacts, source, dispose };
+    return { facts: publishedFacts, dispose };
   } catch (error) {
     await disposeUnpublished();
     throw error;

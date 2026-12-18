@@ -187,52 +187,25 @@ const AgentRuntimeDaemonServiceRequestContextV1Schema = z.strictObject({
 // The request's operations are grouped into named tuples so its declaration
 // stays within the compiler's serialization limit (TS7056): the exported schema
 // is annotated with `AgentRuntimeDaemonServiceRequestV1`, which names each group.
-const AttachedRunCapabilityDemandFields = {
-  runId: z.optional(asHostProtocolZod(ExecutionRunIdSchema)),
-  executionRunOccurrenceId: z.optional(OpaqueIdSchema),
-  agentId: z.optional(OpaqueIdSchema),
-  directory: z.optional(z.string()),
-  capabilitySelection: z.optional(asHostProtocolZod(SessionCapabilitySelectionV1Schema)),
-  projectContext: z.optional(asHostProtocolZod(ProjectSessionDefaultsContextSelectionV1Schema)),
-};
-const SelectedMcpDemandSchema = z.strictObject({
-  kind: z.literal('selected_mcp'),
-  ...AttachedRunCapabilityDemandFields,
-}).check(z.refine((demand) => {
-  const hasAttachedRunOperand = demand.runId !== undefined
-    || demand.executionRunOccurrenceId !== undefined
-    || demand.agentId !== undefined
-    || demand.directory !== undefined
-    || demand.capabilitySelection !== undefined
-    || demand.projectContext !== undefined;
-  return !hasAttachedRunOperand || (
-    demand.runId !== undefined
-    && demand.executionRunOccurrenceId !== undefined
-    && demand.agentId !== undefined
-    && demand.directory !== undefined
-  );
-}, {
-  message: 'Attached Run MCP facts require an exact Run scope',
-}));
 const AdmittedFactsDemandSchema = z.discriminatedUnion('kind', [
-  SelectedMcpDemandSchema,
-  SelectedSkillReadDemandSchema,
-  z.strictObject({ kind: z.literal('selected_skills'),
-    /** The same Run's admitted MCP preparation, whose Session source is reused. */
-    mcpPreparationId: z.optional(OpaqueIdSchema),
-    runId: z.optional(asHostProtocolZod(ExecutionRunIdSchema)),
-    agentId: z.optional(OpaqueIdSchema), directory: z.optional(z.string()),
+  z.strictObject({ kind: z.literal('selected_mcp') }),
+  z.strictObject({
+    kind: z.literal('selected_run_capabilities'),
+    runId: asHostProtocolZod(ExecutionRunIdSchema),
+    executionRunOccurrenceId: z.optional(OpaqueIdSchema),
+    agentId: OpaqueIdSchema,
+    directory: z.string(),
     capabilitySelection: z.optional(asHostProtocolZod(SessionCapabilitySelectionV1Schema)),
     projectContext: z.optional(asHostProtocolZod(ProjectSessionDefaultsContextSelectionV1Schema)),
-    lifecycle: z.optional(z.enum(['start', 'reapply', 'observe'])),
+    skills: z.boolean(),
+  }).check(z.refine(demand => demand.skills || demand.executionRunOccurrenceId !== undefined,
+    { message: 'Attached Run demand requires MCP or Skills' })),
+  SelectedSkillReadDemandSchema,
+  z.strictObject({ kind: z.literal('selected_skills'),
+    lifecycle: z.enum(['start', 'reapply', 'observe']),
     accountChangesCursor: z.optional(z.int().check(z.gte(0))),
-  }).check(z.refine(demand => demand.runId !== undefined
-    ? demand.agentId !== undefined && demand.directory !== undefined && demand.lifecycle === undefined
-      && demand.accountChangesCursor === undefined
-    : demand.agentId === undefined && demand.directory === undefined && demand.mcpPreparationId === undefined
-      && demand.capabilitySelection === undefined && demand.projectContext === undefined && demand.lifecycle !== undefined
-      && (demand.accountChangesCursor === undefined || demand.lifecycle === 'observe'),
-  { message: 'Selected Skills require either the Session lifecycle or an exact attached Run scope' })),
+  }).check(z.refine(demand => demand.accountChangesCursor === undefined || demand.lifecycle === 'observe',
+    { message: 'Only selected Skills observation accepts an Account wake' })),
   z.strictObject({ kind: z.literal('session_home') }),
   z.strictObject({ kind: z.literal('session_project_prompt') }),
   z.strictObject({ kind: z.literal('session_prompt_sources'), includeProject: z.boolean() }),
@@ -272,6 +245,9 @@ const AdmittedFactsReleaseDemandSchema = z.strictObject({
 const AdmittedFactsSchema = z.discriminatedUnion('kind', [
   SelectedMcpFactsSchema,
   SelectedSkillsFactsSchema,
+  z.strictObject({ kind: z.literal('selected_run_capabilities'),
+    mcp: z.optional(SelectedMcpFactsSchema), skills: z.optional(SelectedSkillsFactsSchema),
+  }),
   z.strictObject({ kind: z.literal('selected_skill_body'), outcome: ActionExecuteResultSchema }),
   z.strictObject({ kind: z.literal('session_home'), homeServerIdentityId: OpaqueIdSchema, serverHttpBaseUrl: CanonicalOriginSchema }),
   z.strictObject({ kind: z.literal('session_project_prompt'), ...SessionProjectPromptShape }),

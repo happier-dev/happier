@@ -678,29 +678,27 @@ export function registerSessionClientRuntimeHandlers(
                 const readAdmittedFacts = resolveRunAccountSettingsSnapshot.readAdmittedFacts;
                 const usesDaemonAdmittedFacts = readAdmittedFacts !== undefined;
                 const readsRequesterAccount = !contributorRun && !usesDaemonAdmittedFacts;
-                const admittedMcpOccurrence = usesDaemonAdmittedFacts
-                    && agentAcceptsUserMcp && !managedMcpExplicitlyEmpty
-                    ? request.readCurrentRunOccurrence(request.runId) : null;
-                if (usesDaemonAdmittedFacts && agentAcceptsUserMcp && !managedMcpExplicitlyEmpty && !admittedMcpOccurrence) {
+                const readAdmittedMcp = usesDaemonAdmittedFacts && agentAcceptsUserMcp && !managedMcpExplicitlyEmpty;
+                const readAdmittedSkills = usesDaemonAdmittedFacts && !contributorRun && agentToolsDelivery !== 'unsupported';
+                const admittedMcpOccurrence = readAdmittedMcp ? request.readCurrentRunOccurrence(request.runId) : null;
+                if (readAdmittedMcp && !admittedMcpOccurrence) {
                     throw new PluginError({ code: 'mcp_request_auth_not_active', message: 'MCP request-auth is unavailable' });
                 }
-                const admittedFactsDemand = {
-                    runId: request.runId,
-                    agentId: request.agentId,
-                    directory: request.cwd,
-                    ...(request.capabilitySelection ? { capabilitySelection: request.capabilitySelection } : {}),
-                    ...(request.projectContext ? { projectContext: request.projectContext } : {}),
-                };
-                let admittedManagedMcp: Extract<RunnerAdmittedFacts, { kind: 'selected_mcp' }> | undefined;
-                if (readAdmittedFacts && agentAcceptsUserMcp && !managedMcpExplicitlyEmpty) {
-                    const facts = await readAdmittedFacts({ kind: 'selected_mcp', ...admittedFactsDemand,
-                        ...(admittedMcpOccurrence ? { executionRunOccurrenceId: admittedMcpOccurrence.occurrenceId } : {}) }, request.signal);
-                    if (facts?.kind !== 'selected_mcp') {
-                        throw new PluginError({ code: REQUESTER_ADMITTED_FACTS_UNAVAILABLE,
-                            message: 'Requester Session facts are unavailable' });
-                    }
-                    admittedManagedMcp = facts;
-                }
+                const capabilities = readAdmittedFacts && (readAdmittedMcp || readAdmittedSkills)
+                    ? await readAdmittedFacts({
+                        kind: 'selected_run_capabilities',
+                        runId: request.runId,
+                        agentId: request.agentId,
+                        directory: request.cwd,
+                        skills: readAdmittedSkills,
+                        ...(admittedMcpOccurrence ? { executionRunOccurrenceId: admittedMcpOccurrence.occurrenceId } : {}),
+                        ...(request.capabilitySelection ? { capabilitySelection: request.capabilitySelection } : {}),
+                        ...(request.projectContext ? { projectContext: request.projectContext } : {}),
+                    }, request.signal)
+                    : undefined;
+                const prepared = capabilities?.kind === 'selected_run_capabilities' ? capabilities : undefined;
+                const admittedManagedMcp = prepared?.mcp;
+                const admittedSkills = prepared?.skills;
                 const releaseAdmittedFacts = resolveRunAccountSettingsSnapshot.releaseAdmittedFacts;
                 let releaseAdmittedMcpPromise: Promise<void> | null = null;
                 const releaseAdmittedMcp = async () => {
@@ -721,15 +719,9 @@ export function registerSessionClientRuntimeHandlers(
                         message: 'Requester Session facts are unavailable' });
                 }
                 try {
-                let admittedSkills: Extract<RunnerAdmittedFacts, { kind: 'selected_skills' }> | undefined;
-                if (readAdmittedFacts && !contributorRun && agentToolsDelivery !== 'unsupported') {
-                    const facts = await readAdmittedFacts({ kind: 'selected_skills', ...admittedFactsDemand,
-                        ...(admittedManagedMcp?.preparationId ? { mcpPreparationId: admittedManagedMcp.preparationId } : {}) }, request.signal);
-                    if (facts?.kind !== 'selected_skills') {
-                        throw new PluginError({ code: REQUESTER_ADMITTED_FACTS_UNAVAILABLE,
-                            message: 'Requester Session facts are unavailable' });
-                    }
-                    admittedSkills = facts;
+                if ((readAdmittedMcp && !admittedManagedMcp) || (readAdmittedSkills && !admittedSkills)) {
+                    throw new PluginError({ code: REQUESTER_ADMITTED_FACTS_UNAVAILABLE,
+                        message: 'Requester Session facts are unavailable' });
                 }
                 const context = ownerCredentials && !managedMcpExplicitlyEmpty && readsRequesterAccount
                     ? await resolveRunAccountSettingsSnapshot.readAgentExecutionContext?.(request.signal) : null;

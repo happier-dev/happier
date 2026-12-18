@@ -26,7 +26,9 @@ import { registerSessionClientRuntimeHandlers } from './registerSessionClientRun
 it('composes daemon-admitted selected MCP for an attached protected Run and retires only its preparation', async () => {
   const sessionId = 'parent-session';
   const runId = 'protected-attached-run';
-  const fixture = await createAttachedManagedRunFixture({ issuedRequester: true, requesterAccountId: 'guest', includeBundledDeclarations: true });
+  const ensureRequesterSettings = vi.fn();
+  const fixture = await createAttachedManagedRunFixture({ issuedRequester: true, requesterAccountId: 'guest',
+    includeBundledDeclarations: true, onEnsureRequesterSettingsCurrent: ensureRequesterSettings });
   const requester = fixture.requester;
   if (!requester) throw new Error('Expected actual issued requester');
   const sessionReads = vi.mocked(fetchSessionById);
@@ -203,7 +205,10 @@ it('composes daemon-admitted selected MCP for an attached protected Run and reti
     if (!host?.composeRunToolBinding) throw new Error('Missing production Run tool composer');
     const request = requestFor(runId, lifetime.signal);
     sessionReads.mockClear();
+    ensureRequesterSettings.mockClear();
     const binding = await host.composeRunToolBinding(request);
+    expect.soft(readDemands, 'private daemon capability calls per attached Run').toHaveLength(1);
+    expect.soft(ensureRequesterSettings, 'requester settings admissions per attached Run').toHaveBeenCalledOnce();
     // MCP and skills for one Run share the Session source its MCP preparation admitted.
     expect(sessionReads.mock.calls.map(([read]) => read)).toEqual([
       expect.objectContaining({ sessionId, token: requester.bootstrap.credentials.token }),
@@ -211,8 +216,8 @@ it('composes daemon-admitted selected MCP for an attached protected Run and reti
     const relay = binding.sessionMcpContext;
     try {
       expect(readDemands).toEqual([
-        { kind: 'selected_mcp', runId, executionRunOccurrenceId: 'protected-occurrence', agentId, directory: fixture.directory, capabilitySelection },
-        { kind: 'selected_skills', runId, agentId, directory: fixture.directory, capabilitySelection, mcpPreparationId: expect.any(String) },
+        { kind: 'selected_run_capabilities', runId, executionRunOccurrenceId: 'protected-occurrence', skills: true,
+          agentId, directory: fixture.directory, capabilitySelection },
       ]);
       expect(privateSettingsRead).not.toHaveBeenCalled();
       expect(binding.skillIndex).toContain('guest-review');

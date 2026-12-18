@@ -23,8 +23,8 @@ export async function prepareAdmittedSessionSkills(input: Parameters<typeof read
   lifecycle?: 'start' | 'reapply' | 'observe';
   accountChangesCursor?: number;
   contributes?: Parameters<typeof resolveRunnerSkills>[0]['contributes'];
-  /** The Run's MCP preparation already admitted this Session source. */
-  source?: AdmittedSessionCapabilitySource;
+  /** The attached Run has already captured the Session source and admitted Settings. */
+  admittedSource?: AdmittedSessionCapabilitySource;
   isCurrent(): Promise<boolean>;
   machineId: string;
   directory: string;
@@ -35,9 +35,9 @@ export async function prepareAdmittedSessionSkills(input: Parameters<typeof read
   capabilitySelection?: import('@happier-dev/protocol').SessionCapabilitySelectionV1;
   projectContext?: import('@happier-dev/protocol/projects/projectSessionDefaultsSelectionV1').ProjectSessionDefaultsContextSelectionV1;
 }>): Promise<SelectedSkillsFacts | null> {
-  if (input.bootstrap.settingsWithheld) return null;
-  const source = input.source ?? await readAdmittedSessionCapabilitySource(input);
-  if (!source || !await input.bootstrap.ensureAccountSettingsCurrent(input.signal)) return null;
+  if (!input.admittedSource && input.bootstrap.settingsWithheld) return null;
+  const source = input.admittedSource ?? await readAdmittedSessionCapabilitySource(input);
+  if (!source || (!input.admittedSource && !await input.bootstrap.ensureAccountSettingsCurrent(input.signal))) return null;
   if (input.accountChangesCursor !== undefined) {
     await input.bootstrap.syncLaunchCatalogChanges?.(input.accountChangesCursor, input.signal);
   }

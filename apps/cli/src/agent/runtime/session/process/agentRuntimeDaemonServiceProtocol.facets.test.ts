@@ -130,13 +130,13 @@ describe('Agent runtime daemon-owned session facets protocol', () => {
 
     const attachedWithoutOccurrence = {
       kind: 'admitted_facts.read',
-      demand: { kind: 'selected_mcp', ...attachedRunCapabilityDemand },
+      demand: { kind: 'selected_run_capabilities', skills: false, ...attachedRunCapabilityDemand },
     };
     expect(AgentRuntimeDaemonServiceRequestV1Schema.safeParse(request(attachedWithoutOccurrence)).success).toBe(false);
   });
 
   it('admits approval policy and annotations for selected Session relays without connection credentials', () => {
-    const operation = { kind: 'admitted_facts.read', demand: { kind: 'selected_mcp', ...attachedRunCapabilityDemand,
+    const operation = { kind: 'admitted_facts.read', demand: { kind: 'selected_run_capabilities', skills: false, ...attachedRunCapabilityDemand,
       executionRunOccurrenceId: 'attached-occurrence' } };
     expect(AgentRuntimeDaemonServiceRequestV1Schema.parse(request(operation)).operation).toEqual(operation);
     expect(AgentRuntimeDaemonServiceRequestV1Schema.safeParse(request({
@@ -163,7 +163,7 @@ describe('Agent runtime daemon-owned session facets protocol', () => {
   });
 
   it('admits only selected Session Skill metadata', () => {
-    const operation = { kind: 'admitted_facts.read', demand: { kind: 'selected_skills', ...attachedRunCapabilityDemand } };
+    const operation = { kind: 'admitted_facts.read', demand: { kind: 'selected_run_capabilities', skills: true, ...attachedRunCapabilityDemand } };
     expect(AgentRuntimeDaemonServiceRequestV1Schema.parse(request(operation)).operation).toEqual(operation);
     expect(AgentRuntimeDaemonServiceRequestV1Schema.safeParse(request({
       ...operation, demand: { ...operation.demand, credentials: { token: 'sibling' } },

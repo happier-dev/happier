@@ -104,11 +104,13 @@ it('prepares an explicitly selected attached Run skill through the captured requ
   try {
     await expectAdmittedRequesterFacts(fixture);
     const response = await fixture.dispatch({ kind: 'admitted_facts.read', demand: {
-      kind: 'selected_skills', runId: 'attached-skills', agentId: 'opencode', directory: fixture.directory,
+      kind: 'selected_run_capabilities', skills: true, runId: 'attached-skills', agentId: 'opencode', directory: fixture.directory,
       capabilitySelection: { skills: { forceIncludeSkillIds: ['happier:happier'] } },
     } });
     expect(response, JSON.stringify(response)).toMatchObject({ ok: true, result: { kind: 'admitted_facts', facts: {
-      kind: 'selected_skills', plan: { plan: 'index' }, indexItems: expect.arrayContaining([expect.objectContaining({ skillId: 'happier:happier' })]),
+      kind: 'selected_run_capabilities', skills: {
+        plan: { plan: 'index' }, indexItems: expect.arrayContaining([expect.objectContaining({ skillId: 'happier:happier' })]),
+      },
     } } });
     expect(authenticatedPromptReads).toEqual([`Bearer ${requester.bootstrap.credentials.token}`]);
     expect(requester.bootstrap.credentials.token).not.toBe(fixture.credentials.token);
@@ -159,6 +161,10 @@ it.each(['start', 'reapply'] as const)('prepares selected Skills at protected Se
     ] } } });
     expect(promptReaders).toContain(`Bearer ${requester.bootstrap.credentials.token}`);
     expect(promptReaders).not.toContain(`Bearer ${fixture.credentials.token}`);
+    await expect(fixture.dispatch({ kind: 'admitted_facts.read', demand: {
+      kind: 'selected_run_capabilities', skills: true, runId: 'without-attached-host',
+      agentId: 'opencode', directory: fixture.directory,
+    } })).resolves.toMatchObject({ ok: false, error: { code: 'requester_admitted_facts_unavailable' } });
     otherPerson = true;
     await expect(readSkills()).resolves.toMatchObject({ ok: false, error: { code: 'requester_admitted_facts_unavailable' } });
   } finally {
@@ -402,13 +408,13 @@ it('prepares an explicitly selected native Claude skill through the daemon-owned
   try {
     await expectAdmittedRequesterFacts(fixture);
     const response = await fixture.dispatch({ kind: 'admitted_facts.read', demand: {
-      kind: 'selected_skills', runId: 'attached-claude-skills', agentId: 'claude', directory: fixture.directory,
+      kind: 'selected_run_capabilities', skills: true, runId: 'attached-claude-skills', agentId: 'claude', directory: fixture.directory,
       capabilitySelection: { skills: { forceIncludeSkillIds: ['happier:happier'] } },
     } });
     expect(response, JSON.stringify(response)).toMatchObject({ ok: true, result: { kind: 'admitted_facts', facts: {
-      kind: 'selected_skills', plan: { plan: 'session_dir' }, delivery: {
+      kind: 'selected_run_capabilities', skills: { plan: { plan: 'session_dir' }, delivery: {
         items: expect.arrayContaining([expect.objectContaining({ skillId: 'happier:happier' })]),
-      },
+      } },
     } } });
     expect(authenticatedPromptReads).toEqual([`Bearer ${requester.bootstrap.credentials.token}`]);
     expect(requester.bootstrap.credentials.token).not.toBe(fixture.credentials.token);
@@ -432,15 +438,15 @@ it('preserves selected skill preparation failure separately from retired request
       const capabilitySelection = SessionCapabilitySelectionV1Schema.parse({ skills: { forceIncludeSkillIds: ['happier:happier'] } });
       const readSkills = (runId: string) => dispatchCurrentAgentRuntimeDaemonServiceRequest({ authority: transport.authority,
         createRequest: token => ({ v: 1, context: { token, sessionId: transport.authority.sessionId },
-          operation: { kind: 'admitted_facts.read', demand: { kind: 'selected_skills', runId, agentId: 'claude',
+          operation: { kind: 'admitted_facts.read', demand: { kind: 'selected_run_capabilities', skills: true, runId, agentId: 'claude',
             directory: fixture.directory, capabilitySelection,
           } },
         }),
       });
       const control = await readSkills('skills-control');
-      expect(control, JSON.stringify(control)).toMatchObject({ ok: true, result: { facts: { delivery: {
+      expect(control, JSON.stringify(control)).toMatchObject({ ok: true, result: { facts: { skills: { delivery: {
         items: expect.arrayContaining([expect.objectContaining({ skillId: 'happier:happier' })]),
-      } } } });
+      } } } } });
       const ownerDirectory = join(fixture.fixture.happyHomeDir, 'skills', 'sessions', transport.authority.sessionId, 'runs');
       await mkdir(ownerDirectory, { recursive: true });
       const obstruction = join(ownerDirectory, 'skills-retry');
@@ -448,9 +454,9 @@ it('preserves selected skill preparation failure separately from retired request
       const refused = await readSkills('skills-retry');
       expect(refused, JSON.stringify(refused)).toMatchObject({ ok: false, error: { code: 'materialize_failed', failureCause: { errorCode: 'materialize_failed' } } });
       await rm(obstruction, { force: true });
-      await expect(readSkills('skills-retry')).resolves.toMatchObject({ ok: true, result: { facts: { delivery: {
+      await expect(readSkills('skills-retry')).resolves.toMatchObject({ ok: true, result: { facts: { skills: { delivery: {
         items: expect.arrayContaining([expect.objectContaining({ skillId: 'happier:happier' })]),
-      } } } });
+      } } } } });
       await requester.dispose();
       await expect(readSkills('skills-retry')).resolves.toMatchObject({ ok: false, error: { code: 'requester_admitted_facts_unavailable' } });
     } finally { await transport.cleanup(); }
@@ -459,18 +465,18 @@ it('preserves selected skill preparation failure separately from retired request
 
 it('retires each attached selected MCP preparation by its private lease without retiring a sibling or replacement', async () => {
   const fixture = await createAttachedManagedRunFixture({ issuedRequester: true });
-  const demand = (runId: string, executionRunOccurrenceId: string) => ({ kind: 'selected_mcp' as const,
+  const demand = (runId: string, executionRunOccurrenceId: string) => ({ kind: 'selected_run_capabilities' as const, skills: false,
     runId, executionRunOccurrenceId, agentId: 'opencode', directory: fixture.directory,
     capabilitySelection: { mcp: { forceIncludeServerIds: [] } } });
   const read = async (runId: string, executionRunOccurrenceId: string) => {
     const response = await fixture.dispatch({ kind: 'admitted_facts.read', demand: demand(runId, executionRunOccurrenceId) });
     expect(response, JSON.stringify(response)).toMatchObject({ ok: true, result: { kind: 'admitted_facts', facts: {
-      kind: 'selected_mcp', preparationId: expect.any(String),
+      kind: 'selected_run_capabilities', mcp: { preparationId: expect.any(String) },
     } } });
-    if (!response.ok || response.result.kind !== 'admitted_facts' || response.result.facts.kind !== 'selected_mcp') {
+    if (!response.ok || response.result.kind !== 'admitted_facts' || response.result.facts.kind !== 'selected_run_capabilities' || !response.result.facts.mcp) {
       throw new Error('Expected selected MCP facts');
     }
-    const { preparationId } = response.result.facts;
+    const { preparationId } = response.result.facts.mcp;
     if (typeof preparationId !== 'string') throw new Error('Expected selected MCP preparation ID');
     return preparationId;
   };

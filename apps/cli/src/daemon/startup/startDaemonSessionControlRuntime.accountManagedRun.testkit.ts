@@ -129,6 +129,7 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
   materializationFiles?: NonNullable<Parameters<typeof createManagedRunLaunchFixture>[0]>['materializationFiles'];
   resolveRunAuthority?(request: SessionExecutionRunBrokerAuthorityRequestV1, signal?: AbortSignal): SessionExecutionRunBrokerAuthorityResponseV1 | Promise<SessionExecutionRunBrokerAuthorityResponseV1>;
   requesterAccountId?: string;
+  onEnsureRequesterSettingsCurrent?(): void;
   sessionSkills?: Parameters<typeof createManagedRunLaunchFixture>[0]['sessionSkills'];
   /** An E2EE requester Account on another person's Machine; its Settings are withheld from this installation. */
   requesterEncryption?: 'e2ee';
@@ -349,7 +350,14 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
         expectedSettingsVersion: admission.admitted.accountSettingsContext!.settingsVersion, catalog,
       }))) throw new Error('Expected owned Provider catalog admission');
       preparationPhase = 'requester runtime';
-      requester = await createRequesterSessionRuntimeContext({ bootstrap: admission.admitted,
+      const admitted = admission.admitted;
+      requester = await createRequesterSessionRuntimeContext({ bootstrap: input.onEnsureRequesterSettingsCurrent ? {
+        ...admitted,
+        async ensureAccountSettingsCurrent(signal) {
+          input.onEnsureRequesterSettingsCurrent?.();
+          return await admitted.ensureAccountSettingsCurrent(signal);
+        },
+      } : admitted,
         providerAccountUsageStore: daemon.resolveProviderAccountUsageStore(admission.admitted.attribution),
         activeServerDir: fixture.happyHomeDir, connectedServicesMaterializationBaseDir: join(fixture.happyHomeDir, 'issued-connected-services'),
         resolveQualifiedConnectedAccountV4Support: () => 'advertised', coordinatorInput: {

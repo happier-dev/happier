@@ -12986,7 +12986,6 @@ export async function startDaemonSessionControlRuntime(
       sessionId: string;
       runId: string;
       tracked: TrackedSession;
-      source: import('../agentRuntime/readAdmittedSessionCapabilitySource').AdmittedSessionCapabilitySource;
       cleanup: () => Promise<void>;
     }>
   >();
@@ -13916,122 +13915,6 @@ export async function startDaemonSessionControlRuntime(
                   retryable: error.code === 'preparation_pending', failureCause: projectActionFailureCauseV1(error) } };
               }
             }
-            if (demand.kind === 'selected_mcp') {
-              const signal = context.signal;
-              // Requester custody above belongs to the tracked Session, whether
-              // its runner is a separate process or joins the shared host.
-              if (!signal) return unavailable;
-              const { prepareAdmittedSessionMcp } = await import('../agentRuntime/prepareAdmittedSessionMcp');
-              const { publishLocalSessionCapabilityNotice } = await import('@/session/transport/rpc/localSessionRpcChannel');
-              const isRuntimeCurrent = () => !isRuntimePublicationQuiescing()
-                && !shutdownCancellationDomains.daemonWorkSignal.aborted
-                && trackedSession.requesterSessionRuntimeContext === requester
-                && trackedSession.reportMarkerCustody?.retiring !== true
-                && trackedSession.stopRequestedAtMs === undefined
-                && isCurrentTrackedSession(params.trackedSessionsByKey, trackedSession)
-                && bootstrap.getBoundSessionId() === sessionId
-                && authorizeTrackedRunnerAgentDaemonServiceOperation({ tracked: trackedSession, sessionId, runner,
-                  retainedAgent: context.retainedAgent, witness: undefined, allowIdleCurrentGeneration: true });
-              const lifetime = new AbortController();
-              const resourceSignal = AbortSignal.any([lifetime.signal, shutdownCancellationDomains.daemonWorkSignal]);
-              const dispatchRequestAuth = async (operation: Extract<AgentRuntimeDaemonServiceRequestV1['operation'],
-                { kind: 'mcp.request_auth.open' | 'mcp.request_auth.close' }>) => {
-                if (operation.kind === 'mcp.request_auth.open' && !isRuntimeCurrent()) {
-                  throw new PluginError({ code: 'mcp_request_auth_not_active', message: 'MCP request-auth is unavailable' });
-                }
-                const response = await dispatch({ ...request, operation }, {
-                  ...context, signal: resourceSignal, isCurrent: async () => isRuntimeCurrent(),
-                });
-                if (!response.ok) throw new PluginError({ code: response.error.code, message: response.error.message });
-                return response.result;
-              };
-              const cancelPreparation = () => lifetime.abort();
-              signal.addEventListener('abort', cancelPreparation, { once: true });
-              const registry = await acquireDaemonPluginRuntimeRegistryLease();
-              let keep = false;
-              try {
-                if (!isRuntimeCurrent()) return unavailable;
-                const prepared = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => prepareAdmittedSessionMcp({
-                  sessionId, bootstrap, signal, isCurrent, machineId: params.machineId,
-                  directory: demand.directory ?? context.invocationContext.cwd,
-                  agentId: demand.agentId ?? context.retainedAgent.agentId, registry: registry.registry,
-                  ...(demand.capabilitySelection ? { capabilitySelection: demand.capabilitySelection } : {}),
-                  ...(demand.projectContext ? { projectContext: demand.projectContext } : {}),
-                  ...(demand.runId && demand.executionRunOccurrenceId ? { executionRunOccurrence: {
-                    runId: demand.runId, occurrenceId: demand.executionRunOccurrenceId,
-                  } } : {}),
-                  lifetime: resourceSignal,
-                  readServerFeaturesSnapshot: () => readServerFeaturesSnapshotForRead({
-                    serverUrl: serverHttpBaseUrl, signal, readOwner: params.resolveServerFeaturesSnapshot,
-                  }),
-                  isPlacementIsolated: params.agentIsolation?.read()?.enabled === true,
-                  isRuntimeCurrent: async currentSignal => isRuntimeCurrent() && await bootstrap.isCurrent(currentSignal),
-                  authorizeTurn: async (witness, currentSignal) => isRuntimeCurrent()
-                    && authorizeTrackedRunnerAgentDaemonServiceOperation({ tracked: trackedSession, sessionId, runner,
-                      retainedAgent: context.retainedAgent, witness, allowIdleCurrentGeneration: false })
-                    && await bootstrap.isCurrent(currentSignal),
-                  publishNotice: notice => publishLocalSessionCapabilityNotice({
-                    sessionId, notice, expectedHostPid: trackedSession.pid, signal,
-                  }),
-                  requestAuth: {
-                    async open(input) {
-                      const result = await dispatchRequestAuth({ kind: 'mcp.request_auth.open', requestId: randomUUID(), ...input });
-                      if (result.kind !== 'mcp.request_auth') throw new Error('mcp_request_auth_unavailable');
-                      return { capabilityFile: result.capabilityFile, resource: result.resource };
-                    },
-                    async close(input) {
-                      await dispatchRequestAuth({ kind: 'mcp.request_auth.close', requestId: randomUUID(), ...input });
-                    },
-                  },
-                }));
-                if (!prepared) return unavailable;
-                const preparationId = demand.runId ? randomUUID() : null;
-                let unregister: (() => void) | null = null;
-                let cleanupPromise: Promise<void> | null = null;
-                const cleanup = async () => {
-                  cleanupPromise ??= (async () => {
-                    lifetime.abort();
-                    try { await prepared.dispose(); } finally { await registry.release(); }
-                    if (preparationId) selectedMcpPreparationReleaseById.delete(preparationId);
-                    unregister?.();
-                  })().catch(error => {
-                    cleanupPromise = null;
-                    throw error;
-                  });
-                  await cleanupPromise;
-                };
-                const registered = registerSessionSpawnResourceCleanup({
-                  trackingKey: trackedSession.trackingKey, label: demand.kind,
-                  spawnResourceCleanupByKey: params.spawnResourceCleanupByKey,
-                  isCurrentOwner: () => !signal.aborted && isRuntimeCurrent(),
-                  cleanup,
-                });
-                if (!registered) {
-                  await prepared.dispose();
-                  return unavailable;
-                }
-                unregister = registered;
-                if (preparationId) selectedMcpPreparationReleaseById.set(preparationId, {
-                  sessionId, runId: demand.runId!, tracked: trackedSession, source: prepared.source, cleanup,
-                });
-                keep = true;
-                return { ok: true as const, result: { kind: 'admitted_facts' as const, facts: {
-                  ...prepared.facts,
-                  ...(preparationId ? { preparationId } : {}),
-                } } };
-              } catch (error) {
-                if (!isPluginError(error)) throw error;
-                return { ok: false as const, error: {
-                  code: error.code, message: 'Selected MCP preparation was refused', retryable: error.retryable,
-                } };
-              } finally {
-                signal.removeEventListener('abort', cancelPreparation);
-                if (!keep) {
-                  lifetime.abort();
-                  await registry.release();
-                }
-              }
-            }
             if (demand.kind === 'selected_skill_body') {
               const signal = context.signal;
               if (!signal || !trackedSession.hostedSession) return unavailable;
@@ -14041,49 +13924,194 @@ export async function startDaemonSessionControlRuntime(
               }));
               return { ok: true, result: { kind: 'admitted_facts', facts: { kind: demand.kind, outcome } } };
             }
-            if (demand.kind === 'selected_skills') {
+            if (demand.kind === 'selected_mcp' || demand.kind === 'selected_skills' || demand.kind === 'selected_run_capabilities') {
+              const attached = demand.kind === 'selected_run_capabilities' ? demand : undefined;
               const signal = context.signal;
-              const attached = demand.runId !== undefined;
-              if (!signal || attached && !trackedSession.hostedSession) return unavailable;
-              const { prepareAdmittedSessionSkills } = await import('../agentRuntime/prepareAdmittedSessionSkills');
-              const mcpPreparation = demand.mcpPreparationId
-                ? selectedMcpPreparationReleaseById.get(demand.mcpPreparationId) : undefined;
-              const source = mcpPreparation?.tracked === trackedSession && mcpPreparation.runId === demand.runId
-                ? mcpPreparation.source : undefined;
-              const registry = attached ? undefined : await acquireDaemonPluginRuntimeRegistryLease();
-              try {
-                const contributes = registry?.registry.contributes;
-                const agentId = demand.agentId ?? context.retainedAgent.agentId;
-                const facts = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => prepareAdmittedSessionSkills({
-                  sessionId,
-                  bootstrap,
-                  signal,
-                  isCurrent,
-                  runId: demand.runId,
-                  source,
-                  machineId: params.machineId,
-                  directory: demand.directory ?? context.invocationContext.cwd,
-                  agentId,
-                  lifecycle: demand.lifecycle,
-                  accountChangesCursor: demand.accountChangesCursor,
-                  contributes,
-                  agentHasActionChannel: attached || (contributes?.catalogEntriesById[agentId]?.toolDelivery ?? 'unsupported') !== 'unsupported',
-                  ...(params.skillStore ? { skillStore: params.skillStore } : {}),
-                  ...(demand.capabilitySelection ? { capabilitySelection: demand.capabilitySelection } : {}),
-                  ...(demand.projectContext ? { projectContext: demand.projectContext } : {}),
-                }));
-                if (!facts) return unavailable;
-                return { ok: true as const, result: { kind: 'admitted_facts' as const, facts } };
-              } catch (error) {
-                signal.throwIfAborted();
-                const { PromptStackPreparationError } = await import('@happier-dev/protocol/prompts/library/resolvePromptStackSystemAppendBlocksV1');
-                if (!isPluginError(error) && !(error instanceof PromptStackPreparationError)) throw error;
-                return { ok: false, error: { code: error.code, message: error.message,
-                  retryable: isPluginError(error) ? error.retryable : error.code === 'preparation_pending',
-                  failureCause: projectActionFailureCauseV1(error, 'skills.prepare') } };
-              } finally {
-                await registry?.release().catch((error: unknown) => logger.debug('[Selected Skills] Registry release failed', { error: String(error) }));
+              if (!signal || (attached?.skills && !trackedSession.hostedSession)) return unavailable;
+              const directory = attached?.directory ?? context.invocationContext.cwd;
+              const agentId = attached?.agentId ?? context.retainedAgent.agentId;
+              const { readAdmittedSessionCapabilitySource } = await import('../agentRuntime/readAdmittedSessionCapabilitySource');
+              const admittedSource = attached
+                ? await runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
+                  if (attached.skills && bootstrap.settingsWithheld) return null;
+                  const source = await readAdmittedSessionCapabilitySource({ sessionId, bootstrap, signal });
+                  return source && await bootstrap.ensureAccountSettingsCurrent(signal) ? source : null;
+                })
+                : undefined;
+              if (admittedSource === null) return unavailable;
+
+              const prepareSelectedMcp = async () => {
+                const { prepareAdmittedSessionMcp } = await import('../agentRuntime/prepareAdmittedSessionMcp');
+                const { publishLocalSessionCapabilityNotice } = await import('@/session/transport/rpc/localSessionRpcChannel');
+                const isRuntimeCurrent = () => !isRuntimePublicationQuiescing()
+                  && !shutdownCancellationDomains.daemonWorkSignal.aborted
+                  && trackedSession.requesterSessionRuntimeContext === requester
+                  && trackedSession.reportMarkerCustody?.retiring !== true
+                  && trackedSession.stopRequestedAtMs === undefined
+                  && isCurrentTrackedSession(params.trackedSessionsByKey, trackedSession)
+                  && bootstrap.getBoundSessionId() === sessionId
+                  && authorizeTrackedRunnerAgentDaemonServiceOperation({ tracked: trackedSession, sessionId, runner,
+                    retainedAgent: context.retainedAgent, witness: undefined, allowIdleCurrentGeneration: true });
+                const lifetime = new AbortController();
+                const resourceSignal = AbortSignal.any([lifetime.signal, shutdownCancellationDomains.daemonWorkSignal]);
+                const dispatchRequestAuth = async (operation: Extract<AgentRuntimeDaemonServiceRequestV1['operation'],
+                  { kind: 'mcp.request_auth.open' | 'mcp.request_auth.close' }>) => {
+                  if (operation.kind === 'mcp.request_auth.open' && !isRuntimeCurrent()) {
+                    throw new PluginError({ code: 'mcp_request_auth_not_active', message: 'MCP request-auth is unavailable' });
+                  }
+                  const response = await dispatch({ ...request, operation }, {
+                    ...context, signal: resourceSignal, isCurrent: async () => isRuntimeCurrent(),
+                  });
+                  if (!response.ok) throw new PluginError({ code: response.error.code, message: response.error.message });
+                  return response.result;
+                };
+                const cancelPreparation = () => lifetime.abort();
+                signal.addEventListener('abort', cancelPreparation, { once: true });
+                const registry = await acquireDaemonPluginRuntimeRegistryLease();
+                let keep = false;
+                try {
+                  if (!isRuntimeCurrent()) return unavailable;
+                  const prepared = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => prepareAdmittedSessionMcp({
+                    sessionId, bootstrap, signal, isCurrent, admittedSource, machineId: params.machineId,
+                    directory, agentId, registry: registry.registry,
+                    ...(attached?.capabilitySelection ? { capabilitySelection: attached.capabilitySelection } : {}),
+                    ...(attached?.projectContext ? { projectContext: attached.projectContext } : {}),
+                    ...(attached?.executionRunOccurrenceId !== undefined ? { executionRunOccurrence: {
+                      runId: attached.runId, occurrenceId: attached.executionRunOccurrenceId,
+                    } } : {}),
+                    lifetime: resourceSignal,
+                    readServerFeaturesSnapshot: () => readServerFeaturesSnapshotForRead({
+                      serverUrl: serverHttpBaseUrl, signal, readOwner: params.resolveServerFeaturesSnapshot,
+                    }),
+                    isPlacementIsolated: params.agentIsolation?.read()?.enabled === true,
+                    isRuntimeCurrent: async currentSignal => isRuntimeCurrent() && await bootstrap.isCurrent(currentSignal),
+                    authorizeTurn: async (witness, currentSignal) => isRuntimeCurrent()
+                      && authorizeTrackedRunnerAgentDaemonServiceOperation({ tracked: trackedSession, sessionId, runner,
+                        retainedAgent: context.retainedAgent, witness, allowIdleCurrentGeneration: false })
+                      && await bootstrap.isCurrent(currentSignal),
+                    publishNotice: notice => publishLocalSessionCapabilityNotice({
+                      sessionId, notice, expectedHostPid: trackedSession.pid, signal,
+                    }),
+                    requestAuth: {
+                      async open(input) {
+                        const result = await dispatchRequestAuth({ kind: 'mcp.request_auth.open', requestId: randomUUID(), ...input });
+                        if (result.kind !== 'mcp.request_auth') throw new Error('mcp_request_auth_unavailable');
+                        return { capabilityFile: result.capabilityFile, resource: result.resource };
+                      },
+                      async close(input) {
+                        await dispatchRequestAuth({ kind: 'mcp.request_auth.close', requestId: randomUUID(), ...input });
+                      },
+                    },
+                  }));
+                  if (!prepared) return unavailable;
+                  const preparationId = attached ? randomUUID() : null;
+                  let unregister: (() => void) | null = null;
+                  let cleanupPromise: Promise<void> | null = null;
+                  const cleanup = async () => {
+                    cleanupPromise ??= (async () => {
+                      lifetime.abort();
+                      try { await prepared.dispose(); } finally { await registry.release(); }
+                      if (preparationId) selectedMcpPreparationReleaseById.delete(preparationId);
+                      unregister?.();
+                    })().catch(error => {
+                      cleanupPromise = null;
+                      throw error;
+                    });
+                    await cleanupPromise;
+                  };
+                  const registered = registerSessionSpawnResourceCleanup({
+                    trackingKey: trackedSession.trackingKey, label: 'selected_mcp',
+                    spawnResourceCleanupByKey: params.spawnResourceCleanupByKey,
+                    isCurrentOwner: () => !signal.aborted && isRuntimeCurrent(),
+                    cleanup,
+                  });
+                  if (!registered) {
+                    await prepared.dispose();
+                    return unavailable;
+                  }
+                  unregister = registered;
+                  if (preparationId && attached) selectedMcpPreparationReleaseById.set(preparationId, {
+                    sessionId, runId: attached.runId, tracked: trackedSession, cleanup,
+                  });
+                  keep = true;
+                  return { ok: true as const, result: { kind: 'admitted_facts' as const, facts: {
+                    ...prepared.facts,
+                    ...(preparationId ? { preparationId } : {}),
+                  } } };
+                } catch (error) {
+                  if (!isPluginError(error)) throw error;
+                  return { ok: false as const, error: {
+                    code: error.code, message: 'Selected MCP preparation was refused', retryable: error.retryable,
+                  } };
+                } finally {
+                  signal.removeEventListener('abort', cancelPreparation);
+                  if (!keep) {
+                    lifetime.abort();
+                    await registry.release().catch((error: unknown) =>
+                      logger.debug('[Selected MCP] Registry release failed', { error: String(error) }));
+                  }
+                }
+              };
+
+              const prepareSelectedSkills = async () => {
+                const { prepareAdmittedSessionSkills } = await import('../agentRuntime/prepareAdmittedSessionSkills');
+                const registry = attached ? undefined : await acquireDaemonPluginRuntimeRegistryLease();
+                try {
+                  const contributes = registry?.registry.contributes;
+                  const facts = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => prepareAdmittedSessionSkills({
+                    sessionId,
+                    bootstrap,
+                    signal,
+                    isCurrent,
+                    runId: attached?.runId,
+                    admittedSource,
+                    machineId: params.machineId,
+                    directory,
+                    agentId,
+                    lifecycle: demand.kind === 'selected_skills' ? demand.lifecycle : undefined,
+                    accountChangesCursor: demand.kind === 'selected_skills' ? demand.accountChangesCursor : undefined,
+                    contributes,
+                    agentHasActionChannel: attached !== undefined || (contributes?.catalogEntriesById[agentId]?.toolDelivery ?? 'unsupported') !== 'unsupported',
+                    ...(params.skillStore ? { skillStore: params.skillStore } : {}),
+                    ...(attached?.capabilitySelection ? { capabilitySelection: attached.capabilitySelection } : {}),
+                    ...(attached?.projectContext ? { projectContext: attached.projectContext } : {}),
+                  }));
+                  if (!facts) return unavailable;
+                  return { ok: true as const, result: { kind: 'admitted_facts' as const, facts } };
+                } catch (error) {
+                  signal.throwIfAborted();
+                  const { PromptStackPreparationError } = await import('@happier-dev/protocol/prompts/library/resolvePromptStackSystemAppendBlocksV1');
+                  if (!isPluginError(error) && !(error instanceof PromptStackPreparationError)) throw error;
+                  return { ok: false as const, error: { code: error.code, message: error.message,
+                    retryable: isPluginError(error) ? error.retryable : error.code === 'preparation_pending',
+                    failureCause: projectActionFailureCauseV1(error, 'skills.prepare') } };
+                } finally {
+                  await registry?.release().catch((error: unknown) => logger.debug('[Selected Skills] Registry release failed', { error: String(error) }));
+                }
+              };
+
+              if (demand.kind === 'selected_mcp') return await prepareSelectedMcp();
+              if (demand.kind === 'selected_skills') return await prepareSelectedSkills();
+              const [mcp, skills] = await Promise.allSettled([
+                demand.executionRunOccurrenceId !== undefined ? prepareSelectedMcp() : undefined,
+                demand.skills ? prepareSelectedSkills() : undefined,
+              ]);
+              // Wait for both preparations to settle before retiring an MCP relay
+              // that would otherwise outlive a Run refused by Skills.
+              if (mcp.status === 'rejected') throw mcp.reason;
+              if (mcp.value && !mcp.value.ok) return mcp.value;
+              if (skills.status === 'rejected' || (skills.value && !skills.value.ok)) {
+                const preparationId = mcp.value?.result.facts.preparationId;
+                if (preparationId) {
+                  await selectedMcpPreparationReleaseById.get(preparationId)?.cleanup()
+                    .catch((error: unknown) => logger.debug('[Selected MCP] Refused Run cleanup failed', { error: String(error) }));
+                }
+                if (skills.status === 'rejected') throw skills.reason;
+                return skills.value ?? unavailable;
               }
+              return { ok: true, result: { kind: 'admitted_facts', facts: {
+                kind: demand.kind, mcp: mcp.value?.result.facts, skills: skills.value?.result.facts,
+              } } };
             }
             if (demand.kind !== 'workspace_worker_preferences') return unavailable;
             const placement = trackedSession.launchPlacement;
