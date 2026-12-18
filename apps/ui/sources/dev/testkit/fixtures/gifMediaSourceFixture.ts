@@ -19,9 +19,9 @@ import { widgetInstalledPackage } from './pluginWidgetProjectionFixtures';
  * transport (the system boundary): every search or acquire the picker or a posted GIF makes is one call.
  */
 export function createGifMediaSourceFixture(
-  options: Readonly<{ displayName?: string; withSource?: boolean }> = {},
+  options: Readonly<{ pluginId?: string; displayName?: string; withSource?: boolean }> = {},
 ) {
-  const pluginId = 'acme.gifs';
+  const pluginId = options.pluginId ?? 'acme.gifs';
   const serverId = 'srv_gif_fixture';
   const machineId = 'gif-machine';
   const occurrenceId = 'gif-1';

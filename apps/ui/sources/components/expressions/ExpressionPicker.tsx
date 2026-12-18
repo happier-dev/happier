@@ -102,6 +102,8 @@ export type ExpressionPickerViewProps = ExpressionPickerProps &
 const EMOJI_COLUMNS = 8;
 const STICKER_COLUMNS = 4;
 const GIF_COLUMNS = 2;
+const GIF_SEARCH_REST_MS = 300;
+const IDLE_GIF_SEARCH = { kind: 'idle' } as const;
 const SEARCH_GROUP_LIMIT = 48;
 const NO_PACKS: readonly ExpressionInstalledPack[] = Object.freeze([]);
 
@@ -321,7 +323,7 @@ function readGifItems(
 
 /**
  * Searches the GIF source while `enabled`: never before consent, so no query and no image request leaves
- * the device until the person chooses. A new query aborts the previous request.
+ * the device until the person chooses. Searching waits for typing to settle. Trending loads immediately.
  */
 function useGifSearch(
   source: PluginMediaSource | null,
@@ -329,30 +331,33 @@ function useGifSearch(
   enabled: boolean,
   attempt: number,
 ): GifSearchState {
-  const [state, setState] = React.useState<GifSearchState>({ kind: 'idle' });
+  const [search, setSearch] = React.useState<Readonly<{ source: PluginMediaSource; state: GifSearchState }> | null>(null);
   React.useEffect(() => {
     if (!source || !enabled) return;
     const controller = new AbortController();
-    setState((previous) => ({
-      kind: 'loading',
-      items:
-        previous.kind === 'results' || previous.kind === 'loading'
-          ? previous.items
-          : [],
-    }));
-    void source.search({ query: query.trim() }, controller.signal).then(
+    setSearch(previous => {
+      const state = previous?.source === source ? previous.state : IDLE_GIF_SEARCH;
+      const items = state.kind === 'results' || state.kind === 'loading' ? state.items : [];
+      return { source, state: { kind: 'loading', items } };
+    });
+    const search = () => void source.search({ query }, controller.signal).then(
       (outcome) => {
         if (controller.signal.aborted) return;
         const items = outcome.ok ? readGifItems(outcome.result) : null;
-        setState(items ? { kind: 'results', items } : { kind: 'failed' });
+        setSearch({ source, state: items ? { kind: 'results', items } : { kind: 'failed' } });
       },
       () => {
-        if (!controller.signal.aborted) setState({ kind: 'failed' });
+        if (!controller.signal.aborted) setSearch({ source, state: { kind: 'failed' } });
       },
     );
-    return () => controller.abort();
+    const timer = query ? setTimeout(search, GIF_SEARCH_REST_MS) : undefined;
+    if (!query) search();
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
   }, [attempt, enabled, query, source]);
-  return state;
+  return enabled && search && search.source === source ? search.state : IDLE_GIF_SEARCH;
 }
 
 /** The picker with its live owners: the projected GIF source, the consent setting and the Store route. */
@@ -437,16 +442,19 @@ export function ExpressionPickerView(
   const skinTone = props.skinTone ?? 'default';
   const { recentsScope } = props;
   const recents = useExpressionRecents(recentsScope);
-  const [gifConsent, setGifConsent] = React.useState(false);
+  const [gifConsent, setGifConsent] = React.useState<string | null>(null);
   const [gifAttempt, setGifAttempt] = React.useState(0);
   const emojiPacks =
     offersAttachments || props.mode === 'react' ? packs : NO_PACKS;
   const gifsVisible = tab === 'gifs' && props.gifSource !== null;
+  const gifConsentTarget = props.gifSource
+    ? JSON.stringify([recentsScope?.serverId, recentsScope?.accountId, props.gifSource.id])
+    : null;
   const needsConsent =
-    gifsVisible && props.askBeforeLoadingExternalGifs && !gifConsent;
+    gifsVisible && props.askBeforeLoadingExternalGifs && gifConsent !== gifConsentTarget;
   const gifState = useGifSearch(
     props.gifSource,
-    query,
+    query.trim(),
     gifsVisible && !needsConsent,
     gifAttempt,
   );
@@ -765,13 +773,13 @@ export function ExpressionPickerView(
           action={{
             label: t('agentInput.expressions.loadOnce'),
               testID: 'expression-picker-gif-load-once',
-            onPress: () => setGifConsent(true),
+            onPress: () => setGifConsent(gifConsentTarget),
           }}
           secondaryAction={{
             label: t('agentInput.expressions.alwaysLoad'),
               testID: 'expression-picker-gif-always-load',
             onPress: () => {
-              setGifConsent(true);
+              setGifConsent(gifConsentTarget);
               props.onAlwaysLoadGifs();
             },
           }}

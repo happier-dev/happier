@@ -27,7 +27,6 @@ export function useExpressionMediaSourceContext(enabled = true): Readonly<{
   const readShell = useAppShellPluginUiProjectionReader();
   const facts = useAppShellPluginUiProjection((value) => ({
     serverId: value.serverId,
-    machineId: value.machineId,
     interactionEnabled: value.interactionEnabled,
     accountLifetime: value.accountLifetime,
     mediaSourcesById: enabled ? value.pluginUiProjection?.mediaSourcesById : undefined,
@@ -35,7 +34,6 @@ export function useExpressionMediaSourceContext(enabled = true): Readonly<{
   const currentUiContext = useOptionalCurrentUiContextReader();
   const {
     serverId,
-    machineId,
     interactionEnabled,
     accountLifetime,
     mediaSourcesById,
@@ -44,7 +42,13 @@ export function useExpressionMediaSourceContext(enabled = true): Readonly<{
   const shellContext = React.useMemo<PluginMediaSourceHostContext>(
     () => ({
       readProjection: () => readShell().pluginUiProjection,
-      scopedLaunchFacts: { serverId, machineId, interactionEnabled },
+      scopedLaunchFacts: {
+        serverId,
+        // Ambient Machine selection is a dispatch fallback for legacy bindings.
+        // It does not change the availability of the mounted media source.
+        get machineId() { return readShell().machineId; },
+        interactionEnabled,
+      },
       accountLifetime,
       scopeIsCurrent: accountLifetime
         ? () => accountLifetime.isCurrent()
@@ -54,7 +58,6 @@ export function useExpressionMediaSourceContext(enabled = true): Readonly<{
     [
       accountLifetime,
       interactionEnabled,
-      machineId,
       readCurrentUiContext,
       readShell,
       serverId,

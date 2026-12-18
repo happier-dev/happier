@@ -209,6 +209,91 @@ describe('ExpressionPicker', () => {
     ).not.toBeNull();
   });
 
+  it('retires the prior source results and asks before a replacement provider gets the query', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+    try {
+      const first = gifSource({ pluginId: 'acme.first-gifs', displayName: 'First GIFs' });
+      const replacement = gifSource({ pluginId: 'acme.other-gifs', displayName: 'Other GIFs' });
+      expect(first.source?.id).not.toBe(replacement.source?.id);
+      const onPick = vi.fn();
+      const render = (source: typeof first.source) => (
+        <ExpressionPickerView recentsScope={null} mode="compose" onPick={onPick} onClose={noop}
+          gifSource={source} askBeforeLoadingExternalGifs onAlwaysLoadGifs={noop}
+          onManagePacks={noop} initialTab="gifs" />
+      );
+      screen = await renderScreen(render(first.source));
+      await screen.pressByTestIdAsync('expression-picker-gif-load-once');
+      screen.changeTextByTestId('expression-picker-search', 'party');
+      await flushHookEffects({ runOnlyPendingTimers: true });
+      expect(screen.findByTestId('expression-gif-party-parrot')).not.toBeNull();
+
+      await screen.update(render(replacement.source));
+      const staleResult = screen.findByTestId('expression-gif-party-parrot') !== null;
+      await flushHookEffects({ runOnlyPendingTimers: true });
+      expect({
+        staleResult,
+        asksForReplacement: screen.findByTestId('expression-picker-gif-consent') !== null,
+        searchesWithoutConsent: replacement.execute.mock.calls.length,
+      }).toEqual({ staleResult: false, asksForReplacement: true, searchesWithoutConsent: 0 });
+      expect(onPick).not.toHaveBeenCalled();
+
+      await screen.pressByTestIdAsync('expression-picker-gif-load-once');
+      expect(screen.findByTestId('expression-gif-party-parrot')).toBeNull();
+      expect(replacement.execute).not.toHaveBeenCalled();
+      await flushHookEffects({ runOnlyPendingTimers: true });
+      expect(replacement.execute).toHaveBeenCalledExactlyOnceWith(expect.anything(), expect.objectContaining({
+        qualifiedActionId: 'acme.other-gifs/search', input: { kind: 'gif', query: 'party' },
+      }));
+      await screen.pressByTestIdAsync('expression-gif-party-parrot');
+      expect(onPick).toHaveBeenCalledWith(expect.objectContaining({ providerId: replacement.sourceId }), 'send');
+    } finally {
+      await screen?.unmount();
+      vi.useRealTimers();
+    }
+  });
+
+  it('searches once for the completed GIF query during a burst of typing', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+    try {
+      const { source, execute } = gifSource();
+      screen = await renderScreen(
+        <ExpressionPickerView
+          recentsScope={null}
+          mode="compose"
+          onPick={noop}
+          onClose={noop}
+          gifSource={source}
+          askBeforeLoadingExternalGifs={false}
+          onAlwaysLoadGifs={noop}
+          onManagePacks={noop}
+          initialTab="gifs"
+        />,
+      );
+      await flushHookEffects();
+      expect(execute.mock.calls.map(([, request]) => request.input)).toEqual([
+        { kind: 'gif', query: '' },
+      ]);
+      execute.mockClear();
+
+      const query = 'space cat';
+      for (let length = 1; length <= query.length; length++) {
+        screen.changeTextByTestId('expression-picker-search', query.slice(0, length));
+        await flushHookEffects();
+      }
+      const duringTyping = execute.mock.calls.length;
+      await flushHookEffects({ runOnlyPendingTimers: true });
+      expect({ duringTyping, searches: execute.mock.calls.map(([, request]) => request.input) }).toEqual({
+        duringTyping: 0,
+        searches: [{ kind: 'gif', query }],
+      });
+    } finally {
+      await screen?.unmount();
+      vi.useRealTimers();
+    }
+  });
+
   it('leads from the consent footer to the setting the person chose, without loading anything', async () => {
     const { source, execute } = gifSource();
     const openSettings = vi.fn();
