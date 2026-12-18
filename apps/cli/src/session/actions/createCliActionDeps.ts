@@ -1816,9 +1816,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
           const read = await deploymentStorage(actionId, address, context);
           if ('errorCode' in read) return read;
           const receipt = DeploymentReceiptGetResultV1Schema.parse(read);
-          if (!receipt.ok || projection === undefined && receipt.deployment.cancelRequestedAtMs === undefined
-            && (receipt.deployment.state === 'queued' || receipt.deployment.state === 'succeeded'
-              || receipt.deployment.state === 'running_unverified')) return receipt;
+          if (!receipt.ok) return receipt;
           if (projection === 'previewHead') {
             const { readDeploymentPreviewHeadForHost } = await import('@/deployments/readPreviewStatusForHost');
             return await readDeploymentPreviewHeadForHost(receipt, context, {

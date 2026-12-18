@@ -2563,9 +2563,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                     }
                     if (isActionExecuteFailure(result)) return result;
                     const detail = DeploymentReceiptGetResultV1Schema.parse(result);
-                    if (!detail.ok || projection === undefined && detail.deployment.cancelRequestedAtMs === undefined
-                        && (detail.deployment.state === 'queued' || detail.deployment.state === 'succeeded'
-                            || detail.deployment.state === 'running_unverified')) return detail;
+                    if (!detail.ok) return detail;
                     if (projection === 'previewHead') {
                         return await readDeploymentPreviewHeadForHost(detail, context, {
                             readEnvironment: environmentId => readDeploymentEnvironmentForHost({ environmentId, context },

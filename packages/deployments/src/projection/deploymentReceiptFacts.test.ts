@@ -172,6 +172,31 @@ describe('receipt facts', () => {
             .toEqual(['controller', undefined]);
     });
 
+    it.each(['queued', 'succeeded', 'running_unverified'] as const)(
+        'returns a default %s receipt even when private content cannot be opened', async state => {
+            const { deployment } = createDeploymentReceiptDetailV1();
+            deployment.state = state;
+            const response = { ok: true as const, deployment };
+            const address = { deploymentId: deployment.id };
+            const unavailable = { ok: false as const, errorCode: 'deployment_content_unavailable', error: 'deployment_content_unavailable' };
+            const open = async () => unavailable;
+
+            expect(await readDeploymentReceiptActionFactsV1(response,
+                { ...address, projection: 'investigation' }, open)).toEqual(unavailable);
+            expect(await readDeploymentReceiptActionFactsV1(response, address, open)).toEqual(response);
+        },
+    );
+
+    it('opens the default receipt when Stop has been requested', async () => {
+        const { deployment } = createDeploymentReceiptDetailV1();
+        deployment.state = 'running_unverified';
+        deployment.cancelRequestedAtMs = 2;
+        const unavailable = { ok: false as const, errorCode: 'deployment_content_unavailable', error: 'deployment_content_unavailable' };
+
+        expect(await readDeploymentReceiptActionFactsV1({ ok: true, deployment },
+            { deploymentId: deployment.id }, async () => unavailable)).toEqual(unavailable);
+    });
+
     it('only carries provider cancellation once the active deployment has an exact provider handle', async () => {
         const { DeploymentPlatformContentV1Schema } = await import('@happier-dev/deployments/contracts/v1');
         const deployment = createDeploymentReceiptDetailV1().deployment;

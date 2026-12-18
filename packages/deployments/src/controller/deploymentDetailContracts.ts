@@ -127,6 +127,8 @@ export async function readDeploymentReceiptActionFactsV1(
         && deployment.environmentId !== address.environmentId) {
         return { ok: false, errorCode: 'target_mismatch', error: 'target_mismatch' };
     }
+    if (address.projection === undefined && deployment.cancelRequestedAtMs === undefined
+        && (deployment.state === 'queued' || deployment.state === 'succeeded' || deployment.state === 'running_unverified')) return receipt;
     if (!hasDeploymentReceiptContentV1(deployment)) return receipt;
     const opened = await open(deployment);
     if ('errorCode' in opened) return opened;
