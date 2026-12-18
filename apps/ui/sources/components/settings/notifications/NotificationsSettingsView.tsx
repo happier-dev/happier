@@ -138,8 +138,6 @@ export const NotificationsSettingsView = React.memo(function NotificationsSettin
     const remoteAlerts = useRemoteAlertRegistrationStatus({
         enabled: followingEnabled,
         serverId: activeServer.serverId,
-        accountEnabled: settings.sessionRemoteAlertsEnabled,
-        policy: attentionPolicy,
         deviceEnabled: deviceRemoteAlertsEnabled,
         deviceOverrides: attentionDeviceOverrides,
     });

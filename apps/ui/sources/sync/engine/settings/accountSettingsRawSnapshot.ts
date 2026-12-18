@@ -5,7 +5,11 @@ import { accountSettingsScopeKeySuffix, type AccountSettingsScope } from '@/sync
 import { readAccountEncryptionObservationBinding } from '@/sync/http/accountEncryptionObservationBinding';
 import type { ServerFetch } from '@/sync/http/client';
 
-type RetainedRawSettings = Readonly<{ version: number; raw: Readonly<Record<string, unknown>> }>;
+type RetainedRawSettings = Readonly<{
+    version: number;
+    raw: Readonly<Record<string, unknown>>;
+    remoteAlertPolicyWriteSupported?: true;
+}>;
 type RetainedRawTransition = Readonly<{ fromVersion: number; toVersion: number; changedKeys: readonly string[] }>;
 type RetainedEntry = RetainedRawSettings & Readonly<{ headVerified: boolean; lastTransition?: RetainedRawTransition }>;
 
@@ -34,7 +38,7 @@ function diffTopLevelRawKeys(
 const retained = new Map<string, RetainedEntry>();
 
 export function retainAccountSettingsRawSnapshot(scope: AccountSettingsScope, version: number,
-    raw: Readonly<Record<string, unknown>> | null): void {
+    raw: Readonly<Record<string, unknown>> | null, remoteAlertPolicyWriteSupported?: true): void {
     const key = accountSettingsScopeKeySuffix(scope);
     const previous = retained.get(key);
     if (previous && previous.version > version) return;
@@ -47,7 +51,11 @@ export function retainAccountSettingsRawSnapshot(scope: AccountSettingsScope, ve
                 ? Object.freeze({ fromVersion: previous.version, toVersion: version, changedKeys: diffTopLevelRawKeys(previous.raw, nextRaw) })
                 : undefined
         : undefined;
-    retained.set(key, { version, raw: nextRaw, headVerified: true, ...(lastTransition ? { lastTransition } : {}) });
+    const writeSupport = remoteAlertPolicyWriteSupported ?? previous?.remoteAlertPolicyWriteSupported;
+    retained.set(key, { version, raw: nextRaw, headVerified: true,
+        ...(writeSupport ? { remoteAlertPolicyWriteSupported: writeSupport } : {}),
+        ...(lastTransition ? { lastTransition } : {}),
+    });
 }
 
 /** Exact top-level raw keys changed on an observed consecutive N-1 -> N transition; undefined across gaps. */
@@ -87,7 +95,7 @@ export async function readCurrentAccountSettingsRawSnapshot(scope: AccountSettin
         return admitted;
     }
     const baseline = await ports.readBaseline();
-    retainAccountSettingsRawSnapshot(scope, baseline.version, baseline.raw);
+    retainAccountSettingsRawSnapshot(scope, baseline.version, baseline.raw, baseline.remoteAlertPolicyWriteSupported);
     return baseline;
 }
 
@@ -105,9 +113,11 @@ export function readObservedAccountSettingsHeadVersion(scope: AccountSettingsSco
         ? admitted.version : null;
 }
 
-/** A socket gap can have missed a pushed write: the next read of each document checks the head once. */
+/** After a socket gap, recheck the document head and forget the last Home write-capability witness. */
 export function markAccountSettingsHeadUnverified(): void {
-    for (const [key, entry] of retained) retained.set(key, { ...entry, headVerified: false });
+    for (const [key, entry] of retained) {
+        retained.set(key, { ...entry, headVerified: false, remoteAlertPolicyWriteSupported: undefined });
+    }
 }
 
 /** A fresh head read matched this version, so the document is current again. */

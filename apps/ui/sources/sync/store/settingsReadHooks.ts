@@ -54,7 +54,12 @@ function subscribeSettingsProjection(
 }
 
 /** Explicit consumed keys route demand before projection; true opts dynamic callbacks into the whole snapshot. */
-export function useSettingsSelector<T>(selector: (settings: Settings) => T, keys: readonly string[] | true, sharedSubscription?: string): T {
+export function useSettingsSelector<T>(
+  selector: (settings: Settings) => T,
+  keys: readonly string[] | true,
+  sharedSubscription?: string,
+  isEqual: (previous: T, incoming: T) => boolean = shallow,
+): T {
   const stableKeys = useShallow((value: readonly string[] | true) => value)(keys);
   const source = React.useMemo(() => {
     const storage = getStorage();
@@ -93,7 +98,7 @@ export function useSettingsSelector<T>(selector: (settings: Settings) => T, keys
       ? Object.fromEntries(Object.entries(preview.account).map(([key, entry]) => [key, entry?.value])) : {};
     return selector(Object.keys(held).length ? { ...settings, ...held } : settings);
   }, [selector]);
-  return useStoreWithEqualityFn(source, select, shallow);
+  return useStoreWithEqualityFn(source, select, isEqual);
 }
 
 /** A consumed-key view, including opaque released plugin-owned Account carriers. */

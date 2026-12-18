@@ -655,8 +655,11 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
         version: number;
         remainingPendingSettings?: Partial<Settings>;
         remoteAlertPolicyStatus?: AccountSettingsBaselineContent['remoteAlertPolicyStatus'];
+        remoteAlertPolicyWriteSupported?: true;
     }): Settings {
-        if (settingsScope) retainAccountSettingsRawSnapshot(settingsScope, params.version, params.raw);
+        if (settingsScope) retainAccountSettingsRawSnapshot(
+            settingsScope, params.version, params.raw, params.remoteAlertPolicyWriteSupported,
+        );
         const parsedSettings = params.raw
             ? normalizeSettingsForLocalStorage({ raw: params.raw, mode: accountMode })
             : normalizeAccountSettingsForLocalStorage({
@@ -690,6 +693,7 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
                 raw: readback.raw,
                 version: readback.version,
                 remoteAlertPolicyStatus: readback.remoteAlertPolicyStatus,
+                remoteAlertPolicyWriteSupported: readback.remoteAlertPolicyWriteSupported,
                 remainingPendingSettings: {},
             });
             return Object.freeze({
@@ -849,7 +853,8 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
     const headBaseline: AccountSettingsWriteBaseline | undefined = retainedAtWitnessHead
         && retainedAtWitnessHead.version === writeMaterial.settingsVersion
         ? { api: 'v2', version: retainedAtWitnessHead.version, raw: { ...retainedAtWitnessHead.raw },
-            remoteAlertPolicyStatus: storage.getState().settingsRemoteAlertPolicyStatus ?? undefined }
+            remoteAlertPolicyStatus: storage.getState().settingsRemoteAlertPolicyStatus ?? undefined,
+            remoteAlertPolicyWriteSupported: retainedAtWitnessHead.remoteAlertPolicyWriteSupported }
         : undefined;
     const prefetchedBaseline = coldBaseline ?? headBaseline;
     const initialBaseline = await fetchAccountSettingsBaseline(admittedBaseline
@@ -882,6 +887,7 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
                     raw: baseline.raw,
                     version,
                     remoteAlertPolicyStatus: baseline.remoteAlertPolicyStatus,
+                    remoteAlertPolicyWriteSupported: baseline.remoteAlertPolicyWriteSupported,
                     remainingPendingSettings: {},
                 });
                 return Object.freeze({
@@ -970,6 +976,7 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
                     raw: baseline.raw,
                     version,
                     remoteAlertPolicyStatus: baseline.remoteAlertPolicyStatus,
+                    remoteAlertPolicyWriteSupported: baseline.remoteAlertPolicyWriteSupported,
                     remainingPendingSettings,
                 });
                 migratedThemes?.complete();
@@ -1029,7 +1036,8 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
             if (preparedCommitResult?.status === 'conflict') {
                 const current = await fetchAccountSettingsBaseline();
                 applyRawSettingsProjection({ raw: current.raw, version: current.version,
-                    remoteAlertPolicyStatus: current.remoteAlertPolicyStatus, remainingPendingSettings: {} });
+                    remoteAlertPolicyStatus: current.remoteAlertPolicyStatus,
+                    remoteAlertPolicyWriteSupported: current.remoteAlertPolicyWriteSupported, remainingPendingSettings: {} });
                 return Object.freeze({
                     status: 'conflict' as const,
                     currentSettingsVersion: current.version,
@@ -1050,6 +1058,7 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
                     raw: sealedRaw,
                     version: data.version,
                     remoteAlertPolicyStatus: data.remoteAlertPolicyStatus,
+                    remoteAlertPolicyWriteSupported: baseline.remoteAlertPolicyWriteSupported,
                     remainingPendingSettings,
                 });
                 migratedThemes?.complete();
@@ -1068,7 +1077,8 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
                 // version. Never replay the old opened control or its root claims.
                 const current = await fetchAccountSettingsBaseline();
                 applyRawSettingsProjection({ raw: current.raw, version: current.version,
-                    remoteAlertPolicyStatus: current.remoteAlertPolicyStatus, remainingPendingSettings: {} });
+                    remoteAlertPolicyStatus: current.remoteAlertPolicyStatus,
+                    remoteAlertPolicyWriteSupported: current.remoteAlertPolicyWriteSupported, remainingPendingSettings: {} });
                 return Object.freeze({ status: 'conflict', currentSettingsVersion: current.version });
             }
 
@@ -1079,6 +1089,7 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
                         raw: baseline.raw,
                         version: baseline.version,
                         remoteAlertPolicyStatus: baseline.remoteAlertPolicyStatus,
+                        remoteAlertPolicyWriteSupported: baseline.remoteAlertPolicyWriteSupported,
                         remainingPendingSettings: {},
                     });
                     return Object.freeze({ status: 'conflict', currentSettingsVersion: baseline.version });
@@ -1114,6 +1125,7 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
                         raw: baseline.raw,
                         version: baseline.version,
                         remoteAlertPolicyStatus: baseline.remoteAlertPolicyStatus,
+                        remoteAlertPolicyWriteSupported: baseline.remoteAlertPolicyWriteSupported,
                         remainingPendingSettings: {},
                     });
                     return Object.freeze({
@@ -1192,6 +1204,7 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
         raw: decryptedSettings,
         version: fetched.version,
         remoteAlertPolicyStatus: fetched.remoteAlertPolicyStatus,
+        remoteAlertPolicyWriteSupported: fetched.remoteAlertPolicyWriteSupported,
         remainingPendingSettings: pendingLatest,
     });
 

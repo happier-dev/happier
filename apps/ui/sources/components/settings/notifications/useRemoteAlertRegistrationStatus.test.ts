@@ -3,8 +3,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('socket.io-client', async (importOriginal) =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
-import { DEFAULT_ATTENTION_DELIVERY_POLICY_V1 } from '@happier-dev/protocol/account/settings/attentionDeliveryPolicy';
 import { deriveAccountRemoteAlertPolicyV1 } from '@happier-dev/protocol/account/settings/accountRemoteAlertPolicy';
+import { readAccountNotificationPreference, updateAccountNotificationPreference } from '@happier-dev/protocol/actions/settings/notificationPreferenceMutations';
 
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
@@ -13,10 +13,11 @@ import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarne
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { waitForNetworkResponseForTests } from '@/dev/testkit/mocks/runtimeFetch';
-import { getStorage, useSetting } from '@/sync/domains/state/storage';
+import { getStorage } from '@/sync/domains/state/storage';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
+import { markAccountSettingsHeadUnverified } from '@/sync/engine/settings/accountSettingsRawSnapshot';
 import { syncSettings } from '@/sync/engine/settings/syncSettings';
 import type { Socket } from 'socket.io-client';
 import { DEFAULT_ATTENTION_DEVICE_OVERRIDES_V1 } from '@/sync/domains/settings/attentionDeviceOverridesV1';
@@ -53,7 +54,7 @@ function accountSettingsResponse(init: RequestInit | undefined, version: number)
         const input = JSON.parse(String(init.body)) as { expectedVersion: number };
         return Response.json({ success: true, version: input.expectedVersion + 1 });
     }
-    return Response.json({ content: { t: 'plain', v: {} }, version });
+    return Response.json({ content: { t: 'plain', v: { sessionRemoteAlertsEnabled: true } }, version });
 }
 
 vi.mock('../../../../modules/happier-activity-notifications', () => ({
@@ -85,6 +86,7 @@ describe('remote alert registration status', () => {
         let policyVersion = version;
         let raw: Record<string, unknown> = { sessionRemoteAlertsEnabled: true, analyticsOptOut: false };
         let pushReads = 0;
+        let settingsReads = 0;
         const posts: ReturnType<typeof AccountSettingsV2UpdateRequestSchema.parse>[] = [];
         getStorage().getState().applySettingsForScope(scope, settingsParse(raw), version);
         setRuntimeFetch(async (input, init) => {
@@ -106,6 +108,7 @@ describe('remote alert registration status', () => {
                     } });
                 }
                 // Positive protocol support is carried by this existing baseline read.
+                settingsReads += 1;
                 return Response.json({ content: { t: 'plain', v: raw }, version }, {
                     headers: { 'x-happier-account-settings-protocols': 'remote-alert-policy-v1',
                         'x-happier-account-remote-alert-policy-status': deriveAccountRemoteAlertPolicyV1(raw) === null
@@ -126,15 +129,18 @@ describe('remote alert registration status', () => {
             settingsScope: scope, pendingSettings: {}, clearPendingSettings: () => {},
             requestContext: { scope, endpointUrl: home.serverUrl, request: account.request },
         }); });
+        expect(settingsReads).toBeGreaterThan(0);
         posts.length = 0;
         const hook = await renderHook(() => useRemoteAlertRegistrationStatus({ enabled: true, serverId: home.id,
-            accountEnabled: useSetting('sessionRemoteAlertsEnabled'), policy: useSetting('attentionDeliveryPolicyV1'),
             deviceEnabled: true, deviceOverrides: DEFAULT_ATTENTION_DEVICE_OVERRIDES_V1 }));
         try {
             await waitForHomeGovernance(() => expect(hook.getCurrent().registration).toMatchObject({ accountPolicy: 'current', refreshing: false }));
             pushReads = 0;
+            settingsReads = 0;
             readExpoPushTokenSpy.mockClear();
             await act(async () => { await account.mutateRawSettings(current => ({ ...current, analyticsOptOut: true })); });
+            expect(posts).toHaveLength(1);
+            expect(settingsReads).toBe(0);
             expect(pushReads).toBe(0);
             expect(readExpoPushTokenSpy).not.toHaveBeenCalled();
             expect(policyVersion).toBe(version);
@@ -157,15 +163,47 @@ describe('remote alert registration status', () => {
             expect(posts[2]?.remoteAlertPolicy).not.toBeNull();
             expect(getStorage().getState().settings.sessionRemoteAlertsEnabled).toBe(false);
 
-            // A predecessor/external writer may advance the document without republishing its
-            // remote policy. The real Settings baseline ingress must carry that authority change
-            // even though none of this consumer's policy preferences changed.
+            pushReads = 0;
+            readExpoPushTokenSpy.mockClear();
+            await act(async () => { await account.mutateRawSettings(current => ({ ...current,
+                machineOfflineAlertsV1: { machineIds: ['another-machine'] },
+            })); });
+            await waitForHomeGovernance(() => expect(hook.getCurrent().registration).toMatchObject({ accountPolicy: 'current', refreshing: false }));
+            expect(pushReads).toBe(1);
+            expect(readExpoPushTokenSpy).toHaveBeenCalledTimes(1);
+
+            pushReads = 0;
+            readExpoPushTokenSpy.mockClear();
+            const projection = deriveAccountRemoteAlertPolicyV1(raw);
+            const beforePrivacyWrite = version;
+            const encryptedOnly = readAccountNotificationPreference(settingsParse(raw).attentionDeliveryPolicyV1, 'encryptedContentOnly') !== true;
+            await act(async () => {
+                await account.mutateRawSettings(current => ({
+                    ...current,
+                    attentionDeliveryPolicyV1: updateAccountNotificationPreference(
+                        settingsParse(current).attentionDeliveryPolicyV1, 'encryptedContentOnly', encryptedOnly,
+                    ),
+                }));
+            });
+            expect(version).toBe(beforePrivacyWrite + 1);
+            expect(policyVersion).toBe(version);
+            expect(readAccountNotificationPreference(getStorage().getState().settings.attentionDeliveryPolicyV1, 'encryptedContentOnly')).toBe(encryptedOnly);
+            expect(deriveAccountRemoteAlertPolicyV1(raw)).toEqual(projection);
+            expect(pushReads).toBe(0);
+            expect(readExpoPushTokenSpy).not.toHaveBeenCalled();
+            expect(hook.getCurrent().registration).toMatchObject({ accountPolicy: 'current', refreshing: false });
+
+            // An external writer advanced Settings during a delivery gap without republishing
+            // remote policy. Exercise the Settings owner's catch-up after Sync records the gap.
+            markAccountSettingsHeadUnverified();
+            settingsReads = 0;
             raw = { ...raw, analyticsOptOut: false };
             version++;
             await act(async () => { await syncSettings({ credentials: account.credentials, encryption: null,
                 settingsScope: scope, pendingSettings: {}, clearPendingSettings: () => {},
                 requestContext: { scope, endpointUrl: home.serverUrl, request: account.request },
             }); });
+            expect(settingsReads).toBe(1);
             await waitForHomeGovernance(() => expect(hook.getCurrent().registration).toMatchObject({ accountPolicy: 'stale', refreshing: false }));
             // A delayed older server fact cannot restore currency after the canonical
             // Settings owner has accepted a newer revision.
@@ -206,7 +244,9 @@ describe('remote alert registration status', () => {
         const home = await restoreRemoteAlertHome('https://remote-alert-status.example', 'account-a', 7);
         const scope = { serverId: home.id, accountId: 'account-a' };
         getStorage().getState().activateProfileScope(scope);
-        getStorage().setState({ settingsScope: scope, settingsVersion: 7 });
+        getStorage().setState({
+            settingsScope: scope, settingsVersion: 7, settings: settingsParse({ sessionRemoteAlertsEnabled: true }),
+        });
         // Secure credential storage and HTTP are external boundaries. Scope, request and parsing stay real.
         let marked = true;
         const hosts: string[] = [];
@@ -225,8 +265,6 @@ describe('remote alert registration status', () => {
         const hook = await renderHook(() => useRemoteAlertRegistrationStatus({
             enabled: true,
             serverId: home.id,
-            accountEnabled: true,
-            policy: DEFAULT_ATTENTION_DELIVERY_POLICY_V1,
             deviceEnabled: true,
             deviceOverrides: DEFAULT_ATTENTION_DEVICE_OVERRIDES_V1,
         }));
@@ -251,8 +289,6 @@ describe('remote alert registration status', () => {
         const hook = await renderHook(() => useRemoteAlertRegistrationStatus({
             enabled: false,
             serverId: 'home-disabled',
-            accountEnabled: true,
-            policy: DEFAULT_ATTENTION_DELIVERY_POLICY_V1,
             deviceEnabled: true,
             deviceOverrides: DEFAULT_ATTENTION_DEVICE_OVERRIDES_V1,
         }));
@@ -268,7 +304,9 @@ describe('remote alert registration status', () => {
         const home = await restoreRemoteAlertHome('https://remote-alert-refresh.example', 'account-refresh', 8);
         const scope = { serverId: home.id, accountId: 'account-refresh' };
         getStorage().getState().activateProfileScope(scope);
-        getStorage().setState({ settingsScope: scope, settingsVersion: 8 });
+        getStorage().setState({
+            settingsScope: scope, settingsVersion: 8, settings: settingsParse({ sessionRemoteAlertsEnabled: true }),
+        });
         setRuntimeFetch(async (url, init) => {
             const target = new URL(url instanceof Request ? url.url : String(url));
             if (target.pathname === '/v1/auth/ping') return new Response('{}', { status: 200 });
@@ -286,8 +324,6 @@ describe('remote alert registration status', () => {
         const hook = await renderHook(() => useRemoteAlertRegistrationStatus({
             enabled: true,
             serverId: home.id,
-            accountEnabled: true,
-            policy: DEFAULT_ATTENTION_DELIVERY_POLICY_V1,
             deviceEnabled: true,
             deviceOverrides: DEFAULT_ATTENTION_DEVICE_OVERRIDES_V1,
         }));
@@ -316,7 +352,9 @@ describe('remote alert registration status', () => {
         const home = await restoreRemoteAlertHome('https://remote-alert-prepared.example', 'account-prepared', 9);
         const scope = { serverId: home.id, accountId: 'account-prepared' };
         getStorage().getState().activateProfileScope(scope);
-        getStorage().setState({ settingsScope: scope, settingsVersion: 9 });
+        getStorage().setState({
+            settingsScope: scope, settingsVersion: 9, settings: settingsParse({ sessionRemoteAlertsEnabled: true }),
+        });
         let projectionRequested = false;
         let releaseProjection!: () => void;
         const projectionReleased = new Promise<void>(resolve => { releaseProjection = resolve; });
@@ -338,8 +376,6 @@ describe('remote alert registration status', () => {
         const hook = await renderHook(() => useRemoteAlertRegistrationStatus({
             enabled: true,
             serverId: home.id,
-            accountEnabled: true,
-            policy: DEFAULT_ATTENTION_DELIVERY_POLICY_V1,
             deviceEnabled: true,
             deviceOverrides: DEFAULT_ATTENTION_DEVICE_OVERRIDES_V1,
         }));

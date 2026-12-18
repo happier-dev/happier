@@ -74,6 +74,7 @@ export function createAccountSettingsMutation(params: Readonly<{
                     raw: { ...retainedSnapshot.raw },
                     format: accountMode === 'plain' ? 'plain' as const : 'account_scoped_v1' as const,
                     remoteAlertPolicyStatus: storage.getState().settingsRemoteAlertPolicyStatus ?? undefined,
+                    remoteAlertPolicyWriteSupported: retainedSnapshot.remoteAlertPolicyWriteSupported,
                 }
                 : await readAccountSettingsBaseline({ request: mutationRequest, credentials: params.credentials, encryption, accountMode });
             assertMutationCurrent();

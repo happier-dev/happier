@@ -1,5 +1,4 @@
 import * as React from 'react';
-import type { AttentionDeliveryPolicyV1} from '@happier-dev/protocol/account/settings/attentionDeliveryPolicy';
 import type { PushTokensRemoteAlertProjectionV2 } from '@happier-dev/protocol/push/pushTokenRegistration';
 import { deriveAccountRemoteAlertPolicyV1 } from '@happier-dev/protocol/account/settings/accountRemoteAlertPolicy';
 
@@ -11,7 +10,8 @@ import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/ac
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type { AttentionDeviceOverridesV1 } from '@/sync/domains/settings/attentionDeviceOverridesV1';
-import { useStorage, useSetting } from '@/sync/domains/state/storage';
+import { useSettingsSelector, useStorage } from '@/sync/domains/state/storage';
+import { areSnapshotProjectionsEquivalent } from '@/sync/domains/state/structuralSharing';
 import { serverFetch } from '@/sync/http/client';
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
@@ -32,8 +32,6 @@ function readCurrentNativeCapabilities() {
 export function useRemoteAlertRegistrationStatus(input: Readonly<{
     enabled: boolean;
     serverId: string;
-    accountEnabled: boolean;
-    policy: AttentionDeliveryPolicyV1;
     deviceEnabled: boolean;
     deviceOverrides: AttentionDeviceOverridesV1;
 }>): Readonly<{ registration: RemoteAlertRegistrationStatus; refresh: () => void }> {
@@ -48,12 +46,9 @@ export function useRemoteAlertRegistrationStatus(input: Readonly<{
             && (status.pendingServerKeys === undefined || status.pendingServerKeys.some(key =>
                 key === 'sessionRemoteAlertsEnabled' || key === 'attentionDeliveryPolicyV1' || key === 'machineOfflineAlertsV1'));
     });
-    const machineOfflineAlerts = useSetting('machineOfflineAlertsV1');
-    const expectsPolicy = React.useMemo(() => deriveAccountRemoteAlertPolicyV1({
-        sessionRemoteAlertsEnabled: input.accountEnabled,
-        attentionDeliveryPolicyV1: input.policy,
-        machineOfflineAlertsV1: machineOfflineAlerts,
-    }) !== null, [input.accountEnabled, input.policy, machineOfflineAlerts]);
+    const effectivePolicy = useSettingsSelector(deriveAccountRemoteAlertPolicyV1, [
+        'sessionRemoteAlertsEnabled', 'attentionDeliveryPolicyV1', 'notificationsSettingsV1', 'machineOfflineAlertsV1',
+    ], undefined, areSnapshotProjectionsEquivalent);
     const [native, setNative] = React.useState(readCurrentNativeCapabilities);
     const [confirmed, setConfirmed] = React.useState<ConfirmedRegistration | null>(null);
     const [refreshing, setRefreshing] = React.useState(false);
@@ -109,10 +104,11 @@ export function useRemoteAlertRegistrationStatus(input: Readonly<{
     React.useEffect(() => {
         refresh();
         return () => requestRef.current?.abort();
-    }, [refresh, unmarkedSettingsVersion, input.accountEnabled, input.policy, machineOfflineAlerts, input.deviceEnabled, input.deviceOverrides]);
+    }, [refresh, unmarkedSettingsVersion, effectivePolicy, input.deviceEnabled, input.deviceOverrides]);
 
     const current = confirmed && areServerAccountScopesEqual(confirmed.scope, scope)
         && areServerProfileIdentifiersEquivalent(confirmed.scope.serverId, input.serverId) ? confirmed : null;
+    const expectsPolicy = effectivePolicy !== null;
     const pending = policySyncPending || Boolean(current && expectsPolicy !== ((policyStatus ?? current.policy.status) !== 'disabled'));
     const accountPolicy = !current ? (refreshing ? 'loading' : 'unavailable')
         : pending ? 'pending' : policyStatus ?? current.policy.status;
