@@ -1,4 +1,5 @@
-import { useWindowWidth } from '@/utils/platform/useWindowWidth';
+import { usePresentationWindowWidthAtLeast } from '@/utils/platform/useWindowWidth';
+import { VIEWPORT_CLASS_MIN_EDGE_BREAKPOINTS_PX } from '@/utils/platform/viewportClass';
 import { resolveHappierListMultiSelectionKeyboardIntent } from '@happier-dev/plugin-ui/presentation';
 import type { SessionRowCustomLayout } from '@happier-dev/protocol/account/settings/accountSettings';
 import {
@@ -612,8 +613,9 @@ export function useSessionListViewStateFromPaneState(
     );
     const renderPaneState = sessionListPaneState;
     const setSearchQuery = filterController.setSearchQuery;
-    const isTablet = useIsTablet();
-    const windowWidth = useWindowWidth();
+    const isTablet = useIsTablet(surfaceOwnership.dataActive);
+    const tabletMin = VIEWPORT_CLASS_MIN_EDGE_BREAKPOINTS_PX.tabletMin;
+    const atLeastTabletWidth = usePresentationWindowWidthAtLeast(tabletMin, surfaceOwnership.dataActive && Platform.OS === 'web');
     const sessionListLayoutChoice = useSessionListLayoutChoice();
     const sessionFolderViewModeV1 = 'tree' as const;
     const sessionTagsEnabled = useSetting('sessionTagsEnabled');
@@ -691,7 +693,7 @@ export function useSessionListViewStateFromPaneState(
         isTablet,
         platform: Platform.OS,
         uiFontScale,
-        windowWidth,
+        windowWidth: atLeastTabletWidth ? tabletMin : 0,
     };
     const densityViewState = resolveSessionListDensityViewState(sessionRowLayout, { ...densityGeometry, sidebar: isSidebar });
     const rowHeight = densityViewState.rowHeight;

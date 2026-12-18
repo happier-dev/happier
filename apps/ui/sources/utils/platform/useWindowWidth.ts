@@ -41,7 +41,7 @@ function readSelectedWindowValue<T>(select: () => T, _revision: number): T {
     return select();
 }
 
-function usePresentationWindowSelector<T>(select: () => T): T {
+function usePresentationWindowSelector<T>(select: () => T, enabled = true): T {
     const presentation = useLayoutPresentationSignal();
     const [revision, invalidate] = React.useReducer((current: number) => current + 1, 0);
     const value = readSelectedWindowValue(select, revision);
@@ -49,6 +49,7 @@ function usePresentationWindowSelector<T>(select: () => T): T {
     selectRef.current = select;
 
     React.useLayoutEffect(() => {
+        if (!enabled) return;
         const onChange = () => {
             if (!Object.is(selectRef.current(), value)) {
                 invalidate();
@@ -71,7 +72,7 @@ function usePresentationWindowSelector<T>(select: () => T): T {
             stopFollowing();
             subscription?.remove?.();
         };
-    }, [presentation, value]);
+    }, [enabled, presentation, value]);
 
     return value;
 }
@@ -87,11 +88,11 @@ export function usePresentationWindowFontScale(): number {
 }
 
 /** Presentation-gated boolean width threshold (0 listeners while hidden, 0 renders except when crossing `minWidthPx`). */
-export function usePresentationWindowWidthAtLeast(minWidthPx: number): boolean {
+export function usePresentationWindowWidthAtLeast(minWidthPx: number, enabled = true): boolean {
     const select = React.useCallback(() => {
         const window = Dimensions?.get?.('window');
         if (!window) return true;
         return window.width >= minWidthPx;
     }, [minWidthPx]);
-    return usePresentationWindowSelector(select);
+    return usePresentationWindowSelector(select, enabled);
 }

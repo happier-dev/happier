@@ -14,13 +14,14 @@ export { calculateDeviceDimensions, determineDeviceType, calculateHeaderHeight }
  * presentation fact arrives as a subscription, and showing re-reads the window once, rendering only when
  * the geometry changed while it was hidden.
  */
-export function usePresentationWindowDimensions() {
+export function usePresentationWindowDimensions(enabled = true) {
     const presentation = useLayoutPresentationSignal();
     const [, invalidate] = useReducer((revision: number) => revision + 1, 0);
     // Dimensions remains the authority, including the first render after a retained pane is revealed.
     const dimensions = Dimensions.get('window');
     const { width, height, scale, fontScale } = dimensions;
     useLayoutEffect(() => {
+        if (!enabled) return;
         const onChange = () => {
             const next = Dimensions.get('window');
             if (next.width !== width || next.height !== height || next.scale !== scale || next.fontScale !== fontScale) {
@@ -42,7 +43,7 @@ export function usePresentationWindowDimensions() {
         follow();
         const stopFollowing = presentation.subscribe(follow);
         return () => { stopFollowing(); subscription?.remove(); };
-    }, [presentation, width, height, scale, fontScale]);
+    }, [enabled, presentation, width, height, scale, fontScale]);
     return dimensions;
 }
 
@@ -69,8 +70,8 @@ export function getDeviceType(): 'phone' | 'tablet' {
 }
 
 // Hook to get device type (reactive to dimension changes)
-export function useDeviceType(): 'phone' | 'tablet' {
-    const { width, height } = usePresentationWindowDimensions();
+export function useDeviceType(enabled = true): 'phone' | 'tablet' {
+    const { width, height } = usePresentationWindowDimensions(enabled);
     const webMobileHost = isWebMobileHost();
     const fallbackDims = Dimensions.get('window');
     const fallbackWidth = (fallbackDims as any)?.width;
@@ -117,8 +118,8 @@ export function useDeviceType(): 'phone' | 'tablet' {
 }
 
 // Hook to detect if device is tablet
-export function useIsTablet(): boolean {
-    const deviceType = useDeviceType();
+export function useIsTablet(enabled = true): boolean {
+    const deviceType = useDeviceType(enabled);
     return deviceType === 'tablet';
 }
 

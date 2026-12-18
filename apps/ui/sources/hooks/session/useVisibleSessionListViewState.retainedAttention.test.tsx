@@ -4,6 +4,7 @@ import * as React from 'react';
 import 'fake-indexeddb/auto';
 import { createDeferred, createRenderCommitCounter, useRenderCommitCounter, renderScreen } from '@/dev/testkit';
 import { countStoreNotifications } from '@/dev/testkit/performance/counts';
+import { stubBrowserEventWindowForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 import { createSessionListSourceFixture } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import {
     ABSENT_SESSION_FOLLOW_FACTS_V1} from '@happier-dev/protocol/sessions/follow/accountFollow';
@@ -37,6 +38,12 @@ import { isMachineOnline } from '@/utils/sessions/machineUtils';
 import { publishMachineActivity } from '@/sync/domains/machines/machineActivity';
 import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 
+type TestViewportDimensions = { width: number; height: number; scale: number; fontScale: number };
+type TestViewportChange = { window: TestViewportDimensions; screen: TestViewportDimensions };
+const viewport = vi.hoisted(() => ({
+    current: { width: 800, height: 900, scale: 1, fontScale: 1 },
+    listeners: new Set<(event: TestViewportChange) => void>(),
+}));
 const route = vi.hoisted(() => ({ pathname: '/session/done' }));
 const mountedRowCost = vi.hoisted(() => ({
     os: 'web' as 'web' | 'ios',
@@ -68,7 +75,13 @@ vi.mock('react-native', async () => {
         }, [testID]);
         return ReactModule.createElement(boundary.Pressable, { ...props, ref });
     });
-    return { ...boundary, Pressable, Platform: { ...boundary.Platform, get OS() { return mountedRowCost.os; } } };
+    return { ...boundary, Pressable, Platform: { ...boundary.Platform, get OS() { return mountedRowCost.os; } }, Dimensions: {
+        get: () => viewport.current,
+        addEventListener(_type: string, listener: (event: TestViewportChange) => void) {
+            viewport.listeners.add(listener);
+            return { remove: () => { viewport.listeners.delete(listener); } };
+        },
+    } };
 });
 vi.mock('react-native-reanimated', async () => {
     const { createReanimatedModuleMock } = await import('@/dev/testkit/mocks/reanimated');
@@ -233,6 +246,59 @@ describe('visible session-list retained attention through real state', () => {
         projectManager.clear();
         mountedRowCost.os = 'web';
         mountedRowCost.counters.clear();
+    });
+
+    it('withdraws window resize work behind a cover and uses current row density on reveal', async () => {
+        const { VIEWPORT_CLASS_MIN_EDGE_BREAKPOINTS_PX } = await import('@/utils/platform/viewportClass');
+        const { SESSION_LIST_SURFACE_OWNER_SIDEBAR } = await import('@/components/sessions/shell/surface/sessionListSurfaceOwnership');
+        const { storage } = await import('@/sync/domains/state/storage');
+        const tabletMin = VIEWPORT_CLASS_MIN_EDGE_BREAKPOINTS_PX.tabletMin;
+        const resize = (width: number) => act(async () => {
+            viewport.current = { ...viewport.current, width };
+            const window = viewport.current;
+            for (const listener of [...viewport.listeners]) listener({ window, screen: window });
+        });
+        const original = viewport.current;
+        const counter = createRenderCommitCounter();
+        let rowHeight = 0;
+        function List({ dataActive }: Readonly<{ dataActive: boolean }>) {
+            useRenderCommitCounter(counter);
+            const view = useSessionListViewState('all', { pathname: '/',
+                surfaceOwnership: { ownerKey: SESSION_LIST_SURFACE_OWNER_SIDEBAR, visible: dataActive, interactive: dataActive, dataActive } });
+            rowHeight = view.rowHeight;
+            return null;
+        }
+        const pane = (dataActive: boolean) => <InjectedAuthProvider credentials={account!.credentials}>
+            <InboxSummaryProvider><AppPaneProvider><CommandPaletteProvider>
+                <List dataActive={dataActive} />
+            </CommandPaletteProvider></AppPaneProvider></InboxSummaryProvider>
+        </InjectedAuthProvider>;
+        snapshotResponse.resolve();
+        storage.getState().applySettingsLocal({
+            collectionDisplayPreferencesV1: { sessionWork: { rowLayout: { preset: 'compact' } } },
+        });
+        await prepareDraftCollection();
+        await resize(tabletMin + 30);
+        stubBrowserEventWindowForTests('http://localhost/');
+        const screen = await renderScreen(pane(true));
+        try {
+            await flushHookEffects({ cycles: 4, turns: 3 });
+            const wideRowHeight = rowHeight;
+            expect(wideRowHeight).toBeGreaterThan(0);
+            await screen.update(pane(false));
+            await flushHookEffects({ cycles: 4, turns: 3 });
+            counter.reset();
+            for (const width of [tabletMin + 29, tabletMin + 28, tabletMin - 1]) await resize(width);
+            expect.soft(counter.read().commits).toBe(0);
+            await screen.update(pane(true));
+            await flushHookEffects();
+            expect(rowHeight).toBeGreaterThan(wideRowHeight);
+            await resize(tabletMin + 30);
+            expect(rowHeight).toBe(wideRowHeight);
+        } finally {
+            await screen.unmount();
+            viewport.current = original;
+        }
     });
 
     it('routes value-list demand through the real retained selector without reading transport or changing ordinary membership', async () => {
