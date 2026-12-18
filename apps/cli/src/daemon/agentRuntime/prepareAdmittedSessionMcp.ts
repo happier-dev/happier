@@ -60,9 +60,14 @@ export async function prepareAdmittedSessionMcp(input: Parameters<typeof readAdm
   if (!input.admittedSource && !await bootstrap.ensureAccountSettingsCurrent(input.signal)) return null;
   const operationContext = bootstrap.savedSecretOperationContext;
   const serverBinding = { serverId: bootstrap.attribution.serverId, serverUrl: bootstrap.serverHttpBaseUrl };
-  const catalog = await createCliMcpServerStoreForOperation({
-    operationContext, serverId: serverBinding.serverId, signal: input.signal,
-  }).readCatalogForOperation();
+  const readCurrentMcpCatalog = (signal: AbortSignal) => {
+    const cached = operationContext.readSnapshot()?.mcpServerCatalog;
+    const revision = bootstrap.readLaunchCatalogRevisions?.().mcp;
+    if (revision !== undefined && cached?.status === 'ready' && cached.revision === revision) return cached;
+    return createCliMcpServerStoreForOperation({ operationContext, serverId: serverBinding.serverId, signal })
+      .readCatalogForOperation();
+  };
+  const catalog = await readCurrentMcpCatalog(input.signal);
   const snapshot = operationContext.readSnapshot();
   const publishedCatalog = snapshot?.mcpServerCatalog;
   if (!snapshot || !publishedCatalog || publishedCatalog.status !== catalog.status
@@ -115,11 +120,7 @@ export async function prepareAdmittedSessionMcp(input: Parameters<typeof readAdm
       const request = PreparedApprovalRequestSchema.safeParse(rawRequest);
       if (!identities || !Object.hasOwn(identities, source) || !request.success
         || !await input.authorizeTurn(request.data.turn, signal)) return null;
-      const cached = operationContext.readSnapshot()?.mcpServerCatalog;
-      const revision = bootstrap.readLaunchCatalogRevisions?.().mcp;
-      const current = revision !== undefined && cached?.status === 'ready' && cached.revision === revision
-        ? cached : await createCliMcpServerStoreForOperation({ operationContext, serverId: serverBinding.serverId, signal })
-          .readCatalogForOperation();
+      const current = await readCurrentMcpCatalog(signal);
       return projectMcpToolApprovalSettings(current, { [source]: identities[source]! }, request.data.toolName);
     },
     async authorizePreparedRelay(request, signal) {

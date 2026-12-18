@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { createServer } from 'node:http';
 import { onTestFailed, vi } from 'vitest';
 import axios from 'axios';
+import { ChangesResponseSchema, type ChangesResponse } from '@happier-dev/protocol/changes';
 import { DEFAULT_SESSION_AUTO_FOLLOW_PREFERENCES_V1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import { SESSION_FOLLOW_HTTP_PATHS_V1, SessionAutoFollowPreferencesResponseSchema } from '@happier-dev/protocol/sessions/follow/api';
 import { createSessionRunReportPolicyReader } from '@/api/sessionFollowCreationPreferences';
@@ -117,6 +118,7 @@ export type AttachedManagedRunFixture = Readonly<{
   capabilityCleanupFilesystem: Readonly<{ refuse(): void; restore(): void; readBlockedPaths(): string[] }>;
   resolveRunReportPolicy: ReturnType<typeof createSessionRunReportPolicyReader>;
   requester: RequesterSessionRuntimeContext | null;
+  hintRequesterAccountChange(cursor: number): Promise<void>;
   sourceDiagnostics: { stage: string; error: string | null };
   withdrawRequesterAdmission(): void;
   cleanup(): Promise<void>;
@@ -130,6 +132,7 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
   resolveRunAuthority?(request: SessionExecutionRunBrokerAuthorityRequestV1, signal?: AbortSignal): SessionExecutionRunBrokerAuthorityResponseV1 | Promise<SessionExecutionRunBrokerAuthorityResponseV1>;
   requesterAccountId?: string;
   onEnsureRequesterSettingsCurrent?(): void;
+  requesterChanges?: (after: number) => ChangesResponse;
   sessionSkills?: Parameters<typeof createManagedRunLaunchFixture>[0]['sessionSkills'];
   /** An E2EE requester Account on another person's Machine; its Settings are withheld from this installation. */
   requesterEncryption?: 'e2ee';
@@ -285,9 +288,11 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
         credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', configurationRevision: null };
       const catalog = providerConnectionsCatalog ?? fixture.snapshot.providerConnectionsCatalog;
       const home = vi.spyOn(axios, 'get').mockImplementation(async (url: string, config) => {
-        if (new URL(url).origin !== 'https://home.test') throw new Error('Unexpected requester Home');
+        const { origin, pathname: path, searchParams } = new URL(url);
+        if (origin !== 'https://home.test') throw new Error('Unexpected requester Home');
         if (config?.headers?.Authorization !== `Bearer ${issuedToken}`) throw new Error('Wrong requester credential');
-        const path = new URL(url).pathname;
+        if (path === '/v2/changes' && input.requesterChanges) return { status: 200,
+          data: ChangesResponseSchema.parse(input.requesterChanges(Number(searchParams.get('after')))) };
         if (path === SESSION_FOLLOW_HTTP_PATHS_V1.preferences) return { status: 200,
           data: SessionAutoFollowPreferencesResponseSchema.parse({ ...DEFAULT_SESSION_AUTO_FOLLOW_PREFERENCES_V1,
             runReportPolicy: { preset: 'important' } }) };
@@ -406,7 +411,12 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
       resolveRunReportPolicy: createSessionRunReportPolicyReader({ serverId: 'home', serverHttpBaseUrl: 'https://home.test',
         accountId: requester?.bootstrap.attribution.accountId ?? 'account', readCredentials: async () => requester?.bootstrap.credentials ?? null,
         isCurrent: async () => await requester?.isCurrent() ?? false }),
-      requester, sourceDiagnostics, withdrawRequesterAdmission: () => { machineAdmissionCurrent = false; }, cleanup };
+      requester, sourceDiagnostics,
+      hintRequesterAccountChange: async cursor => {
+        if (!requesterChannel) throw new Error('Requester fixture has no Home channel');
+        await requesterChannel.hintAccountChange(cursor);
+      },
+      withdrawRequesterAdmission: () => { machineAdmissionCurrent = false; }, cleanup };
   } catch (error) { await cleanup(); throw error; }
 }
 
