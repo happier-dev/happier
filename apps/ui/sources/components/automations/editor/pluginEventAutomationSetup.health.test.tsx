@@ -1175,7 +1175,7 @@ it.each([
                 return <ServiceCheckDetail nowMs={Date.now()} row={{ kind: 'configuredCheck', key: automationId,
                     scope, automationId, triggerId, native,
                     definitionFacts: { kind: 'available', observerMachineId: machineId, checks: [{ checkId: 'saved', name: 'Readiness',
-                        targetLabel: originalAddress, periodMs: 60_000, domainId: null, keyFlow: null }] },
+                        targetLabel: originalAddress, titleTarget: null, periodMs: 60_000, domainId: null, keyFlow: null }] },
                     lastResults: { kind: 'available', checks: [] },
                 }} />;
             }
