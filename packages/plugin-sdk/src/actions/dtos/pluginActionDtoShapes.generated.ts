@@ -4500,16 +4500,6 @@ export type ActionDtoShape_1277cce416dc99d7 = [
 export type ActionDtoShape_127a88228b5c175c = [
     (ActionDtoShape_f579588e183db742)[] | undefined
 ][0];
-export type ActionDtoShape_128237f00cf05a62 = [
-    {
-        targetLinkId: string;
-        targetLinkRevision: number;
-        detached: boolean;
-        ok: true;
-        environmentId: string;
-        revision: number;
-    }
-][0];
 export type ActionDtoShape_128340f3b41c4534 = [
     {
         sizeDeclaration: ActionDtoShape_48daa8eb28f950d8;
@@ -4635,6 +4625,17 @@ export type ActionDtoShape_130fd80c4c7e6a84 = [
         v: 1;
         kind: 'provider_accepted';
         content: ActionDtoShape_541ef4d8812de61f;
+    }
+][0];
+export type ActionDtoShape_131840755790654f = [
+    {
+        targetLinkId: string;
+        targetLinkRevision: number;
+        detached: boolean;
+        ok: true;
+        environmentId: string;
+        revision: number;
+        pendingBrokerGrantCloses?: ActionDtoShape_850f01f26460d71e;
     }
 ][0];
 export type ActionDtoShape_131a40b022d757ff = [
@@ -9616,6 +9617,17 @@ export type ActionDtoShape_26ef42ab79d23a0c = [
         sourceIndex: number;
         itemIndex: number;
         plan: ActionDtoShape_108fd28ebad6ca74;
+    }
+][0];
+export type ActionDtoShape_26f576ff2d76e366 = [
+    {
+        operation: 'grant.close';
+        projectSourceId: string;
+        environmentId: string;
+        targetLinkId: string;
+        homeId: string;
+        accountId: string;
+        resourceId: string;
     }
 ][0];
 export type ActionDtoShape_27003f8342a284ff = [
@@ -31516,6 +31528,9 @@ export type ActionDtoShape_850685b7139f4735 = [
         rationale: string;
         changeRefs: string[];
     }
+][0];
+export type ActionDtoShape_850f01f26460d71e = [
+    undefined | ActionDtoShape_26f576ff2d76e366[]
 ][0];
 export type ActionDtoShape_85126ac044f4bf67 = [
     ActionDtoShape_9fa2cd504882d9f5 | ActionDtoShape_fa9c700bd7a7acab
