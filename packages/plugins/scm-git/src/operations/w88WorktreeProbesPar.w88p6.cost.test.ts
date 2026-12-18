@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { runWithBackendRuntimeServices } from '@happier-dev/plugin-sdk/scm/backend';
-import { runWithGitScmCommandRunner } from '../testkit/scmRuntime.test-support.js';
+import { createRealGitScmBackendRuntimeServices, runWithGitScmCommandRunner } from '../testkit/scmRuntime.test-support.js';
 import { createGitBackend } from '../backend.js';
 import { readRepositoryFileSystem } from '../repositoryFileSystem.js';
 import { materializeGitWorkspaceCheckoutAtPath } from './materializeGitWorkspaceCheckout.js';
@@ -18,7 +18,7 @@ afterEach(async () => {
 });
 
 describe('SCM-Git worktree probe concurrency cost contract (W88-P6 W8)', () => {
-  it('checks candidate base refs concurrently when proving patch-id merge status', async () => {
+  it('tests each distinct remote tip once without overlapping remote-tip probes', async () => {
     const root = await mkdtemp(join(tmpdir(), 'w88-scm-git-arch-'));
     roots.push(root);
     const remote = join(root, 'remote.git');
@@ -34,12 +34,15 @@ describe('SCM-Git worktree probe concurrency cost contract (W88-P6 W8)', () => {
     git(repo, 'commit', '-m', 'init');
     git(repo, 'remote', 'add', 'origin', `file://${remote}`);
     git(repo, 'push', '-u', 'origin', 'main');
-    for (let i = 0; i < 6; i += 1) {
+    const distinctTips = 7; // Main plus the six independently authored remote tips.
+    for (let i = 0; i < distinctTips - 1; i += 1) {
       git(repo, 'checkout', '-b', `branch-${i}`, 'main');
       await writeFile(join(repo, `f-${i}`), `data-${i}`);
       git(repo, 'add', '.');
       git(repo, 'commit', '-m', `b-${i}`);
       git(repo, 'push', 'origin', `branch-${i}`);
+      git(repo, 'update-ref', `refs/remotes/origin/alias-${i}-first`, 'HEAD');
+      git(repo, 'update-ref', `refs/remotes/origin/alias-${i}-second`, 'HEAD');
     }
     git(repo, 'checkout', 'main');
     git(repo, 'worktree', 'add', '-b', 'session-local', wtPath, 'main');
@@ -49,32 +52,22 @@ describe('SCM-Git worktree probe concurrency cost contract (W88-P6 W8)', () => {
     git(wtPath, 'commit', '-m', 'local only');
     git(repo, 'remote', 'set-url', 'origin', 'https://github.com/acme/repo.git');
 
+    let startedPatchChecks = 0;
     let inFlightPatchCheck = 0;
     let maxInFlightPatchCheck = 0;
 
+    const real = createRealGitScmBackendRuntimeServices();
     const result = await runWithGitScmCommandRunner(async (input) => {
-      // Remove origin/HEAD so fallback enumerates all refs/remotes/origin/*
-      if (input.args[0] === 'for-each-ref' && input.args.includes('refs/remotes/*/HEAD')) {
-        return { success: true, stdout: '', stderr: '', exitCode: 0 };
-      }
-      const isPatchProbe = input.args[0] === 'rev-list' || input.args[0] === 'cherry' || input.args[0] === 'diff';
-      if (isPatchProbe) {
-        inFlightPatchCheck += 1;
-        maxInFlightPatchCheck = Math.max(maxInFlightPatchCheck, inFlightPatchCheck);
-        await delay(20);
-        inFlightPatchCheck -= 1;
-      }
+      if ('stdoutConsumer' in input) return await real.runCommandStreaming!(input);
+      if (input.args[0] !== 'cherry') return await real.runCommand(input);
+      startedPatchChecks += 1;
+      inFlightPatchCheck += 1;
+      maxInFlightPatchCheck = Math.max(maxInFlightPatchCheck, inFlightPatchCheck);
       try {
-        const stdout = execFileSync(input.command, input.args, {
-          cwd: input.cwd,
-          input: input.stdin,
-          encoding: 'utf8',
-          stdio: ['pipe', 'pipe', 'pipe'],
-        });
-        return { success: true, stdout, stderr: '', exitCode: 0 };
-      } catch (error) {
-        const e = error as { status?: number; stdout?: string; stderr?: string };
-        return { success: false, stdout: e.stdout ?? '', stderr: e.stderr ?? '', exitCode: e.status ?? 1 };
+        await delay(20);
+        return await real.runCommand(input);
+      } finally {
+        inFlightPatchCheck -= 1;
       }
     }, () => createGitBackend().worktreeRemoveArchivedClean!({
       context: {
@@ -91,7 +84,10 @@ describe('SCM-Git worktree probe concurrency cost contract (W88-P6 W8)', () => {
     }));
 
     expect(result).toEqual({ status: 'retained', reason: 'unpublished_commits' });
-    expect(maxInFlightPatchCheck).toBeGreaterThanOrEqual(4);
+    expect({ startedPatchChecks, maxInFlightPatchCheck }).toEqual({
+      startedPatchChecks: distinctTips,
+      maxInFlightPatchCheck: 1,
+    });
   });
 
   it('probes registered worktree paths concurrently in materializeGitWorkspaceCheckoutAtPath', async () => {

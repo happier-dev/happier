@@ -77,47 +77,36 @@ export async function gitWorktreeRemoveArchivedClean(input: Readonly<{
           const defaultRemoteRef = remoteHeads.success
             ? resolveGitDefaultRef({ remoteHeadRefsOutput: remoteHeads.stdout, remotes: [], upstreamRef: null })
             : null;
-          const candidateBaseRefs: string[] = [];
+          let candidateBaseRefs: string[];
           if (defaultRemoteRef) {
-            candidateBaseRefs.push(`refs/remotes/${defaultRemoteRef}`);
+            candidateBaseRefs = [`refs/remotes/${defaultRemoteRef}`];
           } else {
-            const originRefs = await command(path, ['for-each-ref', '--format=%(refname)', 'refs/remotes/origin']);
+            const originRefs = await command(path, ['for-each-ref', '--format=%(objectname)%09%(refname)', 'refs/remotes/origin']);
+            const tips = new Set<string>();
             if (originRefs.success && !originRefs.outputLimitExceeded) {
-              for (const ref of originRefs.stdout.split(/\r?\n/u).map((line) => line.trim()).filter(Boolean)) {
-                if (!ref.endsWith('/HEAD')) candidateBaseRefs.push(ref);
+              for (const row of originRefs.stdout.trim().split(/\r?\n/u)) {
+                const [tip, ref] = row.split('\t');
+                if (tip && ref && !ref.endsWith('/HEAD')) tips.add(tip);
               }
             }
+            candidateBaseRefs = [...tips];
           }
           let mergedByPatchId = false;
-          if (candidateBaseRefs.length === 1) {
-            const patchIdResult = await detectPatchIdMergedInBase({ cwd: path, baseRef: candidateBaseRefs[0]!, signal });
-            mergedByPatchId = patchIdResult.mergedByPatchId;
-          } else if (candidateBaseRefs.length > 1) {
-            const matchController = new AbortController();
-            const probeSignal = signal ? AbortSignal.any([signal, matchController.signal]) : matchController.signal;
-            const outcomes = await Promise.allSettled(
-              candidateBaseRefs.map(async (baseRef) => {
-                const patchIdResult = await detectPatchIdMergedInBase({ cwd: path, baseRef, signal: probeSignal });
-                if (patchIdResult.mergedByPatchId) {
-                  matchController.abort();
-                  return true;
-                }
-                return false;
-              }),
-            );
-            for (const outcome of outcomes) {
-              if (outcome.status === 'fulfilled' && outcome.value) {
+          let rejectedProbe = false;
+          // Each distinct tip is one proof candidate. Exit as soon as one proves publication.
+          for (const baseRef of candidateBaseRefs) {
+            signal?.throwIfAborted();
+            try {
+              const result = await detectPatchIdMergedInBase({ cwd: path, baseRef, signal });
+              if (result.mergedByPatchId) {
                 mergedByPatchId = true;
                 break;
               }
-            }
-            if (!mergedByPatchId) {
-              for (const outcome of outcomes) {
-                if (outcome.status === 'rejected') throw outcome.reason;
-              }
+            } catch {
+              rejectedProbe = true;
             }
           }
-          if (!mergedByPatchId) return retained('unpublished_commits');
+          if (!mergedByPatchId) return rejectedProbe ? unavailable : retained('unpublished_commits');
         }
         verifiedHeadOid = headOid;
         return null;

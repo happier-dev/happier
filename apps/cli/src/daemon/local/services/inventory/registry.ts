@@ -275,6 +275,15 @@ export function createLocalServiceInventoryRegistry(
                     materialBackgroundProgram(item),
                     materialBackgroundProgram(nextBg[index]!),
                 ));
+            let backgroundPrograms = previousBg;
+            if (bgChanged) {
+                const previousProgramsById = new Map(previousBg.map(program => [program.id, program]));
+                backgroundPrograms = nextBg.map(program => {
+                    const previous = previousProgramsById.get(program.id);
+                    return previous && isDeepStrictEqual(materialBackgroundProgram(previous), materialBackgroundProgram(program))
+                        ? previous : program;
+                });
+            }
             const previousFailures = snapshot.recordedProgramFailures ?? [];
             const { recordedProgramFailures, ...nextFacts } = nextSnapshot;
             const nextFailures = recordedProgramFailures ?? [];
@@ -286,7 +295,7 @@ export function createLocalServiceInventoryRegistry(
                 ...nextFacts,
                 generatedAt: changed ? Math.max(nextSnapshot.generatedAt, snapshot.generatedAt + 1) : snapshot.generatedAt,
                 entries,
-                ...(nextBg.length > 0 ? { backgroundPrograms: bgChanged ? nextBg : previousBg } : {}),
+                ...(backgroundPrograms.length > 0 ? { backgroundPrograms } : {}),
                 ...(nextFailures.length > 0 ? { recordedProgramFailures: failuresChanged ? nextFailures : previousFailures } : {}),
                 ...(snapshot.previewChangedAt !== undefined ? { previewChangedAt: snapshot.previewChangedAt } : {}),
             };
