@@ -272,11 +272,14 @@ export function WebServerOverrideGate({ children, serverUrlOverride }: Readonly<
     serverUrlOverride?: string | null;
 }>): React.ReactElement | null {
     const onContentLayout = useDesktopMainWindowContentReady();
-    const { refreshFromActiveServer: refreshAuth } = useAuth();
+    const { isAuthenticated, refreshFromActiveServer: refreshAuth } = useAuth();
     const activeServerSnapshot = useActiveServerSnapshot();
-    const bootstrappedServerUrlRef = React.useRef(activeServerSnapshot.serverUrl ?? null);
+    const [bootstrappedHome] = React.useState(() => ({
+        bootstrappedServerUrl: activeServerSnapshot.serverUrl,
+        bootstrappedAuthenticated: isAuthenticated,
+    }));
     const [isApplyingWebServerOverride, setIsApplyingWebServerOverride] = React.useState(() =>
-        resolveWebServerUrlOverrideAction({ bootstrappedServerUrl: bootstrappedServerUrlRef.current, serverUrlOverride }).kind === 'switch_server',
+        resolveWebServerUrlOverrideAction({ ...bootstrappedHome, serverUrlOverride }).kind === 'switch_server',
     );
     const webServerOverrideHandledRef = React.useRef(false);
     const [draftHref, setDraftHref] = React.useState<string | null>(null);
@@ -293,8 +296,7 @@ export function WebServerOverrideGate({ children, serverUrlOverride }: Readonly<
     React.useEffect(() => {
         if (webServerOverrideHandledRef.current) return;
         const overrideAction = resolveWebServerUrlOverrideAction({
-            bootstrappedServerUrl:
-                bootstrappedServerUrlRef.current,
+            ...bootstrappedHome,
             serverUrlOverride,
         });
         if (overrideAction.kind === 'none') {
@@ -416,7 +418,7 @@ export function WebServerOverrideGate({ children, serverUrlOverride }: Readonly<
             }
         })(), { tag: 'WebServerOverrideGate' });
         return () => { cancelled = true; controller.abort(); };
-    }, [refreshAuth, serverUrlOverride]);
+    }, [bootstrappedHome, refreshAuth, serverUrlOverride]);
 
     if (isApplyingWebServerOverride && unreachableHome) {
         return <HomeUnreachablePane presentation="screen" home={unreachableHome.home} retrying={unreachableHome.retrying}

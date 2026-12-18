@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+// @vitest-environment-options {"url":"https://issued-link-home.example.test/"}
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -6,7 +7,7 @@ import { renderScreen } from '@/dev/testkit';
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { installLocalStorageMock, installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { createSignInServiceFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
-import { initializeTerminalRouteRuntimeForTests } from '@/__tests__/routes/(app)/terminal/terminalRouteTestHelpers';
+import { initializeAuthRouteRuntimeForTests } from '@/dev/testkit/harness/authRouteRuntimeHarness';
 
 installTokenStorageWebPlatformMocks();
 vi.mock('expo-constants', async (importOriginal) => {
@@ -57,7 +58,7 @@ vi.mock('@/utils/system/runtimeFetch', async (importOriginal) => ({
 }));
 
 // Warm the real graph during collection; individual cases still reset domain state.
-await initializeTerminalRouteRuntimeForTests();
+await initializeAuthRouteRuntimeForTests();
 await import('./RootLayoutRedirectGate');
 
 describe('supplied Home admission before shell mount', () => {
@@ -190,6 +191,93 @@ describe('supplied Home admission before shell mount', () => {
             expect(new URL(location.href).hash).toBe(`#k=${secret}`);
             expect(new URL(location.href).searchParams.has('server')).toBe(false);
         } finally { await screen.unmount(); }
+    });
+
+    it('opens a native-issued link on the signed-in Home through the browser route', async () => {
+        const { createArtifactPublicLinkActionsV1 } = await import('@happier-dev/protocol/actions');
+        const { ArtifactActionOutputSchemasV1 } = await import('@happier-dev/protocol/artifacts/artifactActionsV1');
+        const { encodePlainArtifactStoredContent } = await import('@happier-dev/protocol/storage/artifactStoredContent');
+        const { createPlainArtifactHomeFixture } = await import('@/dev/testkit/harness/artifactStoreBoundary');
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const { getActiveServerUrl } = await import('@/sync/domains/server/serverProfiles');
+        const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+        const { RootLayoutRedirectGate, WebServerOverrideGate } = await import('./RootLayoutRedirectGate');
+        const { WorkspaceRouteBody } = await import('@/app/(app)/share/artifact/[lookupId]');
+        const { createWorkspaceBrowserTransport, installWorkspaceBrowserHistory } = await import('@/components/appShell/workspace/workspaceBrowserTransport');
+        const { setAdmittedWorkspaceEntryHref } = await import('@/components/appShell/workspace/workspaceBrowserHistory');
+        const transportFetch = await vi.importActual<typeof import('@/utils/system/runtimeFetch')>('@/utils/system/runtimeFetch');
+        runtimeFetch.mockImplementation((input, init) => transportFetch.runtimeFetch(input as RequestInfo | URL, init as RequestInit));
+
+        const address = window.location.origin;
+        const artifactId = 'issued-document';
+        const accountId = 'link-recipient';
+        const create = createArtifactPublicLinkActionsV1({
+            shareableServerUrl: address,
+            read: async () => ({ artifactId, access: 'owner', header: {}, encryptionMode: 'plain', dataKey: null }),
+            randomBytes: length => new Uint8Array(length).fill(2),
+            request: async () => ({ viewerOrigin: window.location.origin, publicShare: {
+                id: 'issued-link', subject: { kind: 'artifact', id: artifactId }, audience: 'signed_in', keyDerivation: 'fragment_v1',
+                expiresAt: null, maxUses: null, useCount: 0, isConsentRequired: false, networkOff: false, createdAt: 1, updatedAt: 1,
+            } }),
+        });
+        const issued = ArtifactActionOutputSchemasV1['artifact.public_link.create'].parse(await create({
+            actionId: 'artifact.public_link.create', input: { artifactId, audience: 'signed_in' },
+        }));
+        if (!issued.url) throw new Error('The native issuer did not deliver the link');
+        const url = new URL(issued.url);
+        expect(url.searchParams.get('server')).toBe(address);
+        const lookupId = url.pathname.split('/').at(-1)!;
+        const joinPath = `/v1/artifact-signed-in-links/${lookupId}/join`;
+        const fixture = await createPlainArtifactHomeFixture(address, { currentAccount: true, accountId,
+            handleRequest: async (path, init) => {
+                if (path !== joinPath) return null;
+                if (init?.method === 'POST') return Response.json({ artifactId, ownerAccountId: 'link-author', access: 'view' });
+                return Response.json({ artifactId, authorAccountId: 'link-author', recipientAccountId: accountId,
+                    recipientContentKey: { status: 'unavailable', reason: 'plain_account' }, subject: { kind: 'artifact', id: artifactId },
+                    encryptionMode: 'plain', encryptedDataKey: null, keyDerivation: 'fragment_v1', isConsentRequired: false, networkOff: false,
+                    content: { kind: 'artifact', headerVersion: 1, bodyVersion: 1,
+                        header: encodePlainArtifactStoredContent({ title: 'Issued document' }),
+                        body: encodePlainArtifactStoredContent({ body: 'Open from the original link' }) } });
+            },
+        });
+        try {
+            const credentials = await TokenStorage.getCredentialsForServerUrl(address, { serverId: fixture.home.id });
+            expect(credentials).not.toBeNull();
+            expect(getActiveServerUrl()).toBe(address);
+            installWorkspaceBrowserHistory();
+            window.history.pushState(null, '', url.href);
+            const browser = createWorkspaceBrowserTransport({ history: window.history, getHref: () =>
+                window.location.pathname + window.location.search + window.location.hash, createId: () => 'issued-link',
+                mirror: () => {}, accept: () => true,
+            });
+            const releaseEntry = browser.retainCurrentHref();
+            navigation.pathname = url.pathname;
+            navigation.segments = ['(app)', 'share', 'artifact', '[lookupId]'];
+            navigation.params = { lookupId, server: address };
+            expect(getActiveServerUrl()).toBe(address);
+            const app = (arrived: boolean) => <InjectedAuthProvider credentials={credentials}>
+                <WebServerOverrideGate><RootLayoutRedirectGate>{arrived ? <WorkspaceRouteBody /> : null}</RootLayoutRedirectGate></WebServerOverrideGate>
+            </InjectedAuthProvider>;
+            const screen = await renderScreen(app(false));
+            try {
+                // Expo can briefly mirror an ancestor while the route chunk mounts.
+                // The admitted entry must still own its one-use fragment then.
+                window.history.replaceState(window.history.state, '', '/share');
+                await screen.update(app(true));
+                expect(screen.findByTestId('artifact-signed-in-link-open')).not.toBeNull();
+                await screen.pressByTestIdAsync('artifact-signed-in-link-open');
+                await vi.waitFor(() => expect(fixture.requests.filter(request => request.path === joinPath).map(request => request.method))
+                    .toEqual(['GET', 'POST']));
+                expect(window.location.hash).toBe('');
+            } finally {
+                await screen.unmount();
+                releaseEntry?.();
+            }
+        } finally {
+            setAdmittedWorkspaceEntryHref(null);
+            window.history.replaceState(null, '', '/');
+            await fixture.dispose();
+        }
     });
 
     it('mounts the real sign-in surface with the admitted entry after query cleanup and zero requests to other Homes', async () => {

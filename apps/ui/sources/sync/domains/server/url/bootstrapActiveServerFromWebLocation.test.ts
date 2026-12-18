@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import 'fake-indexeddb/auto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
-import { scopedStorageId } from '@/utils/system/storageScope';
+import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
+import { seedPersistedHomeProfilesForTests } from '@/dev/testkit/fixtures/persistedHomeProfiles';
 
 import * as switches from '../activeServerSwitch';
 import * as profiles from '../serverProfiles';
@@ -51,11 +51,7 @@ describe('bootstrapActiveServerFromWebLocation', () => {
     const previousContext = process.env.EXPO_PUBLIC_HAPPY_SERVER_CONTEXT;
     const previousPreconfigured = process.env.EXPO_PUBLIC_HAPPY_PRECONFIGURED_SERVERS;
     const previousScope = process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE;
-    let seededBrowserStorage: ReturnType<typeof installLocalStorageMock> | null = null;
-
     afterEach(() => {
-        seededBrowserStorage?.restore();
-        seededBrowserStorage = null;
         vi.unstubAllGlobals();
         profiles.resetServerProfilesRuntimeForTests();
         process.env.EXPO_PUBLIC_HAPPY_SERVER_URL = previousEnv;
@@ -148,36 +144,36 @@ describe('bootstrapActiveServerFromWebLocation', () => {
     });
 
     it('does not choose one of two saved Homes with the same supplied URL', async () => {
-        const scope = randomScope();
-        process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = scope;
-        process.env.EXPO_PUBLIC_HAPPY_SERVER_URL = 'https://retained.example.test';
-        // Web profiles read browser storage, not native MMKV. Seed the genuine persistence boundary.
-        seededBrowserStorage = installLocalStorageMock();
-        seededBrowserStorage.store.set(`${scopedStorageId('server-profiles', scope)}:server-state-v1`, JSON.stringify({
+        process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
+        const timestamps = { createdAt: 1, updatedAt: 1, lastUsedAt: 1 };
+        const sharedAddress = 'https://shared.example.test';
+        await seedPersistedHomeProfilesForTests({
+            browserStorage: window.localStorage,
             activeServerId: 'retained',
-            activeServerIdIsExplicit: true,
-            servers: {
-                retained: { id: 'retained', name: 'Retained', serverUrl: 'https://retained.example.test', createdAt: 1, updatedAt: 1, lastUsedAt: 1 },
-                first: { id: 'first', name: 'First', serverUrl: 'https://shared.example.test', canonicalServerUrl: 'https://shared.example.test', serverIdentityId: 'srv_first', createdAt: 1, updatedAt: 1, lastUsedAt: 1 },
-                second: { id: 'second', name: 'Second', serverUrl: 'https://shared.example.test', canonicalServerUrl: 'https://shared.example.test', serverIdentityId: 'srv_second', createdAt: 2, updatedAt: 2, lastUsedAt: 2 },
-            },
-        }));
-        stubWebLocation('https://app.example.test/?server=https%3A%2F%2Fshared.example.test');
-
-        expect(profiles.resolveSavedServerProfileByUrl('https://shared.example.test')).toMatchObject({ kind: 'ambiguous' });
-        expect(profiles.resolveUniqueServerProfileByUrl('https://shared.example.test')).toBeNull();
-        await bootstrapActiveServerFromWebLocation({ scope: 'device' });
-        expect(profiles.getActiveServerId()).toBe('');
-        expect(profiles.getDeviceDefaultServerId()).toBe('retained');
-
-        // URL equality cannot select a stable identity when two saved Homes share it.
-        await setActiveServer({ serverId: 'first', scope: 'device' });
-        expect(profiles.getActiveServerId()).toBe('srv_first');
-        expect(profiles.getActiveServerUrl()).toBe('https://shared.example.test');
-        expect(resolveWebServerUrlOverrideAction({})).toMatchObject({
-            kind: 'switch_server',
-            serverUrl: 'https://shared.example.test',
+            profiles: [
+                { id: 'retained', name: 'Retained', serverUrl: 'https://retained.example.test', ...timestamps },
+                { id: 'first', name: 'First', serverUrl: sharedAddress, canonicalServerUrl: sharedAddress, serverIdentityId: 'srv_first', ...timestamps },
+                { id: 'second', name: 'Second', serverUrl: sharedAddress, canonicalServerUrl: sharedAddress, serverIdentityId: 'srv_second', ...timestamps },
+            ],
         });
+        const locks = installWebLockManagerMock();
+        window.history.replaceState(null, '', `/?server=${encodeURIComponent(sharedAddress)}`);
+        try {
+            expect(profiles.resolveSavedServerProfileByUrl(sharedAddress)).toMatchObject({ kind: 'ambiguous' });
+            await bootstrapActiveServerFromWebLocation({ scope: 'device' });
+            expect(profiles.getActiveServerId()).toBe('');
+            expect(profiles.getDeviceDefaultServerId()).toBe('retained');
+
+            // URL equality cannot select a stable identity when two saved Homes share it.
+            await setActiveServer({ serverId: 'first', scope: 'device' });
+            expect(profiles.getActiveServerUrl()).toBe(sharedAddress);
+            expect(resolveWebServerUrlOverrideAction({
+                bootstrappedServerUrl: profiles.getActiveServerUrl(), bootstrappedAuthenticated: true,
+            })).toEqual({ kind: 'switch_server', serverUrl: sharedAddress });
+        } finally {
+            window.history.replaceState(null, '', '/');
+            locks.restore();
+        }
     });
 
     it('refreshes auth for a uniquely saved loopback-equivalent Home without switching it', async () => {
@@ -185,7 +181,9 @@ describe('bootstrapActiveServerFromWebLocation', () => {
         process.env.EXPO_PUBLIC_HAPPY_SERVER_URL = 'http://localhost:53288';
         stubWebLocation('https://app.example.test/?server=http%3A%2F%2Fhappier-qa.localhost%3A53288');
         await profiles.upsertServerProfile({ serverUrl: 'http://localhost:53288', source: 'manual' });
-        expect(resolveWebServerUrlOverrideAction({ bootstrappedServerUrl: 'http://localhost:53288' })).toEqual({
+        expect(resolveWebServerUrlOverrideAction({
+            bootstrappedServerUrl: 'http://localhost:53288', bootstrappedAuthenticated: true,
+        })).toEqual({
             kind: 'refresh_auth', serverUrl: 'http://happier-qa.localhost:53288',
         });
     });

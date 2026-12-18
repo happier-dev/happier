@@ -14,6 +14,7 @@ export type AuthenticatedWebServerUrlOverrideAction =
 export function resolveWebServerUrlOverrideAction(
     params: Readonly<{
         bootstrappedServerUrl?: string | null;
+        bootstrappedAuthenticated?: boolean;
         /** Native app links carry the same supplied Home in their route parameters. */
         serverUrlOverride?: string | null;
     }>,
@@ -26,12 +27,19 @@ export function resolveWebServerUrlOverrideAction(
     const desired = normalizeServerUrl(override.serverUrl);
     if (!desired) return { kind: 'none' };
 
+    const activeServerUrl = getActiveServerUrl();
     if (!resolveUniqueServerProfileByUrl(desired)
-        || shouldSwitchToServerUrl({ targetServerUrl: desired, activeServerUrl: getActiveServerUrl() })) {
+        || shouldSwitchToServerUrl({ targetServerUrl: desired, activeServerUrl })) {
         return {
             kind: 'switch_server',
             serverUrl: desired,
         };
+    }
+
+    // The browser's admitted route still owns this entry, including any one-use fragment.
+    if (params.serverUrlOverride === undefined && params.bootstrappedAuthenticated
+        && desired === params.bootstrappedServerUrl && desired === activeServerUrl) {
+        return { kind: 'none' };
     }
 
     if (!shouldSwitchToServerUrl({ targetServerUrl: desired, activeServerUrl: params.bootstrappedServerUrl })) {
