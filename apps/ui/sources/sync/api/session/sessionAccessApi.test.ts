@@ -501,8 +501,10 @@ describe('Session access exact Account transport', () => {
         const signing = tweetnacl.sign.keyPair();
         const mlDsaSeed = new Uint8Array(32).fill(16);
         const initialRecipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(14));
+        const { deriveAccountXWingSeedV1 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+        const recipientRoot = getRandomBytes(32);
         const rotatedRecipient = proof === 'rotated' || legacyOwner
-            ? await createXWingDraft11Recipient(new Uint8Array(32).fill(17)) : null;
+            ? await createXWingDraft11Recipient(deriveAccountXWingSeedV1(recipientRoot)) : null;
         const rotatedMlDsaSeed = new Uint8Array(32).fill(20);
         const binding = {
             v: 1 as const, homeId, accountId: 'recipient',
@@ -585,6 +587,38 @@ describe('Session access exact Account transport', () => {
         expect(openEncryptedDataKeyEnvelopeV1({
             envelope: decodeBase64(input.encryptedDataKey), recipient: rotatedRecipient ?? initialRecipient, kem: await loadXWingDraft11(), purpose: 'session',
         })).toEqual(dataKey);
+
+        if (legacyOwner) {
+            // The producer above runs with target-account authority. The other Account opens the
+            // exact grant request body it will receive from Home, alongside its own predecessor rows.
+            const { Encryption } = await import('@/sync/encryption/encryption');
+            const { createSessionDataKeyHydrationPlan, hydrateSessionDataKeys } = await import('@/sync/encryption/sessionDataKeyHydration');
+            const recipientContent = tweetnacl.box.keyPair();
+            const recipientEncryption = await Encryption.createFromContentKeyPair({
+                publicKey: recipientContent.publicKey, machineKey: recipientContent.secretKey, contentRoot: recipientRoot,
+            });
+            recipientEncryption.configureNativeCryptoWorker({ routing: { mode: 'off' } });
+            try {
+                const ownKey = getRandomBytes(32);
+                const ownLegacy = await recipientEncryption.encryptEncryptionKey(ownKey, { suite: 'legacy', purpose: 'session' });
+                const ownSelf = await recipientEncryption.encryptEncryptionKey(ownKey, { suite: 'self', purpose: 'session' });
+                const sessions = [
+                    { id: 'recipient-legacy', dataEncryptionKey: encodeBase64(ownLegacy, 'base64') },
+                    { id: 'same', dataEncryptionKey: input.encryptedDataKey, viewerRole: 'recipient' as const },
+                    { id: 'recipient-self', dataEncryptionKey: encodeBase64(ownSelf, 'base64') },
+                ].map(row => ({ ...row, encryptionMode: 'e2ee' }));
+                const sessionDataKeys = new Map<string, Uint8Array>();
+                const plan = createSessionDataKeyHydrationPlan({ sessions, credentialKind: 'data_key', sessionDataKeys });
+                const result = await hydrateSessionDataKeys({
+                    plan, encryption: recipientEncryption, sessionDataKeys,
+                    scope: { serverId: env.scopeServerId, accountId: binding.accountId },
+                });
+                expect([...result.sessionKeys.keys()]).toEqual(['recipient-legacy', 'same', 'recipient-self']);
+                expect(result.sessionKeys.get('same')?.every((byte, index) => byte === dataKey[index])).toBe(true);
+                expect(result.sessionKeys.get('recipient-legacy')?.every((byte, index) => byte === ownKey[index])).toBe(true);
+                expect(result.sessionKeys.get('recipient-self')?.every((byte, index) => byte === ownKey[index])).toBe(true);
+            } finally { recipientEncryption.retireAccountMaterial(); }
+        }
     });
 
     it.each([

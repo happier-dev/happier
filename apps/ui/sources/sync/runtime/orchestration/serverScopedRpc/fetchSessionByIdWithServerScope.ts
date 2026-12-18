@@ -181,6 +181,7 @@ function resolveCurrentAccountOwnerMetadataMaterialSnapshot(params: Readonly<{
 export function getScopedSessionByIdEncryption(context: Readonly<{
     decryptEncryptionKey: SessionByIdEncryption['decryptEncryptionKey'];
     borrowAdmittedRotatedContentRoot?: SessionByIdEncryption['borrowAdmittedRotatedContentRoot'];
+    beginSessionRecoveryHistoryRead?: SessionByIdEncryption['beginSessionRecoveryHistoryRead'];
     readAdmittedAccountResealHistory?: SessionByIdEncryption['readAdmittedAccountResealHistory'];
     initializeSessions: SessionByIdEncryption['initializeSessions'];
     getSessionEncryption: (sessionId: string) => unknown;
@@ -200,8 +201,11 @@ export function getScopedSessionByIdEncryption(context: Readonly<{
         ...(context.borrowAdmittedRotatedContentRoot ? {
             borrowAdmittedRotatedContentRoot: fingerprint => context.borrowAdmittedRotatedContentRoot!(fingerprint),
         } : {}),
+        ...(context.beginSessionRecoveryHistoryRead ? {
+            beginSessionRecoveryHistoryRead: () => context.beginSessionRecoveryHistoryRead!(),
+        } : {}),
         ...(context.readAdmittedAccountResealHistory ? {
-            readAdmittedAccountResealHistory: (fingerprint, signal) => context.readAdmittedAccountResealHistory!(fingerprint, signal),
+            readAdmittedAccountResealHistory: (fingerprint, signal, read) => context.readAdmittedAccountResealHistory!(fingerprint, signal, read),
         } : {}),
         initializeSessions: (keys, options) => context.initializeSessions(keys, options),
         removeSessionEncryption: (sessionId) => context.removeSessionEncryption?.(sessionId),

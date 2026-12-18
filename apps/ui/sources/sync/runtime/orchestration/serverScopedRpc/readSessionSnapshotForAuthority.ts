@@ -24,6 +24,8 @@ type SnapshotHydrationContext = Pick<Parameters<typeof fetchSessionByIdWithServe
     sessionDataKeys?: Map<string, Uint8Array>;
     sessionDataKeyEnvelopes?: Map<string, string>;
     awaitDisplayProjectionMaintenance?: true;
+    /** A live Session consumer can borrow retained content for its own snapshot. */
+    isHistoricalSessionDemandCurrent?: (sessionId: string) => boolean;
     /** Read-only full snapshots can omit tuple writer inputs and maintenance. */
     includeMetadataTupleMutationSnapshot?: false;
 }>;
@@ -64,6 +66,7 @@ export async function readSessionSnapshotForAuthority(params: Readonly<{
     const projection: { session: SessionSnapshot | null } = { session: null };
     const envelopes = params.sessionDataKeyEnvelopes ?? new Map<string, string>();
     let servedKeyRow: ServedSessionKeyRow | undefined;
+    const isHistoricalSessionDemandCurrent = params.isHistoricalSessionDemandCurrent;
     let result: Awaited<ReturnType<typeof fetchSessionByIdWithServerScope>>;
     try {
         result = await fetchSessionByIdWithServerScope({
@@ -81,6 +84,8 @@ export async function readSessionSnapshotForAuthority(params: Readonly<{
             applySessions: (sessions) => { projection.session = sessions.find((session) => session.id === params.sessionId) ?? null; },
             log: { log: () => {} },
             isCurrent: params.isCurrent,
+            isHistoricalSessionDemandCurrent: isHistoricalSessionDemandCurrent
+                ? () => isHistoricalSessionDemandCurrent(params.sessionId) : undefined,
             signal: params.signal,
             accountCurrentnessSource: params.accountCurrentnessSource,
             getExistingSession: params.getExistingSession,

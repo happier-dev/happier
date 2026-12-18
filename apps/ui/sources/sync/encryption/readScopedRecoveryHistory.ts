@@ -8,14 +8,35 @@ import {
 import {
     openAccountRecoveryHistoryLegacySecretV1, openAccountRecoveryHistoryV1, type RecoverySelectedResealHistory,
 } from '@happier-dev/protocol/auth/recoveryHistoryV1';
+import { waitForAccountEncryptionObservation } from '@happier-dev/sync-client';
 import { decodeBase64 } from '@/encryption/base64';
 import type { CapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
+import { DataKeyOpeningCancelledError } from './dataKeyOpenings';
 
-export type ScopedRecoveryHistoryReader = Readonly<{
+type RecoveryHistoryOpeners = Readonly<{
     readContent: (currentRoot: Uint8Array, signal?: AbortSignal) => Promise<ReturnType<typeof openAccountRecoveryHistoryV1>>;
     readSecretbox?: (signal: AbortSignal) => Promise<Uint8Array | null>;
     readSelected?: (currentRoot: Uint8Array, signal: AbortSignal) => Promise<RecoverySelectedResealHistory | null>;
 }>;
+
+const borrowHistory = Symbol('borrowRecoveryHistory');
+
+export type SessionRecoveryHistoryRead = Readonly<{
+    dispose: () => void;
+    [borrowHistory]: (owner: ScopedRecoveryHistoryReader, sharedOpening: boolean) => RecoveryHistoryOpeners;
+}>;
+
+export type ScopedRecoveryHistoryReader = RecoveryHistoryOpeners & Readonly<{
+    beginSessionRead?: (accountSignal: AbortSignal) => SessionRecoveryHistoryRead;
+}>;
+
+export function borrowRecoveryHistoryReader(
+    owner: ScopedRecoveryHistoryReader,
+    read: SessionRecoveryHistoryRead | undefined,
+    sharedOpening = false,
+): RecoveryHistoryOpeners {
+    return read?.[borrowHistory](owner, sharedOpening) ?? owner;
+}
 
 /** The captured Home supplies the existing fetch authority. Current local custody opens the capsule. */
 export function createScopedRecoveryHistoryReader(input: Readonly<{
@@ -58,19 +79,19 @@ export function createScopedRecoveryHistoryReader(input: Readonly<{
             recoverySecret.fill(0);
         }
     };
-    return {
+    const makeOpeners = (readCapsule: typeof readVerifiedCapsule): RecoveryHistoryOpeners => ({
         readContent: async (contentRoot, signal) => {
-            const admitted = await readVerifiedCapsule(signal);
+            const admitted = await readCapsule(signal);
             return admitted ? openAccountRecoveryHistoryV1({ ...admitted, contentRoot }) : null;
         },
         ...(recovery ? {
             readSecretbox: async (signal: AbortSignal) => {
-                const admitted = await readVerifiedCapsule(signal);
+                const admitted = await readCapsule(signal);
                 if (!admitted || signal.aborted || !input.isCurrent()) return null;
                 return openLegacySecretbox(admitted, recovery.secret);
             },
             readSelected: async (contentRoot, signal) => {
-                const admitted = await readVerifiedCapsule(signal);
+                const admitted = await readCapsule(signal);
                 if (!admitted || signal.aborted || !input.isCurrent()) return null;
                 const history = openAccountRecoveryHistoryV1({ ...admitted, contentRoot });
                 if (!history) return null;
@@ -78,5 +99,29 @@ export function createScopedRecoveryHistoryReader(input: Readonly<{
                 return legacySecretboxKey ? { ...history, legacySecretboxKey } : history;
             },
         } : {}),
+    });
+    const owner: ScopedRecoveryHistoryReader = {
+        ...makeOpeners(readVerifiedCapsule),
+        beginSessionRead(accountSignal) {
+            let pending: ReturnType<typeof readVerifiedCapsule> | undefined;
+            let scoped: RecoveryHistoryOpeners | undefined = makeOpeners(async signal => {
+                if (!input.isCurrent() || accountSignal.aborted || signal?.aborted) return null;
+                // Share the signed ciphertext. Each opener owns and clears the keys it opens.
+                const request = pending ??= readVerifiedCapsule(accountSignal);
+                const admitted = await (signal ? waitForAccountEncryptionObservation(request, signal) : request);
+                return input.isCurrent() && !accountSignal.aborted && !signal?.aborted ? admitted : null;
+            });
+            return {
+                dispose() { scoped = undefined; },
+                [borrowHistory](reader, sharedOpening) {
+                    if (reader !== owner) return reader;
+                    if (scoped) return scoped;
+                    // A shared pure DEK opening can outlive the view that first queued it.
+                    if (sharedOpening) return owner;
+                    throw new DataKeyOpeningCancelledError();
+                },
+            };
+        },
     };
+    return owner;
 }

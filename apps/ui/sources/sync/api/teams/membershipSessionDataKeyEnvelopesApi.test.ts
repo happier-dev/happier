@@ -37,15 +37,22 @@ async function sessionBoundMetadata(key: Uint8Array, plaintext: unknown) {
 const TEAM_ID = 'acme/1';
 const ENCODED_TEAM = 'acme%2F1';
 
-async function setup(options?: Readonly<{ accountEncryption?: 'plain' | 'e2ee' }>) {
+async function setup(options?: Readonly<{
+    accountEncryption?: 'plain' | 'e2ee';
+    homeId?: string;
+    contentRoot?: Uint8Array;
+}>) {
     vi.stubEnv('EXPO_PUBLIC_HAPPY_STORAGE_SCOPE', `membership-envelope-${crypto.randomUUID()}`);
     const { upsertAndActivateServer } = await import('@/sync/domains/server/serverRuntime');
-    const { upsertServerProfile } = await import('@/sync/domains/server/serverProfiles');
+    const { resolveServerProfileScopeId, setServerProfileIdentityForUrl, upsertServerProfile } = await import('@/sync/domains/server/serverProfiles');
     const active = await upsertAndActivateServer({ serverUrl: 'https://active.example', name: 'Active' });
-    const target = await upsertServerProfile({ serverUrl: 'https://target.example', name: 'Target' });
+    const targetUrl = options?.homeId ? `https://target-${crypto.randomUUID()}.example` : 'https://target.example';
+    const profile = await upsertServerProfile({ serverUrl: targetUrl, name: 'Target' });
+    const target = (options?.homeId && await setServerProfileIdentityForUrl(targetUrl, options.homeId)) || profile;
+    const targetScopeId = resolveServerProfileScopeId(target);
     const features = createRootLayoutFeaturesResponse();
     tryWriteServerEnabledBitInPlace(features, 'sharing.session', true);
-    primeServerFeaturesSnapshot({ serverId: target.id, snapshot: { status: 'ready', features } });
+    primeServerFeaturesSnapshot({ serverId: targetScopeId, snapshot: { status: 'ready', features } });
     const { storage } = await import('@/sync/domains/state/storageStore');
     storage.getState().activateProfileScope({ serverId: active.id, accountId: 'active-account' });
     const token = (sub: string) => `e30.${Buffer.from(JSON.stringify({ sub })).toString('base64url')}.signature`;
@@ -54,11 +61,12 @@ async function setup(options?: Readonly<{ accountEncryption?: 'plain' | 'e2ee' }
     // Persistent credentials and HTTP are the replaced system boundaries; everything below them —
     // scope resolution, the Account encryption owner, the preparation pass — is the real path.
     vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockImplementation(async url => ({
-        token: token(url === 'https://target.example' ? 'target-account' : 'active-account'),
+        token: token(url === targetUrl ? 'target-account' : 'active-account'),
         ...(options?.accountEncryption === 'e2ee' ? {
             encryption: {
                 publicKey: encodeBase64(MANAGER_CONTENT_KEYS.publicKey, 'base64'),
                 machineKey: encodeBase64(MANAGER_CONTENT_KEYS.secretKey, 'base64'),
+                ...(options.contentRoot ? { contentRoot: encodeBase64(options.contentRoot, 'base64') } : {}),
             },
         } : {}),
     }));
@@ -76,7 +84,7 @@ async function setup(options?: Readonly<{ accountEncryption?: 'plain' | 'e2ee' }
         }
         return request(String(url), init);
     });
-    return { active, target, request, token, TokenStorage };
+    return { active, target, targetScopeId, request, token, TokenStorage };
 }
 
 /** One recipient Account with a real, correctly signed content-key binding. */
@@ -584,6 +592,89 @@ describe('membership history preparation host', () => {
                 recipientSecretKeyOrSeed: MANAGER_CONTENT_KEYS.secretKey,
             })).toBeNull();
         }
+    });
+
+    it('replays Team history for a cold Session OTHER envelope without replacing its data key', async () => {
+        const { makeSignedAccountResourceRecipient } = await import('@/dev/testkit/harness/accountResourceRecipient');
+        const { deriveAccountContentRootV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+        const { createXWingDraft11Recipient, loadXWingDraft11 } = await import('@happier-dev/protocol/crypto/xWingDraft11');
+        const { openEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
+        const { sealPreparedSessionGrantRecipientV1 } = await import('@happier-dev/protocol/sessions/access/sessionRecipientEnvelopeBindingV1');
+        const { decodeBase64 } = await import('@/encryption/base64');
+        const homeId = `srv_${crypto.randomUUID()}`;
+        const managerRecoverySecret = new Uint8Array(32).fill(41);
+        const recipientAccountId = 'recipient-1';
+        const env = await setup({
+            accountEncryption: 'e2ee', homeId, contentRoot: deriveAccountContentRootV2(managerRecoverySecret),
+        });
+        const manager = await makeSignedAccountResourceRecipient({
+            homeId, accountId: 'target-account', recoverySecret: managerRecoverySecret,
+        });
+        const recipient = await makeSignedAccountResourceRecipient({
+            homeId, accountId: recipientAccountId, recoverySecret: new Uint8Array(32).fill(42),
+        });
+        const sessionId = 'shared-session';
+        const dataKey = new Uint8Array(32).fill(43);
+        const callerEnvelope = await sealPreparedSessionGrantRecipientV1({
+            prepared: {
+                kind: 'other', recipientAccountId: 'target-account',
+                recipientEd25519Pk: manager.projection.recipientEd25519Pk,
+                pqEnrollment: manager.projection.signedXWingRecipient,
+            },
+            accountId: 'target-account', homeId, dataKey, randomBytes: tweetnacl.randomBytes,
+        });
+        if (!callerEnvelope) throw new Error('Expected the manager Session envelope');
+        const item = { sessionId, callerDataKeyEnvelope: callerEnvelope.encryptedDataKey,
+            ...await sessionBoundMetadata(dataKey, { v: 1 }) };
+        const writes: Array<unknown> = [];
+        env.request.mockImplementation(async (url, init) => {
+            const path = new URL(url).pathname;
+            if (path === '/v1/account/encryption') return new Response(E2EE_ACCOUNT_ENCRYPTION);
+            if (!path.endsWith('/data-key/envelopes')) throw new Error(`Unexpected request ${path}`);
+            if (init?.method === 'PATCH') {
+                writes.push(JSON.parse(String(init.body)));
+                return Response.json({ appliedCount: 1 });
+            }
+            return Response.json({
+                status: 'ready', recipientAccountId,
+                contentKey: { status: 'unavailable', reason: 'encryption_setup_required' },
+                currentRecipient: recipient.projection,
+                items: writes.length === 0 ? [item] : [],
+                exceptions: null, nextCursor: null,
+            });
+        });
+
+        const execute = () => actionExecutor(env.targetScopeId).execute('teams.members.history.prepare', {
+            teamId: TEAM_ID, target: TEAM_TARGET, recipientAccountId,
+        }, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+            presentUserConfirmation: { actionId: 'teams.members.history.prepare' } });
+        const result = await execute();
+        expect(result.ok).toBe(true);
+        if (!result.ok) throw new Error(result.errorCode);
+        expect(TeamMembershipHistoryPreparationResultV1Schema.parse(result.result)).toMatchObject({
+            status: 'complete', preparedCount: 1, repairRequiredCount: 0,
+        });
+        const { PatchMembershipSessionDataKeyEnvelopesV1Schema } =
+            await import('@happier-dev/protocol/sessions/encryption/membershipSessionDataKeyEnvelopes');
+        expect(writes).toHaveLength(1);
+        const patch = PatchMembershipSessionDataKeyEnvelopesV1Schema.parse(writes[0]);
+        expect(patch).toMatchObject({ recipientAccountId, entries: [{
+            sessionId, recipientContentPublicKeyFingerprint: recipient.verified.bindingFingerprint,
+        }] });
+        expect(patch.entries).toHaveLength(1);
+        expect(openEncryptedDataKeyEnvelopeV1({
+            envelope: decodeBase64(patch.entries[0]!.encryptedDataKey),
+            recipient: await createXWingDraft11Recipient(recipient.xWingSeed),
+            kem: await loadXWingDraft11(), purpose: 'session',
+        })).toEqual(dataKey);
+
+        const replay = await execute();
+        expect(replay.ok).toBe(true);
+        if (!replay.ok) throw new Error(replay.errorCode);
+        expect(TeamMembershipHistoryPreparationResultV1Schema.parse(replay.result)).toMatchObject({
+            status: 'complete', preparedCount: 0,
+        });
+        expect(writes).toHaveLength(1);
     });
 
     it('reseals only keys that prove they are their Session\'s, and reports the rest as typed skips', async () => {

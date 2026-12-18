@@ -207,7 +207,7 @@ export async function prepareMembershipHistorySessionDataKeyEnvelopes(
             try {
                 openedKeys = await encryption.decryptEncryptionKeys(
                     items.map((item) => item.callerDataKeyEnvelope),
-                    encryptionScope,
+                    { ...encryptionScope, dataKeyPurpose: 'session', currentDataKeyOnly: true },
                 );
             } catch (error) {
                 // A cancelled opening needs no repair: the pass reads the scope change next.

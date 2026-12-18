@@ -110,6 +110,7 @@ import {
 } from './readSessionLayout1OwnerProjection';
 
 type SessionEncryption = {
+    readonly historicalReadOnly?: boolean;
     decryptRaw?: (ciphertext: string) => Promise<unknown>;
     decryptAgentStateResult?: (version: number, value: string | null | undefined) => Promise<AgentStateOpenResult>;
     decryptSessionSnapshotStateResult?: (metadataVersion: number, metadata: string, agentStateVersion: number,
@@ -131,6 +132,7 @@ type SessionDataKeyEnvelopeCache = Map<string, string>;
 
 export type SessionListEncryption = SessionDataKeyHydrationEncryption & {
     borrowAdmittedRotatedContentRoot?(fingerprint: string): Promise<Uint8Array | undefined>;
+    beginSessionRecoveryHistoryRead?: Encryption['beginSessionRecoveryHistoryRead'];
     readAdmittedAccountResealHistory?: Encryption['readAdmittedAccountResealHistory'];
     initializeSessions: (
         sessionKeys: Map<string, Uint8Array | null>,
@@ -1206,6 +1208,7 @@ async function decryptSessionRow(
                     cachedEntry,
                     encryptedContentAvailability: contentAvailability,
                 });
+                if (sessionEncryption?.historicalReadOnly) session.historicalContentReadOnly = true;
                 if (includeAgentState || agentStateOpenResult.status === 'available') {
                     session[SESSION_AGENT_STATE_OPEN_RESULT] = agentStateOpenResult;
                 }
@@ -1499,16 +1502,19 @@ type FetchAndApplySessionsParams = {
 
 export async function fetchAndApplySessions(params: FetchAndApplySessionsParams): Promise<SessionListFetchResult> {
     const ownerContentReader = createSessionListOwnerContentReader({ credentials: params.credentials, serverId: params.serverId });
+    const historyRead = params.encryption?.beginSessionRecoveryHistoryRead?.();
     try {
-        return await fetchAndApplySessionsWithOwnerContent(params, ownerContentReader);
+        return await fetchAndApplySessionsWithOwnerContent(params, ownerContentReader, historyRead);
     } finally {
         ownerContentReader.disposeHistory();
+        historyRead?.dispose();
     }
 }
 
 async function fetchAndApplySessionsWithOwnerContent(
     params: FetchAndApplySessionsParams,
     ownerContentReader: ReturnType<typeof createSessionListOwnerContentReader>,
+    historyRead: ReturnType<Encryption['beginSessionRecoveryHistoryRead']>,
 ): Promise<SessionListFetchResult> {
     const { credentials, encryption, sessionDataKeys } = params;
     const isQuerySource = params.source?.kind === 'query';
@@ -1887,7 +1893,7 @@ async function fetchAndApplySessionsWithOwnerContent(
 
     if (accountCurrentness?.rotatedContentKeyFingerprint && sessions.some(row =>
         row.metadataLayoutVersion === 1 && readSessionAccessRole(row, { allowLegacy: true }) === 'owner')) {
-        await ownerContentReader.prepareRotatedMaterial(encryption, dataKeyHydrationSignal);
+        await ownerContentReader.prepareRotatedMaterial(encryption, dataKeyHydrationSignal, historyRead);
         await prepareRetainedOwnerMetadata(sessions);
         if (!shouldContinue()) return buildFetchResult();
     }
@@ -2038,10 +2044,10 @@ async function fetchAndApplySessionsWithOwnerContent(
     const demandedSessionIds = new Set(hydrationPriority.rows.map(row => row.id));
     // A row is demanded because it is required, routed, active, prioritised or shown, or because the
     // caller declared list projection or inline display. A query page that declares nothing owns no row it does not show.
-    const hasDisplayDemand = (id: string) => inlineDisplayOnly || params.contentDemand === 'list-projection'
-        || demandedSessionIds.has(id)
-        || isSessionListRowVisible(id, params.serverId)
+    const hasInteractiveRowDemand = (id: string) => isSessionListRowVisible(id, params.serverId)
         || resolveSessionLiveConsumption(id, params.serverId).isFullContentConsumer;
+    const hasDisplayDemand = (id: string) => inlineDisplayOnly || params.contentDemand === 'list-projection'
+        || demandedSessionIds.has(id) || hasInteractiveRowDemand(id);
     // Gather before awaiting: compact omissions never enter the full-document opener.
     // The transport owner chunks at the real body boundary and shares pending reads.
     const openedDisplayRows = new Map<string, SessionListRenderableSession>();
@@ -2054,7 +2060,7 @@ async function fetchAndApplySessionsWithOwnerContent(
     const isDataKeyHydrationCurrent = () => shouldContinue() && (!capturedEncryptionGeneration
         || encryption?.isCurrentEncryptionGenerationScope?.(capturedEncryptionGeneration) !== false);
     const dataKeyHydrationScope: EncryptionScopeInput = { ...encryptionScope, signal: dataKeyHydrationSignal,
-        shouldContinue: isDataKeyHydrationCurrent };
+        shouldContinue: isDataKeyHydrationCurrent, recoveryHistory: historyRead };
     // Both display and full-document demand use the same speculative key publication owner.
     // Clone lazily on the first non-empty key-hydration pass so cache-warm / plain lists skip Map copies.
     let stagedSessionDataKeys: Map<string, Uint8Array> | undefined;
@@ -2065,12 +2071,13 @@ async function fetchAndApplySessionsWithOwnerContent(
             ? (stagedSessionDataKeyEnvelopes ??= new Map(sessionDataKeyEnvelopes))
             : undefined
     );
+    const needsDisplayHydration = (row: SessionListRow, currentRenderable: SessionListRenderableSession | undefined | null) =>
+        needsWarmHydration({ row, cachedEntry: cachedSessionListEntries[row.id],
+            existingSession: params.getExistingSession?.(row.id), currentRenderable,
+            admissionScope, precomputedAdmission: readRowAdmission(row) });
     const displayCandidates = sessions.flatMap(row => {
         if (!shouldApplyRenderables || !isCompactSessionListRow(row) || !isSessionCurrent(row.id)
-            || row.displayProjectionV1 == null
-            || !needsWarmHydration({ row, cachedEntry: cachedSessionListEntries[row.id],
-                existingSession: params.getExistingSession?.(row.id), currentRenderable: readInlineDisplayBase(row),
-                admissionScope, precomputedAdmission: readRowAdmission(row) })) return [];
+            || row.displayProjectionV1 == null || !needsDisplayHydration(row, readInlineDisplayBase(row))) return [];
         const admitted = validateSessionDisplayProjectionV1({ projection: row.displayProjectionV1,
             metadataVersion: row.metadataVersion, metadataLayoutVersion: row.metadataLayoutVersion,
             sessionMode: row.encryptionMode === 'plain' ? 'plain' : 'e2ee', accountMode: accountCurrentness?.mode });
@@ -2079,7 +2086,19 @@ async function fetchAndApplySessionsWithOwnerContent(
     });
     const encryptedDisplayRows = displayCandidates.filter(({ row }) => row.encryptionMode !== 'plain'
         && hasDisplayDemand(row.id)).map(({ row }) => row);
-    if (encryptedDisplayRows.length && !(await hydrateDataKeyRows(encryptedDisplayRows))) return buildFetchResult();
+    if (encryptedDisplayRows.length > 0) {
+        const inlineIds = new Set(encryptedDisplayRows.map(row => row.id));
+        if (!inlineDisplayOnly) {
+            // Compact and detail responses carry the same viewer envelope. Open demanded keys
+            // together, leaving non-inline keys staged until their detail response admits them.
+            for (const row of sessions) {
+                if (isCompactSessionListRow(row) && row.encryptionMode !== 'plain' && row.dataEncryptionKey != null
+                    && !inlineIds.has(row.id) && isSessionCurrent(row.id) && hasInteractiveRowDemand(row.id)
+                    && needsDisplayHydration(row, readCurrentDisplay(row.id))) encryptedDisplayRows.push(row);
+            }
+        }
+        if (!(await hydrateDataKeyRows(encryptedDisplayRows, inlineIds))) return buildFetchResult();
+    }
     for (const { row, projection } of displayCandidates) {
         if (!isDataKeyHydrationCurrent()) return buildFetchResult();
         if (!isSessionCurrent(row.id)) continue;
@@ -2182,10 +2201,7 @@ async function fetchAndApplySessionsWithOwnerContent(
         // route or explicit query owns the first read; its tuple writer persists
         // the display so later list reads can use the sidecar directly.
         && hasDisplayDemand(row.id)
-        && shouldApplyRenderables && needsWarmHydration({ row,
-            cachedEntry: cachedSessionListEntries[row.id], existingSession: params.getExistingSession?.(row.id),
-            currentRenderable: readCurrentDisplay(row.id),
-            admissionScope, precomputedAdmission: readRowAdmission(row) }));
+        && shouldApplyRenderables && needsDisplayHydration(row, readCurrentDisplay(row.id)));
     const displayDemandIds = new Set(displayDemand.map(row => row.id));
     const compactDemand = inlineDisplayOnly ? [] : sessions.filter(row => isCompactSessionListRow(row) && isSessionCurrent(row.id)
         && (!shouldApplyRenderables || displayDemandIds.has(row.id)
@@ -2226,7 +2242,7 @@ async function fetchAndApplySessionsWithOwnerContent(
     }
     if (accountCurrentness?.rotatedContentKeyFingerprint && [...fullRows.values()].some(row =>
         row.metadataLayoutVersion === 1 && readSessionAccessRole(row, { allowLegacy: true }) === 'owner')) {
-        await ownerContentReader.prepareRotatedMaterial(encryption, dataKeyHydrationSignal);
+        await ownerContentReader.prepareRotatedMaterial(encryption, dataKeyHydrationSignal, historyRead);
         await prepareRetainedOwnerMetadata(fullRows.values());
     }
     // Detached hydration consumes the already decoded documents, with no access to the borrowed history keys.
@@ -2263,7 +2279,7 @@ async function fetchAndApplySessionsWithOwnerContent(
     if (!hydratedKeys) return buildFetchResult();
     const { missingEncryptedDataKeySessionIds, hydrationStates } = hydratedKeys;
 
-    async function hydrateDataKeyRows(rows: readonly SessionListRow[]) {
+    async function hydrateDataKeyRows(rows: readonly SessionListRow[], inlineIds?: ReadonlySet<string>) {
     if (rows.length === 0) {
         return {
             missingEncryptedDataKeySessionIds: new Set<string>() as ReadonlySet<string>,
@@ -2272,6 +2288,7 @@ async function fetchAndApplySessionsWithOwnerContent(
     }
     const stagedKeys = getStagedSessionDataKeys();
     const stagedEnvelopes = getStagedSessionDataKeyEnvelopes();
+    const canPublish = (id: string) => isSessionCurrent(id) && (!inlineIds || inlineIds.has(id));
     // Choose demand from the full page before removing already hydrated rows.
     // Otherwise each refresh promotes another eager slice of historical Sessions.
     const dataKeyHydrationPlan = createSessionDataKeyHydrationPlan({
@@ -2306,6 +2323,7 @@ async function fetchAndApplySessionsWithOwnerContent(
                 sessionDataKeys: stagedKeys,
                 sessionDataKeyEnvelopes: stagedEnvelopes,
                 scope: dataKeyHydrationScope,
+                isInteractiveSession: hasInteractiveRowDemand,
                 capturedScope: capturedEncryptionGeneration,
                 shouldContinue: isDataKeyHydrationCurrent,
             }),
@@ -2314,11 +2332,14 @@ async function fetchAndApplySessionsWithOwnerContent(
             return null;
         }
         const { sessionKeys, sessionEncryptionClears } = keyHydration;
-        if (sessionKeys.size > 0) {
+        const keysToInitialize = inlineIds
+            ? new Map([...sessionKeys].filter(([id]) => inlineIds.has(id)))
+            : sessionKeys;
+        if (keysToInitialize.size > 0) {
             const initializedScope = await syncPerformanceTelemetry.measureAsync(
                 'sync.sessions.snapshot.initializeSessions',
-                { sessions: sessionKeys.size },
-                async () => encryption.initializeSessions(sessionKeys, {
+                { sessions: keysToInitialize.size },
+                async () => encryption.initializeSessions(keysToInitialize, {
                     ...encryptionScope,
                     signal: dataKeyHydrationSignal,
                     shouldContinue: isDataKeyHydrationCurrent,
@@ -2330,7 +2351,7 @@ async function fetchAndApplySessionsWithOwnerContent(
         if (!isDataKeyHydrationCurrent()) return null;
 
         for (const entry of dataKeyHydrationPlan.entries) {
-            if (!isSessionCurrent(entry.sessionId)) continue;
+            if (!canPublish(entry.sessionId)) continue;
             const stagedKey = stagedKeys.get(entry.sessionId);
             if (stagedKey) sessionDataKeys.set(entry.sessionId, stagedKey);
             else sessionDataKeys.delete(entry.sessionId);
@@ -2341,7 +2362,7 @@ async function fetchAndApplySessionsWithOwnerContent(
             }
         }
         for (const sessionId of sessionEncryptionClears) {
-            if (!isSessionCurrent(sessionId)) continue;
+            if (!canPublish(sessionId)) continue;
             encryption.removeSessionEncryption(sessionId);
         }
         missingEncryptedDataKeySessionIds = buildMissingEncryptedDataKeySessionIdSet(keyHydration.states);
@@ -2359,7 +2380,7 @@ async function fetchAndApplySessionsWithOwnerContent(
         });
         if (keyHydration.stale || !shouldContinue()) return null;
         for (const entry of dataKeyHydrationPlan.entries) {
-            if (!isSessionCurrent(entry.sessionId)) continue;
+            if (!canPublish(entry.sessionId)) continue;
             const stagedKey = stagedKeys.get(entry.sessionId);
             if (stagedKey) sessionDataKeys.set(entry.sessionId, stagedKey);
             else sessionDataKeys.delete(entry.sessionId);

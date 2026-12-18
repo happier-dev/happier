@@ -93,6 +93,7 @@ export async function refreshSessionListProjection(params: Readonly<{
             const result = await fetchSessionByIdWithServerScope({
                 ...params.read, sessionId, serverId, contentDemand: params.contentDemand ?? 'list-projection',
                 accountCurrentnessSource: currentness, includeTurnsProjection: false,
+                isHistoricalSessionDemandCurrent: params.contentDemand === 'list-display' ? isCurrent : undefined,
                 fresh: params.fresh,
                 applySessions: sessions => { if (isCurrent()) params.read.applySessions(sessions); },
                 applySessionListRows: applyRows,

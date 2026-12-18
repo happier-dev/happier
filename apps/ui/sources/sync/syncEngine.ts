@@ -8190,6 +8190,8 @@ class Sync {
                         includeTurns: false, accountCurrentnessSource: currentness, isCurrent: shouldContinue,
                         processingConcurrencyLimit: this.syncTuning.sessionListHydrationConcurrencyLimit,
                         sessionDataKeys: stagedSessionDataKeys, sessionDataKeyEnvelopes: stagedSessionDataKeyEnvelopes,
+                        isHistoricalSessionDemandCurrent: id =>
+                            resolveSessionLiveConsumption(id, activeServerId).isFullContentConsumer,
                         getExistingSession: id => storage.getState().sessions[id] ?? null }).catch((error: unknown) => {
                             // The exact reader settles supersession with this typed signal.
                             // It is not a failed hydration of the replacement snapshot.

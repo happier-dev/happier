@@ -112,7 +112,8 @@ export function createSessionListOwnerContentReader(params: Readonly<{
         disposeHistory,
         canReadHistory: () => history !== undefined,
         async prepareRotatedMaterial(encryption: Partial<Pick<Encryption,
-            'borrowAdmittedRotatedContentRoot' | 'readAdmittedAccountResealHistory'>> | null, signal?: AbortSignal) {
+            'borrowAdmittedRotatedContentRoot' | 'readAdmittedAccountResealHistory'>> | null, signal?: AbortSignal,
+            scopedRead?: import('./readScopedRecoveryHistory').SessionRecoveryHistoryRead) {
             const captured = identity;
             const fingerprint = captured?.rotatedContentKeyFingerprint;
             if (captured?.mode !== 'e2ee' || !fingerprint || !encryption?.borrowAdmittedRotatedContentRoot || rotatedMaterial) return;
@@ -122,7 +123,7 @@ export function createSessionListOwnerContentReader(params: Readonly<{
             rotatedMaterial = { type: 'contentRoot', contentRoot: root };
             if (encryption.readAdmittedAccountResealHistory) {
                 history = createAccountScopedStoredContentHistoryReader(
-                    () => encryption.readAdmittedAccountResealHistory!(fingerprint, signal),
+                    () => encryption.readAdmittedAccountResealHistory!(fingerprint, signal, scopedRead),
                 );
             }
         },

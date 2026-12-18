@@ -480,6 +480,13 @@ The first-open gates in `.project/plans/2026-11-19-first-open/` own these formul
 | `firstOpen.04.F1` | One outgoing freeze, one incoming layout pass, one particle set, and 0 added server calls. Per frame: 1 production and 0 layout, style recalculation, React commits, sprite allocations or pixel copies. After settle: 0 frames or retained captures. | Real wizard entry and mounted step stage |
 | `firstOpen.04.F5` | Same move budget, with work proportional to rendered Home leaves and 0 frames after settle. | Welcome provision → Home build |
 
+
+## Post-quantum upgrade r2
+
+| Flow | Work contract | Evidence |
+|---|---|---|
+| PQ F2 mixed Session list | D demanded page reads and batched reads, at most B current opens for distinct uncached envelopes plus H applicable predecessor attempts, and one recipient setup per compatible nonempty dispatch under existing worker limits. A duplicate shares its open. One Home history POST supplies the predecessor owner fields and demanded Session keys within a page or exact by-ID read. Reopening already-opened envelopes makes zero crypto dispatches and history requests. An updated envelope opens only the changed item. Unchanged results keep identity and add zero writes, pushes or renders. | `apps/ui/sources/sync/encryption/scopedAccountEncryption.test.ts` measures worker dispatch against real crypto and scoped historical attempts. The served query and by-ID fixture count history POSTs while opening predecessor owner fields and distinct Session keys. The Sync viewport measures one Home history read for two late keys. An unchanged reopen preserves row identity and a changed sidecar opens only its replacement. `apps/ui/sources/sync/api/session/sessionAccessApi.test.ts` covers the distinct-Account writer through real hydration on the reference path. PostgreSQL fan-out, publication, render and loaded-worker measurements belong to J1. |
+
 ## Confidential requests, source verification and Machine policy (Plan 04)
 
 | Flow | Shape contract | Deciding boundary |

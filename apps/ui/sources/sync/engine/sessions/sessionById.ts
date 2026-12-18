@@ -96,6 +96,7 @@ type SessionEncryption = {
 
 export type SessionByIdEncryption = {
   borrowAdmittedRotatedContentRoot?: Encryption['borrowAdmittedRotatedContentRoot'];
+  beginSessionRecoveryHistoryRead?: Encryption['beginSessionRecoveryHistoryRead'];
   readAdmittedAccountResealHistory?: Encryption['readAdmittedAccountResealHistory'];
   decryptEncryptionKey: Encryption['decryptEncryptionKey'];
   initializeSessions: (
@@ -446,7 +447,7 @@ async function applyLockedSessionShell(params: Readonly<{
   };
 }
 
-export async function fetchAndApplySessionById(params: Readonly<{
+type SessionByIdReadParams = Readonly<{
   sessionId: string;
   prefetched?: SessionByIdPrefetchedRead;
   /** Exact access/list reconciliation and draft recovery can omit full Session hydration. */
@@ -489,7 +490,9 @@ export async function fetchAndApplySessionById(params: Readonly<{
   isCurrent?: () => boolean;
   accessProjectionVersion?: 1;
   clientEncryptionRequirement?: ClientEncryptionRequirement;
-}>): Promise<{
+}>;
+
+type SessionByIdReadResult = {
   ok: boolean;
   session: HydratedSessionById | Session | null;
   /** This response's admitted full-publication witness, independent of retained content time. */
@@ -503,7 +506,21 @@ export async function fetchAndApplySessionById(params: Readonly<{
     | null;
   errorCode?: string;
   httpStatus?: number;
-}> {
+};
+
+export async function fetchAndApplySessionById(params: SessionByIdReadParams): Promise<SessionByIdReadResult> {
+  const historyRead = params.encryption.beginSessionRecoveryHistoryRead?.();
+  try {
+    return await fetchAndApplySessionByIdWithHistory(params, historyRead);
+  } finally {
+    historyRead?.dispose();
+  }
+}
+
+async function fetchAndApplySessionByIdWithHistory(
+  params: SessionByIdReadParams,
+  historyRead: ReturnType<Encryption['beginSessionRecoveryHistoryRead']>,
+): Promise<SessionByIdReadResult> {
   const sessionId = String(params.sessionId ?? '').trim();
   if (!sessionId) return { ok: false, session: null, errorCode: 'invalid_session_id' };
   const listDisplay = params.contentDemand === 'list-display';
@@ -519,7 +536,7 @@ export async function fetchAndApplySessionById(params: Readonly<{
   }
   finally { publication.close(); }
 
-  async function hydrate(): Promise<Awaited<ReturnType<typeof fetchAndApplySessionById>>> {
+  async function hydrate(): Promise<SessionByIdReadResult> {
   const isCurrent = () => !params.signal?.aborted && params.isCurrent?.() !== false;
   // A retired caller scope is the more specific cause, so it wins over the
   // witness' own terminal currentness failure and ends as a stale response.
@@ -678,7 +695,7 @@ export async function fetchAndApplySessionById(params: Readonly<{
     const reader = createSessionListOwnerContentReader({ credentials: params.credentials, serverId: params.serverId });
     reader.setCurrentness(accountCurrentness);
     try {
-      await reader.prepareRotatedMaterial(params.encryption, params.signal);
+      await reader.prepareRotatedMaterial(params.encryption, params.signal, historyRead);
       const previous = params.getExistingSession?.(sessionId)?.[SESSION_OWNER_METADATA_PROJECTION]
         ?? params.ownerMetadataProjectionBaseline;
       if (isCurrent() && !previous?.canReuse?.({ credentials: params.credentials, accountMode: accountCurrentness.mode,
@@ -739,7 +756,7 @@ export async function fetchAndApplySessionById(params: Readonly<{
   // closed to `recipient`: owner-only Account material is never reached without a proven owner
   // role, and this block never re-infers ownership from `share`.
   const hasHistoricalSessionDemand = () => isCurrent()
-    && (params.contentDemand === undefined || params.contentDemand === 'session')
+    && (params.contentDemand === undefined || params.contentDemand === 'session' || listDisplay)
     && params.isHistoricalSessionDemandCurrent?.() === true;
   const viewerRole: SessionDataKeyViewerRole = params.sessionKey !== undefined
     ? 'recipient' : access?.role === 'owner' ? 'owner' : 'recipient';
@@ -791,8 +808,12 @@ export async function fetchAndApplySessionById(params: Readonly<{
       decryptEncryptionKeys: async (values, scope) => {
         const opened: Array<Uint8Array | null> = [];
         for (const value of values) {
+          const currentDataKeyOnly = !hasHistoricalSessionDemand();
           opened.push(await params.encryption.decryptEncryptionKey(value, {
-            ...scope, workClass: 'interactive', currentDataKeyOnly: !hasHistoricalSessionDemand(),
+            ...scope, workClass: 'interactive', currentDataKeyOnly,
+            ...(historyRead && viewerRole === 'owner' && !currentDataKeyOnly ? {
+              recoveryHistory: historyRead,
+            } : {}),
           }));
         }
         return opened;

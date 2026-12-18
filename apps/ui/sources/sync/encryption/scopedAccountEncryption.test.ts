@@ -1,4 +1,12 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { storage } from '@/sync/domains/state/storage';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
+import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import * as envelopeCodec from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { sealPreparedSessionGrantRecipientV1 } from '@happier-dev/protocol/sessions/access/sessionRecipientEnvelopeBindingV1';
+import { createSessionDataKeyHydrationPlan, hydrateSessionDataKeys } from './sessionDataKeyHydration';
 import nacl from 'tweetnacl';
 import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { adoptHomeProfile, resolveServerProfileScopeIdForIdentifier, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
@@ -17,7 +25,7 @@ import { openApiTokenEncryptionAccessV2 } from '@happier-dev/protocol/crypto/api
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { projectSessionDisplayV1, sealSessionOwnerDisplayEnvelopeV1, sealSessionSharedDisplayEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionDisplayEnvelopesV1';
@@ -27,10 +35,16 @@ import { getRandomBytes } from '@/platform/cryptoRandom';
 import { prepareApiTokenEncryptionAccess } from '@/sync/ops/account/prepareApiTokenEncryptionAccess';
 
 
+vi.mock('socket.io-client', async importOriginal =>
+    (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
+installDisconnectedServerSocketBoundary();
+
 afterEach(() => { invalidateAccountEncryptionModeCache(); resetRuntimeFetch(); });
 
 describe('Home Account encryption material lifetime', () => {
-    it.each(['Session history', 'API token reissue'] as const)('admits rotated current custody for %s', async (journey) => {
+    it.each(['Session history', 'API token reissue', 'cold Session list', 'exact Session history'] as const)('admits rotated current custody for %s', async (journey) => {
         const locks = installWebLockManagerMock();
         const oldSecret = new Uint8Array(32).fill(54);
         const currentSecret = new Uint8Array(32).fill(55);
@@ -38,7 +52,9 @@ describe('Home Account encryption material lifetime', () => {
         const homeId = 'srv_01jbr9mpvxt8a3h4nq6y7k5w2z';
         const url = 'https://rotated-material.example.test';
         const claims = btoa(JSON.stringify({ sub: accountId }));
-        const token = `e30.${claims}.signature`;
+        const token = journey === 'cold Session list'
+            ? createAccountTokenForTests(accountId, { currentAccount: true })
+            : `e30.${claims}.signature`;
         const pairedToken = `e30.${claims}.paired-signature`;
         const locator = deriveAccountSigningPublicKey(oldSecret);
         const root = deriveAccountContentRootV2(currentSecret);
@@ -71,9 +87,9 @@ describe('Home Account encryption material lifetime', () => {
             historyDigest: computeAccountRecoveryHistoryDigestV1(capsule), expectedPasswordRevision: null, passwordEnvelopeDigest: null };
         const signature = await signAccountMlDsa65(createAccountRecoveryRotationPossessionSigningInputV1(binding), signingSeed, getRandomBytes);
         const requests: string[] = [];
+        let pauseNextHistoryRead: (() => Promise<void>) | undefined;
         let historyCapsule = encodeBase64(capsule, 'base64url');
-        setRuntimeFetch(async (input, init) => {
-            const path = new URL(String(input)).pathname;
+        const serveAccountEncryption = async (path: string, init?: RequestInit) => {
             requests.push(path);
             if (path === '/v1/account/encryption/currentness') {
                 return Response.json(accountCurrentness);
@@ -85,10 +101,14 @@ describe('Home Account encryption material lifetime', () => {
                 expect(authorization).toBe(`Bearer ${paired ? pairedToken : token}`);
                 expect(JSON.parse(String(init?.body))).toEqual(paired ? { homeId, accountId }
                     : { homeId, accountId, locator: credentials.recoveryLocator });
+                const pause = pauseNextHistoryRead;
+                pauseNextHistoryRead = undefined;
+                if (pause) await pause();
                 return Response.json({ binding, possessionSignature: encodeBase64(signature, 'base64url'), historyCapsule });
             }
             return new Response(null, { status: 404 });
-        });
+        };
+        setRuntimeFetch((input, init) => serveAccountEncryption(new URL(String(input)).pathname, init));
         try {
             const home = await adoptHomeProfile({ source: 'manual',
                 descriptor: { v: 1, revision: 1, homeServerIdentityId: homeId, canonicalServerUrl: url,
@@ -109,6 +129,335 @@ describe('Home Account encryption material lifetime', () => {
             }
             const encryption = await resolveScopedAccountEncryption({ serverId: home.id, serverUrl: url, credentials });
             if (!encryption) throw new Error('Current recovery custody did not resolve');
+            if (journey === 'exact Session history') {
+                const { fetchAndApplySessionById } = await import('@/sync/engine/sessions/sessionById');
+                const { getScopedSessionByIdEncryption } = await import('@/sync/runtime/orchestration/serverScopedRpc/fetchSessionByIdWithServerScope');
+                const { createPlainSessionByIdResponseFixture, createSessionAccessFixture, createSessionFixture } =
+                    await import('@/dev/testkit/fixtures/sessionFixtures');
+                const { AES256Encryption } = await import('./encryptor');
+                const predecessor = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(oldRoot));
+                const predecessorPublicKey = predecessor.publicKey;
+                predecessor.secretKey.fill(0);
+                const kem = await loadXWingDraft11();
+                const dataKey = getRandomBytes(32);
+                const envelope = () => encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+                    suite: 'other', purpose: 'session', dataKey, recipientPublicKey: predecessorPublicKey, kem, randomBytes: getRandomBytes,
+                }));
+                const [metadata] = await new AES256Encryption(dataKey).encrypt([
+                    { v: 1, summary: { text: 'Retained Machine Session', updatedAt: 3 } },
+                ]);
+                const owned = createPlainSessionByIdResponseFixture(createSessionFixture({
+                    id: 'retained-owner-by-id', metadataVersion: 3, access: createSessionAccessFixture(),
+                })).session;
+                const workspace = { name: owned.id, path: `/workspace/${owned.id}` };
+                const ownerMetadata = sealSessionOwnerMetadataEnvelopeV1({ ownerMetadata: { v: 1, workspace },
+                    material: { type: 'contentRoot', contentRoot: oldRoot },
+                    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 2 }), randomBytes: getRandomBytes });
+                const ownedEnvelope = envelope();
+                const recipient = createPlainSessionByIdResponseFixture(createSessionFixture({
+                    id: 'retained-recipient-only', metadataVersion: 3, access: createSessionAccessFixture('view'), agentState: null,
+                })).session;
+                const open = (row: typeof owned, dataEncryptionKey: string, demanded: boolean) => fetchAndApplySessionById({
+                    sessionId: row.id, serverId: resolveServerProfileScopeIdForIdentifier(home.id), credentials, accountCurrentness,
+                    encryption: getScopedSessionByIdEncryption(encryption), sessionDataKeys: new Map(),
+                    request: async (path, init) => {
+                        expect(path).toBe(`/v2/sessions/${row.id}`);
+                        expect(init.method).toBe('GET');
+                        return Response.json({ session: { ...row, encryptionMode: 'e2ee', displayProjectionV1: undefined,
+                            metadata: encodeBase64(metadata!), dataEncryptionKey } });
+                    },
+                    isHistoricalSessionDemandCurrent: () => demanded,
+                    applySessions: () => {}, log: { log: () => {} },
+                });
+                const before = requests.length;
+                const readable = { encryptedContentAvailability: 'ready', historicalContentReadOnly: true,
+                    metadata: { summary: { text: 'Retained Machine Session' } } };
+                const ownedRow = { ...owned, ownerMetadata, agentState: null };
+                try {
+                    await expect(open(ownedRow, ownedEnvelope, true)).resolves.toMatchObject({ ok: true, session: {
+                        ...readable, ownerMetadataView: workspace,
+                    } });
+                    expect.soft(requests.splice(before), 'one Home history POST for predecessor owner metadata and the by-ID Session key')
+                        .toEqual([ACCOUNT_RECOVERY_HISTORY_PATH_V1]);
+                    await expect(open(ownedRow, ownedEnvelope, false)).resolves.toMatchObject({ ok: true, session: {
+                        encryptedContentAvailability: 'encrypted_access_needs_repair', metadata: null,
+                        ownerMetadataView: { name: owned.id },
+                    } });
+                    expect(requests.splice(before), 'only owner metadata may read history without Session demand')
+                        .toEqual([ACCOUNT_RECOVERY_HISTORY_PATH_V1]);
+                    await expect(open(recipient, envelope(), true)).resolves.toMatchObject({ ok: true, session: {
+                        ...readable, access: { role: 'recipient' },
+                    } });
+                    expect(requests.splice(before), 'recipient-only demand still opens its independently admitted historical key')
+                        .toEqual([ACCOUNT_RECOVERY_HISTORY_PATH_V1]);
+                } finally {
+                    dataKey.fill(0);
+                }
+                return;
+            }
+            if (journey === 'cold Session list') {
+                const { fetchAndApplySessions } = await import('@/sync/engine/sessions/sessionSnapshot');
+                const { retainVisibleSessionListSurfaces } = await import('@/sync/domains/session/sessionSurfaceVisibility');
+                const { serveAccountHomes } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
+                const { createEmptyAccountBootstrapHttpResponse } = await import('@/dev/testkit/fixtures/accountBootstrapHttpBoundary');
+                const { sync } = await import('@/sync/syncEngine');
+                const { createPlainSessionByIdResponseFixture, createSessionAccessFixture, createSessionFixture, createSessionViewerFixture } =
+                    await import('@/dev/testkit/fixtures/sessionFixtures');
+                const { SessionReadBatchRequestV1Schema } = await import('@happier-dev/protocol/sessions/read/sessionReadBatchV1');
+                const { AES256Encryption } = await import('./encryptor');
+                const initialState = storage.getState();
+
+                const currentKey = getRandomBytes(32);
+                const sharedKey = getRandomBytes(32);
+                const retainedKey = getRandomBytes(32);
+                const offscreenKey = getRandomBytes(32);
+                const previousWriter = await Encryption.createFromContentKeyPair({
+                    publicKey: keyPair.publicKey, machineKey: keyPair.secretKey, contentRoot: oldRoot,
+                });
+                const sealSelf = async (writer: Encryption, key: Uint8Array) =>
+                    encodeBase64(await writer.encryptEncryptionKey(key, { suite: 'self', purpose: 'session' }));
+                const grant = await sealPreparedSessionGrantRecipientV1({
+                    homeId, accountId, dataKey: sharedKey, randomBytes: getRandomBytes,
+                    prepared: { kind: 'other', recipientAccountId: accountId, recipientEd25519Pk: binding.ed25519Pk,
+                        pqEnrollment: { binding, possessionSignature: encodeBase64(signature, 'base64url') } },
+                });
+                if (!grant) throw new Error('Expected the direct-share Session writer to produce an envelope');
+
+                const makeRow = async (id: string, key: Uint8Array, envelope: string | null, revision = 2, inline = false,
+                    ownerRoot = root) => {
+                    const owned = id !== 'cold-shared' && id !== 'cold-unavailable' && id !== 'visible-retained-recipient';
+                    const access = createSessionAccessFixture(owned ? 'owner' : 'view');
+                    const base = createPlainSessionByIdResponseFixture(createSessionFixture({ id, active: false, access,
+                        metadataVersion: revision, agentState: null })).session;
+                    const shared = { v: 1 as const, summary: { text: `${id} revision ${revision}`, updatedAt: revision } };
+                    const owner = { v: 1 as const, workspace: { name: `${id} private revision ${revision}`, path: '/workspace', host: 'devbox' } };
+                    const cipher = new AES256Encryption(key);
+                    const seal = async (value: unknown) => encodeBase64((await cipher.encrypt([value]))[0]!);
+                    const ownerSeal = { material: { type: 'contentRoot' as const, contentRoot: ownerRoot },
+                        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 2 }), randomBytes: getRandomBytes };
+                    const display = projectSessionDisplayV1({ sharedMetadata: shared, ...(owned ? { ownerMetadata: owner } : {}) });
+                    const sharedDisplay = inline ? await sealSessionSharedDisplayEnvelopeV1({
+                        sessionMode: 'e2ee', display: display.shared, encryptPayload: seal,
+                    }) : undefined;
+                    if (sharedDisplay && !sharedDisplay.ok) throw new Error('Expected the Session display writer to seal');
+                    const ownerDisplay = inline && display.owner ? sealSessionOwnerDisplayEnvelopeV1({
+                        ...ownerSeal, accountMode: 'e2ee', display: display.owner,
+                    }) : undefined;
+                    if (ownerDisplay && !ownerDisplay.ok) throw new Error('Expected the Session owner display writer to seal');
+                    return {
+                        ...base, seq: revision, updatedAt: base.updatedAt + revision, encryptionMode: 'e2ee' as const,
+                        dataEncryptionKey: envelope, metadata: await seal(shared), displayProjectionV1: sharedDisplay?.ok ? {
+                            v: 1 as const, sourceMetadataVersion: revision, metadataLayoutVersion: 1 as const,
+                            shared: sharedDisplay.envelope,
+                            ...(ownerDisplay?.ok ? { owner: ownerDisplay.envelope } : {}),
+                        } : undefined,
+                        ...(owned ? { ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ ...ownerSeal, ownerMetadata: owner }) } : {}),
+                    };
+                };
+                const currentSelf = await makeRow('cold-self', currentKey, await sealSelf(encryption, currentKey));
+                const currentOther = await makeRow('cold-shared', sharedKey, grant.encryptedDataKey);
+                const retained = await makeRow('cold-retained', retainedKey, await sealSelf(previousWriter, retainedKey), 2, false, oldRoot);
+                const unavailable = await makeRow('cold-unavailable', getRandomBytes(32), null);
+                const offscreen = await makeRow('cold-offscreen', offscreenKey, await sealSelf(previousWriter, offscreenKey));
+                const inlineKey = getRandomBytes(32);
+                const inline = await makeRow('cold-retained-inline', inlineKey, await sealSelf(previousWriter, inlineKey), 2, true, oldRoot);
+                const lateKey = getRandomBytes(32);
+                const secondLate = await makeRow('cold-late-second', lateKey, await sealSelf(previousWriter, lateKey));
+                let rows = [currentSelf, currentOther, retained, inline, unavailable, offscreen, secondLate];
+                let servePage = false;
+                const listReads: string[] = [];
+                const batches: string[][] = [];
+                const homes = await serveAccountHomes({
+                    homes: [{ key: 'owner', serverUrl: url, serverIdentityId: homeId, accountId,
+                        accountMode: 'e2ee', encryptionCurrentness: () => accountCurrentness, credentials }],
+                    route: request => {
+                        if (servePage && request.path === '/v2/sessions/query') {
+                            expect(request.accountId).toBe(accountId);
+                            listReads.push(request.path);
+                            return Response.json({ sessions: rows.map(row => ({ ...row, viewer: createSessionViewerFixture() })),
+                                nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false });
+                        }
+                        if (request.path === '/v2/sessions/read-batch') {
+                            expect(request.accountId).toBe(accountId);
+                            batches.push(SessionReadBatchRequestV1Schema.parse(request.body).sessionIds);
+                            return undefined;
+                        }
+                        if (request.path === ACCOUNT_RECOVERY_HISTORY_PATH_V1) {
+                            expect(request.accountId).toBe(accountId);
+                            return serveAccountEncryption(request.path, { method: request.method, headers: request.headers,
+                                body: JSON.stringify(request.body), signal: request.signal });
+                        }
+                        const row = rows.find(row => request.path === `/v2/sessions/${encodeURIComponent(row.id)}`);
+                        if (row) {
+                            expect(request.accountId).toBe(accountId);
+                            return Response.json({ session: row });
+                        }
+                        return createEmptyAccountBootstrapHttpResponse(request.path, { method: request.method,
+                            headers: request.headers, ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) }) ?? undefined;
+                    },
+                });
+                const serverId = homes.homes.owner!.id;
+                const request = (path: string, init: RequestInit) => homes.fetch(new URL(path, url), init);
+                const listEncryption = await resolveScopedAccountEncryption({ serverId, serverUrl: url, credentials });
+                if (!listEncryption) {
+                    await homes.dispose();
+                    throw new Error('Expected the served list Account to resolve its current encryption');
+                }
+                const worker = createFakeCryptoWorker();
+                const dispatches: { other: boolean; workClass: string | undefined; rows: string[] }[] = [];
+                listEncryption.configureNativeCryptoWorker({
+                    routing: { mode: 'require' },
+                    worker: { ...worker, decryptDataKeyEnvelopeV1: request => {
+                        dispatches.push({ other: request.other !== undefined, workClass: request.workClass,
+                            rows: request.items.map(({ envelopeBase64 }) => rows.find(row =>
+                                row.dataEncryptionKey === envelopeBase64)?.id ?? 'unexpected') });
+                        return worker.decryptDataKeyEnvelopeV1(request);
+                    } },
+                });
+                const readRow = (id: string) => storage.getState().sessionListRowsByServerId[serverId]?.[id];
+                const ready = [currentSelf.id, currentOther.id, retained.id, inline.id];
+                const list = (sessionListBackgroundHydrationMaxRows = 0) => fetchAndApplySessions({
+                    serverId, credentials, encryption: listEncryption, accountCurrentness, request,
+                    source: { kind: 'query', allowV1Fallback: false, body: { v: 1, storage: 'active', includeInactive: true,
+                        audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] } } },
+                    sessionDataKeys: new Map(), sessionDataKeyEnvelopes: new Map(),
+                    sessionListBackgroundHydrationMaxRows,
+                    ...(sessionListBackgroundHydrationMaxRows ? { priorityHydrationSessionIds: [...ready, unavailable.id] } : {}),
+                    getCurrentSessionListRenderable: readRow,
+                    applySessionListRenderables: visible => storage.getState().applyServerScopedSessionListRows(
+                        serverId, visible, { source: 'query', mode: 'replace' }),
+                    applySessionListRenderablePatches: patches => storage.getState().applyServerScopedSessionListRowPatches(serverId, patches),
+                    applySessions: () => {}, log: { log() {} },
+                });
+                const retain = (ids: readonly string[]) => retainVisibleSessionListSurfaces(
+                    ids.map(sessionId => ({ serverId, sessionId })), 'list-display');
+                let release: (() => void) | undefined;
+                const published: string[] = [];
+                const unsubscribe = storage.subscribe((next, previous) => {
+                    for (const id of ready) {
+                        if (next.sessionListRowsByServerId[serverId]?.[id] !== previous.sessionListRowsByServerId[serverId]?.[id]) {
+                            published.push(id);
+                        }
+                    }
+                });
+                const historyReads = () => requests.filter(path => path === ACCOUNT_RECOVERY_HISTORY_PATH_V1).length;
+                try {
+                    // Boot the actual Home with an empty ordinary page first.
+                    await sync.refreshSessions({ awaitSessionListHydration: true });
+                    batches.length = 0;
+                    dispatches.length = 0;
+                    servePage = true;
+                    release = retain([...ready, unavailable.id]);
+                    const before = historyReads();
+
+                    // Allow one speculative row through the existing background admission. It
+                    // can try current material but must stay outside the viewport's history read.
+                    await list(1);
+                    expect.soft(ready.map(id => readRow(id)?.metadata?.summaryText)).toEqual(ready.map(id => `${id} revision 2`));
+                    expect.soft(readRow(retained.id)?.metadata?.name).toBe(`${retained.id} private revision 2`);
+                    expect.soft(readRow(inline.id)?.metadata?.name).toBe(`${inline.id} private revision 2`);
+                    expect.soft(readRow(unavailable.id)?.encryptedContentAvailability).toBe('encrypted_access_pending');
+                    expect.soft(readRow(offscreen.id)?.metadata?.summaryText).toBeUndefined();
+                    expect.soft(historyReads() - before, 'one Home history POST for predecessor owner display, owner metadata and Session keys').toBe(1);
+                    expect.soft(listReads).toHaveLength(1);
+                    expect.soft(batches).toHaveLength(1);
+                    expect.soft(new Set(batches[0])).toEqual(new Set([currentSelf, currentOther, retained, unavailable, offscreen].map(row => row.id)));
+                    expect.soft(dispatches.filter(dispatch => dispatch.other)).toEqual([
+                        { other: true, workClass: 'interactive', rows: [currentOther.id] },
+                    ]);
+                    expect.soft(dispatches.filter(dispatch => dispatch.workClass === 'interactive').flatMap(dispatch => dispatch.rows).sort())
+                        .toEqual([...ready].sort());
+                    expect.soft(dispatches.filter(dispatch => dispatch.workClass !== 'interactive').flatMap(dispatch => dispatch.rows))
+                        .toEqual([offscreen.id]);
+                    const unchanged = ready.map(readRow);
+                    const afterCold = historyReads();
+                    release();
+                    release = retain(ready);
+                    batches.length = 0;
+                    dispatches.length = 0;
+                    published.length = 0;
+                    await list();
+                    ready.forEach((id, index) => expect.soft(readRow(id)).toBe(unchanged[index]));
+                    expect.soft(batches).toEqual([]);
+                    expect.soft(dispatches).toEqual([]);
+                    expect.soft(published).toEqual([]);
+                    expect.soft(historyReads(), 'unchanged reopen').toBe(afterCold);
+
+                    const replacementKey = getRandomBytes(32);
+                    const changed = await makeRow(retained.id, replacementKey, await sealSelf(previousWriter, replacementKey), 3, true);
+                    rows = rows.map(row => row.id === changed.id ? changed : row);
+                    const beforeChange = historyReads();
+                    dispatches.length = 0;
+                    published.length = 0;
+                    await list();
+                    expect.soft(readRow(changed.id)?.metadata?.summaryText).toBe(`${changed.id} revision 3`);
+                    for (const [index, id] of ready.entries()) {
+                        if (id !== changed.id) expect.soft(readRow(id), `unchanged after edit ${id}`).toBe(unchanged[index]);
+                    }
+                    expect.soft(historyReads() - beforeChange, 'changed predecessor envelope').toBe(1);
+                    expect.soft(listReads).toHaveLength(3);
+                    expect.soft(batches).toEqual([]);
+                    expect.soft(dispatches.flatMap(dispatch => dispatch.rows)).toEqual([changed.id]);
+                    expect.soft(new Set(published)).toEqual(new Set([changed.id]));
+
+                    const lateIds = [offscreen.id, secondLate.id];
+                    const addresses = lateIds.map(sessionId => ({ serverId, sessionId }));
+                    const beforeLate = historyReads();
+                    const beforeLateBatches = batches.length;
+                    await sync.hydrateSessionListRows(addresses, { contentDemand: 'list-display' });
+                    expect.soft(batches).toHaveLength(beforeLateBatches);
+                    expect.soft(historyReads(), 'offscreen demand does not read history').toBe(beforeLate);
+
+                    release();
+                    release = retain([...ready, ...lateIds]);
+                    await sync.hydrateSessionListRows(addresses, { contentDemand: 'list-display' });
+                    for (const id of lateIds) {
+                        expect.soft(readRow(id), `late viewport entrant ${id}`).toMatchObject({
+                            encryptedContentAvailability: 'ready', metadata: { summaryText: `${id} revision 2` },
+                        });
+                    }
+                    expect.soft(batches.slice(beforeLateBatches).flat().sort()).toEqual([...lateIds].sort());
+                    expect.soft(historyReads() - beforeLate, 'one Home history read for two late entrants').toBe(1);
+
+                    const previousRecipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(oldRoot));
+                    const retainedShareEnvelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+                        suite: 'other', purpose: 'session', dataKey: sharedKey, recipientPublicKey: previousRecipient.publicKey,
+                        kem: await loadXWingDraft11(), randomBytes: getRandomBytes,
+                    }));
+                    previousRecipient.secretKey.fill(0);
+                    const visibleRecipient = await makeRow('visible-retained-recipient', sharedKey, retainedShareEnvelope);
+                    const offscreenOwnerKey = getRandomBytes(32);
+                    const offscreenOwner = await makeRow('offscreen-retained-owner', offscreenOwnerKey,
+                        await sealSelf(previousWriter, offscreenOwnerKey), 2, false, oldRoot);
+                    rows = [offscreenOwner, visibleRecipient];
+                    release();
+                    release = retain([visibleRecipient.id]);
+                    batches.length = 0;
+                    dispatches.length = 0;
+                    const beforeRecipient = historyReads();
+                    await list(1);
+                    expect.soft(batches.flat().sort()).toEqual([offscreenOwner.id, visibleRecipient.id].sort());
+                    expect.soft(readRow(visibleRecipient.id)).toMatchObject({
+                        accessLevel: 'view', encryptedContentAvailability: 'ready',
+                        metadata: { summaryText: `${visibleRecipient.id} revision 2` },
+                    });
+                    expect.soft(readRow(offscreenOwner.id)?.metadata?.summaryText).toBeUndefined();
+                    expect.soft(dispatches.filter(dispatch => dispatch.workClass === 'interactive').flatMap(dispatch => dispatch.rows))
+                        .toEqual([visibleRecipient.id, visibleRecipient.id]);
+                    expect.soft(historyReads() - beforeRecipient,
+                        'one Home history POST for offscreen owner metadata and a visible recipient Session key').toBe(1);
+                } finally {
+                    release?.();
+                    unsubscribe();
+                    try {
+                        await homes.dispose();
+                    } finally {
+                        storage.setState(initialState, true);
+                        previousWriter.retireAccountMaterial();
+                    }
+                }
+                return;
+            }
             const dataKey = new Uint8Array(32).fill(81);
             const demand = { dataKeyPurpose: 'session' as const, workClass: 'interactive' as const };
             const self = (contentRoot: Uint8Array) => encodeBase64(sealEncryptedDataKeyEnvelopeV1({
@@ -116,10 +465,10 @@ describe('Home Account encryption material lifetime', () => {
             }));
             expect(await encryption.decryptEncryptionKey(self(root), demand)).toEqual(dataKey);
             expect(requests).toEqual(['/v1/account/encryption/currentness']);
-            const { storage } = await import('@/sync/domains/state/storage');
             const { fetchAndApplySessions } = await import('@/sync/engine/sessions/sessionSnapshot');
             const { createPlainSessionCurrentProjectionRecordFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
-            const { createCompactSessionListRowFixture } = await import('@/dev/testkit/harness/sessionReadBatchHttpBoundary');
+            const { createCompactSessionListFetchBoundary } = await import('@/dev/testkit/harness/sessionReadBatchHttpBoundary');
+            const { retainVisibleSessionListSurfaces } = await import('@/sync/domains/session/sessionSurfaceVisibility');
             const { fetchAndApplySessionById } = await import('@/sync/engine/sessions/sessionById');
             const { getScopedSessionByIdEncryption } = await import('@/sync/runtime/orchestration/serverScopedRpc/fetchSessionByIdWithServerScope');
             const createOwnerRow = async (id: string, generation: 'v1' | 'previous-root' | 'current') => {
@@ -143,20 +492,27 @@ describe('Home Account encryption material lifetime', () => {
             const currentRow = await createOwnerRow('current-owner', 'current');
             const retainedV1 = await createOwnerRow('retained-owner-v1', 'v1');
             const retainedV2 = await createOwnerRow('retained-owner-v2', 'previous-root');
-            const homeScopeId = resolveServerProfileScopeIdForIdentifier(home.id);
-            const readRow = (id: string) => storage.getState().sessionListRowsByServerId[homeScopeId]?.[id];
+            const serverId = resolveServerProfileScopeIdForIdentifier(home.id);
+            const readRow = (id: string) => storage.getState().sessionListRowsByServerId[serverId]?.[id];
             const readList = async (rows: readonly (typeof currentRow)[]) => {
-                await fetchAndApplySessions({ serverId: home.id, credentials, encryption, accountCurrentness,
-                    sessionDataKeys: new Map(), contentDemand: 'list-display', sessionListBackgroundHydrationMaxRows: 0,
-                    request: async path => path.startsWith('/v2/sessions?')
-                        ? Response.json({ sessions: rows.map(createCompactSessionListRowFixture), nextCursor: null, hasNext: false })
-                        : new Response(null, { status: 404 }),
-                    getCurrentSessionListRenderable: readRow,
-                    applySessionListRenderables: visible => storage.getState().applyServerScopedSessionListRows(home.id, visible, { source: 'ordinary', mode: 'replace' }),
-                    applySessionListRenderablePatches: patches => storage.getState().applyServerScopedSessionListRowPatches(home.id, patches),
-                    applySessions: () => {}, log: { log: () => {} },
-                });
-                return rows.map(row => readRow(row.id)?.metadata?.name);
+                const request = createCompactSessionListFetchBoundary(async (path, init) =>
+                    new URL(path, url).pathname === '/v2/sessions' && (init.method ?? 'GET') === 'GET'
+                        ? Response.json({ sessions: rows, nextCursor: null, hasNext: false })
+                        : undefined);
+                const release = retainVisibleSessionListSurfaces(rows.map(({ id }) => ({ serverId, sessionId: id })), 'list-display');
+                try {
+                    await fetchAndApplySessions({ serverId, credentials, encryption, accountCurrentness,
+                        sessionDataKeys: new Map(), contentDemand: 'list-display', sessionListBackgroundHydrationMaxRows: 0,
+                        request,
+                        getCurrentSessionListRenderable: readRow,
+                        applySessionListRenderables: visible => storage.getState().applyServerScopedSessionListRows(serverId, visible, { source: 'ordinary', mode: 'replace' }),
+                        applySessionListRenderablePatches: patches => storage.getState().applyServerScopedSessionListRowPatches(serverId, patches),
+                        applySessions: () => {}, log: { log: () => {} },
+                    });
+                    return rows.map(row => readRow(row.id)?.metadata?.name);
+                } finally {
+                    release();
+                }
             };
             const beforeSessionOwnerReads = requests.length;
             await expect(readList([currentRow])).resolves.toEqual(['current-owner']);
@@ -171,6 +527,7 @@ describe('Home Account encryption material lifetime', () => {
                 applySessions: () => {}, log: { log: () => {} },
             })).resolves.toMatchObject({ ok: true, session: { ownerMetadataView: { name: retainedV1.id, path: `/workspace/${retainedV1.id}` } } });
             expect(requests.splice(beforeSessionOwnerReads)).toEqual([ACCOUNT_RECOVERY_HISTORY_PATH_V1, ACCOUNT_RECOVERY_HISTORY_PATH_V1]);
+
             const predecessor = await Encryption.create(oldSecret);
             try {
                 await predecessor.initializeSessions(new Map([['raw-history', null]]));
@@ -226,6 +583,146 @@ describe('Home Account encryption material lifetime', () => {
                 const newSessionKey = encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'self', purpose: 'session' }));
                 await expect(encryption.decryptEncryptionKey(newSessionKey, currentOnly)).resolves.toEqual(dataKey);
                 expect(requests).toHaveLength(requestsBeforeBirth);
+
+                historyCapsule = encodeBase64(capsule, 'base64url');
+
+                const requestGrant = async (dataKey: Uint8Array) => {
+                    const grant = await sealPreparedSessionGrantRecipientV1({
+                        homeId, accountId, dataKey, randomBytes: getRandomBytes,
+                        prepared: {
+                            kind: 'other', recipientAccountId: accountId, recipientEd25519Pk: binding.ed25519Pk,
+                            pqEnrollment: { binding, possessionSignature: encodeBase64(signature, 'base64url') },
+                        },
+                    });
+                    if (!grant) throw new Error('Expected the direct-share Session writer to produce an envelope');
+                    return grant.encryptedDataKey;
+                };
+                const sharedKey = getRandomBytes(32);
+                const secondSharedKey = getRandomBytes(32);
+                const legacyKey = getRandomBytes(32);
+                const currentKey = getRandomBytes(32);
+                const [shared, secondShared] = await Promise.all([requestGrant(sharedKey), requestGrant(secondSharedKey)]);
+                const previousRecipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(oldRoot));
+                const historicalOtherKey = getRandomBytes(32);
+                const historicalOther = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+                    suite: 'other', purpose: 'session', dataKey: historicalOtherKey, recipientPublicKey: previousRecipient.publicKey,
+                    kem: await loadXWingDraft11(), randomBytes: getRandomBytes,
+                }));
+                previousRecipient.secretKey.fill(0);
+                const newEnvelope = async (key: Uint8Array, purpose: 'session' | 'machine') =>
+                    encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'self', purpose }));
+                const rows = [
+                    { id: 'legacy', dataEncryptionKey: encodeBase64(await predecessor.encryptEncryptionKey(legacyKey, { suite: 'legacy', purpose: 'session' })) },
+                    { id: 'shared', dataEncryptionKey: shared, viewerRole: 'recipient' as const },
+                    { id: 'wrong-purpose', dataEncryptionKey: await newEnvelope(getRandomBytes(32), 'machine') },
+                    { id: 'current-self', dataEncryptionKey: await newEnvelope(currentKey, 'session') },
+                    { id: 'shared-repeat', dataEncryptionKey: shared, viewerRole: 'recipient' as const },
+                    { id: 'historical-self', dataEncryptionKey: self(oldRoot) },
+                    { id: 'historical-other', dataEncryptionKey: historicalOther, viewerRole: 'recipient' as const },
+                    { id: 'second-shared', dataEncryptionKey: secondShared, viewerRole: 'recipient' as const },
+                    { id: 'missing', dataEncryptionKey: null, viewerRole: 'recipient' as const },
+                ].map(row => ({ ...row, encryptionMode: 'e2ee' }));
+                const expectedKeys = new Map([
+                    ['legacy', legacyKey], ['shared', sharedKey], ['current-self', currentKey],
+                    ['shared-repeat', sharedKey], ['historical-self', dataKey], ['historical-other', historicalOtherKey], ['second-shared', secondSharedKey],
+                ]);
+                const scope = { ...demand, accountId, serverId: home.id };
+                const buildPage = (sessions = rows, signal?: AbortSignal) => {
+                    const sessionDataKeys = new Map<string, Uint8Array>();
+                    const sessionDataKeyEnvelopes = new Map<string, string>();
+                    const plan = createSessionDataKeyHydrationPlan({
+                        sessions, credentialKind: 'legacy_secret', sessionDataKeys, sessionDataKeyEnvelopes,
+                    });
+                    return {
+                        sessionDataKeys, sessionDataKeyEnvelopes,
+                        result: hydrateSessionDataKeys({
+                            plan, encryption, sessionDataKeys, sessionDataKeyEnvelopes, scope: { ...scope, signal },
+                        }),
+                    };
+                };
+                const worker = createFakeCryptoWorker();
+                const dispatches: { other: boolean; rows: string[] }[] = [];
+                encryption.configureNativeCryptoWorker({
+                    routing: { mode: 'require' },
+                    worker: { ...worker, decryptDataKeyEnvelopeV1: request => {
+                        dispatches.push({
+                            other: request.other !== undefined,
+                            rows: request.items.map(({ envelopeBase64 }) =>
+                                rows.find(row => row.dataEncryptionKey === envelopeBase64)?.id ?? 'changed'),
+                        });
+                        return worker.decryptDataKeyEnvelopeV1(request);
+                    } },
+                });
+                const open = vi.spyOn(envelopeCodec, 'openEncryptedDataKeyEnvelopeV1');
+                const historyInFlight = createDeferred<void>();
+                const releaseHistory = createDeferred<void>();
+                const abort = new AbortController();
+                const beforeMixedReads = requests.length;
+                try {
+                    pauseNextHistoryRead = () => {
+                        historyInFlight.resolve();
+                        return releaseHistory.promise;
+                    };
+                    const abandoned = buildPage(rows, abort.signal);
+                    await Promise.race([
+                        historyInFlight.promise,
+                        abandoned.result.then(() => { throw new Error('Hydration completed before requesting scoped history'); }),
+                    ]);
+                    const firstHistoricalOpen = open.mock.calls.length;
+                    const firstHistoricalDispatch = dispatches.length;
+                    abort.abort();
+                    const cancelled = await abandoned.result;
+                    expect(cancelled.stale).toBe(true);
+                    expect(cancelled.states.size).toBe(0);
+                    expect(cancelled.sessionEncryptionClears).toEqual([]);
+                    expect(abandoned.sessionDataKeys.size).toBe(0);
+                    expect(abandoned.sessionDataKeyEnvelopes.size).toBe(0);
+
+                    const reopened = buildPage();
+                    releaseHistory.resolve();
+                    const mixed = await reopened.result;
+                    expect([...mixed.sessionKeys.keys()]).toEqual([...expectedKeys.keys()]);
+                    expect([...mixed.sessionKeys].flatMap(([id, key]) => {
+                        const expected = expectedKeys.get(id);
+                        return expected && key?.length === expected.length
+                            && key.every((byte, index) => byte === expected[index]) ? [] : [id];
+                    })).toEqual([]);
+                    expect(mixed.sessionEncryptionClears).toEqual(['wrong-purpose', 'missing']);
+                    expect(mixed.states.get('wrong-purpose')).toBe('unopenable_envelope');
+                    expect(mixed.states.get('missing')).toBe('missing_envelope');
+                    expect(requests.slice(beforeMixedReads)).toEqual([ACCOUNT_RECOVERY_HISTORY_PATH_V1]);
+                    const currentDispatches = dispatches.slice(0, firstHistoricalDispatch);
+                    expect(currentDispatches.filter(dispatch => dispatch.other)).toEqual([
+                        { other: true, rows: ['shared', 'historical-other', 'second-shared'] },
+                    ]);
+                    expect(dispatches.slice(firstHistoricalDispatch)).toEqual([{ other: true, rows: ['historical-other'] }]);
+                    const currentAttempts = currentDispatches.flatMap(dispatch => dispatch.rows);
+                    expect(currentAttempts).toHaveLength(new Set(currentAttempts).size);
+                    expect(open.mock.calls.slice(firstHistoricalOpen).map(([input]) => envelopeCodec.readEncryptedDataKeyEnvelopeV1Tag(input.envelope)))
+                        .toEqual([ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_SELF_TAG, ENCRYPTED_DATA_KEY_SELF_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG]);
+
+                    // A refused row is eligible for a later explicit retry. The next view requests
+                    // the ready rows and the absent grant only, using fresh caller maps.
+                    const readyAndAbsent = rows.filter(row => row.id !== 'wrong-purpose');
+                    const coldDispatchCount = dispatches.length;
+                    expect([...(await buildPage(readyAndAbsent).result).sessionKeys.keys()]).toEqual([...expectedKeys.keys()]);
+                    expect(dispatches).toHaveLength(coldDispatchCount);
+                    expect(requests.slice(beforeMixedReads)).toEqual([ACCOUNT_RECOVERY_HISTORY_PATH_V1]);
+
+                    const changedKey = getRandomBytes(32);
+                    const changedEnvelope = await newEnvelope(changedKey, 'session');
+                    const changedRows = readyAndAbsent.map(row => row.id === 'current-self'
+                        ? { ...row, dataEncryptionKey: changedEnvelope } : row);
+                    const changed = await buildPage(changedRows).result;
+                    expect(changed.sessionKeys.get('current-self')?.every((byte, index) => byte === changedKey[index])).toBe(true);
+                    expect(dispatches.slice(coldDispatchCount)).toEqual([{ other: false, rows: ['changed'] }]);
+                    expect(requests.slice(beforeMixedReads)).toEqual([ACCOUNT_RECOVERY_HISTORY_PATH_V1]);
+                } finally {
+                    abort.abort();
+                    releaseHistory.resolve();
+                    pauseNextHistoryRead = undefined;
+                    open.mockRestore();
+                }
 
                 // App attachment may construct the scoped reader before any protected crypto demand.
                 const wrongSecret = new Uint8Array(32).fill(56);

@@ -256,6 +256,7 @@ export async function hydrateSessionDataKeys(params: Readonly<{
     sessionDataKeys: Map<string, Uint8Array>;
     sessionDataKeyEnvelopes?: Map<string, string>;
     scope?: EncryptionScopeInput;
+    isInteractiveSession?: (id: string) => boolean;
     capturedScope?: EncryptionGenerationScope | null;
     shouldContinue?: () => boolean;
 }>): Promise<SessionDataKeyHydrationResult> {
@@ -272,14 +273,29 @@ export async function hydrateSessionDataKeys(params: Readonly<{
     }
 
     const decryptEntries = params.plan.entries.filter((entry) => entry.needsDecrypt && entry.envelope);
-    let decryptedKeys: Array<Uint8Array | null> = [];
+    const decryptedBySessionId = new Map<string, Uint8Array | null>();
+    const open = async (entries: typeof decryptEntries, batchScope: EncryptionScopeInput) => {
+        if (entries.length === 0) return;
+        const keys = await decryptBatch({
+            encryption: params.encryption,
+            envelopes: entries.map(entry => entry.envelope!),
+            scope: batchScope,
+        });
+        entries.forEach((entry, index) => decryptedBySessionId.set(entry.sessionId, keys[index] ?? null));
+    };
     try {
-        if (decryptEntries.length > 0) {
-            decryptedKeys = await decryptBatch({
-                encryption: params.encryption,
-                envelopes: decryptEntries.map((entry) => entry.envelope!),
-                scope,
-            });
+        const isInteractiveSession = params.isInteractiveSession;
+        const demandedEnvelopes = isInteractiveSession && new Set(decryptEntries
+            .filter(entry => isInteractiveSession(entry.sessionId))
+            .map(entry => entry.envelope));
+        if (demandedEnvelopes && demandedEnvelopes.size > 0) {
+            // An envelope already demanded by a visible row opens once, even if a background
+            // row in this batch carries the same envelope. Other bulk rows keep their scope.
+            const interactive = decryptEntries.filter(entry => demandedEnvelopes.has(entry.envelope));
+            const bulk = decryptEntries.filter(entry => !demandedEnvelopes.has(entry.envelope));
+            await Promise.all([open(interactive, { ...scope, workClass: 'interactive' }), open(bulk, scope)]);
+        } else {
+            await open(decryptEntries, scope);
         }
     } catch (error) {
         // A cancelled opening refused nothing: no Session loses its key state.
@@ -289,11 +305,6 @@ export async function hydrateSessionDataKeys(params: Readonly<{
 
     if (!isHydrationScopeCurrent({ encryption: params.encryption, capturedScope, shouldContinue })) {
         return { sessionKeys, sessionEncryptionClears, states, stale: true };
-    }
-
-    const decryptedBySessionId = new Map<string, Uint8Array | null>();
-    for (let index = 0; index < decryptEntries.length; index += 1) {
-        decryptedBySessionId.set(decryptEntries[index]!.sessionId, decryptedKeys[index] ?? null);
     }
 
     const forgetCachedDataKey = (sessionId: string) => {
