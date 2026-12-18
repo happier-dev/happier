@@ -1,5 +1,6 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
+import { SessionInPlaceWorkspaceSelectionV1Schema } from '../../sessions/creation/sessionPlacementSelectionV1.js';
 
 import { McpDetectedProviderV1Schema } from './daemonRpcV1.js';
 import type { ResolveSessionCapabilitiesV1Result, ResolvedMcpServerV1 } from '../../reach/resolveSessionCapabilitiesV1.js';
@@ -187,6 +188,7 @@ export const DaemonMcpServersPreviewRequestSchema = lazyZodSchema(() => z.looseO
   sessionId: z.optional(z.string().check(z.minLength(1))),
   profileId: z.optional(z.string().check(z.minLength(1))),
   projectKey: z.optional(z.string().check(z.minLength(1))),
+  sessionPlacement: z.optional(SessionInPlaceWorkspaceSelectionV1Schema),
   capabilitySelection: z.optional(SessionCapabilitySelectionAuthoringV1Schema),
   selection: z.optional(SessionMcpSelectionV1Schema),
 }));

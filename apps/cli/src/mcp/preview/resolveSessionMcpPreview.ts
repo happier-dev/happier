@@ -24,6 +24,8 @@ import { readReadOnlySkillContentV1 } from '@happier-dev/protocol/prompts/librar
 import { resolveCapabilityApplyTimingV1, readCapabilityLaunchRestartFromMetadataV1 } from '@happier-dev/protocol/reach/capabilityApplyTimingV1';
 import type { SpawnCapabilitiesPreviewOutputV1 } from '@happier-dev/protocol/actions/specs/sessionCapabilities';
 import type { FeatureId } from '@happier-dev/protocol/features/catalog';
+import { resolveControllerWorkspaceToolPolicy } from '@/daemon/agentRuntime/sessionWorkspaceFileActions';
+import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/composition/executableTypes';
 import { readLoadedMcpNativeServerNames } from '../runtime/assignMcpWireNames';
 
 import { buildManagedMcpPreviewEntries } from './buildManagedMcpPreviewEntries';
@@ -55,6 +57,7 @@ export async function resolveSessionMcpPreview(params: Readonly<{
   directory: string | null;
   agentId: string;
   agentCatalogEntry?: ResolvedCatalogEntry | null;
+  controllerWorkspaceRegistry?: ResolvedExecutablePluginRuntimeRegistry;
   projectKey?: string | null;
   sessionProject?: DirectoryCapabilitySessionProject;
   capabilitySelection?: SessionCapabilitySelectionV1 | null;
@@ -75,6 +78,10 @@ export async function resolveSessionMcpPreview(params: Readonly<{
   const toolDelivery = resolveAgentToolsDelivery(params.agentId, params.agentCatalogEntry === undefined
     ? readAgentCatalogSnapshot({ agentId: params.agentId })
     : params.agentCatalogEntry);
+  const controllerToolPolicy = params.controllerWorkspaceRegistry
+    ? await resolveControllerWorkspaceToolPolicy(params.controllerWorkspaceRegistry, params.agentId)
+    : undefined;
+  const detectedServers = controllerToolPolicy?.unlistedTools === 'deny' ? [] : params.detectedServers;
   const assertCurrent = params.assertCurrent ?? (async () => undefined);
   const context = {
     settings: params.settings,
@@ -89,7 +96,7 @@ export async function resolveSessionMcpPreview(params: Readonly<{
       items: [...params.skillLibrary.inventory.map(item => ({ skillId: item.artifactId, name: String(item.header.title) })),
         ...[...FIRST_PARTY_SKILLS_V1, ...params.skillLibrary.pluginSkills ?? []].map(skill => ({ skillId: skill.skillId,
           name: readReadOnlySkillContentV1(skill.skillId, params.skillLibrary?.pluginSkills)!.frontmatter.name }))] } : null,
-    nativeServerNames: readLoadedMcpNativeServerNames({ servers: params.detectedServers, agentId: params.agentId }),
+    nativeServerNames: readLoadedMcpNativeServerNames({ servers: detectedServers, agentId: params.agentId }),
     ...(params.projectKey !== undefined ? { projectKey: params.projectKey } : params.directory === null ? { projectKey: null } : {}),
     agentAcceptsUserMcp: agentReceivesUserMcpServersV1(toolDelivery),
   };
@@ -112,7 +119,7 @@ export async function resolveSessionMcpPreview(params: Readonly<{
   const managedById = new Map(managed.map(item => [item.serverId, item]));
   const detected = resolveDetectedMcpPreviewEntries({
     agentId: params.agentId,
-    servers: params.detectedServers,
+    servers: detectedServers,
   });
   const warnings = (params.detectedWarnings ?? []).map(formatWarning).filter((value) => value.length > 0);
   const prepared = params.skillLibrary ? await prepareSessionSkillPlan({ ...params.skillLibrary, selected: managedSelection.skills,

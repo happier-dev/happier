@@ -1030,11 +1030,18 @@ describe('executeSpawnSessionRequest', () => {
         expect(openManagedSessionTarget).toHaveBeenCalledOnce();
         expect(targetExec).not.toHaveBeenCalled();
         expect(putTargetFile).not.toHaveBeenCalled();
-        expect(readSessionTargetWorkspacePlacement(runnerEnvironment)).toMatchObject({
+        const placement = readSessionTargetWorkspacePlacement(runnerEnvironment);
+        expect(placement).toMatchObject({
           controllerWorkspace: { rootPath: workspace.rootPath, toolPolicy: {
             unlistedTools: 'deny', allowedTools: expect.arrayContaining(['mcp__happier__workspace_files_exec']),
           } },
         });
+        const { resolveClaudeNativeToolPolicyArgs } = await import(
+          '../../../../../packages/plugins/claude/src/agent/runtime/launchSettings'
+        );
+        if (!placement?.controllerWorkspace) throw new Error('Missing admitted Controller workspace');
+        expect(resolveClaudeNativeToolPolicyArgs([], placement.controllerWorkspace.toolPolicy))
+          .toContain('--strict-mcp-config');
         expect(runInHostedSessionScope({ environment: runnerEnvironment },
           () => resolveSessionAgentPath(runnerCwd ?? ''))).toBe(allocation.directory);
         return;

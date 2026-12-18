@@ -13904,6 +13904,8 @@ export async function startDaemonSessionControlRuntime(
                   const prepared = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => prepareAdmittedSessionMcp({
                     sessionId, bootstrap, signal, isCurrent, admittedSource, machineId: params.machineId,
                     directory, agentId, registry: registry.registry,
+                    // An admitted Controller workspace launches with an explicit native MCP configuration.
+                    ...(trackedSession.controllerWorkspaceRelaySocketPath ? { detectedMcpServers: [] } : {}),
                     ...(attached?.capabilitySelection ? { capabilitySelection: attached.capabilitySelection } : {}),
                     ...(attached?.projectContext ? { projectContext: attached.projectContext } : {}),
                     ...(attached?.executionRunOccurrenceId !== undefined ? { executionRunOccurrence: {

@@ -1,4 +1,13 @@
-import { afterEach, expect, it, vi } from 'vitest';
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { McpServerCatalogV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
+import { readControllerWorkspaceActionToolNames } from '@/daemon/agentRuntime/sessionWorkspaceFileActions';
+import { admitControllerSessionWorkspace, prepareSessionTargetPlacement } from '@/daemon/spawn/prepareSessionTargetPlacement';
+import { detectProviderMcpServers } from '@/mcp/providerDetection/detectProviderMcpServers';
+import { resolveSessionMcpPreview } from '@/mcp/preview/resolveSessionMcpPreview';
+import { createProviderLaunchResourceScope } from '@/providers/lifecycle/resourceScope';
+import { buildClaudeMcpConfigArgs } from '../../../../../packages/plugins/claude/src/agent/mcp/materializeConfigArgs';
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
 import { QualifiedConnectedAccountCredentialSnapshotV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
@@ -96,4 +105,77 @@ it('refuses a second entry for a tracked Claude conversation through the product
   });
   expect(result).toMatchObject({ type: 'error', errorCode: 'INVALID_REQUEST' });
   expect(h.nativeEffects()).toBe(0);
+}, 120_000);
+
+it('uses the Controller preview names in the admitted Claude MCP launch', async () => {
+  const homeServerIdentityId = 'srv_claude_controller_mcp';
+  const catalog = McpServerCatalogV1Schema.parse({ v: 1,
+    servers: [{ id: 'mcp-linear', name: 'linear', transport: 'http',
+      remote: { url: 'http://127.0.0.1:1/mcp', headers: {} }, env: {},
+      tools: { default: 'allow_all', overrides: {}, loading: 'every_turn' }, createdAt: 1, updatedAt: 1 }],
+    bindings: [{ id: 'selected', serverId: 'mcp-linear', target: { t: 'allMachines' }, enabled: true, createdAt: 1, updatedAt: 1 }],
+  });
+  const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, 'claude', true, undefined, pluginReloadController, {
+    homeServerIdentityId, mcpCatalog: catalog,
+    machineAccess: { custodianAccountId: 'requester', role: 'manage', admitted: true },
+    freshRequesterCustody: true,
+    resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: 'machine', serverIdentityId: homeServerIdentityId }),
+  });
+  const { pid, processStartTimeMs, processCommandHash } = h.runner;
+  h.tracked.runnerProcessIdentity = { pid, processStartTimeMs, processCommandHash };
+  expect(h.requester.bootstrap.allowNativeAccountCredentials).toBe(true);
+  // Native discovery reads Claude's actual on-disk configuration in both arms.
+  await writeFile(join(h.cwd, '.mcp.json'), JSON.stringify({ mcpServers: { linear: { command: 'native-fixture' } } }));
+  const { registry } = h.plugin;
+  const agentId = h.retainedAgent.agentId;
+  const agent = await registry.acquireAgentCatalogEntry?.(agentId);
+  if (!agent) throw new Error('Missing admitted Claude catalog entry');
+  const readManagedLaunchNames = async () => {
+    const response = await h.dispatch({ kind: 'admitted_facts.read', demand: { kind: 'selected_mcp' } });
+    if (!response.ok || response.result.kind !== 'admitted_facts' || response.result.facts.kind !== 'selected_mcp') {
+      throw new Error(`Missing selected MCP result ${JSON.stringify(response)}`);
+    }
+    const [, config] = buildClaudeMcpConfigArgs(response.result.facts.mcpServers);
+    if (!config) throw new Error('Missing managed Claude config');
+    return Object.keys(JSON.parse(config).mcpServers).sort();
+  };
+  expect(await readManagedLaunchNames()).toEqual(['linear_2']);
+
+  const acceptedWorkspace = { managedId: 'guest', rootPath: '/guest/checkout' };
+  const admission = await admitControllerSessionWorkspace({ workspace: acceptedWorkspace,
+    target: { managedId: acceptedWorkspace.managedId, workspaceRoot: acceptedWorkspace.rootPath },
+    resolveToolPolicy: async () => agent.resolveControllerWorkspaceToolPolicy?.(readControllerWorkspaceActionToolNames()),
+  });
+  if (!admission.ok) throw new Error('Missing Controller placement admission');
+  expect(admission.workspace.toolPolicy.unlistedTools).toBe('deny');
+  const resources = createProviderLaunchResourceScope();
+  try {
+    const { promise: runnerExit, resolve: reportRunnerExit } = Promise.withResolvers<void>();
+    onTestFinished(reportRunnerExit);
+    const landed = await prepareSessionTargetPlacement({ request: acceptedWorkspace, controllerWorkspace: admission.workspace,
+      sessionKey: h.sessionId, requesterAccountId: h.requester.bootstrap.attribution.accountId, holderVersion: 'fixture',
+      readTrustedCallerPid: () => pid, runnerExit, launchResourceScope: resources,
+      openManagedSessionTarget: async ({ lifetime }) => ({ id: 'managed:guest', lifetime,
+        holderPath: '/guest/holder', helperPath: '/guest/helper', socketDirectory: '/guest/run', home: '/guest',
+        platform: { os: 'linux', arch: 'x64', home: '/guest' },
+        exec: async () => { throw new Error('No target command required'); },
+        putFile: async () => { throw new Error('No target file required'); },
+        ensureWorkspaceRuntime: async () => ({ binaryPath: '/guest/happier' }),
+        openChannel: () => { throw new Error('No target channel required'); },
+      }),
+    });
+    if (!landed.ok || !landed.placement.controllerWorkspace) throw new Error('Missing prepared Controller runner placement');
+    // The test transport replaces runner launch. Retain the relay address
+    // produced by the real placement owner, as launch does on registration.
+    h.tracked.controllerWorkspaceRelaySocketPath = landed.placement.relaySocketPath;
+    const launchNames = await readManagedLaunchNames();
+    expect(launchNames).toEqual(['linear']);
+    const detected = await detectProviderMcpServers({ providers: [agentId], directory: h.cwd, runtimeRegistry: registry });
+    const previewInput = { settings: catalog, machineId: 'machine', directory: h.cwd, agentId, agentCatalogEntry: agent,
+      controllerWorkspaceRegistry: registry, detectedServers: detected.servers, detectedWarnings: detected.warnings };
+    const preview = await resolveSessionMcpPreview(previewInput);
+    expect(launchNames).toEqual(preview.managed.filter(server => server.selected).map(server => server.name).sort());
+  } finally {
+    await resources.release();
+  }
 }, 120_000);

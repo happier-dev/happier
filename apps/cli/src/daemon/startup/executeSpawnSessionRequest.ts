@@ -26,10 +26,9 @@ import { admitControllerSessionWorkspace, deliverSessionTargetLaunch, observeSes
 import { invalidateVerifiedAgentIsolationMemberReadiness } from '@/daemon/agentIsolation/ensureAgentIsolationMember';
 import { SESSION_TARGET_PLACEMENT_ENV_KEY, type SessionTargetPlacement } from '@/subprocess/supervision/sessionTargetRelay';
 import { registerManagedWorkspaceTarget, registerSessionTargetWorkspace } from '@/daemon/sessions/sessionTargetWorkspaces';
-import { readControllerWorkspaceActionToolNames } from '@/daemon/agentRuntime/sessionWorkspaceFileActions';
-import { supportsAgentControllerWorkspace } from '@happier-dev/protocol/plugins/contributions/agentSessionCapabilities';
+import { resolveControllerWorkspaceToolPolicy } from '@/daemon/agentRuntime/sessionWorkspaceFileActions';
 import { isCloudRuntimeDescriptor } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
-import { readAgentPrimaryRuntime, readAgentSessionCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
+import { readAgentPrimaryRuntime } from '@/plugins/projection/registry/agentContributionDefinition';
 import { persistSessionProjectFilesOrigin, retainImplicitManagedProjectFilesOrigin,
     retainManagedGitCheckoutWorkspace, persistSessionManagedGitCheckout } from '@/daemon/sessions/sessionProjectFilesOrigin';
 import { readScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
@@ -1403,13 +1402,7 @@ export async function executeSpawnSessionRequest(
                 ? await admitControllerSessionWorkspace({
                     workspace: controllerWorkspace,
                     target: managedTargetPlacement,
-                    resolveToolPolicy: async () => catalogAgentId
-                        && supportsAgentControllerWorkspace(readAgentSessionCapabilities(
-                            appliedPluginRuntimeLease.registry.contributes.agentDefinitionsById.get(catalogAgentId)?.richDefinition?.definition,
-                        ))
-                        ? (await appliedPluginRuntimeLease.registry.acquireAgentCatalogEntry?.(catalogAgentId))
-                            ?.resolveControllerWorkspaceToolPolicy?.(readControllerWorkspaceActionToolNames())
-                        : undefined,
+                    resolveToolPolicy: () => resolveControllerWorkspaceToolPolicy(appliedPluginRuntimeLease.registry, catalogAgentId),
                 }) : null;
             if (controllerWorkspaceAdmission?.ok === false) return await refuseSpawn(controllerWorkspaceAdmission.result);
             const admittedControllerWorkspace = controllerWorkspaceAdmission?.workspace;

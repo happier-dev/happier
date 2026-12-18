@@ -1,3 +1,8 @@
+import { supportsAgentControllerWorkspace } from '@happier-dev/protocol/plugins/contributions/agentSessionCapabilities';
+
+import { readAgentSessionCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
+import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/composition/executableTypes';
+
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { FILESYSTEM_ACTION_SPECS } from '@happier-dev/protocol/actions/specs/filesystem';
 import { WORKSPACE_FILE_ACTION_SPECS } from '@happier-dev/protocol/actions/specs/workspaceFiles';
@@ -19,4 +24,17 @@ export function readControllerWorkspaceActionToolNames(): readonly string[] {
     const name = toolNameById.get(actionId);
     return name ? [name] : [];
   });
+}
+
+/** Use the Agent definition and the executable catalog held by this operation. */
+export async function resolveControllerWorkspaceToolPolicy(
+  registry: ResolvedExecutablePluginRuntimeRegistry,
+  agentId: string | null | undefined,
+) {
+  if (!agentId || !supportsAgentControllerWorkspace(readAgentSessionCapabilities(
+    registry.contributes.agentDefinitionsById.get(agentId)?.richDefinition?.definition,
+  ))) return undefined;
+
+  const agent = await registry.acquireAgentCatalogEntry?.(agentId);
+  return agent?.resolveControllerWorkspaceToolPolicy?.(readControllerWorkspaceActionToolNames());
 }

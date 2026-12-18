@@ -2846,6 +2846,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
             agentId: selectedUiAgentType,
             targetServerId,
             portableOnly: executionTarget?.kind === 'temporary_computer',
+            sessionPlacement: sessionPlacement?.kind === 'in_place' && sessionPlacement.agent === 'controller'
+                ? sessionPlacement : undefined,
             agentAcceptsUserMcp: selectedAgentMcpContext?.agentAcceptsUserMcp,
             selection: capabilitySelection,
             setSelection: setCapabilitySelection,

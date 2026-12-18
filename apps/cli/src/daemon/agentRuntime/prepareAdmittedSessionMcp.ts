@@ -31,6 +31,7 @@ export async function prepareAdmittedSessionMcp(input: Parameters<typeof readAdm
   isCurrent(): Promise<boolean>;
   directory: string;
   agentId: string;
+  detectedMcpServers?: McpPreparationInput['detectedMcpServers'];
   capabilitySelection?: McpPreparationInput['capabilitySelection'];
   projectContext?: McpPreparationInput['projectContext'];
   /** The attached Run has already captured the Session source and admitted Settings. */
@@ -101,7 +102,7 @@ export async function prepareAdmittedSessionMcp(input: Parameters<typeof readAdm
     pluginMcpRuntimeRegistry: input.registry, mcpToolControl: input.toolControl, includeHappierMcpServer: false,
     agentAcceptsUserMcp: true, persistCapabilityNoticeInOwnerMetadata: false,
     publishAdmittedCapabilityNotice: input.publishNotice,
-    ...(!bootstrap.allowNativeAccountCredentials ? { detectedMcpServers: [] } : {}),
+    detectedMcpServers: bootstrap.allowNativeAccountCredentials ? input.detectedMcpServers : [],
     env: environment.env, expansionEnv: environment.expansionEnv,
     admittedStdio: input.nativeStdio, isolationEnabled: input.isPlacementIsolated,
     readExecutionSource: async signal => {

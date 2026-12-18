@@ -327,6 +327,32 @@ describe('useNewSessionCapabilities', () => {
         expect(result).toMatchObject({ ok: false, errorCode: reason, details: { ok: false, reason } });
     });
 
+    it('refreshes the Machine preview when the draft moves the Agent onto the Controller', async () => {
+        const workspace = { v: 2, kind: 'managed', serverId, workspaceId: 'checkout', managedId: 'guest',
+            controller: { machineId: 'machine-1', installationId: 'installation-1' }, rootPath: '/guest/project' } as const;
+        const detected = { key: 'detected:claude:linear', name: 'linear', transport: 'stdio', authMode: 'none',
+            selected: true, selectable: false, availability: 'readOnly', sourceKind: 'detected', scopeKind: 'providerUser',
+            provider: 'claude', enabled: true, envKeyCount: 0, headerKeyCount: 0, sourcePath: '/home/owner/.claude.json' };
+        transport.mockImplementation(async input => {
+            if (!isPreviewRequest(input)) return previewResponse;
+            const request = DaemonMcpServersPreviewRequestSchema.parse(input.payload);
+            const controller = 'sessionPlacement' in request && request.sessionPlacement !== undefined;
+            return { ...previewResponse, mcp: { ...previewResponse.mcp, detected: controller ? [] : [detected] } };
+        });
+        const { useNewSessionCapabilities } = await import('./useNewSessionCapabilities');
+        const hook = await renderHook(() => {
+            const [selection, setSelection] = React.useState<SessionCapabilitySelectionV1>({});
+            const [onController, setOnController] = React.useState(false);
+            const sessionPlacement = onController ? { kind: 'in_place' as const, workspace, agent: 'controller' as const } : undefined;
+            return { ...useNewSessionCapabilities({ machineId: 'machine-1', directory: '/repo', agentId: 'claude',
+                targetServerId: serverId, sessionPlacement, selection, setSelection }), setOnController };
+        });
+        await act(async () => { hook.getCurrent().demandPreview(); await flushHookEffects(); });
+        expect(hook.getCurrent().preview?.mcp.detected).toMatchObject([{ name: 'linear' }]);
+        await act(async () => { hook.getCurrent().setOnController(true); await flushHookEffects(); });
+        expect(hook.getCurrent().preview?.mcp.detected).toEqual([]);
+    });
+
     it('shows pending Project association through the mounted preview Action', async () => {
         transport.mockImplementation(async input => isPreviewRequest(input)
             ? { ok: false, errorCode: 'preparation_pending', error: 'project_association_unavailable', reason: 'project_association_unavailable' }

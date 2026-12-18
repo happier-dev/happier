@@ -46,6 +46,7 @@ import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtim
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import { tryDecryptSessionOwnerMetadataView, readSessionOwnerLocality } from '@/session/transport/encryption/sessionEncryptionContext';
+import { readSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { readSessionCapabilitySelectionFromMetadataV1 } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
 import { resolveBackendTargetFromSessionMetadata } from '@/session/backendTargets/resolveBackendTargetFromSessionMetadata';
 import type { RpcHandlerManager } from '../rpc/RpcHandlerManager';
@@ -693,41 +694,15 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
           const readAssociation = () => association ??= resolveSessionProjectKey({
             ...sessionProjectInput, machineId: parsed.data.machineId, ...(directory === null ? {} : { directory }),
           });
+          const workspaceAgent = parsed.data.sessionId
+            ? readSessionCreationCorrespondence(metadata)?.recipe.inPlaceWorkspace?.agent
+            : parsed.data.sessionPlacement?.agent;
           // Finite previews observe current destinations without starting retained-source
           // maintenance. Their independent inventories share only this request's lifetime.
-          const [ruleCatalog, inventory, pluginMcp, pluginSkills, detected, featureEnabled] = await Promise.all([
+          const sideReads = Promise.all([
             createCliPromptLibraryStore({ credentials, operationContext, signal: context?.signal })
               .readCatalog(context?.signal, 'skill-rules'),
             inventoryRead,
-            (async () => {
-              const lease = await acquireAuthoritativePluginRuntimeRegistryLease();
-              try {
-                await assertCurrent();
-                const { mcpServers, pluginEnablementById, catalogEntriesById } = lease.registry.contributes;
-                const pluginIds = new Set(mcpServers?.map(entry => entry.pluginId));
-                const scopesByPluginId = [...pluginIds].flatMap(pluginId => {
-                  const fact = pluginId ? pluginEnablementById?.[pluginId] : undefined;
-                  return pluginId && fact?.enabled && fact.projectScope ? [[pluginId, fact.projectScope] as const] : [];
-                });
-                const refusals = await resolveSessionPluginProjectAdmissionV1({
-                  scopesByPluginId,
-                  async readAcceptedProjectKey() {
-                    try {
-                      const project = await readAssociation();
-                      return project.kind === 'resolved' ? project.projectKey : null;
-                    } catch (error) {
-                      if (error instanceof PromptStackPreparationError) return null;
-                      throw error;
-                    }
-                  },
-                });
-                return {
-                  items: await lease.registry.projectMcpServerItems?.(accountMcpSettings, refusals) ?? [],
-                  agentCatalogEntry: catalogEntriesById[agentId] ?? null,
-                };
-              }
-              finally { await lease.release(); }
-            })(),
             readAvailablePluginSkillItemsV1(() => readAccountPluginSkills({ credentials, settings: operationContext.readSnapshot()?.settings,
               serverHttpBaseUrl: operationContext.serverHttpBaseUrl, signal: context?.signal, availableOnly: true,
               isCurrent: () => operationContext.isCurrent() }), context?.signal),
@@ -735,33 +710,64 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
             resolveFirstPartySkillFeatures({ serverUrl: operationContext.serverHttpBaseUrl, env: depsEnv,
               settings: operationContext.readSnapshot()?.settings, signal: context?.signal }),
           ]);
-          await assertCurrent();
-          const rules = readPromptLibraryCatalogRecordV1({ ...ruleCatalog, key: 'skill-rules' });
-          if (rules.status !== 'ready' || rules.record.key !== 'skill-rules') throw new Error('skill_rules_unavailable');
-          if (!await operationContext.isCurrent()) throw new McpServerCatalogUnavailableError('scope-retired');
-
-          const preview = await resolveSessionMcpPreview({
-            settings: accountMcpSettings,
-            machineId: parsed.data.machineId,
-            directory,
-            agentId,
-            agentCatalogEntry: pluginMcp.agentCatalogEntry,
-            ...(parsed.data.projectKey !== undefined ? { projectKey: parsed.data.projectKey } : {}),
-            sessionProject: { ...sessionProjectInput, readAssociation },
-            capabilitySelection,
-            isFeatureEnabled: featureId => featureEnabled[featureId] === true,
-            sessionMetadata: metadata, sessionRunning,
-            signal: context?.signal,
-            skillLibrary: { inventory, artifacts, rules: rules.record.value.rules, pluginSkills },
-            mcpPluginItems: pluginMcp.items,
-            assertCurrent: async () => { await assertCurrent();
+          const resolvePreview = (async () => {
+            const lease = await acquireAuthoritativePluginRuntimeRegistryLease();
+            try {
+              await assertCurrent();
+              const { mcpServers, pluginEnablementById, catalogEntriesById } = lease.registry.contributes;
+              const pluginIds = new Set(mcpServers?.map(entry => entry.pluginId));
+              const scopesByPluginId = [...pluginIds].flatMap(pluginId => {
+                const fact = pluginId ? pluginEnablementById?.[pluginId] : undefined;
+                return pluginId && fact?.enabled && fact.projectScope ? [[pluginId, fact.projectScope] as const] : [];
+              });
+              const refusals = await resolveSessionPluginProjectAdmissionV1({
+                scopesByPluginId,
+                async readAcceptedProjectKey() {
+                  try {
+                    const project = await readAssociation();
+                    return project.kind === 'resolved' ? project.projectKey : null;
+                  } catch (error) {
+                    if (error instanceof PromptStackPreparationError) return null;
+                    throw error;
+                  }
+                },
+              });
+              const mcpPluginItems = await lease.registry.projectMcpServerItems?.(accountMcpSettings, refusals) ?? [];
+              const [ruleCatalog, inventory, pluginSkills, detected, featureEnabled] = await sideReads;
+              await assertCurrent();
+              const rules = readPromptLibraryCatalogRecordV1({ ...ruleCatalog, key: 'skill-rules' });
+              if (rules.status !== 'ready' || rules.record.key !== 'skill-rules') throw new Error('skill_rules_unavailable');
               if (!await operationContext.isCurrent()) throw new McpServerCatalogUnavailableError('scope-retired');
-              context?.signal?.throwIfAborted(); },
-            detectedServers: detected.servers,
-            detectedWarnings: detected.warnings,
-          });
-          if (!await operationContext.isCurrent()) throw new McpServerCatalogUnavailableError('scope-retired');
-          await assertCurrent();
+
+              const preview = await resolveSessionMcpPreview({
+                settings: accountMcpSettings,
+                machineId: parsed.data.machineId,
+                directory,
+                agentId,
+                agentCatalogEntry: catalogEntriesById[agentId] ?? null,
+                ...(workspaceAgent === 'controller' ? { controllerWorkspaceRegistry: lease.registry } : {}),
+                ...(parsed.data.projectKey !== undefined ? { projectKey: parsed.data.projectKey } : {}),
+                sessionProject: { ...sessionProjectInput, readAssociation },
+                capabilitySelection,
+                isFeatureEnabled: featureId => featureEnabled[featureId] === true,
+                sessionMetadata: metadata, sessionRunning,
+                signal: context?.signal,
+                skillLibrary: { inventory, artifacts, rules: rules.record.value.rules, pluginSkills },
+                mcpPluginItems,
+                assertCurrent: async () => { await assertCurrent();
+                  if (!await operationContext.isCurrent()) throw new McpServerCatalogUnavailableError('scope-retired');
+                  context?.signal?.throwIfAborted(); },
+                detectedServers: detected.servers,
+                detectedWarnings: detected.warnings,
+              });
+              if (!await operationContext.isCurrent()) throw new McpServerCatalogUnavailableError('scope-retired');
+              await assertCurrent();
+              return preview;
+            } finally {
+              await lease.release();
+            }
+          })();
+          const [preview] = await Promise.all([resolvePreview, sideReads]);
           return preview;
         })();
         const [preview] = await Promise.all([previewRead, inventoryRead]);

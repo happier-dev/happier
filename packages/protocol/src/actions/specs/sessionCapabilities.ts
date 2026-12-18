@@ -9,6 +9,7 @@ import type { PreNormalizedActionSpec } from '../actionSpecs.js';
 import { SessionSkillPlanV1Schema } from '../../prompts/library/skills/resolveSessionSkillPlanV1.js';
 import { ActionRefusalDiagnosticV1Schema } from '../actionRefusalDiagnostic.js';
 import { SessionDirectoryPathIntentV1Schema } from '../../sessions/creation/sessionDirectoryIntentV1.js';
+import { SessionInPlaceWorkspaceSelectionV1Schema } from '../../sessions/creation/sessionPlacementSelectionV1.js';
 
 const identity = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));
 export const CapabilityItemStateV1Schema = lazyZodSchema(() => z.strictObject({
@@ -33,6 +34,7 @@ export const CapabilityApplyTimingPairV1Schema = lazyZodSchema(() => z.strictObj
 const skillsOutput = lazyZodSchema(() => z.strictObject({ items: z.array(CapabilitySkillPreviewItemV1Schema), plan: SessionSkillPlanV1Schema }));
 export const SpawnCapabilitiesPreviewInputV1Schema = lazyZodSchema(() => z.strictObject({
   machineId: identity, directory: z.optional(SessionDirectoryPathIntentV1Schema), agentId: identity, projectKey: z.optional(identity), profileId: z.optional(identity),
+  sessionPlacement: z.optional(SessionInPlaceWorkspaceSelectionV1Schema),
   capabilitySelection: z.optional(SessionCapabilitySelectionAuthoringV1Schema),
 }));
 export type SpawnCapabilitiesPreviewInputV1 = z.infer<typeof SpawnCapabilitiesPreviewInputV1Schema>;
