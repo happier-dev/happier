@@ -10,7 +10,7 @@ import type {
 import { getSessionBoardWidgetFootprintV1, resolveSessionBoardWidgetSizeV1 } from '@happier-dev/protocol/widgets';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { Icon, type IconName } from '@/components/ui/icons/Icon';
+import { Icon } from '@/components/ui/icons/Icon';
 import { WidgetFrame, type WidgetFrameStyle } from '@/components/widgets/frame/WidgetFrame';
 import { WidgetFrameBodyCaptionContext, WidgetFrameBodyMetaContext } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
@@ -59,6 +59,7 @@ import { resolveBoardWidgetProvenance } from '@/components/widgets/boardWidgetPr
 import type { SessionPluginRuntimeState } from '@/components/sessions/plugins/useSessionPluginRuntime';
 import type { SessionBoardHostActionBinding } from './sessionBoardHostActions';
 import {
+    resolveSessionBoardItemMark,
     resolveSessionBoardItemPresentation,
     resolveSessionBoardItemTitle,
     type SessionBoardItemActionKind,
@@ -496,7 +497,7 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
         })();
     } : undefined, [card.anchorRef, copyServerId, props.item.itemId, props.sessionId, readyItem, sourceRevision]);
     // The source's own mark (a widget's glyph), the same on the card and in its flows.
-    const itemMark = widgetDescriptor?.icon ?? sessionWidgetMark(state);
+    const itemMark = widgetDescriptor?.icon ?? resolveSessionBoardItemMark(state);
     const sessionItem = React.useMemo((): WidgetDefinitionSessionItem | null => {
         if (!readyItem || props.density === 'preview') return null;
         const fields = widgetDescriptor?.inputs?.fields ?? [];
@@ -1029,17 +1030,6 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
 
 export function SessionWidgetHost(props: SessionWidgetHostProps): React.ReactElement {
     return <SessionWidgetHostMemo {...props} />;
-}
-
-/** The widget's mark in the frame header: what kind of thing it is, by its source. */
-function sessionWidgetMark(state: SessionBoardItemProjection['state']): IconName {
-    if (state.kind !== 'ready') return 'squares-four';
-    switch (state.item.source.kind) {
-        case 'walkthrough': return 'path';
-        case 'declarative': return (state.item.source.document as { root?: { kind?: unknown } }).root?.kind === 'chart' ? 'chart-bar' : 'note';
-        case 'hostedHtml': return 'squares-four';
-        case 'widget': return 'puzzle-piece';
-    }
 }
 
 /** Below this card width the header's source goes on its own line (a title and a source no longer fit side by side). */

@@ -4,7 +4,19 @@ import { readBuiltinWidgetDescriptorV1 } from '@happier-dev/protocol/widgets';
 import type { SessionBoardItemState } from '@/sync/domains/session/board';
 import type { SessionBoardMountMode } from '@/sync/domains/session/board';
 import type { SurfaceStateKind } from '@/components/ui/surfaces/SurfaceStateCard';
+import type { IconName } from '@/components/ui/icons/Icon';
 import { t } from '@/text';
+
+/** The widget's mark in the frame header: what kind of thing it is, by its source. */
+export function resolveSessionBoardItemMark(state: SessionBoardItemState): IconName {
+    if (state.kind !== 'ready') return 'squares-four';
+    switch (state.item.source.kind) {
+        case 'walkthrough': return 'path';
+        case 'declarative': return (state.item.source.document as { root?: { kind?: unknown } }).root?.kind === 'chart' ? 'chart-bar' : 'note';
+        case 'hostedHtml': return 'squares-four';
+        case 'widget': return 'puzzle-piece';
+    }
+}
 
 /**
  * How a Board item is presented, given what its record proves and what this

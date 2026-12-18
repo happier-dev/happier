@@ -5,7 +5,7 @@ import { t } from '@/text';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import { readSessionRecordingVisibility } from '@/sync/store/sessionRecordingVisibility';
 import {
-    readDestinationInstanceTitle, readDestinationSessionAddress, resolveWorkspaceDestinationInstanceRoute, useDestinationInstanceTitles, type CompactAppDestination, type DestinationInstanceTitleEntry,
+    readDestinationInstanceIcon, readDestinationInstanceTitle, readDestinationSessionAddress, resolveWorkspaceDestinationInstanceRoute, useDestinationInstanceTitleSnapshots, useDestinationInstanceTitleSources, type CompactAppDestination, type DestinationInstanceTitleEntry,
 } from '../destinations/compactAppDestinationCatalog';
 import { useOptionalWorkspaceNavigation, type WorkspaceNavigationContextValue } from './WorkspaceNavigationContext';
 import { projectWorkspacePhoneTabs, type WorkspacePhoneTab } from './workspacePhoneProjection';
@@ -36,6 +36,8 @@ export type PhoneWorkspaceTabs = Readonly<{
     available: boolean;
     /** Rail order: the owner's order (pinned first), the preview last. */
     tabs: readonly PhoneWorkspaceTab[];
+    /** Whether the rail represents these tabs in the session header. */
+    railVisible: boolean;
     /** The tab on screen, when the screen is one of them. */
     activeTabId: string | null;
     /** Shows a tab (any pane id of it): the phone navigates; a tab switch is never a history step. */
@@ -68,7 +70,9 @@ function projectVisiblePhoneWorkspaceTabs(
 function buildPhoneWorkspaceTabs(
     projected: readonly WorkspacePhoneTab[],
     catalog: readonly CompactAppDestination[],
-    readTitle: (tab: WorkspacePhoneTab, pane: WorkspacePhoneTab['panes'][number]) => string | null | undefined,
+    readPresentation: (tab: WorkspacePhoneTab, pane: WorkspacePhoneTab['panes'][number]) => Readonly<{
+        title: string | null | undefined; icon?: IconName;
+    }>,
 ): readonly PhoneWorkspaceTab[] {
     if (projected.length === 0) return NO_PHONE_TABS;
     return projected.map((tab) => {
@@ -76,7 +80,8 @@ function buildPhoneWorkspaceTabs(
         const route = resolveWorkspaceDestinationInstanceRoute(catalog, pane.target);
         const { destination, presentation } = route;
         const isSession = pane.target.kind === 'session' && typeof pane.target.params.id === 'string';
-        const title = readTitle(tab, pane) ?? t(route.href ? 'common.loading' : 'common.unavailable');
+        const instance = readPresentation(tab, pane);
+        const title = instance.title ?? t(route.href ? 'common.loading' : 'common.unavailable');
         const unavailable = route.href === null || (destination?.kind === 'plugin' && destination.availability === 'unavailable');
         const position = tab.panes.findIndex((item) => item.id === pane.id) + 1;
         const context = unavailable
@@ -88,7 +93,7 @@ function buildPhoneWorkspaceTabs(
             ...tab,
             title,
             context,
-            icon: isSession ? null : presentation?.icon ?? 'file',
+            icon: isSession ? null : instance.icon ?? presentation?.icon ?? 'file',
             session: isSession ? { sessionId: pane.target.params.id, serverId: pane.target.params.serverId ?? null } : null,
             unavailable,
             pinned: tab.panes.some((item) => item.pinned),
@@ -111,12 +116,30 @@ export function readPhoneWorkspaceTabsSnapshot(workspace: WorkspaceNavigationCon
     if (projected.length === 0) return NO_PHONE_TABS;
     const catalog = phone.catalog ?? NO_CATALOG;
     const publishedTitles = workspace?.readDestinationTitles?.();
-    return buildPhoneWorkspaceTabs(projected, catalog, (_tab, pane) =>
-        readDestinationInstanceTitle(catalog, pane.target, {
+    return buildPhoneWorkspaceTabs(projected, catalog, (_tab, pane) => ({
+        title: readDestinationInstanceTitle(catalog, pane.target, {
             publishedTitle: publishedTitles?.[pane.id],
             fallbackTitle: state.fallbackTitlesByTabId[pane.id],
         }),
-    );
+        icon: readDestinationInstanceIcon(pane.target),
+    }));
+}
+
+function usePhoneWorkspaceTabLayout(enabled = true) {
+    const phone = useOptionalWorkspaceNavigation(value => enabled ? value?.phone ?? null : null);
+    const state = useOptionalWorkspaceNavigation(value => enabled ? value?.state ?? null : null);
+    const isSessionVisible = useSessionRecordingVisibility(phone !== null);
+    const projected = React.useMemo(() => phone && state ? projectVisiblePhoneWorkspaceTabs(state, isSessionVisible) : NONE,
+        [phone, state, isSessionVisible]);
+    const focusedPaneId = phone?.onTab && state ? state.groups[state.focusedGroupId]?.activeTabId : undefined;
+    const activeTab = focusedPaneId ? projected.find(tab => tab.panes.some(pane => pane.id === focusedPaneId)) : undefined;
+    return { phone, state, projected, activeTab, railVisible: projected.length >= 2 };
+}
+
+/** The destination the rail presents, for a phone pane whose enclosing header mounts that rail. */
+export function usePhoneWorkspaceRailActiveTarget(enabled: boolean) {
+    const { activeTab, railVisible } = usePhoneWorkspaceTabLayout(enabled);
+    return railVisible ? activeTab?.panes.find(pane => pane.id === activeTab.activeTabId)?.target ?? null : null;
 }
 
 /**
@@ -129,33 +152,26 @@ export function readPhoneWorkspaceTabsSnapshot(workspace: WorkspaceNavigationCon
  * from content already held or the title saved with the layout.
  */
 export function usePhoneWorkspaceTabs(contentDemandKeys: ReadonlySet<string> | null): PhoneWorkspaceTabs {
-    const phone = useOptionalWorkspaceNavigation(value => value?.phone ?? null);
-    const state = useOptionalWorkspaceNavigation(value => value?.state ?? null);
-    const isSessionVisible = useSessionRecordingVisibility(phone !== null);
-    const projected = React.useMemo(() => {
-        if (!phone || !state) return NONE;
-        return projectVisiblePhoneWorkspaceTabs(state, isSessionVisible);
-    }, [phone, state, isSessionVisible]);
+    const { phone, state, projected, activeTab, railVisible } = usePhoneWorkspaceTabLayout();
     const titleEntries = React.useMemo(() => (projected.length === 0 ? NO_ENTRIES : projected.flatMap((tab) => {
         const pane = tab.panes.find((item) => item.id === tab.activeTabId) ?? tab.panes[0];
         return [{ key: tab.id, instanceKey: pane.id, ref: pane.target, fallbackTitle: state?.fallbackTitlesByTabId[pane.id] }];
     })), [projected, state?.fallbackTitlesByTabId]);
     const catalog = phone?.catalog ?? null;
-    const titles = useDestinationInstanceTitles(catalog ?? NO_CATALOG, titleEntries, contentDemandKeys);
+    const sources = useDestinationInstanceTitleSources(catalog ?? NO_CATALOG, titleEntries, contentDemandKeys);
+    const titles = useDestinationInstanceTitleSnapshots(sources, titleEntries);
     const tabs = React.useMemo(
-        (): readonly PhoneWorkspaceTab[] => buildPhoneWorkspaceTabs(projected, catalog ?? NO_CATALOG, (tab) => titles.get(tab.id)),
-        [catalog, projected, state?.fallbackTitlesByTabId, titles],
+        (): readonly PhoneWorkspaceTab[] => buildPhoneWorkspaceTabs(projected, catalog ?? NO_CATALOG, (tab) => ({
+            title: titles.get(tab.id), icon: sources.get(tab.id)?.icon,
+        })),
+        [catalog, projected, sources, titles],
     );
-    const activeTabId = React.useMemo(() => {
-        if (!phone?.onTab || !state) return null;
-        const focused = state.groups[state.focusedGroupId]?.activeTabId ?? null;
-        return tabs.find((tab) => tab.panes.some((pane) => pane.id === focused))?.id ?? null;
-    }, [phone?.onTab, state, tabs]);
     return React.useMemo(() => ({
         available: phone !== null,
         tabs,
-        activeTabId,
+        railVisible,
+        activeTabId: activeTab?.id ?? null,
         activate: phone?.activateTab ?? noop,
         close: phone?.closeTab ?? noop,
-    }), [activeTabId, phone, tabs]);
+    }), [activeTab?.id, phone, railVisible, tabs]);
 }

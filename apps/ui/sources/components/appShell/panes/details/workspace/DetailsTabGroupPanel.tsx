@@ -8,6 +8,11 @@ import Animated, { FadeIn, type EntryOrExitLayoutType } from 'react-native-reani
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useHappierMaterialColorResolver } from '@happier-dev/plugin-ui/presentation';
 
+import { readBoardItemDestinationAddress } from '@/components/appShell/destinations/compactAppDestinationCatalog';
+import { usePhoneWorkspaceRailActiveTarget } from '@/components/appShell/workspace/usePhoneWorkspaceTabs';
+import { IconButton } from '@/components/ui/buttons/IconButton';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { DestinationBodyLoading } from '@/components/appShell/workspace/DestinationBodyLoading';
 import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurface';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -24,6 +29,7 @@ import type { AppPaneScopeApi } from '@/components/appShell/panes/hooks/useAppPa
 import type { DetailsTabState, DetailsWorkspaceGroupView } from './detailsWorkspaceTypes';
 import {
     DetailsTabStrip,
+    detailsTabDestinationRef,
     resolveDetailsTabGlyph,
     useGuardedDetailsTabClose,
     detailsTabNativeId,
@@ -37,7 +43,7 @@ import { useSurfaceStateSize } from '@/components/ui/surfaces/surfaceStateSize';
 import { PopoverScope } from '@/components/ui/popover';
 import { DetailsTabLifetimeScope } from './detailsTabLifetime';
 import { toTestIdSafeValue } from '@/utils/ui/toTestIdSafeValue';
-import { useDetailsTabTitles } from './detailsTabTitles';
+import { useDetailsTabPresentation } from './detailsTabTitles';
 
 type ScrollPropagationEvent = Readonly<{ stopPropagation?: () => void }>;
 
@@ -192,6 +198,8 @@ export type DetailsTabGroupPanelProps = Readonly<{
      * ride in that header (lab `session-D`). Several tabs, or a tab without a header, keep the strip.
      */
     collapseSingleTabStrip?: boolean;
+    /** The enclosing Session header mounts the phone workspace rail. */
+    preferPhoneWorkspaceRail?: boolean;
 }>;
 
 /** Memoized: a tab's title changing, here or anywhere in the workspace, re-renders the group's chrome and no tab's content. */
@@ -233,7 +241,7 @@ export const DetailsTabGroupPanel = React.memo((props: DetailsTabGroupPanelProps
         });
     }, []);
     // Every tab title consumer reads this one projection.
-    const presentedTitles = useDetailsTabTitles(props.group.tabs, props.sessionId, props.serverId, publishedTitles);
+    const { titles: presentedTitles, sources: presentationSources } = useDetailsTabPresentation(props.group.tabs, props.sessionId, props.serverId, publishedTitles);
     const activeTab = React.useMemo(() => {
         return props.group.tabs.find((tab) => tab.key === props.group.activeTabKey) ?? props.group.tabs.at(-1) ?? null;
     }, [props.group.activeTabKey, props.group.tabs]);
@@ -256,6 +264,19 @@ export const DetailsTabGroupPanel = React.memo((props: DetailsTabGroupPanelProps
     // What the leading slot draws decides it, not whether a renderer was passed: a pane whose leading
     // control is withheld (the Session cockpit keeps Back in its own header) has nothing to carry.
     const phone = useSurfaceStateSize() === 'phone';
+    const railTarget = usePhoneWorkspaceRailActiveTarget(phone && props.preferPhoneWorkspaceRail === true
+        && props.group.isFocused && props.presented !== false);
+    const railItem = railTarget ? readBoardItemDestinationAddress(railTarget) : null;
+    const paneItem = railItem && activeTab && props.sessionId
+        ? readBoardItemDestinationAddress(detailsTabDestinationRef(activeTab, props.sessionId, props.serverId)) : null;
+    const home = railItem && paneItem ? getActiveServerSnapshot().serverId : null;
+    const railTab = railItem && paneItem && railItem.itemId === paneItem.itemId && railItem.sessionId === paneItem.sessionId
+        && areServerProfileIdentifiersEquivalent(railItem.serverId ?? home, paneItem.serverId ?? home) ? activeTab : null;
+    const railTabKey = railTab?.key ?? null;
+    const stripGroup = React.useMemo(() => railTabKey === null ? props.group : {
+        ...props.group, tabs: props.group.tabs.filter(tab => tab.key !== railTabKey),
+        tabKeys: props.group.tabKeys.filter(key => key !== railTabKey), activeTabKey: null,
+    }, [props.group, railTabKey]);
     const leadingActions = props.renderHeaderLeadingActions ? props.renderHeaderLeadingActions() : null;
     const phoneStripCarriesLeading = phone && leadingActions != null;
     // A hidden main column's restore chip lives on the strip edge the column went to (lab H1/H3), so the
@@ -292,7 +313,9 @@ export const DetailsTabGroupPanel = React.memo((props: DetailsTabGroupPanelProps
     const foldedTabPin = foldedTab ? (foldedTab.isPreview ? 'pin' : foldedTab.isPinned ? 'unpin' : null) : null;
     // One tab-model projection feeds both the strip and its folded phone header.
     const glyphs = useDetailsTabGlyphs(props.group.tabs);
-    const resolveTabIconName = React.useCallback((tab: DetailsTabState) => props.resolveTabIconName?.(tab) ?? glyphs[tab.key], [props.resolveTabIconName, glyphs]);
+    const resolveTabIconName = React.useCallback((tab: DetailsTabState) => props.resolveTabIconName?.(tab)
+        ?? (tab.kind === 'board' ? presentationSources.get(tab.key)?.icon : glyphs[tab.key]),
+        [props.resolveTabIconName, glyphs, presentationSources]);
     const groupTabs = props.group.tabs;
     const closePresentedTab = React.useCallback((tabKey: string) => closeLastTab && tabKey === foldedTabKey && groupTabs.length === 1
         ? closeTab(tabKey, closeLastTab)
@@ -325,8 +348,8 @@ export const DetailsTabGroupPanel = React.memo((props: DetailsTabGroupPanelProps
         const close: LentHeaderMenuRow = { id: 'details-tab-close', title: t('session.detailsPanel.closeTabA11y'),
             // Closing the last page ends the pane; with others held, the next one takes the screen.
             testID: 'details-tab-menu-close', iconName: 'x', role: 'close', onSelect: () => { void closePresentedTab(foldedTabKey); } };
-        return [...show, ...(pin ? [pin] : []), ...(paneLendsClose ? [] : [close])];
-    }, [closePresentedTab, foldedTabKey, foldedTabPin, otherTabs, presentedTitles, paneLendsClose, pinDetailsTab, resolveTabIconName, setActiveDetailsTab, unpinDetailsTab]);
+        return [...show, ...(pin ? [pin] : []), ...(paneLendsClose || foldedTabKey === railTabKey ? [] : [close])];
+    }, [closePresentedTab, foldedTabKey, foldedTabPin, otherTabs, presentedTitles, paneLendsClose, pinDetailsTab, railTabKey, resolveTabIconName, setActiveDetailsTab, unpinDetailsTab]);
     // The rows travel with the lent controls, so whichever header draws those controls offers them too (a Details
     // header in its own `⋯`; a plugin or core page header in a `⋯` beside them).
     useStackHeaderActionsPublisher(headerActionsScopeKey, lendsControls ? renderLentControls : null, stripMenuRows);
@@ -357,19 +380,25 @@ export const DetailsTabGroupPanel = React.memo((props: DetailsTabGroupPanelProps
                 {leadingActions}
                 {/* A hidden main column's restore chip, at the strip edge the column went to (lab H1–H3). */}
                 {props.group.isFocused && mainColumnEdge === 'start' ? <PaneMainRestoreChip /> : null}
-                <DetailsTabStrip
+                {stripGroup.tabs.length > 0 ? <DetailsTabStrip
                     paneScopeId={props.pane.scopeId}
                     sessionId={props.sessionId}
                     serverId={props.serverId}
                     pane={props.pane}
-                    group={props.group}
+                    group={stripGroup}
                     presentedTitles={presentedTitles}
                     resolveTabIconName={resolveTabIconName}
                     resolveTabPresentation={props.resolveTabPresentation}
                     resolveTabHref={props.resolveTabHref}
                     unsavedTabKeys={unsavedKeys}
                     testIds={props.testIds}
-                />
+                /> : null}
+                {railTab && (railTab.isPinned || railTab.isPreview) ? <IconButton
+                    testID={railTab.isPinned ? 'details-workspace-rail-unpin' : 'details-workspace-rail-pin'}
+                    accessibilityLabel={t(railTab.isPinned ? 'session.detailsPanel.unpinTabA11y' : 'session.detailsPanel.pinTabA11y')}
+                    iconName={railTab.isPinned ? 'push-pin-slash' : 'push-pin'}
+                    onPress={() => (railTab.isPinned ? unpinDetailsTab : pinDetailsTab)(railTab.key)}
+                /> : null}
                 {props.group.isFocused && mainColumnEdge === 'end' ? <PaneMainRestoreChip /> : null}
                 {props.renderStripActions ? props.renderStripActions() : null}
                 {/* Launchers lead; what stays reachable and the pane's own controls close the row, in the same order a lent header draws them. */}
@@ -403,7 +432,7 @@ export const DetailsTabGroupPanel = React.memo((props: DetailsTabGroupPanelProps
                                 tabKey={tab.key}
                                 publishTitle={publishTitle}
                                 isActive={isActive}
-                                stripShown={showStrip}
+                                stripShown={showStrip && tab.key !== railTabKey}
                                 replacing={tab.key === replacingKey}
                             >
                                 <RetainedPanelSurface isActive={presented} mode="flow">

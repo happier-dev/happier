@@ -1034,6 +1034,7 @@ const SessionCockpitSurfaceScreenContent = React.memo((props: SessionCockpitSurf
                     scopeId={props.scopeId}
                     presentation={props.safeAreaPadding === false ? 'screen' : undefined}
                     showHeaderActions={false}
+                    preferPhoneWorkspaceRail
                     onRequestClose={requestCloseDetails}
                 />
             </PaneRegionProvider>

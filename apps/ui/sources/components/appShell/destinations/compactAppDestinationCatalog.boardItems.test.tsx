@@ -12,7 +12,7 @@ vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 await loadSyncSingletonForTests();
-const { readDestinationInstanceTitle, resolveCompactAppDestinations, resolveDestinationRefFromHref, useDestinationInstanceTitles } = await import('./compactAppDestinationCatalog');
+const { readDestinationInstanceTitle, resolveCompactAppDestinations, resolveDestinationRefFromHref, useDestinationInstanceTitles, useDestinationInstanceTitleSources } = await import('./compactAppDestinationCatalog');
 const { t } = await import('@/text');
 
 const sessionId = 'board-tabs';
@@ -69,6 +69,19 @@ describe('Board item tab titles', () => {
                 { serverId, sessionId }, [{ owner: 'host', namespace: 'surface', kind: 'item.v1', localId: 'plan' }]));
             await waitForHomeGovernance(() => expect(hook.getCurrent().get('plan')).toBe('Launch plan'));
             expect(hook.getCurrent().get('risks')).toBe('Open risks');
+        } finally { await hook.unmount(); }
+    });
+
+    it('uses the Board-item kind mark for a restored tab', async () => {
+        homes.answer(serverId, itemPath('plan'), { body: { record: storedItem('plan', 'Release plan') } });
+        const entries = [restoredTab('board', serverId), restoredTab('plan', serverId, 'plan')];
+        const hook = await renderHook(() => useDestinationInstanceTitleSources(catalog, entries));
+        try {
+            await waitForHomeGovernance(() => {
+                expect(hook.getCurrent().get('plan')?.getSnapshot()).toBe('Release plan');
+                expect(hook.getCurrent().get('plan')?.icon).toBe('note');
+            });
+            expect(hook.getCurrent().get('board')?.icon).toBe('house');
         } finally { await hook.unmount(); }
     });
 

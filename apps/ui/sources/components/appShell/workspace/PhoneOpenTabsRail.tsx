@@ -29,7 +29,6 @@ import { resolveWorkspaceDestinationEntityItem } from './workspaceEntitySource';
 export const PHONE_OPEN_TABS_RAIL_TEST_ID = 'phone-open-tabs-rail';
 
 /** The rail is a set the person chose to keep, so it appears once a second tab is open (lab R). */
-const MINIMUM_TABS = 2;
 
 type RailItem = DocumentTabItem & Readonly<{
     icon: NonNullable<PhoneWorkspaceTab['icon']>;
@@ -193,7 +192,7 @@ export const PhoneOpenTabsRail = React.memo(function PhoneOpenTabsRail() {
             },
         };
     }, [dragBindingId, runtime, scopeAccountId, scopeServerId]);
-    if (!phoneTabs.available || items.length < MINIMUM_TABS) return null;
+    if (!phoneTabs.railVisible) return null;
     return (
         <View style={styles.root} testID={PHONE_OPEN_TABS_RAIL_TEST_ID}>
             <DocumentTabStrip

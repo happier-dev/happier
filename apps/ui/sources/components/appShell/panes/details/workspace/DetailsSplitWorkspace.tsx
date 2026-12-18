@@ -105,6 +105,7 @@ const stylesheet = StyleSheet.create((theme) => ({
 
 export type DetailsSplitWorkspaceProps = Readonly<{
     sessionId?: string;
+    preferPhoneWorkspaceRail?: boolean;
     serverId?: string | null;
     resolveTabHref?: (tab: DetailsTabState) => string | null;
     pane: AppPaneScopeApi;
@@ -270,6 +271,7 @@ export const DetailsSplitWorkspace = React.memo((props: DetailsSplitWorkspacePro
                 <DetailsTabGroupPanel
                     sessionId={props.sessionId}
                     serverId={props.serverId}
+                    preferPhoneWorkspaceRail={props.preferPhoneWorkspaceRail}
                     pane={stablePane}
                     group={group}
                     paddingTop={props.paddingTop}
@@ -303,6 +305,7 @@ export const DetailsSplitWorkspace = React.memo((props: DetailsSplitWorkspacePro
         stablePane,
         props.renderEmptyState,
         props.renderHeaderActions,
+        props.preferPhoneWorkspaceRail,
         props.renderHeaderLeadingActions,
         props.renderStripActions,
         props.renderLiveActions,

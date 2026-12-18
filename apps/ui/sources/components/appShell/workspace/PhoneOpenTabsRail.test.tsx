@@ -88,6 +88,46 @@ describe('phone production tab carry', () => {
             expect(tab.props['aria-controls']).toBeUndefined();
         }
     });
+    it('lets the phone rail represent the active Board item once and keeps its pane pin reachable', async () => {
+        const { DetailsTabGroupPanel } = await import('../panes/details/workspace/DetailsTabGroupPanel');
+        const { detailsTabDestinationRef } = await import('../panes/details/workspace/DetailsTabStrip');
+        const { createSessionBoardDetailsTab } = await import('@/components/sessions/panes/details/sessionDetailsTabBuilders');
+        const { SurfaceStateSizeProvider } = await import('@/components/ui/surfaces/surfaceStateSize');
+        type Pane = import('../panes/hooks/useAppPaneScope').AppPaneScopeApi;
+        storage.setState({ profileScope: scope });
+        const h = harness();
+        const item = { ...createSessionBoardDetailsTab({ kind: 'item', itemId: 'plan' }), isPinned: true, isPreview: false };
+        h.workspace.dispatch({ type: 'openTab', groupId: 'group:1', tab: { id: 'board-item', pinned: false, preview: false,
+            target: detailsTabDestinationRef(item, 'session', scope.serverId) } });
+        h.workspace.dispatch({ type: 'activateTab', groupId: 'group:1', tabId: 'board-item' });
+        const pane = { setActiveDetailsTab: vi.fn(), pinDetailsTab: vi.fn(), unpinDetailsTab: vi.fn(), closeDetailsTab: vi.fn() } as unknown as Pane;
+        const frame = () => (
+            <WorkspaceNavigationProvider value={{ ...h.workspace, state: h.workspace.state }}>
+                <PhoneOpenTabsRail />
+                <SurfaceStateSizeProvider size="phone">
+                    <DetailsTabGroupPanel pane={pane} sessionId="session" serverId={scope.serverId} preferPhoneWorkspaceRail
+                        group={{ id: 'details', tabKeys: [item.key], activeTabKey: item.key, tabs: [item], isFocused: true }}
+                        testIds={{ tab: key => `pane-board-tab-${key}`, tabClose: key => `pane-board-close-${key}` }}
+                        renderTabContent={() => null} />
+                </SurfaceStateSizeProvider>
+            </WorkspaceNavigationProvider>
+        );
+        const screen = await renderScreen(frame());
+        const paneTab = () => screen.root.findAll(node => typeof node.type === 'string'
+            && String(node.props.testID).startsWith('pane-board-tab-'));
+        expect(screen.findByTestId('phone-rail-tab-board-item')).not.toBeNull();
+        expect(paneTab()).toHaveLength(0);
+        await screen.pressByTestIdAsync('phone-rail-tab-close-board-item');
+        expect(h.closed).toEqual(['board-item']);
+        await screen.pressByTestIdAsync('details-workspace-rail-unpin');
+        expect(pane.unpinDetailsTab).toHaveBeenCalledWith(item.key);
+
+        h.workspace.dispatch({ type: 'closeTabs', groupId: 'group:1', tabIds: ['session-tab', 'inbox-tab'],
+            newTab: { id: 'empty', target: { kind: 'newTab', params: {} }, pinned: false, preview: false } });
+        await screen.update(frame());
+        expect(screen.findByTestId('phone-open-tabs-rail')).toBeNull();
+        expect(paneTab()).toHaveLength(1);
+    });
     it('changes only one lightweight strip descriptor for one of 120 restored fallback titles and none for selection', async () => {
         storage.setState({ profileScope: scope });
         const h = harness();

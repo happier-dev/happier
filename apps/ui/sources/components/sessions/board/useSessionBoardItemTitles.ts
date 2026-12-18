@@ -4,7 +4,6 @@ import { readWidgetDescriptor, resolveWidgetInstanceTitle } from '@/components/w
 import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
-import type { SessionBoardItemState } from '@/sync/domains/session/board';
 import {
     observeSessionSurfaceItem,
     readRetainedSessionSurfaceItem,
@@ -15,7 +14,7 @@ import type { SessionSystemRecordObservationBase } from '@/sync/domains/sessionS
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
-import { resolveSessionBoardItemTitle } from './sessionBoardItemPresentation';
+import { resolveSessionBoardItemMark, resolveSessionBoardItemTitle } from './sessionBoardItemPresentation';
 
 export type SessionBoardItemTitleAddress = Readonly<{
     serverId: string | null;
@@ -30,18 +29,20 @@ export type SessionBoardItemTitleAddress = Readonly<{
  * loading, locked, removed or refused, or a widget whose declaration this reader does not have (its stored
  * title is then only a local id).
  */
-function resolveOwnTitle(state: SessionBoardItemState): string | null {
-    if (state.kind !== 'ready') return null;
-    if (state.item.source.kind !== 'widget') return resolveSessionBoardItemTitle(state);
+function readBindingPresentation(binding: SessionSurfaceItemBinding | null | undefined) {
+    if (binding?.status !== 'ready' || binding.item.state.kind !== 'ready') return null;
+    const state = binding.item.state;
+    const mark = resolveSessionBoardItemMark(state);
+    if (state.item.source.kind !== 'widget') return { title: resolveSessionBoardItemTitle(state), icon: mark };
     const { instance } = state.item.source;
-    return resolveWidgetInstanceTitle(instance, readWidgetDescriptor(null, instance.definition), {
-        definitionState: 'loading', projectionPending: true,
-    });
+    const descriptor = readWidgetDescriptor(null, instance.definition);
+    return {
+        title: resolveWidgetInstanceTitle(instance, descriptor, { definitionState: 'loading', projectionPending: true }),
+        icon: descriptor?.icon ?? mark,
+    };
 }
 
-function readBindingTitle(binding: SessionSurfaceItemBinding | null | undefined): string | null {
-    return binding?.status === 'ready' ? resolveOwnTitle(binding.item.state) : null;
-}
+type SessionBoardItemTabPresentation = ReturnType<typeof readBindingPresentation>;
 
 function readRetainedBinding(address: Omit<SessionBoardItemTitleAddress, 'demanded'>, accountId?: string): SessionSurfaceItemBinding | null {
     const session = normalizeSessionAddress(address.serverId, address.sessionId);
@@ -50,9 +51,9 @@ function readRetainedBinding(address: Omit<SessionBoardItemTitleAddress, 'demand
     return readRetainedSessionSurfaceItem({ ...retained, itemId: address.itemId });
 }
 
-/** The title of an item this device already holds, read once. Starts no work. */
-export function readSessionBoardItemTitle(address: Omit<SessionBoardItemTitleAddress, 'demanded'>): string | null {
-    return readBindingTitle(readRetainedBinding(address));
+/** The presentation of an item this device already holds, read once. Starts no work. */
+export function readSessionBoardItemTabPresentation(address: Omit<SessionBoardItemTitleAddress, 'demanded'>): SessionBoardItemTabPresentation {
+    return readBindingPresentation(readRetainedBinding(address));
 }
 
 function observeItem(
@@ -91,7 +92,7 @@ function observeItem(
  * one exact record read shared with the Board's own repository, never a Board inventory, so a restored background
  * tab is named without mounting its page and follows a rename.
  */
-export function useSessionBoardItemTitles(addresses: readonly SessionBoardItemTitleAddress[]): readonly (string | null)[] {
+export function useSessionBoardItemTabPresentations(addresses: readonly SessionBoardItemTitleAddress[]): readonly SessionBoardItemTabPresentation[] {
     const serverIds = React.useMemo(() => addresses.map(address => address.serverId), [addresses]);
     const accounts = useServerCredentialAccountScopeBindings(serverIds);
     const source = React.useMemo(() => {
@@ -99,13 +100,14 @@ export function useSessionBoardItemTitles(addresses: readonly SessionBoardItemTi
             address, account: accounts.get(resolveServerProfileScopeIdForIdentifier(address.serverId)),
             observed: undefined as SessionSurfaceItemBinding | undefined,
         }));
-        let titles: readonly (string | null)[] = [];
+        let presentations: readonly SessionBoardItemTabPresentation[] = [];
         return {
             read() {
                 const next = entries.map(({ address, account, observed }) => account?.isCurrent()
-                    ? readBindingTitle(observed ?? readRetainedBinding(address, account.accountId)) : null);
-                if (next.length !== titles.length || next.some((title, index) => title !== titles[index])) titles = next;
-                return titles;
+                    ? readBindingPresentation(observed ?? readRetainedBinding(address, account.accountId)) : null);
+                if (next.length !== presentations.length || next.some((item, index) =>
+                    item?.title !== presentations[index]?.title || item?.icon !== presentations[index]?.icon)) presentations = next;
+                return presentations;
             },
             subscribe(listener: () => void) {
                 const disposals: Array<() => void> = [];

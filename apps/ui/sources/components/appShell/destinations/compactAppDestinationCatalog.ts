@@ -78,7 +78,7 @@ import { isSessionDetailsWorkspacePath, resolveSessionRoutePathForSurface } from
 import { resolveSettingsRouteTitleKey } from '@/components/settings/navigation/settingsRouteRegistry';
 import { readSessionDisplayTitle, sessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 import { readDiscussionTitle, useDiscussionTitleProjections } from '@/sync/ops/discussions/useDiscussionRepositorySnapshot';
-import { readSessionBoardItemTitle, useSessionBoardItemTitles, type SessionBoardItemTitleAddress } from '@/components/sessions/board/useSessionBoardItemTitles';
+import { readSessionBoardItemTabPresentation, useSessionBoardItemTabPresentations, type SessionBoardItemTitleAddress } from '@/components/sessions/board/useSessionBoardItemTitles';
 import { matchWorkspaceDestinationRoute, registeredWorkspaceRoutes, workspacePluginAppPageRouteKey, workspaceRouteHref } from '@/components/appShell/workspace/workspaceRoutes';
 import { useWorkspaceDestinationTitles, useWorkspaceFocusedRouteSelector, type WorkspaceDestinationTitle, type WorkspaceFocusedRoute } from '@/components/appShell/workspace/WorkspaceNavigationContext';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -102,6 +102,7 @@ import { formatApprovalStatusLabel, readApprovalArtifactDisplayStatus } from '@/
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { buildDiscussionsRouteHref } from '@/components/discussions/discussionRoutes';
 import { isArtifactInventoryLoaded } from '@/sync/domains/artifacts/artifactInventory';
+import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import { readSessionRecordingVisibility, subscribeSessionRecordingVisibility } from '@/sync/store/sessionRecordingVisibility';
 
 /**
@@ -1360,6 +1361,21 @@ function resolvePublishedOrStaticInstanceTitle(
     return destination?.title ?? t('common.unavailable');
 }
 
+export function readBoardItemDestinationAddress(ref: DestinationRef) {
+    if (ref.kind !== 'sessionDetails' || !ref.params.id) return null;
+    const details = parseSessionPaneUrlState(ref.params)?.details;
+    return details?.kind === 'board' && details.focusTarget ? {
+        serverId: ref.params.serverId ?? null, sessionId: ref.params.id, itemId: details.focusTarget.itemId,
+    } : null;
+}
+
+/** Reads a held destination mark without starting a Board observation. */
+export function readDestinationInstanceIcon(ref: DestinationRef): IconName | undefined {
+    const item = readBoardItemDestinationAddress(ref);
+    if (!item || !readSessionRecordingVisibility()(item)) return undefined;
+    return readSessionBoardItemTabPresentation({ ...item, serverId: item.serverId ?? getActiveServerSnapshot().serverId })?.icon;
+}
+
 /**
  * The same title, read once without subscribing (a drag preview names what it carries and where it
  * lands only when the verdict changes). `null` when nothing can name it yet.
@@ -1390,11 +1406,12 @@ export function readDestinationInstanceTitle(catalog: readonly CompactAppDestina
             const discussion = readDiscussionTitle({ serverId: ref.params.serverId ?? null, discussionId: details.discussionId });
             if (discussion) return discussion;
         }
-        if (details?.kind === 'board' && details.focusTarget) {
-            const item = readSessionBoardItemTitle({ serverId: ref.params.serverId ?? getActiveServerSnapshot().serverId,
-                sessionId: ref.params.id, itemId: details.focusTarget.itemId });
-            if (item) return item;
-        }
+    }
+    const boardAddress = readBoardItemDestinationAddress(ref);
+    if (boardAddress) {
+        const item = readSessionBoardItemTabPresentation({ ...boardAddress,
+            serverId: boardAddress.serverId ?? getActiveServerSnapshot().serverId });
+        if (item?.title) return item.title;
     }
     return resolvePublishedOrStaticInstanceTitle(catalog, ref, options, stored);
 }
@@ -1641,7 +1658,13 @@ export function useDestinationInstanceTitles(
     /** The entries whose Session content is demanded (the tabs a strip has mounted); every entry when omitted. */
     contentDemandKeys?: ReadonlySet<string> | null,
 ): ReadonlyMap<string, string> {
-    const sources = useDestinationInstanceTitleSources(catalog, entries, contentDemandKeys);
+    return useDestinationInstanceTitleSnapshots(useDestinationInstanceTitleSources(catalog, entries, contentDemandKeys), entries);
+}
+
+export function useDestinationInstanceTitleSnapshots(
+    sources: ReadonlyMap<string, DestinationInstanceTitleSource>,
+    entries: readonly DestinationInstanceTitleEntry[],
+): ReadonlyMap<string, string> {
     const source = React.useMemo(() => {
         let titles: ReadonlyMap<string, string> = new Map();
         return {
@@ -1769,11 +1792,10 @@ export function useDestinationInstanceTitleSources(
     // would read it a second time (on a cold deep link, before the route's own read).
     const focusedSessionPage = useWorkspaceFocusedRouteSelector(selectFocusedSessionPage);
     const boardItemEntries = React.useMemo(() => entries.flatMap(entry => {
-        if (entry.ref.kind !== 'sessionDetails' || !entry.ref.params.id) return [];
-        const details = parseSessionPaneUrlState(entry.ref.params)?.details;
-        return details?.kind === 'board' && details.focusTarget ? [{ key: entry.key, serverId: entry.ref.params.serverId ?? null,
-            sessionId: entry.ref.params.id, itemId: details.focusTarget.itemId }] : [];
+        const address = readBoardItemDestinationAddress(entry.ref);
+        return address ? [{ key: entry.key, ...address }] : [];
     }), [entries]);
+    const isBoardItemVisible = useSessionRecordingVisibility(boardItemEntries.length > 0);
     const activeServerId = useActiveServerSnapshot(addresses.some(address => !address.serverId)
         || boardItemEntries.some(entry => !entry.serverId)
         || (focusedSessionPage !== null && !focusedSessionPage.serverId)).serverId;
@@ -1807,11 +1829,12 @@ export function useDestinationInstanceTitleSources(
         previousBoardItemAddresses.current = next;
         return next;
     }, [activeServerId, boardItemEntries, contentDemandKeys]);
-    const boardItemTitles = useSessionBoardItemTitles(boardItemAddresses);
+    const boardItems = useSessionBoardItemTabPresentations(boardItemAddresses);
     type TitleSourceEntry = Readonly<{
         projection: ReturnType<typeof createDestinationInstanceTitleProjection>;
         published: WorkspaceDestinationTitle | undefined;
         content: string | null | undefined;
+        icon: DestinationInstanceTitleSource['icon'];
         pending: boolean;
         source: DestinationInstanceTitleSource;
     }>;
@@ -1819,22 +1842,22 @@ export function useDestinationInstanceTitleSources(
     return React.useMemo(() => {
         const next = new Map<string, TitleSourceEntry>();
         const sources = new Map<string, DestinationInstanceTitleSource>();
-        const contentByKey = new Map([
-            ...discussionEntries.map((entry, index) => [entry.key, discussionTitles[index]] as const),
-            ...boardItemEntries.map((entry, index) => [entry.key, boardItemTitles[index]] as const),
-        ]);
+        const discussionTitleByKey = new Map(discussionEntries.map((entry, index) => [entry.key, discussionTitles[index]]));
+        const boardItemByKey = new Map(boardItemEntries.map((entry, index) => [entry.key, isBoardItemVisible(entry) ? boardItems[index] : null]));
         for (const projection of projections) {
             const entry = projection.entry;
             const address = readDestinationSessionAddress(entry.ref);
             const published = destinationTitles?.[entry.instanceKey ?? entry.key];
-            const content = contentByKey.get(entry.key);
+            const boardItem = boardItemByKey.get(entry.key);
+            const content = boardItem?.title ?? discussionTitleByKey.get(entry.key);
+            const icon = boardItem?.icon ?? projection.route.presentation?.icon;
             const old = previousSources.current.get(entry.key);
             const pending = catalogPending && !projection.route.destination
                 && (entry.ref.kind === 'plugins' || readWorkspacePluginAppPageAddress(entry.ref) !== null);
             const source: DestinationInstanceTitleSource = old?.projection === projection && old.published === published
-                && old.content === content && old.pending === pending ? old.source : {
+                && old.content === content && old.icon === icon && old.pending === pending ? old.source : {
                 href: projection.route.href,
-                icon: projection.route.presentation?.icon,
+                icon,
                 getSnapshot: () => {
                     if (address && !readSessionRecordingVisibility()(address)) return t('session.untitled');
                     const state = readRegisteredStorageState();
@@ -1852,10 +1875,10 @@ export function useDestinationInstanceTitleSources(
                     return () => { stopStore(); stopSettings?.(); stopPrivacy?.(); };
                 },
             };
-            next.set(entry.key, { projection, published, content, pending, source });
+            next.set(entry.key, { projection, published, content, icon, pending, source });
             sources.set(entry.key, source);
         }
         previousSources.current = next;
         return sources;
-    }, [catalogPending, projections, discussionEntries, discussionTitles, boardItemEntries, boardItemTitles, destinationTitles]);
+    }, [catalogPending, projections, discussionEntries, discussionTitles, boardItemEntries, boardItems, destinationTitles, isBoardItemVisible]);
 }

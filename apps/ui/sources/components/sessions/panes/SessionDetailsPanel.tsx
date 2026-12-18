@@ -90,6 +90,7 @@ export type SessionDetailsPanelProps = Readonly<{
      * controls would duplicate route-level navigation controls.
      */
     showHeaderActions?: boolean;
+    preferPhoneWorkspaceRail?: boolean;
     pluginUiProjection?: PluginUiProjectionModel | null;
     localServicePreviewState?: LocalServicePreviewState | null;
     localServiceLauncherState?: LocalServiceLauncherState | null;
@@ -575,6 +576,7 @@ const SessionDetailsPanelContent = React.memo((props: SessionDetailsPanelProps) 
         : (
         <DetailsSplitWorkspace
             sessionId={props.sessionId}
+            preferPhoneWorkspaceRail={props.preferPhoneWorkspaceRail}
             serverId={pluginRuntime.serverId}
             pane={detailsPaneApi}
             paddingTop={panelPaddingTop}
