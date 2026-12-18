@@ -14,6 +14,7 @@ import type {
 import type { NewSessionDraftAgentIntent, NewSessionDraftModelIntent } from '@happier-dev/protocol/actions/appShellActionFamily';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { PromptPickerOpenRequest } from '@/components/sessions/agentInput/commandMenu/promptPickerActionPort';
+import type { ExpressionAttachmentHandler } from '@/components/expressions/ExpressionComposerControl';
 import { composerRefsV1Equal } from '@happier-dev/protocol/plugins/ui/composerRef';
 import * as React from 'react';
 
@@ -152,6 +153,7 @@ export type NewSessionComposerDocument = Readonly<{
     attachments: readonly ComposerAttachmentDraftV1[];
     structuredInputMentions: readonly ComposerStructuredInputMention[];
     onStructuredInputMentionsChange: (mentions: readonly ComposerStructuredInputMention[]) => void;
+    onExpressionAttachment: ExpressionAttachmentHandler;
     /** Bound by the mounted New Session input; never a global focus registry. */
     onComposerFocusChange: (focused: boolean) => void;
     onComposerFocusRequestChange: (request: (() => void) | null) => void;
@@ -945,6 +947,22 @@ export function useNewSessionComposerDocument(params: Readonly<{
         });
     }, [params.promptStore, updateDocument]);
 
+    const onExpressionAttachment = React.useCallback<ExpressionAttachmentHandler>((attachment) => {
+        if (!isNewSessionComposerCurrent() || !isNewSessionComposerEditable({
+            isSubmitting: isSubmittingRef.current,
+            inputLock: composerInputEffects.readComposerInputLock(),
+        })) return;
+
+        const document = documentRef.current;
+        // A Session's first Send owns birth and carries the attached expression.
+        updateDocument({
+            text: params.promptStore.getPrompt(),
+            state: { ...document, attachments: [...document.attachments, attachment] },
+            notify: true,
+            local: true,
+        });
+    }, [composerInputEffects.readComposerInputLock, isNewSessionComposerCurrent, params.promptStore, updateDocument]);
+
     const removeAttachment = React.useCallback((instanceId: string) => {
         const snapshot = readSnapshot();
         const pending = pendingAttachmentSeeds.find((seed) => seed.instanceId === instanceId);
@@ -1029,6 +1047,7 @@ export function useNewSessionComposerDocument(params: Readonly<{
         attachments: documentState.attachments,
         structuredInputMentions: documentState.mentions,
         onStructuredInputMentionsChange,
+        onExpressionAttachment,
         onComposerFocusChange,
         onComposerFocusRequestChange,
         onComposerBlurRequestChange,
@@ -1078,6 +1097,7 @@ export function useNewSessionComposerDocument(params: Readonly<{
         onComposerInputFlushRequestChange,
         flushComposerInput,
         onStructuredInputMentionsChange,
+        onExpressionAttachment,
         inputPersistence,
         isNewSessionComposerCurrent,
         isNewSessionReferenceSearchCurrent,

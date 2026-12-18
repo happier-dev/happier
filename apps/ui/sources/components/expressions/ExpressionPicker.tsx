@@ -80,6 +80,7 @@ export type ExpressionPickerProps = PickerCommon &
         onPick: (choice: ComposeExpressionChoice, delivery: ExpressionAttachmentDelivery) => void;
         /** False when the host composer cannot carry an expression attachment: Unicode only, no tabs. */
         attachments?: boolean;
+        showSeparateSendHint?: boolean;
       }>
     | Readonly<{
         mode: 'react';
@@ -960,9 +961,11 @@ export function ExpressionPickerView(
     if (tab === 'stickers' && rows.length > 0) {
       return (
         <View style={[styles.footer, styles.footerSpread]}>
-          <Text variant="micro" style={styles.footerText}>
-            {t('agentInput.expressions.sendsAsMessage')}
-          </Text>
+          {props.mode === 'compose' && props.showSeparateSendHint !== false ? (
+            <Text variant="micro" style={styles.footerText}>
+              {t('agentInput.expressions.sendsAsMessage')}
+            </Text>
+          ) : null}
           <TextLinkButton
             size="meta"
             verticalReach={4}

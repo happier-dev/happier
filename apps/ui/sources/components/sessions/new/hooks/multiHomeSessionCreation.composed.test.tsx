@@ -1578,6 +1578,8 @@ describe('multi-Home Session creation composition', () => {
     });
 
     it.each(['plain', 'e2ee'] as const)('starts twice from fresh %s Home with Claude installed on the newly paired Machine', async mode => {
+        const { ASSET_PACK_ARTIFACT_KIND_V1 } = await import('@happier-dev/protocol/artifacts/artifactKindV1');
+        const { packAssetKey } = await import('@/components/store/catalog/resolveAssetPackPickerData');
         const { createLegacyAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
         const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
         const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
@@ -1696,6 +1698,15 @@ describe('multi-Home Session creation composition', () => {
                 </AtmosphereBandBoundary.Provider>
             </DestinationInstanceContext.Provider>
         </InjectedAuthProvider>, { createNodeMock: ({ props }) => props.testID === 'new-session-composer-band' ? {} : null });
+        const expression = { kind: 'pack_asset' as const, packId: 'launch-crew', assetId: 'launch-stamp', version: '2', label: 'launchstamp' };
+        storage.getState().applyArtifacts([{
+            id: expression.packId, title: 'Launch Crew', isDecrypted: true,
+            rawHeader: { kind: ASSET_PACK_ARTIFACT_KIND_V1, title: 'Launch Crew' },
+            body: JSON.stringify({ kind: 'asset', version: expression.version, itemType: 'emoji', items: [{
+                id: expression.assetId, label: expression.label, mediaType: 'image/png', contentBase64: 'Z2lm',
+            }] }),
+            headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+        }]);
         for (const [index, prompt] of ['First prompt from Home', 'Second prompt after the first Session'].entries()) {
             const screen = await mountHome();
             try {
@@ -1708,13 +1719,34 @@ describe('multi-Home Session creation composition', () => {
                     expect(composer().props.agentType).toBe('claude');
                     expect(start()?.props.accessibilityState?.disabled, composer().props.connectionStatus?.text).toBe(false);
                 }, { timeout: 5000 });
+                if (index === 0) {
+                    const text = `${prompt} :${expression.label.slice(0, -1)}`;
+                    const editor = screen.findAllByTestId('new-session-composer-input').find(node =>
+                        typeof node.props.onStateChange === 'function' && typeof node.props.onChangeText === 'function');
+                    if (!editor) throw new Error('Expected the mounted New Session editor');
+                    await act(async () => {
+                        editor.props.onFocus?.();
+                        editor.props.onChangeText(text);
+                        editor.props.onStateChange({ text, selection: { start: text.length, end: text.length } });
+                    });
+                    const row = `agent-input-command-menu:list:command-menu-root:option:expression:pack:${packAssetKey(expression)}`;
+                    await vi.waitFor(() => expect(screen.findByTestId(row)).not.toBeNull());
+                    await screen.pressByTestIdAsync(row);
+                }
                 screen.pressByTestId('new-session-composer-send');
                 await vi.waitFor(() => {
                     expect(born.length + modalBoundary.confirm.mock.calls.length, composer().props.connectionStatus?.text).toBeGreaterThan(index);
                 }, { timeout: 5000 });
                 expect(modalBoundary.confirm, 'An unanswered inventory check must not ask to install the Agent').not.toHaveBeenCalled();
                 expect(born).toHaveLength(index + 1);
-                expect(born.at(-1)).toMatchObject({ initialInput: { text: prompt } });
+                if (index === 0) {
+                    expect(born.at(-1)).toMatchObject({ initialInput: {
+                        text: expect.stringMatching(/^First prompt from Home\s*$/u),
+                        structuredInput: { composerAttachments: [expect.objectContaining({ value: expression })] },
+                    } });
+                } else {
+                    expect(born.at(-1)).toMatchObject({ initialInput: { text: prompt } });
+                }
                 // Embedded Home pushes the Session so the Home composer remains in navigation history.
                 await vi.waitFor(() => expect(routeBoundary.push.mock.calls.at(-1)?.[0]).toEqual(
                     expect.stringContaining(`alpha-start-${index + 1}`)), { timeout: 5000 });

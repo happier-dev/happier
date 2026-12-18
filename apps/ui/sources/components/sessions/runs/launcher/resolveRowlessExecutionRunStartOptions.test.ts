@@ -182,6 +182,41 @@ describe('resolveRowlessExecutionRunStartOptions', () => {
         }
     });
 
+    it('projects the prepared structured input only onto the detached Run that owns the initial turn', () => {
+        const structuredInput = {
+            v: 1 as const,
+            composerAttachments: [{
+                v: 1 as const,
+                kind: 'expression' as const,
+                expression: {
+                    v: 1 as const,
+                    source: { kind: 'pack_asset' as const, packId: 'launch-crew', assetId: 'ship-it', version: '2' },
+                    label: 'Ship it', presentation: 'Sticker' as const,
+                },
+            }],
+        };
+        const detached = resolveRowlessExecutionRunStartOptions({
+            conversation: { sessionId: null, text: 'Use this reaction as context', localInputId: 'prepared-input', structuredInput },
+            choice,
+            input: { permissionMode: 'workspace_write' },
+        });
+        const attached = resolveRowlessExecutionRunStartOptions({
+            conversation: { ...conversation, structuredInput },
+            choice,
+            input: { permissionMode: 'workspace_write' },
+        });
+
+        expect(detached).toMatchObject({ ok: true, options: {
+            intent: 'agent', instructions: 'Use this reaction as context', localInputId: 'prepared-input', structuredInput,
+        } });
+        expect(attached).toMatchObject({ ok: true, options: { intent: 'delegate' } });
+        if (attached.ok) {
+            expect(attached.options).not.toHaveProperty('instructions');
+            expect(attached.options).not.toHaveProperty('localInputId');
+            expect(attached.options).not.toHaveProperty('structuredInput');
+        }
+    });
+
     it('fails closed on a conflicting config alias or incomplete profile selection', () => {
         expect(resolveRowlessExecutionRunStartOptions({
             conversation,

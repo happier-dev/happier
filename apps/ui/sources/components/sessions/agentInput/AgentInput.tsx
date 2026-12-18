@@ -347,6 +347,7 @@ import { buildAgentInputPlacementDescriptors, resolveAgentInputPlacementContext 
 import type { AgentInputPlacementContext } from './controls/agentInputControlTypes';
 import { getAgentInputFieldAccessoryPlacement } from './controls/agentInputControlRegistry';
 import { ExpressionComposerControl, type ExpressionAttachmentHandler } from '@/components/expressions/ExpressionComposerControl';
+import type { ExpressionAttachmentDelivery } from '@/components/expressions/expressionChoice';
 import { getAgentInputResetStartPlacement } from './definitions/agentInputActionChipPlacements';
 import { resolveAgentInputControlLines, selectComposerPlacementPreferences } from './controls/resolveAgentInputControlLines';
 import { isPhoneHardware } from '@/utils/platform/isPhoneHardware';
@@ -595,10 +596,11 @@ interface AgentInputProps {
     /** Controls prompt-library contents independently of recalled message history. Default `auto`. */
     promptLibrary?: 'auto' | 'none';
     /**
-     * The ☺ Expression tool. Unicode always goes in at the caret; with this handler custom emoji join
-     * the draft and stickers and GIFs send as their own message. Without it the picker offers Unicode only.
+     * The ☺ Expression tool. Unicode goes in at the caret. This handler admits rich expressions.
      */
     onExpressionAttachment?: ExpressionAttachmentHandler | null;
+    /** Whether stickers and GIFs join the current draft or send as a separate message. */
+    expressionMediaDelivery?: ExpressionAttachmentDelivery;
     /**
      * `none`: a bare `@` offers only `autocompleteSuggestions`, with no Recent group drawn from the whole
      * Account (a Discussion, whose roster is the complete set of who can be addressed). Default `auto`.
@@ -4659,6 +4661,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             expression={showExpressionButton ? (
                 <ExpressionComposerControl size={AGENT_INPUT_QUIET_ICON_SIZE_PX} interactiveTargetEdgesPx={AGENT_INPUT_FIELD_ACCESSORY_EDGES_PX}
                     onInsertText={insertExpressionText} onExpressionAttachment={props.onExpressionAttachment}
+                    mediaDelivery={props.expressionMediaDelivery}
                     onSheetHeightChange={reportExpressionSheetHeight} />
             ) : null}
             orderedIds={resolvedControls.accessories} belowToggle={shouldShowInputExpansionToggle}

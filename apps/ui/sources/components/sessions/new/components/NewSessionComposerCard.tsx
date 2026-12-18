@@ -256,6 +256,8 @@ export function NewSessionComposerCard(input: Readonly<{
                         onChangeText={props.setSessionPrompt}
                         structuredInputMentions={props.composerDocument?.structuredInputMentions}
                         onStructuredInputMentionsChange={props.composerDocument?.onStructuredInputMentionsChange}
+                        onExpressionAttachment={props.composerDocument?.onExpressionAttachment}
+                        expressionMediaDelivery="draft"
                         onComposerFocusChange={onComposerFocusChange}
                         onComposerFocusRequestChange={props.composerDocument?.onComposerFocusRequestChange}
                         onComposerBlurRequestChange={props.composerDocument?.onComposerBlurRequestChange}

@@ -18,6 +18,7 @@ type RowlessRunStartOptions = Pick<ExecutionRunStartRequest,
     | 'intent'
     | 'instructions'
     | 'localInputId'
+    | 'structuredInput'
     | 'retentionPolicy'
     | 'runClass'
     | 'ioMode'
@@ -49,7 +50,12 @@ function readConfigOptions(value: unknown): Record<string, SpawnConfigOptionValu
 export function resolveRowlessExecutionRunStartOptions(params: Readonly<{
     choice: ExecutionRunLauncherBackendChoice;
     input: Readonly<Record<string, unknown>>;
-    conversation: Readonly<{ sessionId: string | null; text: string; localInputId: string }>;
+    conversation: Readonly<{
+        sessionId: string | null;
+        text: string;
+        localInputId: string;
+        structuredInput?: ExecutionRunStartRequest['structuredInput'];
+    }>;
 }>): { ok: true; options: RowlessRunStartOptions } | { ok: false } {
     if (params.choice.disabled) return { ok: false };
     const permissionMode = typeof params.input.permissionMode === 'string' ? params.input.permissionMode : null;
@@ -135,7 +141,14 @@ export function resolveRowlessExecutionRunStartOptions(params: Readonly<{
             // Detached Agent Start owns the initial turn; a Session delegate receives
             // that turn through the Session's canonical Pending admission instead.
             ...(params.conversation.sessionId === null
-                ? { intent: 'agent', instructions: params.conversation.text, localInputId: params.conversation.localInputId }
+                ? {
+                    intent: 'agent',
+                    instructions: params.conversation.text,
+                    localInputId: params.conversation.localInputId,
+                    ...(params.conversation.structuredInput
+                        ? { structuredInput: params.conversation.structuredInput }
+                        : {}),
+                }
                 : { intent: 'delegate' }),
             retentionPolicy: 'resumable',
             runClass: 'long_lived',

@@ -9,6 +9,7 @@ import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executo
 import { resolveExecutionRunImplicitRoleIdV1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import { resolveExecutionRunNotifyParentDefaultV1 } from '@happier-dev/protocol/execution/runs/executionRunNotifyParentDefaultV1';
 import type { DiscussionSelectionSourceV1 } from '@happier-dev/protocol/discussions/content';
+import { readHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/sessions/userMessageRpc';
 import * as React from 'react';
 import { readableMessageText } from '@/components/sessions/transcript/messageDisplayText';
 import { ScrollView, View } from 'react-native';
@@ -623,13 +624,15 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
             throw new Error(t('common.loading'));
         }
         const selectionCapture = launcherDraft.captureSelection();
+        const structuredInput = readHappierStructuredInputV1FromMeta(submission.metaOverrides);
         const startOptions = options.selectedBackendChoice
             ? resolveRowlessExecutionRunStartOptions({
                 choice: options.selectedBackendChoice,
                 conversation: {
                     sessionId: props.sessionId,
                     text: selectionContext ? `${selectionContext}\n\n${submission.text}` : submission.text,
-                    localInputId: identity.inputLocalId,
+                    localInputId: submission.localId,
+                    ...(structuredInput ? { structuredInput } : {}),
                 },
                 input: {
                     ...actionInput,
@@ -740,7 +743,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                     ...(serverId ? { serverId } : {}),
                     recipient: { kind: 'execution_run', runId },
                     ...(submission.requestedAction ? { requestedAction: submission.requestedAction } : {}),
-                    localId: identity.inputLocalId,
+                    localId: submission.localId,
                     callerSurface: 'participant_composer',
                     onOutboundHandoff: () => {
                         handedOff = true;
@@ -774,7 +777,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                         destinationAcceptedCurrentness: runDraftPromotion.acceptedCurrentness,
                     });
                 }
-                notifyRunStarted(runIdRef.current, handedOff ? undefined : { retryInputLocalId: identity.inputLocalId,
+                notifyRunStarted(runIdRef.current, handedOff ? undefined : { retryInputLocalId: submission.localId,
                     ...(props.sessionId === null ? { initialText: submission.readCurrentDraft().text } : {}) });
                 setPhase('idle');
             } else if (!startIssued) {
@@ -1404,6 +1407,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                 onDraftDocumentEdit={launcherDraft.onDocumentEdit}
                 onComposerRefAvailable={setMountedComposerRef}
                 submitPreparedMessage={submitPreparedMessage}
+                expressionAttachmentDelivery={intent ? 'unavailable' : 'draft'}
                 extraActionChips={startChips}
             /></View>;
     return (

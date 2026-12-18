@@ -22,8 +22,8 @@ export type ExpressionAttachmentHandler = (
 
 /**
  * The composer's ☺ field tool: a quiet glyph that opens the Expression picker anchored to it (a sheet on a
- * phone). Unicode goes in at the caret; with an attachment handler, custom emoji join the draft and
- * stickers and GIFs send as their own message.
+ * phone). Unicode goes in at the caret. Custom emoji join the draft. The composer chooses
+ * whether stickers and GIFs join the draft or send as their own message.
  */
 export function ExpressionComposerControl(
   props: Readonly<{
@@ -33,6 +33,7 @@ export function ExpressionComposerControl(
     >['interactiveTargetEdgesPx'];
     onInsertText: (text: string) => void;
     onExpressionAttachment?: ExpressionAttachmentHandler | null;
+    mediaDelivery?: ExpressionAttachmentDelivery;
     installedPacks?: readonly ExpressionInstalledPack[];
     onSheetHeightChange?: (height: number) => void;
   }>,
@@ -40,7 +41,7 @@ export function ExpressionComposerControl(
   const anchorRef = React.useRef<View>(null);
   const [open, setOpen] = React.useState(false);
   const close = React.useCallback(() => setOpen(false), []);
-  const { onInsertText, onExpressionAttachment } = props;
+  const { onInsertText, onExpressionAttachment, mediaDelivery = 'send' } = props;
   const onPick = React.useCallback(
     (choice: ComposeExpressionChoice, delivery: ExpressionAttachmentDelivery) => {
       setOpen(false);
@@ -57,10 +58,10 @@ export function ExpressionComposerControl(
             : t('agentInput.expressions.typeEmoji');
       onExpressionAttachment(
         buildExpressionAttachment(choice, typeLabel),
-        delivery,
+        delivery === 'send' ? mediaDelivery : delivery,
       );
     },
-    [onExpressionAttachment, onInsertText],
+    [mediaDelivery, onExpressionAttachment, onInsertText],
   );
   return (
     <View ref={anchorRef} collapsable={false}>
@@ -98,6 +99,7 @@ export function ExpressionComposerControl(
                 onPick={onPick}
                 onClose={close}
                 attachments={onExpressionAttachment != null}
+                showSeparateSendHint={mediaDelivery === 'send'}
                 installedPacks={props.installedPacks}
               />
             </View>

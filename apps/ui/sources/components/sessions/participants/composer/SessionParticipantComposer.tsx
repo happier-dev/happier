@@ -180,6 +180,8 @@ type SessionParticipantComposerProps = Readonly<{
     isSendDisabled?: boolean;
     /** A detached bounded Run has no exact input ID for a steering Send. */
     lockSendWhilePending?: boolean;
+    /** The destination’s rich expression admission. Session input supports a separate send. */
+    expressionAttachmentDelivery?: 'send' | 'draft' | 'unavailable';
     recipient: ParticipantRecipientV1 | null;
     executionRunRequestedAction?: PendingRequestedActionV1;
     extraActionChips?: ReadonlyArray<AgentInputExtraActionChip>;
@@ -688,18 +690,27 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
         }
         if (props.disabled || props.isSendDisabled || sendPendingRef.current) return;
 
+        const preserveDraft = sendOptions?.preserveDraft === true;
         const currentDocument = readParticipantDocument();
         const liveComposerText = sendOptions?.inputTextOverride ?? currentDocument.text;
-        if (liveComposerText !== currentDocument.text) {
+        if (!preserveDraft && liveComposerText !== currentDocument.text) {
             updateParticipantComposerDocument({
                 ...currentDocument,
                 text: liveComposerText,
             }, true);
         }
 
-        const snapshot = readParticipantComposerSnapshot();
-        const submittedCurrentness = participantComposerDocumentOwner.captureCurrentness();
-        const releaseAttachmentDrafts = transferDraftManager.retainDraftsForSubmit();
+        const currentSnapshot = readParticipantComposerSnapshot();
+        const snapshot = preserveDraft ? {
+            ...currentSnapshot,
+            text: liveComposerText,
+            references: [],
+            attachments: (sendOptions?.composerAttachmentsOverride ?? []).map(attachment => (
+                composerAttachmentDraftToView(attachment, { entriesById: participantComposerAttachmentEntriesById })
+            )),
+        } : currentSnapshot;
+        const submittedCurrentness = preserveDraft ? null : participantComposerDocumentOwner.captureCurrentness();
+        const releaseAttachmentDrafts = preserveDraft ? undefined : transferDraftManager.retainDraftsForSubmit();
         if (props.lockSendWhilePending) {
             sendPendingRef.current = true;
             setIsSending(true);
@@ -709,9 +720,9 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
                 sendPendingRef.current = false;
                 setIsSending(false);
             }
-            releaseAttachmentDrafts();
+            releaseAttachmentDrafts?.();
         };
-        const submittedTransferDrafts = await transferDraftManager.prepareDraftsForSubmit().catch(error => {
+        const submittedTransferDrafts = preserveDraft ? [] : await transferDraftManager.prepareDraftsForSubmit().catch(error => {
             finishSubmission();
             throw error;
         });
@@ -745,11 +756,16 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
                         }
                 ),
                 admit: async (submittedSnapshot, handoff) => {
-                    // One identity covers this mounted draft's transfer staging
-                    // and canonical input admission. It survives retries; a
-                    // remounted/next draft owns the next identity.
-                    const submissionLocalId = initialLocalIdRef.current ?? randomUUID();
-                    initialLocalIdRef.current = submissionLocalId;
+                    // A separate expression is its own send occurrence. The
+                    // mounted draft keeps its identity for a later Send or retry.
+                    const submissionLocalId = (preserveDraft ? null : initialLocalIdRef.current) ?? randomUUID();
+                    if (!preserveDraft) initialLocalIdRef.current = submissionLocalId;
+                    const onOutboundHandoff = () => {
+                        if (!preserveDraft) initialLocalIdRef.current = null;
+                        handoff.accept();
+                        clearSubmittedTransferDrafts();
+                        return readParticipantDocument();
+                    };
                     const text = submittedSnapshot.text.trim();
                     const hasComposerAttachments = submittedSnapshot.attachments.length > 0;
                     const snapshotStructuredInputMetaOverrides = buildStructuredInputMetaOverrides({
@@ -858,12 +874,7 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
                                     attachments: submittedSnapshot.attachments.map(composerAttachmentViewToDraft),
                                 },
                                 readCurrentDraft: readParticipantDocument,
-                                onOutboundHandoff: () => {
-                                    initialLocalIdRef.current = null;
-                                    handoff.accept();
-                                    clearSubmittedTransferDrafts();
-                                    return readParticipantDocument();
-                                },
+                                onOutboundHandoff,
                             } satisfies ParticipantComposerPreparedSubmission;
                             if (props.submitPreparedMessage) {
                                 await props.submitPreparedMessage(submission);
@@ -898,12 +909,7 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
                                 attachments: submittedSnapshot.attachments.map(composerAttachmentViewToDraft),
                             },
                             readCurrentDraft: readParticipantDocument,
-                            onOutboundHandoff: () => {
-                                initialLocalIdRef.current = null;
-                                handoff.accept();
-                                clearSubmittedTransferDrafts();
-                                return readParticipantDocument();
-                            },
+                            onOutboundHandoff,
                         } satisfies ParticipantComposerPreparedSubmission;
                         if (props.submitPreparedMessage) {
                             await props.submitPreparedMessage(submission);
@@ -944,7 +950,8 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
                     }
                 },
             },
-            clearAcceptedSnapshot: () => participantComposerDocumentOwner.clearAccepted(submittedCurrentness).changed,
+            clearAcceptedSnapshot: () => submittedCurrentness !== null
+                && participantComposerDocumentOwner.clearAccepted(submittedCurrentness).changed,
         }).then((result) => {
             if (
                 result.status === 'blocked'
@@ -965,6 +972,7 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
         props.submitPreparedMessage,
         attachmentsUploadConfig,
         composerAccountLifetime,
+        participantComposerAttachmentEntriesById,
         participantMachineTarget?.machineId,
         participantServerId,
         participantComposerDocumentOwner,
@@ -1060,7 +1068,16 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
                 statusBadges={statusBadges}
                 attachmentRowItems={attachmentRowItems}
                 onAttachmentsAdded={attachmentsUploadsEnabled ? transferDraftManager.addWebFiles : undefined}
-                onExpressionAttachment={(attachment) => {
+                expressionMediaDelivery={props.expressionAttachmentDelivery === 'draft' ? 'draft' : 'send'}
+                onExpressionAttachment={props.expressionAttachmentDelivery === 'unavailable' ? undefined : (attachment, delivery) => {
+                    if (delivery === 'send') {
+                        fireAndForget(handleParticipantSend({
+                            inputTextOverride: '',
+                            preserveDraft: true,
+                            composerAttachmentsOverride: [attachment],
+                        }), { tag: 'SessionParticipantComposer.sendExpression' });
+                        return;
+                    }
                     const current = readParticipantDocument();
                     updateParticipantComposerDocument({
                         ...current,

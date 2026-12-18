@@ -1812,6 +1812,57 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(outbound).toEqual([]);
     });
 
+    it('starts a detached Run with the staged expression, text, and prepared input identity', async () => {
+        const { buildExpressionAttachment } = await import('@/components/expressions/expressionChoice');
+        const expression = buildExpressionAttachment({
+            kind: 'pack_asset', packId: 'launch-crew', assetId: 'ship-it', version: '2', label: 'Ship it',
+        }, 'Sticker');
+        const opened = vi.fn();
+        await mount({
+            sessionId: null,
+            workspace: { machineId: 'machine_1', cwd: '/repo' },
+            initialText: 'Use this reaction as context',
+            onRunStarted: opened,
+        });
+        await waitFor(() => expect(composer().isSendDisabled).toBe(false));
+        const preparedInputId = composer().initialLocalId;
+        expect(Reflect.get(composer(), 'expressionAttachmentDelivery')).toBe('draft');
+
+        await act(async () => {
+            screen.findByType(AgentInput).props.onExpressionAttachment(expression, 'draft');
+        });
+        expect(emittedStarts).toEqual([]);
+        await act(async () => { await sendButton().props.onPress(); });
+        await waitFor(() => expect(opened).toHaveBeenCalledWith('run_1', undefined, expect.anything()));
+
+        expect(ExecutionRunStartRequestSchema.parse(emittedStarts[0])).toMatchObject({
+            intent: 'agent',
+            instructions: 'Use this reaction as context',
+            localInputId: preparedInputId,
+            structuredInput: { v: 1, composerAttachments: [expression] },
+        });
+        expect(detachedInputs).toEqual([]);
+        expect(outbound).toEqual([]);
+    });
+
+    it('keeps bounded Review rich choices unavailable while starting its ordinary text', async () => {
+        await mount({
+            intent: 'review',
+            initialActionInput: { scope: 'repository', reviewers: [{ kind: 'engine', engineId: 'claude' }] },
+        });
+        await waitFor(() => expect(composer().canSendMessages).toBe(true));
+        expect(Reflect.get(composer(), 'expressionAttachmentDelivery')).toBe('unavailable');
+        expect(screen.findByType(AgentInput).props.onExpressionAttachment).toBeUndefined();
+
+        await send('Review this ordinary text');
+
+        expect(relayedReviewStarts).toMatchObject([{
+            scope: 'repository',
+            instructions: 'Review this ordinary text',
+            reviewers: [{ kind: 'engine', engineId: 'claude' }],
+        }]);
+    });
+
     it('creates nothing until rendered Send, then admits captured text to the exact new Run', async () => {
         const opened = vi.fn();
         await mount({ onRunStarted: opened });

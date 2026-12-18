@@ -154,6 +154,7 @@ function ToolCallDetailsView(props: Readonly<{
     /** A walkthrough's Run conversation: who answers (its model, `null` when unknown), named and not chosen. */
     walkthroughEngine?: RunAnsweringEngine | null;
     submitPreparedMessage?: (submission: ParticipantComposerPreparedSubmission) => Promise<void>;
+    expressionAttachmentDelivery?: React.ComponentProps<typeof SessionParticipantComposer>['expressionAttachmentDelivery'];
 }>) {
     const { theme } = useUnistyles();
     const styles = React.useMemo(() => createSessionMessageDetailsStyles(theme), [theme]);
@@ -302,6 +303,7 @@ function ToolCallDetailsView(props: Readonly<{
                     extraActionChips={extraActionChips}
                     submitPreparedMessage={autoRecipient && recipientState.recipient
                         && participantRecipientsMatch(autoRecipient, recipientState.recipient) ? props.submitPreparedMessage : undefined}
+                    expressionAttachmentDelivery={props.expressionAttachmentDelivery}
                     {...(props.composerPlaceholder ? { placeholder: props.composerPlaceholder } : {})}
                     fixedEngine={props.walkthroughEngine}
                 />
@@ -329,6 +331,7 @@ export const SessionMessageDetailsView = React.memo((props: Readonly<{
     /** A walkthrough's Run conversation: who answers (its model, `null` when unknown), named and not chosen. */
     walkthroughEngine?: RunAnsweringEngine | null;
     submitPreparedMessage?: (submission: ParticipantComposerPreparedSubmission) => Promise<void>;
+    expressionAttachmentDelivery?: React.ComponentProps<typeof SessionParticipantComposer>['expressionAttachmentDelivery'];
 }>) => {
     const { theme } = useUnistyles();
     const styles = React.useMemo(() => createSessionMessageDetailsStyles(theme), [theme]);
@@ -352,6 +355,7 @@ export const SessionMessageDetailsView = React.memo((props: Readonly<{
                         recipientOverride={props.recipientOverride}
                         composerInitialLocalId={props.composerInitialLocalId}
                         submitPreparedMessage={props.submitPreparedMessage}
+                        expressionAttachmentDelivery={props.expressionAttachmentDelivery}
                         browserContextState={props.browserContextState}
                         header={props.header}
                         declinedApproval={props.declinedApproval}

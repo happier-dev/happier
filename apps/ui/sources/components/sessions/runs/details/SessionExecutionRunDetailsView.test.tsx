@@ -589,16 +589,32 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         expect(screen.findByTestId('session-run-details-delete')).toBeNull();
     });
     it('sends a promoted Side Question follow-up to the same attached Run', async () => {
+        const { buildExpressionAttachment } = await import('@/components/expressions/expressionChoice');
+        const expression = buildExpressionAttachment({
+            kind: 'pack_asset', packId: 'launch-crew', assetId: 'ship-it', version: '2', label: 'Ship it',
+        }, 'Sticker');
         runState = createRun({ intent: 'side_question', promoted: true, retentionPolicy: 'resumable',
             status: 'succeeded', finishedAtMs: 2, lifecycle: { v: 1, state: 'recoverable_with_input' } });
-        await mount(); await loaded();
+        publishMarker('succeeded');
         const prompt = 'Explain the next line';
-        const input = screen.findAllByTestId('session-composer-input').find(node => typeof node.props.onChangeText === 'function')!;
-        await act(async () => input.props.onChangeText(prompt));
+        const { writeExistingSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+        writeExistingSessionDraft({
+            scope: { serverId, accountId: 'account-1' },
+            sessionId: 's1',
+            runId: 'run_1',
+            patch: { text: prompt, attachments: [expression] },
+        });
+        await mount(); await loaded();
+        await vi.waitFor(() => expect(readComposerText(screen.findByType(AgentInput))).toBe(prompt));
+        expect(Reflect.get(composer()[0]!.props, 'expressionAttachmentDelivery')).toBe('unavailable');
         await act(async () => screen.findByType(AgentInput).props.onSend({ inputTextOverride: prompt }));
         await vi.waitFor(() => expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_SEND)).toHaveLength(1));
         expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_SEND)[0]?.[1]).toMatchObject({
-            runId: runState.runId, message: prompt, resume: true, delivery: 'steer_if_supported',
+            runId: runState.runId,
+            message: prompt,
+            resume: true,
+            delivery: 'steer_if_supported',
+            structuredInput: { v: 1, composerAttachments: [expression] },
         });
         expect(home.requests.filter(request => request.method === 'POST' && request.path.includes('/pending'))).toEqual([]);
     });
@@ -633,6 +649,24 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         expect(boundary.requests.filter(request => request.method === SESSION_RPC_METHODS.EXECUTION_RUN_SEND)
             .every(request => request.targetId === 'm1')).toBe(true);
         expect(httpReads.filter(request => request.path.includes('/sessions/'))).toEqual([]);
+    });
+    it('keeps the detached Run composer Unicode-only while sending ordinary text to the exact Run', async () => {
+        runState = liveRun();
+        await mount({ sessionId: null, workspace: { machineId: 'm1' } });
+        await loaded();
+        expect(Reflect.get(composer()[0]!.props, 'expressionAttachmentDelivery')).toBe('unavailable');
+
+        const input = screen.findAllByTestId('new-session-composer-input')
+            .find(node => typeof node.props.onChangeText === 'function')!;
+        await act(async () => { input.props.onChangeText('Explain the current Run'); });
+        await screen.pressByTestIdAsync('new-session-composer-send');
+        await vi.waitFor(() => expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_SEND)).toHaveLength(1));
+
+        expect(ExecutionRunSendRequestSchema.parse(calls(SESSION_RPC_METHODS.EXECUTION_RUN_SEND)[0]?.[1])).toMatchObject({
+            runId: 'run_1',
+            message: 'Explain the current Run',
+            localInputId: expect.any(String),
+        });
     });
     it('names the detached Run reply control Send', async () => {
         runState = liveRun();

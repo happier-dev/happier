@@ -546,7 +546,10 @@ describe('expression search', () => {
 });
 
 describe('installed pack members', () => {
-  it('sends a Store-installed sticker as a standalone message with its publication reference', async () => {
+  it.each([
+    { mediaDelivery: undefined, expected: 'send' },
+    { mediaDelivery: 'draft', expected: 'draft' },
+  ] as const)('uses $expected delivery for an installed sticker at its exact published version', async ({ mediaDelivery, expected }) => {
     const { ExpressionComposerControl } = await import('./ExpressionComposerControl');
     const onExpressionAttachment = vi.fn();
     const publishedPackId = 'community/crew-stickers';
@@ -556,6 +559,7 @@ describe('installed pack members', () => {
         onInsertText={noop}
         onExpressionAttachment={onExpressionAttachment}
         installedPacks={[{ ...stickers, publishedPackId }]}
+        {...(mediaDelivery ? { mediaDelivery } : {})}
       />,
       {
         createNodeMock: (element) => element.type === 'View' && element.props.collapsable === false ? ({
@@ -571,7 +575,7 @@ describe('installed pack members', () => {
       expect.objectContaining({
         value: { kind: 'pack_asset', packId: publishedPackId, assetId: 'ship-it', version: '2.0.0', label: 'Ship it' },
       }),
-      'send',
+      expected,
     );
   });
 

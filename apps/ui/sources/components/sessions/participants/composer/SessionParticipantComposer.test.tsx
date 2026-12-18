@@ -431,7 +431,8 @@ vi.mock('@/components/sessions/files/useSessionFileUploadAvailability', () => ({
 vi.mock('@/components/sessions/attachments/AttachmentFilePicker', () => ({
     AttachmentFilePicker: () => null,
 }));
-vi.mock('@/sync/domains/scope/useServerCredentialAccountScopes', () => ({
+vi.mock('@/sync/domains/scope/useServerCredentialAccountScopes', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/sync/domains/scope/useServerCredentialAccountScopes')>(),
     useServerCredentialAccountScopeBindings: (serverIds: readonly string[]) => new Map(serverIds.map(serverId => {
         const accountId = participantAccountBindingState.accountId;
         const key = JSON.stringify([serverId, accountId]);
@@ -719,6 +720,58 @@ describe('SessionParticipantComposer', () => {
         expect(admittedDraft).toMatchObject({ text: 'A' });
         expect(runOwner.current?.read().document.text).toBe('B');
         expect(readComposerPresentationSnapshot(participantComposerRef)?.text).toBe('B');
+    });
+
+    it('admits a separate sticker through the participant owner and keeps the existing draft', async () => {
+        const { buildExpressionAttachment } = await import('@/components/expressions/expressionChoice');
+        const { SessionParticipantComposer } = await import('./SessionParticipantComposer');
+        const sticker = buildExpressionAttachment({
+            kind: 'pack_asset', packId: 'launch-crew', assetId: 'ship-it', version: '2', label: 'Ship it',
+        }, 'Sticker');
+        const draftEmoji = buildExpressionAttachment({
+            kind: 'pack_asset', packId: 'launch-crew', assetId: 'thinking', version: '2', label: 'Thinking',
+        }, 'Emoji');
+        const recipient = { kind: 'execution_run', runId: 'run_1' } as const;
+        const submitPreparedMessage = vi.fn(async (submission: ParticipantComposerPreparedSubmission) => {
+            submission.onOutboundHandoff();
+        });
+        await renderScreen(<SessionParticipantComposer
+            sessionId="s1"
+            canSendMessages
+            recipient={recipient}
+            initialLocalId="existing-reply"
+            submitPreparedMessage={submitPreparedMessage}
+        />);
+        const input = () => agentInputSpy.mock.lastCall?.[0] as React.ComponentProps<typeof import('@/components/sessions/agentInput').AgentInput>;
+
+        await act(async () => {
+            input().onChangeText?.('Keep this unfinished reply');
+            input().onExpressionAttachment?.(draftEmoji, 'draft');
+        });
+        await act(async () => {
+            input().onExpressionAttachment?.(sticker, 'send');
+            await flushHookEffects({ cycles: 4, turns: 2 });
+        });
+
+        expect(submitPreparedMessage).toHaveBeenCalledTimes(1);
+        const separate = submitPreparedMessage.mock.calls[0]![0];
+        expect(separate.recipient).toEqual(recipient);
+        expect(separate.localId).not.toBe('existing-reply');
+        expect(separate.draft).toMatchObject({ text: '', attachments: [sticker] });
+        expect(separate.readCurrentDraft()).toMatchObject({
+            text: 'Keep this unfinished reply', attachments: [draftEmoji],
+        });
+
+        await act(async () => {
+            await input().onSend();
+            await flushHookEffects({ cycles: 4, turns: 2 });
+        });
+        expect(submitPreparedMessage).toHaveBeenCalledTimes(2);
+        expect(submitPreparedMessage.mock.calls[1]![0]).toMatchObject({
+            recipient,
+            localId: 'existing-reply',
+            draft: { text: 'Keep this unfinished reply', attachments: [draftEmoji] },
+        });
     });
 
     it('starts from a host primary outside the input through the same submission owner as its own send', async () => {

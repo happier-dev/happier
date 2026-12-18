@@ -4,6 +4,7 @@ import { ExecutionRunGetResponseSchema, isExecutionRunActive } from '@happier-de
 import { isExecutionRunTerminalStatus } from '@happier-dev/protocol/execution/runs/waitForTerminal';
 import { AppShellActionOutputSchemas } from '@happier-dev/protocol/actions/appShellActionFamily';
 import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/sessions/userMessageRpc';
 import * as React from 'react';
 import { View } from 'react-native';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
@@ -892,9 +893,11 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     const submitRunConversationMessage = React.useCallback(async (submission: ParticipantComposerPreparedSubmission) => {
         if (props.sessionId === null ? !props.workspace : !promotedSideQuestion) throw new Error(t('common.unavailable'));
         if (props.sessionId === null) retainedDraftAddressRef.current = runAddressKey;
+        const structuredInput = readHappierStructuredInputV1FromMeta(submission.metaOverrides);
         const result = await executeAction('execution.run.send', { sessionId: props.sessionId, runId: props.runId,
             message: submission.text,
             ...(steerDetachedRun ? {} : { localInputId: submission.localId }),
+            ...(structuredInput ? { structuredInput } : {}),
             ...(steerDetachedRun || promotedSideQuestion ? { delivery: 'steer_if_supported' } : {}),
             ...(promotedSideQuestion ? { resume: true } : {}) }, runOperation);
         if (!actionScopeIsCurrent() || (props.sessionId === null && loadedRunAddressRef.current !== runAddressKey)) {
@@ -938,6 +941,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     }, [actionScopeIsCurrent, browserContextRuntime?.composerContext.state, executeAction, load, pendingOutboxScope, props.runId, props.sessionId, props.workspace?.machineId, state, structuredMeta]);
     const submitRunMessage = state.status === 'loaded' && state.run.intent === 'scm_diff_summary'
         ? submitScmConversationMessage : props.sessionId === null || promotedSideQuestion ? submitRunConversationMessage : undefined;
+    const expressionAttachmentDelivery = submitRunMessage ? 'unavailable' as const : undefined;
     const failedTurn = state.status === 'loaded' && state.run.status === 'running' && !state.run.inputTurns?.current && state.run.inputTurns?.last?.state === 'failed'
         ? state.run.inputTurns.last : null;
     // A failed Run says its typed cause the same way a failed turn does: one line and its account action.
@@ -1210,6 +1214,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                     composerPlaceholder={replyPlaceholder}
                     {...(walkthroughConversation ? { walkthroughEngine: walkthroughEngine ?? null } : {})}
                     submitPreparedMessage={submitRunMessage}
+                    expressionAttachmentDelivery={expressionAttachmentDelivery}
                 />
             ) : null}
             {(session || props.sessionId === null) && !structuredCard && transcriptMessage?.kind !== 'tool-call' ? (
@@ -1267,6 +1272,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                             recipient={props.sessionId === null ? null : executionRunRecipientState.recipient}
                             submitPreparedMessage={props.sessionId === null || executionRunRecipientState.recipient?.kind === 'execution_run'
                                 && executionRunRecipientState.recipient.runId === props.runId ? submitRunMessage : undefined}
+                            expressionAttachmentDelivery={expressionAttachmentDelivery}
                             initialText={props.initialText}
                             executionRunRequestedAction={executionRunRecipientState.executionRunRequestedAction}
                             extraActionChips={props.sessionId === null ? [] : executionRunRoutingControls.extraActionChips}
