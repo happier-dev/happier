@@ -122,10 +122,12 @@ export function projectWorkflowSentenceLines(
 
 export type WorkflowSentenceEndList = 'onRunFailure' | 'alwaysAtEnd';
 
+type WorkflowSentenceEndPart = Extract<WorkflowSentencePart, { kind: 'step' }> & Readonly<{ word: string }>;
+
 /** "If the run fails, ⟨…⟩" and "Always at the end, ⟨…⟩": the workflow's end lists, each a line of its own. */
 export function projectWorkflowSentenceEndLines(
   definition: Pick<WorkflowDefinitionV1, WorkflowSentenceEndList>,
-): readonly Readonly<{ list: WorkflowSentenceEndList; parts: readonly Extract<WorkflowSentencePart, { kind: 'step' }>[] }>[] {
+): readonly Readonly<{ list: WorkflowSentenceEndList; parts: readonly WorkflowSentenceEndPart[] }>[] {
   const leads = { onRunFailure: t('workflows.sentence.ifRunFails'), alwaysAtEnd: t('workflows.sentence.alwaysAtEnd') };
   return (['onRunFailure', 'alwaysAtEnd'] as const).flatMap((list) => {
     const steps = definition[list] ?? [];
