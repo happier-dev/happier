@@ -312,7 +312,9 @@ describe('daemon Account Action Session caller context', () => {
         signExternalActionApprovalInput: ({ input, target }) =>
           signExternalActionApprovalInputV1({ authorizationToken: authorization.token, actionId, input, target, privateKey: keys.secretKey }),
       };
-      const subject = { actionId, input, preview, targetSessionId: sessionId, context };
+      const subject: Parameters<typeof resolveApprovalExecutionOriginV1>[0] = {
+        actionId, input, preview, targetSessionId: sessionId, context,
+      };
       const resolved = resolveApprovalExecutionOriginV1(subject);
       if (!resolved.ok) throw new Error(`Fixture proposal refused: ${resolved.failureCause?.phase ?? resolved.errorCode}`);
       return ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
