@@ -67,12 +67,6 @@ export async function acquireCommitPreparation({ repo, onWait, render }) {
   const dir = commitGateLockPath(repo) + '.prepare';
   mkdirSync(dir, { recursive: true });
   const marker = join(dir, 'active-' + process.pid + '-' + randomUUID() + (render === false ? '-0' : ''));
-  let reported = false;
-  const reportWait = () => {
-    if (reported) return;
-    reported = true;
-    onWait?.();
-  };
   // Only the FIFO head of each class watches for a seat. Legacy markers
   // count as renders during cutover. Queued packets have no capture on disk.
   await withJsonOwnerFileLock(async () => {
@@ -88,7 +82,7 @@ export async function acquireCommitPreparation({ repo, onWait, render }) {
         // reload. Count them against renders, leaving both quick seats usable.
         if (render === undefined ? holders.length < MAX_COMMIT_PREPARATIONS
           : inClass.length < PREPARATIONS_PER_CLASS) break;
-        reportWait();
+        onWait?.();
         await observer.wait({ snapshot: holders.sort().join('\n'), readSnapshot,
           maxWaitMs: DEFAULT_FILE_CHANGE_CATCH_UP_MS });
       }
@@ -96,7 +90,7 @@ export async function acquireCommitPreparation({ repo, onWait, render }) {
     } finally {
       observer.close();
     }
-  }, { lockPath: join(dir, render === false ? 'quick-admission.lock' : 'admission.lock'), timeoutMs: Infinity, staleAfterMs: 240_000, onWait: reportWait });
+  }, { lockPath: join(dir, render === false ? 'quick-admission.lock' : 'admission.lock'), timeoutMs: Infinity, staleAfterMs: 240_000, onWait });
   return () => {
     try {
       rmSync(marker, { force: true });
@@ -116,6 +110,13 @@ export async function withCommitPreparation(options, run, publication) {
     publication.releasePreparation();
     delete publication.releasePreparation;
   }
+  // The scoped lock and either seat describe one wait to the publisher.
+  let reported = false;
+  const reportWait = () => {
+    if (reported) return;
+    reported = true;
+    options.onWait?.();
+  };
   if (options.scoped) {
     const dir = commitGateLockPath(options.repo) + '.prepare';
     mkdirSync(dir, { recursive: true });
@@ -125,12 +126,12 @@ export async function withCommitPreparation(options, run, publication) {
       // Only one borrower joins quick admission. Another cannot occupy the
       // last quick seat or block its head waiter.
       const result = await withJsonOwnerFileLock(() => withCommitPreparation(
-        { ...options, render: false, scoped: false }, () => run(true),
-      ), { lockPath: join(dir, 'scoped-admission.lock'), timeoutMs: Infinity, staleAfterMs: 240_000, onWait: options.onWait });
+        { ...options, render: false, scoped: false, onWait: reportWait }, () => run(true),
+      ), { lockPath: join(dir, 'scoped-admission.lock'), timeoutMs: Infinity, staleAfterMs: 240_000, onWait: reportWait });
       if (!result?.requiresFullPreparation) return result;
     }
   }
-  const release = await acquireCommitPreparation(options);
+  const release = await acquireCommitPreparation({ ...options, onWait: reportWait });
   if (publication) {
     publication.preparationRender = options.render;
     publication.releasePreparation = release;

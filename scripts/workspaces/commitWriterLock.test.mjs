@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import fs, { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -122,11 +123,15 @@ test('one scoped render can progress behind two full renders without blocking a 
     const entered = Promise.withResolvers();
     const waiting = Promise.withResolvers();
     const release = Promise.withResolvers();
-    const run = withCommitPreparation({ repo, render, scoped, onWait: () => waiting.resolve('queued') }, async () => {
+    let notices = 0;
+    const run = withCommitPreparation({ repo, render, scoped, onWait: () => {
+      notices++;
+      waiting.resolve('queued');
+    } }, async () => {
       entered.resolve('entered');
       await release.promise;
     });
-    const job = { first: Promise.race([entered.promise, waiting.promise]), entered: entered.promise, release, run };
+    const job = { notices: () => notices, first: Promise.race([entered.promise, waiting.promise]), entered: entered.promise, release, run };
     jobs.push(job);
     return job;
   }
@@ -138,11 +143,32 @@ test('one scoped render can progress behind two full renders without blocking a 
     assert.equal(await next.first, 'queued');
     const quick = launch(false);
     assert.equal(await quick.first, 'entered');
-    assert.equal(await launch(false).first, 'queued');
-    quick.release.resolve();
-    await quick.run;
+    const earlier = launch(false);
+    assert.equal(await earlier.first, 'queued');
     first.release.resolve();
+    await earlier.entered;
+    // Keep both quick seats occupied until the scoped borrower is waiting
+    // inside quick admission as well as having waited on the scoped lock.
+    const dir = commitGateLockPath(repo) + '.prepare';
+    const lock = join(dir, 'quick-admission.lock');
+    if (!existsSync(lock)) {
+      const borrowed = Promise.withResolvers();
+      const link = fs.linkSync;
+      const hook = t.mock.method(fs, 'linkSync', (from, to) => {
+        link(from, to);
+        if (to === lock) borrowed.resolve();
+      });
+      syncBuiltinESMExports();
+      try {
+        await borrowed.promise;
+      } finally {
+        hook.mock.restore();
+        syncBuiltinESMExports();
+      }
+    }
+    quick.release.resolve();
     await next.entered;
+    assert.equal(next.notices(), 1, 'a scoped packet reports the same wait once across both admission locks');
   } finally {
     jobs.forEach(job => job.release.resolve());
     await Promise.all(jobs.map(job => job.run));

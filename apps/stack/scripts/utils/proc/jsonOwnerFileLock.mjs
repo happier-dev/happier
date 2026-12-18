@@ -186,6 +186,18 @@ function readExclusiveWaiters(waitersPath) {
   for (const name of names) {
     const match = /^exclusive-(\d+)-[a-f0-9-]+\.json$/.exec(name);
     if (!match) continue;
+    waiters.push({ name, sequence: BigInt(match[1]) });
+  }
+  return waiters.sort((a, b) => a.sequence < b.sequence ? -1 : a.sequence > b.sequence ? 1
+    : a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+}
+
+// Only the first live waiter needs to retire departed callers behind it.
+// Keep that cleanup on the existing wake path so dead tickets do not linger
+// through a long queue and become indistinguishable from reused PIDs.
+function firstExclusiveWaiter(waitersPath, ownName) {
+  let first;
+  for (const { name } of readExclusiveWaiters(waitersPath)) {
     const path = join(waitersPath, name);
     const snapshot = readJsonOwnerLockSnapshot(path);
     if (!snapshot.exists) continue;
@@ -194,10 +206,10 @@ function readExclusiveWaiters(waitersPath) {
       try { unlinkSync(path); } catch {}
       continue;
     }
-    waiters.push({ name, sequence: BigInt(match[1]) });
+    first ??= name;
+    if (first !== ownName) break;
   }
-  return waiters.sort((a, b) => a.sequence < b.sequence ? -1 : a.sequence > b.sequence ? 1
-    : a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+  return first;
 }
 
 export async function withJsonOwnerFileLock(fn, options = {}) {
@@ -220,7 +232,7 @@ export async function withJsonOwnerFileLock(fn, options = {}) {
   let waited = false;
   const waitersPath = `${lockPath}.waiters`;
   let ownTicketPath = null;
-  let waiters = [];
+  let firstWaiter;
   let observedOwnerIdentity = null;
   const readOwnerIdentity = () => {
     const snapshot = readJsonOwnerLockSnapshot(lockPath);
@@ -237,8 +249,8 @@ export async function withJsonOwnerFileLock(fn, options = {}) {
   // release/replacement promptly; catch-up also detects a departed PID.
   const readWaitSnapshot = () => {
     observedOwnerIdentity = readOwnerIdentity();
-    waiters = readExclusiveWaiters(waitersPath);
-    return JSON.stringify([observedOwnerIdentity, waiters.map(waiter => waiter.name)]);
+    firstWaiter = firstExclusiveWaiter(waitersPath, basename(ownTicketPath));
+    return JSON.stringify([observedOwnerIdentity, firstWaiter]);
   };
   try {
     options.signal?.throwIfAborted();
@@ -274,7 +286,7 @@ export async function withJsonOwnerFileLock(fn, options = {}) {
         options.signal?.throwIfAborted();
         return;
       }
-      const atHead = waiters[0]?.name === basename(ownTicketPath);
+      const atHead = firstWaiter === basename(ownTicketPath);
       if (atHead) {
         acquiredAtMs = Date.now();
         ownLockRaw = serializeJsonOwnerLock({ createdAtMs: acquiredAtMs, updatedAtMs: acquiredAtMs }, options.ownerIdentity);

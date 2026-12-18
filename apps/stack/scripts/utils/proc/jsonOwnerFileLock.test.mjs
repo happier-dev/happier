@@ -133,6 +133,52 @@ test('exclusive admission preserves arrival order across release and later arriv
   assert.deepEqual(order, ['early', ...Array.from({ length: 12 }, (_, index) => index)]);
 });
 
+test('exclusive admission reads owners only through the first live ticket', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-json-owner-prefix-' });
+  const lockPath = fixture.path('owner.lock');
+  const queue = lockPath + '.waiters';
+  await mkdir(queue);
+  const head = join(queue, 'exclusive-9-a.json');
+  const tail = join(queue, 'exclusive-10-b.json');
+  const tickets = [head, tail, ...Array.from({ length: 118 }, (_, i) => join(queue, 'exclusive-' + (i + 11) + '-c.json'))];
+  for (const ticket of tickets) await writeFile(ticket, JSON.stringify({ pid: process.pid }));
+  const read = fs.readFileSync;
+  const reads = new Set();
+  t.mock.method(fs, 'readFileSync', (file, ...args) => {
+    if (tickets.includes(file)) reads.add(file);
+    return read(file, ...args);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  const enter = () => withJsonOwnerFileLock(() => 'entered', { lockPath, wait: false });
+  await assert.rejects(enter(), { code: 'EJSONOWNERFILELOCKBUSY' });
+  assert.equal(reads.size, 1, 'a live head makes later owner probes unnecessary');
+  assert.ok(reads.has(head));
+  unlinkSync(head);
+  await assert.rejects(enter(), { code: 'EJSONOWNERFILELOCKBUSY' });
+  assert.ok(reads.has(tail), 'the successor becomes the head');
+  for (const ticket of tickets.slice(1)) unlinkSync(ticket);
+  assert.equal(await enter(), 'entered');
+});
+
+test('the queue head retires departed later callers before their PIDs can be reused', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-json-owner-abandoned-' });
+  const lockPath = fixture.path('owner.lock');
+  const abandoned = join(lockPath + '.waiters', 'exclusive-2-f.json');
+  let head;
+  await withJsonOwnerFileLock(async () => {
+    head = withJsonOwnerFileLock(() => 'entered', {
+      lockPath,
+      onWait() {
+        // The next snapshot sees a ticket whose PID cannot name a live process.
+        writeFileSync(abandoned, JSON.stringify({ pid: 2 ** 31 }));
+      },
+    });
+    assert.equal(fs.existsSync(abandoned), false);
+  }, { lockPath });
+  assert.equal(await head, 'entered');
+});
+
 test('nonwaiting acquisition cannot bypass an already waiting caller', async t => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-json-owner-no-barge-' });
   const lockPath = fixture.path('owner.lock');
