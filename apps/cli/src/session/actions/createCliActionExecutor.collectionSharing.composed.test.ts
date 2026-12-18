@@ -4,15 +4,17 @@ import axios, { AxiosHeaders } from 'axios';
 import { randomBytes } from 'node:crypto';
 import { AccountSettingsSchema } from '@happier-dev/protocol/account/settings/accountSettings';
 import { ACCOUNT_RECOVERY_HISTORY_PATH_V1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
-import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { normalizePluginAccountCollectionContractV1, PLUGIN_COLLECTION_CONTRACT_HTTP_PATH_V1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1, PluginCollectionSharingPutRequestV1Schema,
-  PluginCollectionSharingGetRequestV1Schema,
+  PluginCollectionSharingGetRequestV1Schema, PluginCollectionSharingSetGrantRequestV1Schema,
+  type PluginCollectionSharingSetGrantRequestV1,
   type PluginCollectionSharingResourceV1 } from '@happier-dev/protocol/plugins/data/collectionSharingV1';
 import { PLUGIN_COLLECTION_SHARING_ACTION_IDS_BY_OPERATION_V1 as ids } from '@happier-dev/protocol/plugins/data/collectionSharingActionIdsV1';
 import { encodePluginCollectionLogicalValueV1 } from '@happier-dev/protocol/plugins/data/collectionLogicalCodecV1';
+import { projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, createAccountTokenForTests } from '../../../../ui/sources/dev/testkit/harness/homeGovernanceHarness';
 import { createRotatedRecoveryAccountFixture } from '../../../../ui/sources/dev/testkit/fixtures/rotatedRecoveryAccount';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '../../../../ui/sources/dev/testkit/harness/serverAccountConnectionHarness';
@@ -72,19 +74,25 @@ afterEach(async () => {
 });
 
 describe('logical Collection sharing Actions through UI and CLI HTTP adapters', () => {
-  it('opens the CLI Action owner’s retained private row under the admitted Home', async () => {
+  it.each(['ui', 'cli'] as const)('first shares and reopens the Action owner’s retained private row on %s', async host => {
     const homeId = 'srv_01jbr9mpvxt8a3h4nq6y7k5w2z';
     const serverApiUrl = 'https://retained-collection-actions.test';
     const previousSecret = randomBytes(32);
     const currentSecret = randomBytes(32);
+    const currentRoot = deriveAccountContentRootV2(currentSecret);
+    const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 13 });
     const rotated = await createRotatedRecoveryAccountFixture({ homeId, accountId, previousSecret, currentSecret });
+    const appCredentials = { token: credentials.token, secret: currentSecret.toString('base64'),
+      recoveryLocator: rotated.recoveryLocator, legacyContentKey: rotated.legacyContentKey };
     const rotatedServerId = await homes.addHome({ name: 'Retained Collection Actions', serverUrl: serverApiUrl,
       serverIdentityId: homeId, accountId, accountEncryptionMode: 'e2ee', currentAccount: true,
-      credentials: { token: credentials.token, secret: currentSecret.toString('base64'), recoveryLocator: rotated.recoveryLocator,
-        legacyContentKey: rotated.legacyContentKey } });
+      credentials: appCredentials });
     homes.answer(rotatedServerId, '/v1/account/encryption/currentness', {
       body: { ...rotated.currentness, accountScopedWriteV2At: 13, recipientEnvelopeReadiness: { status: 'available' } },
     });
+    homes.answer(rotatedServerId, '/v2/account/settings', { body: { version: 1, content: { t: 'encrypted',
+      c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', material: { type: 'contentRoot', contentRoot: currentRoot },
+        payload: settings, writePolicy, randomBytes }) } } });
     // CLI authenticated feature discovery uses the process HTTP boundary.
     vi.spyOn(globalThis, 'fetch').mockImplementation(homes.request);
     homes.answer(rotatedServerId, PLUGIN_COLLECTION_CONTRACT_HTTP_PATH_V1, { body: { access: 'readOnly', contract } });
@@ -98,21 +106,60 @@ describe('logical Collection sharing Actions through UI and CLI HTTP adapters', 
       encryptionMode: 'e2ee', material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(previousSecret) },
       writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 12 }), randomBytes });
     if (encoded.status !== 'encoded') throw new Error(encoded.reason);
-    homes.answer(rotatedServerId, PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1.get, { body: {
+    let ownerRow: PluginCollectionSharingResourceV1 = {
       ownerAccountId: accountId, pluginId: contract.pluginId, collectionId: contract.collectionId,
       rowId: value.id, access: 'owner', encryptionMode: 'e2ee', encryptedDataKey: null,
       row: { rowId: value.id, revision: 1, content: encoded.content, projection: encoded.projection },
+    };
+    homes.answer(rotatedServerId, PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1.get, { select: () => ({ body: ownerRow }) });
+    const peerId = 'collection-grantee';
+    const peer = await createRotatedRecoveryAccountFixture({ homeId, accountId: peerId,
+      previousSecret: randomBytes(32), currentSecret: randomBytes(32) });
+    const recipients = [rotated, peer].map(({ historyResponse: { binding, possessionSignature }, recoveryLocator }) => ({
+      recipientAccountId: binding.accountId,
+      contentKey: { status: 'unavailable', reason: 'encryption_setup_required' },
+      signedXWingRecipient: { binding, possessionSignature },
+      recipientEd25519Pk: recoveryLocator,
+      contentPublicKeyFingerprint: projectVerifiedOtherResourceRecipientV1(binding).bindingFingerprint,
+      encryptedDataKey: null, recipientContentPublicKeyFingerprint: null,
+    }));
+    homes.answer(rotatedServerId, PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1.census, { body: {
+      ownerAccountId: accountId, pluginId: contract.pluginId, collectionId: contract.collectionId,
+      rowId: value.id, access: 'owner', encryptionMode: 'e2ee',
+      dataEncryptionKey: null, callerDataEncryptionKey: null, recipients,
     } });
-    const executor = createCliActionExecutorFromCredentials({
+    const promotions: Array<NonNullable<PluginCollectionSharingSetGrantRequestV1['promotion']>> = [];
+    homes.answer(rotatedServerId, PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1.setGrant, { select: raw => {
+      const { promotion, expectedRevision } = PluginCollectionSharingSetGrantRequestV1Schema.parse(raw);
+      if (!promotion || expectedRevision !== ownerRow.row.revision) return { status: 409, body: { error: 'collection_revision_conflict' } };
+      promotions.push(promotion);
+      ownerRow = { ...ownerRow, encryptedDataKey: promotion.ownerKeyEnvelope.encryptedDataKey,
+        row: { ...ownerRow.row, revision: expectedRevision + 1, content: promotion.content } };
+      return { body: { changed: true } };
+    } });
+    if (host === 'ui') {
+      await connection?.dispose(); connection = undefined;
+      connection = await restoreServerAccountForTest({ serverUrl: serverApiUrl, serverIdentityId: homeId,
+        accountId, credentials: appCredentials, request: homes.request });
+    }
+    const executor = host === 'ui' ? createDefaultActionExecutor() : createCliActionExecutorFromCredentials({
       credentials: { token: credentials.token, encryption: { type: 'rotatedContent',
-        contentRoot: deriveAccountContentRootV2(currentSecret), recoveryLocator: rotated.locator } },
+        contentRoot: currentRoot, recoveryLocator: rotated.locator } },
       serverId: rotatedServerId, serverApiUrl, pluginActionExecutionOwner: 'current_process',
       actionsSettingsProvider: createActionSettingsProvider({ accountSettings: settings }),
     });
-    await expect(executor.execute(ids.get, { collectionRef, ownerAccountId: accountId, rowId: value.id }, {
-      serverId: rotatedServerId, expectedAccountId: accountId, surface: 'agent', authority: 'account_automation',
-      actionCaller: { kind: 'host' },
-    })).resolves.toEqual({ ok: true, result: { ownerAccountId: accountId, access: 'owner', rowId: value.id, revision: 1, value } });
+    const context = { serverId: rotatedServerId, expectedAccountId: accountId, surface: 'agent',
+      authority: 'account_automation', actionCaller: { kind: 'host' } } as const;
+    await expect(executor.execute(ids.setGrant, { collectionRef, rowId: value.id,
+      principal: { kind: 'account', accountId: peerId }, accessLevel: 'view', expectedRevision: 1 }, context))
+      .resolves.toMatchObject({ ok: true, result: { changed: true } });
+    expect(promotions).toEqual([expect.objectContaining({ expectedRevision: 1,
+      ownerKeyEnvelope: expect.objectContaining({ recipientAccountId: accountId }),
+      recipientKeyEnvelopes: [expect.objectContaining({ recipientAccountId: peerId })],
+    })]);
+    expect(promotions[0]?.content).not.toEqual(encoded.content);
+    await expect(executor.execute(ids.get, { collectionRef, ownerAccountId: accountId, rowId: value.id }, context))
+      .resolves.toMatchObject({ ok: true, result: { ownerAccountId: accountId, access: 'owner', rowId: value.id, revision: 2, value } });
     expect(homes.requestsFor(ACCOUNT_RECOVERY_HISTORY_PATH_V1)).toHaveLength(1);
   });
 
