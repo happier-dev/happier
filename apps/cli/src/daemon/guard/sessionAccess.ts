@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { updateSessionMetadataForTarget } from '@/session/services/updateSessionMetadataForTarget';
 import { logger } from '@/ui/logger';
@@ -45,15 +46,14 @@ export function createGuardSessionAccess(input: Readonly<{
       ...guardAccess, timeoutMs: null,
     }, async (callRpc, access) => {
       if (state.kind === 'stopped') {
-        // Retain the admitted requester before publication; even an acknowledgement failure may have committed intent.
-        tracked.guardStopReceipt = createGuardSessionStopReceipt({ records: access.systemRecords,
-          at: state.at,
-          onStopped: record => input.onStopped?.({ record, sessionId: access.sessionId,
-            accountId: readAccountIdFromToken(access.credentials.token), serverHttpBaseUrl: access.serverHttpBaseUrl }),
-          onSettled: async record => {
-            const written = await runWithServerHttpBaseUrl(access.serverHttpBaseUrl, () => updateSessionMetadataForTarget({
-              credentials: access.credentials, idOrPrefix: access.sessionId, expectedSessionId: access.sessionId,
-              currentness: { verifyCurrent: access.isRecordCurrent },
+        const receiptAccess = (recordAccess: typeof access) => ({
+          records: recordAccess.systemRecords,
+          onStopped: (record: SessionStopRecordV1) => input.onStopped?.({ record, sessionId: recordAccess.sessionId,
+            accountId: readAccountIdFromToken(recordAccess.credentials.token), serverHttpBaseUrl: recordAccess.serverHttpBaseUrl }),
+          onSettled: async (record: SessionStopRecordV1) => {
+            const written = await runWithServerHttpBaseUrl(recordAccess.serverHttpBaseUrl, () => updateSessionMetadataForTarget({
+              credentials: recordAccess.credentials, idOrPrefix: recordAccess.sessionId, expectedSessionId: recordAccess.sessionId,
+              currentness: { verifyCurrent: recordAccess.isRecordCurrent },
               updater: metadata => {
                 const current = metadata.sessionGuardStateV1;
                 if (!current || typeof current !== 'object' || !('at' in current) || current.at !== record.at
@@ -65,6 +65,34 @@ export function createGuardSessionAccess(input: Readonly<{
               },
             }));
             if (!written.ok) throw new Error('guard_stop_metadata_settlement_unavailable');
+          },
+        });
+        // A lost acknowledgement can still leave a durable intent. Attach its address before sending.
+        tracked.guardStopReceipt = createGuardSessionStopReceipt({
+          at: state.at,
+          withAccess: async settle => {
+            const admittedRequester = guardAccess.requesterBootstrap;
+            const retainedRequester = tracked.requesterSessionRuntimeContext?.bootstrap;
+            if (!admittedRequester || !retainedRequester || retainedRequester === admittedRequester) {
+              await settle(receiptAccess(access));
+              return;
+            }
+            // The PID's exit custody still holds its requester before resource retirement. Recovery may
+            // have replaced the notice's borrower, so consume the held borrower for this same receipt.
+            if (!isDeepStrictEqual(retainedRequester.attribution, admittedRequester.attribution)
+              || retainedRequester.getBoundSessionId() !== access.sessionId
+              || retainedRequester.serverHttpBaseUrl !== access.serverHttpBaseUrl) {
+              throw new Error('requester_session_not_current');
+            }
+            const { signal: _noticeSignal, retainedRecordSignal, ...retainedAccess } = guardAccess;
+            const settled = await withTrackedSessionRpc({
+              ...retainedAccess, requesterBootstrap: retainedRequester,
+              ...(retainedRecordSignal ? { signal: retainedRecordSignal } : {}),
+            }, async (_callRpc, currentAccess) => {
+              await settle(receiptAccess(currentAccess));
+              return true;
+            });
+            if (settled !== true) throw new Error('requester_session_not_current');
           },
         });
       }
