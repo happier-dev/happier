@@ -1,22 +1,8 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-vi.mock('fs', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('fs')>();
-  return {
-    ...actual,
-    readFileSync: vi.fn(() => JSON.stringify({ version: '1.0.0' }) as any),
-  };
-});
-
-vi.mock('@/persistence', () => ({
-  readDaemonState: vi.fn(),
-  writeDaemonState: vi.fn(),
-}));
-
-import { readDaemonState } from '@/persistence';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
 describe('ended-runner execution run marker gc', () => {
@@ -28,7 +14,7 @@ describe('ended-runner execution run marker gc', () => {
     process.env.HAPPIER_HOME_DIR = happyHomeDir;
     process.env.HAPPIER_DAEMON_HEARTBEAT_INTERVAL = '1';
     process.env.HAPPIER_DAEMON_EXECUTION_RUN_TERMINAL_TTL_MS = '1';
-    vi.useFakeTimers();
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
     vi.resetModules();
   });
 
@@ -47,39 +33,52 @@ describe('ended-runner execution run marker gc', () => {
     vi.restoreAllMocks();
   });
 
-  it('expires retained ephemeral Run files without a daemon restart or runner exit', async () => {
+  it('returns Run not found after natural ephemeral expiry in the same daemon', async () => {
     const { collectEndedExecutionRunMarkers, startDaemonHeartbeatLoop } = await import('./heartbeat');
     const { listExecutionRunMarkers, readRetainedExecutionRunRecord, retainExecutionRunState, writeExecutionRunMarker }
       = await import('@/daemon/executionRunRegistry');
+    const { ExecutionRunHostBridge } = await import('@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge');
+    const { createExecutionRunRpcActionDeps } = await import('@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction');
+    const { resolveExecutionRunPolicy } = await import('@/agent/executionRuns/policy/executionRunPolicy');
+    const { resolveComparableCliVersion } = await import('@/daemon/resolveComparableCliVersion');
+    const manager = new ExecutionRunHostBridge({
+      parentProvider: 'daemon.executionRuns', cwd: happyHomeDir, runtimeAccountId: 'owner', sendAcp: async () => {},
+    });
+    onTestFinished(() => manager.dispose());
+    const deps = createExecutionRunRpcActionDeps({
+      manager, context: { sessionId: null, cwd: happyHomeDir }, policy: resolveExecutionRunPolicy({}),
+      isExecutionRunsEnabled: () => true,
+    });
     let heartbeat: (() => Promise<void>) | undefined;
     vi.spyOn(global, 'setInterval').mockImplementation(((tick: () => Promise<void>) => {
       heartbeat = tick;
       return 1;
     }) as typeof setInterval);
     const trackedSessionsByKey = new Map();
-    const retire = vi.fn((reason?: 'expired_ephemeral_runs') =>
-      collectEndedExecutionRunMarkers(trackedSessionsByKey, reason));
+    let retirement: Promise<void> | undefined;
+    const currentCliVersion = resolveComparableCliVersion({ fallbackVersion: '1.0.0' });
     const startedAtMs = Date.now();
     startDaemonHeartbeatLoop({
       trackedSessionsByKey,
       spawnResourceCleanupByKey: new Map(),
       sessionAttachCleanupByKey: new Map(),
       getApiMachineForSessions: () => null,
-      retireEndedRunnerOwnedState: retire,
-      fileState: { pid: process.pid, httpPort: 4001, startedAt: startedAtMs, startedWithCliVersion: '1.0.0' },
-      currentCliVersion: '1.0.0',
+      retireEndedRunnerOwnedState: reason => (retirement = collectEndedExecutionRunMarkers(trackedSessionsByKey, reason)),
+      fileState: { pid: process.pid, httpPort: 4001, startedAt: startedAtMs, startedWithCliVersion: currentCliVersion },
+      currentCliVersion,
     });
-    await retire.mock.results[0]?.value;
+    await retirement;
     if (!heartbeat) throw new Error('Missing daemon heartbeat');
 
     const runId = 'terminal-without-runner-exit';
     const finishedAtMs = startedAtMs + 1;
     const run = {
-      runId, callId: 'call', sidechainId: 'side', sessionId: 'session', depth: 0,
+      runId, callId: 'call', sidechainId: 'side', sessionId: null, depth: 0,
       backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, backendId: 'claude',
-      intent: 'agent', instructions: '', permissionMode: 'default', status: 'succeeded',
+      intent: 'review', instructions: '', permissionMode: 'default', status: 'succeeded',
       retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'streaming',
       startedAtMs, finishedAtMs, resumeHandle: null,
+      requesterWorkAttributionV1: { serverId: 'home', accountId: 'owner', machineId: 'machine', installationId: 'installation' },
     } as const;
     vi.setSystemTime(finishedAtMs);
     await retainExecutionRunState(run);
@@ -93,23 +92,21 @@ describe('ended-runner execution run marker gc', () => {
     await heartbeat();
     expect((await listExecutionRunMarkers()).map(marker => marker.runId)).toContain(runId);
     expect(await readRetainedExecutionRunRecord(runId)).not.toBeNull();
+    const getRun = () => deps.executionRunGet(null, { runId }, {
+      requesterWorkAttributionV1: run.requesterWorkAttributionV1,
+    });
+    expect(await getRun()).toMatchObject({ run: { runId, status: 'succeeded' } });
 
     vi.setSystemTime(finishedAtMs + 4);
     await heartbeat();
     expect(await listExecutionRunMarkers()).toEqual([]);
     expect(await readRetainedExecutionRunRecord(runId)).toBeNull();
-  });
+    const cachedAfterExpiry = manager.get(runId);
+    expect(await getRun()).toMatchObject({ ok: false, errorCode: 'execution_run_not_found' });
+    expect(cachedAfterExpiry).toBeNull();
+  }, 180_000);
 
   it('removes stale terminal execution run markers in the ended-runner retirement pass', async () => {
-    vi.mocked(readDaemonState).mockResolvedValue({
-      pid: process.pid,
-      httpPort: 4001,
-      startedAt: Date.now(),
-      startedWithCliVersion: '1.0.0',
-      lastHeartbeatAt: Date.now(),
-    });
-
-
     const { writeExecutionRunMarker, listExecutionRunMarkers } = await import('@/daemon/executionRunRegistry');
     await writeExecutionRunMarker({
       pid: process.pid,

@@ -143,6 +143,7 @@ import {
   reconcileRetainedExecutionRunRecord,
   reconcileRetainedExecutionRunRecords,
   retainExecutionRunState,
+  subscribeToRetainedExecutionRunExpiry,
   type RetainedExecutionRunWorkerUpdate,
 } from '@/daemon/executionRunRegistry';
 import type {
@@ -562,6 +563,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   private workerUpdateAcknowledgements: Promise<void> = Promise.resolve();
   private readonly getPermissionRequestStore: ExecutionRunPermissionRequestStoreProvider | null;
   private readonly runs = new Map<string, ExecutionRunState>();
+  private readonly unsubscribeRetainedRunExpiry: () => void;
   private retainedRunRecovery: Promise<void> | null = null;
   private readonly controllers = new Map<string, ExecutionRunController>();
   private readonly boundedRecoveryInputs = new Map<string, { localId: string; consumer?: ExecutionRunPendingInputConsumer }>();
@@ -1508,6 +1510,13 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         ? { prepareFollowContext: this.sessionInteractionHost.prepareAccountVoiceFollowContext }
         : {}),
     });
+    this.unsubscribeRetainedRunExpiry = subscribeToRetainedExecutionRunExpiry(expired => {
+      const current = this.runs.get(expired.runId);
+      if (current && current.status === expired.status && current.finishedAtMs === expired.finishedAtMs
+        && current.retentionPolicy === expired.retentionPolicy) {
+        this.removeRunProjection(expired.runId);
+      }
+    });
   }
 
   private ensurePermissionResponseTargetHandlerRegistered(): void {
@@ -2170,11 +2179,15 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     await this.terminalMarkerWritePromises.get(runId)?.catch(() => {});
     await this.markerWriteChains.get(runId);
     await deleteRetainedExecutionRunHistory(runId);
+    this.removeRunProjection(runId);
+    return { success: true };
+  }
+
+  private removeRunProjection(runId: string): void {
     this.runs.delete(runId);
     this.runTranscriptSecrets.delete(runId);
     this.terminalMarkerWritePromises.delete(runId);
     this.emitPublicStateUpdated(runId);
-    return { success: true };
   }
 
   private isRunInRequestScope(run: ExecutionRunState, scopeSessionId: string | null, requester: ExecutionRunState['requesterWorkAttributionV1']): boolean {
@@ -2205,8 +2218,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   async recoverRetainedRuns(): Promise<void> {
     if (!this.retainedRunRecovery) {
       this.retainedRunRecovery = (async () => {
-        const records = await reconcileRetainedExecutionRunRecords({ nowMs: this.getNowMs() });
-        for (const record of records) this.mergeRetainedRun(record);
+        await reconcileRetainedExecutionRunRecords({ nowMs: this.getNowMs(), onReconciled: record => this.mergeRetainedRun(record) });
       })().finally(() => { this.retainedRunRecovery = null; });
     }
     await this.retainedRunRecovery;
@@ -2214,11 +2226,11 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
 
   private async recoverRetainedRun(runId: string): Promise<void> {
     if (this.controllers.has(runId)) return;
-    const record = await reconcileRetainedExecutionRunRecord(runId, { nowMs: this.getNowMs() });
+    const record = await reconcileRetainedExecutionRunRecord(runId, {
+      nowMs: this.getNowMs(), onReconciled: record => this.mergeRetainedRun(record),
+    });
     if (record === 'unavailable') {
       if (!this.controllers.has(runId)) this.runs.delete(runId);
-    } else if (record) {
-      this.mergeRetainedRun(record);
     }
   }
 
@@ -4207,6 +4219,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       return await this.disposePromise;
     }
 
+    this.unsubscribeRetainedRunExpiry();
     this.disposePromise = (async () => {
       const recoveryInputs = [...this.boundedRecoveryInputs.values()];
       this.boundedRecoveryInputs.clear();

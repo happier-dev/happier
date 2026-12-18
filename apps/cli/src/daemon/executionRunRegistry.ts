@@ -48,6 +48,14 @@ import { EXECUTION_RUN_KIND_BY_INTENT } from '@happier-dev/protocol/execution/ru
 const retainedStateEntryPattern = /^state-[a-f0-9]{64}\.sealed$/;
 const workerUpdateEntryPattern = /^worker-update-[a-f0-9]{64}\.sealed$/;
 
+type RetainedExecutionRunExpiry = Pick<ExecutionRunState, 'runId' | 'status' | 'finishedAtMs' | 'retentionPolicy'>;
+const retainedRunExpiryListeners = new Set<(run: RetainedExecutionRunExpiry) => void>();
+
+export function subscribeToRetainedExecutionRunExpiry(listener: (run: RetainedExecutionRunExpiry) => void): () => void {
+  retainedRunExpiryListeners.add(listener);
+  return () => { retainedRunExpiryListeners.delete(listener); };
+}
+
 const liveWorkListeners = new Set<() => void>();
 function notifyExecutionRunLiveWorkChanged(): void {
   for (const listener of liveWorkListeners) {
@@ -566,6 +574,7 @@ type RetainedExecutionRunReconciliation = Readonly<{
   nowMs: number;
   isPidAlive?: (pid: number) => boolean | Promise<boolean>;
   isPidSafeHappyProcess?: (pid: number) => boolean | Promise<boolean>;
+  onReconciled?: (record: RetainedExecutionRunRecord) => void;
 }>;
 
 /** Existing daemon process supervision feeds the lifecycle owner; transport loss never does. */
@@ -645,6 +654,9 @@ export async function reconcileRetainedExecutionRunRecord(
         await writeRetainedExecutionRunRecord(next);
       }
     }
+    // Install local projections under the existing per-Run serialization so
+    // a recovery finishing after the sweep cannot republish an expired Run.
+    params.onReconciled?.(next);
     return next;
   });
 }
@@ -1291,6 +1303,9 @@ export async function gcExecutionRunMarkers(params: Readonly<{
       if (!current?.terminalEventId && current?.state.retentionPolicy === 'ephemeral'
         && current.state.status === run.status && current.state.finishedAtMs === run.finishedAtMs) {
         await removeProtectedLocalStateFile(retainedStatePath(run.runId));
+        for (const listener of retainedRunExpiryListeners) {
+          try { listener(current.state); } catch { /* An observer cannot interrupt retention. */ }
+        }
         notifyExecutionRunLiveWorkChanged();
       }
     });
