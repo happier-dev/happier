@@ -1,6 +1,6 @@
 import { projectSavedSecretCatalogCollisionStateV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import type { AccountSettings, SavedSecretCatalogCollisionStateV1 } from '@happier-dev/protocol';
-import type { ProfileCatalogSnapshotV1 } from '@happier-dev/protocol/profiles/profileCatalogV1';
+import type { ProfileCatalogRecordV1, ProfileCatalogSnapshotV1 } from '@happier-dev/protocol/profiles/profileCatalogV1';
 import type { ProviderConnectionsCatalogSnapshotV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { preserveProviderConnectionsCatalogAuthority } from './providerCatalogReconciliation';
 import type { AccountSettingsProfilesSnapshot } from '@/settings/profiles/readProfilesFromAccountSettings';
@@ -574,6 +574,8 @@ type AccountPromptStackSourceSelection = Readonly<{
   profilePurpose?: 'active_context' | 'retained_exclusions';
   /** The canonical opened selection read, captured within this same Account lifetime. */
   profilesSnapshot?: AccountSettingsProfilesSnapshot;
+  /** The Profile store's admitted addressed row for a cold catalog. */
+  profileRecord?: ProfileCatalogRecordV1;
 }>;
 
 export function readActiveAccountPromptStackSources(input: AccountPromptStackSourceSelection & Readonly<{
@@ -602,42 +604,40 @@ export function readAccountPromptStackSources(snapshot: ActiveAccountSettingsSna
 
 /** Selected Profile custody does not depend on an optional Account surface row. */
 export function readAccountProfilePromptStackSources(snapshot: ActiveAccountSettingsSnapshot,
-  input: Pick<AccountPromptStackSourceSelection, 'profileId' | 'profilePurpose' | 'profilesSnapshot'>):
+  input: Pick<AccountPromptStackSourceSelection, 'profileId' | 'profilePurpose' | 'profilesSnapshot' | 'profileRecord'>):
   Readonly<{ status: 'ready'; profileEntries: readonly PromptStackEntryV1[] }> | Readonly<{ status: 'unavailable'; reason: string }> {
-  let profileEntries: readonly PromptStackEntryV1[] = [];
-  let useRetainedProfileStack = Boolean(input.profileId);
-  if (input.profileId && snapshot.profileCatalog) {
-    const catalog = snapshot.profileCatalog;
-    if (catalog.status !== 'ready') return { status: 'unavailable', reason: catalog.status === 'unavailable' ? catalog.reason : 'profile-catalog-incomplete' };
-    if (catalog.authority === 'active' || catalog.source === 'destination') {
-      const selected = catalog.records.find(({ record }) => record.id === input.profileId);
-      if (selected) {
-        if (!selected.record.enabled && input.profilePurpose !== 'retained_exclusions') {
-          return { status: 'unavailable', reason: 'profile-target-unavailable' };
-        }
-        profileEntries = selected.record.promptStack;
-      } else {
-        const visible = input.profilesSnapshot?.visibleProfiles.filter(profile => profile.id === input.profileId);
-        const profile = visible?.length === 1 ? visible[0] : undefined;
-        if (!profile || profile.profileRecordRevision !== undefined || profile.enabled === false
-          || input.profilesSnapshot?.enabledByProfileId[input.profileId] === false) {
-          return { status: 'unavailable', reason: 'profile-target-unavailable' };
-        }
-        // Grants and builtin presets can be real selections without a private
-        // membership row. Their opened public Profile supplies the layer; row
-        // absence alone and retained Settings roots never authorize it.
-        profileEntries = profile.promptStack ?? [];
-      }
-      useRetainedProfileStack = false;
+  const { profileId } = input;
+  if (!profileId) return { status: 'ready', profileEntries: [] };
+  const catalog = snapshot.profileCatalog;
+  const destination = catalog?.status === 'ready' && (catalog.authority === 'active' || catalog.source === 'destination')
+    ? catalog : undefined;
+  const selected = !catalog || catalog.status === 'loading' ? input.profileRecord
+    : destination?.records.find(({ record }) => record.id === profileId);
+  if (selected) {
+    if (!selected.record.enabled && input.profilePurpose !== 'retained_exclusions') {
+      return { status: 'unavailable', reason: 'profile-target-unavailable' };
     }
+    return { status: 'ready', profileEntries: selected.record.promptStack };
   }
-  if (useRetainedProfileStack && input.profileId) {
-    if (snapshot.source === 'none' || !snapshot.rawSettings) return { status: 'unavailable', reason: 'source-unavailable' };
-    const retained = readRetainedPromptLibraryInventoryV1(snapshot.rawSettings);
-    if (retained.diagnostics.some(({ key }) => key === 'coding' || key === 'voice')) return { status: 'unavailable', reason: 'invalid-stored-content' };
-    profileEntries = retained.profileStacksById[input.profileId] ?? [];
+  if (catalog && catalog.status !== 'ready') {
+    return { status: 'unavailable', reason: catalog.status === 'unavailable' ? catalog.reason : 'profile-catalog-incomplete' };
   }
-  return { status: 'ready', profileEntries };
+  if (destination) {
+    const visible = input.profilesSnapshot?.visibleProfiles.filter(profile => profile.id === profileId);
+    const profile = visible?.length === 1 ? visible[0] : undefined;
+    if (!profile || profile.profileRecordRevision !== undefined || profile.enabled === false
+      || input.profilesSnapshot?.enabledByProfileId[profileId] === false) {
+      return { status: 'unavailable', reason: 'profile-target-unavailable' };
+    }
+    // Grants and builtin presets can be real selections without a private
+    // membership row. Their opened public Profile supplies the layer; row
+    // absence alone and retained Settings roots never authorize it.
+    return { status: 'ready', profileEntries: profile.promptStack ?? [] };
+  }
+  if (snapshot.source === 'none' || !snapshot.rawSettings) return { status: 'unavailable', reason: 'source-unavailable' };
+  const retained = readRetainedPromptLibraryInventoryV1(snapshot.rawSettings);
+  if (retained.diagnostics.some(({ key }) => key === 'coding' || key === 'voice')) return { status: 'unavailable', reason: 'invalid-stored-content' };
+  return { status: 'ready', profileEntries: retained.profileStacksById[profileId] ?? [] };
 }
 
 type AccountCatalogFacet = typeof accountCatalogFields[number];

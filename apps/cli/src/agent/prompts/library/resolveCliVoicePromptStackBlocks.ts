@@ -14,6 +14,7 @@ import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifet
   readAccountPromptStackSources } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { prepareActivePromptLibraryRecord } from '@/settings/prompts/hydratePromptLibraryCatalog';
 import { refreshActiveProfileCatalog } from '@/settings/profiles/hydrateProfileCatalog';
+import { createCliProfileStore } from '@/settings/profiles/profileStore';
 import { readAccountLaunchProfiles } from '@/settings/profiles/readProfilesFromAccountSettings';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { migrateRetainedSessionWorkContextV1, SessionPromptStackV1Schema,
@@ -287,9 +288,11 @@ async function resolveBlocks(input?: CliVoicePromptStackInput) {
       throw unavailable('target.home');
     const snapshot = readCurrentAccount();
     step = 'profile';
-    if (profileId && (!snapshot.profileCatalog || snapshot.profileCatalog.status === 'loading')) {
-      await refreshActiveProfileCatalog({ credentials, signal: args.signal });
-    }
+    const coldProfileId = !snapshot.profileCatalog || snapshot.profileCatalog.status === 'loading' ? profileId : null;
+    const addressedProfile = coldProfileId
+      ? await createCliProfileStore({ credentials, signal: args.signal }).readProfileRecord(coldProfileId) : null;
+    if (addressedProfile?.status === 'unavailable') throw unavailable('profile');
+    if (coldProfileId && !addressedProfile) await refreshActiveProfileCatalog({ credentials, signal: args.signal });
     // A Profile read can observe an Account wake. Await the prompt inventory
     // through its owner after that prerequisite, before consuming its rows.
     step = 'prompt-library.voice';
@@ -312,6 +315,7 @@ async function resolveBlocks(input?: CliVoicePromptStackInput) {
     }
     step = 'prompt-library.sources';
     const source = readAccountPromptStackSources(latest, { surface: 'voice', profileId,
+      ...(addressedProfile ? { profileRecord: addressedProfile.row } : {}),
       ...(profilesSnapshot ? { profilesSnapshot } : {}) });
     if (source.status !== 'ready') throw unavailable('prompt-library.sources');
     step = 'artifact';

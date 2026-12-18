@@ -194,7 +194,7 @@ function createCapturedCliProfileStore(input: Readonly<{
     }
     return { catalog, artifactsById };
   };
-  const readProfile = async (id: string) => {
+  const readProfileRecord = async (id: string) => {
     const [context, capture] = await Promise.all([
       readStorageContext('identity'),
       request(PROFILE_RECORD_READ_ROUTE_V1, { id, includeTransferControl: true }, true),
@@ -206,6 +206,11 @@ function createCapturedCliProfileStore(input: Readonly<{
     if (opened.status === 'unavailable') return opened;
     // The catalog's predecessor skill migration still owns unconsumed stack entries.
     if (opened.row.record.promptStack.some(entry => entry.enabled && entry.skillMigrationV1 !== true)) return null;
+    return opened;
+  };
+  const readProfile = async (id: string) => {
+    const opened = await readProfileRecord(id);
+    if (!opened || opened.status === 'unavailable') return opened;
     const artifactsById = opened.row.record.definition.kind === 'artifact'
       ? await runWithServerHttpBaseUrl(base, async () => {
         const { createCredentialedAccountArtifactStore } = await import('@/api/artifacts/accountArtifactStore');
@@ -217,6 +222,7 @@ function createCapturedCliProfileStore(input: Readonly<{
   };
   const store = {
     readProfile,
+    readProfileRecord,
     assertCurrent,
     readStorageContext,
     readProfileCatalog,

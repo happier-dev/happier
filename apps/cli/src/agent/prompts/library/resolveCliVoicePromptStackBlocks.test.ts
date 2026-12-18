@@ -17,6 +17,8 @@ import { clearActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot, g
   commitActivePromptLibraryCatalog, commitActiveProfileCatalog } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { PROFILE_RECORD_READ_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1, PROFILE_ROWS_ROUTE_V1,
+  ProfileRecordV1Schema, ProfileRowReadWithTransferV1Schema, ProfileRowsListResponseV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { PromptStackPreparationError } from '@happier-dev/protocol/prompts/library/resolvePromptStackSystemAppendBlocksV1';
 import { buildSystemSessionMetadataV1 } from '@happier-dev/protocol';
 import { VOICE_CONVERSATION_SYSTEM_SESSION_KEY } from '@happier-dev/protocol/voice/sessionBinding';
@@ -249,8 +251,12 @@ describe('resolveCliVoicePromptStackBlocks', () => {
     markdown = 'EDITED_TARGET';
     expect(await resolveCliVoicePromptStackBlocks(args)).toEqual(['EDITED_TARGET']);
     expect([...new Set(sessionReads)]).toEqual(['history-session', 'exact-target']);
+    const logs = vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
     retireOnBody = true;
     await expect(resolveCliVoicePromptStackBlocks(args)).rejects.toMatchObject({ reason: 'unavailable', admittedEntries: [] });
+    expect(logs).toHaveBeenCalledWith('[Session] Prompt preparation failed', expect.objectContaining({
+      step: 'target.binding', errorClass: 'VoicePromptTargetBindingError', errorCode: 'voice_target_binding_changed',
+    }));
     if (suppliedSnapshot) {
       // A snapshot captured as a carrier cannot be reinterpreted as an ordinary target after retirement.
       retireOnBody = false;
@@ -439,6 +445,52 @@ describe('resolveCliVoicePromptStackBlocks', () => {
     await expect(resolveCliVoicePromptStackBlocks(args)).rejects.toMatchObject({ status: 'preparation_pending', reason: 'unavailable' });
     available = true;
     expect(await resolveCliVoicePromptStackBlocks(args)).toEqual(['recovered-voice', 'current-profile']);
+  });
+  it('opens only the selected Profile row for a cold Voice target', async () => {
+    const credentials = { token: 'voice-cold-profile', encryption: null };
+    const scopeKey = resolveAccountSettingsScopeKey(credentials);
+    setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {},
+      settingsVersion: 7, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey });
+    commitActivePromptLibraryCatalog({ scopeKey, lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken(),
+      catalog: { status: 'ready', rows: [{ revision: 1, record: { key: 'voice',
+        value: { v: 1, scope: { kind: 'voice' }, entries: [entry('account-voice')] } } }], tombstones: [], diagnostics: [] } });
+    const readPaths: string[] = [];
+    const rows = ['target-profile', ...Array.from({ length: 10 }, (_, index) => `unselected-${index}`)].map(id => ({
+      id, revision: 1, content: { t: 'plain' as const, v: ProfileRecordV1Schema.parse({
+        v: 1, id, enabled: true, promptStack: [{ ...entry(id), skillMigrationV1: true }], skillSeeds: [], secretBindings: {},
+        definition: { kind: 'inline', profile: { v: 2, id, name: id, createdAt: 1, updatedAt: 1 } },
+      }) },
+    }));
+    const transferControl = { status: 'present', revision: 1, content: { t: 'plain', v: {
+      v: 1, phase: 'active', sourceSettingsVersion: 7, migratedLogicalRevision: 7, inventory: [],
+    } } };
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
+      if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'plain', version: 0,
+        settingsVersion: 7, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 0 } };
+      if (path === '/v2/account/settings') return { status: 200, data: { version: 7, content: { t: 'plain', v: {} } } };
+      readPaths.push(path);
+      if (path === PROFILE_ROWS_ROUTE_V1) return { status: 200, data: ProfileRowsListResponseV1Schema.parse({
+        status: 'listed', rows, nextCursor: null, complete: true, diagnostics: [], referenceGuardRevision: 1, transferControl,
+      }) };
+      if (path === PROFILE_REFERENCE_GUARD_ROUTE_V1) return { status: 200, data: { status: 'ready', revision: 1 } };
+      throw new Error(`Unexpected Voice GET: ${path}`);
+    });
+    vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+      const path = new URL(String(url)).pathname;
+      readPaths.push(path);
+      if (path !== PROFILE_RECORD_READ_ROUTE_V1) throw new Error(`Unexpected Voice POST: ${path}`);
+      expect(body).toMatchObject({ id: 'target-profile' });
+      const { id: _id, ...wanted } = rows[0]!;
+      return { status: 200, data: ProfileRowReadWithTransferV1Schema.parse({ row: { status: 'present', ...wanted }, transferControl }) };
+    });
+    expect(await resolveCliVoicePromptStackBlocks({ credentials, sessionMetadata: { profileId: 'target-profile' },
+      projectEntries: [],
+      readArtifactHeader: async ref => ({ header: doc(ref.artifactId, '').header }),
+      readArtifact: async ref => doc(ref.artifactId, ref.artifactId),
+    })).toEqual(['account-voice', 'target-profile']);
+    expect(readPaths).toEqual([PROFILE_RECORD_READ_ROUTE_V1]);
   });
   it('uses the actual remembered builtin selection reader for Voice without inventing private membership or retained attachments', async () => {
     const credentials = { token: 'voice-rowless-builtin', encryption: null };
