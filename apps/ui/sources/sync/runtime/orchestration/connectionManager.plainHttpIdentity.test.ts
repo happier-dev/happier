@@ -25,7 +25,7 @@ const connection = await import('./connectionManager');
 const runtime = await import('@/sync/domains/server/serverRuntime');
 const { adoptHomeProfile, upsertServerProfile } =
   await import('@/sync/domains/server/serverProfiles');
-const { readHomeAdmission } =
+const { readHomeAdmission, readHomeOpenFailure } =
   await import('@/sync/runtime/connectivity/homeAdmissionReadiness');
 const { resolveHomeAdmissionConnectionSummary, resolveHomeConnectionSummary } =
   await import('@/components/navigation/connectionStatus/resolveHomeConnectionSummary');
@@ -36,7 +36,7 @@ const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
 // The address the person kept for a Home without Iroh: plain HTTP on the local network.
 const PLAIN_HTTP_ADDRESS = 'http://192.0.2.10:3005';
 
-type Answer = 'the Home' | 'another Home' | 'not a Happier Home' | 'nothing';
+type Answer = 'the Home' | 'another Home' | 'not a Happier Home' | 'nothing' | 'sign-in refused';
 type Saved = 'identity only' | 'HTTPS-only descriptor';
 
 describe('a plain-HTTP Home without Iroh', () => {
@@ -137,6 +137,9 @@ describe('a plain-HTTP Home without Iroh', () => {
             },
           }),
         );
+      }
+      if (answer === 'sign-in refused' && url.pathname === '/v1/auth/ping') {
+        return Response.json({ error: 'Invalid token' }, { status: 401 });
       }
       return await homes.request(
         `${home.serverUrl}${url.pathname}${url.search}`,
@@ -259,6 +262,28 @@ describe('a plain-HTTP Home without Iroh', () => {
         code: HOME_IDENTITY_MISMATCH_AUTH_CODE,
         retryable: false,
       });
+    },
+  );
+
+  it.each(['cold launch', 'Home switch'] as const)(
+    'offers sign-in recovery when the verified plain-HTTP Home rejects the token at %s',
+    async (entry) => {
+      if (entry === 'Home switch') {
+        expect(await connect('cold launch', await addHome('previous-verified-home'))).toBe('connected');
+      }
+      const home = await addHome('verified-home-refuses-sign-in');
+      const identity = 'srv_verified_home_refuses_sign_in';
+      await saveAt(home, 'identity only', identity);
+      const network = answerAt(home, [PLAIN_HTTP_ADDRESS, home.serverUrl], 'sign-in refused', identity);
+
+      expect(await connect(entry, home)).toBe('refused');
+      expect(network.publicReadsBeforeSigning()).toBe(1);
+      expect(network.signed().map(request => request.path)).toEqual(['/v1/auth/ping']);
+      const verdict = entry === 'cold launch'
+        ? readHomeAdmission(runtime.getActiveServerSnapshot())?.verdict
+        : readHomeOpenFailure(lastRefusal);
+      expect(verdict).toMatchObject({ kind: 'auth_failed', retryable: false });
+      expect(verdict && resolveHomeAdmissionConnectionSummary(verdict)?.action).toBe('restore');
     },
   );
 

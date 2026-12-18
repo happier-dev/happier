@@ -1,6 +1,6 @@
 import { CredentialRequestRedirectError } from '@happier-dev/cli-common/homeTarget';
 import { HomeCarrierPolicyError } from "@happier-dev/cli-common/homeEnrollment";
-import { IrohError } from '@happier-dev/iroh-native';
+import { IrohError, IROH_HOME_TUNNEL_PROBE_FAILED_ERROR } from '@happier-dev/iroh-native';
 import {
     AnyClientUpgradeRequiredV1Schema,
     CLIENT_UPGRADE_REQUIRED_HTTP_STATUS,
@@ -23,9 +23,12 @@ import { readRegisteredStorageState } from '@/sync/domains/state/storageStateRea
 import type { AppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import type { HomeAdmissionSnapshot } from '@/sync/store/domains/realtime';
 import type { AcquiredHomeCarrier } from '@/sync/runtime/homeCarrierPolicy';
+import type { IrohHomeTunnelProbeFailureReason } from '@/sync/runtime/nativeIrohTunnels/probe';
 
 import { isAuthenticationResponseStatus } from './authErrors';
 import { readServerUnreachableFetchCode, SERVER_UNREACHABLE_ERROR_CODE } from './transientConnectivityErrors';
+
+const HOME_CARRIER_AUTH_REFUSAL = 'auth-failed' satisfies IrohHomeTunnelProbeFailureReason;
 
 type CarrierSelection = Extract<AcquiredHomeCarrier, { kind: 'https' | 'native_iroh' | 'browser_iroh' }>['kind'];
 
@@ -35,7 +38,7 @@ export type HomeAdmissionVerdict =
     | Readonly<{ kind: 'unavailable'; code: string; carrier?: 'iroh'; retryable: true }>
     | Readonly<{ kind: 'fail_closed'; code: string; fallbackAllowed: boolean; retryable: false }>
     | Readonly<{ kind: 'offline'; code: typeof SERVER_UNREACHABLE_ERROR_CODE; retryable: true }>
-    | Readonly<{ kind: 'auth_failed'; code: 'unauthorized' | 'forbidden' | 'credential_scope_retired' | 'account_mode_downgrade_unverified'; status?: 401 | 403; retryable: false }>
+    | Readonly<{ kind: 'auth_failed'; code: typeof HOME_CARRIER_AUTH_REFUSAL | 'unauthorized' | 'forbidden' | 'credential_scope_retired' | 'account_mode_downgrade_unverified'; status?: 401 | 403; retryable: false }>
     | Readonly<{ kind: 'refused'; code: 'credential_request_redirect_refused' | 'account-encryption-currentness-unavailable'
         | AccountEncryptionMaterialUnavailableError['code'] | AccountEncryptionCurrentnessErrorResponse['recipientEnvelopeReadiness']['reason']; status?: number; retryable: false }>
     | Readonly<{ kind: 'update_required'; status: number; requirement: AnyClientUpgradeRequiredV1 | OperationUpdateRequiredV1; retryable: false }>
@@ -52,11 +55,23 @@ export type HomeAdmissionReadObservation = Readonly<{
     signal?: AbortSignal;
 }>;
 
+function readHomeCarrierAuthenticationRefusal(error: unknown): HomeAdmissionFailure | null {
+    // The carrier supervisor serializes its verified endpoint probe's refusal into this error message.
+    if (error instanceof Error && error.message === `${IROH_HOME_TUNNEL_PROBE_FAILED_ERROR}:${HOME_CARRIER_AUTH_REFUSAL}`) {
+        return { kind: 'auth_failed', code: HOME_CARRIER_AUTH_REFUSAL, retryable: false };
+    }
+    return null;
+}
+
 export function homeAdmissionCarrierVerdict(selection: AcquiredHomeCarrier): HomeAdmissionVerdict {
     if (selection.kind !== 'fail_closed' && selection.kind !== 'unavailable') {
         return { kind: 'selected', carrier: selection.kind };
     }
     const error = selection.error;
+    if (selection.kind === 'fail_closed') {
+        const refusal = readHomeCarrierAuthenticationRefusal(error);
+        if (refusal) return refusal;
+    }
     const carrierCode = error instanceof HomeCarrierPolicyError || error instanceof IrohError
         ? error.code
         : error instanceof CredentialRequestRedirectError ? error.code : selection.kind;
@@ -119,6 +134,7 @@ export function readHomeAdmissionRequestRejection(error: unknown): HomeAdmission
 /** Why a person's switch to a Home failed. An error no owner types still ends as a failed attempt they can repeat. */
 export function readHomeOpenFailure(error: unknown): HomeAdmissionFailure {
     return readHomeAdmissionRequestRejection(error)
+        ?? readHomeCarrierAuthenticationRefusal(error)
         ?? (error instanceof ServerScopedTransportUnavailableError
             ? { kind: 'unavailable', code: error.code, retryable: true }
             : { kind: 'failed', code: 'restore_failed', retryable: true });
