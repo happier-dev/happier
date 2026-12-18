@@ -2227,7 +2227,7 @@ describe('provisioner picker demand', () => {
     }
   });
 
-  it('keeps one kind\'s failed check on its own tile, not the sheet, and its Retry re-reads only that check (REREVIEW-E-1208 defect 10)', async () => {
+  it.each(['page', 'flow'] as const)('keeps one kind\'s failed check on its own tile and retries only that check in the %s', async (presentation) => {
     const homeId = 'srv_ssh_check_failure';
     const serverId = await harness.addHome({ name: 'SSH check', serverUrl: 'https://ssh-check.example.test',
       serverIdentityId: homeId, accountId: 'owner', currentAccount: true });
@@ -2238,29 +2238,60 @@ describe('provisioner picker demand', () => {
     await publishNoAccountProvisioners(serverId);
     const ssh = await import('../../../../../../../packages/plugins/machine-ssh/src/manifest');
     const { REMOTE_HOST_SSH_PROVISIONER } = await import('@happier-dev/plugin-sdk/machine-provisioners/ssh');
+    const descriptor = ssh.PLUGIN_MANIFEST.contributes.machineProvisioners![0]!;
+    const sibling = { ...REMOTE_HOST_SSH_PROVISIONER, localId: 'sibling-host' };
+    const siblingOffer = 'A healthy sibling offers access to another existing host.';
     const list = MachineProvisionersListResultV1Schema.parse({ controller, provisioners: [{
       contribution: REMOTE_HOST_SSH_PROVISIONER, occurrenceId: 'ssh-installation', acquireExecutionTarget: 'daemon',
-      descriptor: ssh.PLUGIN_MANIFEST.contributes.machineProvisioners?.[0], credentialPurposes: [],
+      descriptor, credentialPurposes: [],
+    }, {
+      contribution: sibling, occurrenceId: 'ssh-sibling-installation', acquireExecutionTarget: 'daemon',
+      descriptor: { ...descriptor, id: sibling.localId, title: 'Sibling host', description: siblingOffer }, credentialPurposes: [],
     }] });
     await answerExternalActionAccountForHome(harness, serverId, { ...controller,
       actionId: 'machines.provisioners.list', tokenEpoch: 0, requesterInvocation: 'optional', execute: () => list });
     let failed = true;
     await answerExternalActionAccountForHome(harness, serverId, { ...controller,
       actionId: 'machines.provisioners.check', tokenEpoch: 0, requesterInvocation: 'optional',
-      execute: () => failed ? { ok: false, errorCode: 'action_failed', error: 'action_failed' } : { available: true },
+      execute: input => {
+        const request = ManagedMachineActionInputSchemasV1['machines.provisioners.check'].parse(input);
+        const refuses = (contribution: typeof sibling) =>
+          failed && buildQualifiedPluginContributionKey(contribution) === buildQualifiedPluginContributionKey(REMOTE_HOST_SSH_PROVISIONER);
+        if ('contributions' in request) {
+          return { checks: request.contributions.map(contribution => refuses(contribution)
+            ? { ok: false, errorCode: 'action_failed', error: 'action_failed' }
+            : { ok: true, result: { available: true } }) };
+        }
+        return refuses(request.contribution)
+          ? { ok: false, errorCode: 'action_failed', error: 'action_failed' }
+          : { available: true };
+      },
       failure: result => result && typeof result === 'object' && 'errorCode' in result
         ? { errorCode: 'action_failed', error: 'action_failed' } : null });
     const { MachineProvisionerPicker } = await import('./MachineProvisionerPicker');
-    const screen = await renderPicker(<MachineProvisionerPicker serverId={serverId} controller={controller} />);
+    const flow = presentation === 'flow' ? { setFooter: vi.fn(), onLeave: vi.fn() } : undefined;
+    const screen = await renderPicker(<MachineProvisionerPicker serverId={serverId} controller={controller} flow={flow} />);
     const id = buildQualifiedPluginContributionKey(REMOTE_HOST_SSH_PROVISIONER);
     const card = () => screen.tree.findAll(node => Array.isArray(node.props.cards)).flatMap(node => node.props.cards).find(card => card.id === id);
     try {
       await waitForHomeGovernance(() => expect(card()?.action.kind).toBe('retry'));
       expect(card()?.hint).toBeTruthy();
+      if (flow) {
+        const { managedProvisionerCardBody } = await import('./managedMachineDisplay');
+        const failedCard = card()!;
+        const reason = managedProvisionerCardBody({ description: '', hint: failedCard.hint });
+        const reasonText = screen.findByTestId(`managed-picker.provisioners.${id}.retry.reason`);
+        expect(reasonText?.props.children).toBe(reason);
+        expect(reasonText?.props.numberOfLines).toBeUndefined();
+        expect(screen.tree.root.findAll(node => node.type === 'Text'
+          && node.props.children === siblingOffer)
+          .some(node => node.props.numberOfLines === 2)).toBe(true);
+      }
       expect(screen.findByTestId('managed-picker.unavailable') !== null).toBe(false);
       const catalogReads = harness.requests.filter(request => request.path.includes('machines.provisioners.list')).length;
       failed = false;
-      await act(async () => card()?.action.onPress());
+      if (flow) await screen.pressByTestIdAsync(`managed-picker.provisioners.${id}.retry`);
+      else await act(async () => card()?.action.onPress());
       await waitForHomeGovernance(() => expect(card()?.action.kind).toBe('choose'));
       // Retry asked that kind again; the catalog and the other kinds' answers stand.
       expect(harness.requests.filter(request => request.path.includes('machines.provisioners.list')).length).toBe(catalogReads);

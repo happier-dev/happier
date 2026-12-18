@@ -307,22 +307,29 @@ function flowTile(card: ManagedProvisionerCard, testID: string): SelectionTile<s
   return {
     id: card.id,
     title: card.title,
-    // A failed check says why after what the kind offers, as the Add page's card does (the reason, then Retry).
-    ...(isFlowRetryStep(card) ? { subtitle: managedProvisionerCardBody(card) } : card.description ? { subtitle: card.description } : {}),
+    ...(card.description ? { subtitle: card.description } : {}),
     // The state in a word under the description; a kind that needs an account says what to do instead.
     ...(install ? {} : connect ? { status: t('managedOneOff.connectAccount') } : card.status.label ? { status: card.status.label } : {}),
     mark: card.mark(FLOW_TILE_GLYPH_SIZE),
     ...(install || unusable ? { disabled: true } : {}),
-    ...(install ? { footerLabel: card.status.label } : {}),
+    ...(install ? { footerLabel: flowStepLabel(card) } : {}),
     testID: `${testID}.${card.id}`,
   };
 }
 
-/** "Not installed · Guide", "Unavailable · Retry": the state, then the kind's own step as a link. */
+function flowStepLabel(card: ManagedProvisionerCard): string {
+  const reason = isFlowRetryStep(card) ? managedProvisionerCardBody({ description: '', hint: card.hint }) : '';
+  return reason || card.status.label;
+}
+
+/** The kind's status or failure reason, followed by its own Guide or Retry link. */
 function FlowStepLine(props: Readonly<{ card: ManagedProvisionerCard; testID: string }>) {
+  const retry = isFlowRetryStep(props.card);
+  const label = flowStepLabel(props.card);
   return (
     <View style={styles.flowLine}>
-      <Text variant="meta" style={styles.flowInstall}>{`${props.card.status.label} \u00b7`}</Text>
+      {retry ? <Text variant="meta" style={styles.flowNote} testID={`${props.testID}.reason`}>{label}</Text>
+        : <Text variant="meta" style={styles.flowInstall}>{`${label} ·`}</Text>}
       <TextLinkButton presentation="inline" size="meta"
         label={isFlowInstallStep(props.card) ? t('managedOneOff.guide') : props.card.action.label}
         onPress={props.card.action.onPress} testID={props.testID} />
