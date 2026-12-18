@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import * as React from 'react';
 import 'fake-indexeddb/auto';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
   createDeploymentReadControllerV1,
   projectDeploymentReceiptFactsV1,
@@ -71,6 +71,19 @@ const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
+
+async function restoreDeploymentPlatformFixtureHome(serverUrl: string, serverIdentityId: string): Promise<string> {
+  const token = homes.findByServerUrl(serverUrl)?.token;
+  if (!token) throw new Error('Expected credentials for the platform fixture Home');
+  const { configureConnectedServerSocketBoundary, restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+  const connection = await restoreServerAccountForTest({
+    serverUrl, serverIdentityId, credentials: { token }, request: homes.request,
+    configureSocket: configureConnectedServerSocketBoundary,
+  });
+  onTestFinished(() => connection.dispose());
+  return connection.serverId;
+}
+
 const contributedFailureRead = vi.hoisted(() => ({ answer: null as (() => Promise<ActionExecuteResult>) | null }));
 // Adapt Metro's synchronous loading boundary; the Action executor remains real.
 vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async (importOriginal) => {
@@ -2169,8 +2182,10 @@ describe('Project deployments page', () => {
     const { createDeploymentActions } = await import('./deploymentActions');
     const { ModalProvider } = await import('@/modal');
     const authored = createDeploymentTargetsTestPlugin('com.example.provider-delete', undefined, { teardown: true });
-    scope.serverId = await homes.addHome({ name: 'Provider delete', serverUrl: `https://provider-delete-${origin ?? 'linked'}.test`,
-      serverIdentityId: `srv_provider_delete_${origin ?? 'linked'}`, accountId: scope.accountId, currentAccount: true });
+    const serverUrl = `https://provider-delete-${origin ?? 'linked'}.test`;
+    const serverIdentityId = `srv_provider_delete_${origin ?? 'linked'}`;
+    await homes.addHome({ name: 'Provider delete', serverUrl, serverIdentityId, accountId: scope.accountId, currentAccount: true });
+    scope.serverId = await restoreDeploymentPlatformFixtureHome(serverUrl, serverIdentityId);
     const context = await captureLazyActionAccountContext(scope.serverId);
     const installed = await installPortableAccountPluginReleaseForTest({ manifest: authored.manifest,
       activate: api => authored.activateAccount(api, DEPLOYMENT_TARGETS_TEST_EXECUTION.account),
@@ -2241,9 +2256,19 @@ describe('Project deployments page', () => {
         ?.props.accessibilityState).toMatchObject({ selected: true }));
       expect(screen.getTextContent()).not.toMatch(/a machine/i);
       if (starts === 'detach') {
+        // A linked provider resource can outlive removal of the Happier Environment.
         expect(screen.findByTestId('project-deployments.disposition.confirm')?.props.disabled).toBe(false);
+        expect(screen.findByTestId('project-deployments.disposition.choice:remove')).toBeNull();
         expect(screen.findByTestId('project-deployments.disposition.resourceConfirmation')).toBeNull();
-        await screen.pressByTestIdAsync('project-deployments.disposition.choice:remove');
+        const deletionPath = `/v1/deployments/environments/${detail.environment.id}/delete`;
+        homes.answer(scope.serverId, `POST ${deletionPath}`, { body: { ok: true,
+          environmentId: detail.environment.id, revision: detail.environment.revision + 1, detached: true } });
+        await screen.pressByTestIdAsync('project-deployments.disposition.confirm');
+        await waitForHomeGovernance(() => expect(homes.requestsFor(deletionPath).at(-1)?.input).toMatchObject({
+          environmentId: detail.environment.id, detachKeepRunning: true,
+        }));
+        expect(teardown).not.toHaveBeenCalled();
+        return;
       }
       // Delete names the provider's own consequence and stays disabled until the resource name is typed.
       expect(screen.getTextContent()).toContain('Delete this Beta project and its deployments?');
@@ -4096,13 +4121,16 @@ describe('Project deployments page', () => {
 
   it.each([['upload', false], [undefined, false], ['upload', true]] as const)(
     'reopens a protected platform method before Send (recorded=%s, Pages=%s)', async (recorded, pages) => {
+    const { ArtifactReadBatchHttpInputV1Schema } = await import('@happier-dev/protocol/artifacts/artifactAccessV1');
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
     const { installPortableAccountPluginReleaseForTest } = await import('@/dev/testkit/harness/portableAccountPlugin');
     const { createDeploymentTargetsTestPlugin, DEPLOYMENT_TARGETS_TEST_EXECUTION } = await import('./deploymentPlatformTargetPlugin.testFixture');
     const { createDeploymentReadTransport } = await import('./deploymentReadTransport');
     const authored = createDeploymentTargetsTestPlugin('com.example.retained-method', undefined, { upload: true });
-    scope.serverId = await homes.addHome({ name: 'Retained method', serverUrl: 'https://retained-method.test',
-      serverIdentityId: 'srv_retained_method', accountId: scope.accountId, currentAccount: true });
+    const serverUrl = 'https://retained-method.test';
+    const serverIdentityId = 'srv_retained_method';
+    await homes.addHome({ name: 'Retained method', serverUrl, serverIdentityId, accountId: scope.accountId, currentAccount: true });
+    scope.serverId = await restoreDeploymentPlatformFixtureHome(serverUrl, serverIdentityId);
     const context = await captureLazyActionAccountContext(scope.serverId);
     const installed = await installPortableAccountPluginReleaseForTest({ manifest: authored.manifest,
       activate: api => authored.activateAccount(api, DEPLOYMENT_TARGETS_TEST_EXECUTION.account),
@@ -4164,8 +4192,11 @@ describe('Project deployments page', () => {
         targetLinkId: detail.environment.runtimeTargetLinkId, sourceMethod: recorded ?? 'gitIntegration' }));
       expect(homes.requests.slice(beforeRead).filter(request =>
         request.path.split('?')[0] === `/v1/projects/sources/${detail.environment.projectSourceId}`)).toHaveLength(1);
-      expect(homes.requests.slice(beforeRead).filter(request => request.path === '/v1/artifacts/read'
-        && JSON.stringify(request.input).includes(detail.environment.contentArtifactId)).map(request => request.input))
+      const protectedReads = homes.requests.slice(beforeRead)
+        .filter(request => request.path === '/v1/artifacts/read')
+        .map(request => ArtifactReadBatchHttpInputV1Schema.parse(request.input))
+        .filter(request => !('projection' in request) && request.artifactIds.includes(detail.environment.contentArtifactId));
+      expect(protectedReads)
         .toEqual([{ artifactIds: [detail.environment.contentArtifactId, detail.targetLinks[0]!.targetLink.contentArtifactId] }]);
       expect(checkPlatformTarget).not.toHaveBeenCalled();
       if (recorded) {
@@ -5773,6 +5804,7 @@ it('preserves controllerMachineId: null when opening Use a platform for a Home-h
   const { DeploymentHostedCredentialField } = await import('./DeploymentHostedCredentialField');
   const { ModalProvider, Modal } = await import('@/modal');
   const authored = createDeploymentTargetsTestPlugin('com.example.hosted-detail-platform', undefined, { emptyChoices: true });
+  scope.serverId = await restoreDeploymentPlatformFixtureHome('https://environment-navigation.test', 'srv_environment_navigation');
   const context = await captureLazyActionAccountContext(scope.serverId);
   const installed = await installPortableAccountPluginReleaseForTest({
     manifest: authored.manifest,
