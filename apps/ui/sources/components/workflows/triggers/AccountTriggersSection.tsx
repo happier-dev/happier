@@ -29,7 +29,7 @@ import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/ac
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { readSessionRouteServerId } from '@/hooks/session/sessionRouteServerScope';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
-import { useServerCredentialAccountScopeDisplayBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { ServerCredentialAccountScopeBindingProvider, useServerCredentialAccountScopeDisplayBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { WorkflowAccountLifetimeProvider } from '../workflowAccountScope';
 import { useGlobalSearchParams } from '@/components/appShell/workspace/destinationRoute';
 import { formatWorkflowProblemMessage } from '@/components/workflows/presentation/workflowProblemPresentation';
@@ -87,14 +87,19 @@ export const AccountTriggersSection = React.memo(function AccountTriggersSection
     answersLink?: boolean }>) {
     const params = useGlobalSearchParams<{ serverId?: string | string[] }>();
     const serverId = readSessionRouteServerId(params);
-    const { displayBinding, resolution } = useServerCredentialAccountScopeDisplayBinding(serverId);
+    const home = useServerCredentialAccountScopeDisplayBinding(serverId);
+    const { displayBinding, resolution } = home;
     const activeScope = useActiveServerAccountScope();
     const scope = serverId ? displayBinding?.scope : activeScope;
     if (serverId && !displayBinding && resolution.kind !== 'resolving') return <SurfaceStateCard size="line" kind="unavailable"
         testID="retired-automation-unavailable" title={t('workflows.triggers.legacy.notAvailable')} />;
-    return <WorkflowAccountLifetimeProvider value={serverId ? displayBinding : undefined}>
+    const content = <WorkflowAccountLifetimeProvider value={serverId ? displayBinding : undefined}>
         <AccountTriggersContent key={`${serverId}:${scope ? serverAccountScopeKeySuffix(scope) : 'unscoped'}`} {...props}
-            {...(serverId ? { accountLifetime: displayBinding } : {})} /></WorkflowAccountLifetimeProvider>;
+            {...(serverId ? { accountLifetime: displayBinding } : {})} />
+    </WorkflowAccountLifetimeProvider>;
+    return serverId ? <ServerCredentialAccountScopeBindingProvider serverId={serverId} state={home}>
+        {content}
+    </ServerCredentialAccountScopeBindingProvider> : content;
 });
 
 function AccountTriggersContent(props: Readonly<{ first?: boolean; answersLink?: boolean; accountLifetime?: ServerAccountScopeLifetime | null }>) {
@@ -336,7 +341,7 @@ function AccountTriggerPopover(props: Readonly<{
     const controllerField = set.deploymentEnvironment
         && !(set.observationOnly && savedTrigger?.kind === 'pluginEvent' && isHealthCheckEventSourceV1(savedTrigger))
         ? <EnvironmentTriggerController testID="workflows-column-trigger-runs-on"
-            environment={set.deploymentEnvironment} accountLifetime={props.accountLifetime}
+            environment={set.deploymentEnvironment}
             label={set.observationOnly ? t('projects.deployments.sectionController') : undefined} /> : null;
     const accountReviewHabit = triggerId !== null && findAccountReviewHabit([set], triggerId) !== null;
     const cloudSchedule = readAccountCloudDataViewSchedule(set);
@@ -610,7 +615,7 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
                 : props.onAddWorkflowSchedule !== undefined || project !== null}
             setRows={(when) => <>
                 {deploymentSchedule ? <EnvironmentTriggerController testID="workflows-column-new-trigger-runs-on"
-                    environment={deploymentSchedule} accountLifetime={props.accountLifetime} /> : <TriggerRunsOnRow
+                    environment={deploymentSchedule} /> : <TriggerRunsOnRow
                     testID="workflows-column-new-trigger-runs-on"
                     target={project}
                     onChange={(next) => {

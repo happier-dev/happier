@@ -13,7 +13,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
 import { Popover } from '@/components/ui/popover';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { useServerCredentialAccountScopeDisplayBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { ServerCredentialAccountScopeBindingProvider, useServerCredentialAccountScopeDisplayBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { t } from '@/text';
 
 import { NewAccountTriggerPopover } from './AccountTriggersSection';
@@ -34,11 +34,13 @@ export type ScheduledServiceJobSetupProps = Readonly<{
  * command, schedule, approval and eventual Save; opening this picker writes nothing. */
 export function ScheduledServiceJobSetup(props: ScheduledServiceJobSetupProps): React.ReactElement {
     // The command editor below keeps its Home through a same-Account credential recheck, as the Account Triggers list does.
-    const { displayBinding } = useServerCredentialAccountScopeDisplayBinding(props.serverId);
+    const home = useServerCredentialAccountScopeDisplayBinding(props.serverId);
     const [actionTargets, setActionTargets] = React.useState<readonly TriggerTargetV1[] | null>(null);
-    if (actionTargets) return <NewAccountTriggerPopover anchorRef={props.anchorRef} onRequestClose={props.onRequestClose}
-        accountLifetime={displayBinding} initialProject={props.project} initialActionTargets={actionTargets}
-        scheduleEnvironment={props.scheduleEnvironment ?? null} />;
+    if (actionTargets) return <ServerCredentialAccountScopeBindingProvider serverId={props.serverId} state={home}>
+        <NewAccountTriggerPopover anchorRef={props.anchorRef} onRequestClose={props.onRequestClose}
+            accountLifetime={home.displayBinding} initialProject={props.project} initialActionTargets={actionTargets}
+            scheduleEnvironment={props.scheduleEnvironment ?? null} />
+    </ServerCredentialAccountScopeBindingProvider>;
     return <ServicePicker {...props} onSelect={target => setActionTargets([target])} />;
 }
 

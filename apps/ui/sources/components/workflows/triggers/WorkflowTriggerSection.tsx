@@ -575,7 +575,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
             }} />
     </React.Suspense> : null;
     const controllerField = deploymentEnvironment
-        ? <EnvironmentTriggerController environment={deploymentEnvironment} accountLifetime={props.accountLifetime}
+        ? <EnvironmentTriggerController environment={deploymentEnvironment}
             testID={`${props.testIDPrefix}-trigger-runs-on`} />
         : null;
     const custodyProps: WorkflowTriggerCustodyProps = {

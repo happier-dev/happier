@@ -18,6 +18,7 @@ import { isWorkflowProjectTarget } from '@/sync/domains/workflows/workflowProjec
 import { t } from '@/text';
 import { useViewportClass } from '@/utils/platform/useViewportClass';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { useServerCredentialAccountScopeDisplayBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { WorkflowRequesterDisclosure } from '../presentation/WorkflowRequesterDisclosure';
 import { TriggerPresetCustodyRow } from './TriggerArmCustodyRow';
 import { FieldSelect } from './TriggerPopover';
@@ -28,14 +29,14 @@ const styles = StyleSheet.create((theme) => ({
 
 const CONTROLLER_DEMAND = { mounted: true, visible: true, focused: true } as const;
 
-export function EnvironmentTriggerController({ environment, accountLifetime, label, testID }: Readonly<{
+export function EnvironmentTriggerController({ environment, label, testID }: Readonly<{
     environment: DeploymentEnvironmentRefV1;
-    accountLifetime?: ServerAccountScopeLifetime | null;
     label?: string;
     testID: string;
 }>) {
     const router = useRouter();
-    const { controller } = useDeploymentProject(accountLifetime ?? null, environment.projectSourceId, CONTROLLER_DEMAND);
+    const { displayBinding, resolution } = useServerCredentialAccountScopeDisplayBinding(environment.serverId);
+    const { controller } = useDeploymentProject(displayBinding, environment.projectSourceId, CONTROLLER_DEMAND);
     const { snapshot } = useDeploymentEnvironmentRecord(controller, environment.environmentId, CONTROLLER_DEMAND);
     const machineId = snapshot.value?.environment.controllerMachineId ?? null;
     const machineLabel = useServerScopedMachineLabel(environment.serverId, machineId);
@@ -44,7 +45,7 @@ export function EnvironmentTriggerController({ environment, accountLifetime, lab
             <View style={styles.controllerValue}>
                 <Text style={workflowEditorStyles.actionFieldText}>
                     {machineId !== null ? machineLabel ?? machineId
-                        : t(snapshot.status === 'loading' ? 'common.loading' : 'common.unavailable')}
+                        : t(resolution.kind === 'resolving' || snapshot.status === 'loading' ? 'common.loading' : 'common.unavailable')}
                 </Text>
                 {snapshot.status !== 'unavailable' ? <SectionActionButton testID={`${testID}-change-controller`} destination
                     title={t('projects.deployments.changeController')}

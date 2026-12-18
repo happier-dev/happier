@@ -8,7 +8,7 @@ import { WorkflowBuiltinEditorHostScreen, WorkflowPluginEditorHostScreen } from 
 import { WorkflowEditorHostScreen, type WorkflowEditorSource, type WorkflowSavedEntryIntent } from './WorkflowEditorHostScreen';
 import { WorkflowMissingDefinitionState } from './WorkflowMissingDefinitionState';
 import { readSessionRouteServerId } from '@/hooks/session/sessionRouteServerScope';
-import { useServerCredentialAccountScopeDisplayBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { ServerCredentialAccountScopeBindingProvider, useServerCredentialAccountScopeDisplayBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { t } from '@/text';
 import { WorkflowAccountLifetimeProvider } from '../workflowAccountScope';
@@ -30,7 +30,8 @@ export function WorkflowEditorRoute(): React.ReactElement {
     const serverId = readSessionRouteServerId(params);
     // A same-Account credential recheck retires authority, not the mounted draft.
     // Unknown, signed-out and different-Account resolutions cannot inherit its bytes.
-    const { displayBinding, resolution } = useServerCredentialAccountScopeDisplayBinding(serverId);
+    const home = useServerCredentialAccountScopeDisplayBinding(serverId);
+    const { displayBinding, resolution } = home;
     if (serverId && !displayBinding) return <WorkflowsGate>{resolution.kind === 'resolving'
         ? <SurfaceStateCard kind="loading" title={t('workflows.editor.loadingTitle')} />
         : <WorkflowMissingDefinitionState testID="workflow-detail-unavailable"
@@ -87,6 +88,9 @@ export function WorkflowEditorRoute(): React.ReactElement {
                 ? { debugRunSeedId: params.debugRunSeedId } : {}),
         };
     }
-    return <WorkflowsGate><WorkflowEditorHostScreen source={source}
-        {...(serverId ? { accountLifetime: displayBinding } : {})} /></WorkflowsGate>;
+    const editor = <WorkflowEditorHostScreen source={source}
+        {...(serverId ? { accountLifetime: displayBinding } : {})} />;
+    return <WorkflowsGate>{serverId ? <ServerCredentialAccountScopeBindingProvider serverId={serverId} state={home}>
+        {editor}
+    </ServerCredentialAccountScopeBindingProvider> : editor}</WorkflowsGate>;
 }

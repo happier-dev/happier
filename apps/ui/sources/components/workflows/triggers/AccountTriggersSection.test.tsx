@@ -361,6 +361,68 @@ describe('Account Workflow Library and settings', () => {
         } finally { await screen.unmount(); }
     });
 
+    it('reopens an Environment trigger from /workflows with its exact Home controller and one Environment read', async () => {
+        const { WorkflowsRoute } = await import('@/app/(app)/workflows/index');
+        const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+        const { UniversalSearchRuntimeProvider } = await import('@/components/appShell/search/UniversalSearchRuntimeContext');
+        const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+        const { deploymentEnvironmentRoute } = await import('@/components/projects/deployments/deploymentNavigation');
+        const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+        const { createMachineFixture, createMachineMetadataFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+        const { createDeploymentEnvironmentHeaderV1 } = await import('@happier-dev/protocol/testing/deploymentHeaderFixturesV1');
+        const features = createRootLayoutFeaturesResponse({ features: { workflows: { enabled: true } } });
+        home.answer(serverId, '/v1/features', { body: features });
+        home.answer(serverId, '/v1/features/authenticated', { body: features });
+        const environmentHome = await home.addHome({ name: 'Deployment Home', serverUrl: 'https://deployment-trigger.test',
+            accountId: 'deployment-account', active: false });
+        const environment = { serverId: environmentHome, projectSourceId: 'release-source', environmentId: 'release-environment' };
+        const machineId = 'release-controller';
+        const machineName = 'Release Machine';
+        await publishMachineInventoryForTest({ serverId: environmentHome, accountId: 'deployment-account' }, [
+            createMachineFixture({ id: machineId, metadata: createMachineMetadataFixture({ host: machineName }) }),
+        ]);
+        const path = `/v1/deployments/environments/${environment.environmentId}`;
+        home.answer(environmentHome, path, { body: { ok: true, environment: createDeploymentEnvironmentHeaderV1({
+            id: environment.environmentId, serverId: environmentHome, projectSourceId: environment.projectSourceId,
+            controllerMachineId: machineId, contentRedacted: true,
+        }), targetLinks: [] } });
+        home.answer(serverId, path, { body: { ok: true, environment: createDeploymentEnvironmentHeaderV1({
+            id: environment.environmentId, serverId, projectSourceId: environment.projectSourceId,
+            controllerMachineId: 'wrong-controller', contentRedacted: true,
+        }), targetLinks: [] } });
+        serve(fixture());
+        rows = rows.map(row => AutomationDefinitionDetailSchema.parse({ ...row, deploymentEnvironment: environment }));
+        const reads = () => home.requests.filter(request => request.method === 'GET' && request.path.split('?')[0] === path);
+        const screen = await renderAccountScreen(<InjectedAuthProvider credentials={{ token: createAccountTokenForTests('account-a') }}>
+            <UniversalSearchRuntimeProvider value={{ open: () => {}, buildCommands: () => [] }}>
+                <DestinationInstanceHost tabId="workflows" ref={{ kind: 'workflows', params: {} }}
+                    pathname="/workflows" focused visible navigation={{ push: routerPush, pushRetainingCurrent: routerPush,
+                        replace: () => {}, back: () => {} }}>
+                    <WorkflowsRoute />
+                </DestinationInstanceHost>
+            </UniversalSearchRuntimeProvider>
+        </InjectedAuthProvider>);
+        try {
+            const row = 'workflows-home:row:account-trigger:digest';
+            const controller = 'workflows-column-trigger-runs-on';
+            await waitForHomeGovernance(() => expect(screen.findHostByTestId(row)).not.toBeNull());
+            expect(reads()).toHaveLength(0);
+            for (let open = 0; open < 2; open++) {
+                await screen.pressByTestIdAsync(row);
+                await waitForHomeGovernance(() => expect(screen.findHostByTestId(controller)).not.toBeNull());
+                await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(machineName));
+                await screen.pressByTestIdAsync(`${controller}-change-controller`);
+                expect(routerPush).toHaveBeenLastCalledWith(deploymentEnvironmentRoute({
+                    ...environment, tab: 'settings', section: 'controller',
+                }));
+                await screen.pressByTestIdAsync('workflows-column-trigger-popover-submit');
+                expect(screen.findHostByTestId(controller)).toBeNull();
+            }
+            expect(reads().map(request => request.serverId)).toEqual([environmentHome]);
+        } finally { await screen.unmount(); }
+    });
+
     it('updates the controller of an open Environment trigger without editing its saved assignment', async () => {
         const { deploymentEnvironmentRoute } = await import('@/components/projects/deployments/deploymentNavigation');
         const { createDeploymentEnvironmentHeaderV1 } = await import('@happier-dev/protocol/testing/deploymentHeaderFixturesV1');
