@@ -10,7 +10,7 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { renderSettingsView } from '@/dev/testkit/harness/settingsViewHarness';
 import { installSettingsViewCommonModuleMocks } from '../settingsViewTestHelpers';
-import { readAccountNotificationPreference } from './notificationPreferences';
+import { readAccountNotificationPreference, updateAccountNotificationPreference } from './notificationPreferences';
 import { loadNotificationsSettingsActionExecutorForTests, restoreNotificationsSettingsCatalog } from './notificationsSettingsCatalogTestHarness';
 import { clearActiveUnsavedChangesGuard, runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
@@ -203,11 +203,12 @@ describe('NotificationsSettingsView catalog control authority', () => {
     it.each(['notifications', 'troubleshooting'] as const)('does zero %s commits for unrelated Account preferences and keeps notification policy live', async entry => {
         let commits = 0;
         const fixture = await openCatalogScreen('builtin', false, undefined, () => { commits++; });
+        let screen = fixture.screen;
         if (entry === 'troubleshooting') {
             await fixture.screen.unmount();
             const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
             const { PushNotificationTroubleshootingView } = await import('./PushNotificationTroubleshootingView');
-            const screen = await renderSettingsView(<InjectedAuthProvider credentials={null}>
+            screen = await renderSettingsView(<InjectedAuthProvider credentials={null}>
                 <React.Profiler id="push-troubleshooting" onRender={() => { commits++; }}>
                     <PushNotificationTroubleshootingView />
                 </React.Profiler>
@@ -219,6 +220,21 @@ describe('NotificationsSettingsView catalog control authority', () => {
             storage.getState().applySettingsLocal({ showLineNumbers: !storage.getState().settings.showLineNumbers });
         });
         expect(commits).toBe(0);
+        const accountPushStatus = () => screen.findRowByTitle('settingsNotifications.pushTroubleshooting.status.accountSettingTitle')?.props.detail;
+        const previousPushStatus = accountPushStatus();
+        if (entry === 'troubleshooting') {
+            expect(previousPushStatus).toBe('common.disabled');
+            const policy = storage.getState().settings.attentionDeliveryPolicyV1;
+            const encryptedOnly = readAccountNotificationPreference(policy, 'encryptedContentOnly') !== true;
+            await act(async () => {
+                storage.getState().applySettingsLocal({
+                    attentionDeliveryPolicyV1: updateAccountNotificationPreference(policy, 'encryptedContentOnly', encryptedOnly),
+                });
+            });
+            expect(readAccountNotificationPreference(storage.getState().settings.attentionDeliveryPolicyV1, 'encryptedContentOnly')).toBe(encryptedOnly);
+            expect(accountPushStatus()).toBe(previousPushStatus);
+            expect(commits).toBe(0);
+        }
         await act(async () => {
             const policy = storage.getState().settings.attentionDeliveryPolicyV1;
             storage.getState().applySettingsLocal({ attentionDeliveryPolicyV1: { ...policy,
@@ -226,6 +242,7 @@ describe('NotificationsSettingsView catalog control authority', () => {
             } });
         });
         expect(commits).toBeGreaterThan(0);
+        if (entry === 'troubleshooting') expect(accountPushStatus()).toBe('common.enabled');
     });
 
     it('ignores unrelated device preferences while delivering a real device notification change', async () => {

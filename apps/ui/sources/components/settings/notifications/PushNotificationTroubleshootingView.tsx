@@ -46,10 +46,9 @@ export const PushNotificationTroubleshootingView = React.memo(function PushNotif
     const auth = useAuth();
     const scope = useActiveServerAccountScope();
     const execution = useMountedActionExecution(scope);
-    const settings = useSettingsSelector((settings) => ({
-        attentionDeliveryPolicyV1: settings.attentionDeliveryPolicyV1,
-        notificationsSettingsV1: settings.notificationsSettingsV1,
-    }), ["attentionDeliveryPolicyV1","notificationsSettingsV1"]);
+    const pushEnabled = useSettingsSelector(isExpoPushNotificationChannelEnabled, [
+        'attentionDeliveryPolicyV1', 'notificationsSettingsV1',
+    ]);
 
     const activeServer = useActiveServerSnapshot();
 
@@ -67,10 +66,6 @@ export const PushNotificationTroubleshootingView = React.memo(function PushNotif
             isMountedRef.current = false;
         };
     }, []);
-
-    // Canonical account-level truth, shared with push-token registration, so this row cannot
-    // report a state that the registration path disagrees with.
-    const pushEnabled = isExpoPushNotificationChannelEnabled(settings);
 
     const loadTroubleshootingState = React.useCallback(async (opts?: { showErrors?: boolean }) => {
         const showErrors = opts?.showErrors === true;

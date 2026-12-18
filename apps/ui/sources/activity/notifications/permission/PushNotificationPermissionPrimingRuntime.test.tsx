@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
+import { readAccountNotificationPreference, updateAccountNotificationPreference } from '@happier-dev/protocol/actions/settings/notificationPreferenceMutations';
 
 import { flushHookEffects, renderScreen } from '@/dev/testkit';
 import { storage } from '@/sync/domains/state/storageStore';
@@ -43,10 +44,26 @@ describe('PushNotificationPermissionPrimingRuntime', () => {
 
     it('waits for hydrated account data before asking', async () => {
         storage.setState({ isDataReady: false });
-        await renderScreen(<PushNotificationPermissionPrimingRuntime />);
+        const commits = vi.fn<React.ProfilerOnRenderCallback>();
+        await renderScreen(
+            <React.Profiler id="push-priming-wait" onRender={commits}>
+                <PushNotificationPermissionPrimingRuntime />
+            </React.Profiler>,
+        );
         await flushHookEffects({ cycles: 10 });
 
+        const baseline = commits.mock.calls.length;
+        expect(baseline).toBeGreaterThan(0);
+        const policy = storage.getState().settings.attentionDeliveryPolicyV1;
+        const encryptedOnly = readAccountNotificationPreference(policy, 'encryptedContentOnly') !== true;
+        await act(async () => {
+            storage.getState().applySettingsLocal({
+                attentionDeliveryPolicyV1: updateAccountNotificationPreference(policy, 'encryptedContentOnly', encryptedOnly),
+            });
+        });
+        expect(readAccountNotificationPreference(storage.getState().settings.attentionDeliveryPolicyV1, 'encryptedContentOnly')).toBe(encryptedOnly);
         expect(Modal.confirm).not.toHaveBeenCalled();
+        expect(commits).toHaveBeenCalledTimes(baseline);
         await act(async () => { storage.getState().applyReady(); });
         await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalledTimes(1));
     });
