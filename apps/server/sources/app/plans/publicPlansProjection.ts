@@ -7,6 +7,7 @@ import { readPolarConfig } from '@/app/billing/polarClient';
 import { isVoicePackCheckoutReady, readVoicePacksConfig } from '@/app/voice/voicePacksConfig';
 import type { resolveLimitTable } from './accountLimits';
 import { readBackupVaultCheckoutCatalog } from './backupVaultConfig';
+import { selectTeamSeatPrice } from './teamSeatPrice';
 
 const PublicPackOfferSchema = z.object({
     amountMinor: z.number(), interval: z.string(), currency: z.string(), unitsPerPack: z.number(),
@@ -44,12 +45,13 @@ export function projectPublicPlansV1(
     const plans = [...limits.plans.values()].map(({ id, name, limits: planLimits, prices }) =>
         ({ id, name, limits: planLimits, prices: monthlyPrices(prices), full: availability?.account(id) }));
     const teamConfig = limits.config?.teams;
+    const teamPrice = selectTeamSeatPrice(teamConfig);
     const teams = teamConfig && limits.teamPlan ? {
         freeSeats: teamConfig.freeSeats,
         limitsFromPlanId: teamConfig.limitsFromPlanId,
         limits: limits.teamPlan.limits,
         hostedAnalyticsEventsPerMonthPooled: teamConfig.hostedAnalyticsEventsPerMonthPooled,
-        seatPrices: monthlyPrices(teamConfig.seatPrices),
+        seatPrices: teamPrice ? monthlyPrices([teamPrice]) : [],
         full: availability?.team,
     } : null;
     const voiceConfig = readVoicePacksConfig(env);

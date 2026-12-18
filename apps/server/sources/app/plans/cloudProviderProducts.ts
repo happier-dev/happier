@@ -1,3 +1,4 @@
+import { selectTeamSeatPrice } from './teamSeatPrice';
 import { z } from "zod/mini";
 import { readServerConfig } from "@happier-dev/protocol/serverConfig/serverConfigCodec";
 import { PlanPriceV1Schema, StorePlanProductIdsV1Schema, type PlansConfigV1 } from "@happier-dev/protocol/plans/accountPlanV1";
@@ -89,7 +90,7 @@ function bindProducts(raw: string, hasPolar: boolean, hasStore: boolean): CloudP
     if (!parsed.success) return failure("cloud_provider_products_invalid", "must contain provider product and offering IDs only");
     const { polar, store } = parsed.data;
     const { config, addOns, alwaysOnPlanId } = catalog;
-    const hasPaidTeam = config.teams?.seatPrices.some(({ amountMinor }) => amountMinor > 0) === true;
+    const hasPaidTeam = selectTeamSeatPrice(config.teams) !== null;
     const sectionFailure = checkSection(hasPolar, polar !== undefined, "a Polar mapping")
         ?? checkSection(hasStore, store !== undefined, "a store mapping")
         ?? checkSection(hasPolar && hasPaidTeam, polar?.teamSeat !== undefined, "a Polar Team seat product")

@@ -12,6 +12,7 @@ import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from "@happier-dev/protocol/plans/happi
 import { readPlansFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 
 import { readCloudProviderProducts, type CloudProviderProductsFailure } from "./cloudProviderProducts";
+import { selectHostedTeamSeatPrice } from "./teamSeatPrice";
 
 export type PlansConfigRead =
     | Readonly<{ ok: true; config: PlansConfigV1 | null }>
@@ -99,8 +100,8 @@ export function parsePlansOverrideDocument(raw: string, base: PlansConfigV1): Pl
 
 export const DEFAULT_SUPPORTER_PORTAL_URL = "https://polar.sh/happier/portal";
 
-export function hasPaidPlanOffer(config: PlansConfigV1 | null): boolean {
-    return config !== null && (config.teams !== null
+export function hasPaidPlanOffer(config: PlansConfigV1 | null, canVerifyCheckout: boolean): boolean {
+    return config !== null && (selectHostedTeamSeatPrice(config.teams, canVerifyCheckout) !== null
         || config.plans.some((plan) => hasPaidPlanPrices(plan.prices)));
 }
 

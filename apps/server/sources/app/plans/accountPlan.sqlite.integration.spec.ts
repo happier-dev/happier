@@ -713,9 +713,7 @@ describe("Account plan state on a real database", () => {
         ]);
         // What a paid seat brings, for the Team column of the plan comparison.
         expect(body.offers?.teams).toMatchObject({ limitsFromPlanId: "plus", hostedAnalyticsEventsPerMonthPooled: 500_000 });
-        expect(body.offers?.teams?.seatPrices).toEqual([
-            { interval: "month", amountMinor: 2400, currency: "usd" },
-        ]);
+        expect(body.offers?.teams?.seatPrices).toEqual([]);
     });
     it("admits prepaid Voice credit on Free and Plus and gives self-hosted Voice a session budget", async () => {
         const now = new Date();

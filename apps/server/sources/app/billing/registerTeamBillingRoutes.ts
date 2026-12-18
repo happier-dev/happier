@@ -23,6 +23,7 @@ import {
     type TeamOperationAuthenticationContext,
 } from "@/app/teams/actorContext";
 import { acquireAccountChangePublicationLocksInTx } from "@/app/changes/markAccountChanged";
+import { selectHostedTeamSeatPrice } from "@/app/plans/teamSeatPrice";
 import { hasActiveTeamPlan, hasPaidTeamSeats, readHostedTeamOffer } from "@/app/teams/memberships/teamGrowth";
 import { createTeamRouteApp } from "@/app/teams/teamRouteApp";
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
@@ -35,7 +36,7 @@ import { preparePolarCustomerFirstMonthDiscount, type PolarCustomerFirstMonthCli
 import { confirmPendingTeamSeatRequest } from "./reconcileTeamBilling";
 import { enqueueTeamBillingCancellationInTx, processTeamBillingCancellation, readLivePolarTeamSubscriptions, readPendingTeamBillingCancellation } from "./teamBillingCancellation";
 import { readSubscriberIntakeInTx, TEAM_SUBSCRIBER_OFFER_ID } from "./subscriberIntake";
-import { countActiveTeamSeats, isTeamOfferConfiguredForCheckout, resolveTeamSubscriptionUnits, scheduleTeamSeatSyncInTx } from "./teamSeats";
+import { countActiveTeamSeats, resolveTeamSubscriptionUnits, scheduleTeamSeatSyncInTx } from "./teamSeats";
 
 const TEAM_BILLING_FAILURES = {
     400: TeamErrorV1Schema,
@@ -68,13 +69,13 @@ async function readTeamBillingOfferInTx(
     const now = await readTransactionDatabaseTime(tx);
     const active = hasActiveTeamPlan(team, now);
     const maxMembers = readPlansFeatureEnv(env).teamsMaxMembers;
-    const checkoutConfigured = canVerifyCheckout && !active
-        && isTeamOfferConfiguredForCheckout(offer)
+    const price = selectHostedTeamSeatPrice(offer, canVerifyCheckout);
+    const checkoutConfigured = !active && price !== null
         && (maxMembers === null || maxMembers > offer.freeSeats);
     const intakeFull = checkoutConfigured && (await readSubscriberIntakeInTx(tx, [{
         kind: "team", planId: TEAM_SUBSCRIBER_OFFER_ID, cap: offer.maxActiveSubscribers,
     }], now)).team === true;
-    return { offer, active, freeSeats: active ? 0 : offer.freeSeats, paidSeats: active ? team.paidSeats : 0,
+    return { offer, price, active, freeSeats: active ? 0 : offer.freeSeats, paidSeats: active ? team.paidSeats : 0,
         autoApproveSeats: team.autoApproveSeats, checkoutConfigured, intakeFull };
 }
 
@@ -229,7 +230,7 @@ export function registerTeamBillingRoutes(
                     ? [{ id: row.id, accountId: row.accountId, requestedRole: row.requestedRole,
                         status: row.status, createdAt: row.createdAt.toISOString(),
                         profile: projectAccountDisplayProfileV1(row.account) }] : []);
-            const monthly = billing.offer.seatPrices.find(price => price.interval === "month");
+            const monthly = billing.price;
             return {
                 ok: true,
                 active: billing.active,
@@ -295,8 +296,7 @@ export function registerTeamBillingRoutes(
             if (await readPendingTeamBillingCancellation(tx, teamId)) return null;
             if (billing.intakeFull) return { error: "plan_capacity_reached" } as const;
             const activeSeats = await countActiveTeamSeats(tx, teamId);
-            const price = billing.offer.seatPrices.find(price => price.interval === "month");
-            return { productId: billing.offer.polarProductId, units: resolveTeamSubscriptionUnits(activeSeats), price };
+            return { productId: billing.offer.polarProductId, units: resolveTeamSubscriptionUnits(activeSeats), price: billing.price };
         });
         if (!admission) return reply.code(409).send({ error: "checkout_unavailable" });
         if ("error" in admission) {

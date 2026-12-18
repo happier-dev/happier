@@ -20,6 +20,7 @@ import { resolvePublishedHomeDisplayName } from "@/app/teams/invitations/joinScr
 import { resolveLimitTable, UNLIMITED_ACCOUNT_LIMITS } from "./accountLimits";
 import { backupVaultCheckoutOfferId, readBackupVaultCheckoutCatalog } from "./backupVaultConfig";
 import { DEFAULT_SUPPORTER_PORTAL_URL, defaultSupporterOffer } from "./plansConfig";
+import { selectHostedTeamSeatPrice } from "./teamSeatPrice";
 import { readAccountQuotaSnapshotInTx } from './planQuotaSnapshot';
 import { readScheduledPlanLowering } from './planEditor';
 
@@ -72,6 +73,7 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
     const supporterActive = isActiveSupporterRecord(record);
     const config = table.ok ? table.config : null;
     const { billingReference, polar, revenueCat } = readBillingConfig(params.env);
+    const teamSeatPrice = selectHostedTeamSeatPrice(config?.teams, Boolean(polar?.webhookSecret));
     const vault = params.bits.plans ? readBackupVaultCheckoutCatalog(params.env) : null;
     const vaultConfig = vault?.ok ? vault.config : null;
     const includeQuota = params.includeQuota === true && params.bits.plans;
@@ -169,9 +171,7 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
                     full: availability?.team,
                     limitsFromPlanId: config.teams.limitsFromPlanId,
                     hostedAnalyticsEventsPerMonthPooled: config.teams.hostedAnalyticsEventsPerMonthPooled,
-                    seatPrices: config.teams.seatPrices
-                        .filter((price) => price.interval === "month")
-                        .map(withoutStorePrice),
+                    seatPrices: teamSeatPrice ? [withoutStorePrice(teamSeatPrice)] : [],
                 } : null,
             supporter: supporter && {
                 ...(revenueCat || billingReference === "supporter_code" ? supporter : withoutStoreSupporter(supporter)),

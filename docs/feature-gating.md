@@ -256,7 +256,7 @@ same accounting owner during that transition.
 ### Paid plans feature id (0.3 development)
 
 `plans` says a Home has plan limits or use to show. `plans.paid` is its child and says
-the Home offers at least one plan with a positive price, or a Team seat offer. It is a
+the Home offers at least one plan with a positive price, or has a Polar product for monthly Team seats at a positive price. It is a
 fact of that configuration, not an operator switch or an Account preference, so it has
 no environment key of its own. `resolvePlansFeature` decides both bits from the one limit
 table and the existing `HAPPIER_FEATURE_PLANS__ENABLED` opt-out; the catalog dependency

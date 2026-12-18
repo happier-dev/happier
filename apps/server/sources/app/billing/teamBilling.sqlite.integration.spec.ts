@@ -3,6 +3,7 @@ import { createHmac, randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
+import { resolvePlansFeature } from "@/app/features/plansFeature";
 import { admitAutomationRunTx } from "@/app/automations/automationRunAdmissionService";
 import { registerAccountPlanRoute } from "@/app/plans/registerAccountPlanRoute";
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
@@ -517,6 +518,75 @@ describe("Team seats and checkout (SQLite integration)", () => {
             }
         }
         expect(fetchImpl).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        { name: "empty", seatPrices: [], expectedPrice: null },
+        { name: "zero", seatPrices: [{ interval: "month", amountMinor: 0, currency: "usd" }], expectedPrice: null },
+        { name: "yearly", seatPrices: [{ interval: "year", amountMinor: 24_000, currency: "usd" }], expectedPrice: null },
+        { name: "mixed", seatPrices: [{ interval: "month", amountMinor: 2400, currency: "usd" }, { interval: "year", amountMinor: 24_000, currency: "usd" }], expectedPrice: null },
+        { name: "positive monthly without a mapped product", seatPrices: [{ interval: "month", amountMinor: 2400, currency: "usd" }], expectedPrice: null, hasProduct: false },
+        { name: "positive monthly without checkout verification", seatPrices: [{ interval: "month", amountMinor: 2400, currency: "usd" }], expectedPrice: null, hasVerification: false },
+        { name: "monthly", seatPrices: [{ interval: "month", amountMinor: 2400, currency: "usd" }], expectedPrice: { amountMinor: 2400, currency: "usd" } },
+    ])("publishes and quotes the $name Team-only catalog consistently", async ({ seatPrices, expectedPrice, hasProduct = true, hasVerification = true }) => {
+        const team = await db.team.create({ data: { name: "Available Team" } });
+        const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: "owner" } });
+        const env = {
+            POLAR_ACCESS_TOKEN: "polar_oat_team_fixture",
+            ...(hasVerification ? { POLAR_WEBHOOK_SECRET: `whsec_${signingKey.toString("base64")}` } : {}),
+            HAPPIER_FEATURE_PLANS__ENABLED: "true",
+            HAPPIER_PLANS__CONFIG: JSON.stringify({
+                ...HAPPIER_CLOUD_PLANS_CONFIG_V1,
+                plans: HAPPIER_CLOUD_PLANS_CONFIG_V1.plans.map(plan => ({ ...plan, prices: [] })),
+                teams: { freeSeats: 3, limitsFromPlanId: "plus", ...(hasProduct && { polarProductId: productId }), seatPrices },
+            }),
+        };
+        vi.stubEnv("POLAR_WEBHOOK_SECRET", env.POLAR_WEBHOOK_SECRET);
+        Object.entries(env).forEach(([key, value]) => vi.stubEnv(key, value));
+        let subscription = false;
+        const periodEnd = new Date(Date.now() + 30 * 86_400_000);
+        const app = createAuthenticatedTestApp();
+        billingRoutes(app, { env, fetchImpl: async (url) => {
+            const path = new URL(String(url)).pathname;
+            if (path === "/v1/checkouts/") return Response.json({ url: "https://buy.polar.sh/team-fixture" });
+            const items = path === "/v1/subscriptions/" && subscription ? [{
+                id: "team-subscription", product_id: productId, status: "active", units: 3,
+                recurring_interval: "month", current_period_end: periodEnd.toISOString(), metadata: { team_id: team.id },
+                product: { metadata: { happier_kind: "team" } },
+            }] : [];
+            return Response.json({ items, pagination: { max_page: 1, total_count: items.length } });
+        } });
+        registerAccountPlanRoute(app);
+        const headers = { "x-test-user-id": owner.id };
+        const read = () => app.inject({ method: "POST", url: "/v1/teams/billing/seats", headers, payload: { v: 1, teamId: team.id } });
+        const checkout = () => app.inject({ method: "POST", url: `/v1/teams/${team.id}/billing/checkout`, headers });
+        try {
+            expect.soft(resolvePlansFeature(env).features?.plans).toMatchObject({ enabled: true, paid: { enabled: expectedPrice !== null } });
+            const plan = await app.inject({ method: "GET", url: "/v1/account/plan", headers });
+            expect(plan.statusCode, plan.body).toBe(200);
+            expect.soft(plan.json().offers?.teams?.seatPrices).toEqual(expectedPrice ? [{ ...expectedPrice, interval: "month" }] : []);
+            const seats = await read();
+            if (!hasProduct) {
+                expect(seats.statusCode, seats.body).toBe(404);
+                expect((await checkout()).statusCode).toBe(409);
+                return;
+            }
+            expect(seats.statusCode, seats.body).toBe(200);
+            expect.soft(seats.json()).toMatchObject({ monthlyPrice: expectedPrice, checkoutAvailable: expectedPrice !== null });
+            expect.soft((await checkout()).statusCode).toBe(expectedPrice === null ? 409 : 200);
+
+            subscription = true;
+            await db.team.update({ where: { id: team.id }, data: { paidSeats: 3, planEndsAt: periodEnd } });
+            const retained = await read();
+            expect(retained.statusCode, retained.body).toBe(200);
+            expect(retained.json()).toMatchObject({ paidSeats: 3, checkoutAvailable: false,
+                billingActions: { portalAvailable: true, cancellationAvailable: true } });
+            expect((await checkout()).statusCode).toBe(409);
+        } finally {
+            vi.unstubAllEnvs();
+            await app.close();
+        }
     });
 
     it("queues multiple paid seats without provider work or membership before approval", async () => {

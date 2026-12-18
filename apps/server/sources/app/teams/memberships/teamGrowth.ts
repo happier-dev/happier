@@ -4,6 +4,7 @@ import { paidTeamGuestCapacity } from "@happier-dev/protocol/plans/happierCloudP
 import { readPolarConfig } from "@/app/billing/polarClient";
 import { readPlansFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { readPlansConfig } from "@/app/plans/plansConfig";
+import { qualifyHostedTeamProduct } from "@/app/plans/teamSeatPrice";
 import type { Tx } from "@/storage/inTx";
 import { TeamRole } from "@/storage/enums.generated";
 import { activeTeamInvitationWhere } from "../invitations/invitationLifecycle";
@@ -16,8 +17,7 @@ export type TeamGrowthRefusal =
 export function readHostedTeamOffer(env: NodeJS.ProcessEnv) {
     if (!readPolarConfig(env)) return null;
     const read = readPlansConfig(env);
-    const offer = read.ok ? read.config?.teams : null;
-    return offer?.polarProductId ? { ...offer, polarProductId: offer.polarProductId } : null;
+    return qualifyHostedTeamProduct(read.ok ? read.config?.teams : null);
 }
 
 export function hasPaidTeamSeats(team: Readonly<{ paidSeats: number }>): boolean {

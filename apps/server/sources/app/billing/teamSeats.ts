@@ -1,4 +1,3 @@
-import type { PlanIntervalV1 } from "@happier-dev/protocol/plans/accountPlanV1";
 
 import type { Tx } from "@/storage/inTx";
 import { SEATED_TEAM_ROLE_WHERE } from "@/app/teams/memberships/effectiveMembership";
@@ -19,18 +18,6 @@ export function countActiveTeamSeats(dbReader: Pick<Tx, "teamMembership">, teamI
  */
 export function resolveTeamSubscriptionUnits(activeSeats: number): number {
     return Math.max(1, activeSeats);
-}
-
-/**
- * Team checkout fails closed unless a positive monthly-only seat price is configured
- * (no empty/zero prices and no yearly seat intervals during monthly-only launch).
- */
-export function isTeamOfferConfiguredForCheckout(
-    offer: Readonly<{ seatPrices: readonly Readonly<{ interval: PlanIntervalV1; amountMinor: number }>[] }>,
-): boolean {
-    const hasPositiveMonthly = offer.seatPrices.some(price => price.interval === "month" && price.amountMinor > 0);
-    const hasYearly = offer.seatPrices.some(price => price.interval === "year");
-    return hasPositiveMonthly && !hasYearly;
 }
 
 export function scheduleTeamSeatSyncInTx(tx: Tx, teamId: string): void {

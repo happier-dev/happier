@@ -1,3 +1,4 @@
+import { selectTeamSeatPrice } from './teamSeatPrice';
 import type { PlansConfigV1 } from "@happier-dev/protocol/plans/accountPlanV1";
 import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from "@happier-dev/protocol/plans/happierCloudPlansCatalog";
 
@@ -99,7 +100,7 @@ export async function verifyCloudPolarPrices(
             if (price.polarProductId) expected.set(price.polarProductId, { ...price, type: "fixed" });
         }
     }
-    const teamPrice = config.teams?.seatPrices[0];
+    const teamPrice = selectTeamSeatPrice(config.teams);
     if (config.teams?.polarProductId && teamPrice) {
         expected.set(config.teams.polarProductId, { ...teamPrice, type: "unit_based" });
     }
