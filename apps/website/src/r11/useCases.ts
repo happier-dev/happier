@@ -1051,21 +1051,21 @@ export const USE_CASES: UseCaseRecord[] = [
         palette: 'moss',
         eyebrow: 'USE CASE · SELF-HOSTED & REGULATED TEAMS',
         title: 'Connect your own Home and manage access.',
-        lede: 'Start a Home on your own server with one command or the Kubernetes manifests, connect your devices to it, pair new ones with a QR code, and keep track of who can reach it. Post-quantum by default.',
+        lede: 'Start a Home on your own server with one command or the Kubernetes manifests, connect your devices to it, pair new ones with a QR code, and keep track of who can reach it.',
         heroShot: {
             kind: 'real',
             id: 'relay-settings.hero',
             mcrop: [800, 300, 1300, 540],
             alt: 'Happier self-hosted relay configuration showing private server profiles and encryption status.',
         },
-        heroCaption: 'Point every device at your own Home, end-to-end encrypted.',
+        heroCaption: 'Point every device at your own Home and check your Account’s encryption mode.',
         stepsEyebrow: 'FOUR STEPS',
         stepsTitle: 'From a fresh server to managed access.',
         stepsLede: 'A platform team runs its own Home. Each step is something an operator does once, then checks in Home Activity.',
         metaTitle: 'Self-Hosted Happier · Your Own Home | Happier',
-        metaDescription: 'Run your own Home with one command or Kubernetes, pair devices with a QR code, and manage access in Home Activity. Post-quantum by default.',
+        metaDescription: 'Run your own Home with one command or Kubernetes, pair devices with a QR code, and manage access in Home Activity.',
         ogTitle: 'Connect your own Home and manage access',
-        ogDescription: 'A Home on your servers, end-to-end encrypted and post-quantum by default, with device pairing and Home Activity.',
+        ogDescription: 'A Home on your servers with device pairing and Home Activity. Check your Account’s encryption mode.',
         steps: [
             {
                 title: 'Start the Home and connect a client',
@@ -1083,8 +1083,8 @@ export const USE_CASES: UseCaseRecord[] = [
                 },
             },
             {
-                title: 'Check the encryption and pair a device',
-                detail: 'The Account shows its encryption mode: end-to-end encrypted, post-quantum by default. Pair your phone by scanning the QR code; it appears under devices.',
+                title: 'Check your Account’s encryption mode and pair a device',
+                detail: 'Your Account shows its encryption mode. Pair your phone by scanning the QR code. After pairing, your phone appears under devices.',
                 featureSlug: '/security',
                 featureLabel: 'Security',
                 shot: {
@@ -1092,7 +1092,7 @@ export const USE_CASES: UseCaseRecord[] = [
                     id: 'sh/mode',
                     ar: 1.0,
                     w: 460,
-                    alt: 'End-to-end encrypted, post-quantum by default, with a phone just paired by QR code.',
+                    alt: 'Account encryption set to end-to-end encrypted, with a phone just paired by QR code.',
                 },
             },
             {
@@ -1134,7 +1134,7 @@ export const USE_CASES: UseCaseRecord[] = [
             {
                 icon: 'lock',
                 title: 'Encrypted end to end',
-                detail: 'Post-quantum by default; the Home stores encrypted content it cannot read.',
+                detail: 'On an encrypted Account, supported Session content is encrypted end to end.',
                 href: '/security',
             },
             {
@@ -3462,7 +3462,7 @@ export const USE_CASE_GROUPS: UseCaseGroup[] = [
     {
         id: 'teams',
         label: 'Teams and security',
-        say: 'Scoped contractor access, company sign-in and directory provisioning, and your own Home, post-quantum by default.',
+        say: 'Scoped contractor access, company sign-in and directory provisioning, and your own Home.',
         slugs: ['engineering-teams', 'company-onboarding', 'self-hosted'],
     },
     {

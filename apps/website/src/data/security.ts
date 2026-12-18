@@ -153,12 +153,8 @@ export type SecurityLedgerEntry = { id: string; title: string; body: string };
 export const SECURITY_VISIBLE: ReadonlyArray<SecurityLedgerEntry> = [
     {
         id: 'ciphertext',
-        // "Ciphertext, and a key it cannot open" was the old title: the second
-        // half named the relay's inability rather than the thing on the row.
-        // What the relay holds is a sealed envelope; the body says, once, that
-        // no server route can produce one.
         title: 'Ciphertext, and a sealed key envelope',
-        body: 'One row per message, holding base64 and nothing else, plus the session’s wrapped data key. The wrapping is done on a device; no server route produces one.',
+        body: 'For end-to-end encrypted content, message rows contain ciphertext alongside readable metadata. The relay can also hold a sealed copy of the Session key.',
     },
     {
         id: 'ids',
@@ -187,7 +183,12 @@ export const SECURITY_VISIBLE: ReadonlyArray<SecurityLedgerEntry> = [
         // rather than what it is. The claim a reader needs is why counters are
         // safe to hand a server: they are derived state, not content.
         title: 'A deliberately small activity projection',
-        body: 'Whether a session is unread, how many permission requests are waiting, how many questions the agent has asked, whether it is thinking, how the last turn ended. Every one of those is derived state: a counter, a flag or a timestamp the client writes as a session moves, never a word of what was said. It exists so a phone that has been shut for an hour shows a correct badge the moment you open it, and counting is the most the server is given to do that with.',
+        body: 'Unread status, pending approvals and questions, and the last turn status can be stored as counters, flags or timestamps. The server uses this activity data to sync features such as app badges.',
+    },
+    {
+        id: 'usage',
+        title: 'Agent usage reports',
+        body: 'A usage report is linked to your Account and can include a Session, when the report was recorded, token counts, and costs. These reports are separate from product analytics.',
     },
 ];
 
@@ -235,6 +236,7 @@ export const SECURITY_KEYS: ReadonlyArray<string> = [
     'This is why a brand-new browser can sign in to your account and still show you nothing from last week. Signing in proves who you are to the Home. Reading an old session needs the key, and the key is not on the Home to send. Restoring the device is the step that moves it, from a device that already has it, or from the secret key you kept.',
     'It also means the loss case is real and worth stating once: if every signed-in device is gone and the secret key is gone with them, the encrypted sessions cannot be recovered by us or by anyone. A Home that could hand them back would be a Home that could read them.',
     'Re-pairing an existing Machine preserves its Machine identity and session history without creating a duplicate. Signing out a device is a separate action that refuses its next request to your Home without deleting what is already on that device. For eligible off-site backups, you can add Backup Vault with customer-held recovery material.',
+    'If your device cannot independently verify a shared Machine’s key, its identity comes from your Home. A compromised Home could substitute that key.',
 ];
 
 /** Pairing: direct QR possession and optional Home-owned approval are distinct. */
@@ -253,7 +255,7 @@ export const SECURITY_PAIRING: ReadonlyArray<string> = [
  * a reader wants here is: which mode am I in, who chose it, and what changes.
  */
 export const SECURITY_STORAGE: ReadonlyArray<string> = [
-    'Everything above describes the default, and the default is not a suggestion the client can talk the server out of. A fresh relay is set to require end-to-end encrypted storage: a plaintext write is refused with a policy error rather than quietly accepted. Clients read the policy from the server’s own features endpoint before they create a session, so the mode a session is in was agreed before its first message.',
+    'A fresh standalone relay is configured to require end-to-end encrypted storage and refuses plaintext writes. Clients read the relay’s storage policy before creating a Session.',
     // Two corrections against source. (1) "want server-side search" — docs
     // server/encryption.mdx:8 marks indexing/search as FUTURE work, so it cannot be
     // stated as a present reason. (2) "One lets an account choose" is not true of
@@ -261,6 +263,7 @@ export const SECURITY_STORAGE: ReadonlyArray<string> = [
     // storagePolicy === 'optional' && allowAccountOptOut, and the last defaults false.
     'A server operator has two other settings available. One can allow an account to choose, so encrypted and plaintext sessions coexist on the same relay; it takes both the optional policy and the opt-out allowance, and the allowance is off unless the operator turns it on. The other requires plaintext, for organisations that manage encryption at the infrastructure layer and need the server able to read and process session content. That last one is a real trade and it is worth saying without softening: on a plaintext session the server can read the transcript. That is the point of the setting.',
     'The mode is fixed per session at creation, so one session is never half of each, and changing an account’s mode changes what happens to new sessions rather than reaching back into old ones. Nothing is retroactively decrypted, and nothing is retroactively encrypted either.',
+    'Messages added to an existing Session after an ordinary upgrade use that Session’s existing key. Copies of a key sealed with X25519 alone keep that protection.',
 ];
 
 /**

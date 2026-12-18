@@ -127,9 +127,9 @@
   },
   "/security": {
     "title": "Crittografia end-to-end in Happier: cosa vede il relay",
-    "description": "Il contenuto è sigillato sul dispositivo che lo ha scritto. Le chiavi, le colonne che un relay legge ancora, e cosa cambia con l’archiviazione in chiaro.",
-    "ogTitle": "Crittografia end-to-end, con le chiavi sui tuoi dispositivi",
-    "ogDescription": "La tua sessione è crittografata con una chiave per sessione sul dispositivo che l’ha creata, e al relay arriva una copia sigillata che non ha nulla per aprirla. Ecco cosa può ancora vedere — detto per nome, non glissato.",
+    "description": "Gli account crittografati proteggono end-to-end i contenuti supportati delle sessioni. Il tuo Home può leggere i contenuti archiviati in chiaro.",
+    "ogTitle": "Crittografia end-to-end in Happier",
+    "ogDescription": "Happier protegge con crittografia end-to-end i contenuti supportati delle sessioni degli account crittografati. Il tuo Home può leggere i contenuti archiviati in chiaro.",
     "ogImageAlt": "Il wordmark Happier sopra le parole: Un solo client per ogni agente di coding AI."
   },
   "/enterprise": {

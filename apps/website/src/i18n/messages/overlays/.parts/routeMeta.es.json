@@ -127,9 +127,9 @@
   },
   "/security": {
     "title": "Cifrado de extremo a extremo en Happier: qué ve el relay",
-    "description": "El contenido de la sesión se sella en el dispositivo que lo escribió. Las claves, las columnas que el relay aún puede leer y qué cambia sin cifrado.",
-    "ogTitle": "Cifrado de extremo a extremo, con las claves en tus propios dispositivos",
-    "ogDescription": "Tu sesión se cifra con una clave por sesión en el dispositivo que la creó, y al relay se le entrega una copia sellada que no tiene con qué abrir. Esto es lo que sí puede ver, nombrado y no maquillado.",
+    "description": "Las cuentas cifradas protegen de extremo a extremo el contenido compatible de las sesiones. Tu Home puede leer el contenido guardado en texto claro.",
+    "ogTitle": "Cifrado de extremo a extremo en Happier",
+    "ogDescription": "Happier cifra de extremo a extremo el contenido compatible de las sesiones de cuentas cifradas. Tu Home puede leer el contenido guardado en texto claro.",
     "ogImageAlt": "El logotipo de Happier sobre las palabras: Un cliente para cada agente de programación con IA."
   },
   "/enterprise": {

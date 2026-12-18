@@ -127,9 +127,9 @@
   },
   "/security": {
     "title": "Xifratge d’extrem a extrem a Happier: què veu el relay",
-    "description": "El contingut de la sessió se segella al dispositiu que l’ha escrit. Les claus, les columnes que un relay encara pot llegir i què canvia sense xifratge.",
-    "ogTitle": "Xifratge d’extrem a extrem, amb les claus als teus propis dispositius",
-    "ogDescription": "La teva sessió es xifra amb una clau per sessió al dispositiu que l’ha creat, i el relay rep una còpia segellada que no pot obrir. Això és el que encara pot veure, anomenat i no dissimulat.",
+    "description": "Els comptes xifrats protegeixen d’extrem a extrem el contingut compatible de les sessions. El teu Home pot llegir el contingut desat en text clar.",
+    "ogTitle": "Xifratge d’extrem a extrem a Happier",
+    "ogDescription": "Happier xifra d’extrem a extrem el contingut compatible de les sessions dels comptes xifrats. El teu Home pot llegir el contingut desat en text clar.",
     "ogImageAlt": "El logotip de Happier sobre les paraules: Un sol client per a tots els agents de programació amb IA."
   },
   "/enterprise": {

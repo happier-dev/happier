@@ -87,10 +87,10 @@ recovery key. If someone recorded an older 0.2 device-link or terminal sign-in
 that carried that key and later breaks the exchange, they can recover the recovery
 key and derive the new keys too.
 
-Previously encrypted sessions and credentials already issued keep their original
-protection. Anyone who kept a copy of an old content key can still open data
-encrypted with it. Existing sign-in tokens follow the usual expiry and revocation
-rules.
+Messages added to an existing Session after an ordinary upgrade use that Session's
+existing key. Copies of a key sealed with X25519 alone keep that protection. Anyone
+who kept a copy of an old content key can still open data encrypted with it.
+Existing sign-in tokens follow the usual expiry and revocation rules.
 
 Replacing your recovery key gives new writes fresh keys and keeps your history
 readable. Devices and terminals need to sign in again with the new key. They can
@@ -213,6 +213,10 @@ For encrypted sessions that use a separate session key, sharing gives each
 authorized person a protected copy of that key. The transcript remains encrypted
 once. Receiving a session key does not give someone the owner's account recovery
 secret or access to other sessions.
+
+A Machine that runs your Session can read what you send it for that work. If your
+device cannot independently verify a shared Machine's key, its identity comes from
+your Home. A compromised Home could substitute that key.
 
 Removing someone's access stops further authorized retrieval from Happier. It
 cannot erase keys or content they already received. A retained key can still open

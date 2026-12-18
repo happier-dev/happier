@@ -127,9 +127,9 @@
   },
   "/security": {
     "title": "Ende-zu-Ende-Verschlüsselung – was das Relay sieht",
-    "description": "Session-Inhalte werden auf dem Gerät versiegelt, das sie geschrieben hat. Die Schlüssel, die noch lesbaren Spalten und was Klartext-Storage ändert.",
-    "ogTitle": "Ende-zu-Ende-Verschlüsselung, mit den Schlüsseln auf deinen eigenen Geräten",
-    "ogDescription": "Deine Session wird auf dem Gerät, das sie erzeugt hat, unter einem eigenen Session-Schlüssel verschlüsselt, und das Relay bekommt eine versiegelte Kopie, die es nicht öffnen kann. Was es dennoch sieht, steht hier – benannt, nicht beschönigt.",
+    "description": "Verschlüsselte Konten schützen unterstützte Session-Inhalte Ende zu Ende. Dein Home kann im Klartext gespeicherte Inhalte lesen.",
+    "ogTitle": "Ende-zu-Ende-Verschlüsselung in Happier",
+    "ogDescription": "Happier verschlüsselt unterstützte Session-Inhalte bei verschlüsselten Konten Ende zu Ende. Dein Home kann im Klartext gespeicherte Inhalte lesen.",
     "ogImageAlt": "Der Happier-Schriftzug über den Worten: Ein Client für jeden KI-Coding-Agent."
   },
   "/enterprise": {

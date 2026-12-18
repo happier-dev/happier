@@ -1385,8 +1385,8 @@ export default {
           text: 'Encrypted Session sharing stays locked until recipient envelopes are ready, never silently downgrading to plaintext.',
         },
         {
-          title: 'Post-quantum by default',
-          text: 'End-to-end encryption uses a hybrid post-quantum key exchange (X25519 with ML-KEM-768) and post-quantum signatures (ML-DSA-65), while Home admins still hold no session keys.',
+          title: 'Protected Session content',
+          text: 'On encrypted Accounts, Happier encrypts supported Session content end to end. A Home admin role alone does not grant access to it.',
         },
       ],
     },

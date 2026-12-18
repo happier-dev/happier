@@ -127,9 +127,9 @@
   },
   "/security": {
     "title": "Chiffrement de bout en bout — ce que voit le relay",
-    "description": "Le contenu des sessions est scellé sur l’appareil qui l’a écrit. Les clés, les colonnes qu’un relay peut encore lire, et l’effet d’un stockage en clair.",
-    "ogTitle": "Chiffrement de bout en bout, les clés sur tes appareils",
-    "ogDescription": "Ta session est chiffrée sous une clé propre à la session, sur l’appareil qui l’a créée, et le relay reçoit une copie scellée qu’il n’a rien pour ouvrir. Voici ce qu’il voit encore, nommé sans détour.",
+    "description": "Les comptes chiffrés protègent de bout en bout le contenu pris en charge des sessions. Ton Home peut lire le contenu stocké en clair.",
+    "ogTitle": "Chiffrement de bout en bout dans Happier",
+    "ogDescription": "Happier chiffre de bout en bout le contenu pris en charge des sessions sur les comptes chiffrés. Ton Home peut lire le contenu stocké en clair.",
     "ogImageAlt": "Le logo Happier au-dessus des mots : un seul client pour tous les agents de code IA."
   },
   "/enterprise": {

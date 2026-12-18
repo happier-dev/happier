@@ -491,10 +491,10 @@ const ENTERPRISE: Route = {
     path: '/enterprise',
     title: 'Happier for companies: your team and its agents together',
     description:
-        'Your team and its agents in one workspace for code, design, marketing and deploys. SSO, directory sync, post-quantum encryption, cloud or self-hosted.',
+        'Use SSO and directory sync with Happier Cloud or your own Home. Encrypted Accounts protect supported Session content end to end.',
     ogTitle: 'One workspace for your team and its agents',
     ogDescription:
-        'Share live sessions and machines, sign in with your identity provider and broker model keys. End-to-end encrypted, post-quantum by default, hosted by us or by you.',
+        'Share live Sessions and Machines and sign in with your identity provider. Encrypted Accounts protect supported Session content end to end.',
     ogImage: '/images/og.png',
     ogImageAlt: 'The Happier wordmark over the words: One client for every AI coding agent.',
     jsonLd: [
@@ -543,10 +543,10 @@ const SECURITY: Route = {
     path: '/security',
     title: 'End-to-end encryption in Happier — what the relay sees',
     description:
-        'End-to-end encrypted and post-quantum by default, with keys made on your devices. What a relay can still read, and what a plaintext policy changes.',
-    ogTitle: 'End-to-end encrypted, post-quantum by default',
+        'See how encrypted Accounts protect Session content end to end, what the relay can read, and what changes when your Home stores content in plaintext.',
+    ogTitle: 'End-to-end encryption in Happier',
     ogDescription:
-        'Your session is encrypted under a per-session key on the device that made it, and the relay is handed a sealed copy it has nothing to open. Here is what it can still see — named, not glossed.',
+        'Happier encrypts supported Session content end to end on encrypted Accounts. Learn how keys are shared and which data the relay can read.',
     ogImage: '/images/og.png',
     ogImageAlt: 'The Happier wordmark over the words: One client for every AI coding agent.',
     jsonLd: [
@@ -569,7 +569,7 @@ const SECURITY: Route = {
             '@context': 'https://schema.org',
             '@type': 'ItemList',
             '@id': `${SITE}/security#relay-visibility`,
-            name: 'What a Happier relay holds, and what it does not',
+            name: 'Examples of what a Happier relay can read during encrypted Session sync',
             numberOfItems: SECURITY_VISIBLE.length + SECURITY_INVISIBLE.length,
             itemListElement: [
                 ...SECURITY_VISIBLE.map((item) => ({ item, holds: true })),
@@ -577,7 +577,7 @@ const SECURITY: Route = {
             ].map((entry, index) => ({
                 '@type': 'ListItem',
                 position: index + 1,
-                name: `${entry.holds ? 'Holds' : 'Does not hold'}: ${entry.item.title}`,
+                name: `${entry.holds ? 'Visible to the relay' : 'Protected in encrypted sync'}: ${entry.item.title}`,
                 description: entry.item.body,
             })),
         },

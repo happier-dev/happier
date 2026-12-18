@@ -187,7 +187,7 @@ const NEW_FEATURES: FeatureMeta[] = [
         slug: 'teams',
         title: 'Teams & sharing — sessions, machines & keys | Happier',
         description:
-            'Share live coding sessions, machines, and scoped credentials with teammates under end-to-end encryption and role-scoped access controls.',
+            'Share live Sessions, Machines, and scoped credentials with your team. Encrypted Accounts protect supported Session content end to end.',
         ogTitle: 'Share sessions, machines and credentials without sharing keys',
         ogDescription:
             'Collaborate across your team with E2EE sharing, role-scoped access, and clear audit trails.',

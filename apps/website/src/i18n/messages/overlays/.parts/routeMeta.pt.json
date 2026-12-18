@@ -127,9 +127,9 @@
   },
   "/security": {
     "title": "Encriptação ponta a ponta no Happier — o que o relay vê",
-    "description": "O conteúdo da sessão é selado no dispositivo que o escreveu. As chaves, as colunas que um relay ainda lê, e o que muda com armazenamento em texto simples.",
-    "ogTitle": "Encriptação de ponta a ponta, com as chaves nos seus próprios dispositivos",
-    "ogDescription": "A sua sessão é encriptada com uma chave por sessão no dispositivo que a criou, e o relay recebe uma cópia selada que não tem como abrir. Aqui está o que ele ainda vê — nomeado, não disfarçado.",
+    "description": "As contas encriptadas protegem de ponta a ponta o conteúdo compatível das sessões. O teu Home pode ler conteúdo guardado em texto simples.",
+    "ogTitle": "Encriptação de ponta a ponta no Happier",
+    "ogDescription": "O Happier encripta de ponta a ponta o conteúdo compatível das sessões das contas encriptadas. O teu Home pode ler conteúdo guardado em texto simples.",
     "ogImageAlt": "A marca nominativa do Happier sobre as palavras: Um cliente para todos os agentes de programação com IA."
   },
   "/enterprise": {

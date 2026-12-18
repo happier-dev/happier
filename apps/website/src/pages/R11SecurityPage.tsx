@@ -396,12 +396,11 @@ export function R11SecurityPage() {
                     <div className="wrap">
                         <div className="ed-head" data-quiet="">
                             <p className="ed-eyebrow">POST-QUANTUM</p>
-                            <h2 id="sec-pq-h">Post-quantum, in plain terms</h2>
+                            <h2 id="sec-pq-h">Post-quantum protections in 0.3 preview</h2>
                             <p className="ed-lede">
-                                Traffic recorded today could be opened later by a large enough quantum computer. Your own sessions are locked
-                                with symmetric keys made from your account's secret key, which a quantum computer does not break. When you share
-                                a session, its key is sealed for each person with a classical lock and a post-quantum lock at once, and a
-                                recording stays closed unless both are broken.
+                                Happier 0.3 preview introduces new ways to protect Session keys. In the new own-Account format, your devices
+                                protect the keys to your Sessions with symmetric keys derived from your Account’s secret key. A hybrid wrap
+                                for a verified, eligible recipient combines X25519 and ML-KEM-768.
                             </p>
                         </div>
 
@@ -425,18 +424,17 @@ export function R11SecurityPage() {
                                     </div>
                                 </div>
                             </div>
-                            <figcaption>Your devices open your own sessions with your account's key. Each teammate you share with gets their own sealed copy.</figcaption>
+                            <figcaption>A hybrid wrap protects a copy of the Session key for an eligible recipient.</figcaption>
                         </figure>
 
                         <ul className="ed-bn" style={{ '--bn-cols': 3 } as CSSProperties} data-quiet="">
                             <li className="ed-bn__item">
                                 <div className="ed-bn__head">
                                     <canvas data-dot-icon="lock" data-size={22} aria-hidden="true" />
-                                    <h3>Two locks on every shared key</h3>
+                                    <h3>Two protections in a hybrid wrap</h3>
                                 </div>
                                 <p>
-                                    The classical and post-quantum key exchanges run together. A weakness found in either one alone does not
-                                    open the key.
+                                    X-Wing combines a classical key exchange with a post-quantum one when the recipient is verified and eligible.
                                 </p>
                             </li>
                             <li className="ed-bn__item">
@@ -445,35 +443,32 @@ export function R11SecurityPage() {
                                     <h3>Signed on your devices</h3>
                                 </div>
                                 <p>
-                                    Signing in, and every computer you approve from a device with your secret key, is proved with post-quantum
-                                    signatures made from keys only your devices hold.
+                                    Enrolled Accounts can use ML-DSA-65 for Account proofs. Other sign-in methods and network connections use
+                                    their own protections.
                                 </p>
                             </li>
                             <li className="ed-bn__item">
                                 <div className="ed-bn__head">
                                     <canvas data-dot-icon="cloud" data-size={22} aria-hidden="true" />
-                                    <h3>On by default</h3>
+                                    <h3>Existing Session keys</h3>
                                 </div>
                                 <p>
-                                    Every new session in an encrypted account is sealed this way, on Happier Cloud and on a Home you run
-                                    yourself.
+                                    See the <a href="#architecture">storage policy</a> for what ordinary upgrades mean for existing Session keys
+                                    and earlier key wraps.
                                 </p>
                             </li>
                         </ul>
 
                         <div className="sec-pq-notes" data-quiet="">
                             <p>
-                                <b>Under the hood.</b> <span className="sec-pq-nb">AES-256-GCM</span> for session content,{' '}
-                                <span className="sec-pq-nb">X-Wing</span> (X25519 with <span className="sec-pq-nb">ML-KEM-768</span>) for
-                                key exchange, <span className="sec-pq-nb">ML-DSA-65</span> for signatures.{' '}
+                                <b>Under the hood.</b> <span className="sec-pq-nb">AES-256-GCM</span> for content encrypted with a separate Session key.{' '}
                                 <a className="ed-quiet" href={`${GITHUB_REPO_URL}/tree/main/packages/protocol/src/crypto`} target="_blank" rel="noreferrer">
                                     Read the code →
                                 </a>
                             </p>
                             <p>
-                                <b>Where it stops.</b> The computer that runs your agent works on your session in the clear. Happier Voice
-                                and Always-On inbound payloads are processed in transit. Data from before 0.3 keeps the protection it was
-                                created with.
+                                <b>Who can read the content.</b> The computer that runs your agent can read what you send it for that work.
+                                Hosted services you turn on can process the data they receive, including Happier Voice and Always-On inbound payloads.
                             </p>
                         </div>
                     </div>
@@ -485,7 +480,7 @@ export function R11SecurityPage() {
                             <p className="ed-eyebrow">CRYPTOGRAPHY &amp; ARCHITECTURE</p>
                             <h2 id="sec-arch-h">Keys, pairing, storage policy, and verifiable source.</h2>
                             <p className="ed-lede">
-                                Every mechanism below traces directly to shipped source code in the public repository.
+                                The public repository contains the source for the storage and pairing mechanisms below.
                             </p>
                         </div>
 
@@ -574,13 +569,10 @@ export function R11SecurityPage() {
                                 </summary>
                                 <div className="ed-qa__a">
                                     <p>
-                                        Account keys derive from a device-generated root secret through an HMAC-SHA-512 key tree with labelled
-                                        child steps (separate content and account-signing branches, and separate keys per stored blob kind).
-                                        Session content is encrypted with AES-256-GCM using a 32-byte random per-session data key and a fresh
-                                        12-byte nonce per message. Your own devices unwrap a session data key with a symmetric key derived from the
-                                        root secret. A data key shared with someone else is sealed for them with a hybrid post-quantum key exchange
-                                        (X-Wing: X25519 with ML-KEM-768). Account proofs are signed with ML-DSA-65, and account-scoped blobs use
-                                        XSalsa20-Poly1305. Older sessions sealed with X25519 alone stay readable.
+                                        Encrypted Accounts derive keys from a device-generated root secret through an HMAC-SHA-512 key tree.
+                                        Sessions with a separate Session key use AES-256-GCM with a 32-byte random key and a fresh nonce per
+                                        message. The 0.3 preview introduces symmetric own-Account key wrapping, X-Wing for verified, eligible
+                                        recipients, and ML-DSA-65 for proofs from enrolled Accounts.
                                     </p>
                                 </div>
                             </details>

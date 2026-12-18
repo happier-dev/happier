@@ -127,9 +127,9 @@
   },
   "/security": {
     "title": "Szyfrowanie end-to-end w Happier — co widzi relay",
-    "description": "Treść sesji jest pieczętowana na urządzeniu, które ją zapisało. Klucze, kolumny, które relay wciąż odczyta, i co zmienia polityka jawnego tekstu.",
-    "ogTitle": "Szyfrowanie end-to-end, z kluczami na twoich własnych urządzeniach",
-    "ogDescription": "Twoja sesja jest szyfrowana kluczem sesji na urządzeniu, które ją stworzyło, a relay dostaje zapieczętowaną kopię, której nie ma czym otworzyć. Oto, co wciąż widzi — nazwane, nie zbyte.",
+    "description": "Szyfrowane konta chronią obsługiwaną zawartość sesji szyfrowaniem end-to-end. Twój Home może odczytać treści zapisane jawnym tekstem.",
+    "ogTitle": "Szyfrowanie end-to-end w Happier",
+    "ogDescription": "Happier szyfruje end-to-end obsługiwaną zawartość sesji na szyfrowanych kontach. Twój Home może odczytać treści zapisane jawnym tekstem.",
     "ogImageAlt": "Logotyp Happier nad słowami: Jeden klient do każdego agenta kodującego."
   },
   "/enterprise": {
