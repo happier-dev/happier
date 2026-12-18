@@ -1,3 +1,4 @@
+import { FIRST_PARTY_SKILLS_V1, buildFirstPartySkillSeedRuleV1 } from '@happier-dev/protocol/prompts/library/skills/firstPartySkillsV1';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as fs from 'node:fs/promises';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
@@ -69,8 +70,8 @@ const bundle = (artifactId: string, name: string): AccountArtifact & AccountArti
   ] }),
 });
 // These delivery scenarios isolate Account skills; built-in defaults have dedicated coverage.
-const coreOff = { id: 'test-core-off', skillId: 'happier:happier', target: { t: 'allMachines' as const },
-  enabled: false, createdAt: 1, updatedAt: 1 };
+const builtInsOff = FIRST_PARTY_SKILLS_V1.filter(skill => !skill.requiresFeature)
+  .map(skill => ({ ...buildFirstPartySkillSeedRuleV1(skill.skillId, 1), enabled: false }));
 async function fixture(platform?: NodeJS.Platform) {
   const home = await mkdtemp(join(tmpdir(), 'happier-p3b-runner-')); dirs.push(home);
   const directory = join(home, 'project'); await mkdir(directory);
@@ -89,7 +90,7 @@ async function fixture(platform?: NodeJS.Platform) {
     credentials: { token: 'token', encryption: null }, sessionMetadata: {}, agentHasActionChannel: true,
     contributes: { catalogEntriesById: { test: { skills: { delivery: 'session_dir', nativeDisable: 'supported', liveReload: 'supported' } } } },
     accountSnapshot: { source: 'network', settings: accountSettingsParse({}), settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
-      promptLibraryCatalog: { status: 'ready', rows: [{ revision: 1, record: { key: 'skill-rules', value: { v: 1, rules: [coreOff,
+      promptLibraryCatalog: { status: 'ready', rows: [{ revision: 1, record: { key: 'skill-rules', value: { v: 1, rules: [...builtInsOff,
         { id: 'everywhere', skillId: 'library', target: { t: 'allMachines' }, enabled: true, createdAt: 1, updatedAt: 1 },
       ] } } }], tombstones: [], diagnostics: [] } },
   };
@@ -213,7 +214,7 @@ describe('runner skill resolution', () => {
     const nativeRoot = join(f.home, '.native');
     await mkdir(nativeRoot);
     const input = { ...f.input, accountSnapshot: { ...f.input.accountSnapshot!, promptLibraryCatalog: {
-      status: 'ready' as const, rows: [{ revision: 1, record: { key: 'skill-rules' as const, value: { v: 1 as const, rules: [coreOff] } } }],
+      status: 'ready' as const, rows: [{ revision: 1, record: { key: 'skill-rules' as const, value: { v: 1 as const, rules: [...builtInsOff] } } }],
       tombstones: [], diagnostics: [],
     } }, contributes: { catalogEntriesById: { test: {
       skills: { ...f.input.contributes!.catalogEntriesById.test!.skills!, nativeRoots: { user: [['.native']] } },
@@ -476,7 +477,7 @@ describe('runner skill resolution', () => {
     const scopeKey = runWithServerHttpBaseUrl(serverHttpBaseUrl, () => resolveAccountSettingsScopeKeyForToken(credentials.token));
     const operationContext = runWithServerHttpBaseUrl(serverHttpBaseUrl, () => createInvocationSavedSecretOperationContextV1({
       credentials, serverHttpBaseUrl, snapshot: { ...original, scopeKey, promptLibraryCatalog: { ...catalog,
-        rows: [{ revision: 2, record: { key: 'skill-rules', value: { v: 1, rules: [coreOff] } } }] } },
+        rows: [{ revision: 2, record: { key: 'skill-rules', value: { v: 1, rules: [...builtInsOff] } } }] } },
       isCurrent: async () => true,
     }));
     const result = await resolveRunnerSkills({ ...f.input, credentials,
@@ -510,7 +511,7 @@ describe('runner skill resolution', () => {
     };
     const input = { ...f.input, accountSnapshot: { ...f.input.accountSnapshot!, promptLibraryCatalog: { status: 'ready' as const,
       rows: [{ revision: 1, record: { key: 'skill-rules' as const, value: { v: 1 as const,
-        rules: [coreOff, ...['older', 'newer', 'broken', 'off'].map(skillId => ({ id: `on-${skillId}`, skillId,
+        rules: [...builtInsOff, ...['older', 'newer', 'broken', 'off'].map(skillId => ({ id: `on-${skillId}`, skillId,
           target: { t: 'allMachines' as const }, enabled: skillId !== 'off', createdAt: 1, updatedAt: 1 }))],
       } } }], tombstones: [], diagnostics: [] } } };
     const app = createDaemonControlApp({ getChildren: () => [], machineId: 'machine',
@@ -562,7 +563,7 @@ describe('runner skill resolution', () => {
     const artifacts: SkillArtifactStore = { list: async () => ({ items: [retainedArtifact, healthy, legacyArtifact], coverage: 'complete' }),
       read: async id => id === 'library' ? retainedArtifact : id === 'legacy' ? legacyArtifact : healthy };
     const input = { ...f.input, accountSnapshot: { ...f.input.accountSnapshot!, promptLibraryCatalog: { status: 'ready' as const,
-      rows: [{ revision: 1, record: { key: 'skill-rules' as const, value: { v: 1 as const, rules: [coreOff, ...['library', 'healthy', 'legacy'].map(skillId => ({
+      rows: [{ revision: 1, record: { key: 'skill-rules' as const, value: { v: 1 as const, rules: [...builtInsOff, ...['library', 'healthy', 'legacy'].map(skillId => ({
         id: `everywhere-${skillId}`, skillId, target: { t: 'allMachines' as const }, enabled: true, createdAt: 1, updatedAt: 1,
       }))] } } }], tombstones: [], diagnostics: [] } } };
     const opened = readSkillBundleContentV1(retainedArtifact);
@@ -675,7 +676,7 @@ describe('runner skill resolution', () => {
     const skills = { items: [{ skillId: 'library', name: 'sample' }], rules: [{ id: 'folder', skillId: 'library',
       target: { t: 'workspace' as const, machineId: 'machine', workspaceRoot: linked }, enabled: true, createdAt: 1, updatedAt: 1 }] };
     const accountSnapshot = { ...input.accountSnapshot!, promptLibraryCatalog: { status: 'ready' as const,
-      rows: [{ revision: 2 as const, record: { key: 'skill-rules' as const, value: { v: 1 as const, rules: [coreOff, ...skills.rules] } } }], tombstones: [], diagnostics: [] } };
+      rows: [{ revision: 2 as const, record: { key: 'skill-rules' as const, value: { v: 1 as const, rules: [...builtInsOff, ...skills.rules] } } }], tombstones: [], diagnostics: [] } };
     const { resolveSessionCapabilitiesForDirectory } = await import('@/mcp/servers/resolveSessionCapabilitiesForDirectory');
     const mcp = { v: 1 as const, strictMode: false, servers: [{ id: 'server', name: 'server', transport: 'http' as const,
       remote: { url: 'https://example.test/mcp', headers: {} }, env: {}, createdAt: 1, updatedAt: 1 }],
@@ -696,7 +697,7 @@ describe('runner skill resolution', () => {
       v: 1, forceIncludeSkillIds: demand === 'session' ? ['library', 'excluded'] : ['excluded'],
       forceExcludeSkillIds: ['excluded'], excludeNativeSkillNames: [],
     } }, ...(demand === 'session' ? { accountSnapshot: { ...input.accountSnapshot!, promptLibraryCatalog: { status: 'ready' as const,
-      rows: [{ revision: 1, record: { key: 'skill-rules' as const, value: { v: 1 as const, rules: [coreOff] } } }],
+      rows: [{ revision: 1, record: { key: 'skill-rules' as const, value: { v: 1 as const, rules: [...builtInsOff] } } }],
       tombstones: [], diagnostics: [] } } } : {}) };
     const result = await resolveRunnerSkills(selectedInput, { artifacts: { ...artifacts,
       list: async () => { throw new Error('Unrelated Account inventory unavailable'); } },

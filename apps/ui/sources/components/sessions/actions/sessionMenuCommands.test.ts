@@ -5,6 +5,9 @@ import { buildSessionMenuCommands } from './sessionMenuCommands';
 import { SESSION_COPY_ID_MENU_ITEM_ID, SESSION_COPY_PROVIDER_ID_MENU_ITEM_ID } from '@/components/sessions/debug/sessionDebugClipboard';
 
 describe('Session menu commands', () => {
+    const unexpectedDispatch = async (): Promise<never> => { throw new Error('Local menu selection dispatched an Action'); };
+    const invocation = { execute: unexpectedDispatch, executeWithMountedLifetime: unexpectedDispatch };
+
     it('exposes the color picker root and keeps choices inside its presenter', async () => {
         let selected: unknown;
         const commands = buildSessionMenuCommands({ items: [{
@@ -14,7 +17,7 @@ describe('Session menu commands', () => {
         const picker = commands.find(command => command.key === `session.action:${SESSION_ACTION_SET_APPEARANCE_COLOR_ID}`);
         expect(commands.map(command => command.key)).toEqual([`session.action:${SESSION_ACTION_SET_APPEARANCE_COLOR_ID}`]);
         expect(picker).toBeDefined();
-        await picker!.invoke(undefined, { surface: 'ui' }, { execute: async () => ({ ok: true, result: null }) });
+        await picker!.invoke(undefined, { surface: 'ui' }, invocation);
         expect(selected).toEqual({ kind: 'custom' });
     });
     it('exposes registered enabled operations through the existing selection owner', async () => {
@@ -34,7 +37,7 @@ describe('Session menu commands', () => {
             `session.action:${SESSION_ACTION_RENAME_ID}`, `session.action:${SESSION_COPY_ID_MENU_ITEM_ID}`,
         ]);
         expect(commands[1]!.title).toBe('Copy · Session ID');
-        await commands[1]!.invoke(undefined, { surface: 'ui' }, { execute: async () => ({ ok: true, result: null }) });
+        await commands[1]!.invoke(undefined, { surface: 'ui' }, invocation);
         expect(selected).toBe(SESSION_COPY_ID_MENU_ITEM_ID);
     });
 });

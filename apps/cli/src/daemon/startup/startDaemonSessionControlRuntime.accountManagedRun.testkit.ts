@@ -133,7 +133,7 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
   requesterAccountId?: string;
   onEnsureRequesterSettingsCurrent?(): void;
   requesterChanges?: (after: number) => ChangesResponse;
-  sessionSkills?: Parameters<typeof createManagedRunLaunchFixture>[0]['sessionSkills'];
+  sessionSkills?: NonNullable<Parameters<typeof createManagedRunLaunchFixture>[0]>['sessionSkills'];
   /** An E2EE requester Account on another person's Machine; its Settings are withheld from this installation. */
   requesterEncryption?: 'e2ee';
   /** The requester's current Role override row; absent, the prompt-library read refuses. */
