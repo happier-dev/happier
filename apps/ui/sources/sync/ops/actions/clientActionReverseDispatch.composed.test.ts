@@ -1450,6 +1450,177 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
     expect(await caller.execute('ui.current_context.read', {}, context))
       .toEqual({ ok: false, errorCode: 'unavailable', error: 'noClient' });
   });
+  it('routes real phone Side Chat open and Reclaim producers through persisted current-context handles', async () => {
+    const { ClientActionReverseRuntime } = await import('@/components/appShell/runtime/ClientActionReverseRuntime');
+    const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+    const { usePublishCurrentUiContext } = await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
+    const { SideChatHost } = await import('@/components/sessions/sideChat/SideChatHost');
+    const { useSideChat } = await import('@/components/sessions/sideChat/SideChatProvider');
+    const { readSessionOwnerMetadataView } = await import('@/sync/domains/session/readSessionOwnerMetadataView');
+    const { sync } = await import('@/sync/sync');
+    const machine = createMachineFixture({ id: 'current-ui-side-chat-machine', activeAt: Date.now(), storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER });
+    publishMachineActivityForTest([machine]);
+    await act(async () => {
+      storage.setState(state => ({ ...state, profile: { ...state.profile!, id: 'relay-account' },
+        machines: { [machine.id]: machine }, machineListByServerId: {} }));
+    });
+    const socket = clientSockets.slice().reverse().find(candidate => candidate.listeners(SOCKET_RPC_EVENTS.REQUEST).length > 0);
+    if (!socket) throw new Error('Account transport did not install its reverse receiver');
+    socket.id = 'first-window';
+    const target = { serverId, accountId: 'relay-account', sessionId: 'side-chat-route-session' };
+    const firstRecord = { kind: 'studio' as const, id: 'first-record' };
+    const secondRecord = { kind: 'studio' as const, id: 'second-record' };
+    const routeSession = createSessionFixture({ id: target.sessionId, serverId, encryptionMode: 'plain' });
+    const endpoint = `/v2/sessions/${target.sessionId}`;
+    const sessionHttp = createSessionMetadataHttpBoundary(() => ({ [routeSession.id]: routeSession }));
+    async function answerSessionMetadata(method: 'GET' | 'PATCH', input: unknown) {
+      const response = sessionHttp.handle(new URL(endpoint, 'https://relay.test'), {
+        method, ...(method === 'PATCH' ? { body: JSON.stringify(input) } : {}),
+      });
+      if (!response) throw new Error('Missing Session metadata fixture');
+      return { status: response.status, body: await response.json() };
+    }
+    homes.answer(serverId, `GET ${endpoint}`, { select: input => answerSessionMetadata('GET', input) });
+    homes.answer(serverId, `PATCH ${endpoint}`, { select: input => answerSessionMetadata('PATCH', input) });
+    const sessionBatch = createSessionReadBatchHttpBoundary(request => request.path === '/v2/sessions/read-batch' ? undefined
+      : homes.request(request.url, { method: request.method, headers: request.headers, signal: request.signal }));
+    homes.answer(serverId, 'POST /v2/sessions/read-batch', { select: async (body, request) => {
+      const url = new URL(request.url);
+      const response = await sessionBatch.handle({ url, path: url.pathname, home: serverId, accountId: target.accountId,
+        method: 'POST', headers: new Headers(request.init?.headers), signal: request.signal, body });
+      if (!response) throw new Error('Missing Session batch fixture');
+      return { status: response.status, body: await response.json() };
+    } });
+    async function readPersistedRoute() {
+      const hydrated = await sync.ensureSessionVisibleForMessageRoute(target.sessionId, { serverId, forceRefresh: true });
+      expect(hydrated.kind).toBe('available');
+      const session = storage.getState().sessions[target.sessionId];
+      if (!session) throw new Error('Side Chat Session missing after hydration');
+      const route = readSessionOwnerMetadataView(session)?.sideChatUiRouteV1;
+      if (!route) throw new Error('Side Chat route missing from the persisted Session');
+      return route;
+    }
+    const registered = new Set<string>();
+    const emit = vi.spyOn(socket, 'emit').mockImplementation((event, ...args) => {
+      const payload: unknown = args[0];
+      if (payload && typeof payload === 'object' && 'method' in payload && typeof payload.method === 'string') {
+        if (event === SOCKET_RPC_EVENTS.REGISTER) registered.add(payload.method);
+        if (event === SOCKET_RPC_EVENTS.UNREGISTER) registered.delete(payload.method);
+      }
+      return socket;
+    });
+    type RecordRef = Readonly<{ kind: 'studio'; id: string }>;
+    const invoked: string[] = [];
+    let sideChat: ReturnType<typeof useSideChat> = null;
+    function CurrentContextOwner({ record }: Readonly<{ record: RecordRef }>): React.ReactElement {
+      sideChat = useSideChat();
+      const enrichment = React.useMemo(() => ({ recordRef: record, commands: [{ title: `Choose ${record.id}`, command: {
+        kind: 'hostLocal' as const,
+        invoke: () => { invoked.push(record.id); return { ok: true as const }; },
+      } }] }), [record]);
+      usePublishCurrentUiContext(enrichment);
+      return React.createElement(ClientActionReverseRuntime, { sideChatOnly: true });
+    }
+    const renderHost = (record: RecordRef) => renderMountedCurrentUiContext(React.createElement(SideChatHost, { enabled: true },
+      React.createElement(CurrentContextOwner, { record })));
+    const reverse = createClientActionReverseDispatcher(() => ({
+      hasConnectedClientRpcHandler: method => method === RPC_METHODS.UI_ACTION_EXECUTE
+        || registered.has(`${machine.id}:${method}`),
+      callConnectedClientRpc: async (method, payload, options) => {
+        if (!registered.has(`${machine.id}:${method}`) || (options.answeringClient?.clientId !== undefined
+          && options.answeringClient?.clientId !== socket.id)) return { ok: false, errorCode: 'RPC_CLIENT_NOT_AVAILABLE' };
+        options.onIssued();
+        if (method === RPC_METHODS.UI_ACTION_EXECUTE) return { ok: true, result: { v: 1, execution: {
+          ok: false, errorCode: 'unsupported_action', error: 'current_ui_context_unavailable',
+        } } };
+        const wire = UiActionDispatchRequestV1Schema.parse(JSON.parse(JSON.stringify(payload)));
+        const result = await new Promise<unknown>(resolve => {
+          for (const receive of socket.listeners(SOCKET_RPC_EVENTS.REQUEST)) {
+            receive({ method: `${machine.id}:${method}`, params: wire }, resolve);
+          }
+        });
+        return { ok: true, result };
+      },
+    }));
+    // This is the suite's real protocol Action executor and client reverse-dispatch boundary;
+    // only its external Socket transport remains fixture-controlled.
+    const caller = createActionExecutor({ clientActionExecute: reverse } as unknown as ActionExecutorDeps);
+    const context = { surface: 'agent', authority: 'account_automation', serverId } as const;
+    const readCommandId = async (route: Awaited<ReturnType<typeof readPersistedRoute>>, record: RecordRef) => {
+      const read = await caller.execute('ui.current_context.read', {}, { ...context, sideChatUiRouteV1: route });
+      expect(read).toMatchObject({ ok: true, result: { commands: [{ title: `Choose ${record.id}` }] } });
+      if (!read.ok || !read.result || typeof read.result !== 'object') throw new Error('Current UI context was not returned');
+      const commandId = Reflect.get(read.result, 'commands')?.[0]?.id;
+      if (typeof commandId !== 'string') throw new Error('Current UI context command was not returned');
+      return commandId;
+    };
+    expect(await caller.execute('ui.current_context.read', {}, context))
+      .toEqual({ ok: false, errorCode: 'unavailable', error: 'noClient' });
+    const firstRuntime = await renderHost(firstRecord);
+    let firstUnmounted = false;
+    let secondRuntime: Awaited<ReturnType<typeof renderHost>> | null = null;
+    try {
+      const firstControls = sideChat as NonNullable<ReturnType<typeof useSideChat>> | null;
+      if (!firstControls) throw new Error('First mounted Side Chat Host was unavailable');
+      await act(async () => {
+        await expect(firstControls.open(target, firstRecord)).resolves.toEqual({ status: 'applied' });
+        await vi.dynamicImportSettled();
+      });
+      expect(firstRuntime.findAllHostsByTestId('side-chat-sheet')).toHaveLength(1);
+      const firstRoute = await readPersistedRoute();
+      expect(firstRoute).toEqual({ rendererId: 'first-window', recordPin: firstRecord });
+      const firstCommandId = await readCommandId(firstRoute, firstRecord);
+      await expect(caller.execute('ui.current_context.command.invoke', { commandId: firstCommandId }, {
+        ...context, sideChatUiRouteV1: firstRoute,
+      })).resolves.toMatchObject({ ok: true });
+      expect(invoked).toEqual(['first-record']);
+
+      await firstRuntime.unmount();
+      firstUnmounted = true;
+      socket.id = 'second-window';
+      sideChat = null;
+      secondRuntime = await renderHost(secondRecord);
+      const secondControls = sideChat as NonNullable<ReturnType<typeof useSideChat>> | null;
+      if (!secondControls) throw new Error('Second mounted Side Chat Host was unavailable');
+      await act(async () => {
+        await expect(secondControls.open(target, secondRecord)).resolves.toEqual({ status: 'unavailable', reason: 'route_claim_refused' });
+        await vi.dynamicImportSettled();
+      });
+      expect(secondRuntime.findAllHostsByTestId('side-chat-sheet')).toHaveLength(1);
+      expect(await readPersistedRoute()).toEqual(firstRoute);
+      await expect(caller.execute('ui.current_context.read', {}, { ...context, sideChatUiRouteV1: firstRoute }))
+        .resolves.toMatchObject({ ok: false, errorCode: 'client_not_available' });
+      await expect(caller.execute('ui.current_context.command.invoke', { commandId: firstCommandId }, {
+        ...context, sideChatUiRouteV1: firstRoute,
+      })).resolves.toMatchObject({ ok: false, errorCode: 'client_not_available' });
+
+      const { t } = await import('@/text');
+      const reclaim = secondRuntime.findAll(node => node.props.accessibilityLabel === t('sideChat.reclaim'))
+        .find(node => typeof node.props.onPress === 'function');
+      if (!reclaim) throw new Error('Mounted Side Chat Reclaim control was unavailable');
+      await act(async () => { await reclaim.props.onPress(); });
+      const reclaimed = await readPersistedRoute();
+      expect(reclaimed).toEqual({ rendererId: 'second-window', recordPin: secondRecord });
+      const secondCommandId = await readCommandId(reclaimed, secondRecord);
+      expect(secondCommandId).not.toEqual(firstCommandId);
+      await expect(caller.execute('ui.current_context.command.invoke', { commandId: firstCommandId }, {
+        ...context, sideChatUiRouteV1: reclaimed,
+      })).resolves.toMatchObject({ ok: false });
+      await expect(caller.execute('ui.current_context.command.invoke', { commandId: secondCommandId }, {
+        ...context, sideChatUiRouteV1: reclaimed,
+      })).resolves.toMatchObject({ ok: true });
+      expect(invoked).toEqual(['first-record', 'second-record']);
+      await expect(caller.execute('ui.current_context.read', {}, {
+        ...context, sideChatUiRouteV1: { ...reclaimed, recordPin: firstRecord },
+      })).resolves.toMatchObject({ ok: false, errorCode: 'client_not_available' });
+    } finally {
+      if (secondRuntime) await secondRuntime.unmount();
+      if (!firstUnmounted) await firstRuntime.unmount();
+      emit.mockRestore();
+    }
+    expect(await caller.execute('ui.current_context.read', {}, context))
+      .toEqual({ ok: false, errorCode: 'unavailable', error: 'noClient' });
+  });
   it('routes Work reads to the mounted Session owner instead of another connected client', async () => {
     const { ClientActionReverseRuntime } = await import('@/components/appShell/runtime/ClientActionReverseRuntime');
     const { registerMountedWorkReadOwner } = await import('./mountedWorkReadAction');
