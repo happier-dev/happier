@@ -244,29 +244,33 @@ export function prepareActionCompletionV1(
       ...(executed.failureCause === undefined ? {} : { failureCause: executed.failureCause }),
       ...(noEffectAttempted ? { noRunsLaunched: true as const } : {}) };
   }
-  const output = StrictJsonValueSchema.safeParse(executed.result);
-  if (!output.success) return { kind: 'failed', errorCode: 'invalid_action_output' };
-  if (!declaration) return { kind: 'completed', value: output.data };
+  let output: JsonValue;
+  try {
+    output = projectNativeJsonValueForTransport(executed.result);
+  } catch {
+    return { kind: 'failed', errorCode: 'invalid_action_output' };
+  }
+  if (!declaration) return { kind: 'completed', value: output };
   try {
     if (declaration.awaits === 'workflow_runs') {
-      if (declaration.immediateResultSchema?.safeParse(output.data).success) return { kind: 'completed', value: output.data };
-      const launched = ActionCompletionWorkflowLaunchesSchema.parse(declaration.launched(output.data, context));
-      if (launched.workflows.length > 0) return { kind: 'awaiting', state: { output: output.data, awaitedWorkflows: launched.workflows } };
+      if (declaration.immediateResultSchema?.safeParse(output).success) return { kind: 'completed', value: output };
+      const launched = ActionCompletionWorkflowLaunchesSchema.parse(declaration.launched(output, context));
+      if (launched.workflows.length > 0) return { kind: 'awaiting', state: { output: output, awaitedWorkflows: launched.workflows } };
       if (!declaration.executionRuns) return { kind: 'outcome_uncertain', errorCode: 'outcome_uncertain' };
       declaration = declaration.executionRuns;
     }
     if (declaration.awaits === 'action_operations') {
-      const immediate = declaration.immediateResultSchema?.safeParse(output.data);
-      if (immediate?.success) return { kind: 'completed', value: output.data };
-      const launched = ActionCompletionOperationLaunchesSchema.parse(declaration.launched(output.data, context));
-      return { kind: 'awaiting', state: { output: output.data, awaitedOperations: launched.operations } };
+      const immediate = declaration.immediateResultSchema?.safeParse(output);
+      if (immediate?.success) return { kind: 'completed', value: output };
+      const launched = ActionCompletionOperationLaunchesSchema.parse(declaration.launched(output, context));
+      return { kind: 'awaiting', state: { output: output, awaitedOperations: launched.operations } };
     }
-    const launched = ActionCompletionLaunchesSchema.parse(declaration.launched(output.data));
+    const launched = ActionCompletionLaunchesSchema.parse(declaration.launched(output));
     if (launched.runs.length === 0) {
       const firstFailed = launched.failed[0];
-      const rawFailedItem = firstFailed && output.data && typeof output.data === 'object' && !Array.isArray(output.data)
-        && Array.isArray((output.data as Readonly<Record<string, unknown>>).results)
-        ? (output.data as Readonly<{ results: readonly unknown[] }>).results.find(
+      const rawFailedItem = firstFailed && output && typeof output === 'object' && !Array.isArray(output)
+        && Array.isArray((output as Readonly<Record<string, unknown>>).results)
+        ? (output as Readonly<{ results: readonly unknown[] }>).results.find(
             (item) => item && typeof item === 'object' && !Array.isArray(item)
               && (item as Readonly<Record<string, unknown>>).ok === false
               && (item as Readonly<Record<string, unknown>>).key === firstFailed.key,
@@ -290,7 +294,7 @@ export function prepareActionCompletionV1(
       };
     }
     // This fact must be persisted by the caller before invoking the observation phase.
-    return { kind: 'awaiting', state: { output: output.data, awaitedRuns: launched.runs } };
+    return { kind: 'awaiting', state: { output: output, awaitedRuns: launched.runs } };
   } catch {
     // The invoke has already happened: invalid launch correspondence cannot safely be retried.
     return { kind: 'outcome_uncertain', errorCode: 'outcome_uncertain' };
