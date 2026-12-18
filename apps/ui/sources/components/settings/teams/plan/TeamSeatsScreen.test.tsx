@@ -305,6 +305,23 @@ describe('Team › Seats', () => {
     await screen.unmount();
   });
 
+  it('opens the existing paid Team subscription when its Home stops selling seats', async () => {
+    const capabilities = teamCapabilitiesFixture({ viewRoster: true, manageMembers: true, manageOwners: true });
+    const serverId = await home(capabilities, false);
+    harness.answer(serverId, '/v1/teams/get', { body: { ...teamSummaryFixture({ capabilities }), hasPaidSeats: true } });
+    harness.answer(serverId, SEATS_PATH, { body: seats({ monthlyPrice: null, checkoutAvailable: false, billingActions }) });
+    const screen = await renderScreen(<TeamSeatsScreen serverId={serverId} teamId="team-1" />);
+    try {
+      await vi.waitFor(() => expect(ids(screen).some(id => id === 'team-billing-portal' || id === 'team-seats-unavailable')).toBe(true));
+      expect(ids(screen)).toContain('team-billing-portal');
+      expect(ids(screen)).toContain('team-billing-cancel');
+      expect(ids(screen)).not.toContain('team-seats-checkout');
+      expect(harness.requestsFor(SEATS_PATH)).toHaveLength(1);
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it('keeps the last bill beside one stale notice when a refresh fails, and converges on retry', async () => {
     const serverId = await home({ viewRoster: true, manageMembers: true, manageOwners: true });
     harness.answer(serverId, SEATS_PATH, { body: seats() });

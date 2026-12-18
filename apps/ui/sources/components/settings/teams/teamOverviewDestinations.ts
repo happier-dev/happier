@@ -1,17 +1,20 @@
-import type { TeamCapabilitiesV1 } from '@happier-dev/protocol/teams';
+import type { TeamCapabilitiesV1, TeamSummaryV1 } from '@happier-dev/protocol/teams';
 
 import { useFeatureDecisions } from '@/hooks/server/useFeatureDecision';
 
 const TEAM_OVERVIEW_PLAN_FEATURES = ['plans', 'plans.paid'] as const;
 
-export function useTeamOverviewDestinations(serverId: string, capabilities: TeamCapabilitiesV1) {
+export function useTeamOverviewDestinations(serverId: string, team: Pick<TeamSummaryV1, 'capabilities' | 'hasPaidSeats'>) {
     const features = useFeatureDecisions(TEAM_OVERVIEW_PLAN_FEATURES, { scopeKind: 'spawn', serverId });
     const plansState = features.plans?.state;
+    const paidPlansState = features['plans.paid']?.state;
     return {
         plansState,
-        destinations: resolveTeamOverviewDestinationIds(capabilities, {
+        paidPlansState,
+        destinations: resolveTeamOverviewDestinationIds(team.capabilities, {
             plans: plansState === 'enabled',
-            paidPlans: features['plans.paid']?.state === 'enabled',
+            paidPlans: paidPlansState === 'enabled',
+            hasPaidSeats: team.hasPaidSeats === true,
         }),
     };
 }
@@ -40,16 +43,16 @@ export type TeamOverviewDestinationId =
  * Invitations, Authentication and Settings remain management destinations:
  * unlike the two rosters, their owners refuse a non-manager outright.
  *
- * Seats use the Home's paid plans feature and the billing owner capability.
+ * Seats remain available to the billing owner of a paid Team after its Home stops selling seats.
  * Usage uses the Home's plans feature and the Team admin capability.
  */
 export function resolveTeamOverviewDestinationIds(
     capabilities: TeamCapabilitiesV1,
-    options: Readonly<{ plans: boolean; paidPlans: boolean }> = { plans: false, paidPlans: false },
+    options: Readonly<{ plans: boolean; paidPlans: boolean; hasPaidSeats?: boolean }> = { plans: false, paidPlans: false },
 ): readonly TeamOverviewDestinationId[] {
     const rows: TeamOverviewDestinationId[] = [];
     if (capabilities.viewRoster) rows.push('members');
-    if (options.paidPlans && capabilities.manageOwners) rows.push('seats');
+    if (options.plans && (options.paidPlans || options.hasPaidSeats) && capabilities.manageOwners) rows.push('seats');
     if (options.plans && capabilities.manageMembers) rows.push('usage');
     if (capabilities.viewRoster) rows.push('groups');
     if (capabilities.manageInvitations) rows.push('invitations');

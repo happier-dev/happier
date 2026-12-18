@@ -115,6 +115,8 @@ export const TeamSummaryV1Schema = lazyZodSchema(() => z.strictObject({
   /** Accessible Source hint; omission/null is unknown. */
   hasSetup: z.optional(z.nullable(z.boolean())),
   capabilities: TeamCapabilitiesV1Schema,
+  /** Owner-only hint to service retained seats after new Team checkout is withdrawn. */
+  hasPaidSeats: z.optional(z.literal(true)),
   admission: TeamAdmissionProjectionV1Schema,
   counts: z.nullable(TeamSummaryCountsV1Schema),
   /** Member-readable presentation only. Omission by an older server is unknown, not absent. */

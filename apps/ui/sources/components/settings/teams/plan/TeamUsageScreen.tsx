@@ -47,7 +47,7 @@ function TeamUsageBody(props: Readonly<{ context: TeamSectionContext }>) {
   const { theme } = useUnistyles();
   const pluginTheme = usePluginUiTheme(theme);
   const locale = getPreferredLanguage();
-  const { destinations, plansState } = useTeamOverviewDestinations(context.address.serverId, context.team.capabilities);
+  const { destinations, plansState } = useTeamOverviewDestinations(context.address.serverId, context.team);
   const usageAvailable = destinations.includes('usage');
   const usage = useTeamPlanRead(context, readTeamUsage, usageAvailable);
   const roster = useTeamMembersRoster({

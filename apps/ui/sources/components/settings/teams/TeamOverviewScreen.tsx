@@ -381,7 +381,7 @@ const TeamOverviewBody = React.memo(function TeamOverviewBody(
   const { theme } = useUnistyles();
   const { team, address } = context;
   const capabilities = team.capabilities;
-  const { destinations, plansState } = useTeamOverviewDestinations(address.serverId, capabilities);
+  const { destinations, plansState } = useTeamOverviewDestinations(address.serverId, team);
   const plansEnabled = plansState === 'enabled';
   const locale = getPreferredLanguage();
   // Seats are read by the billing owner and the plan's use by Team admins: the Home answers no one else.

@@ -18911,3 +18911,11 @@ code or typed cause through `kind: 'step_failure'`. The reference resolves
 from existing private progress on recovery. Definitions and snapshots without
 the reference keep their existing shape. Earlier strict development readers
 reject the new arm, so update the authoring and execution readers together.
+
+### Team Seats after sale is withdrawn
+
+The 0.3 Team summary can carry `hasPaidSeats: true` for its billing owner. The
+Home projects the same paid-seat fact it uses for the portal. The App keeps
+Seats reachable while Plans is enabled, even when the Home stops selling seats.
+A summary without the hint uses the paid Plans feature decision. The new field
+ships with its strict Team readers in the unpublished 0.3 direct cut.

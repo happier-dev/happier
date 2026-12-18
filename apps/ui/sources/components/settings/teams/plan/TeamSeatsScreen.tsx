@@ -15,7 +15,6 @@ import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
-import { useFeatureDecision } from '@/hooks/server/useFeatureDecision';
 import { useTeamMembersRoster } from '@/hooks/teams/useTeamMembersRoster';
 import { resolveAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import { readTeamSeats } from '@/sync/ops/teams/teamSeatOperations';
@@ -27,6 +26,7 @@ import { TeamSeatsCheckout } from '../seats/TeamSeatsSection';
 import { teamRoleLabel } from '../teamLabels';
 import { teamReadFailureLabel } from '../teamMutationPresentation';
 import type { TeamSectionContext } from '../teamSectionContext';
+import { useTeamOverviewDestinations } from '../teamOverviewDestinations';
 import { TeamBillingControls } from './TeamBillingControls';
 import {
   seatRequestRoleWords,
@@ -47,8 +47,8 @@ const NO_ROWS: readonly TeamMembershipV1[] = Object.freeze([]);
 function TeamSeatsBody(props: Readonly<{ context: TeamSectionContext; renderHeader: TeamSectionRenderHeader }>) {
   const { context } = props;
   const locale = getPreferredLanguage();
-  const paidPlans = useFeatureDecision('plans.paid', { scopeKind: 'spawn', serverId: context.address.serverId });
-  const billingAvailable = paidPlans?.state === 'enabled';
+  const { destinations, plansState, paidPlansState } = useTeamOverviewDestinations(context.address.serverId, context.team);
+  const billingAvailable = destinations.includes('seats');
   const seats = useTeamPlanRead(context, readTeamSeats, billingAvailable);
   const roster = useTeamMembersRoster({
     scope: context.scope,
@@ -68,11 +68,13 @@ function TeamSeatsBody(props: Readonly<{ context: TeamSectionContext; renderHead
     />
   );
 
-  if (paidPlans?.state === 'disabled' || paidPlans?.state === 'unsupported') {
+  if (!billingAvailable && (plansState === 'disabled' || plansState === 'unsupported'
+      || (plansState === 'enabled' && paidPlansState && paidPlansState !== 'unknown'))) {
     return <>{pageHeader}{props.renderHeader()}<SurfaceStateCard
       testID="team-seats-unavailable"
       kind="unavailable"
-      title={t('homeGovernance.billing.sheets.refused.plansUnavailable')}
+      title={plansState === 'enabled' && paidPlansState === 'enabled'
+        ? t('errors.permissionDenied') : t('homeGovernance.billing.sheets.refused.plansUnavailable')}
     /></>;
   }
   if (!value) {

@@ -7,6 +7,7 @@ import { normalizeTeamAuthenticationPolicyV1, TeamAuthenticationPolicyV1Schema }
 
 import type { HomeGovernanceAuthority } from "@/app/home/governance/homeCapabilities";
 import { projectTeamDirectoryMembershipFact, type DirectoryMembershipProjectionRow } from "./directory/directorySourceProjection";
+import { hasPaidTeamSeats } from "./memberships/teamGrowth";
 import { readStoredTeamPolicyDocument } from './storedPolicyDocument';
 import { projectPublicImageRef } from "@/storage/blob/files";
 import type {
@@ -228,6 +229,7 @@ export function projectTeamSummaryV1(input: Readonly<{
         viewerJoinedAt: input.capabilities.viewTeam ? input.viewerJoinedAt ?? null : null,
         hasSetup: input.capabilities.viewTeam ? input.hasSetup ?? null : null,
         capabilities: input.capabilities,
+        ...(input.teamCapabilities.manageOwners && hasPaidTeamSeats(input.team) ? { hasPaidSeats: true as const } : {}),
         admission: resolveTeamAdmissionProjectionV1(),
         counts: projectTeamSummaryCountsV1({
             counts: input.counts,

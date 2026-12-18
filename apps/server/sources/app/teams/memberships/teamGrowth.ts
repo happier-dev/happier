@@ -20,12 +20,16 @@ export function readHostedTeamOffer(env: NodeJS.ProcessEnv) {
     return offer?.polarProductId ? { ...offer, polarProductId: offer.polarProductId } : null;
 }
 
+export function hasPaidTeamSeats(team: Readonly<{ paidSeats: number }>): boolean {
+    return team.paidSeats > 0;
+}
+
 /** Capacity to admit new memberships ends at lapse. The entitlement owner applies history grace separately. */
 export function hasActiveTeamPlan(
     team: Readonly<{ paidSeats: number; planEndsAt: Date | null }>,
     now: Date,
 ): boolean {
-    return team.paidSeats > 0 && (team.planEndsAt === null || team.planEndsAt > now);
+    return hasPaidTeamSeats(team) && (team.planEndsAt === null || team.planEndsAt > now);
 }
 
 /** Paid resources are available to roles that hold a seat. */

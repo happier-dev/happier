@@ -78,6 +78,29 @@ describe("Team routes (SQLite integration)", () => {
         });
     }
 
+    it("publishes retained paid Seats only to the billing owner in Team detail", async () => {
+        const owner = await account();
+        const member = await account();
+        const team = await db.team.create({ data: { name: "Retained paid seats" } });
+        await db.teamMembership.createMany({ data: [
+            { teamId: team.id, accountId: owner.id, role: "owner" },
+            { teamId: team.id, accountId: member.id, role: "member" },
+        ] });
+        const read = (actorAccountId: string) => post("/v1/teams/get", actorAccountId, { v: 1, teamId: team.id });
+        const free = await read(owner.id);
+        expect(free.statusCode, free.body).toBe(200);
+        expect(free.json()).not.toHaveProperty("hasPaidSeats");
+
+        await db.team.update({ where: { id: team.id }, data: { paidSeats: 3 } });
+        const servicing = await read(owner.id);
+        expect(servicing.statusCode, servicing.body).toBe(200);
+        expect(servicing.json()).toMatchObject({ hasPaidSeats: true });
+
+        const rosterMember = await read(member.id);
+        expect(rosterMember.statusCode, rosterMember.body).toBe(200);
+        expect(rosterMember.json()).not.toHaveProperty("hasPaidSeats");
+    });
+
     it("requires authentication on every Team route", async () => {
         const unauthenticated = await post("/v1/teams/list", null, { v: 1, scope: "member", archived: "active" });
         expect(unauthenticated.statusCode).toBe(401);

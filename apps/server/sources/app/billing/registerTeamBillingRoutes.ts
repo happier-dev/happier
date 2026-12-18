@@ -23,7 +23,7 @@ import {
     type TeamOperationAuthenticationContext,
 } from "@/app/teams/actorContext";
 import { acquireAccountChangePublicationLocksInTx } from "@/app/changes/markAccountChanged";
-import { hasActiveTeamPlan, readHostedTeamOffer } from "@/app/teams/memberships/teamGrowth";
+import { hasActiveTeamPlan, hasPaidTeamSeats, readHostedTeamOffer } from "@/app/teams/memberships/teamGrowth";
 import { createTeamRouteApp } from "@/app/teams/teamRouteApp";
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { readTransactionDatabaseTime } from "@/storage/transactionDatabaseTime";
@@ -234,7 +234,7 @@ export function registerTeamBillingRoutes(
                 ok: true,
                 active: billing.active,
                 cancellationPending,
-                hadPaidSeats: qualified.team.paidSeats > 0,
+                hadPaidSeats: hasPaidTeamSeats(qualified.team),
                 checkoutConfigured: billing.checkoutConfigured,
                 intakeFull: billing.intakeFull,
                 seats: {
