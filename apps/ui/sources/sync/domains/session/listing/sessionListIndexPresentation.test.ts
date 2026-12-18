@@ -4,6 +4,9 @@ import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionLis
 import { createSessionListQueryHomeController, type SessionListQueryHomeState } from './sessionListQueryController';
 import { HappyError } from '@/utils/errors/errors';
 import * as presentationModule from './sessionListIndexPresentation';
+import { resolveSessionListViewEmptyState } from '@/components/sessions/shell/sessionListViewEmptyStateModel';
+import { createSessionListViewFilterDefaults } from '@/components/sessions/shell/search/sessionListViewFilters';
+import { resolveWorkflowRunHomeCoverage } from './sessionListWorkFilter';
 import { upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import { primeServerFeaturesSnapshot, deleteServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
@@ -26,10 +29,7 @@ type QueryPresentationResolver = (input: Readonly<{
         loadingMore: boolean;
         loadMoreFailed: boolean;
     }>;
-    workflowRunUnavailableHomes?: readonly Readonly<{
-        serverId: string;
-        reason: 'not_selected' | 'unsupported';
-    }>[];
+    workflowRunCoverage?: ReturnType<typeof resolveWorkflowRunHomeCoverage>;
     settlingHomeServerId?: string | null;
 }>) => unknown;
 
@@ -140,6 +140,42 @@ describe('resolveSessionListQueryPresentation', () => {
         return resolver?.(input);
     };
 
+    it.each([
+        { scenario: 'empty capable', phase: 'ready', support: true, served: true, expected: 'ready' },
+        { scenario: 'unreachable', phase: 'offline', support: null, served: false, expected: 'partial' },
+        { scenario: 'loading', phase: 'loading', support: null, served: false, expected: 'initial_loading' },
+        { scenario: 'explicitly incapable', phase: 'ready', support: false, served: false, expected: 'partial' },
+    ] as const)('uses only relevant, known Home capability for the update warning ($scenario)', ({ phase, support, served, expected }) => {
+        const home = 'home-a';
+        const filter = createSessionListViewFilterDefaults({ homeServerIds: [home] });
+        const coverage = resolveWorkflowRunHomeCoverage({
+            selectedHomeServerIds: filter.homeServerIds,
+            mountedHomeServerIds: [home, 'unrelated-home'],
+            servedHomeServerId: served ? home : null,
+            supportByServerId: { [home]: support, 'unrelated-home': false },
+            runFactsUnavailable: false,
+        });
+        expect(coverage.coversSelection).toBe(served);
+        const presentation = presentationModule.resolveSessionListQueryPresentation({
+            selectedServerIds: [home],
+            statesByServerId: { [home]: queryState({ phase }) },
+            coverageComplete: phase === 'ready',
+            retainedRowCount: 0,
+            workflowRunWindow: served
+                ? { serverId: home, status: 'loaded', hasMore: false, loadingMore: false, loadMoreFailed: false }
+                : undefined,
+            workflowRunCoverage: coverage,
+        });
+        expect(presentation.kind).toBe(expected);
+        const model = resolveSessionListViewEmptyState({
+            presentation, filters: filter, defaults: filter, visibleSessionCount: 0,
+            viewContext: { kind: 'global' }, includeInactive: true, hasHiddenInactiveSessions: false, libraryTab: 'active',
+        });
+        if (phase === 'offline') expect(model).toMatchObject({ mode: 'empty', action: 'retry' });
+        const updateWarning = model.mode !== 'none' && model.descriptionKey === 'sessionsList.queryHomesNeedUpdateDescription';
+        expect(updateWarning).toBe(support === false);
+    });
+
     it('makes an empty loaded Runs-only window ready without waiting for Sessions', () => {
         expect(resolve({
             selectedServerIds: ['home-a'],
@@ -157,7 +193,7 @@ describe('resolveSessionListQueryPresentation', () => {
             statesByServerId: { 'home-a': queryState({ phase: 'error', failureReason: 'network' }) },
             coverageComplete: false,
             retainedRowCount: 0,
-            workflowRunUnavailableHomes: [{ serverId: 'home-b', reason: 'unsupported' }],
+            workflowRunCoverage: { coversSelection: false, unavailableHomes: [{ serverId: 'home-b', reason: 'unsupported' }] },
         })).toEqual({ kind: 'error', retainedRows: false });
     });
 
@@ -213,7 +249,7 @@ describe('resolveSessionListQueryPresentation', () => {
                 coverageComplete: true,
                 retainedRowCount: 0,
                 sessionsEnabled: false,
-                workflowRunUnavailableHomes: unavailableHomes,
+                workflowRunCoverage: { coversSelection: false, unavailableHomes },
             })).toEqual({ kind: 'partial', unavailableHomes });
             expect(resolve({
                 selectedServerIds: [],
@@ -222,7 +258,7 @@ describe('resolveSessionListQueryPresentation', () => {
                 retainedRowCount: 1,
                 sessionsEnabled: false,
                 workflowRunWindow: { status: 'loaded', hasMore: false, loadingMore: false, loadMoreFailed: false },
-                workflowRunUnavailableHomes: unavailableHomes,
+                workflowRunCoverage: { coversSelection: false, unavailableHomes },
             })).toEqual({ kind: 'partial', unavailableHomes });
         }
     });

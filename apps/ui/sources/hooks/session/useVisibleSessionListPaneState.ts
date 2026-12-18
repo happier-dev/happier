@@ -116,7 +116,7 @@ export function useVisibleSessionListPaneState(
     const { summary: ordinarySummary } = useVisibleSessionListSummaryState(
         storageFilter, options.sessionListSurfaceDataActive !== false && !options.queryOnly,
     );
-    const { visibleSessionListIndex, folderProjection, organizationListViewState, workspaceRefs, organizationProjectionsByServerId, sessionTags, filterResult: localFilterResult, conditionValueCounts, availableKinds, filterMatchedEntityIds, filterAttentionSupplementEntityIds, hasHiddenInactiveSessions, folderFeatureEnabledServerIds, query, workflowRunWindow, workflowRunUnavailableHomes } = useVisibleSessionListViewState(storageFilter, {
+    const { visibleSessionListIndex, folderProjection, organizationListViewState, workspaceRefs, organizationProjectionsByServerId, sessionTags, filterResult: localFilterResult, conditionValueCounts, availableKinds, filterMatchedEntityIds, filterAttentionSupplementEntityIds, hasHiddenInactiveSessions, folderFeatureEnabledServerIds, query, workflowRunWindow, workflowRunCoverage } = useVisibleSessionListViewState(storageFilter, {
         layout: options.layout,
         conditionValueCountRequest: activeCountRequest,
         collapseContextKey: options.collapseContextKey,
@@ -143,7 +143,7 @@ export function useVisibleSessionListPaneState(
         [visibleSessionListIndex],
     );
     const settlingHomeServerId = useSettlingHomeServerId();
-    const queryPresentation = React.useMemo(() => query?.active === true || workflowRunWindow !== undefined || (workflowRunUnavailableHomes?.length ?? 0) > 0
+    const queryPresentation = React.useMemo(() => query?.active === true || workflowRunWindow !== undefined || workflowRunCoverage?.coversSelection === false
         ? resolveSessionListQueryPresentation({
             selectedServerIds: (options.queryHomes ?? []).map((home) => home.serverId),
             statesByServerId: query?.statesByServerId ?? {},
@@ -151,10 +151,10 @@ export function useVisibleSessionListPaneState(
             retainedRowCount: visibleSessionCount,
             sessionsEnabled: options.botsRoster === true || (options.workFilter?.show.includes('sessions') ?? true),
             workflowRunWindow,
-            workflowRunUnavailableHomes,
+            workflowRunCoverage,
             settlingHomeServerId,
         })
-        : undefined, [settlingHomeServerId, options.botsRoster, options.queryHomes, options.workFilter?.show, ordinarySummary.sessionsReady, query, visibleSessionCount, workflowRunWindow, workflowRunUnavailableHomes]);
+        : undefined, [settlingHomeServerId, options.botsRoster, options.queryHomes, options.workFilter?.show, ordinarySummary.sessionsReady, query, visibleSessionCount, workflowRunWindow, workflowRunCoverage]);
     const summary = React.useMemo(() => queryPresentation
         ? {
             sessionsReady: queryPresentation.kind !== 'initial_loading',

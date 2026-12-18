@@ -4,6 +4,7 @@ import type { SessionListStorageFilter } from '@/sync/domains/session/sessionSto
 import { areServerProfileIdentifiersEquivalent, getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import type { SessionListQueryHomeState } from './sessionListQueryController';
+import type { resolveWorkflowRunHomeCoverage } from './sessionListWorkFilter';
 
 import { normalizeTrimmedStringArrayWithSharedEmpty } from './normalizeTrimmedStringArrayWithSharedEmpty';
 import { normalizeTrimmedString } from './normalizeTrimmedString';
@@ -58,10 +59,7 @@ export function resolveSessionListQueryPresentation(input: Readonly<{
     coverageComplete: boolean;
     retainedRowCount: number;
     sessionsEnabled?: boolean;
-    workflowRunUnavailableHomes?: readonly Readonly<{
-        serverId: string;
-        reason: 'not_selected' | 'unsupported';
-    }>[];
+    workflowRunCoverage?: ReturnType<typeof resolveWorkflowRunHomeCoverage>;
     workflowRunWindow?: Readonly<{
         serverId?: string | null;
         status: 'loading' | 'loaded' | 'failed';
@@ -97,10 +95,7 @@ function resolveSettledSessionListQueryPresentation(input: Readonly<{
     coverageComplete: boolean;
     retainedRowCount: number;
     sessionsEnabled?: boolean;
-    workflowRunUnavailableHomes?: readonly Readonly<{
-        serverId: string;
-        reason: 'not_selected' | 'unsupported';
-    }>[];
+    workflowRunCoverage?: ReturnType<typeof resolveWorkflowRunHomeCoverage>;
     workflowRunWindow?: Readonly<{
         serverId?: string | null;
         status: 'loading' | 'loaded' | 'failed';
@@ -131,15 +126,20 @@ function resolveSettledSessionListQueryPresentation(input: Readonly<{
             ? { kind: 'refreshing', retainedRows: true }
             : sessions;
     }
-    if (input.workflowRunUnavailableHomes && input.workflowRunUnavailableHomes.length > 0) {
+    const runCoverage = input.workflowRunCoverage;
+    if (runCoverage && runCoverage.unavailableHomes.length > 0) {
         const unavailableHomes = sessions.kind === 'partial' ? [...sessions.unavailableHomes] : [];
-        for (const home of input.workflowRunUnavailableHomes) {
+        for (const home of runCoverage.unavailableHomes) {
             if (!unavailableHomes.some((entry) => areServerProfileIdentifiersEquivalent(entry.serverId, home.serverId))) unavailableHomes.push(home);
         }
         return { kind: 'partial', unavailableHomes };
     }
     if (window && sessions.kind === 'ready' && (window.hasMore || window.loadingMore)) {
         return { ...sessions, complete: false, hasMore: window.hasMore };
+    }
+    if (runCoverage?.coversSelection === false && sessions.kind === 'ready'
+        && sessions.complete && !sessions.historicalSharesWithheld) {
+        return { kind: 'partial', unavailableHomes: runCoverage.unavailableHomes };
     }
     return sessions;
 }

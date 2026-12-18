@@ -69,7 +69,6 @@ import { useProjectAccountWorkspaceRefs } from '@/sync/domains/workspaces/projec
 import { projectSessionListAcceptedProjects } from '@/sync/domains/session/listing/sessionListProjectProjection';
 import { readServerCredentialPresentationAccountId } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { normalizeCredentialScopeServerId, useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import type { resolveSessionListQueryPresentation } from '@/sync/domains/session/listing/sessionListIndexPresentation';
 import { useSessionListRecordingPrivacy } from './useSessionListRecordingPrivacy';
 
 type SessionListGroupOrderV1 = Readonly<Record<string, ReadonlyArray<string> | undefined>>;
@@ -101,7 +100,7 @@ export type VisibleSessionListViewState = Readonly<{
     folderFeatureEnabledServerIds: ReadonlyArray<string>;
     query?: ReturnType<typeof useVisibleSessionListSourceState>['query'];
     workflowRunWindow?: WorkflowRunWindow;
-    workflowRunUnavailableHomes?: Parameters<typeof resolveSessionListQueryPresentation>[0]['workflowRunUnavailableHomes'];
+    workflowRunCoverage?: ReturnType<typeof resolveWorkflowRunHomeCoverage>;
 }>;
 
 export type VisibleSessionListViewStateOptions = Readonly<{
@@ -1244,7 +1243,7 @@ export function useVisibleSessionListViewState(
         surfaceDataActive, sessionAttentionStandingPolicy, hideInactiveSessions, options.collapseContextKey]);
     const { visibleSessionListIndex, nextRuntimeFreshnessAtMs, hasHiddenInactiveSessions, filterResult, conditionValueCounts, availableKinds: discoveredKinds, filterMatchedEntityIds, filterAttentionSupplementEntityIds, runFactsUnavailable } = useSessionListRowsByServerId(surfaceDataActive ? undefined : EMPTY_SERVER_IDS, selectProjection);
     const availableKinds = options.discoverAvailableKinds ? options.workKindOptions ?? discoveredKinds : undefined;
-    const workflowRunUnavailableHomes = React.useMemo(() => resolveRunCoverage(runFactsUnavailable)?.unavailableHomes,
+    const workflowRunCoverage = React.useMemo(() => resolveRunCoverage(runFactsUnavailable),
         [includesWorkflowRuns, observesRunSupport, runServerId, runSupportByServerId, selection.activeServerId,
             selection.allowedServerIds, workFilter.homeServerIds, workflowWindow.rows, workflowRunsEnabled, runFactsUnavailable]);
     React.useEffect(() => {
@@ -1268,6 +1267,6 @@ export function useVisibleSessionListViewState(
         folderFeatureEnabledServerIds,
         query,
         workflowRunWindow,
-        workflowRunUnavailableHomes,
-    }), [availableKinds, baseFolderSource, conditionValueCounts, filterResult, filterMatchedEntityIds, filterAttentionSupplementEntityIds, folderFeatureEnabledServerIds, hasHiddenInactiveSessions, organizationListViewState, organizationProjectionsByServerId, query, visibleSessionListIndex, workflowRunWindow, workflowRunUnavailableHomes, workspaceRefs]);
+        workflowRunCoverage,
+    }), [availableKinds, baseFolderSource, conditionValueCounts, filterResult, filterMatchedEntityIds, filterAttentionSupplementEntityIds, folderFeatureEnabledServerIds, hasHiddenInactiveSessions, organizationListViewState, organizationProjectionsByServerId, query, visibleSessionListIndex, workflowRunWindow, workflowRunCoverage, workspaceRefs]);
 }

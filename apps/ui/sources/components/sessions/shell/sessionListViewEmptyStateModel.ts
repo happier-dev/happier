@@ -181,7 +181,8 @@ function resolveSessionListViewEmptyStateForSessions(input: Readonly<{
             titleKey: !hasRows && filtered ? 'sessionsList.queryNoMatchesLoadedTitle'
                 : recoverable ? 'sessionsList.querySomeHomesUnavailableTitle' : 'sessionsList.queryIncompleteTitle',
             descriptionKey: recoverable ? 'sessionsList.querySomeHomesUnavailableDescription'
-                : unsupported ? 'sessionsList.queryHomesNeedUpdateDescription' : 'sessionsList.queryHomesNotSelectedDescription',
+                : unsupported ? 'sessionsList.queryHomesNeedUpdateDescription'
+                    : input.presentation.unavailableHomes.length > 0 ? 'sessionsList.queryHomesNotSelectedDescription' : null,
             action: recoverable ? 'retry' : !hasRows && filtered ? 'clear_filters' : null,
         };
     }

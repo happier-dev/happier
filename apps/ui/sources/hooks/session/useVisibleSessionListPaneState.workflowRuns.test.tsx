@@ -39,6 +39,8 @@ const { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, p
 const { useWorkflowRunWindow, resetWorkflowLibraryReadsForTests } = await import('@/components/workflows/library/workflowLibraryReads');
 const { useBoardMembership } = await import('@/components/boards/model/useBoardContent');
 const { useVisibleSessionListPaneState } = await import('./useVisibleSessionListPaneState');
+const { resolveSessionListViewEmptyState } = await import('@/components/sessions/shell/sessionListViewEmptyStateModel');
+const { createSessionListViewFilterDefaults } = await import('@/components/sessions/shell/search/sessionListViewFilters');
 const { useSessionListSelectionState } = await import('./useSessionListSelectionState');
 const { clearSessionListViewFilterRetentionForTests } = await import('@/components/sessions/shell/search/useSessionListViewFilters');
 const { resetSessionListPaneRetentionForTests } = await import('@/components/sessions/shell/sessionListPaneRetention');
@@ -403,6 +405,32 @@ describe('the mounted unified list feed', () => {
         expect(hook.getCurrent().queryPresentation).toEqual({ kind: 'ready', complete: true });
     });
 
+    it('keeps an unknown Run Home visibly incomplete until the real window loads', async () => {
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'error', reason: 'home_unreachable' } });
+        const hook = await renderHook(() => useVisibleSessionListPaneState('all', { workFilter: filter() }));
+        try {
+            await flushHookEffects();
+            const presentation = hook.getCurrent().queryPresentation;
+            expect(presentation).toEqual({ kind: 'partial', unavailableHomes: [] });
+            expect(hook.getCurrent().showEmptyState).toBe(false);
+            if (!presentation) throw new Error('Expected the mounted query presentation');
+            const filters = createSessionListViewFilterDefaults({ homeServerIds: [serverId] });
+            expect(resolveSessionListViewEmptyState({
+                presentation, filters, defaults: filters, visibleSessionCount: 0,
+                viewContext: { kind: 'global' }, includeInactive: true, hasHiddenInactiveSessions: false,
+            })).toMatchObject({ mode: 'empty', descriptionKey: null, action: null });
+
+            readPage.mockResolvedValue({ runs: [] });
+            await act(async () => primeServerFeaturesSnapshot({
+                serverId, snapshot: { status: 'ready', features: createRootLayoutFeaturesResponse() },
+            }));
+            await flushHookEffects();
+            expect(hook.getCurrent().queryPresentation).toEqual({ kind: 'ready', complete: true });
+        } finally {
+            await hook.unmount();
+        }
+    });
+
     it('makes a loaded empty Runs window ready and reports a failed read instead of onboarding', async () => {
         readPage.mockResolvedValueOnce({ runs: [] });
         const hook = await renderHook(() => useVisibleSessionListPaneState('all', { workFilter: filter() }));
@@ -524,7 +552,7 @@ describe('the mounted unified list feed', () => {
         ]));
     });
 
-    it('keeps the active Home Run visible and reports the mounted second Home as unavailable', async () => {
+    it('keeps the active Home Run visible and names the second Home after explicit unsupported evidence', async () => {
         const other = await upsertServerProfileOnly({ serverUrl: 'http://unified-list-second.test', name: 'Second Home' });
         const previousView = loadHomeViewState();
         await saveHomeViewState({ version: 1, groups: [{ id: 'two-homes', name: 'Two Homes',
@@ -539,16 +567,28 @@ describe('the mounted unified list feed', () => {
                 selection: useSessionListSelectionState(),
                 pane: useVisibleSessionListPaneState('all', { workFilter }),
             }));
-            await flushHookEffects();
-            expect(hook.getCurrent().selection.allowedServerIds).toEqual(expect.arrayContaining([serverId, other.id]));
-            expect(hook.getCurrent().pane.visibleSessionListIndex).toEqual(expect.arrayContaining([
-                expect.objectContaining({ type: 'workflow_run', runId: 'run-1', serverId }),
-            ]));
-            expect(hook.getCurrent().pane.queryPresentation).toEqual({ kind: 'partial',
-                unavailableHomes: [{ serverId: other.id, reason: 'unsupported' }],
-            });
-            expect(hook.getCurrent().pane.summary).toEqual({ sessionsReady: true, sessionCount: 1 });
-            await hook.unmount();
+            try {
+                await flushHookEffects();
+                expect(hook.getCurrent().selection.allowedServerIds).toEqual(expect.arrayContaining([serverId, other.id]));
+                expect(hook.getCurrent().pane.visibleSessionListIndex).toEqual(expect.arrayContaining([
+                    expect.objectContaining({ type: 'workflow_run', runId: 'run-1', serverId }),
+                ]));
+                expect(hook.getCurrent().pane.queryPresentation).toEqual({ kind: 'partial', unavailableHomes: [] });
+                await act(async () => primeServerFeaturesSnapshot({
+                    serverId: other.id,
+                    snapshot: {
+                        status: 'ready',
+                        features: createRootLayoutFeaturesResponse({ features: { workflows: { enabled: false } } }),
+                    },
+                }));
+                await flushHookEffects();
+                expect(hook.getCurrent().pane.queryPresentation).toEqual({ kind: 'partial',
+                    unavailableHomes: [{ serverId: other.id, reason: 'unsupported' }],
+                });
+                expect(hook.getCurrent().pane.summary).toEqual({ sessionsReady: true, sessionCount: 1 });
+            } finally {
+                await hook.unmount();
+            }
         } finally {
             await saveHomeViewState(previousView ?? { version: 1, groups: [], activeTargetKind: 'server', activeTargetId: serverId });
         }
