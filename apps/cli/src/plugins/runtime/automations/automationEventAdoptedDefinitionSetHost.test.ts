@@ -62,7 +62,10 @@ import type { AutomationSubjectContextV1 } from '@happier-dev/protocol/automatio
 import { declareMachineMcpEvents } from '@/mcp/events/declaredMachineMcpEvents';
 import { createSep3415EventObserverManager } from '@/mcp/events/sep3415EventObserver';
 import { buildMcpEventContributionLocalId } from '@/mcp/events/projectMcpEventsToAutomationCatalog';
-import { runWithPluginWebhookInvocationReferenceV1 } from '../webhooks/pluginWebhookInvocationReference';
+import {
+  readCurrentPluginWebhookInvocationReferenceV1,
+  runWithPluginWebhookInvocationReferenceV1,
+} from '../webhooks/pluginWebhookInvocationReference';
 import { prepareGithubPreviewSourceRead } from '@happier-dev/plugins-scm-github';
 import { GITHUB_BROKER_WATCHER_V1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1 } from '@happier-dev/protocol/automations/automationEventSetupResultV1';
@@ -234,13 +237,17 @@ async function collectPreparedAdmissionRequests(
 }
 
 describe('Automation Event adopted-definition host factory', () => {
-  it('keeps one encrypted occurrence identity across Machine poll and the declared MCP webhook handler', async () => {
+  it('uses one exact Home source read per encrypted MCP webhook and keeps the Machine poll occurrence identity', async () => {
     const pluginId = SEP3415_MCP_EVENTS_PLUGIN_ID_V1;
     const sourceConfig = { serverId: 'linear', eventName: 'issues.opened', input: { project: 'happier' } };
     const sourceInstanceId = buildSep3415EventSourceInstanceIdV1(sourceConfig);
     const eventRef = { pluginId, localId: buildMcpEventContributionLocalId(sourceConfig.serverId, sourceConfig.eventName) };
+    const otherSource = { ...sourceConfig, serverId: 'other-issue-tracker', input: { project: 'unrelated' } };
     const declared = declareMachineMcpEvents({
-      sources: [{ id: sourceConfig.serverId, title: 'Linear', descriptors: [{ name: sourceConfig.eventName, delivery: ['webhook', 'poll'] }] }],
+      sources: [
+        { id: otherSource.serverId, title: 'Other tracker', descriptors: [{ name: otherSource.eventName, delivery: ['webhook'] }] },
+        { id: sourceConfig.serverId, title: 'Linear', descriptors: [{ name: sourceConfig.eventName, delivery: ['webhook', 'poll'] }] },
+      ],
       cliRoot: '/test/cli', version: '1.0.0', readHistoryGapTransport: () => null,
       acknowledgeHistoryGap: async () => { throw new Error('No history gap in webhook delivery'); },
     });
@@ -257,27 +264,47 @@ describe('Automation Event adopted-definition host factory', () => {
     const snapshot = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
       material: { type: 'legacy', secret: credentials.encryption.secret } });
     const privateValue = 'private-issue-team';
-    const createDefinition = (observationTransport: AutomationEventStoredDefinitionProjectionV1['observationTransport'],
-      delivery: 'poll' | 'webhook'): AutomationEventStoredDefinitionProjectionV1 => ({
-      ...selected, eventRef, observationTransport,
-      storedDefinitionEnvelope: sealAutomationTriggerDefinitionStoredEnvelopeV1({
-        mode: 'e2ee', material: snapshot.material, randomBytes: length => new Uint8Array(length).fill(4),
-        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
-        binding: { v: 1, ...selector, triggerKind: 'pluginEvent', eventRef },
-        definition: { v: 1, sourceInstanceId, sourceConfig: { ...sourceConfig, delivery },
-          displayLabel: 'MCP Issues', maximumObservationAgeMs: null,
-          filter: { v: 1, all: [{ op: 'eq', field: '/data/team', value: privateValue }] } },
-      }),
-    });
+    const otherSelector = {
+      ...selector,
+      automationId: 'automation-other-webhook',
+      triggerId: AutomationTriggerIdSchema.parse('trigger-other-webhook'),
+      sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse('8545d28e-43de-4e56-a74c-16283a975347'),
+    };
+    const createDefinition = (
+      observationTransport: AutomationEventStoredDefinitionProjectionV1['observationTransport'],
+      delivery: 'poll' | 'webhook',
+      source = sourceConfig,
+      sourceSelector = selector,
+    ): AutomationEventStoredDefinitionProjectionV1 => {
+      const contribution = { pluginId, localId: buildMcpEventContributionLocalId(source.serverId, source.eventName) };
+      return {
+        ...selected, ...sourceSelector, eventRef: contribution, observationTransport,
+        storedDefinitionEnvelope: sealAutomationTriggerDefinitionStoredEnvelopeV1({
+          mode: 'e2ee', material: snapshot.material, randomBytes: length => new Uint8Array(length).fill(4),
+          writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+          binding: { v: 1, ...sourceSelector, triggerKind: 'pluginEvent', eventRef: contribution },
+          definition: { v: 1, sourceInstanceId: buildSep3415EventSourceInstanceIdV1(source),
+            sourceConfig: { ...source, delivery }, displayLabel: 'MCP Issues', maximumObservationAgeMs: null,
+            filter: { v: 1, all: [{ op: 'eq', field: '/data/team', value: privateValue }] } },
+        }),
+      };
+    };
     const release = { ...eventDeclarationRelease, release: { pluginId, version: '1.0.0' } };
-    const createOwner = (definition: AutomationEventStoredDefinitionProjectionV1) => createAutomationEventAdoptedDefinitionSetHostV1({
+    const exactHomeReads: Array<PluginWebhookInvocationReferenceV1['endpoint'] & { deliveryId: string }> = [];
+    const createOwner = (definition: AutomationEventStoredDefinitionProjectionV1,
+      otherDefinitions: readonly AutomationEventStoredDefinitionProjectionV1[] = []) => createAutomationEventAdoptedDefinitionSetHostV1({
       credentials, caller: materialization, occurrenceId, sourceCustody,
       transport: { kind: definition.observationTransport.kind }, occurrenceSignal: new AbortController().signal,
       isOccurrenceCurrent: () => true, revalidateCallerMaterialization: async () => true, revalidateCallerOccurrence: async () => true,
-      readStoredDefinitions: async ({ input }) => input.knownRevision === '9'
-        ? { kind: 'unchanged', revision: '9', scope: durableScopeCurrent, eventDeclarationRelease: release }
-        : { kind: 'page', revision: '9', scope: durableScopeCurrent, eventDeclarationRelease: release,
-          definitions: [definition], nextCursor: null },
+      readStoredDefinitions: async ({ input, webhookInvocationReference }) => {
+        if (webhookInvocationReference) exactHomeReads.push({
+          ...webhookInvocationReference.endpoint, deliveryId: webhookInvocationReference.deliveryId,
+        });
+        return input.knownRevision === '9'
+          ? { kind: 'unchanged', revision: '9', scope: durableScopeCurrent, eventDeclarationRelease: release }
+          : { kind: 'page', revision: '9', scope: durableScopeCurrent, eventDeclarationRelease: release,
+            definitions: [definition, ...otherDefinitions], nextCursor: null };
+      },
       resolveAccountEncryptionCurrentness: async () => ({ mode: 'e2ee', version: 8,
         signingKeyFingerprint: 'aemk1_signing', contentKeyFingerprint:
           convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(snapshot.contentPublicKeyFingerprint),
@@ -285,7 +312,10 @@ describe('Automation Event adopted-definition host factory', () => {
       resolveAccountEncryptionMaterial: async () => snapshot,
     });
     const owner = createOwner(createDefinition({ kind: 'durablePush', webhookEndpointId: endpoint.webhookEndpointId,
-      endpointMaterializationRef: materialization, observationStartsAt: 1 }, 'webhook'));
+      endpointMaterializationRef: materialization, observationStartsAt: 1 }, 'webhook'), [
+      createDefinition({ kind: 'durablePush', webhookEndpointId: 'wh_ep_BAECAwQFBgcICQoLDA0ODw',
+        endpointMaterializationRef: materialization, observationStartsAt: 1 }, 'webhook', otherSource, otherSelector),
+    ]);
     const pollOwner = createOwner(createDefinition({ kind: 'checkpointedPull', watcherMaterializationRef: materialization }, 'poll'));
     const matchedEvent = { eventId: 'delivery-matched', name: sourceConfig.eventName,
       timestamp: new Date(15).toISOString(), data: { team: privateValue } };
@@ -325,9 +355,13 @@ describe('Automation Event adopted-definition host factory', () => {
       const context = {
         signal: new AbortController().signal, caller: { kind: 'host', domain: 'ingress', originSurface: 'webhook' },
         services: { actions: { execute: async (actionId: string, input: unknown) => {
-          if (actionId === 'automation.event.sources.list') return owner.listPublicProjection({
-            accountId: 'account-1', input: AutomationEventSourcesListInputV1Schema.parse(input), webhookInvocationReference: reference,
-          });
+          if (actionId === 'automation.event.sources.list') {
+            const webhookInvocationReference = readCurrentPluginWebhookInvocationReferenceV1();
+            if (!webhookInvocationReference) throw new Error('Expected the current delivery lease');
+            return owner.listPublicProjection({
+              accountId: 'account-1', input: AutomationEventSourcesListInputV1Schema.parse(input), webhookInvocationReference,
+            });
+          }
           if (actionId === 'automation.event.admit') {
             const requests = await collectPreparedAdmissionRequests(await owner.prepareAdmission({
               accountId: 'account-1', caller: ownerCaller, input: AutomationEventAdmitInputV1Schema.parse(input),
@@ -367,6 +401,11 @@ describe('Automation Event adopted-definition host factory', () => {
           definitions: [{ outcome: { kind: 'matched' } }] },
         { t: 'encrypted', webhookInvocationReference: { ...reference, deliveryId: 'delivery-conflict' },
           definitions: [{ outcome: { kind: 'matched' } }] },
+      ]);
+      expect.soft(exactHomeReads).toEqual([
+        { ...endpoint, deliveryId: 'delivery-rejected' },
+        { ...endpoint, deliveryId: 'delivery-matched' },
+        { ...endpoint, deliveryId: 'delivery-conflict' },
       ]);
       await pollObserver.reconcileSubscriptions([{ ...sourceConfig, subscriptionId: triggerId, mode: 'poll' }]);
       const polled = await pollRequest.promise;

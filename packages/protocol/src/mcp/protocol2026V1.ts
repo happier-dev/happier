@@ -396,10 +396,7 @@ export const McpEventsUnsubscribeRequestSchema = z.object({
     // Published Beta fields
     name: z.optional(z.string().check(z.minLength(1))),
     arguments: z.optional(z.record(z.string(), z.unknown())),
-    delivery: z.optional(z.object({
-      mode: z.literal('webhook'),
-      url: z.string().check(z.url()),
-    })),
+    delivery: z.optional(z.object({ url: z.string().check(z.url()) })),
     // Transitional fields
     id: z.optional(z.string().check(z.minLength(1))),
     subscriptionId: z.optional(z.string().check(z.minLength(1))),

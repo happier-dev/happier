@@ -17,6 +17,17 @@ webhook claim owners. Provider push handlers forward their Automation candidate
 to Channels observation ingress; Email declares no Automation Event source.
 
 
+## MCP webhook source selection (unreleased 0.3)
+
+The daemon uses the verified delivery claim's endpoint and source instance to
+read its current Automation definitions. The host checks the claim and target
+materialization before returning the definitions. MCP selects the event
+contribution from that result and uses the same definitions for admission, so
+servers that advertise the same upstream event name do not add Home reads.
+`admitDurablePushPluginEventObservationForSourcesV1` accepts a selector
+callback for this path. Existing callers can still pass their explicit event
+reference and source IDs.
+
 ## Plugin flow sheet presentation (unreleased 0.3)
 
 Plugin UI's additive `FlowSheet` component delegates to the optional

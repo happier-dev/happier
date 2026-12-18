@@ -24,6 +24,7 @@ import { ingestCanonicalPluginManifest } from '@/plugins/manifest/ingest';
 import { projectLoadedPluginRegistry } from '@/plugins/projection/registry/loadedProjection';
 import type { ResolvedContributionInputs } from '@/plugins/projection/registry/types';
 import { projectPluginContributionRegistry } from '@/plugins/projection/registry/normalize/registry';
+import { readCurrentPluginWebhookInvocationReferenceV1 } from '@/plugins/runtime/webhooks/pluginWebhookInvocationReference';
 import {
     buildMcpEventContributionLocalId,
     DEFAULT_MCP_EVENTS_HISTORY_GAP_RESET_ACTION_LOCAL_ID,
@@ -129,7 +130,15 @@ export function declareMachineMcpEvents(input: Readonly<{
             }])),
             ...(hasHistoryGapRecovery ? { [DEFAULT_MCP_EVENTS_HISTORY_GAP_RESET_ACTION_LOCAL_ID]: {
                 title: 'Acknowledge an MCP event history gap',
-                execution: { target: 'daemon' } as const, surfaces: ['plugin'] as const, dangerLevel: 'writesLocal' as const,
+                execution: { target: 'daemon' } as const,
+                surfaces: ['plugin', 'agent', 'mcp', 'cli'] as const,
+                placementBindings: [] as const,
+                dangerLevel: 'writesRemote' as const,
+                confirmation: {
+                    title: 'Acknowledge this MCP event history gap?',
+                    body: 'Clear the history gap warning for this trigger while retaining the current replay checkpoint.',
+                    confirmLabel: 'Acknowledge gap',
+                },
                 inputSchema: PluginEventAutomationHistoryGapResetActionInputV1JsonSchema,
                 resultSchema: PluginEventAutomationHistoryGapResetActionResultV1JsonSchema,
                 async run(raw: unknown, { services, signal }: PluginInvocationContext): Promise<PluginEventAutomationHistoryGapResetActionResultV1> {
@@ -158,22 +167,30 @@ export function declareMachineMcpEvents(input: Readonly<{
                 title: 'Receive an MCP webhook', execution: { target: 'daemon' }, surfaces: ['plugin'], dangerLevel: 'safe',
                 async run(raw: unknown, context: PluginInvocationContext): Promise<PluginWebhookActionResult> {
                     const input = PluginWebhookActionInputSchema.parse(raw);
-                    const endpointId = input.endpoint.webhookEndpointId;
                     if (context.caller?.kind !== 'host' || context.caller.domain !== 'ingress'
-                        || context.caller.originSurface !== 'webhook' || !endpointId
+                        || context.caller.originSurface !== 'webhook' || !input.endpoint.webhookEndpointId
                         || input.verified.verifier !== 'standard_webhooks_v1'
                         || input.endpoint.webhookContribution.pluginId !== pluginId
                         || input.endpoint.webhookContribution.localId !== SEP3415_WEBHOOK_CONTRIBUTION_LOCAL_ID_V1) {
                         return { kind: 'deadLetter', code: 'mcp_webhook_caller_invalid' };
                     }
+                    const reference = readCurrentPluginWebhookInvocationReferenceV1();
+                    if (reference === null) return { kind: 'retry', code: 'mcp_webhook_admission_unavailable' };
+                    const { webhookEndpointId, sourceInstanceId } = reference.endpoint;
                     const event = McpEventEnvelopeV1Schema.parse(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(decodePluginWebhookActionRawBody(input))));
                     const observationReceivedAt = input.delivery.receivedAtMs;
-                    for (const { entry, name, webhook } of events.values()) {
-                        if (!webhook || name !== event.name) continue;
-                        const disposition = await admitDurablePushPluginEventObservationForSourcesV1({
-                            eventRef: entry.event.identity,
-                            sourceContractVersion: entry.event.automation.source.sourceContractVersion,
-                            sourceInstanceIds: [input.endpoint.sourceInstanceId],
+                    const disposition = await admitDurablePushPluginEventObservationForSourcesV1(definitions => {
+                        const addressed = definitions.find(definition => {
+                            if (definition.eventRef.pluginId !== pluginId || definition.sourceInstanceId !== sourceInstanceId) return false;
+                            const declaration = events.get(definition.eventRef.localId);
+                            return declaration?.webhook === true && declaration.name === event.name
+                                && declaration.source.sourceContractVersion === definition.sourceContractVersion;
+                        });
+                        if (addressed === undefined) return null;
+                        return {
+                            eventRef: addressed.eventRef,
+                            sourceContractVersion: addressed.sourceContractVersion,
+                            sourceInstanceIds: [sourceInstanceId],
                             buildObservation: ([definition]) => {
                                 const source = McpSep3415AutomationEventSourceConfigV1Schema.parse(definition?.sourceConfig);
                                 const sourceIdentity = buildMcpEventSourceIdentity(source);
@@ -184,10 +201,11 @@ export function declareMachineMcpEvents(input: Readonly<{
                                     payload: wrapMcpUntrustedExternalEvent({ sourceIdentity, event, receivedAtMs: observationReceivedAt, eventAlreadyValidated: true }),
                                 };
                             },
-                        }, context, endpointId);
-                        if (disposition.kind !== 'checkpointSafe') return { kind: 'retry', code: 'mcp_webhook_admission_unavailable' };
-                    }
-                    return { kind: 'settled', disposition: 'accepted' };
+                        };
+                    }, context, webhookEndpointId);
+                    return disposition.kind === 'checkpointSafe'
+                        ? { kind: 'settled', disposition: 'accepted' }
+                        : { kind: 'retry', code: 'mcp_webhook_admission_unavailable' };
                 },
             } } : {}),
         },

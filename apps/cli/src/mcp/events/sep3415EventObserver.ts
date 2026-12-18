@@ -20,6 +20,7 @@ import {
   type McpEventsListResult,
   type McpEventsPollResult,
   type McpEventsSubscribeResult,
+  type McpEventsUnsubscribeRequestSchema,
   type McpUntrustedExternalEventEnvelopeV1,
 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import { z } from 'zod/mini';
@@ -507,12 +508,9 @@ export function createMcpClientSep3415Transport(client: Client, outputRedaction?
           params: {
             name: params.name,
             ...(params.arguments ? { arguments: params.arguments } : {}),
-            delivery: {
-              mode: 'webhook',
-              url: params.callbackUrl,
-            },
+            delivery: { url: params.callbackUrl },
           },
-        },
+        } satisfies z.infer<typeof McpEventsUnsubscribeRequestSchema>,
         McpEventsStreamAckSchema as unknown as Parameters<Client['request']>[1],
         signal ? { signal } : undefined,
       );

@@ -5,6 +5,12 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import { createActionExecutor, type ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { createTargetedActionRpcRequestV1 } from '@happier-dev/protocol/actions/actionRpcTransport';
+import { normalizeActionsSettingsV1, setActionApprovalOverride } from '@happier-dev/protocol/actions/actionSettings';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import {
   AUTOMATION_EVENT_STORED_DEFINITIONS_READ_HTTP_PATH_V1,
   AutomationEventActionHttpPathsV1,
@@ -54,6 +60,10 @@ import {
 } from './sep3415EventObserver';
 import { configuration } from '@/configuration';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
+import { createDaemonExternalActionContributedDefinitionLister, createDaemonExternalActionContributedInvoker } from '@/daemon/externalActions/createDaemonExternalActionContributedInvoker';
+import { registerActionSpecRpcHandlers } from '@/rpc/handlers/registerActionSpecRpcHandlers';
+import type { RpcHandlerContext } from '@/api/rpc/types';
+import type { TargetActionCurrentIntentRequest } from '@/plugins/runtime/invocation/actionExecutor';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { createStablePluginEventsBroker } from '@/plugins/runtime/invocation/services/events';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
@@ -2114,8 +2124,59 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       await expect(invoke(selector, admittedRequester(accountId, false)))
         .resolves.toMatchObject({ code: 'automation_event_requester_unavailable' });
       expect(statuses.at(-1)).toMatchObject({ state: 'attention', code: 'historyGap' });
-      await expect(invoke(selector, admittedRequester(accountId, true)))
-        .resolves.toMatchObject({ status: 'executed', value: { kind: 'baselined' } });
+      const runtime = registry;
+      const lease = { registry: runtime, source: 'ephemeral' as const, durableRevision: -1, release: async () => {} };
+      const qualifiedId = formatQualifiedPluginActionId(recovery!);
+      const request = { action: recovery!, input: selector };
+      const defaultSettings = normalizeActionsSettingsV1(undefined);
+      let actionSettings = defaultSettings;
+      let approve = false;
+      const requestCurrentIntent = vi.fn(async (review: TargetActionCurrentIntentRequest) => {
+        expect(review.action).toMatchObject({ qualifiedId, input: selector });
+        expect(review.replayPlacement).toMatchObject({ machineId });
+        return approve
+          ? { status: 'approved' as const, fingerprint: review.fingerprint }
+          : { status: 'rejected' as const, code: 'plugin_action_current_intent_rejected' as const };
+      });
+      const executor = createActionExecutor({
+        listContributedActionDefinitions: createDaemonExternalActionContributedDefinitionLister({
+          tryAcquireRuntimeRegistryLease: () => lease,
+        }),
+        invokeContributedAction: createDaemonExternalActionContributedInvoker({
+          acquireRuntimeRegistryLease: async () => lease, requestCurrentIntent,
+        }),
+        readActionsSettings: () => actionSettings,
+      });
+      const agent = {
+        surface: 'agent', authority: 'account_automation',
+        actionCaller: { kind: 'session', sessionId: 'recovery-session', starterDepth: 0, turnDepth: 0 },
+        defaultSessionId: 'recovery-session',
+        ...admittedRequester(accountId, true),
+      } satisfies ActionExecutorContext;
+
+      if (delivery === 'poll') {
+        await expect(executor.execute(ACTION_INVOKE_ACTION_ID_V1, request, agent))
+          .resolves.toMatchObject({ ok: false, errorCode: 'plugin_action_current_intent_rejected' });
+        expect(statuses.at(-1)).toMatchObject({ state: 'attention', code: 'historyGap' });
+
+        await expect(executor.execute('action.spec.search', { query: qualifiedId, limit: 5 }, agent)).resolves.toMatchObject({
+          ok: true, result: { actionSpecs: expect.arrayContaining([expect.objectContaining({ id: qualifiedId })]) },
+        });
+        actionSettings = setActionApprovalOverride({ settings: defaultSettings, actionId: qualifiedId,
+          surface: 'agent', approvalRequired: false });
+        await expect(executor.execute(ACTION_INVOKE_ACTION_ID_V1, {
+          ...request, input: { ...selector, triggerRevision: 2 },
+        }, { ...agent, actionsSettings: actionSettings })).resolves.toMatchObject({ ok: true, result: { kind: 'stale' } });
+        expect(requestCurrentIntent).toHaveBeenCalledTimes(1);
+
+        actionSettings = defaultSettings;
+        approve = true;
+        await expect(executor.execute(ACTION_INVOKE_ACTION_ID_V1, request, agent))
+          .resolves.toMatchObject({ ok: true, result: { kind: 'baselined' } });
+      } else {
+        await expect(invoke(selector, admittedRequester(accountId, true)))
+          .resolves.toMatchObject({ status: 'executed', value: { kind: 'baselined' } });
+      }
       expect(statuses.at(-1)).toMatchObject({ ...selector, state: 'baselined', code: 'none' });
       expect([...checkpointStore.cursors.values()]).toEqual(['cur-release']);
       await expect(invoke(selector)).resolves.toMatchObject({ status: 'executed', value: { kind: 'noHistoryGap' } });
@@ -2126,8 +2187,28 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
           expect(statuses.at(-1)?.lastObservedAt).toBeGreaterThan(firstGapReportedAt ?? 0);
           expect([...checkpointStore.cursors.values()]).toEqual(['cur-after-second-gap']);
         });
-        await expect(invoke(selector, admittedRequester(accountId, true)))
-          .resolves.toMatchObject({ status: 'executed', value: { kind: 'baselined' } });
+        await expect(executor.execute('action.spec.search', { query: qualifiedId, limit: 5 }, {
+          surface: 'api', authority: 'account_automation', externalActionTarget: { kind: 'machine', machineId },
+        })).resolves.toMatchObject({
+          ok: true, result: { actionSpecs: expect.arrayContaining([expect.objectContaining({ id: qualifiedId })]) },
+        });
+        const handlers = new Map<string, (input: unknown, context: RpcHandlerContext) => unknown>();
+        registerActionSpecRpcHandlers({
+          rpcHandlerManager: { registerHandler: (method, handler) => { handlers.set(method, handler); } },
+          actionExecutor: executor, actionIds: [ACTION_INVOKE_ACTION_ID_V1], targetMachineId: machineId,
+        });
+        const method = getActionSpec(ACTION_INVOKE_ACTION_ID_V1).bindings?.rpcMethod;
+        const handle = method ? handlers.get(method) : undefined;
+        if (!handle) throw new Error('Expected the Machine Action invocation handler');
+        const context = {
+          signal: new AbortController().signal, callerAuthority: 'account_automation',
+          ...admittedRequester(accountId, true),
+        } satisfies RpcHandlerContext;
+        await expect(handle(createTargetedActionRpcRequestV1(request, { kind: 'machine', machineId: 'wrong-machine' }), context))
+          .resolves.toMatchObject({ ok: false, errorCode: 'invalid_action_transport_input' });
+        await expect(handle(createTargetedActionRpcRequestV1(request, { kind: 'machine', machineId }), context))
+          .resolves.toEqual({ kind: 'baselined' });
+        expect(requestCurrentIntent).toHaveBeenCalledTimes(3);
         expect(statuses.filter(status => status.state === 'baselined')).toHaveLength(2);
       }
 
@@ -2274,21 +2355,18 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       },
     });
 
-    // 2. unsubscribeWebhook emits { name, arguments, delivery: { mode: 'webhook', url } }
+    // 2. The Events Beta keys unsubscribe by the authenticated principal, source and callback URL.
     await transport.unsubscribeWebhook!({
       name: 'incident.created',
       arguments: { severity: 'P1' },
       callbackUrl: 'https://audit.invalid/hook',
-    } as unknown as Parameters<NonNullable<typeof transport.unsubscribeWebhook>>[0]);
+    });
     expect(capturedRequests[1]).toEqual({
       method: 'events/unsubscribe',
       params: {
         name: 'incident.created',
         arguments: { severity: 'P1' },
-        delivery: {
-          mode: 'webhook',
-          url: 'https://audit.invalid/hook',
-        },
+        delivery: { url: 'https://audit.invalid/hook' },
       },
     });
 

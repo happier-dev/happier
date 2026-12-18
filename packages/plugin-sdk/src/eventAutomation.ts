@@ -414,13 +414,40 @@ export function admitDurablePushPluginEventObservationV1(
     return admitPluginEventObservationUnderScopeV1(observation, context, { kind: 'durablePush', webhookEndpointId });
 }
 
-/** One current source scan and admission for a provider delivery whose match depends on source configuration. */
+/**
+ * Resolves one durable delivery through the source and admission owner. When
+ * the verified endpoint identifies the source before its event ref is known,
+ * select the observation from that endpoint's current definitions.
+ */
+export function admitDurablePushPluginEventObservationForSourcesV1(
+    selectObservation: (definitions: readonly SourceDefinition[]) => PluginEventMultiSourceObservationV1 | null,
+    context: PluginInvocationContext,
+    webhookEndpointId: Extract<PluginEventAdmissionScope, { kind: 'durablePush' }>['webhookEndpointId'],
+): Promise<PluginEventDispositionV1>;
 export function admitDurablePushPluginEventObservationForSourcesV1(
     observation: PluginEventMultiSourceObservationV1,
     context: PluginInvocationContext,
     webhookEndpointId: Extract<PluginEventAdmissionScope, { kind: 'durablePush' }>['webhookEndpointId'],
+): Promise<PluginEventDispositionV1>;
+export async function admitDurablePushPluginEventObservationForSourcesV1(
+    observation: PluginEventMultiSourceObservationV1
+        | ((definitions: readonly SourceDefinition[]) => PluginEventMultiSourceObservationV1 | null),
+    context: PluginInvocationContext,
+    webhookEndpointId: Extract<PluginEventAdmissionScope, { kind: 'durablePush' }>['webhookEndpointId'],
 ): Promise<PluginEventDispositionV1> {
-    return admitPluginEventObservationForSourcesUnderScopeV1(observation, context, { kind: 'durablePush', webhookEndpointId });
+    const scope = { kind: 'durablePush', webhookEndpointId } as const;
+    if (typeof observation !== 'function') {
+        return admitPluginEventObservationForSourcesUnderScopeV1(observation, context, scope);
+    }
+    const catalog = await readCurrentSourceDefinitions(context, scope);
+    if (catalog === null) return { kind: 'unsettled' };
+    const definitions = catalog.definitions.filter(({ observationTransport: transport }) => (
+        transport.kind === 'durablePush' && transport.webhookEndpointId === webhookEndpointId
+    ));
+    const selected = observation(definitions);
+    await reportCurrentSourceCatalog(context, catalog.revision, scope);
+    if (selected === null) return { kind: 'checkpointSafe' };
+    return admitPluginEventObservationForSourcesUnderScopeV1(selected, context, scope, definitions);
 }
 
 async function admitPluginEventObservationForSourcesUnderScopeV1(
