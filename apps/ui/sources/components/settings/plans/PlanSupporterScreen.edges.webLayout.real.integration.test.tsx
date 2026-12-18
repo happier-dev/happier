@@ -12,9 +12,12 @@ import {
 import { installWebLayoutBridge, measureWebLayout } from '@/dev/testkit/render/measureWebLayout';
 import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntime';
 import { HAPPIER_CLOUD_SERVER_URL } from '@/sync/domains/server/serverProfiles';
-import { resetAccountPlanResourceForTests } from '@/sync/domains/plans/accountPlanResource';
+import { invalidateAccountPlan, resetAccountPlanResourceForTests } from '@/sync/domains/plans/accountPlanResource';
 import { t } from '@/text';
-
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
+import { DestinationInstanceContext } from '@/components/appShell/workspace/destinationInstanceContext';
+import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 vi.mock('react-native', async () =>
   (await import('@/dev/testkit/render/measureWebLayout')).createReactNativeWebLayoutMock(),
 );
@@ -76,6 +79,50 @@ beforeEach(async () => {
 afterEach(() => {
   binding?.dispose();
   binding = null;
+});
+
+it('reads the plan for an unfocused visible pane and stops refreshing when it becomes hidden', async () => {
+  const serverId = await homes.addHome({
+    name: 'Happier Cloud', serverUrl: HAPPIER_CLOUD_SERVER_URL, accountId: 'account-1',
+    accountEncryptionMode: 'plain', currentAccount: true, plansEnabled: true, paidPlansEnabled: true,
+  });
+  binding = await activateStorageAccountScope({ serverId, accountId: 'account-1' });
+  publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+  homes.answer(serverId, 'GET /v1/account/plan', { select: () => ({ body: plan }) });
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  const navigation = { push: vi.fn(), replace: vi.fn(), back: vi.fn() };
+  const render = (presented: boolean) => act(async () => root.render(
+    <DestinationInstanceContext.Provider value={{
+      tabId: 'plans', ref: { kind: 'settings', params: {} }, pathname: '/settings/plans',
+      focused: false, visible: presented, isFocused: () => false,
+      navigation,
+    }}>
+      <PluginSurfaceFocusEligibilityProvider active={false} presentationActive={presented}>
+        <ItemGroupDefaultSurfaceProvider value="flat"><PlanSupporterScreen plans supporter /></ItemGroupDefaultSurfaceProvider>
+      </PluginSurfaceFocusEligibilityProvider>
+    </DestinationInstanceContext.Provider>,
+  ));
+  const planReads = () => homes.requestsFor('/v1/account/plan').length
+    + homes.requestsFor('/v1/account/plan?includeQuota=1').length;
+  try {
+    await render(false);
+    expect(planReads()).toBe(0);
+    await render(true);
+    await vi.waitFor(async () => {
+      await act(async () => {});
+      expect(planReads()).toBe(1);
+      expect(homes.requestsFor('/v1/account/plan?includeQuota=1')).toHaveLength(1);
+      expect(host.querySelector('[data-testid="plan-ladder"]')).not.toBeNull();
+    }, { timeout: 10_000, interval: 50 });
+    await render(false);
+    await act(async () => invalidateAccountPlan());
+    expect(planReads()).toBe(1);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
 });
 
 // Design acceptance T1: the section titles, the first plan, the limits' dividers and the closing text each started on

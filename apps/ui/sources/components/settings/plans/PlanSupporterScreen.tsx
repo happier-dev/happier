@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { ActivityIndicator, Platform, View, type LayoutChangeEvent } from 'react-native';
 import { useIsFocused, useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
@@ -130,7 +131,8 @@ export const PlanSupporterScreen = React.memo(function PlanSupporterScreen(props
     const focused = useIsFocused();
     useBackupVaultCheckoutEmailOffer(focused ? props.vaultCheckoutId : undefined);
     // The paid Plans page shows this month's quota, so its plan read asks for it.
-    const plan = useAccountPlan(selectEntry, { quota: paidPlans, enabled: focused });
+    const presented = useLayoutPresentationActive();
+    const plan = useAccountPlan(selectEntry, { quota: paidPlans, enabled: presented });
     // The Home projects what it offers. The person's local Voice preference still controls presentation.
     const entry = React.useMemo(() => showVoice || !plan.data ? plan
         : { ...plan, data: withoutHostedVoiceAllowance(plan.data) }, [plan, showVoice]);
