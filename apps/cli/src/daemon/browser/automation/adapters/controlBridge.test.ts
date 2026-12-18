@@ -1631,6 +1631,65 @@ describe('control adapter automation transport bridge', () => {
     } });
   });
 
+  it('refuses a read bound to a previous page and lets an unbound read use the current page', async () => {
+    let title = 'Initial page';
+    let holdHistory = false;
+    const readingHistory = Promise.withResolvers<void>();
+    const reply = Promise.withResolvers<void>();
+    const listeners = new Set<BrowserSidecarCdpEventSubscriber>();
+    const { surface, calls } = fakeContextCapture(async method => {
+      if (method !== 'Page.getNavigationHistory') return {};
+      if (holdHistory) {
+        readingHistory.resolve();
+        await reply.promise;
+      }
+      return { currentIndex: 0, entries: [{ id: 1, title }] };
+    });
+    const adapter = createBrowserSidecarCdpControlAdapter({ browserSessionId: view.browserSessionId, sidecarId: 'sidecar',
+      transport: { ...surface.transport, openPage: async () => HANDLE,
+        dispatchBrowserCommand: async () => ({}),
+        subscribeCdpEvents(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
+      },
+    });
+    const transport = createControlAdapterAutomationTransport({ adapter, contextCapture: {
+      ...surface, resolvePageHandle: adapter.resolvePageHandle, getNavigationState: adapter.getNavigationState,
+    } });
+    const service = createBrowserAutomationDaemonService({ adapter: createBrowserAutomationCdpAdapter({ transport }) });
+    const request = { v: 1, ...view, actionKind: 'getStatus', payload: {}, timeoutMs: 1000,
+      requestedBy: 'agent', requesterRef: { kind: 'account', id: 'watcher' } } as const;
+    const navigate = (documentId: string, pageTitle: string) => {
+      title = pageTitle;
+      for (const listener of listeners) listener({ method: 'Page.frameNavigated', sessionId: HANDLE.sessionId,
+        params: { frame: { id: 'main', loaderId: documentId, url: `https://example.test/${documentId}` } },
+      });
+    };
+    try {
+      await adapter.dispatchCommand({ kind: 'openView', commandId: 'open', ...view, platform: 'web', focus: false,
+        target: { kind: 'externalUrl', targetId: 'external', url: 'https://example.test/' } });
+      navigate('shared', 'Shared page');
+      expect(await service.execute({ ...request, automationRequestId: 'shared-page', navigationGeneration: 1 }))
+        .toMatchObject({ status: 'succeeded', resultSummary: { title: 'Shared page', navigationGeneration: 1 } });
+
+      navigate('next', 'Next page');
+      const historyCalls = calls.filter(call => call.method === 'Page.getNavigationHistory').length;
+      expect(await service.execute({ ...request, automationRequestId: 'stale-page', navigationGeneration: 1 }))
+        .toMatchObject({ status: 'failed', errorCode: 'stale_navigation' });
+      expect(calls.filter(call => call.method === 'Page.getNavigationHistory')).toHaveLength(historyCalls);
+
+      expect(await service.execute({ ...request, automationRequestId: 'current-page' }))
+        .toMatchObject({ status: 'succeeded', resultSummary: { title: 'Next page', navigationGeneration: 2 } });
+
+      holdHistory = true;
+      const pending = service.execute({ ...request, automationRequestId: 'pending-page', navigationGeneration: 2 });
+      await readingHistory.promise;
+      navigate('later', 'Later page');
+      reply.resolve();
+      const result = await pending;
+      expect(result).toMatchObject({ status: 'failed', errorCode: 'stale_navigation' });
+      expect(result.resultSummary).toEqual({});
+    } finally { reply.resolve(); service.dispose(); adapter.dispose(); }
+  });
+
   it('fails a query view_closed when the page handle cannot be resolved', async () => {
     const { surface } = fakeContextCapture(() => ({}), () => null);
     const transport = createControlAdapterAutomationTransport({ adapter: controlAdapter(), contextCapture: surface });

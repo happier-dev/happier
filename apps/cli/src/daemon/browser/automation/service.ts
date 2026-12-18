@@ -1,11 +1,11 @@
 import { BROWSER_AUTOMATION_NOT_IMPLEMENTED_ACTION_KINDS } from '@happier-dev/protocol/browser/automation/notImplemented';
 import { BrowserActiveTargetV1Schema } from '@happier-dev/protocol/browser/events/activeTarget';
-import type { BrowserActiveTargetV1, BrowserCommandV1, BrowserCommandDispatchResultV1, BrowserEventV1, BrowserAutomationActionKindV1, BrowserAutomationActionRequestV1, BrowserAutomationActionResultV1, BrowserAutomationControllerKindV1, BrowserAutomationControllerStateV1, BrowserAutomationErrorCodeV1, BrowserAutomationRequesterKindV1, BrowserAutomationRequesterRefV1, BrowserAutomationTimelineEntryV1, BrowserAutomationTimelineV1 } from '@happier-dev/protocol';
+import type { BrowserActiveTargetV1, BrowserCommandV1, BrowserCommandDispatchResultV1, BrowserEventV1, BrowserAutomationActionKindV1, BrowserAutomationActionResultV1, BrowserAutomationControllerKindV1, BrowserAutomationControllerStateV1, BrowserAutomationErrorCodeV1, BrowserAutomationRequesterKindV1, BrowserAutomationRequesterRefV1, BrowserAutomationTimelineEntryV1, BrowserAutomationTimelineV1 } from '@happier-dev/protocol';
 import { browserViewKey } from '@happier-dev/protocol/browser/view/key';
 import { BrowserAutomationActionResultV1Schema, BrowserAutomationTimelineEntryV1Schema, BrowserAutomationTimelineV1Schema, isBrowserAutomationMutatingActionKind } from '@happier-dev/protocol/browser/automation/v1';
 
 import { executeBrowserAutomationAction } from './actions';
-import type { BrowserAutomationAdapter, BrowserConfidentialFillPreparation } from './adapters/types';
+import type { BrowserAutomationAdapter, BrowserAutomationExecutionRequest, BrowserConfidentialFillPreparation } from './adapters/types';
 import type { BrowserAutomationSecretFillRequestV1 } from '@happier-dev/protocol/browser/automation/v1';
 import { SecretFillSettlementV1Schema } from '@happier-dev/protocol/computer/v1';
 import type { SecretFillSettlementV1 } from '@happier-dev/protocol/computer/v1';
@@ -71,7 +71,7 @@ export type BrowserControllerAuthority = Readonly<{ authority: 'present_user' | 
 export type BrowserAutomationDaemonService = Readonly<{
   getInputControl(view: BrowserAutomationViewRef): SurfaceInputControl;
   prepareConfidentialFill(request: BrowserAutomationSecretFillRequestV1, context?: ActionExecutorContext): Promise<BrowserConfidentialFillPreparation>;
-  execute(request: BrowserAutomationActionRequestV1, context?: BrowserCommandScope): Promise<BrowserAutomationActionResultV1>;
+  execute(request: BrowserAutomationExecutionRequest, context?: BrowserCommandScope): Promise<BrowserAutomationActionResultV1>;
   cancelActive(
     input: BrowserAutomationViewRef & BrowserControllerAuthority,
   ): Promise<BrowserAutomationCancelResult>;
@@ -212,7 +212,7 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
 
   function failureResult(
     runtime: ViewRuntime,
-    request: BrowserAutomationActionRequestV1,
+    request: BrowserAutomationExecutionRequest,
     controlEpoch: number,
     errorCode: BrowserAutomationErrorCodeV1,
   ): BrowserAutomationActionResultV1 {
@@ -253,7 +253,7 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
     });
   }
 
-  async function execute(request: BrowserAutomationActionRequestV1, context?: BrowserCommandScope) {
+  async function execute(request: BrowserAutomationExecutionRequest, context?: BrowserCommandScope) {
     const runtime = runtimeFor(request);
     const engineGeneration = input.adapter.getNavigationGeneration?.(request) ?? 0;
     // The request binds the page generation below. A new page alone is not a
@@ -282,7 +282,8 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
 
     const requestedBy = request.requestedBy === 'user' ? 'human' : 'agent';
     if (!ownsInput && runtime.inputControl.isClosed()) return failureResult(runtime, request, controlEpoch, 'view_closed');
-    if (mutating && request.navigationGeneration !== runtime.navigationGeneration) {
+    const requestedGeneration = request.navigationGeneration;
+    if ((mutating || requestedGeneration !== undefined) && requestedGeneration !== runtime.navigationGeneration) {
       return failureResult(runtime, request, controlEpoch, 'stale_navigation');
     }
 

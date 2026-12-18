@@ -9,6 +9,7 @@ import type {
   BrowserAutomationAdapter,
   BrowserAutomationAdapterExecutionContext,
   BrowserAutomationAdapterExecuteResult,
+  BrowserAutomationExecutionRequest,
   BrowserConfidentialFillPreparation,
 } from './types';
 
@@ -119,7 +120,7 @@ function resolveCdpSupportedOperations(
 }
 
 function navigationCommand(
-  request: BrowserAutomationActionRequestV1,
+  request: BrowserAutomationExecutionRequest,
 ): BrowserCommandV1 | null {
   const base = {
     commandId: `automation_${request.automationRequestId}`,
@@ -162,7 +163,7 @@ export function createBrowserAutomationCdpAdapter(input: Readonly<{
   transport: BrowserAutomationCdpTransport;
 }>): BrowserAutomationAdapter {
   async function execute(
-    request: BrowserAutomationActionRequestV1,
+    request: BrowserAutomationExecutionRequest,
     context: BrowserAutomationAdapterExecutionContext = {},
   ): Promise<BrowserAutomationAdapterExecuteResult> {
     const executionContext = { ...context, deadlineMs: context.deadlineMs
@@ -187,7 +188,7 @@ export function createBrowserAutomationCdpAdapter(input: Readonly<{
         ...executionContext,
         ...view,
         actionKind: request.actionKind,
-        navigationGeneration: input.transport.getNavigationGeneration?.(view) ?? request.navigationGeneration,
+        navigationGeneration: request.navigationGeneration ?? input.transport.getNavigationGeneration?.(view) ?? 0,
         payload: request.payload,
       });
       if (!query.ok) {
@@ -211,7 +212,7 @@ export function createBrowserAutomationCdpAdapter(input: Readonly<{
     if (!command) {
       // Mutating non-navigation verbs (click/tap/type/press/scroll/hover/focus/select/setValue)
       // ride the CDP Input transport (MCH-4). Absent ⇒ honestly unsupported.
-      if (input.transport.dispatchInputCommand) {
+      if (input.transport.dispatchInputCommand && request.navigationGeneration !== undefined) {
         const inputResult = await input.transport.dispatchInputCommand({
           ...executionContext,
           ...view,
