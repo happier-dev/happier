@@ -15,7 +15,7 @@ import type { ManagedAcquireInputV1, ManagedMachineActionInputV1 } from '@happie
 import type { ActionOperationProgressV1, ManagedMachineBootstrapPromptV1 } from '@happier-dev/protocol/actions/operations/v1';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { randomUUID } from '@/platform/randomUUID';
-import { approveNativeLocalAuthRequest } from '@/components/systemTasks/remoteSshBootstrap/nativeTask';
+import { approveRemoteMachinePairing } from '@/auth/enrollment/approveRemoteMachinePairing';
 import { createUiManagedAccountSshTask } from './managedMachineAccountSsh';
 import { answerSshSystemTaskPrompt } from '@/components/systemTasks/ssh/answerSshSystemTaskPrompt';
 import { answerManagedCreationEstablish } from '@/components/settings/machines/managed/managedCreationPrompt';
@@ -88,7 +88,7 @@ export async function runUiManagedMachineEnrollment(input: UiManagedMachineEnrol
             onInstalled: input.onInstalled, prompt, signal: input.signal,
         }) } : {}),
         createPromptId: randomUUID,
-        approveLocalAuthRequest: request => approveNativeLocalAuthRequest({ ...request, credentials: input.credentials }),
+        approveLocalAuthRequest: request => approveRemoteMachinePairing({ ...request, credentials: input.credentials }),
         runTask: async kind => {
             const result = await kind.run({
                 params: {}, signal: input.signal,

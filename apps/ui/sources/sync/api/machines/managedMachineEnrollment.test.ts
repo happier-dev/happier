@@ -19,6 +19,9 @@ import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch'
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { runUiManagedMachineEnrollment } from './managedMachineEnrollment';
 
+// Use the real Browser entry for the platform-resolved SSH adapter.
+vi.mock('@/components/systemTasks/remoteSshBootstrap/nativeTask', () => import('@/components/systemTasks/remoteSshBootstrap/nativeTask.web'));
+
 installApprovalCommonModuleMocks();
 afterEach(() => { resetRuntimeFetch(); vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 
