@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
+import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { Platform, ScrollView, View } from 'react-native';
 import { HappierChevron } from '../presentation/collection/DisclosureChevron.js';
 import { useOptionalPluginUiPresentationHost } from '../presentationHost/context.js';
@@ -221,7 +221,7 @@ function SelectedRing(props: Readonly<{ color: string; testID?: string }>): Reac
 // Board
 // ---------------------------------------------------------------------------------------------------------------
 
-function BoardCard<Item>(props: Readonly<{ item: Item; anatomy: CollectionAnatomy<Item>; selected: boolean; reserveActions: boolean;
+function BoardCard<Item>(props: Readonly<{ item: Item; anatomy: CollectionAnatomy<Item>; selected: boolean;
   /**
    * A board card (lab c7 board): its mark and title share one line, and the title is the item's identity ("Retry
    * idempotent payment intents on 409 conflicts"), so it takes two lines before it truncates. Its reason leads the
@@ -262,7 +262,8 @@ function BoardCard<Item>(props: Readonly<{ item: Item; anatomy: CollectionAnatom
   // On a board the reason moves to the facts line, so the top-right slot holds only the item's own control.
   const headerReason = board || previewCard ? undefined : reason;
   const age = anatomy.card?.facts ? null : anatomy.age?.(item);
-  const swapsAge = board && props.reserveActions && anatomy.card?.headerRight === undefined && !present(action);
+  const actionsCorner = useContext(HappierCardActionsCornerContext);
+  const swapsAge = board && actionsCorner !== null && anatomy.card?.headerRight === undefined && !present(action);
   // The right slot says one thing: the item's own state when it speaks, else the marks of what it brings together.
   const ownHeaderRight = anatomy.card?.headerRight?.(item);
   const headerRight = swapsAge ? <ListItemTrailingValue><Slot value={age} tone="muted" /></ListItemTrailingValue>
@@ -309,7 +310,9 @@ function BoardCard<Item>(props: Readonly<{ item: Item; anatomy: CollectionAnatom
     source={anatomy.card?.description ? <Passive>{anatomy.card.description(item)}</Passive>
       : hasDescription(description) ? <Passive><HappierText variant="body" tone="secondary" numberOfLines={2} testID={testID === undefined ? undefined : `${testID}:description`}>{description}</HappierText></Passive>
       : placeUnderTitle && present(place) ? <Passive><Slot value={place} tone="muted" /></Passive> : null}
-    accessory={props.reserveActions && !swapsAge && present(headerRight) ? <View style={{ paddingRight: CARD.markSize, minWidth: 0 }}>{headerRight}</View> : headerRight}
+    accessory={actionsCorner === null ? headerRight : <View pointerEvents="box-none" style={swapsAge
+      ? { minWidth: actionsCorner.height, alignItems: 'flex-end' }
+      : { paddingEnd: actionsCorner.height, minWidth: 0 }}>{headerRight}</View>}
     facts={Array.isArray(facts) && facts.length === 0 ? null : facts}
     footer={present(footer) ? <View pointerEvents="auto" style={footerControlStyle}>{footer}</View> : undefined}
     bodyStyle={body?.heightAtNormalText === undefined ? undefined : { minHeight: Math.ceil(body.heightAtNormalText * textScale) }}
@@ -366,7 +369,7 @@ function BoardCardRow<Item>(props: Readonly<{
     accessibilityLabel={anatomy.accessibilityLabel(item)}
     accessibilityHint={anatomy.accessibilityHint?.(item)}
     testID={anatomy.testID?.(item)} style={card.boardItemStyle}
-  ><BoardCard item={item} anatomy={anatomy} selected={props.selected} reserveActions={actionsCorner !== null} board /></List.Item>;
+  ><BoardCard item={item} anatomy={anatomy} selected={props.selected} board /></List.Item>;
   const composed = <HappierCardActionsCornerContext.Provider value={actionsCorner}>{renderCollectionItemDestination(host, anatomy, item, row)}</HappierCardActionsCornerContext.Provider>;
   return <>{composed}</>;
 }
@@ -829,7 +832,7 @@ function GridCardView<Item>(props: Readonly<{
       // takes the whole grid's height under React Native's Yoga errata, and every card stretched to it on iOS.
       testID={testID} style={GRID_CARD_ITEM_STYLE}
     >
-      <BoardCard item={item} anatomy={anatomy} selected={false} reserveActions={hasRowActions} previewInset={geometry.previewHeight} fillsCell
+      <BoardCard item={item} anatomy={anatomy} selected={false} previewInset={geometry.previewHeight} fillsCell
         minHeight={geometry.fitContent ? undefined : geometry.cardHeight - CARD.rowLayerEdge} />
     </List.Item>
   );

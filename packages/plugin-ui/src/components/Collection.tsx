@@ -701,8 +701,8 @@ export type CollectionProps<Item> = HappierCollectionRailSizingProps & Readonly<
    */
   sheetAfter?: 'purpose' | 'line';
   /**
-   * `page`: a page-sized collection scrolls as the page — its `header`, every row and its `footer` in one scroller
-   * and one reading and focus order, with no virtualization (for a few dozen items, not an open-ended feed).
+   * `page`: the `header`, items and `footer` share one page scroller and one reading and focus order.
+   * Grids and catalog directories use the page's scroll tracker for windowing when the host supplies it.
    * `collection` (default): the rows scroll inside the Collection, virtualized, under a fixed header.
    * `page-virtualized`: a table (including its responsive list), a catalog directory (a list of catalog rows, in its
    * row-major columns) or a list with sheet sections or responsive branches windows in a positioned containing page.
@@ -4228,7 +4228,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
         {...{ dataSet: { happierSelectionMode: multipleSnapshot.isSelectionMode ? 'true' : undefined } }}>
         {/* A page-sized collection scrolls the page's own header and footer with its items. */}
         {pageScroll || pushedPage || panePushed || headerOverList ? null : toolbarHeader}
-        <PageScroller enabled={pageScroll && !pageVirtualized && !onBodyEdge} contained={containedSplit} grid={presentation === 'grid'} viewport={viewport} request={viewportScrollRequest}>
+        <PageScroller enabled={pageScroll && !pageVirtualized && !onBodyEdge} contained={containedSplit} windowed={presentation === 'grid' || (catalogDirectory && pageWindows && listOnPage)} viewport={viewport} request={viewportScrollRequest}>
         {/* Page-sized content scrolls, so its selection bar floats over the enclosing page frame; otherwise the footer and
             the default bar stand fixed at the collection's bottom and keep their seat. */}
         <HappierPageBarFrameProvider scope={pageScroll ? 'inherit' : 'none'}>
@@ -4825,11 +4825,10 @@ function PageColumn(props: Readonly<{ maxWidthPx: number | undefined; fill?: boo
   );
 }
 
-function PageScroller(props: Readonly<{ enabled: boolean; contained: boolean; grid: boolean; viewport: HappierCollectionViewport; request: Readonly<{ offset: number }>; children?: ReactNode }>): ReactElement {
+function PageScroller(props: Readonly<{ enabled: boolean; contained: boolean; windowed: boolean; viewport: HappierCollectionViewport; request: Readonly<{ offset: number }>; children?: ReactNode }>): ReactElement {
   const renderPageScroller = useOptionalPluginUiPresentationHost()?.renderPageScroller;
   const ownsScroll = props.enabled && renderPageScroller === undefined;
-  // Web row visibility uses intersection observation. A grid also needs the near window for card mounting.
-  const trackWindow = ownsScroll && (props.grid || Platform.OS !== 'web');
+  const trackWindow = ownsScroll && (props.windowed || Platform.OS !== 'web');
   const { scroll, tracker, onScroll } = useCollectionScrollView(ownsScroll, trackWindow, props.viewport,
     props.contained ? containedPageScrollRequest : props.request);
   if (!props.enabled) return <>{props.children}</>;

@@ -430,7 +430,12 @@ const HOME_FOLDER_MIN_WIDTH = 150;
 /** Home's enclosing folder split owns when the catalog fills the phone; Collection still owns its grid geometry. */
 function HomeCatalog(props: Omit<CollectionProps<HomeRow>, 'minCardWidth'>) {
   const layout = useHappierCollectionLayout();
-  return <Collection {...props} minCardWidth={layout?.mode === 'stacked' ? HOME_PHONE_CARD_MIN_WIDTH : HOME_CARD_MIN_WIDTH} />;
+  const stacked = layout?.mode === 'stacked';
+  return <Collection
+    {...props}
+    minCardWidth={stacked ? HOME_PHONE_CARD_MIN_WIDTH : HOME_CARD_MIN_WIDTH}
+    scroll={stacked ? 'page' : props.scroll}
+  />;
 }
 
 /** The folders inside the open place, before its designs (lab Home "Folders N"): one press opens a folder. */

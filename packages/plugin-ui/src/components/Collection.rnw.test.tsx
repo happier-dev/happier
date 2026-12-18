@@ -7170,6 +7170,44 @@ describe('grid', () => {
     }
   });
 
+  it('windows a catalog list in its own physical page and can reach the last record', async () => {
+    const originalScroll = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scroll');
+    Object.defineProperty(HTMLElement.prototype, 'scroll', {
+      configurable: true,
+      value(this: HTMLElement, options: ScrollToOptions) {
+        this.scrollTop = options.top ?? 0;
+        queueMicrotask(() => { if (this.isConnected) this.dispatchEvent(new Event('scroll')); });
+      },
+    });
+    let view: ReturnType<typeof mount> | undefined;
+    try {
+      view = mount({ presentation: 'list', detail: 'none', grouped: false, scroll: 'page', items: library(500),
+        anatomy: { ...anatomy, description: () => 'A catalog record' }, createScrollActivityTracker: physicalPageTracker,
+        header: <Text testID="catalog-header">Folders</Text>,
+      });
+      view.measure(390, 844);
+      await act(async () => {});
+      const first = view.query('row:art-0')!;
+      const nearTop = view.query('row:art-3');
+      const page = scroller(first)!;
+      expect(scroller(view.query('catalog-header'))).toBe(page);
+      expect(nearTop).not.toBeNull();
+      expect(view.query('row:art-499')).toBeNull();
+
+      await act(async () => {
+        first.focus();
+        first.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }));
+      });
+      expect(page.scrollTop).toBeGreaterThan(0);
+      expect(document.activeElement).toBe(view.query('row:art-499'));
+      expect(view.query('row:art-3')).toBeNull();
+    } finally {
+      view?.unmount();
+      if (originalScroll === undefined) Reflect.deleteProperty(HTMLElement.prototype, 'scroll');
+      else Object.defineProperty(HTMLElement.prototype, 'scroll', originalScroll);
+    }
+  });
+
   it('prepares no Grid cards on a page scroll that holds the drawn lines', async () => {
     const tracker = pageTracker(600);
     const prepareCard = vi.fn(() => true);
@@ -7967,6 +8005,39 @@ describe('grid', () => {
     expect(ratio(phone)).toBeCloseTo(1.6, 1);
     wide.unmount();
     phone.unmount();
+  });
+
+  it('reserves the action corner beside a long preview card title even without a header accessory', () => {
+    const title = 'Acme checkout redesign with a long title that needs to truncate beside its actions';
+    const view = mount({
+      presentation: 'grid',
+      grouped: false,
+      items: entries.map(entry => ({ ...entry, title })),
+      anatomy: { ...anatomy, preview: () => <Text>Cover</Text> },
+      useRowActions: entry => entry.id === 'a'
+        ? { secondaryActions: [{ id: 'pin', label: 'Pin' }], onSecondaryAction: () => undefined }
+        : {},
+    });
+    try {
+      view.measure(1024);
+      const row = view.query('row:a:card')!;
+      const trigger = row.querySelector<HTMLElement>('[aria-label="More actions"]')!;
+      expect(trigger).not.toBeNull();
+      const corner = trigger.closest<HTMLElement>('[role="gridcell"]')!;
+      const reservedWidth = (id: string) => {
+        const header = view.query(`row:${id}:chrome.header`)!;
+        expect(header.textContent).toContain(title);
+        // RNW provides the flex slots. jsdom has no layout engine to measure their rendered edges.
+        return Math.max(0, ...[...header.querySelectorAll<HTMLElement>('*')].map(element => {
+          const style = getComputedStyle(element);
+          return Number.parseFloat(style.paddingInlineEnd || style.paddingRight) || 0;
+        }));
+      };
+      expect(reservedWidth('a')).toBeGreaterThanOrEqual(Number.parseFloat(getComputedStyle(corner).height));
+      expect(reservedWidth('b')).toBe(0);
+    } finally {
+      view.unmount();
+    }
   });
 
   it('stands a preview card on its band: mark beside the title, where under it, kind and age at the foot (lab artifacts A1)', () => {

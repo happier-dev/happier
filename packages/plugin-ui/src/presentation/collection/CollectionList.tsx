@@ -663,7 +663,7 @@ export const HappierCardFillsCellContext = createContext(false);
 
 /**
  * Where a Collection grid card's row actions sit: the end of its title line (`top` from the card's edge,
- * `end` from its trailing edge, `height` the title line's). Without it the actions take a cell beside the
+ * `end` from its trailing edge, `height` the size of the square to keep clear of the title). Without it the actions take a cell beside the
  * card's body and centre on it, which puts them between the body's lines. Under a precise pointer the
  * actions show while the card is hovered, focused or its menu is open; on touch they always show.
  */

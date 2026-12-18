@@ -951,6 +951,38 @@ describe('Design Home (native)', () => {
       expect(textOf('design.home.folders.path')).toContain('Brand');
     });
 
+    it.each(['grid', 'list'] as const)('scrolls all phone folders and designs together in %s view', async (presentation) => {
+      const folders = Array.from({ length: 10 }, (_, index) => [`folder-${index}`, `Folder ${index}`, null] as const);
+      const view = await mount(renderHome, (id, input) => id === 'artifact.folders.list'
+        ? folderList(folders, ['pricing', 'northstar', 'scratch'].map(id => [id, null]))
+        : catalog(id, input));
+      for (const stage of document.body.querySelectorAll('[data-testid="design.home.layout"], [data-testid$=":stage"]')) {
+        const layout = (stage as unknown as { __reactLayoutHandler?: (event: unknown) => void }).__reactLayoutHandler;
+        if (layout) act(() => layout({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 844 } } }));
+      }
+      if (presentation === 'list') await view.pressStarting('List', 'radio');
+      await view.settle();
+
+      const scroller = (element: HTMLElement) => {
+        let node: HTMLElement | null = element.parentElement;
+        while (node && !['auto', 'scroll'].includes(getComputedStyle(node).overflowY)) node = node.parentElement;
+        return node;
+      };
+      const lastFolder = document.querySelector<HTMLElement>('[data-testid="design.home.folder.folder-9"]')!;
+      const pricing = document.querySelector<HTMLElement>('[data-testid="design.home.work.pricing"]')!;
+      const toolbar = document.querySelector<HTMLElement>('[data-testid="design.home.new"]')!;
+      expect(lastFolder).not.toBeNull();
+      expect(pricing).not.toBeNull();
+      expect(toolbar).not.toBeNull();
+      const page = scroller(pricing);
+      expect(page).not.toBeNull();
+      expect(scroller(lastFolder)).toBe(page);
+      expect(scroller(toolbar)).toBe(page);
+      expect(lastFolder.compareDocumentPosition(pricing) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      await view.pressStarting('Pricing');
+      expect(view.opened).toEqual([studio('work/pricing')]);
+    });
+
     it('lays the folder cards out as a wrapping grid of card-sized cells, not one full-width bar per folder', async () => {
       await mount(renderHome, filed);
       const grid = document.querySelector('[data-testid="design.home.folders.grid"]') as unknown as
