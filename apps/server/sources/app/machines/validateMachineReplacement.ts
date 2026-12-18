@@ -25,7 +25,7 @@ export type MachineReplacementValidationInput = Readonly<{
 
 export type MachineReplacementValidationResult =
     | { ok: true; alreadyApplied?: boolean }
-    | { ok: false; statusCode: number; reason: string };
+    | { ok: false; statusCode: 400 | 404 | 409; reason: string };
 
 function hasIncompatibleKeyspace(oldMachine: MachineReplacementRow, replacementMachine: MachineReplacementRow): boolean {
     const oldFingerprint = oldMachine.contentPublicKeyFingerprint ?? null;

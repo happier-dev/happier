@@ -30,7 +30,7 @@ export type ApplyMachineReplacementParams = Readonly<{
 }>;
 
 export class MachineReplacementWriteConflictError extends Error {
-    constructor(readonly reason = "old_machine_replacement_conflict", readonly statusCode = 409) {
+    constructor(readonly reason = "old_machine_replacement_conflict", readonly statusCode: 400 | 404 | 409 = 409) {
         super(reason);
     }
 }

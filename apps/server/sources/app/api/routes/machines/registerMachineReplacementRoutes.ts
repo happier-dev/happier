@@ -28,11 +28,38 @@ const MACHINE_REPLACEMENT_PRECHECK_SELECT = {
     dataEncryptionKey: true,
 } as const;
 
+const MachineReplacementSuccessResponseSchema = z.object({
+    machine: z.unknown(),
+});
+const MachineReplacementInvalidParamsResponseSchema = z.object({
+    error: z.literal("invalid-params"),
+    reason: z.string(),
+});
+const MachineReplacementNotFoundResponseSchema = z.object({
+    error: z.literal("machine_not_found"),
+});
+const MachineReplacementNotReadyResponseSchema = z.object({
+    error: z.literal("machine_not_ready"),
+    reason: z.literal("replacement_machine_not_connected"),
+});
+const POST_MACHINE_REPLACEMENT_RESPONSE_SCHEMA = {
+    200: MachineReplacementSuccessResponseSchema,
+    400: MachineReplacementInvalidParamsResponseSchema,
+    403: PresentUserRequiredResponseSchema,
+    404: z.union([MachineReplacementNotFoundResponseSchema, MachineReplacementInvalidParamsResponseSchema]),
+    409: z.union([MachineReplacementNotReadyResponseSchema, MachineReplacementInvalidParamsResponseSchema]),
+};
+const DELETE_MACHINE_REPLACEMENT_RESPONSE_SCHEMA = {
+    200: MachineReplacementSuccessResponseSchema,
+    403: PresentUserRequiredResponseSchema,
+    404: MachineReplacementNotFoundResponseSchema,
+};
+
 export function registerMachineReplacementRoutes(app: Fastify): void {
     app.post('/v1/machines/:oldMachineId/replacement', {
         preHandler: [app.authenticate, requireNonMachinePresentUserSignIn],
         schema: {
-            response: { 403: PresentUserRequiredResponseSchema },
+            response: POST_MACHINE_REPLACEMENT_RESPONSE_SCHEMA,
             params: z.object({
                 oldMachineId: z.string(),
             }),
@@ -132,7 +159,7 @@ export function registerMachineReplacementRoutes(app: Fastify): void {
     app.delete('/v1/machines/:oldMachineId/replacement', {
         preHandler: [app.authenticate, requireNonMachinePresentUserSignIn],
         schema: {
-            response: { 403: PresentUserRequiredResponseSchema },
+            response: DELETE_MACHINE_REPLACEMENT_RESPONSE_SCHEMA,
             params: z.object({
                 oldMachineId: z.string(),
             }),
