@@ -3,13 +3,13 @@ import { createMemberAgentCliLaunchContext } from '@/plugins/runtime/exec/system
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/sessions/creation/spawnSessionErrorCode';
 import { readSessionStartupFailurePreview } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { resolveAgentDisplayTitle } from '@/agent/catalog/agentDisplayTitle';
-import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { SPAWN_SESSION_ERROR_DETAIL_KINDS } from '@happier-dev/protocol/spawnSession';
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { ConnectedServiceBindingsV2IngressSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { buildInactiveSessionResumeSpawnOptions } from '../sessions/runtimeSnapshot/buildInactiveSessionResumeSpawnOptions';
 import { resolveBackendTargetFromSessionMetadata } from '@/session/backendTargets/resolveBackendTargetFromSessionMetadata';
-import { readPersistedProviderResumeState } from '@/providers/lifecycle/readPersistedResumeSelection';
+import { PersistedProviderResumeBindingError, readPersistedProviderResumeState } from '@/providers/lifecycle/readPersistedResumeSelection';
 import { createProviderLaunchResourceScope } from '@/providers/lifecycle/resourceScope';
 import { createProviderRedactionLease } from '@/providers/spawn/redaction';
 import { resolveNativeAgentLaunchEnvironment } from '@/agent/runtime/launchEnvironment';
@@ -26,7 +26,7 @@ import { prepareDaemonConnectedServices } from './prepareDaemonConnectedServices
 import { prepareDaemonProviderLaunch } from './prepareDaemonProviderLaunch';
 import { prepareDaemonSpawnChildEnvironment } from './prepareDaemonSpawnChildEnvironment';
 import { resolveSpawnLaunchProfileDefaults } from './resolveSpawnLaunchProfileDefaults';
-import { InactiveSessionControlLaunchInputError, type ResolveInactiveSessionControlLaunchScope,
+import { InactiveSessionControlLaunchInputError, InactiveSessionControlProviderError, type ResolveInactiveSessionControlLaunchScope,
   type InactiveSessionControlLaunchScope } from './inactiveSessionControlLaunchScope';
 import { createAgentIsolationOperationContext, selectManagedHappierBinaryPath } from '../agentIsolation/agentIsolationSessionContext';
 import { projectMemberNativeOperationSnapshot } from '../agentIsolation/agentIsolationLaunchPolicy';
@@ -122,7 +122,13 @@ export async function prepareInactiveSessionControlLaunchScope(
       pluginRuntimeLease: { currentRegistry: registry, acquire: async () => runtimeRegistryLease, async release() {} },
       launchResourceScope: resources, signal,
     });
-    if (!provider.ok) unavailable();
+    if (!provider.ok) {
+      const { errorDetail, errorMessage } = provider.result;
+      if (errorDetail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.PROVIDER_ERROR) {
+        throw new InactiveSessionControlProviderError(errorDetail.providerError, errorMessage);
+      }
+      unavailable();
+    }
     // Managed endpoints are resolved by the running Session's managed-service
     // owner. Without that final scope, a control cannot borrow native defaults.
     if (provider.attempt && !('materializeAfterHooks' in provider.attempt)) unavailable();
@@ -237,11 +243,14 @@ export async function prepareInactiveSessionControlLaunchScope(
   } catch (error) {
     await resources.retire();
     signal.throwIfAborted();
-    if (error instanceof InactiveSessionControlLaunchInputError || (isPluginError(error) && error.code === 'agent_cli_not_runnable')) throw error;
+    if (error instanceof InactiveSessionControlLaunchInputError || error instanceof InactiveSessionControlProviderError
+      || (isPluginError(error) && error.code === 'agent_cli_not_runnable')) throw error;
+    if (error instanceof PersistedProviderResumeBindingError) {
+      throw new InactiveSessionControlProviderError(error.providerError, 'The Session Provider binding could not be admitted', error);
+    }
     if (error instanceof LaunchSecretReferenceOverlayError) {
       const providerError = createLaunchSecretReferenceOverlayProviderErrorV1(error.reason);
-      throw new PluginError({ code: providerError.code, details: { providerError: normalizeStrictJsonValue(providerError) },
-        message: 'The Session Profile Saved Secret could not be admitted' }, { cause: error });
+      throw new InactiveSessionControlProviderError(providerError, 'The Session Profile Saved Secret could not be admitted', error);
     }
     unavailable(error);
   }

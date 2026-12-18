@@ -1,5 +1,7 @@
 import type { AgentSessionControlContext } from '@happier-dev/plugin-sdk/agents/runtime';
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
+import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import type { ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
 import type { SessionGoalControlAdapterParams } from '@/session/goalControls/sessionGoalControlTypes';
 import type { BoundAgentCliLaunchSpec } from '@/packagedRuntime/managedTools/agentCliLaunchSpec';
@@ -26,6 +28,15 @@ export type ResolveInactiveSessionControlLaunchScope = (input: Readonly<{
 export class InactiveSessionControlLaunchInputError extends PluginError {
   constructor(input: 'missing_directory' | 'missing_backend_target' | 'agent_mismatch' | 'invalid_connected_services') {
     super({ code: `inactive_agent_launch_scope_${input}`, message: `The Session launch binding was refused (${input})` });
+  }
+}
+
+export class InactiveSessionControlProviderError extends PluginError {
+  constructor(providerError: ProviderErrorV1, message: string, cause?: unknown) {
+    super({
+      code: providerError.code, retryable: providerError.retryable, message,
+      details: { providerError: normalizeStrictJsonValue(providerError) },
+    }, { cause });
   }
 }
 

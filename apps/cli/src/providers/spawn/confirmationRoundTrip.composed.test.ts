@@ -12,6 +12,9 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability';
 import { projectAccountRowsReadHttpResponse } from '@/workspaces/projectAccountRows.testkit';
+import { createNativeInactiveGoalAdapter } from '@/agent/catalog/nativeInactiveSessionControlAdapters';
+import { ApiClient } from '@/api/api';
+import { prepareInactiveSessionControlLaunchScope } from '@/daemon/spawn/prepareInactiveSessionControlLaunchScope';
 import { prepareDaemonProviderLaunch } from '@/daemon/spawn/prepareDaemonProviderLaunch';
 import { requestInactiveSessionResume } from '@/session/services/requestInactiveSessionResume';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
@@ -211,9 +214,11 @@ it.each([
                 providerBindingV1: materialized.sessionBindingMetadata,
                 sessionExplicitStopV1: { v: 1, cause: 'explicit_stop', requestId: 'stop', requestedAtMs: 2 },
               };
+              const processEnv = { [resolveAgentCliOverrideEnvKey(agentId)]: executable };
+              const rawSession = createSessionRecordFixture({ id: sessionId });
               const resume = (localId: string) => requestInactiveSessionResume({
                 sessionId, credentials, metadata, localId, executionAuthority: 'present_user',
-                rawSession: createSessionRecordFixture({ id: sessionId }),
+                rawSession,
                 spawnSession: async options => {
                   const launchResourceScope = createProviderLaunchResourceScope();
                   try {
@@ -225,7 +230,7 @@ it.each([
                       pluginRuntimeLease: { currentRegistry: runtime.registry, acquire: async () => runtime.lease, release: async () => {} },
                       launchResourceScope, resolveProvidersFeatureEnabled: () => true,
                       providerRuntimeHomeDir: foreground.home,
-                      processEnv: { [resolveAgentCliOverrideEnvKey(agentId)]: executable },
+                      processEnv,
                       signal: cancellation.signal, readModelProjection: (request, signal) => services.projectModels(request, signal),
                     });
                     if (!launch.ok) return launch.result;
@@ -252,27 +257,48 @@ it.each([
                 .map(candidate => candidate.descriptor.id);
               expect(confirmedModels).toEqual(expect.arrayContaining([modelId, alternateModelId]));
 
-              // Authorize the new endpoint on the Account so the existing Session
-              // binding continuity check decides whether reopening can proceed.
-              const current = getActiveAccountSettingsSnapshot()!;
-              catalog = { ...catalog, connections: catalog.connections.map(connection => ({
-                ...connection, revision: connection.revision + 1,
-                endpointOverrides: [{ endpointTemplateId: 'openrouter-openai-responses', publicHeaders: { 'x-openrouter-cache': 'false' } }],
-              })) };
-              const changedSnapshot = { ...current, settingsVersion: current.settingsVersion + 1, providerConnectionsCatalog: { status: 'ready' as const, revision: ++revision, catalog } };
-              const changedConnection = resolveProviderConnectionForMachine({
-                connectionId, machineId: 'machine-a', registry,
-                providerSettings: readProviderSettingsForCli(changedSnapshot).settings,
-                dnsEvidenceByEndpointUrl: new Map([['https://openrouter.ai/api/v1', ['1.1.1.1']], ['https://openrouter.ai/api', ['1.1.1.1']]]),
-              });
-              if (changedConnection.status !== 'resolved') throw new Error('Expected edited OpenRouter connection');
-              expect(changedConnection.record.connectionSecurityFingerprint).not.toBe(resolved.record.connectionSecurityFingerprint);
-              catalog = { ...catalog, accountGrants: [{ v: 1, connectionId,
-                connectionSecurityFingerprint: changedConnection.record.connectionSecurityFingerprint, confirmedAt: 2 }] };
-              setActiveAccountSettingsSnapshot({ ...changedSnapshot, providerConnectionsCatalog: { status: 'ready', revision, catalog } });
+              expect(await execute(parseProviderActionRequestV1('providers.connections.endpoint.set', {
+                action: 'setEndpointOverride', connectionId, expectedRevision: 1, scope: 'account',
+                endpointTemplateId: 'openrouter-openai-responses', publicHeaders: { 'x-openrouter-cache': 'false' },
+              }), { surface: 'cli' })).toMatchObject({ ok: true });
+              expect(catalog.connections.find(connection => connection.id === connectionId)?.revision).toBe(2);
+              // Admit the edited endpoint so retained binding continuity owns the refusal.
+              expect(await execute(parseProviderActionRequestV1('providers.connections.enabled.set', {
+                action: 'setEnabled', scope: 'account', connectionId, enabled: true,
+              }), { surface: 'cli' })).toMatchObject({ ok: true });
               await services.projectModels({ machineId: 'machine-a', agentTargetKey, sourceConnectionId: connectionId, mode: 'management' });
               await expect(resume('edited-connection-reopen')).resolves.toMatchObject({
                 ok: false, code: 'provider_binding_changed',
+              });
+              const api = await ApiClient.create(credentials);
+              const admission: Parameters<typeof prepareInactiveSessionControlLaunchScope>[1] = {
+                credentials, api, processEnv, activeServerDir: foreground.home,
+                connectedServicesMaterializationBaseDir: join(foreground.home, 'connected-services'),
+                connectedServiceRefreshCoordinator: null, providerRuntimeHomeDir: foreground.home,
+                resolveProvidersFeatureEnabled: () => true, readAccountSettingsSnapshot: getActiveAccountSettingsSnapshot,
+                readModelProjection: (request, signal) => services.projectModels(request, signal),
+                async assertCurrent() {},
+              };
+              const controlParams = { sessionId, rawSession, metadata, cwd: foreground.directory, credentials,
+                token: credentials.token, sessionMachineId: 'machine-a', currentMachineId: 'machine-a',
+                mode: 'plain' as const, ctx: null, signal: cancellation.signal };
+              const openControl = (retainedMetadata: Record<string, unknown>) => prepareInactiveSessionControlLaunchScope({
+                agentId, runtimeRegistryLease: runtime.lease, signal: cancellation.signal,
+                adapterParams: { ...controlParams, metadata: retainedMetadata },
+              }, admission);
+              const bindingRefusal = { code: 'provider_binding_changed',
+                details: { providerError: { code: 'provider_binding_changed', connectionId, retryable: false } } };
+              await expect.soft(openControl(metadata)).rejects.toMatchObject(bindingRefusal);
+              await expect(openControl({ ...metadata, modelSelectionIntentV1: undefined })).rejects.toMatchObject(bindingRefusal);
+              const goal = createNativeInactiveGoalAdapter({ agentId, native: { get: true, set: false, clear: false },
+                dependencies: {
+                  // The fixture owns the enclosing registry lease.
+                  acquireRuntimeRegistryLease: async () => ({ ...runtime.lease, async release() {} }),
+                  resolveLaunchScope: input => prepareInactiveSessionControlLaunchScope(input, admission),
+                },
+              });
+              await expect(goal.getGoal!(controlParams)).resolves.toMatchObject({
+                ok: false, errorCode: bindingRefusal.code, details: bindingRefusal.details, retryable: false,
               });
               expect(boundaryError).toBeUndefined();
               return;

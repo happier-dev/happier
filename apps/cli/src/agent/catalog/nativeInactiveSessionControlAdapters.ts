@@ -10,7 +10,7 @@ import {
   type AgentSessionUsageLimitRecoveryResult,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { isPluginError, PluginError } from '@happier-dev/cli-common/plugins/errors';
-import { InactiveSessionControlLaunchInputError, resolveInactiveSessionControlLaunchScope, type ResolveInactiveSessionControlLaunchScope,
+import { InactiveSessionControlLaunchInputError, InactiveSessionControlProviderError, resolveInactiveSessionControlLaunchScope, type ResolveInactiveSessionControlLaunchScope,
   type InactiveSessionControlLaunchScope } from '@/daemon/spawn/inactiveSessionControlLaunchScope';
 import type { WorkStatePublisher } from '@happier-dev/plugin-sdk/sessions/work-state';
 import { readSessionWorkStateV1FromMetadata } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
@@ -75,7 +75,7 @@ type NativeInvocationResolution =
         writableStatuses?: readonly ('active' | 'paused' | 'complete')[];
       }> | null;
     }>
-  | Readonly<{ kind: 'unavailable'; code: string }>;
+  | Readonly<{ kind: 'unavailable'; code: string; providerError?: InactiveSessionControlProviderError }>;
 
 export type NativeInactiveSessionControlDependencies = Readonly<{
   acquireRuntimeRegistryLease?: () => Promise<RuntimeRegistryLease>;
@@ -92,14 +92,15 @@ function unavailableDiagnostic(code: string) {
   return Object.freeze({ code, severity: 'error' as const });
 }
 
-function unavailableGoalResult(code: string) {
+function unavailableGoalResult(code: string, providerError?: InactiveSessionControlProviderError) {
   return Object.freeze({
     ok: false as const,
     errorCode: code,
     error: code,
     status: 'unavailable' as const,
     diagnostic: unavailableDiagnostic(code),
-    retryable: true,
+    retryable: providerError?.retryable ?? true,
+    ...(providerError?.details ? { details: providerError.details } : {}),
   });
 }
 
@@ -360,6 +361,9 @@ async function resolveNativeInvocation(params: Readonly<{
       });
     } catch (error) {
       signal.throwIfAborted();
+      if (error instanceof InactiveSessionControlProviderError) {
+        return { resolution: { kind: 'unavailable', code: error.code, providerError: error }, release };
+      }
       const code = error instanceof InactiveSessionControlLaunchInputError || (isPluginError(error) && error.code === 'agent_cli_not_runnable')
         ? error.code : 'inactive_agent_launch_scope_unavailable';
       return { resolution: { kind: 'unavailable', code }, release };
@@ -408,7 +412,7 @@ async function invokeNative<T>(params: Readonly<{
   operation: NativeInactiveOperation;
   dependencies?: NativeInactiveSessionControlDependencies;
   invoke(resolution: Extract<NativeInvocationResolution, { kind: 'native' }>): Promise<T>;
-  unavailable(code: string): T;
+  unavailable(code: string, providerError?: InactiveSessionControlProviderError): T;
 }>): Promise<T> {
   let resolved: Awaited<ReturnType<typeof resolveNativeInvocation>>;
   try {
@@ -419,7 +423,7 @@ async function invokeNative<T>(params: Readonly<{
   }
   try {
     if (resolved.resolution.kind === 'unavailable') {
-      return params.unavailable(resolved.resolution.code);
+      return params.unavailable(resolved.resolution.code, resolved.resolution.providerError);
     }
     resolved.resolution.context.signal.throwIfAborted();
     await resolved.resolution.assertCurrent();
