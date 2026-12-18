@@ -131,7 +131,12 @@ async function mount(
   return fixture;
 }
 
-async function mountNative(surface: ReturnType<typeof defineUiSurface>, handlers: PluginUiTestkitHostHandlers, launchInput?: JsonValue) {
+async function mountNative(
+  surface: ReturnType<typeof defineUiSurface>,
+  handlers: PluginUiTestkitHostHandlers,
+  launchInput?: JsonValue,
+  adapterOptions?: Parameters<typeof createPluginUiRnwSemanticSurfaceAdapter>[0],
+) {
   let fixture!: PluginUiTestkit;
   await act(async () => {
     fixture = await createPluginUiTestkit({
@@ -140,7 +145,7 @@ async function mountNative(surface: ReturnType<typeof defineUiSurface>, handlers
       surface,
       ...(launchInput === undefined ? {} : { launchInput }),
       surfaceContext: createSurfaceContextFixture({ locale: 'en-US', platform: 'web' }),
-      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(adapterOptions),
       handlers,
     });
   });
@@ -560,7 +565,6 @@ async function postsPage(
     compose?: boolean;
     media?: SocialComposerDraft['media'];
     cloudSites?: readonly { id: string; displayName: string }[];
-    attach?: boolean;
     extraIntents?: Partial<SocialPostIntents>;
   }> = {},
 ) {
@@ -574,7 +578,6 @@ async function postsPage(
       return { complete: true, settled: new Map(draft.accounts.map(account => [account.accountId, outcome])) };
     },
     designVisual: (draft: SocialComposerDraft) => { calls.push(['designVisual', draft]); },
-    ...(options.attach ? { attachArtifact: async () => { calls.push(['attachArtifact']); return [LAUNCH_CARD]; } } : {}),
   };
   const page = await mount(
     () => (
@@ -1075,6 +1078,21 @@ describe('Growth → Social → Campaigns', () => {
 });
 
 describe('Growth → Social → New post', () => {
+  it('keeps one phone submit outside the scrollable draft and preview', async () => {
+    const { page, calls } = await postsPage({ compose: true, platform: 'ios', accounts: [ACCOUNTS[0]] });
+    const body = byTestId('social.compose.body');
+    const footer = byTestId('social.compose.footer');
+    expect(body?.contains(byTestId('social.compose.text'))).toBe(true);
+    expect(body?.contains(byTestId('social.compose.preview'))).toBe(true);
+    expect(body?.contains(footer)).toBe(false);
+    expect(footer?.contains(byTestId('social.compose.submit'))).toBe(true);
+    await enterText('Post text', 'Lumen ships today.');
+    const buttons = await page.getAllByRole('button', { name: 'Post to 1 accounts' });
+    expect(buttons).toHaveLength(1);
+    await page.press(buttons[0]!);
+    expect(calls.filter(([kind]) => kind === 'submit')).toHaveLength(1);
+  });
+
   it('asks the registered slot read once and leaves the post unscheduled until confirmation', async () => {
     const scheduledAt = Math.ceil((Date.now() + 86_400_000) / 60_000) * 60_000;
     const slot = vi.fn(() => ({ scheduledAt }));
@@ -1100,6 +1118,7 @@ describe('Growth → Social → New post', () => {
     publish: (accountId: string, input: unknown) => unknown,
     handlers: Omit<PluginUiTestkitHostHandlers, 'executeAction'> = {},
     actions: Readonly<Record<string, (input: unknown) => unknown>> = {},
+    adapterOptions?: Parameters<typeof createPluginUiRnwSemanticSurfaceAdapter>[0],
   ) {
     const { default: surface } = await import('./SocialPostsSurface.js');
     const page = await mountNative(surface, {
@@ -1119,7 +1138,7 @@ describe('Growth → Social → New post', () => {
         }
         return null;
       },
-    });
+    }, undefined, adapterOptions);
     await page.press(await page.findByRole('button', { name: 'New post' }));
     await enterText('Post text', 'Lumen ships today.');
     return page;
@@ -1377,13 +1396,26 @@ describe('Growth → Social → New post', () => {
     }] }] }]);
   });
 
-  it('offers only Artifacts when no project is bound and attaches one through the real media/prepare', async () => {
+  it('opens the Artifact source and undoes one removal without changing the other attachment', async () => {
     const media = await realMediaPrepare();
     media.putArtifact('artifact-card', PNG);
+    const photo = Uint8Array.of(255, 216, 255, 217);
+    media.putArtifact('artifact-photo', photo);
     const prepared: unknown[] = [];
-    const page = await liveComposer(['x'], () => ({ status: 'published' }), {}, {
+    const sent: unknown[] = [];
+    const page = await liveComposer(['x'], (_, input) => { sent.push(input); return { status: 'published' }; }, {}, {
       'media/prepare': (input) => { prepared.push(input); return media.prepare(input); },
+    }, {
+      physicalFocus(target) {
+        target.focus();
+        return true;
+      },
     });
+    const addAttachment = await page.queryByRole('button', { name: 'Add attachment' });
+    expect(addAttachment).toBeDefined();
+    await page.press(addAttachment!);
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Artifact ID');
+    expect(prepared).toEqual([]);
     expect(byTestId('social.compose.attach')).not.toBeNull();
     expect(byTestId('social.compose.attach.source')).toBeNull();
     expect([...document.querySelectorAll('input')].some(field => field.getAttribute('aria-label') === 'File path in the project')).toBe(false);
@@ -1393,7 +1425,30 @@ describe('Growth → Social → New post', () => {
     await media.settled();
     expect(prepared).toEqual([{ artifactId: 'artifact-card' }]);
     expect(media.fromFile).toEqual([]);
-    expect(byTestId('social.compose.visuals')?.textContent).toContain('attachment.png');
+    await enterText('Artifact ID', 'artifact-photo');
+    await page.press(await page.getByRole('button', { name: 'Attach' }));
+    await media.settled();
+    await enterText('Alt text for attachment.jpg', 'Release photo');
+    expect(byTestId('social.compose.media.0')?.textContent).toContain('attachment.png');
+    expect(byTestId('social.compose.media.1')?.textContent).toContain('attachment.jpg');
+    await page.press(await page.getByRole('button', { name: 'Remove attachment.png' }));
+    expect(byTestId('social.compose.media.0')?.textContent).toContain('attachment.jpg');
+    expect(byTestId('social.compose.media.1')).toBeNull();
+    await page.press(await page.getByRole('button', { name: 'Add attachment' }));
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Artifact ID');
+    expect(byTestId('social.compose.media.0')?.textContent).toContain('attachment.jpg');
+    expect(byTestId('social.compose.media.1')).toBeNull();
+    await page.press(await page.getByRole('button', { name: 'Undo' }));
+    expect(byTestId('social.compose.media.0')?.textContent).toContain('attachment.png');
+    expect(byTestId('social.compose.media.1')?.textContent).toContain('attachment.jpg');
+    expect(prepared).toEqual([{ artifactId: 'artifact-card' }, { artifactId: 'artifact-photo' }]);
+    await page.press(await buttonNamed(page, 'Post to 1 accounts'));
+    expect(sent).toEqual([{ account: accountFor('x'), parts: [{ text: 'Lumen ships today.', media: [
+      { path: 'attachment.png', artifactId: 'artifact-card', artifactRevision: { bodyVersion: 1, headerVersion: 1 },
+        sha256: sha256(PNG), size: PNG.byteLength, mimeType: 'image/png' },
+      { path: 'attachment.jpg', artifactId: 'artifact-photo', artifactRevision: { bodyVersion: 1, headerVersion: 1 },
+        sha256: sha256(photo), size: photo.byteLength, mimeType: 'image/jpeg', altText: 'Release photo' },
+    ] }] }]);
   });
 
   it('attaches a project file or an Artifact through media/prepare and publishes its verified digest', async () => {
@@ -1568,17 +1623,9 @@ describe('Growth → Social → New post', () => {
     expect((sent as SocialComposerDraft).media).toBeUndefined();
   });
 
-  it('attaches an image Artifact through the owner\u2019s picker, and offers no attach control without one', async () => {
-    const { page, calls } = await postsPage({ compose: true, plugins: NO_PLUGINS, attach: true });
-    expect(byTestId('social.compose.visuals')?.textContent).not.toContain('Attach an image or Happier Artifact instead');
-    await page.press(await page.getByRole('button', { name: 'Attach image Artifact' }));
-    expect(calls).toContainEqual(['attachArtifact']);
-    expect(byTestId('social.compose.visuals')?.textContent).toContain('launch-card.png');
-    await page.dispose();
-    mounted.splice(mounted.indexOf(page), 1);
-
-    const without = await postsPage({ compose: true, plugins: NO_PLUGINS });
-    expect(await without.page.queryByRole('button', { name: 'Attach image Artifact' })).toBeUndefined();
+  it('omits Add when no attachment source is available', async () => {
+    const { page } = await postsPage({ compose: true, plugins: NO_PLUGINS });
+    expect(await page.queryByRole('button', { name: 'Add attachment' })).toBeUndefined();
     expect(byTestId('social.compose.visuals')?.textContent).not.toContain('Attach an image');
   });
 

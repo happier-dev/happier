@@ -8,11 +8,13 @@ import {
   Item,
   ItemGroup,
   Row,
+  ScrollArea,
   Select,
   Stack,
   Text,
   TextField,
   Toggle,
+  usePluginUiFocusTarget,
   usePluginTranslation,
 } from '@happier-dev/plugin-ui';
 import {
@@ -101,8 +103,6 @@ export type SocialComposerIntents = Readonly<{
   nextSlot?: (accounts: readonly QualifiedConnectedAccountRef[], localTime: string) => Promise<number | null>;
   /** Open Happier Design to make this post's image; its Send to Social opens a new post with the image attached. */
   designVisual: (draft: SocialComposerDraft) => void;
-  /** Choose already-rendered image Artifacts to attach; absent, the Composer offers no attach control. */
-  attachArtifact?: () => Promise<readonly StoredAttachment[] | undefined>;
   /** Verify a project file or an Artifact through `media/prepare`; `null` when it was refused (the owner says why). */
   prepareMedia?: (source: SocialMediaSource) => Promise<StoredAttachment | null>;
   previewImage?: (receipt: ImageReceipt, signal: AbortSignal) => Promise<string | null>;
@@ -231,6 +231,7 @@ function targetLine(t: SocialTranslate, target: SocialDraftTarget, images: numbe
  */
 export function SocialComposer(props: SocialComposerProps): ReactElement {
   const t = usePluginTranslation();
+  const attachmentSource = usePluginUiFocusTarget();
   const { clock } = props;
   const [text, setText] = useState(props.initialText ?? '');
   const [selected, setSelected] = useState<readonly string[]>(() =>
@@ -420,8 +421,9 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
     setImageStatus(results.some(result => result.status === 'rejected') ? 'failed' : 'idle');
   }
 
+  const columnStyle = props.narrow ? { minWidth: 0 } : { flexBasis: 0, minWidth: 0 };
   const draftColumn = (
-    <Stack gap="large" grow style={{ flexBasis: 0, minWidth: 0 }}>
+    <Stack gap="large" grow={!props.narrow} style={columnStyle}>
       <TextField
         label={t('plugins.social.compose.text', 'Post text')}
         value={text}
@@ -510,7 +512,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
             />
           </Row>
         ) : null}
-        {props.design === 'available' || props.intents.attachArtifact ? (
+        {props.design === 'available' || props.intents.prepareMedia ? (
           <Row gap="small" align="center" testID="social.compose.design">
             {props.design === 'available' ? (
               <Button
@@ -521,17 +523,14 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
                 testID="social.compose.designVisual"
               />
             ) : null}
-            {props.intents.attachArtifact ? (
+            {props.intents.prepareMedia ? (
               <Button
-                title={t('plugins.social.compose.attachArtifact', 'Attach image Artifact')}
+                title={t('plugins.social.edit.add', 'Add attachment')}
                 variant="secondary"
                 size="small"
-                disabled={busy}
-                onPress={async () => {
-                  const picked = await props.intents.attachArtifact?.();
-                  if (picked?.length) setMedia((current) => [...current, ...picked]);
-                }}
-                testID="social.compose.attachArtifact"
+                disabled={busy || preparing}
+                onPress={attachmentSource.focus}
+                testID="social.compose.addAttachment"
               />
             ) : null}
           </Row>
@@ -575,6 +574,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
                   onChange={setSourceValue}
                   autoCapitalize="none"
                   autoCorrect={false}
+                  focusTarget={attachmentSource}
                   testID="social.compose.attach.value"
                 />
               </Stack>
@@ -885,8 +885,8 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
   const previewColumn = (
     <Stack
       gap="small"
-      grow
-      style={{ flexBasis: 0, minWidth: 0 }}
+      grow={!props.narrow}
+      style={columnStyle}
       testID="social.compose.preview"
     >
       <Heading level={3}>
@@ -955,7 +955,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
   );
 
   return (
-    <Stack gap="large" testID="social.compose">
+    <Stack gap="large" grow={props.narrow} style={props.narrow ? { minHeight: 0 } : undefined} testID="social.compose">
       <Row gap="small" align="center">
         <Stack grow>
           <Heading level={2}>
@@ -979,10 +979,12 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
         />
       </Row>
       {props.narrow ? (
-        <>
-          {draftColumn}
-          {previewColumn}
-        </>
+        <ScrollArea testID="social.compose.body">
+          <Stack gap="large">
+            {draftColumn}
+            {previewColumn}
+          </Stack>
+        </ScrollArea>
       ) : (
         <Row gap="xlarge" align="flex-start">
           {draftColumn}
