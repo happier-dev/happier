@@ -10,10 +10,10 @@ describe('ProviderConnectionV1Schema endpoint overrides', () => {
       role: 'named', displayName: 'Gateway', displayNameMode: 'custom', revision: 0, createdAt: 1, updatedAt: 1,
       deployment: { kind: 'managedLocal' },
     } as const;
-    const roleModels = { fast: 'quick-model', default: 'default-model', strongest: 'strong-model', reviewer: 'review-model' };
+    const roleModels = { fast: 'quick-model', default: 'default-model', strongest: 'strong-model', reviewer: 'Qwen2.5 Coder 1.5B Instruct' };
     expect(ProviderConnectionV1Schema.parse({ ...base, roleModels })).toMatchObject({ roleModels });
     expect(ProviderConnectionV1Schema.parse({ ...base, roleModels: {} })).toMatchObject({ roleModels: {} });
-    expect(ProviderConnectionV1Schema.safeParse({ ...base, roleModels: { reviewer: 'invalid model' } }).success).toBe(false);
+    expect(ProviderConnectionV1Schema.safeParse({ ...base, roleModels: { reviewer: ' reviewer-model' } }).success).toBe(false);
     expect(ProviderConnectionV1Schema.safeParse({ ...base, roleModels: { reviewer: true } }).success).toBe(false);
   });
 
@@ -35,7 +35,7 @@ describe('ProviderConnectionV1Schema endpoint overrides', () => {
       expect(ProviderConnectionV1Schema.safeParse({ ...base, deployment: { kind: 'external' }, ...field }).success).toBe(false);
     }
     expect(ProviderConnectionV1Schema.safeParse({ ...base, gatewayPlacement: { kind: 'machine', machineId: ' hub-a ' } }).success).toBe(false);
-    expect(ProviderConnectionV1Schema.safeParse({ ...base, roleModels: { fast: 'not a model' } }).success).toBe(false);
+    expect(ProviderConnectionV1Schema.safeParse({ ...base, roleModels: { fast: 'fast\u2028model' } }).success).toBe(false);
     expect(ProviderConnectionV1Schema.safeParse({ ...base, roleModels: { fast: 'fast-model', force: true } }).success).toBe(false);
   });
 
