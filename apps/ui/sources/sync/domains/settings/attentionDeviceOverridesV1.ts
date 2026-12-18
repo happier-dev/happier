@@ -119,7 +119,6 @@ const DEFAULT_BADGE: z.infer<typeof AttentionDeviceOverrideBadgeSchema> = {
 const DEFAULT_SOUNDS: z.infer<typeof AttentionDeviceOverrideSoundsSchema> = {
     enabled: true,
     volume: 1,
-    inApp: undefined,
 };
 
 const DEFAULT_DESKTOP_OVERLAY: z.infer<typeof AttentionDeviceOverrideDesktopOverlaySchema> = {

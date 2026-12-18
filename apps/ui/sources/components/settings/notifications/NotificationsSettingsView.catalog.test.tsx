@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { accountSettingsParse, AttentionDeliveryPolicyV1Schema } from '@happier-dev/protocol/account/settings/accountSettings';
 import { resolveAttentionDeliveryPolicyDecision } from '@happier-dev/protocol/account/settings/attentionDeliveryPolicyDecision';
 import { prepareLegacyNotificationChannelCatalogV1 } from '@happier-dev/protocol/account/settings/notificationChannelCatalogV1';
@@ -14,19 +14,16 @@ import { readAccountNotificationPreference, updateAccountNotificationPreference 
 import { loadNotificationsSettingsActionExecutorForTests, restoreNotificationsSettingsCatalog } from './notificationsSettingsCatalogTestHarness';
 import { clearActiveUnsavedChangesGuard, runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
-import { StoredApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ActionsSettingsV1Schema, type ActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import type { SettingRef } from '@/components/settings/catalog/settingDeclarations';
+import type { AppSwitchProps } from '@/components/ui/forms/Switch';
 
 // Rendering, dialogs and Socket.IO are external SDK boundaries. The store,
 // Settings writer, catalog loader and typed Action executor remain real.
 vi.mock('react-native-enriched-markdown/lib/module/web/streamingReveal.js', () => ({
     splitStreamingRevealTextParts: () => { throw new Error('Notifications settings do not render Markdown'); },
 }));
-// The detail route is focused through the canonical navigator SDK boundary.
-vi.mock('expo-router/build/react-navigation/native/index', async () =>
-    (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 installDisconnectedServerSocketBoundary();
 installSettingsViewCommonModuleMocks({
@@ -35,17 +32,20 @@ installSettingsViewCommonModuleMocks({
     modal: async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({
         confirmResult: true, renderCustomModals: true, spies: { alert: modalAlert },
     }).module,
-    router: async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { push: routerPush } }).module,
 });
 const modalAlert = vi.fn();
-const routerPush = vi.fn();
 // Collect the real runtime graph after boundary setup, outside behavior deadlines.
 const storage = (await import('@/sync/domains/state/storage')).storage;
 await loadSyncSingletonForTests();
 const disposeActionBridge = (await loadNotificationsSettingsActionExecutorForTests()).dispose;
 await import('./NotificationsSettingsView');
-await import('@/components/approvals/ApprovalDetailScreen');
+const { SettingRow } = await import('@/components/settings/shell/SettingRow');
+const { NOTIFICATIONS_SETTINGS } = await import('./notificationsSettings');
+const { Modal, ModalProvider } = await import('@/modal');
 afterAll(() => { disposeActionBridge(); });
+
+let testScopeId: string;
+beforeEach(({ task }) => { testScopeId = task.id; });
 
 let disposeHome: (() => Promise<void>) | undefined;
 let disposeScreen: (() => Promise<void>) | undefined;
@@ -61,11 +61,11 @@ afterEach(async () => {
     storage?.getState().clearSettingsScope();
     storage?.getState().clearProfileScope();
     modalAlert.mockReset();
-    routerPush.mockReset();
+    vi.mocked(Modal.show).mockClear();
 });
 
 type Membership = 'builtin' | 'empty' | 'deleted' | 'absent';
-// These journeys exercise the Account's explicit Ask-first policy and durable Inbox decision.
+// These journeys exercise the present person's confirmation for the Account's explicit Ask-on-UI policy.
 const catalogApprovalSettings = ActionsSettingsV1Schema.parse({ v: 1, actions: {
     'notifications.expoPush.update': { approvalRequiredSurfaces: ['ui'] },
     'notifications.webhooks.add': { approvalRequiredSurfaces: ['ui'] },
@@ -74,8 +74,8 @@ const catalogApprovalSettings = ActionsSettingsV1Schema.parse({ v: 1, actions: {
     'notifications.webhooks.signingSecret.clear': { approvalRequiredSurfaces: ['ui'] },
 } });
 async function openCatalogScreen(membership: Membership, independentlyEnabledPreferences = false, actionsSettingsV1?: ActionsSettingsV1,
-    onRender?: React.ProfilerOnRenderCallback) {
-    const accountId = `notification-controls-${membership}`;
+    onRender?: React.ProfilerOnRenderCallback, localSettings?: Readonly<Record<string, unknown>>) {
+    const accountId = `notification-controls-${membership}-${testScopeId}`;
     const legacyNotifications = {
         v: 1, pushEnabled: false, ready: false, permissionRequest: false, userActionRequest: false,
         connectedServiceAccountSwitch: false, connectedServiceQuotaBlocked: false, connectedServiceQuotaRecovered: false,
@@ -104,19 +104,23 @@ async function openCatalogScreen(membership: Membership, independentlyEnabledPre
         ...(membership === 'absent' ? { notificationChannelsV1: [] } : {}),
     };
     const fixture = await restoreNotificationsSettingsCatalog({
-        accountId, serverUrl: `https://notification-controls-${membership}.example.test`, rawSettings: raw,
+        accountId, serverUrl: `https://${accountId}.example.test`, rawSettings: raw,
         catalog: membership === 'deleted' || membership === 'absent' ? { status: membership } : { status: 'present', record },
     });
     disposeHome = fixture.dispose;
+    if (localSettings) await storage.getState().applyLocalSettings(localSettings);
     const { NotificationsSettingsView } = await import('./NotificationsSettingsView');
     const content = <NotificationsSettingsView />;
-    const screen = await renderSettingsView(onRender ? <React.Profiler id="notifications" onRender={onRender}>{content}</React.Profiler> : content);
+    const screen = await renderSettingsView(onRender ? <React.Profiler id="notifications" onRender={onRender}>{content}</React.Profiler> : content,
+        { wrapper: ModalProvider });
     disposeScreen = screen.unmount;
     // Retrieve callbacks only after their real scoped source is ready/current.
     const { refreshNotificationChannelCatalog } = await import('@/sync/engine/settings/notificationChannelCatalogEngine');
     await act(async () => { await refreshNotificationChannelCatalog(fixture.scope); });
     const { getNotificationChannelCatalogValue } = await import('@/sync/store/settings/notificationChannelCatalogSnapshot');
-    expect(getNotificationChannelCatalogValue(fixture.scope)).toMatchObject({ status: 'ready', stale: false });
+    await vi.waitFor(() => {
+        expect(getNotificationChannelCatalogValue(fixture.scope)).toMatchObject({ status: 'ready', stale: false });
+    });
     return { ...fixture, screen, policy };
 }
 
@@ -124,79 +128,72 @@ type CatalogScreenFixture = Awaited<ReturnType<typeof restoreNotificationsSettin
     screen: Awaited<ReturnType<typeof renderSettingsView>>;
 }>;
 
-/** Ask-first is an open durable request, an actual Detail decision, then the original mounted result. */
+/** The present person's own UI uses the real confirmation before its original Action can write. */
 async function approveCatalogMutation(fixture: CatalogScreenFixture, actionId: ActionId,
-    start: () => unknown, terminalStatus: 'executed' | 'failed' | 'rejected' = 'executed', whilePending?: () => Promise<void>) {
-    const existingIds = new Set(fixture.artifacts.list().map(artifact => artifact.id));
+    start: () => unknown, terminalStatus: 'executed' | 'failed' | 'canceled' = 'executed', whilePending?: () => Promise<void>,
+    followUpReview?: ActionId) {
+    const { screen } = fixture;
+    const artifactsBefore = fixture.artifacts.list();
     const recordBefore = structuredClone(fixture.readRecord());
     const rawBefore = structuredClone(fixture.readRaw());
     const pairedBefore = fixture.pairedWrites.length;
     const settingsBefore = fixture.settingsWrites.length;
-    let operation: Promise<unknown> | undefined;
-    await act(async () => { operation = Promise.resolve(start()); pendingCatalogOperation = operation; });
-    let artifactId = '';
-    await vi.waitFor(() => {
-        const artifact = fixture.artifacts.list().find(row => !existingIds.has(row.id));
-        expect(artifact).toBeTruthy();
-        if (!artifact) return;
-        const request = StoredApprovalRequestSchema.parse(JSON.parse(fixture.artifacts.readPlainBody(artifact.id)!));
-        expect(request).toMatchObject({ status: 'open', actionId });
-        if (request.v === 2) expect(request.executionOriginV1).toMatchObject({
-            serverId: fixture.scope.serverId,
-        });
-        artifactId = artifact.id;
-    });
-    expect(fixture.readRecord()).toEqual(recordBefore);
-    expect(fixture.readRaw()).toEqual(rawBefore);
-    expect(fixture.pairedWrites).toHaveLength(pairedBefore);
-    expect(fixture.settingsWrites).toHaveLength(settingsBefore);
-    expect(modalAlert.mock.calls).toEqual([]);
-    // Raw signing input stays on the real blocking invocation; only deferred
-    // Actions publish a mounted result-continuation notice (actionApprovalPolicy).
-    const spec = getActionSpec(actionId);
-    if (spec.approvalInputCustody !== 'live_only' && spec.approvalResultCustody !== 'live_only') {
-        await vi.waitFor(() => { expect(fixture.screen.findHostByTestId('settings-notifications-approval-pending')).toBeTruthy(); });
-        const notice = fixture.screen.findAll(node => node.props.testID === 'settings-notifications-approval-pending'
-            && typeof node.props.onOpenApproval === 'function')[0];
-        if (!notice) throw new Error('The originating notification operation did not retain its approval');
-        await act(async () => { notice.props.onOpenApproval(); });
-        expect(routerPush).toHaveBeenLastCalledWith(`/inbox/approvals/${encodeURIComponent(artifactId)}?serverId=${encodeURIComponent(fixture.scope.serverId)}`);
-    }
-    await whilePending?.();
-    const { ApprovalDetailScreen } = await import('@/components/approvals/ApprovalDetailScreen');
-    const detail = await renderSettingsView(<ApprovalDetailScreen artifactId={artifactId} serverId={fixture.scope.serverId} />);
+    const approve = 'actions.confirmation-review.decision-approve';
+    const cancel = 'actions.confirmation-review.decision-reject';
+    let operation!: Promise<unknown>;
+    const previousModalCount = vi.mocked(Modal.show).mock.calls.length;
     try {
-        const decisionId = terminalStatus === 'rejected' ? 'approvals.reject' : 'approvals.approve';
-        await vi.waitFor(() => { expect(detail.findByTestId(decisionId)?.props.disabled).toBe(false); });
-        await detail.pressByTestIdAsync(decisionId);
-        await vi.waitFor(() => {
-            const request = StoredApprovalRequestSchema.parse(JSON.parse(fixture.artifacts.readPlainBody(artifactId)!));
-            expect(request.status).toBe(terminalStatus);
+        await act(async () => { operation = Promise.resolve(start()); pendingCatalogOperation = operation; });
+        await vi.waitFor(() => expect(screen.findHostByTestId(approve)).not.toBeNull());
+        expect(vi.mocked(Modal.show).mock.calls[previousModalCount]?.[0]).toMatchObject({
+            chrome: { testID: 'actions.confirmation-review.modal' }, props: { actionId },
         });
+        expect(fixture.artifacts.list()).toEqual(artifactsBefore);
+        expect(fixture.readRecord()).toEqual(recordBefore);
+        expect(fixture.readRaw()).toEqual(rawBefore);
+        expect(fixture.pairedWrites).toHaveLength(pairedBefore);
+        expect(fixture.settingsWrites).toHaveLength(settingsBefore);
+        expect(modalAlert.mock.calls).toEqual([]);
+        await whilePending?.();
+        await screen.pressByTestIdAsync(terminalStatus === 'canceled' ? cancel : approve);
+        if (followUpReview) {
+            await vi.waitFor(() => {
+                expect(vi.mocked(Modal.show).mock.calls[previousModalCount + 1]?.[0]).toMatchObject({
+                    chrome: { testID: 'actions.confirmation-review.modal' }, props: { actionId: followUpReview },
+                });
+                expect(screen.findHostByTestId(approve)).not.toBeNull();
+            });
+            expect(fixture.readRecord().channels[0]).toMatchObject({ enabled: true });
+            await screen.pressByTestIdAsync(approve);
+        }
         await act(async () => { await operation; });
         pendingCatalogOperation = undefined;
-        expect(fixture.screen.findHostByTestId('settings-notifications-approval-pending')).toBeNull();
-    } finally {
-        // A failed assertion must settle the real blocking invocation before
-        // retiring its Account; otherwise its eventual failure leaks into the
-        // next rendered fixture as an unrelated scope-change alert.
-        const remaining = StoredApprovalRequestSchema.parse(JSON.parse(fixture.artifacts.readPlainBody(artifactId)!));
-        if (remaining.status === 'open') {
-            await detail.pressByTestIdAsync('approvals.reject');
-            await act(async () => { await operation; });
-            pendingCatalogOperation = undefined;
+        expect(screen.findHostByTestId(approve)).toBeNull();
+        expect(fixture.artifacts.list()).toEqual(artifactsBefore);
+        if (terminalStatus === 'failed') expect(modalAlert).toHaveBeenCalled();
+        if (terminalStatus === 'canceled') {
+            expect(fixture.readRecord()).toEqual(recordBefore);
+            expect(fixture.readRaw()).toEqual(rawBefore);
+            expect(fixture.pairedWrites).toHaveLength(pairedBefore);
+            expect(fixture.settingsWrites).toHaveLength(settingsBefore);
         }
-        await detail.unmount();
+    } finally {
+        if (screen.findHostByTestId(cancel)) await screen.pressByTestIdAsync(cancel);
     }
 }
 
-async function setControl(fixture: CatalogScreenFixture, idOrTitle: string, value: boolean,
-    terminalStatus: 'executed' | 'failed' = 'executed') {
-    const { screen } = fixture;
-    const row = screen.findAllByTestId(idOrTitle)[0] ?? screen.findRowByTitle(idOrTitle);
-    expect(row).toBeTruthy();
-    if (!row) throw new Error('The existing notification control is missing');
-    await approveCatalogMutation(fixture, 'notifications.expoPush.update', () => row.props.rightElement.props.onValueChange(value), terminalStatus);
+function catalogControl(screen: CatalogScreenFixture['screen'], setting: SettingRef): AppSwitchProps {
+    const row = screen.findAllByType(SettingRow).find(candidate => candidate.props.setting.anchor === setting.anchor);
+    const control: unknown = row?.props.rightElement;
+    if (!React.isValidElement<AppSwitchProps>(control)) throw new Error(`Missing notification switch for ${setting.anchor}`);
+    return control.props;
+}
+
+async function setControl(fixture: CatalogScreenFixture, setting: SettingRef, value: boolean,
+    terminalStatus: 'executed' | 'failed' = 'executed', followUpReview?: ActionId) {
+    const { onValueChange } = catalogControl(fixture.screen, setting);
+    if (!onValueChange) throw new Error(`Missing notification switch handler for ${setting.anchor}`);
+    await approveCatalogMutation(fixture, 'notifications.expoPush.update', () => onValueChange(value), terminalStatus, undefined, followUpReview);
 }
 
 describe('NotificationsSettingsView catalog control authority', () => {
@@ -247,23 +244,22 @@ describe('NotificationsSettingsView catalog control authority', () => {
 
     it('ignores unrelated device preferences while delivering a real device notification change', async () => {
         let commits = 0;
-        const fixture = await openCatalogScreen('builtin', false, undefined, () => { commits++; });
-        await act(async () => {
-            const overrides = storage.getState().localSettings.attentionDeviceOverridesV1;
-            storage.getState().applyLocalSettings({ attentionDeviceOverridesV1: { ...overrides, enabled: true,
-                localNotifications: { ...overrides.localNotifications, enabled: true } } });
+        const fixture = await openCatalogScreen('builtin', false, undefined, () => { commits++; }, {
+            attentionDeviceOverridesV1: { enabled: true, localNotifications: { enabled: true } },
         });
-        if (fixture.screen.findByTestId('settings-notifications-remote-refresh')) {
+        expect(fixture.screen.findRow('settings-notifications-local-enabled')?.props.rightElement.props.value).toBe(true);
+        const refresh = fixture.screen.findByTestId('settings-notifications-remote-refresh');
+        if (refresh) {
             await vi.waitFor(() => expect(fixture.screen.findByTestId('settings-notifications-remote-refresh')?.props.disabled).toBe(false));
         }
         commits = 0;
         for (let index = 0; index < 5; index++) {
-            await act(async () => { storage.getState().applyLocalSettings({ widgetFrameStyleBoard: index % 2 ? 'card' : 'plain' }); });
+            await act(async () => { await storage.getState().applyLocalSettings({ widgetFrameStyleBoard: index % 2 ? 'card' : 'plain' }); });
         }
         expect(commits).toBe(0);
         await act(async () => {
             const overrides = storage.getState().localSettings.attentionDeviceOverridesV1;
-            storage.getState().applyLocalSettings({ attentionDeviceOverridesV1: { ...overrides,
+            await storage.getState().applyLocalSettings({ attentionDeviceOverridesV1: { ...overrides,
                 localNotifications: { ...overrides.localNotifications, enabled: false } } });
         });
         expect(commits).toBeGreaterThan(0);
@@ -374,7 +370,7 @@ describe('NotificationsSettingsView catalog control authority', () => {
         expect(fixture.settingsWrites).toEqual([]);
     });
 
-    it('preserves later URL edits across acknowledgement, rejected approval and failed CAS, then saves the latest draft', async () => {
+    it('preserves later URL edits across acknowledgement, canceled approval and failed CAS, then saves the latest draft', async () => {
         const fixture = await openCatalogScreen('builtin');
         await act(async () => { fixture.screen.pressRow('settings-notifications-add-webhook'); });
         await act(async () => { fixture.screen.changeTextByTestId('settings-notifications-webhook-new-url', 'https://initial.example.test/hook'); });
@@ -393,7 +389,7 @@ describe('NotificationsSettingsView catalog control authority', () => {
         const acknowledged = fixture.readRecord().channels.find(channel => channel.id === webhook.id);
         expect(acknowledged).toMatchObject({ url: 'https://submitted.example.test/hook' });
         await approveCatalogMutation(fixture, 'notifications.webhooks.update', () =>
-            fixture.screen.findByTestId(`${editorId}-save`)?.props.onPress(), 'rejected');
+            fixture.screen.findByTestId(`${editorId}-save`)?.props.onPress(), 'canceled');
         expect(fixture.screen.findByTestId(editorId)?.props.value).toBe('https://later.example.test/hook');
         expect(fixture.readRecord().channels.find(channel => channel.id === webhook.id)).toEqual(acknowledged);
         modalAlert.mockReset();
@@ -467,7 +463,7 @@ describe('NotificationsSettingsView catalog control authority', () => {
             catalog: { status: 'present', record: { v: 1, channels: [webhook] } } });
         disposeHome = fixture.dispose;
         const { NotificationsSettingsView } = await import('./NotificationsSettingsView');
-        const screen = await renderSettingsView(<NotificationsSettingsView />);
+        const screen = await renderSettingsView(<NotificationsSettingsView />, { wrapper: ModalProvider });
         disposeScreen = screen.unmount;
         const { refreshNotificationChannelCatalog } = await import('@/sync/engine/settings/notificationChannelCatalogEngine');
         await act(async () => { await refreshNotificationChannelCatalog(fixture.scope); });
@@ -563,17 +559,17 @@ describe('NotificationsSettingsView catalog control authority', () => {
         expect(readAccountNotificationPreference(fixture.policy, 'requestPreview')).toBe(true);
         expect(fixture.readRecord().channels[0]).toMatchObject({ enabled: false,
             topics: { permissionRequest: false, userActionRequest: false }, requestIncludeMessageText: false });
-        for (const title of ['settingsNotifications.types.permissionRequests.title', 'settingsNotifications.types.userActions.title',
-            'settingsNotifications.types.requestPreview.title']) {
-            const row = fixture.screen.findRowByTitle(title);
-            expect(row?.props.rightElement.props.value).toBe(false);
+        const { typesPermissionRequests, typesUserActions, typesRequestPreview } = NOTIFICATIONS_SETTINGS.settings;
+        for (const setting of [typesPermissionRequests, typesUserActions, typesRequestPreview]) {
+            expect(catalogControl(fixture.screen, setting).value).toBe(false);
         }
     });
 
     it('re-enables the imported disabled builtin through existing controls without loosening unrelated policy or raw siblings', async () => {
         const fixture = await openCatalogScreen('builtin');
         const originalTopics = fixture.readRecord().channels[0]?.topics;
-        await setControl(fixture, 'settings-notifications-push-enabled', true);
+        const settings = NOTIFICATIONS_SETTINGS.settings;
+        await setControl(fixture, settings.pushEnabled, true, 'executed', 'notifications.push.permission.request');
         expect(modalAlert.mock.calls).toEqual([]);
         expect(fixture.pairedWrites).not.toHaveLength(0);
         expect(fixture.readRecord().channels[0]).toMatchObject({ enabled: true,
@@ -582,12 +578,12 @@ describe('NotificationsSettingsView catalog control authority', () => {
             readyIncludeMessageText: false, requestIncludeMessageText: false,
         });
         expect(storage.getState().settings.attentionDeliveryPolicyV1.channels.expo_push.enabled).toBe(true);
-        expect(fixture.screen.findAllByTestId('settings-notifications-push-enabled')[0]?.props.rightElement.props.value).toBe(true);
-        await setControl(fixture, 'settingsNotifications.types.ready.title', true);
-        await setControl(fixture, 'settingsNotifications.types.permissionRequests.title', true);
-        await setControl(fixture, 'settingsNotifications.types.userActions.title', true);
-        await setControl(fixture, 'settingsNotifications.types.readyPreview.title', true);
-        await setControl(fixture, 'settingsNotifications.types.requestPreview.title', true);
+        expect(catalogControl(fixture.screen, settings.pushEnabled).value).toBe(true);
+        await setControl(fixture, settings.typesReady, true);
+        await setControl(fixture, settings.typesPermissionRequests, true);
+        await setControl(fixture, settings.typesUserActions, true);
+        await setControl(fixture, settings.typesReadyPreview, true);
+        await setControl(fixture, settings.typesRequestPreview, true);
         expect(fixture.readRecord().channels).toEqual([expect.objectContaining({ id: BUILT_IN_EXPO_PUSH_NOTIFICATION_CHANNEL_ID,
             enabled: true, topics: { ...originalTopics, ready: true, permissionRequest: true, userActionRequest: true,
                 connectedServiceAccountSwitch: false, connectedServiceQuotaBlocked: false, connectedServiceQuotaRecovered: false },
@@ -607,7 +603,7 @@ describe('NotificationsSettingsView catalog control authority', () => {
 
     it.each(['empty', 'deleted', 'absent'] as const)('does not reseed %s membership or report a finite preference write when the builtin is not admitted', async membership => {
         const fixture = await openCatalogScreen(membership);
-        await setControl(fixture, 'settings-notifications-push-enabled', true, 'failed');
+        await setControl(fixture, NOTIFICATIONS_SETTINGS.settings.pushEnabled, true, 'failed');
         expect(fixture.readRecord().channels).toEqual([]);
         expect(accountSettingsParse(fixture.readRaw()).attentionDeliveryPolicyV1.channels.expo_push.enabled).toBe(false);
         expect(storage.getState().settings.attentionDeliveryPolicyV1.channels.expo_push.enabled).toBe(false);
