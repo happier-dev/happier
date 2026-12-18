@@ -187,11 +187,9 @@ async function resolveManagedPurposeSnapshot(
   if (!bindings.some(binding => binding !== null)) {
     throw new Error('CLIProxyAPI managed runtime requires an exact upstream source');
   }
-  // An opt-in upstream stays out of the runtime until the person binds an account to it.
-  const families = CLIPROXYAPI_MANAGED_PURPOSE_FAMILIES.filter((family, index) =>
-    bindings[index] !== null || !('explicitOptIn' in family && family.explicitOptIn));
-  // Physical configuration declares supported translation families. The host's
-  // per-consumer capability registry, rather than this union, grants access.
+  // The token-free physical spec is shared by all consumers of this Gateway.
+  // The host's per-consumer capability registry grants access to bound purposes.
+  const families = CLIPROXYAPI_MANAGED_PURPOSE_FAMILIES;
   const protocols = Object.freeze([...new Set(families.flatMap((family) => [
     ...family.protocols,
   ]))]);

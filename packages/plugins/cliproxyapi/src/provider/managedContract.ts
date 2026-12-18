@@ -3,12 +3,6 @@ import type { ProviderContribution } from '@happier-dev/plugin-sdk/providers';
 
 type AvailableManagedGatewayFamily = Readonly<{
   availability: 'available';
-  /**
-   * Off by default: the managed runtime configures this upstream only while the person has
-   * explicitly bound an account to the purpose (its service reads a provider account service
-   * whose access the person must choose).
-   */
-  explicitOptIn?: true;
   purpose: string;
   title: Readonly<{ key: string; fallback: string }>;
   authEntry: Readonly<{ id: string; provider: string }>;
@@ -209,7 +203,6 @@ export const CLIPROXYAPI_MANAGED_FAMILIES = Object.freeze([
   }),
   Object.freeze({
     availability: 'available',
-    explicitOptIn: true,
     purpose: 'openrouter-upstream',
     title: Object.freeze({ key: 'managedPurpose.openrouter.title', fallback: 'OpenRouter API key account' }),
     authEntry: Object.freeze({ id: 'openrouter', provider: 'openrouter' }),

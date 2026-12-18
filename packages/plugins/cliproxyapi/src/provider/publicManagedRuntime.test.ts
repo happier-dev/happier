@@ -29,16 +29,7 @@ import { CLIPROXYAPI_STATIC_MODEL_SDK_VERSION } from './staticModels.generated.j
 
 type ManagedPurpose = typeof CLIPROXYAPI_MANAGED_PURPOSE_FAMILIES[number]['purpose'];
 
-const isOptInFamily = (family: typeof CLIPROXYAPI_MANAGED_PURPOSE_FAMILIES[number]) => 'explicitOptIn' in family && family.explicitOptIn === true;
-const projectManagedPurposeFamily = (family: typeof CLIPROXYAPI_MANAGED_PURPOSE_FAMILIES[number]) => ({
-  ...family.authEntry,
-  purpose: family.purpose,
-  allowedHttpsOrigins: family.origins,
-  protocols: family.protocols,
-  endpointTemplateIds: ['cliproxyapi-openai-responses', 'cliproxyapi-openai-chat', 'cliproxyapi-anthropic'],
-});
-// Opt-in upstreams are configured only while bound; these launch snapshots bind none of them.
-const managedPurposeFamilies = CLIPROXYAPI_MANAGED_PURPOSE_FAMILIES.filter((family) => !isOptInFamily(family)).map((family) => ({
+const managedPurposeFamilies = CLIPROXYAPI_MANAGED_PURPOSE_FAMILIES.map((family) => ({
   ...family.authEntry,
   purpose: family.purpose,
   allowedHttpsOrigins: family.origins,
@@ -101,11 +92,10 @@ function connectedAccounts(boundPurposes: readonly ManagedPurpose[]): Readonly<{
   });
 }
 
-function healthyIdentity(boundPurposes: readonly ManagedPurpose[]) {
-  // The wrapper reports every configured purpose: always-on families plus bound opt-in ones.
-  const families = CLIPROXYAPI_MANAGED_PURPOSE_FAMILIES
-    .filter((family) => !isOptInFamily(family) || boundPurposes.includes(family.purpose))
-    .map(projectManagedPurposeFamily);
+function healthyIdentity(configuredPurposes?: readonly ManagedPurpose[]) {
+  const families = configuredPurposes
+    ? managedPurposeFamilies.filter((family) => configuredPurposes.includes(family.purpose))
+    : managedPurposeFamilies;
   return Object.freeze({
     v: 1,
     contractVersion: 'happier.cliproxyapi-managed/v3',
@@ -124,22 +114,22 @@ function healthyIdentity(boundPurposes: readonly ManagedPurpose[]) {
   });
 }
 
-function healthResponse(boundPurposes: readonly ManagedPurpose[]): ManagedServiceResponse {
+function healthResponse(configuredPurposes?: readonly ManagedPurpose[]): ManagedServiceResponse {
   return Object.freeze({
     ok: true,
     status: 200,
     statusText: 'OK',
     headers: Object.freeze({ 'content-type': 'application/json' }),
-    body: new Response(JSON.stringify(healthyIdentity(boundPurposes))).body,
+    body: new Response(JSON.stringify(healthyIdentity(configuredPurposes))).body,
   });
 }
 
-function managedService(boundPurposes: readonly ManagedPurpose[]): ManagedServiceHandle {
+function managedService(configuredPurposes?: readonly ManagedPurpose[]): ManagedServiceHandle {
   return Object.freeze({
     snapshot: () => healthySnapshot,
     observe: vi.fn(() => Object.freeze({ dispose() {} })),
     waitUntilHealthy: vi.fn(async () => healthySnapshot),
-    request: vi.fn(async () => healthResponse(boundPurposes)),
+    request: vi.fn(async () => healthResponse(configuredPurposes)),
     stop: vi.fn(async () => Object.freeze({ status: 'stopped' as const })),
     dispose: vi.fn(async () => undefined),
   });
@@ -511,7 +501,7 @@ describe('CLIProxyAPI managed runtime bound-purpose launch snapshot', () => {
         { reason: 'sessionDemand', connectionId: 'gateway-other', connectionRevision: 1 },
         { reason: 'explicitStartLocal' },
       ] as const;
-      const supervise = vi.fn<ManagedServices['supervise']>(async () => managedService(['meta-upstream']));
+      const supervise = vi.fn<ManagedServices['supervise']>(async () => managedService());
       const context = {
         connectedAccounts: connectedAccounts(['meta-upstream']).service,
         managedServices: { dependencies: {} as never, supervise },
@@ -536,13 +526,13 @@ describe('CLIProxyAPI managed runtime bound-purpose launch snapshot', () => {
   });
 
   it('accepts managed health metadata beyond former byte caps with unordered declarations', async () => {
-    const identity = healthyIdentity(['openai-upstream']);
+    const identity = healthyIdentity();
     const extended = { ...identity, wrapperBuildVersion: ` ${'build'.repeat(8192)} `,
       diagnostics: { ready: true }, protocols: [...identity.protocols].reverse(),
       purposes: [...identity.purposes].reverse().map(purpose => ({ ...purpose, detail: 'ready',
         consumer: { ...purpose.consumer, displayName: 'Managed gateway' } })) };
-    const service = { ...managedService(['openai-upstream']),
-      request: vi.fn(async () => ({ ...healthResponse(['openai-upstream']), body: Response.json(extended).body })) };
+    const service = { ...managedService(),
+      request: vi.fn(async () => ({ ...healthResponse(), body: Response.json(extended).body })) };
     const result = await CLIPROXYAPI_PUBLIC_MANAGED_PROVIDER_RUNTIME.start({ reason: 'sessionDemand',
       endpointTemplateIds: requestedEndpointTemplateIds }, {
       connectedAccounts: connectedAccounts(['openai-upstream']).service,
@@ -558,8 +548,8 @@ describe('CLIProxyAPI managed runtime bound-purpose launch snapshot', () => {
     { protocols: ['openai-chat'] }, { purposes: [] },
     { sourceClass: 'provider_connection' }, { modelListEnabled: false },
   ])('refuses mismatched managed health facts and disposes the service (%j)', async mismatch => {
-    const service = { ...managedService(['openai-upstream']), request: vi.fn(async () => ({
-      ...healthResponse(['openai-upstream']), body: Response.json({ ...healthyIdentity(['openai-upstream']), ...mismatch }).body,
+    const service = { ...managedService(), request: vi.fn(async () => ({
+      ...healthResponse(), body: Response.json({ ...healthyIdentity(), ...mismatch }).body,
     })) };
     await expect(CLIPROXYAPI_PUBLIC_MANAGED_PROVIDER_RUNTIME.start({ reason: 'sessionDemand',
       endpointTemplateIds: requestedEndpointTemplateIds }, {
@@ -572,7 +562,7 @@ describe('CLIProxyAPI managed runtime bound-purpose launch snapshot', () => {
 
   it('preserves a typed readiness refusal when releasing the managed service also fails', async () => {
     const refusal = new PluginError({ code: 'plugin_managed_server_health_timeout' });
-    const service = { ...managedService(['openai-upstream']),
+    const service = { ...managedService(),
       snapshot: () => ({ ...healthySnapshot, state: 'running' as const, lastHealthyAtMs: null }),
       waitUntilHealthy: vi.fn().mockRejectedValue(refusal),
       dispose: vi.fn().mockRejectedValue(new Error('Managed process cleanup failed')),
@@ -592,7 +582,7 @@ describe('CLIProxyAPI managed runtime bound-purpose launch snapshot', () => {
 
   it('uses one authenticated identity read and no startup probes on an already healthy runtime', async () => {
     const bound = ['openai-upstream'] as const;
-    const service = managedService(bound);
+    const service = managedService();
     await expect(CLIPROXYAPI_PUBLIC_MANAGED_PROVIDER_RUNTIME.start({
       reason: 'explicitStartLocal', connectionId: 'gateway-warm', connectionRevision: 1,
       endpointTemplateIds: [...requestedEndpointTemplateIds],
@@ -617,7 +607,7 @@ describe('CLIProxyAPI managed runtime bound-purpose launch snapshot', () => {
       await firstBinding;
       return original(...args);
     });
-    const supervise = vi.fn<ManagedServices['supervise']>(async () => managedService(bound));
+    const supervise = vi.fn<ManagedServices['supervise']>(async () => managedService());
     const pending = CLIPROXYAPI_PUBLIC_MANAGED_PROVIDER_RUNTIME.start({
       reason: 'sessionDemand', connectionId: 'gateway-one', connectionRevision: 1,
       endpointTemplateIds: [...requestedEndpointTemplateIds],
@@ -634,7 +624,7 @@ describe('CLIProxyAPI managed runtime bound-purpose launch snapshot', () => {
 
   it('G1 declares stable physical purpose families and consumer-scoped authority', async () => {
     const services = connectedAccounts(['openai-upstream']);
-    const supervise = vi.fn<ManagedServices['supervise']>(async () => managedService(['openai-upstream', 'anthropic-upstream']));
+    const supervise = vi.fn<ManagedServices['supervise']>(async () => managedService());
     await CLIPROXYAPI_PUBLIC_MANAGED_PROVIDER_RUNTIME.start({
       reason: 'sessionDemand', connectionId: 'gateway-one', connectionRevision: 1,
       endpointTemplateIds: [...requestedEndpointTemplateIds],
@@ -651,27 +641,35 @@ describe('CLIProxyAPI managed runtime bound-purpose launch snapshot', () => {
       .toEqual(managedPurposeFamilies.map((family) => family.purpose));
   });
 
-  it.each([
-    { boundPurpose: 'openai-upstream', expectedProtocols: undefined },
-    { boundPurpose: 'openrouter-upstream', expectedProtocols: ['openai-chat', 'openai-responses', 'anthropic'] },
-  ] as const)('configures the OpenRouter route according to the binding for $boundPurpose', async ({
-    boundPurpose, expectedProtocols,
-  }) => {
-    const boundPurposes = [boundPurpose];
-    const supervise = vi.fn<ManagedServices['supervise']>(async () => managedService(boundPurposes));
-    await CLIPROXYAPI_PUBLIC_MANAGED_PROVIDER_RUNTIME.start({
-      reason: 'explicitStartLocal',
-      endpointTemplateIds: requestedEndpointTemplateIds,
-    }, {
-      connectedAccounts: connectedAccounts(boundPurposes).service,
-      managedServices: { dependencies: {} as never, supervise },
-      signal: new AbortController().signal,
+  it('keeps the physical Gateway spec when a second consumer binds OpenRouter', async () => {
+    const supervise = vi.fn<ManagedServices['supervise']>(async spec => {
+      if (spec.mode.kind !== 'spawn') throw new Error('Missing physical Gateway spec');
+      const purposes = new Set(readDeclaredPurposes(spec.mode.launch.env![MANAGED_PURPOSE_CONFIGURATION_ENV]!)
+        .map(row => row.purpose));
+      const configured = CLIPROXYAPI_MANAGED_PURPOSE_FAMILIES
+        .filter(family => purposes.has(family.purpose))
+        .map(family => family.purpose);
+      return managedService(configured);
     });
-    const spec = supervise.mock.calls[0]?.[0];
-    if (spec?.mode.kind !== 'spawn') throw new Error('Missing physical gateway spec');
-    const routes = readDeclaredPurposes(spec.mode.launch.env![MANAGED_PURPOSE_CONFIGURATION_ENV]!);
-    expect(routes.find(({ purpose }) => purpose === 'openrouter-upstream')?.protocols)
-      .toEqual(expectedProtocols);
+    const start = (revision: number, boundPurposes: readonly ManagedPurpose[]) =>
+      CLIPROXYAPI_PUBLIC_MANAGED_PROVIDER_RUNTIME.start({
+        reason: 'sessionDemand',
+        connectionId: 'gateway-one',
+        connectionRevision: revision,
+        endpointTemplateIds: requestedEndpointTemplateIds,
+      }, {
+        connectedAccounts: connectedAccounts(boundPurposes).service,
+        managedServices: { dependencies: {} as never, supervise },
+        signal: new AbortController().signal,
+      });
+
+    await start(1, ['openai-upstream']);
+    await start(2, ['openai-upstream', 'openrouter-upstream']);
+
+    const first = supervise.mock.calls[0]?.[0];
+    const second = supervise.mock.calls[1]?.[0];
+    expect(first?.mode.kind).toBe('spawn');
+    expect(second).toEqual(first);
   });
 
   it.each([
@@ -703,7 +701,7 @@ describe('CLIProxyAPI managed runtime bound-purpose launch snapshot', () => {
     expectedEndpointTemplateIds,
   }) => {
     const accounts = connectedAccounts(boundPurposes);
-    const service = managedService(boundPurposes);
+    const service = managedService();
     const supervise = vi.fn<ManagedServices['supervise']>(async () => service);
     const signal = new AbortController().signal;
 
@@ -909,7 +907,7 @@ describe('CLIProxyAPI managed runtime bound-purpose launch snapshot', () => {
   it('refuses an exact explicit start without a bound Connected Account before launching', async () => {
     const accounts = connectedAccounts([]);
     const signal = new AbortController().signal;
-    const supervise = vi.fn<ManagedServices['supervise']>(async () => managedService([]));
+    const supervise = vi.fn<ManagedServices['supervise']>(async () => managedService());
 
     await expect(CLIPROXYAPI_PUBLIC_MANAGED_PROVIDER_RUNTIME.start({
       reason: 'explicitStartLocal',
