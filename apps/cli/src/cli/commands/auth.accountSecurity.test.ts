@@ -435,8 +435,12 @@ describe('trusted interactive CLI Account Security vertical', () => {
       await writeCredentialsTokenOnly({ token: unboundAccountSignIn });
       await expect(readStoredCredentials()).rejects.toMatchObject({ code: 'cli_relogin_required' });
       await handleAuthCommand(['password', 'enroll-email-request', '--email', 'person@example.test', '--json']);
-      expect(JSON.parse(output.text())).toMatchObject({ ok: false, kind: 'auth_password_enroll_email_request' });
       expect(enrollmentRequests).toBe(0);
+      expect(JSON.parse(output.text())).toMatchObject({
+        ok: false,
+        kind: 'auth_password_enroll_email_request',
+        error: { code: 'cli_relogin_required', message: expect.stringContaining('happier auth login') },
+      });
     } finally {
       output.restore();
       restore();

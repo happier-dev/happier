@@ -17,7 +17,7 @@ import { isAuthenticationError } from '@/api/client/httpStatusError';
 import { configuration } from '@/configuration';
 import { decodeJwtPayload } from '@/cloud/decodeJwtPayload';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { hasStoredSessionCredentialProvenance, readStoredCredentials, type StoredCredentials } from '@/persistence';
+import { CliReloginRequiredError, hasStoredSessionCredentialProvenance, readStoredCredentials, type StoredCredentials } from '@/persistence';
 import { assertCommandArguments, readFlagValue, readRawFlagValue } from '@/cli/commands/shared/argvFlags';
 import { printJsonEnvelope, wantsJson, writeJsonStdout } from '@/cli/output/jsonEnvelope';
 import { applyServerSelectionFromArgs } from '@/server/serverSelection';
@@ -339,7 +339,9 @@ async function preparePasswordMutation(
 }
 
 function projectAccountSecurityFailure(error: unknown): { code: string; message: string } {
-  if (error instanceof AccountSecurityCommandError) return { code: error.code, message: error.message };
+  if (error instanceof AccountSecurityCommandError || error instanceof CliReloginRequiredError) {
+    return { code: error.code, message: error.message };
+  }
   if (
     axios.isCancel(error)
     || (error instanceof Error && (error.name === 'AbortError' || error.name === 'CanceledError'))
