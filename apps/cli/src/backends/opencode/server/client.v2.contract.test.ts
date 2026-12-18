@@ -551,33 +551,48 @@ describe('OpenCodeServerRuntimeClient released V2 contract', () => {
     }
   });
 
-  it('bounds steered V2 sessionCommand waits with the HTTP timeout', async () => {
-    const observation: { signal: AbortSignal | null } = { signal: null };
-    vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+  it('marks disposed client prompt rejections as pre-POST and runs beforePostCheck before onBeforePost', async () => {
+    const { isOpenCodeRejectedBeforePostError } = await import('./client');
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request) => {
       const path = new URL(String(input)).pathname;
       if (path === '/api/info') return Response.json({ version: '2.0.15', pid: 1, urls: [], paths: { tmp: '/tmp' } });
-      if (path.endsWith('/command')) {
-        observation.signal = init?.signal ?? null;
-        return await new Promise<Response>((_resolve, reject) => {
-          observation.signal?.addEventListener('abort', () => reject(new DOMException('Request aborted', 'AbortError')), { once: true });
-        });
-      }
+      if (path === '/api/session/ses_1/prompt') return new Response(null, { status: 204 });
       return new Response(null, { status: 404 });
     }));
     const client = await makeReleasedV2Client({ HAPPIER_OPENCODE_SERVER_HTTP_TIMEOUT_MS: '1000' });
-    vi.useFakeTimers();
-    const outcome = client.sessionCommand({ sessionId: 'ses_1', command: 'review', arguments: '', delivery: 'steer' })
-      .then(() => null, (error: unknown) => error);
     try {
-      await vi.waitFor(() => expect(observation.signal).not.toBeNull());
-      await vi.advanceTimersByTimeAsync(1001);
-      expect(observation.signal?.aborted).toBe(true);
-      const err = await outcome;
-      expect(err).toBeInstanceOf(Error);
-      expect((err as Error).message).toContain('timed out after 1000ms');
+      const order: string[] = [];
+      await client.sessionPromptAsync({
+        sessionId: 'ses_1',
+        parts: [{ type: 'text', text: 'hello' }],
+        delivery: 'steer',
+        beforePostCheck: () => order.push('check'),
+        onBeforePost: () => order.push('arm'),
+      });
+      expect(order).toEqual(['check', 'arm']);
+
+      const onBeforePostAfterReject = vi.fn();
+      const checkErr = await client.sessionPromptAsync({
+        sessionId: 'ses_1',
+        parts: [{ type: 'text', text: 'blocked' }],
+        delivery: 'steer',
+        beforePostCheck: () => {
+          throw new Error('window closed');
+        },
+        onBeforePost: onBeforePostAfterReject,
+      }).then(() => null, (err: unknown) => err);
+      expect(onBeforePostAfterReject).not.toHaveBeenCalled();
+      expect(isOpenCodeRejectedBeforePostError(checkErr)).toBe(true);
+
+      await client.dispose();
+      const disposedErr = await client.sessionPromptAsync({
+        sessionId: 'ses_1',
+        parts: [{ type: 'text', text: 'after dispose' }],
+        delivery: 'steer',
+      }).then(() => null, (err: unknown) => err);
+      expect(isOpenCodeRejectedBeforePostError(disposedErr)).toBe(true);
     } finally {
       await client.dispose();
-      vi.useRealTimers();
     }
   });
 

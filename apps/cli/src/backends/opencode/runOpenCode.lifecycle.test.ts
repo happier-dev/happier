@@ -609,15 +609,32 @@ describe('OpenCode runner lifecycle affinity', () => {
       await promptPromise.catch(() => undefined);
 
       // Reset (/clear) must publish unavailable steer capability under the new generation and recover independently.
+      // Even if waitForMetadataUpdate resolves false, subscribeToSessionConnectionState stays active until online.
+      const connectionStateRef: { listener: ((state: { phase?: string }) => void) | null } = { listener: null };
+      (session as unknown as {
+        subscribeToSessionConnectionState?: (listener: (state: { phase?: string }) => void) => () => void;
+      }).subscribeToSessionConnectionState = (listener) => {
+        connectionStateRef.listener = listener;
+        return () => {
+          if (connectionStateRef.listener === listener) connectionStateRef.listener = null;
+        };
+      };
       failNextAgentStateWrite = true;
       (session as unknown as { isSessionSocketOnline?: () => boolean }).isSessionSocketOnline = () => false;
       await runtime.reset();
       await config.onAfterReset?.({ session, runtime });
       await vi.waitFor(() => {
         expect(metadataRecoveryResolver.resolve).not.toBeNull();
+        expect(connectionStateRef.listener).not.toBeNull();
       });
-      metadataRecoveryResolver.resolve?.(true);
+      // Metadata wake returns false (no change); connection subscription must remain registered!
+      metadataRecoveryResolver.resolve?.(false);
+      await Promise.resolve();
+      expect(connectionStateRef.listener).not.toBeNull();
+      const writesBeforeOnline = agentStateWriteCalls;
+      connectionStateRef.listener?.({ phase: 'online' });
       await vi.waitFor(() => {
+        expect(agentStateWriteCalls).toBeGreaterThan(writesBeforeOnline);
         expect(currentAgentState.capabilities).toMatchObject({
           inFlightSteerAvailable: false,
         });

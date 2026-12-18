@@ -254,7 +254,7 @@ export function createSessionProviderInputConsumer<Mode, Message>(
       try {
         const targetSession = currentSession;
         const result = await targetSession.materializeNextPendingMessageSafely(materializeOpts);
-        if (!providerInputAdmissionOpen && result.type === 'materialized') {
+        if ((!providerInputAdmissionOpen || targetSession !== currentSession) && result.type === 'materialized') {
           const localId = readPendingLocalId(result.localId);
           if (localId && targetSession.blockPendingMessageDelivery) {
             await targetSession.blockPendingMessageDelivery({
@@ -271,49 +271,45 @@ export function createSessionProviderInputConsumer<Mode, Message>(
       }
     },
     waitForPendingEligibilityUpdate: async (abortSignal) => {
-      for (;;) {
-        if (abortSignal?.aborted || !providerInputAdmissionOpen) return false;
-        const rebindController = sessionRebindWaitController;
-        const waitSignal = abortSignal
-          ? AbortSignal.any([abortSignal, rebindController.signal])
-          : rebindController.signal;
-        const result = await currentSession.waitForPendingEligibilityUpdate(waitSignal);
-        if (rebindController.signal.aborted && !abortSignal?.aborted && providerInputAdmissionOpen) {
-          return true;
-        }
-        return result;
+      if (abortSignal?.aborted || !providerInputAdmissionOpen) return false;
+      const rebindController = sessionRebindWaitController;
+      const waitSignal = abortSignal
+        ? AbortSignal.any([abortSignal, rebindController.signal])
+        : rebindController.signal;
+      const result = await currentSession.waitForPendingEligibilityUpdate(waitSignal);
+      if (rebindController.signal.aborted && !abortSignal?.aborted && providerInputAdmissionOpen) {
+        return true;
       }
+      return result;
     },
     waitForMetadataUpdate: async (abortSignal) => {
-      for (;;) {
-        if (abortSignal?.aborted || !providerInputAdmissionOpen) return false;
-        const targetSession = currentSession;
-        const rebindController = sessionRebindWaitController;
-        const waitSignal = abortSignal
-          ? AbortSignal.any([abortSignal, rebindController.signal])
-          : rebindController.signal;
-        if (typeof targetSession.waitForMetadataUpdate !== 'function') {
-          const rebound = await new Promise<boolean>((resolve) => {
-            if (waitSignal.aborted) {
-              resolve(rebindController.signal.aborted && !abortSignal?.aborted);
-              return;
-            }
-            const onAbort = () => {
-              resolve(rebindController.signal.aborted && !abortSignal?.aborted);
-            };
-            waitSignal.addEventListener('abort', onAbort, { once: true });
-          });
-          if (rebound && providerInputAdmissionOpen) {
-            return true;
+      if (abortSignal?.aborted || !providerInputAdmissionOpen) return false;
+      const targetSession = currentSession;
+      const rebindController = sessionRebindWaitController;
+      const waitSignal = abortSignal
+        ? AbortSignal.any([abortSignal, rebindController.signal])
+        : rebindController.signal;
+      if (typeof targetSession.waitForMetadataUpdate !== 'function') {
+        const rebound = await new Promise<boolean>((resolve) => {
+          if (waitSignal.aborted) {
+            resolve(rebindController.signal.aborted && !abortSignal?.aborted);
+            return;
           }
-          return false;
-        }
-        const result = await targetSession.waitForMetadataUpdate(waitSignal);
-        if (rebindController.signal.aborted && !abortSignal?.aborted && providerInputAdmissionOpen) {
+          const onAbort = () => {
+            resolve(rebindController.signal.aborted && !abortSignal?.aborted);
+          };
+          waitSignal.addEventListener('abort', onAbort, { once: true });
+        });
+        if (rebound && providerInputAdmissionOpen) {
           return true;
         }
-        return result;
+        return false;
       }
+      const result = await targetSession.waitForMetadataUpdate(waitSignal);
+      if (rebindController.signal.aborted && !abortSignal?.aborted && providerInputAdmissionOpen) {
+        return true;
+      }
+      return result;
     },
     readRuntimeActivitySnapshotTail: () => currentSession.readRuntimeActivitySnapshotTail?.(),
     waitForRuntimeActivitySnapshotTailChange: async (sequence, signal) => {
@@ -338,26 +334,30 @@ export function createSessionProviderInputConsumer<Mode, Message>(
   };
 
   const reconcileReservedProviderInputBatch = async (): Promise<void> => {
+    const targetSession = currentSession;
     if (
       !providerInputBatchReserved
-      || !currentSession.reconcilePendingQueueState
-      || !currentSession.shouldAttemptPendingMaterialization
+      || !targetSession.reconcilePendingQueueState
+      || !targetSession.shouldAttemptPendingMaterialization
     ) {
       return;
     }
 
     try {
-      await currentSession.reconcilePendingQueueState({ force: false });
+      await targetSession.reconcilePendingQueueState({ force: false });
     } catch (error) {
       logger.debug('[pendingQueue] reserved provider-input reconciliation deferred', {
         error: error instanceof Error ? error.message : String(error),
       });
       return;
     }
+    if (currentSession !== targetSession) {
+      return;
+    }
     const activeTurnSteerability = readActiveTurnSteerability(opts);
     const pendingQueueDeliveryTiming = readPendingQueueDeliveryTiming(opts);
     if (
-      currentSession.shouldAttemptPendingMaterialization(
+      targetSession.shouldAttemptPendingMaterialization?.(
         buildAttemptOptions(activeTurnSteerability, pendingQueueDeliveryTiming),
       )
     ) {

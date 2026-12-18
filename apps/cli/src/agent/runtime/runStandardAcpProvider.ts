@@ -77,6 +77,7 @@ type RuntimeForLoop = {
   listVendorPlugins?: () => Promise<unknown>;
   listSkills?: () => Promise<unknown>;
   isProviderNativeCommand?: InFlightSteerController['isProviderNativeCommand'];
+  supportsNativeCommandInFlightSteer?: () => boolean;
   supportsInFlightSteer?: () => boolean;
   canSteerPrompt?: () => boolean;
   getActiveTurnToken?: () => unknown;
@@ -396,6 +397,7 @@ export async function runStandardAcpProvider(
   });
   permissionHandler.setPermissionMode(initialPermissionMode);
 
+  let providerInputConsumerForInFlightSteer: Readonly<{ getActiveDrainClaimTurnToken?: () => unknown }> | null = null;
   const inFlightSteerController: InFlightSteerController = {
     supportsInFlightSteer: () => runtimeForInFlightSteer?.supportsInFlightSteer?.() === true,
     canSteerPrompt: () => (
@@ -404,9 +406,10 @@ export async function runStandardAcpProvider(
         : (runtimeForInFlightSteer?.supportsInFlightSteer?.() === true && runtimeForInFlightSteer?.isTurnInFlight?.() === true)
     ),
     getActiveTurnToken: () => runtimeForInFlightSteer?.getActiveTurnToken?.(),
-    getClaimedSteerTurnToken: () => providerInputConsumer.getActiveDrainClaimTurnToken?.() ?? runtimeForInFlightSteer?.getActiveTurnToken?.(),
+    getClaimedSteerTurnToken: () => providerInputConsumerForInFlightSteer?.getActiveDrainClaimTurnToken?.() ?? runtimeForInFlightSteer?.getActiveTurnToken?.(),
     isTurnInFlight: () => runtimeForInFlightSteer?.isTurnInFlight?.() === true,
     isProviderNativeCommand: (text) => runtimeForInFlightSteer?.isProviderNativeCommand?.(text) ?? false,
+    supportsNativeCommandInFlightSteer: () => runtimeForInFlightSteer?.supportsNativeCommandInFlightSteer?.() ?? true,
     isLocallyAnsweredCommand: (text) => describeProviderAccountSlashCommand(config.flavor, text, config.providerName) !== null,
     listSkills: () => runtimeForInFlightSteer?.listSkills?.() ?? Promise.resolve({ supported: false, skills: [] }),
     listVendorPlugins: () => runtimeForInFlightSteer?.listVendorPlugins?.() ?? Promise.resolve({ supported: false, vendorPlugins: [] }),
@@ -638,6 +641,7 @@ export async function runStandardAcpProvider(
       });
     },
   });
+  providerInputConsumerForInFlightSteer = providerInputConsumer;
   rebindProviderInputConsumerSession = (nextSession) => {
     providerInputConsumer.rebindSession?.(nextSession);
   };

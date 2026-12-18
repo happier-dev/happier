@@ -1018,6 +1018,46 @@ describe('runStandardAcpProvider', () => {
     });
   });
 
+  it('reads getClaimedSteerTurnToken safely before providerInputConsumer is created and forwards supportsNativeCommandInFlightSteer', async () => {
+    const harness = createHarness();
+    const runtime = {
+      ...harness.runtime,
+      supportsNativeCommandInFlightSteer: vi.fn(() => false),
+    };
+    harness.config.createRuntime = () => runtime as any;
+
+    let earlyTokenReadError: unknown = null;
+    let inFlightSteer: any = null;
+    harness.deps.createPermissionModeQueueStateFn = (params: any) => {
+      inFlightSteer = params.inFlightSteer;
+      try {
+        // Invoked before createSessionProviderInputConsumerFn runs (e.g. buffered onUserMessage delivery).
+        params.inFlightSteer.getClaimedSteerTurnToken?.();
+      } catch (error) {
+        earlyTokenReadError = error;
+      }
+      return {
+        messageQueue: { reset: () => undefined, size: () => 0 },
+        getCurrentPermissionMode: () => 'default',
+        setCurrentPermissionMode: () => undefined,
+        getCurrentPermissionModeUpdatedAt: () => 0,
+        setCurrentPermissionModeUpdatedAt: () => undefined,
+      };
+    };
+
+    let supportsNativeCommandSteer: boolean | undefined;
+    harness.deps.runPermissionModePromptLoopFn = async (params: any) => {
+      supportsNativeCommandSteer = inFlightSteer.supportsNativeCommandInFlightSteer?.();
+      params.sendReady();
+    };
+
+    await runStandardAcpProvider(harness.opts, harness.config, harness.deps);
+
+    expect(earlyTokenReadError).toBeNull();
+    expect(supportsNativeCommandSteer).toBe(false);
+    expect(runtime.supportsNativeCommandInFlightSteer).toHaveBeenCalledTimes(1);
+  });
+
   it('uses custom ready sender when provided', async () => {
     const harness = createHarness();
     harness.config.createSendReady = () => () => {

@@ -1575,4 +1575,102 @@ describe('registerPermissionModeMessageQueueBinding (steer-bounce corrective pub
       providerEffect: 'none',
     });
   });
+
+  it('defers native slash commands without bouncing unsafe_window when supportsNativeCommandInFlightSteer returns false', async () => {
+    const { queue, spyPush } = createQueue();
+    const { session, emitUserMessage } = createSessionHarness();
+    let agentState: any = { capabilities: { inFlightSteerAvailable: true } };
+    (session as any).updateAgentState = vi.fn((updater: (s: any) => any) => {
+      agentState = updater(agentState);
+    });
+    const steerText = vi.fn(async () => {});
+
+    registerPermissionModeMessageQueueBinding({
+      session: session as any,
+      queue,
+      getCurrentPermissionMode: () => 'default',
+      setCurrentPermissionMode: () => {},
+      inFlightSteer: {
+        isTurnInFlight: () => true,
+        supportsInFlightSteer: () => true,
+        canSteerPrompt: () => true,
+        isProviderNativeCommand: async (text: string) => text.startsWith('/review'),
+        supportsNativeCommandInFlightSteer: () => false,
+        steerText,
+      },
+    } as any);
+
+    // Conditional steer_if_active -> pre-effect steering_unavailable (demoted to enqueue by server), no bounce.
+    emitUserMessage(
+      { content: { text: '/review main' }, localId: 'local-cmd-cond', meta: {} },
+      { pendingProviderAction: 'steer', pendingRequestedAction: { v: 1, kind: 'steer_if_active' } },
+    );
+    await waitForSteerWork();
+    expect(steerText).not.toHaveBeenCalled();
+    expect(session.blockPendingMessageDelivery).toHaveBeenCalledWith({
+      localIds: ['local-cmd-cond'],
+      reason: 'steering_unavailable',
+      providerEffect: 'none',
+    });
+    expect(agentState.capabilities?.inFlightSteerAvailable).toBe(true);
+
+    // Explicit steer_now -> queued locally as send for turn boundary, no bounce.
+    emitUserMessage(
+      { content: { text: '/review now' }, localId: 'local-cmd-now', meta: {} },
+      { pendingProviderAction: 'steer', pendingRequestedAction: { v: 1, kind: 'steer_now' } },
+    );
+    await waitForSteerWork();
+    expect(steerText).not.toHaveBeenCalled();
+    expect(spyPush).toHaveBeenCalledTimes(1);
+    expect(agentState.capabilities?.inFlightSteerAvailable).toBe(true);
+  });
+
+  it('passes providerEffect=none and avoids bouncing the new turn when a steer rejects due to a stale turn token', async () => {
+    const { queue } = createQueue();
+    const { session, emitUserMessage } = createSessionHarness();
+    let agentState: any = { capabilities: { inFlightSteerAvailable: true } };
+    (session as any).updateAgentState = vi.fn((updater: (s: any) => any) => {
+      agentState = updater(agentState);
+    });
+    const { ProviderPromptSubmissionRejectedBeforeEffectError } = await import('@/agent/runtime/providerPromptSubmission');
+    const turn1 = { id: 'turn-1' };
+    const turn2 = { id: 'turn-2' };
+    let activeTurn = turn1;
+    const steerText = vi.fn(async () => {
+      activeTurn = turn2;
+      throw new ProviderPromptSubmissionRejectedBeforeEffectError(
+        'provider_unavailable_before_acceptance',
+        new Error('turn 1 ended'),
+      );
+    });
+
+    registerPermissionModeMessageQueueBinding({
+      session: session as any,
+      queue,
+      getCurrentPermissionMode: () => 'default',
+      setCurrentPermissionMode: () => {},
+      inFlightSteer: {
+        isTurnInFlight: () => true,
+        supportsInFlightSteer: () => true,
+        canSteerPrompt: () => true,
+        getActiveTurnToken: () => activeTurn,
+        getClaimedSteerTurnToken: () => turn1,
+        steerText,
+      },
+    } as any);
+
+    emitUserMessage(
+      { content: { text: 'late steer from turn 1' }, localId: 'local-stale-reject', meta: {} },
+      { pendingProviderAction: 'steer', pendingRequestedAction: { v: 1, kind: 'steer_if_active' } },
+    );
+    await waitForSteerWork();
+
+    expect(session.blockPendingMessageDelivery).toHaveBeenCalledWith({
+      localIds: ['local-stale-reject'],
+      reason: 'steering_unavailable',
+      providerEffect: 'none',
+    });
+    // Must not overwrite turn 2's available steer capability with false.
+    expect(agentState.capabilities?.inFlightSteerAvailable).toBe(true);
+  });
 });

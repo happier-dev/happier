@@ -175,8 +175,13 @@ function createFakeClient(opts: Readonly<{
     sessionMessageGet: vi.fn<OpenCodeServerRuntimeClient['sessionMessageGet']>(async () => null),
     sessionMessagesList: vi.fn(async (_params: { sessionId: string }) => ([] as unknown[])),
     sessionDiff: vi.fn(async () => ([] as unknown[])),
-    sessionPromptAsync: vi.fn<OpenCodeServerRuntimeClient['sessionPromptAsync']>(async () => {}),
-    sessionCommand: vi.fn<OpenCodeServerRuntimeClient['sessionCommand']>(async () => {}),
+    sessionPromptAsync: vi.fn<OpenCodeServerRuntimeClient['sessionPromptAsync']>(async (opts) => {
+      opts?.beforePostCheck?.();
+      opts?.onBeforePost?.();
+    }),
+    sessionCommand: vi.fn<OpenCodeServerRuntimeClient['sessionCommand']>(async (opts) => {
+      opts?.beforePostCheck?.();
+    }),
     sessionSummarize: vi.fn(async (_input?: unknown) => {}),
     sessionAbort: vi.fn(async (_input?: unknown) => {}),
     sessionFork: vi.fn(async () => ({ id: 'ses_fork' })),
@@ -14288,9 +14293,13 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
       // Steer #1 finishes over SSE BEFORE the steer HTTP call resolves; its completion must survive.
       let resolveSteerRequest!: () => void;
       client.sessionPromptAsync.mockImplementationOnce(
-        () => new Promise<void>((resolve) => {
-          resolveSteerRequest = resolve;
-        }),
+        (opts) => {
+          opts?.beforePostCheck?.();
+          opts?.onBeforePost?.();
+          return new Promise<void>((resolve) => {
+            resolveSteerRequest = resolve;
+          });
+        },
       );
       const steerPromise = runtime.steerPrompt('fast steered instruction', { localId: 'local-race-u2' });
       await expect.poll(() => client.sessionPromptAsync.mock.calls.length).toBe(2);
@@ -14894,9 +14903,13 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
 
         let rejectSlowSteer!: (error: Error) => void;
         client.sessionPromptAsync.mockImplementationOnce(
-          () => new Promise<void>((_resolve, reject) => {
-            rejectSlowSteer = reject;
-          }),
+          (opts) => {
+            opts?.beforePostCheck?.();
+            opts?.onBeforePost?.();
+            return new Promise<void>((_resolve, reject) => {
+              rejectSlowSteer = reject;
+            });
+          },
         );
         const steerPromise = runtime.steerPrompt('slow steer', { localId: 'local-slow-post-u2' });
         await expect.poll(() => client.sessionPromptAsync.mock.calls.length).toBe(2);
@@ -15002,15 +15015,82 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
     await runtime.reset().catch(() => {});
   });
 
-  it('bounds the idle-failure pause when a steered native command stalls', async () => {
+  it('closes steer admission immediately when cancel starts and discards stale status poll busy results', async () => {
     const restoreEnv = withEnvForTest({
-      HAPPIER_OPENCODE_SERVER_STATUS_POLL_ENABLED: '0',
-      HAPPIER_OPENCODE_SERVER_HTTP_TIMEOUT_MS: '40',
-      HAPPIER_OPENCODE_SERVER_IDLE_WITHOUT_TERMINAL_ASSISTANT_TIMEOUT_MS: '40',
+      HAPPIER_OPENCODE_SERVER_STATUS_POLL_ENABLED: '1',
+      HAPPIER_OPENCODE_SERVER_STATUS_POLL_INTERVAL_MS: '25',
     });
     const client = createFakeClient();
-    client.appCommands.mockResolvedValue([{ name: 'review' }]);
-    client.sessionCommand.mockImplementation(() => new Promise<void>(() => {}));
+    const session = createFakeSession();
+    let releaseAbort!: () => void;
+    const abortStarted = new Promise<void>((resolve) => {
+      client.sessionAbort.mockImplementationOnce(async () => {
+        resolve();
+        await new Promise<void>((r) => { releaseAbort = r; });
+      });
+    });
+    let resolveStalePoll!: (value: { ses_1: { type: string } }) => void;
+    const stalePollStarted = new Promise<void>((resolve) => {
+      client.sessionStatusList.mockImplementationOnce(async () => {
+        resolve();
+        return await new Promise<{ ses_1: { type: string } }>((r) => { resolveStalePoll = r; });
+      });
+    });
+    const runtime = createOpenCodeServerRuntime({
+      directory: '/tmp',
+      session,
+      messageBuffer: new MessageBuffer(),
+      mcpServers: {},
+      permissionHandler: createFakePermissionHandler() as unknown as ProviderEnforcedPermissionHandler,
+      onThinkingChange: vi.fn(),
+    }, {
+      createClient: async () => client as unknown as OpenCodeServerRuntimeClient,
+    });
+
+    let promptPromise: Promise<void> | null = null;
+    try {
+      try {
+        await runtime.startOrLoad({});
+        runtime.beginTurn();
+        promptPromise = (runtime as unknown as {
+          sendPromptWithMeta: (params: { text: string; localId: string }) => Promise<void>;
+        }).sendPromptWithMeta({ text: 'running turn', localId: 'local-cancel-poll-u1' });
+        void promptPromise.catch(() => undefined);
+        await expect.poll(() => client.sessionPromptAsync.mock.calls.length).toBe(1);
+        await stalePollStarted;
+        expect(runtime.canSteerPrompt()).toBe(true);
+
+        // Begin cancel; even before sessionAbort resolves, canSteerPrompt must close immediately.
+        const cancelPromise = runtime.cancel();
+        await abortStarted;
+        expect(runtime.canSteerPrompt()).toBe(false);
+        await expect(runtime.steerPrompt('late steer during cancel', { localId: 'local-cancel-steer' }))
+          .rejects.toBeInstanceOf(ProviderPromptSubmissionRejectedBeforeEffectError);
+
+        releaseAbort();
+        await cancelPromise;
+        await expect(promptPromise).rejects.toThrow();
+
+        // Now the stale status poll from before cancel resolves with `busy`; it must be ignored.
+        resolveStalePoll({ ses_1: { type: 'busy' } });
+        await flushTranscriptCommitMicrotasks();
+        expect(runtime.isTurnInFlight()).toBe(false);
+        expect(runtime.canSteerPrompt()).toBe(false);
+      } finally {
+        await runtime.cancel().catch(() => {});
+        await promptPromise?.catch(() => undefined);
+        await runtime.reset().catch(() => {});
+      }
+    } finally {
+      restoreEnv();
+    }
+  });
+
+  it('completes partially streamed earlier replies during steered multi-message reconciliation', async () => {
+    const restoreEnv = withEnvForTest({
+      HAPPIER_OPENCODE_SERVER_STATUS_POLL_ENABLED: '0',
+    });
+    const client = createFakeClient();
     const session = createFakeSession();
     const runtime = createOpenCodeServerRuntime({
       directory: '/tmp',
@@ -15030,21 +15110,51 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
         runtime.beginTurn();
         promptPromise = (runtime as unknown as {
           sendPromptWithMeta: (params: { text: string; localId: string }) => Promise<void>;
-        }).sendPromptWithMeta({ text: 'base turn', localId: 'local-stalled-cmd-u1' });
+        }).sendPromptWithMeta({ text: 'first prompt', localId: 'local-partial-u1' });
         void promptPromise.catch(() => undefined);
         await expect.poll(() => client.sessionPromptAsync.mock.calls.length).toBe(1);
+        const u1Id = readOpenCodePromptAsyncCall(client, 0).messageId!;
 
-        const stalledCommandSteer = runtime.steerPrompt('/review', { localId: 'local-stalled-cmd-u2' });
-        void stalledCommandSteer.catch(() => undefined);
-        await expect.poll(() => client.sessionCommand.mock.calls.length).toBe(1);
+        // Stream only a prefix of msg_a1 before steering (so msg_a1 is already in observedRemoteTextMessageIds).
+        await client.__emit({
+          directory: '/tmp',
+          payload: {
+            type: 'message.part.updated',
+            properties: {
+              part: { id: 'p1', sessionID: 'ses_1', messageID: 'msg_a1', type: 'text', text: 'First ' },
+              delta: 'First ',
+            },
+          },
+        });
+
+        await runtime.steerPrompt('second prompt', { localId: 'local-partial-u2' });
+        const u2Id = readOpenCodePromptAsyncCall(client, 1).messageId!;
+
+        // History returns the complete text for both msg_a1 and msg_a2.
+        client.sessionMessagesListRaw.mockResolvedValueOnce([
+          { info: { id: u1Id, sessionID: 'ses_1', role: 'user', time: { created: 100 } }, parts: [{ type: 'text', text: 'first prompt' }] },
+          {
+            info: { id: 'msg_a1', sessionID: 'ses_1', role: 'assistant', parentID: u1Id, finish: 'stop', time: { created: 101, completed: 105 } },
+            parts: [{ id: 'p1', type: 'text', text: 'First reply complete.' }],
+          },
+          { info: { id: u2Id, sessionID: 'ses_1', role: 'user', time: { created: 110 } }, parts: [{ type: 'text', text: 'second prompt' }] },
+          {
+            info: { id: 'msg_a2', sessionID: 'ses_1', role: 'assistant', parentID: u2Id, finish: 'stop', time: { created: 111, completed: 120 } },
+            parts: [{ id: 'p2', type: 'text', text: 'Second reply.' }],
+          },
+        ]);
 
         await client.__emit({
           directory: '/tmp',
           payload: { type: 'session.idle', properties: { sessionID: 'ses_1' } },
         });
+        await expect(promptPromise).resolves.toBeUndefined();
 
-        await expect(promptPromise).rejects.toThrow();
-        expect(sentAgentMessagesOfType(session, 'turn_failed')).toHaveLength(1);
+        const committed = getCommittedTranscriptRows(session, { type: 'message' })
+          .map((row) => String(row.body.message ?? ''));
+        expect(committed.join('\n')).toContain('First reply complete.');
+        expect(committed.join('\n')).toContain('Second reply.');
+        expect(committed.join('\n')).not.toContain('First First');
       } finally {
         await runtime.cancel().catch(() => {});
         await promptPromise?.catch(() => undefined);
@@ -15055,13 +15165,11 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
     }
   });
 
-  it('does not misattribute a backfilled pre-steer prompt error to an outstanding native-command steer', async () => {
+  it('treats HTTP 408 as unconfirmed delivery, reconciles identical-text resumed steers, and clears activeManualCompaction on reset', async () => {
     const restoreEnv = withEnvForTest({
       HAPPIER_OPENCODE_SERVER_STATUS_POLL_ENABLED: '0',
-      HAPPIER_OPENCODE_SERVER_IDLE_WITHOUT_TERMINAL_ASSISTANT_TIMEOUT_MS: '5000',
     });
     const client = createFakeClient();
-    client.appCommands.mockResolvedValue([{ name: 'review' }]);
     const session = createFakeSession();
     const runtime = createOpenCodeServerRuntime({
       directory: '/tmp',
@@ -15077,34 +15185,60 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
     let promptPromise: Promise<void> | null = null;
     try {
       try {
-        // Simulate resumed session / vendor-assigned initial user id not yet observed locally.
+        // 1. V2 manual compaction interrupted by reset must not permanently disable steering.
+        await runtime.startOrLoad({});
+        await runtime.compactContext('/compact');
+        await runtime.reset();
+
+        // 2. Resumed session omits custom messageId on both initial prompt and steer, and handles identical text.
         client.sessionMessagesListRaw.mockResolvedValueOnce([]);
         await runtime.startOrLoad({ resumeId: 'ses_1', importHistory: false });
         runtime.beginTurn();
         promptPromise = (runtime as unknown as {
           sendPromptWithMeta: (params: { text: string; localId: string }) => Promise<void>;
-        }).sendPromptWithMeta({ text: 'initial prompt', localId: 'local-cmd-reconcile-u1' });
-        const outcome = observePromiseSettlement(promptPromise);
+        }).sendPromptWithMeta({ text: 'continue', localId: 'local-resume-u1' });
         void promptPromise.catch(() => undefined);
         await expect.poll(() => client.sessionPromptAsync.mock.calls.length).toBe(1);
+        expect(runtime.canSteerPrompt()).toBe(true);
 
-        // Steer a native command (has no caller-minted messageId).
-        await runtime.steerPrompt('/review', { localId: 'local-cmd-reconcile-steer' });
-        expect(client.sessionCommand).toHaveBeenCalledTimes(1);
+        // HTTP 408 Request Timeout must be classified as unconfirmed (not rejected-before-effect).
+        client.sessionPromptAsync.mockImplementationOnce((opts) => {
+          opts?.beforePostCheck?.();
+          opts?.onBeforePost?.();
+          return Promise.reject(new Error('OpenCode HTTP POST /api/session/ses_1/prompt failed: 408 Request Timeout'));
+        });
+        await expect(runtime.steerPrompt('timed out steer', { localId: 'local-408-steer' }))
+          .rejects.toBeInstanceOf(ProviderPromptSubmissionUnconfirmedError);
 
-        // History returns the initial user message (backfilled now!) with a pre-steer error, and no command reply yet.
+        // Steer identical text "continue" TWICE on the resumed session (no custom messageId),
+        // including a live user message.updated SSE frame for the first steered message.
+        await runtime.steerPrompt('continue', { localId: 'local-resume-u2' });
+        await client.__emit({
+          directory: '/tmp',
+          payload: {
+            type: 'message.updated',
+            properties: { info: { id: 'msg_u2_res', sessionID: 'ses_1', role: 'user', time: { created: 110 } } },
+          },
+        });
+        await runtime.steerPrompt('continue', { localId: 'local-resume-u3' });
+        expect(readOpenCodePromptAsyncCall(client, 2).messageId).toBeUndefined();
+        expect(readOpenCodePromptAsyncCall(client, 3).messageId).toBeUndefined();
+
         client.sessionMessagesListRaw.mockResolvedValueOnce([
-          { info: { id: 'msg_u1_vendor', sessionID: 'ses_1', role: 'user', time: { created: 90 } }, parts: [{ type: 'text', text: 'initial prompt' }] },
+          { info: { id: 'msg_u1_res', sessionID: 'ses_1', role: 'user', time: { created: 100 } }, parts: [{ type: 'text', text: 'continue' }] },
           {
-            info: {
-              id: 'msg_a1_err',
-              sessionID: 'ses_1',
-              role: 'assistant',
-              parentID: 'msg_u1_vendor',
-              error: { message: 'earlier prompt error' },
-              time: { created: 95, completed: 98 },
-            },
-            parts: [],
+            info: { id: 'msg_a1_res', sessionID: 'ses_1', role: 'assistant', parentID: 'msg_u1_res', finish: 'stop', time: { created: 101, completed: 105 } },
+            parts: [{ id: 'p1', type: 'text', text: 'Part 1' }],
+          },
+          { info: { id: 'msg_u2_res', sessionID: 'ses_1', role: 'user', time: { created: 110 } }, parts: [{ type: 'text', text: 'continue' }] },
+          {
+            info: { id: 'msg_a2_res', sessionID: 'ses_1', role: 'assistant', parentID: 'msg_u2_res', finish: 'stop', time: { created: 111, completed: 115 } },
+            parts: [{ id: 'p2', type: 'text', text: 'Part 2' }],
+          },
+          { info: { id: 'msg_u3_res', sessionID: 'ses_1', role: 'user', time: { created: 120 } }, parts: [{ type: 'text', text: 'continue' }] },
+          {
+            info: { id: 'msg_a3_res', sessionID: 'ses_1', role: 'assistant', parentID: 'msg_u3_res', finish: 'stop', time: { created: 121, completed: 125 } },
+            parts: [{ id: 'p3', type: 'text', text: 'Part 3' }],
           },
         ]);
 
@@ -15112,30 +15246,12 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
           directory: '/tmp',
           payload: { type: 'session.idle', properties: { sessionID: 'ses_1' } },
         });
-        await flushTranscriptCommitMicrotasks();
-        expect(outcome.status).toBe('pending');
-        expect(sentAgentMessagesOfType(session, 'turn_failed')).toHaveLength(0);
-
-        // Now the steered command's own user + assistant reply arrive and settle the turn cleanly.
-        await client.__emit({
-          directory: '/tmp',
-          payload: {
-            type: 'message.updated',
-            properties: { info: { id: 'msg_u2_cmd', sessionID: 'ses_1', role: 'user', time: { created: 110 } } },
-          },
-        });
-        await emitAssistantMessageUpdated(client, {
-          messageId: 'msg_a2_cmd',
-          finish: 'stop',
-          extraInfo: { parentID: 'msg_u2_cmd', time: { created: 112, completed: 120 } },
-        });
-        await client.__emit({
-          directory: '/tmp',
-          payload: { type: 'session.idle', properties: { sessionID: 'ses_1' } },
-        });
-
         await expect(promptPromise).resolves.toBeUndefined();
         expect(sentAgentMessagesOfType(session, 'task_complete')).toHaveLength(1);
+        const committedText = getCommittedTranscriptRows(session, { type: 'message' })
+          .map((row) => String(row.body.message ?? ''))
+          .join('\n');
+        expect(committedText).toContain('Part 3');
       } finally {
         await runtime.cancel().catch(() => {});
         await promptPromise?.catch(() => undefined);
@@ -15146,7 +15262,7 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
     }
   });
 
-  it('does not emit task_complete or resolve a replacement turn when cancelled during idle completion awaits', async () => {
+  it('does not emit task_complete, leak stale diff, or resolve a replacement turn when cancelled during idle completion awaits', async () => {
     const client = createFakeClient();
     const session = createFakeSession();
     let releaseDiff!: () => void;
@@ -15154,7 +15270,7 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
       client.sessionDiff.mockImplementationOnce(async () => {
         resolve();
         await new Promise<void>((r) => { releaseDiff = r; });
-        return [];
+        return [{ file: 'stale-turn-1.ts', before: 'old\n', after: 'stale-turn-1-change\n' }];
       });
     });
     const runtime = createOpenCodeServerRuntime({
@@ -15199,15 +15315,781 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
     const turn2Outcome = observePromiseSettlement(turn2);
     void turn2.catch(() => undefined);
     await expect.poll(() => client.sessionPromptAsync.mock.calls.length).toBe(2);
+    const u2Id = readOpenCodePromptAsyncCall(client, 1).messageId;
 
-    // Release turn 1's blocked sessionDiff; it must NOT emit task_complete or resolve turn 2.
+    // Release turn 1's blocked sessionDiff (returning a nonempty diff); it must NOT emit task_complete,
+    // resolve turn 2, or record its stale diff into turn 2's collector.
     releaseDiff();
     await flushTranscriptCommitMicrotasks();
     expect(sentAgentMessagesOfType(session, 'task_complete')).toHaveLength(0);
     expect(turn2Outcome.status).toBe('pending');
 
-    await runtime.cancel().catch(() => {});
-    await turn2.catch(() => undefined);
+    // Complete turn 2 with an empty native diff; turn 2 must NOT publish turn 1's stale diff.
+    client.sessionDiff.mockResolvedValueOnce([]);
+    await emitAssistantMessageUpdated(client, {
+      messageId: 'msg_a2_clean',
+      finish: 'stop',
+      extraInfo: { parentID: u2Id, time: { created: 200, completed: 210 } },
+    });
+    await client.__emit({
+      directory: '/tmp',
+      payload: { type: 'session.idle', properties: { sessionID: 'ses_1' } },
+    });
+    await expect(turn2).resolves.toBeUndefined();
+    expect(sentAgentMessagesOfType(session, 'task_complete')).toHaveLength(1);
+    const emittedDiffTools = sentAgentMessagesOfType(session, 'tool-call')
+      .filter((msg) => JSON.stringify(msg).includes('stale-turn-1'));
+    expect(emittedDiffTools).toHaveLength(0);
+
     await runtime.reset().catch(() => {});
+  });
+
+  it('prefers matching confirmed steers over earlier identical-text uncertain steers and preserves confirmed steer floor during uncertain follow-ups', async () => {
+    const restoreEnv = withEnvForTest({
+      HAPPIER_OPENCODE_SERVER_STATUS_POLL_ENABLED: '0',
+      HAPPIER_OPENCODE_SERVER_IDLE_WITHOUT_TERMINAL_ASSISTANT_TIMEOUT_MS: '5000',
+    });
+    const client = createFakeClient();
+    const session = createFakeSession();
+    const runtime = createOpenCodeServerRuntime({
+      directory: '/tmp',
+      session,
+      messageBuffer: new MessageBuffer(),
+      mcpServers: {},
+      permissionHandler: createFakePermissionHandler() as unknown as ProviderEnforcedPermissionHandler,
+      onThinkingChange: vi.fn(),
+    }, {
+      createClient: async () => client as unknown as OpenCodeServerRuntimeClient,
+    });
+
+    let promptPromise: Promise<void> | null = null;
+    try {
+      try {
+        // Resumed session: uncertain "continue" (never reaches OpenCode) followed by confirmed "continue",
+        // followed by a second uncertain steer that never reaches OpenCode.
+        client.sessionMessagesListRaw.mockResolvedValueOnce([]);
+        await runtime.startOrLoad({ resumeId: 'ses_1', importHistory: false });
+        runtime.beginTurn();
+        promptPromise = (runtime as unknown as {
+          sendPromptWithMeta: (params: { text: string; localId: string }) => Promise<void>;
+        }).sendPromptWithMeta({ text: 'start', localId: 'local-floor-u0' });
+        const outcome = observePromiseSettlement(promptPromise);
+        void promptPromise.catch(() => undefined);
+        await expect.poll(() => client.sessionPromptAsync.mock.calls.length).toBe(1);
+
+        client.sessionPromptAsync.mockImplementationOnce((opts) => {
+          opts?.beforePostCheck?.();
+          opts?.onBeforePost?.();
+          return Promise.reject(new Error('OpenCode HTTP POST /api/session/ses_1/prompt failed: 500 Internal Server Error'));
+        });
+        await expect(runtime.steerPrompt('continue', { localId: 'local-floor-uncertain' }))
+          .rejects.toBeInstanceOf(ProviderPromptSubmissionUnconfirmedError);
+
+        await runtime.steerPrompt('continue', { localId: 'local-floor-confirmed' });
+
+        client.sessionPromptAsync.mockImplementationOnce((opts) => {
+          opts?.beforePostCheck?.();
+          opts?.onBeforePost?.();
+          return Promise.reject(new Error('OpenCode HTTP POST /api/session/ses_1/prompt failed: 500 Internal Server Error'));
+        });
+        await expect(runtime.steerPrompt('extra uncertain', { localId: 'local-floor-uncertain-2' }))
+          .rejects.toBeInstanceOf(ProviderPromptSubmissionUnconfirmedError);
+
+        // Intermediate idle sees a0 and u1 (no a1 yet): must NOT prematurely settle on a0 because confirmed steer 1 has no reply yet.
+        client.sessionMessagesListRaw.mockResolvedValueOnce([
+          { info: { id: 'msg_u0_f', sessionID: 'ses_1', role: 'user', time: { created: 100 } }, parts: [{ type: 'text', text: 'start' }] },
+          {
+            info: { id: 'msg_a0_f', sessionID: 'ses_1', role: 'assistant', parentID: 'msg_u0_f', finish: 'stop', time: { created: 101, completed: 105 } },
+            parts: [{ id: 'p0', type: 'text', text: 'Pre-steer answer' }],
+          },
+          { info: { id: 'msg_u1_f', sessionID: 'ses_1', role: 'user', time: { created: 110 } }, parts: [{ type: 'text', text: 'continue' }] },
+        ]);
+        await client.__emit({
+          directory: '/tmp',
+          payload: { type: 'session.idle', properties: { sessionID: 'ses_1' } },
+        });
+        await flushTranscriptCommitMicrotasks();
+        expect(outcome.status).toBe('pending');
+        expect(sentAgentMessagesOfType(session, 'task_complete')).toHaveLength(0);
+
+        // Now confirmed steer 1 finishes a1; uncertain steer 2 still never appeared -> settles cleanly on a1.
+        client.sessionMessagesListRaw.mockResolvedValueOnce([
+          { info: { id: 'msg_u0_f', sessionID: 'ses_1', role: 'user', time: { created: 100 } }, parts: [{ type: 'text', text: 'start' }] },
+          {
+            info: { id: 'msg_a0_f', sessionID: 'ses_1', role: 'assistant', parentID: 'msg_u0_f', finish: 'stop', time: { created: 101, completed: 105 } },
+            parts: [{ id: 'p0', type: 'text', text: 'Pre-steer answer' }],
+          },
+          { info: { id: 'msg_u1_f', sessionID: 'ses_1', role: 'user', time: { created: 110 } }, parts: [{ type: 'text', text: 'continue' }] },
+          {
+            info: { id: 'msg_a1_f', sessionID: 'ses_1', role: 'assistant', parentID: 'msg_u1_f', finish: 'stop', time: { created: 111, completed: 120 } },
+            parts: [{ id: 'p1', type: 'text', text: 'Confirmed steer answer' }],
+          },
+        ]);
+        await client.__emit({
+          directory: '/tmp',
+          payload: { type: 'session.idle', properties: { sessionID: 'ses_1' } },
+        });
+        await expect(promptPromise).resolves.toBeUndefined();
+        expect(sentAgentMessagesOfType(session, 'task_complete')).toHaveLength(1);
+        const committed = getCommittedTranscriptRows(session, { type: 'message' })
+          .map((row) => String(row.body.message ?? ''))
+          .join('\n');
+        expect(committed).toContain('Confirmed steer answer');
+      } finally {
+        await runtime.cancel().catch(() => {});
+        await promptPromise?.catch(() => undefined);
+        await runtime.reset().catch(() => {});
+      }
+    } finally {
+      restoreEnv();
+    }
+  });
+
+  it('discards stale in-flight control-plane idle polls when newer busy or SSE idle arrived', async () => {
+    const restoreEnv = withEnvForTest({
+      HAPPIER_OPENCODE_SERVER_STATUS_POLL_ENABLED: '1',
+      HAPPIER_OPENCODE_SERVER_STATUS_POLL_INTERVAL_MS: '5000',
+    });
+    const client = createFakeClient();
+    const session = createFakeSession();
+    let resolveStaleIdlePoll!: (value: { ses_1: { type: string } }) => void;
+    const stalePollStarted = new Promise<void>((resolve) => {
+      client.sessionStatusList.mockImplementationOnce(async () => {
+        resolve();
+        return await new Promise<{ ses_1: { type: string } }>((r) => { resolveStaleIdlePoll = r; });
+      });
+    });
+    const runtime = createOpenCodeServerRuntime({
+      directory: '/tmp',
+      session,
+      messageBuffer: new MessageBuffer(),
+      mcpServers: {},
+      permissionHandler: createFakePermissionHandler() as unknown as ProviderEnforcedPermissionHandler,
+      onThinkingChange: vi.fn(),
+    }, {
+      createClient: async () => client as unknown as OpenCodeServerRuntimeClient,
+    });
+
+    let promptPromise: Promise<void> | null = null;
+    try {
+      try {
+        await runtime.startOrLoad({});
+        runtime.beginTurn();
+        promptPromise = (runtime as unknown as {
+          sendPromptWithMeta: (params: { text: string; localId: string }) => Promise<void>;
+        }).sendPromptWithMeta({ text: 'busy after poll start', localId: 'local-stale-idle-poll' });
+        void promptPromise.catch(() => undefined);
+        await expect.poll(() => client.sessionPromptAsync.mock.calls.length).toBe(1);
+        await stalePollStarted;
+
+        // While the initial control-plane poll is in flight, SSE reports session busy.
+        await client.__emit({
+          directory: '/tmp',
+          payload: { type: 'session.status', properties: { sessionID: 'ses_1', status: { type: 'busy' } } },
+        });
+        expect(runtime.canSteerPrompt()).toBe(true);
+
+        // Now the stale initial poll returns idle; it MUST be discarded so steering stays open.
+        resolveStaleIdlePoll({ ses_1: { type: 'idle' } });
+        await flushTranscriptCommitMicrotasks();
+        expect(runtime.canSteerPrompt()).toBe(true);
+      } finally {
+        await runtime.cancel().catch(() => {});
+        await promptPromise?.catch(() => undefined);
+        await runtime.reset().catch(() => {});
+      }
+    } finally {
+      restoreEnv();
+    }
+  });
+
+  it('preserves concurrent unidentified steer matches across a 409 follow-up rollback and ignores stale busy polls after SSE idle', async () => {
+    const restoreEnv = withEnvForTest({
+      HAPPIER_OPENCODE_SERVER_STATUS_POLL_ENABLED: '1',
+      HAPPIER_OPENCODE_SERVER_STATUS_POLL_INTERVAL_MS: '5000',
+      HAPPIER_OPENCODE_SERVER_IDLE_WITHOUT_TERMINAL_ASSISTANT_TIMEOUT_MS: '5000',
+    });
+    const client = createFakeClient();
+    const session = createFakeSession();
+    let resolveStaleBusyPoll!: (value: { ses_1: { type: string } }) => void;
+    const staleBusyPollStarted = new Promise<void>((resolve) => {
+      client.sessionStatusList.mockImplementationOnce(async () => {
+        resolve();
+        return await new Promise<{ ses_1: { type: string } }>((r) => { resolveStaleBusyPoll = r; });
+      });
+    });
+    const runtime = createOpenCodeServerRuntime({
+      directory: '/tmp',
+      session,
+      messageBuffer: new MessageBuffer(),
+      mcpServers: {},
+      permissionHandler: createFakePermissionHandler() as unknown as ProviderEnforcedPermissionHandler,
+      onThinkingChange: vi.fn(),
+    }, {
+      createClient: async () => client as unknown as OpenCodeServerRuntimeClient,
+    });
+
+    let promptPromise: Promise<void> | null = null;
+    try {
+      try {
+        client.sessionMessagesListRaw.mockResolvedValueOnce([]);
+        await runtime.startOrLoad({ resumeId: 'ses_1', importHistory: false });
+        runtime.beginTurn();
+        promptPromise = (runtime as unknown as {
+          sendPromptWithMeta: (params: { text: string; localId: string }) => Promise<void>;
+        }).sendPromptWithMeta({ text: 'start', localId: 'local-r409-u0' });
+        void promptPromise.catch(() => undefined);
+        await expect.poll(() => client.sessionPromptAsync.mock.calls.length).toBe(1);
+        await staleBusyPollStarted;
+
+        // S1 (resumed, unidentified) succeeds.
+        await runtime.steerPrompt('step one', { localId: 'local-r409-s1' });
+
+        // S2 starts and hangs before returning 409.
+        let rejectS2!: (error: Error) => void;
+        client.sessionPromptAsync.mockImplementationOnce((opts) => {
+          opts?.beforePostCheck?.();
+          opts?.onBeforePost?.();
+          return new Promise<void>((_resolve, reject) => {
+            rejectS2 = reject;
+          });
+        });
+        const s2Promise = runtime.steerPrompt('step two', { localId: 'local-r409-s2' });
+        await expect.poll(() => client.sessionPromptAsync.mock.calls.length).toBe(3);
+
+        // While S2 is pending, S1 completes in history and SSE session.idle triggers reconcile (matching u1!).
+        const inventoryWithS1Done = [
+          { info: { id: 'msg_u0_r', sessionID: 'ses_1', role: 'user', time: { created: 100 } }, parts: [{ type: 'text', text: 'start' }] },
+          { info: { id: 'msg_u1_r', sessionID: 'ses_1', role: 'user', time: { created: 110 } }, parts: [{ type: 'text', text: 'step one' }] },
+          {
+            info: { id: 'msg_a1_r', sessionID: 'ses_1', role: 'assistant', parentID: 'msg_u1_r', finish: 'stop', time: { created: 111, completed: 115 } },
+            parts: [{ id: 'p1', type: 'text', text: 'Step one done' }],
+          },
+        ];
+        client.sessionMessagesListRaw.mockResolvedValue(inventoryWithS1Done);
+        await client.__emit({
+          directory: '/tmp',
+          payload: { type: 'session.idle', properties: { sessionID: 'ses_1' } },
+        });
+        await flushTranscriptCommitMicrotasks();
+
+        // A stale in-flight control-plane `busy` poll resolves AFTER SSE idle; it must NOT clear idleSignalSeen.
+        resolveStaleBusyPoll({ ses_1: { type: 'busy' } });
+        await flushTranscriptCommitMicrotasks();
+
+        // Now S2 rejects with 409; rollback must keep u1 matched and settle cleanly on a1!
+        rejectS2(new Error('OpenCode HTTP POST /api/session/ses_1/prompt failed: 409 Conflict'));
+        await expect(s2Promise).rejects.toBeInstanceOf(ProviderPromptSubmissionRejectedBeforeEffectError);
+        await expect(promptPromise).resolves.toBeUndefined();
+        expect(sentAgentMessagesOfType(session, 'task_complete')).toHaveLength(1);
+      } finally {
+        await runtime.cancel().catch(() => {});
+        await promptPromise?.catch(() => undefined);
+        await runtime.reset().catch(() => {});
+      }
+    } finally {
+      restoreEnv();
+    }
+  });
+
+  it('does not let pre-steer TUI text consume a later unidentified steer and accepts post-floor reconciled completions', async () => {
+    const restoreEnv = withEnvForTest({
+      HAPPIER_OPENCODE_SERVER_STATUS_POLL_ENABLED: '0',
+      HAPPIER_OPENCODE_SERVER_IDLE_WITHOUT_TERMINAL_ASSISTANT_TIMEOUT_MS: '5000',
+    });
+    const client = createFakeClient();
+    const session = createFakeSession();
+    const runtime = createOpenCodeServerRuntime({
+      directory: '/tmp',
+      session,
+      messageBuffer: new MessageBuffer(),
+      mcpServers: {},
+      permissionHandler: createFakePermissionHandler() as unknown as ProviderEnforcedPermissionHandler,
+      onThinkingChange: vi.fn(),
+    }, {
+      createClient: async () => client as unknown as OpenCodeServerRuntimeClient,
+    });
+
+    let promptPromise: Promise<void> | null = null;
+    try {
+      try {
+        client.sessionMessagesListRaw.mockResolvedValueOnce([]);
+        await runtime.startOrLoad({ resumeId: 'ses_1', importHistory: false });
+        runtime.beginTurn();
+        promptPromise = (runtime as unknown as {
+          sendPromptWithMeta: (params: { text: string; localId: string }) => Promise<void>;
+        }).sendPromptWithMeta({ text: 'start', localId: 'local-tui-u0' });
+        void promptPromise.catch(() => undefined);
+        await expect.poll(() => client.sessionPromptAsync.mock.calls.length).toBe(1);
+
+        // Pre-steer user message with identical text "continue" observed via SSE before steering.
+        await client.__emit({
+          directory: '/tmp',
+          payload: {
+            type: 'message.updated',
+            properties: { info: { id: 'msg_u_tui', sessionID: 'ses_1', role: 'user', time: { created: 105 } } },
+          },
+        });
+
+        // Uncertain steer "late" (408) that eventually lands after the confirmed steer "continue".
+        client.sessionPromptAsync.mockImplementationOnce((opts) => {
+          opts?.beforePostCheck?.();
+          opts?.onBeforePost?.();
+          return Promise.reject(new Error('OpenCode HTTP POST /api/session/ses_1/prompt failed: 408 Request Timeout'));
+        });
+        await expect(runtime.steerPrompt('late', { localId: 'local-tui-uncertain' }))
+          .rejects.toBeInstanceOf(ProviderPromptSubmissionUnconfirmedError);
+
+        await runtime.steerPrompt('continue', { localId: 'local-tui-confirmed' });
+
+        client.sessionMessagesListRaw.mockResolvedValueOnce([
+          { info: { id: 'msg_u0_t', sessionID: 'ses_1', role: 'user', time: { created: 100 } }, parts: [{ type: 'text', text: 'start' }] },
+          { info: { id: 'msg_u_tui', sessionID: 'ses_1', role: 'user', time: { created: 105 } }, parts: [{ type: 'text', text: 'continue' }] },
+          {
+            info: { id: 'msg_a_tui', sessionID: 'ses_1', role: 'assistant', parentID: 'msg_u_tui', finish: 'stop', time: { created: 106, completed: 108 } },
+            parts: [{ id: 'p_tui', type: 'text', text: 'TUI reply' }],
+          },
+          { info: { id: 'msg_u_s2', sessionID: 'ses_1', role: 'user', time: { created: 110 } }, parts: [{ type: 'text', text: 'continue' }] },
+          {
+            info: { id: 'msg_a_s2', sessionID: 'ses_1', role: 'assistant', parentID: 'msg_u_s2', finish: 'stop', time: { created: 111, completed: 115 } },
+            parts: [{ id: 'p_s2', type: 'text', text: 'Steer reply' }],
+          },
+          { info: { id: 'msg_u_late', sessionID: 'ses_1', role: 'user', time: { created: 120 } }, parts: [{ type: 'text', text: 'late' }] },
+          {
+            info: { id: 'msg_a_late', sessionID: 'ses_1', role: 'assistant', parentID: 'msg_u_late', finish: 'stop', time: { created: 121, completed: 125 } },
+            parts: [{ id: 'p_late', type: 'text', text: 'Delayed uncertain reply' }],
+          },
+        ]);
+
+        await client.__emit({
+          directory: '/tmp',
+          payload: { type: 'session.idle', properties: { sessionID: 'ses_1' } },
+        });
+        await expect(promptPromise).resolves.toBeUndefined();
+        expect(sentAgentMessagesOfType(session, 'task_complete')).toHaveLength(1);
+        const committed = getCommittedTranscriptRows(session, { type: 'message' })
+          .map((row) => String(row.body.message ?? ''))
+          .join('\n');
+        expect(committed).toContain('Delayed uncertain reply');
+      } finally {
+        await runtime.cancel().catch(() => {});
+        await promptPromise?.catch(() => undefined);
+        await runtime.reset().catch(() => {});
+      }
+    } finally {
+      restoreEnv();
+    }
+  });
+
+  it('refuses to settle an uncertain steer from a stale inventory snapshot read while the steer POST was still in flight', async () => {
+    const restoreEnv = withEnvForTest({
+      HAPPIER_OPENCODE_SERVER_STATUS_POLL_ENABLED: '0',
+      HAPPIER_OPENCODE_SERVER_IDLE_WITHOUT_TERMINAL_ASSISTANT_TIMEOUT_MS: '5000',
+    });
+    const client = createFakeClient();
+    const session = createFakeSession();
+    const runtime = createOpenCodeServerRuntime({
+      directory: '/tmp',
+      session,
+      messageBuffer: new MessageBuffer(),
+      mcpServers: {},
+      permissionHandler: createFakePermissionHandler() as unknown as ProviderEnforcedPermissionHandler,
+      onThinkingChange: vi.fn(),
+    }, {
+      createClient: async () => client as unknown as OpenCodeServerRuntimeClient,
+    });
+
+    let promptPromise: Promise<void> | null = null;
+    try {
+      try {
+        await runtime.startOrLoad({});
+        runtime.beginTurn();
+        promptPromise = (runtime as unknown as {
+          sendPromptWithMeta: (params: { text: string; localId: string }) => Promise<void>;
+        }).sendPromptWithMeta({ text: 'base prompt', localId: 'local-stale-snap-u0' });
+        const outcome = observePromiseSettlement(promptPromise);
+        void promptPromise.catch(() => undefined);
+        await expect.poll(() => client.sessionPromptAsync.mock.calls.length).toBe(1);
+        const u0Id = readOpenCodePromptAsyncCall(client, 0).messageId!;
+
+        let rejectSteer!: (error: Error) => void;
+        client.sessionPromptAsync.mockImplementationOnce((opts) => {
+          opts?.beforePostCheck?.();
+          opts?.onBeforePost?.();
+          return new Promise<void>((_resolve, reject) => {
+            rejectSteer = reject;
+          });
+        });
+        const steerPromise = runtime.steerPrompt('steer text', { localId: 'local-stale-snap-u1' });
+        await expect.poll(() => client.sessionPromptAsync.mock.calls.length).toBe(2);
+        const u1Id = readOpenCodePromptAsyncCall(client, 1).messageId!;
+
+        // Idle triggers reconcile Call #1 while the steer POST is still in flight; hold Call #1 open.
+        let resolveStaleHistory!: (value: unknown[]) => void;
+        const staleHistoryStarted = new Promise<void>((resolve) => {
+          client.sessionMessagesListRaw.mockImplementationOnce(async () => {
+            resolve();
+            return await new Promise<unknown[]>((r) => { resolveStaleHistory = r; });
+          });
+        });
+        // Call #2 (post-settlement) sees u1 materialized without a1 yet.
+        client.sessionMessagesListRaw.mockResolvedValueOnce([
+          { info: { id: u0Id, sessionID: 'ses_1', role: 'user', time: { created: 100 } }, parts: [{ type: 'text', text: 'base prompt' }] },
+          {
+            info: { id: 'msg_a0_s', sessionID: 'ses_1', role: 'assistant', parentID: u0Id, finish: 'stop', time: { created: 101, completed: 105 } },
+            parts: [{ id: 'p0', type: 'text', text: 'Base answer' }],
+          },
+          { info: { id: u1Id, sessionID: 'ses_1', role: 'user', time: { created: 110 } }, parts: [{ type: 'text', text: 'steer text' }] },
+        ]);
+
+        await client.__emit({
+          directory: '/tmp',
+          payload: { type: 'session.idle', properties: { sessionID: 'ses_1' } },
+        });
+        await staleHistoryStarted;
+
+        // Now steer POST fails with 408 (uncertain) while stale Call #1 is still pending.
+        rejectSteer(new Error('OpenCode HTTP POST /api/session/ses_1/prompt failed: 408 Request Timeout'));
+        await expect(steerPromise).rejects.toBeInstanceOf(ProviderPromptSubmissionUnconfirmedError);
+
+        // Stale Call #1 resolves with pre-steer snapshot [u0, a0]; it MUST NOT prematurely settle on a0.
+        resolveStaleHistory([
+          { info: { id: u0Id, sessionID: 'ses_1', role: 'user', time: { created: 100 } }, parts: [{ type: 'text', text: 'base prompt' }] },
+          {
+            info: { id: 'msg_a0_s', sessionID: 'ses_1', role: 'assistant', parentID: u0Id, finish: 'stop', time: { created: 101, completed: 105 } },
+            parts: [{ id: 'p0', type: 'text', text: 'Base answer' }],
+          },
+        ]);
+        await flushTranscriptCommitMicrotasks();
+        expect(outcome.status).toBe('pending');
+        expect(sentAgentMessagesOfType(session, 'task_complete')).toHaveLength(0);
+
+        // Once u1 finishes a1 and idle arrives, the turn resolves with a1.
+        client.sessionMessagesListRaw.mockResolvedValueOnce([
+          { info: { id: u0Id, sessionID: 'ses_1', role: 'user', time: { created: 100 } }, parts: [{ type: 'text', text: 'base prompt' }] },
+          {
+            info: { id: 'msg_a0_s', sessionID: 'ses_1', role: 'assistant', parentID: u0Id, finish: 'stop', time: { created: 101, completed: 105 } },
+            parts: [{ id: 'p0', type: 'text', text: 'Base answer' }],
+          },
+          { info: { id: u1Id, sessionID: 'ses_1', role: 'user', time: { created: 110 } }, parts: [{ type: 'text', text: 'steer text' }] },
+          {
+            info: { id: 'msg_a1_s', sessionID: 'ses_1', role: 'assistant', parentID: u1Id, finish: 'stop', time: { created: 111, completed: 120 } },
+            parts: [{ id: 'p1', type: 'text', text: 'Steered answer after 408' }],
+          },
+        ]);
+        await client.__emit({
+          directory: '/tmp',
+          payload: { type: 'session.idle', properties: { sessionID: 'ses_1' } },
+        });
+        await expect(promptPromise).resolves.toBeUndefined();
+        expect(sentAgentMessagesOfType(session, 'task_complete')).toHaveLength(1);
+      } finally {
+        await runtime.cancel().catch(() => {});
+        await promptPromise?.catch(() => undefined);
+        await runtime.reset().catch(() => {});
+      }
+    } finally {
+      restoreEnv();
+    }
+  });
+
+  it('enforces a materialized earlier uncertain steer as a floor when a subsequent uncertain steer never arrives', async () => {
+    const restoreEnv = withEnvForTest({
+      HAPPIER_OPENCODE_SERVER_STATUS_POLL_ENABLED: '0',
+      HAPPIER_OPENCODE_SERVER_IDLE_WITHOUT_TERMINAL_ASSISTANT_TIMEOUT_MS: '5000',
+    });
+    const client = createFakeClient();
+    const session = createFakeSession();
+    const runtime = createOpenCodeServerRuntime({
+      directory: '/tmp',
+      session,
+      messageBuffer: new MessageBuffer(),
+      mcpServers: {},
+      permissionHandler: createFakePermissionHandler() as unknown as ProviderEnforcedPermissionHandler,
+      onThinkingChange: vi.fn(),
+    }, {
+      createClient: async () => client as unknown as OpenCodeServerRuntimeClient,
+    });
+
+    let promptPromise: Promise<void> | null = null;
+    try {
+      try {
+        await runtime.startOrLoad({});
+        runtime.beginTurn();
+        promptPromise = (runtime as unknown as {
+          sendPromptWithMeta: (params: { text: string; localId: string }) => Promise<void>;
+        }).sendPromptWithMeta({ text: 'base prompt', localId: 'local-mat-floor-u0' });
+        const outcome = observePromiseSettlement(promptPromise);
+        void promptPromise.catch(() => undefined);
+        await expect.poll(() => client.sessionPromptAsync.mock.calls.length).toBe(1);
+        const u0Id = readOpenCodePromptAsyncCall(client, 0).messageId!;
+
+        // Steer 1 fails with 408 (uncertain) but DOES materialize as u1 on OpenCode.
+        client.sessionPromptAsync.mockImplementationOnce((opts) => {
+          opts?.beforePostCheck?.();
+          opts?.onBeforePost?.();
+          return Promise.reject(new Error('OpenCode HTTP POST /api/session/ses_1/prompt failed: 408 Request Timeout'));
+        });
+        await expect(runtime.steerPrompt('first uncertain', { localId: 'local-mat-floor-u1' }))
+          .rejects.toBeInstanceOf(ProviderPromptSubmissionUnconfirmedError);
+        const u1Id = readOpenCodePromptAsyncCall(client, 1).messageId!;
+
+        // Steer 2 fails with 500 (uncertain) and NEVER reaches OpenCode.
+        client.sessionPromptAsync.mockImplementationOnce((opts) => {
+          opts?.beforePostCheck?.();
+          opts?.onBeforePost?.();
+          return Promise.reject(new Error('OpenCode HTTP POST /api/session/ses_1/prompt failed: 500 Internal Server Error'));
+        });
+        await expect(runtime.steerPrompt('second uncertain', { localId: 'local-mat-floor-u2' }))
+          .rejects.toBeInstanceOf(ProviderPromptSubmissionUnconfirmedError);
+
+        // Idle arrives when u1 IS in inventory without a1 yet: must NOT settle prematurely on a0!
+        client.sessionMessagesListRaw.mockResolvedValueOnce([
+          { info: { id: u0Id, sessionID: 'ses_1', role: 'user', time: { created: 100 } }, parts: [{ type: 'text', text: 'base prompt' }] },
+          {
+            info: { id: 'msg_a0_mf', sessionID: 'ses_1', role: 'assistant', parentID: u0Id, finish: 'stop', time: { created: 101, completed: 105 } },
+            parts: [{ id: 'p0', type: 'text', text: 'Pre-steer answer' }],
+          },
+          { info: { id: u1Id, sessionID: 'ses_1', role: 'user', time: { created: 110 } }, parts: [{ type: 'text', text: 'first uncertain' }] },
+        ]);
+        await client.__emit({
+          directory: '/tmp',
+          payload: { type: 'session.idle', properties: { sessionID: 'ses_1' } },
+        });
+        await flushTranscriptCommitMicrotasks();
+        expect(outcome.status).toBe('pending');
+        expect(sentAgentMessagesOfType(session, 'task_complete')).toHaveLength(0);
+
+        // Once u1 finishes a1, the turn settles cleanly on a1.
+        client.sessionMessagesListRaw.mockResolvedValueOnce([
+          { info: { id: u0Id, sessionID: 'ses_1', role: 'user', time: { created: 100 } }, parts: [{ type: 'text', text: 'base prompt' }] },
+          {
+            info: { id: 'msg_a0_mf', sessionID: 'ses_1', role: 'assistant', parentID: u0Id, finish: 'stop', time: { created: 101, completed: 105 } },
+            parts: [{ id: 'p0', type: 'text', text: 'Pre-steer answer' }],
+          },
+          { info: { id: u1Id, sessionID: 'ses_1', role: 'user', time: { created: 110 } }, parts: [{ type: 'text', text: 'first uncertain' }] },
+          {
+            info: { id: 'msg_a1_mf', sessionID: 'ses_1', role: 'assistant', parentID: u1Id, finish: 'stop', time: { created: 111, completed: 120 } },
+            parts: [{ id: 'p1', type: 'text', text: 'Materialized uncertain steer answer' }],
+          },
+        ]);
+        await client.__emit({
+          directory: '/tmp',
+          payload: { type: 'session.idle', properties: { sessionID: 'ses_1' } },
+        });
+        await expect(promptPromise).resolves.toBeUndefined();
+        expect(sentAgentMessagesOfType(session, 'task_complete')).toHaveLength(1);
+        const committed = getCommittedTranscriptRows(session, { type: 'message' })
+          .map((row) => String(row.body.message ?? ''))
+          .join('\n');
+        expect(committed).toContain('Materialized uncertain steer answer');
+      } finally {
+        await runtime.cancel().catch(() => {});
+        await promptPromise?.catch(() => undefined);
+        await runtime.reset().catch(() => {});
+      }
+    } finally {
+      restoreEnv();
+    }
+  });
+
+  it('serializes direct overlapping steerPrompt calls so an earlier 409 cannot clobber a later confirmed steer', async () => {
+    const restoreEnv = withEnvForTest({
+      HAPPIER_OPENCODE_SERVER_STATUS_POLL_ENABLED: '0',
+      HAPPIER_OPENCODE_SERVER_IDLE_WITHOUT_TERMINAL_ASSISTANT_TIMEOUT_MS: '5000',
+    });
+    const client = createFakeClient();
+    const session = createFakeSession();
+    const runtime = createOpenCodeServerRuntime({
+      directory: '/tmp',
+      session,
+      messageBuffer: new MessageBuffer(),
+      mcpServers: {},
+      permissionHandler: createFakePermissionHandler() as unknown as ProviderEnforcedPermissionHandler,
+      onThinkingChange: vi.fn(),
+    }, {
+      createClient: async () => client as unknown as OpenCodeServerRuntimeClient,
+    });
+
+    let promptPromise: Promise<void> | null = null;
+    try {
+      try {
+        await runtime.startOrLoad({});
+        runtime.beginTurn();
+        promptPromise = (runtime as unknown as {
+          sendPromptWithMeta: (params: { text: string; localId: string }) => Promise<void>;
+        }).sendPromptWithMeta({ text: 'base prompt', localId: 'local-serial-u0' });
+        const outcome = observePromiseSettlement(promptPromise);
+        void promptPromise.catch(() => undefined);
+        await expect.poll(() => client.sessionPromptAsync.mock.calls.length).toBe(1);
+        const u0Id = readOpenCodePromptAsyncCall(client, 0).messageId!;
+
+        let rejectS1!: (error: Error) => void;
+        client.sessionPromptAsync.mockImplementationOnce((opts) => {
+          opts?.beforePostCheck?.();
+          opts?.onBeforePost?.();
+          return new Promise<void>((_resolve, reject) => {
+            rejectS1 = reject;
+          });
+        });
+
+        // Fire two overlapping steerPrompt calls directly without awaiting s1 first.
+        const s1 = runtime.steerPrompt('steer 1', { localId: 'local-serial-s1' });
+        const s2 = runtime.steerPrompt('steer 2', { localId: 'local-serial-s2' });
+
+        await expect.poll(() => client.sessionPromptAsync.mock.calls.length).toBe(2);
+        // S2 must remain queued behind S1 until S1 settles.
+        await flushTranscriptCommitMicrotasks();
+        expect(client.sessionPromptAsync).toHaveBeenCalledTimes(2);
+
+        // S1 rejects with 409; S2 then dispatches and confirms 204 cleanly.
+        rejectS1(new Error('OpenCode HTTP POST /api/session/ses_1/prompt failed: 409 Conflict'));
+        await expect(s1).rejects.toBeInstanceOf(ProviderPromptSubmissionRejectedBeforeEffectError);
+        await expect(s2).resolves.toBeUndefined();
+        expect(client.sessionPromptAsync).toHaveBeenCalledTimes(3);
+        const u2Id = readOpenCodePromptAsyncCall(client, 2).messageId!;
+
+        // Idle with only a0 and u2 (no a2 yet) must NOT prematurely settle on a0.
+        client.sessionMessagesListRaw.mockResolvedValueOnce([
+          { info: { id: u0Id, sessionID: 'ses_1', role: 'user', time: { created: 100 } }, parts: [{ type: 'text', text: 'base prompt' }] },
+          {
+            info: { id: 'msg_a0_ser', sessionID: 'ses_1', role: 'assistant', parentID: u0Id, finish: 'stop', time: { created: 101, completed: 105 } },
+            parts: [{ id: 'p0', type: 'text', text: 'Pre-steer answer' }],
+          },
+          { info: { id: u2Id, sessionID: 'ses_1', role: 'user', time: { created: 110 } }, parts: [{ type: 'text', text: 'steer 2' }] },
+        ]);
+        await client.__emit({
+          directory: '/tmp',
+          payload: { type: 'session.idle', properties: { sessionID: 'ses_1' } },
+        });
+        await flushTranscriptCommitMicrotasks();
+        expect(outcome.status).toBe('pending');
+        expect(sentAgentMessagesOfType(session, 'task_complete')).toHaveLength(0);
+
+        // Once u2 completes a2, the turn resolves cleanly.
+        await emitAssistantMessageUpdated(client, {
+          messageId: 'msg_a2_ser',
+          finish: 'stop',
+          extraInfo: { parentID: u2Id, time: { created: 111, completed: 120 } },
+        });
+        await client.__emit({
+          directory: '/tmp',
+          payload: { type: 'session.idle', properties: { sessionID: 'ses_1' } },
+        });
+        await expect(promptPromise).resolves.toBeUndefined();
+        expect(sentAgentMessagesOfType(session, 'task_complete')).toHaveLength(1);
+      } finally {
+        await runtime.cancel().catch(() => {});
+        await promptPromise?.catch(() => undefined);
+        await runtime.reset().catch(() => {});
+      }
+    } finally {
+      restoreEnv();
+    }
+  });
+
+  it('detaches a stalled cancelled turn steer from turn 2 steers and ignores stale pre-completion error snapshots after live steer completion', async () => {
+    const restoreEnv = withEnvForTest({
+      HAPPIER_OPENCODE_SERVER_STATUS_POLL_ENABLED: '0',
+      HAPPIER_OPENCODE_SERVER_IDLE_WITHOUT_TERMINAL_ASSISTANT_TIMEOUT_MS: '5000',
+    });
+    const client = createFakeClient();
+    const session = createFakeSession();
+    const runtime = createOpenCodeServerRuntime({
+      directory: '/tmp',
+      session,
+      messageBuffer: new MessageBuffer(),
+      mcpServers: {},
+      permissionHandler: createFakePermissionHandler() as unknown as ProviderEnforcedPermissionHandler,
+      onThinkingChange: vi.fn(),
+    }, {
+      createClient: async () => client as unknown as OpenCodeServerRuntimeClient,
+    });
+
+    let turn1: Promise<void> | null = null;
+    let turn2: Promise<void> | null = null;
+    try {
+      try {
+        await runtime.startOrLoad({});
+        // Turn 1 has a stalled steer POST when cancelled.
+        runtime.beginTurn();
+        turn1 = (runtime as unknown as {
+          sendPromptWithMeta: (params: { text: string; localId: string }) => Promise<void>;
+        }).sendPromptWithMeta({ text: 'turn 1', localId: 'local-detach-t1' });
+        void turn1.catch(() => undefined);
+        await expect.poll(() => client.sessionPromptAsync.mock.calls.length).toBe(1);
+
+        client.sessionPromptAsync.mockImplementationOnce((opts) => {
+          opts?.beforePostCheck?.();
+          opts?.onBeforePost?.();
+          return new Promise<void>(() => {});
+        });
+        const stalledTurn1Steer = runtime.steerPrompt('stalled turn 1 steer', { localId: 'local-detach-s1' });
+        void stalledTurn1Steer.catch(() => undefined);
+        await expect.poll(() => client.sessionPromptAsync.mock.calls.length).toBe(2);
+
+        await runtime.cancel();
+        await expect(turn1).rejects.toThrow();
+
+        // Turn 2 steer must NOT block behind Turn 1's stalled steer.
+        runtime.beginTurn();
+        turn2 = (runtime as unknown as {
+          sendPromptWithMeta: (params: { text: string; localId: string }) => Promise<void>;
+        }).sendPromptWithMeta({ text: 'turn 2', localId: 'local-detach-t2' });
+        void turn2.catch(() => undefined);
+        await expect.poll(() => client.sessionPromptAsync.mock.calls.length).toBe(3);
+        const t2u0Id = readOpenCodePromptAsyncCall(client, 2).messageId!;
+
+        await runtime.steerPrompt('turn 2 steer', { localId: 'local-detach-s2' });
+        expect(client.sessionPromptAsync).toHaveBeenCalledTimes(4);
+        const t2u1Id = readOpenCodePromptAsyncCall(client, 3).messageId!;
+
+        // Hold reconcile history read open; live SSE delivers post-steer terminal_success while history returns pre-steer error.
+        let resolveStaleErrorHistory!: (value: unknown[]) => void;
+        const historyStarted = new Promise<void>((resolve) => {
+          client.sessionMessagesListRaw.mockImplementationOnce(async () => {
+            resolve();
+            return await new Promise<unknown[]>((r) => { resolveStaleErrorHistory = r; });
+          });
+        });
+        await client.__emit({
+          directory: '/tmp',
+          payload: { type: 'session.idle', properties: { sessionID: 'ses_1' } },
+        });
+        await historyStarted;
+
+        await emitAssistantMessageUpdated(client, {
+          messageId: 'msg_t2_a1_ok',
+          finish: 'stop',
+          extraInfo: { parentID: t2u1Id, time: { created: 200, completed: 205 } },
+        });
+
+        resolveStaleErrorHistory([
+          { info: { id: t2u0Id, sessionID: 'ses_1', role: 'user', time: { created: 100 } }, parts: [{ type: 'text', text: 'turn 2' }] },
+          {
+            info: {
+              id: 'msg_t2_a0_err',
+              sessionID: 'ses_1',
+              role: 'assistant',
+              parentID: t2u0Id,
+              error: { message: 'transient pre-steer fail' },
+              time: { created: 101, completed: 102 },
+            },
+            parts: [],
+          },
+        ]);
+
+        await expect(turn2).resolves.toBeUndefined();
+        expect(sentAgentMessagesOfType(session, 'task_complete')).toHaveLength(1);
+        expect(sentAgentMessagesOfType(session, 'turn_failed')).toHaveLength(0);
+      } finally {
+        await runtime.cancel().catch(() => {});
+        await turn1?.catch(() => undefined);
+        await turn2?.catch(() => undefined);
+        await runtime.reset().catch(() => {});
+      }
+    } finally {
+      restoreEnv();
+    }
   });
 });
