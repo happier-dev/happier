@@ -403,7 +403,8 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
                                             const invocation = await executeAction('settings.invoke', {
                                                 anchor: ACCOUNT_SETTINGS.settings.encryptionMode.anchor,
                                                 input: { kind: 'account_encryption_mode_convert', toMode: nextMode },
-                                            }, { surface: 'ui', serverId: settingsScope.serverId, expectedAccountId: settingsScope.accountId });
+                                            }, { surface: 'ui', serverId: settingsScope.serverId, expectedAccountId: settingsScope.accountId })
+                                                .finally(() => setAccountEncryptionModeSaving(false));
                                             if (!invocation.ok) {
                                                 if (!isCurrent()) return;
                                                 if (isActionApprovalDeclinedErrorCode(invocation.errorCode)) return;
@@ -418,8 +419,11 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
                                                 if (detail?.mode) {
                                                     publishAccountEncryptionPresentation(presentationScope, detail.mode);
                                                 }
-                                                throw new HappyError(detail?.message ?? t('settingsAccount.encryptionUpdateFailed'), false, {
-                                                    code: outcome.reason, ...(detail?.status !== undefined ? { status: detail.status } : {}),
+                                                const message = detail?.mode ? t('settings.writeContextChanged') : detail?.message ?? '';
+                                                throw new HappyError(message, false, {
+                                                    code: outcome.reason,
+                                                    details: value,
+                                                    ...(detail?.status !== undefined ? { status: detail.status } : {}),
                                                 });
                                             }
                                             const converted = AccountEncryptionModeConversionResultSchema.safeParse(value);
@@ -437,6 +441,7 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
                                                 publishAccountEncryptionPresentation(presentationScope, null, false, true);
                                                 return;
                                             }
+                                            const genericFailure = `${t('settingsAccount.encryptionUpdateFailed')} ${t('errors.tryAgain')}`;
                                             if (e instanceof HappyError) {
                                                 if (nextMode === 'e2ee' && e.status === 400) {
                                                     if (
@@ -459,14 +464,14 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
                                                         return;
                                                     }
                                                 }
+                                                const fallback = e.message && e.message !== e.code ? e.message : genericFailure;
                                                 await Modal.alertAsync(encryptionRefusalTitle(e),
-                                                    resolveActionExecutionErrorMessage(e, e.message));
+                                                    resolveActionExecutionErrorMessage(e, fallback));
                                                 return;
                                             }
-                                            await Modal.alertAsync(t('common.error'), t('settingsAccount.encryptionUpdateFailed'));
+                                            await Modal.alertAsync(t('common.error'), genericFailure);
                                             announceAccessibilityMessage(t('common.error'));
-                                            return;
-                                        } finally { setAccountEncryptionModeSaving(false); }
+                                        }
                                     }}
                                 />
                             }

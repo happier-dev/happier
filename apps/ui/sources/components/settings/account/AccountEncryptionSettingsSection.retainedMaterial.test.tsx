@@ -540,10 +540,25 @@ describe('Account encryption historical material custody', () => {
             storage.getState().applySettingsLocal({ actionsSettingsV1: ActionsSettingsV1Schema.parse({
                 v: 1, actions: { 'settings.invoke': { enabled: false } },
             }) });
-            await convertWithReview(h.screen, false);
+            const alert = createDeferred<void>();
+            vi.mocked(Modal.alertAsync).mockImplementationOnce(() => alert.promise);
+            const modeSwitch = () => h.screen.findAll(node => node.props.testID === 'settings-account-encryption-mode-switch'
+                && typeof node.props.onValueChange === 'function')[0]!;
+            let pending: Promise<void> | undefined;
+            let disabledWhileAlertOpen: unknown;
+            try {
+                await act(async () => { pending = modeSwitch().props.onValueChange(false); });
+                await vi.waitFor(() => expect(Modal.alertAsync).toHaveBeenCalledWith(
+                    'common.error', 'actionConfirmations.turnedOffUnnamedMessage',
+                ));
+                disabledWhileAlertOpen = modeSwitch().props.disabled;
+            } finally {
+                alert.resolve();
+                await act(async () => { await pending; });
+            }
             expect(h.migrations).toEqual([]);
             expect(h.d10CatalogReads).toEqual([]);
-            expect(Modal.alertAsync).toHaveBeenCalledWith('common.error', 'actionConfirmations.turnedOffUnnamedMessage');
+            expect(disabledWhileAlertOpen, 'the mode switch while a refusal is visible').toBe(false);
         } finally { await h.screen.unmount(); await h.restored.dispose(); }
     });
 
