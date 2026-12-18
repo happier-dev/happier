@@ -1,5 +1,6 @@
 import { z } from "zod/mini";
 import type { Fastify } from "../../types";
+import { resolveEffectiveWebappBaseUrl } from '@/app/serverUrls/effectiveServerUrls';
 import { resolveStoredContentPublicShareDelivery } from '@/app/share/storedContentPublicShareOrigin';
 import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
 import { ARTIFACT_HTML_SHELL_CSP_V1 } from '@happier-dev/protocol/artifacts/artifactHtmlDocumentV1';
@@ -60,7 +61,7 @@ export function registerPublicShareViewerRoutes(app: Fastify): void {
             reply.header("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()");
             // Only the static script digest enters the asset URL. Neither the share
             // lookup nor the fragment or plaintext content is embedded.
-            const html = renderPublicShareViewerLandingHtml({ entryUrl, delivery: delivery.mode });
+            const html = renderPublicShareViewerLandingHtml({ entryUrl, delivery: delivery.mode, appUrl: resolveEffectiveWebappBaseUrl(configEnv) });
             return reply.type("text/html; charset=utf-8").send(html);
         });
     }

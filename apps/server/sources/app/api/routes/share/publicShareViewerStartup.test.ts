@@ -18,9 +18,9 @@ it('opens an anonymous text Artifact from the served bundle with code generation
     } satisfies StoredContentPublicShareReadResponseV1;
 
     const fetch = vi.fn(async () => Response.json(payload));
-    type Node = { tag: string; textContent?: string };
+    type Node = { tag: string; textContent?: string; innerHTML?: string; setAttribute?: () => void };
     let rendered: Node[] = [];
-    const document = { getElementById: () => root, createElement: (tag: string): Node => ({ tag }) };
+    const document = { getElementById: () => root, createElement: (tag: string): Node => ({ tag, setAttribute() {} }) };
     const root = { ownerDocument: document, getAttribute: () => 'isolated-origin',
         replaceChildren: (...nodes: Node[]) => { rendered = nodes; } };
     runInNewContext(await bundlePublicShareViewerForVm(), {
@@ -30,7 +30,7 @@ it('opens an anonymous text Artifact from the served bundle with code generation
     }, { contextCodeGeneration: { strings: false, wasm: false } });
 
     await vi.waitFor(() => expect(rendered).toEqual([
-        { tag: 'h1', textContent: 'Public note' }, { tag: 'pre', textContent: 'Recipient text' },
+        expect.objectContaining({ tag: 'h1', textContent: 'Public note' }), expect.objectContaining({ innerHTML: '<p>Recipient text</p>' }),
     ]));
     expect(fetch).toHaveBeenCalledExactlyOnceWith(`${origin}/v1/public-shares/lookup/content`, expect.objectContaining({ credentials: 'omit' }));
 });

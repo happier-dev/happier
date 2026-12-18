@@ -1,6 +1,6 @@
 /// <reference lib="dom" />
 
-import { createElement, useMemo, useSyncExternalStore } from 'react';
+import { createElement, useMemo, useSyncExternalStore, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
     buildHappierWorkMap,
@@ -16,16 +16,25 @@ import {
 
 import { readPublicViewerTheme } from '../../artifacts/publicViewerTheme';
 
-type BrowserMapNode = HappierWorkMapNodeDeclaration & Readonly<{ kind: string }>;
+export type BrowserMapNode = HappierWorkMapNodeDeclaration & Readonly<{ kind: string }>;
+type PlacedMapNode<TNode extends BrowserMapNode> = HappierWorkMapPlaced<TNode>;
 const MAP_LABELS = { or: () => 'or', allLanesFinish: (count: number) => `All ${count} lanes finish`, afterTheRun: () => 'After the run' };
 
 function presentNode(node: HappierWorkMapPlaced<BrowserMapNode>) {
     return resolveHappierWorkflowMapNodePresentation(node, MAP_LABELS);
 }
 
-function ReadOnlyWorkflowMap(props: Readonly<{
-    nodes: readonly BrowserMapNode[];
+/** The read-only map. A reader that opens steps supplies the selection, what opening means and what a card carries. */
+export function ReadOnlyWorkflowMap<TNode extends BrowserMapNode>(props: Readonly<{
+    nodes: readonly TNode[];
     root: HTMLElement;
+    /** Omitted, the map follows the page: lanes side by side, or a list on a phone. */
+    layout?: 'map' | 'list';
+    selectedNodeId?: string | null;
+    onOpen?: (node: PlacedMapNode<TNode>) => void;
+    renderLeading?: (node: PlacedMapNode<TNode>) => ReactNode;
+    renderSubtitle?: (node: PlacedMapNode<TNode>) => ReactNode;
+    renderDetail?: (node: PlacedMapNode<TNode>) => ReactNode;
 }>) {
     const map = useMemo(() => buildHappierWorkMap({ relationships: 'authored', nodes: props.nodes }), [props.nodes]);
     const theme = useMemo(() => resolveHappierWorkTheme(readPublicViewerTheme(props.root)), [props.root]);
@@ -41,9 +50,13 @@ function ReadOnlyWorkflowMap(props: Readonly<{
         };
     }, [props.root]);
     const narrow = useSyncExternalStore(phone.subscribe, phone.getSnapshot);
-    return createElement(HappierWorkMapView<HappierWorkMapPlaced<BrowserMapNode>>, {
-        map, theme, testIDPrefix: 'workflow-preview', selectedNodeId: null, mode: 'view',
-        layout: narrow ? 'list' : 'map', rootLayout: 'sequence', presentNode,
+    return createElement(HappierWorkMapView<PlacedMapNode<TNode>>, {
+        map, theme, testIDPrefix: 'workflow-preview', selectedNodeId: props.selectedNodeId ?? null, mode: 'view',
+        layout: props.layout ?? (narrow ? 'list' : 'map'), rootLayout: 'sequence', presentNode,
+        ...(props.onOpen === undefined ? {} : { onOpen: props.onOpen }),
+        ...(props.renderLeading === undefined ? {} : { renderLeading: props.renderLeading }),
+        ...(props.renderSubtitle === undefined ? {} : { renderSubtitle: props.renderSubtitle }),
+        ...(props.renderDetail === undefined ? {} : { renderDetail: props.renderDetail }),
         accessibilityLabelForNode: (node) => {
             const { parent, position, total } = resolveHappierWorkMapNodePosition(map, node);
             const step = `${formatHappierWorkMapNodeName(node)}, ${position} of ${total}`;

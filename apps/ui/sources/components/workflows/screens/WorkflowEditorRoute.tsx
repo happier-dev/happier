@@ -11,6 +11,7 @@ import { readSessionRouteServerId } from '@/hooks/session/sessionRouteServerScop
 import { ServerCredentialAccountScopeBindingProvider, useServerCredentialAccountScopeDisplayBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { t } from '@/text';
+import { WORKFLOW_IMPORT_LINK_PARAM } from '../preview/workflowImportLink';
 import { WorkflowAccountLifetimeProvider } from '../workflowAccountScope';
 
 const LazyWorkflowRepositoryEditorRoute = retryableLazy(() => import('./WorkflowRepositoryEditor')
@@ -55,7 +56,8 @@ export function WorkflowEditorRoute(): React.ReactElement {
             kind: 'new',
             ...(typeof params.example === 'string' ? { exampleKey: params.example } : {}),
             ...(typeof params.builtin === 'string' ? { builtinId: params.builtin } : {}),
-            ...(params.importJson === '1' ? { requestImport: true } : {}),
+            ...(params.importJson === '1' ? { requestImport: true as const }
+                : params.importJson === WORKFLOW_IMPORT_LINK_PARAM ? { requestImport: true as const, importFromLink: true as const } : {}),
             ...(reviewedRunSeedId === undefined ? {} : { reviewedRunSeedId }),
             ...(newSessionDraftSeedId === undefined ? {} : { newSessionDraftSeedId }),
             ...(triggerWorkflowSeedId === undefined ? {} : { triggerWorkflowSeedId }),

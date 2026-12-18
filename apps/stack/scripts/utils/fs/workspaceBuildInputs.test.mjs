@@ -1,15 +1,70 @@
 // @happier-test-preparation source
 import '../../../../../packages/cli-common/registerSourceRuntime.mjs';
 import assert from 'node:assert/strict';
-import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import test from 'node:test';
 
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
+import { readSourceCaptureBuildInputs } from '../../build/source_revision.mjs';
+import { createDevServerReloadDescriptors } from '../dev/server.mjs';
 import { captureBuildInputFiles, readBuildInputIdentity } from '../../../../../scripts/workspaces/buildInputConvergence.mjs';
 import { createWorkspaceBuildInputIgnorePath, readSourceComponentBuildInputs, readSourcePluginUiBuildInputs, readSourcePluginUiBuildInputRecord, readWorkspaceBuildInputs, resolveWorkspaceBuildInputWatchPaths } from './workspaceBuildInputs.mjs';
 import { SOURCE_UI_ASSET_OUTPUT_PATHS, SOURCE_UI_ASSET_RECORD_FILENAME } from '../../../../ui/scripts/sourceUiAssetPaths.mjs';
+import { PUBLIC_SHARE_DECLARATIVE_VIEWER_PATH } from '../../../../server/scripts/publicRendererAssetPaths.mjs';
+
+async function writeServerViewerFixture(t, viewer) {
+  const fixture = await createTempFixture(t, { prefix: 'happier-public-viewer-source-' });
+  for (const [path, content] of Object.entries({
+    'package.json': '{"workspaces":["apps/*"]}',
+    'pnpm-workspace.yaml': 'packages:\n  - apps/*\n',
+    'apps/server/package.json': '{"name":"@happier-dev/server"}',
+    'apps/server/scripts/buildPublicShareViewer.mjs': 'export {};',
+    'apps/server/scripts/preparePublicRendererAssets.mjs': 'export {};',
+    'apps/server/tsconfig.publicViewer.json': '{"compilerOptions":{"paths":{"@/*":["../ui/sources/*"]}}}',
+    'apps/ui/sources/viewerText.ts': 'export const copy = "before";',
+    'apps/server/generated/client.mjs': 'export const built = true;',
+    [`apps/server/${PUBLIC_SHARE_DECLARATIVE_VIEWER_PATH}`]: viewer,
+  })) {
+    await mkdir(dirname(fixture.path(path)), { recursive: true });
+    await writeFile(fixture.path(path), content);
+  }
+  return fixture;
+}
+
+test('pinned server capture uses its selected viewer membership and keeps host output', async t => {
+  const fixture = await writeServerViewerFixture(t, 'export { copy } from "@/viewerText";');
+  const viewer = `apps/server/${PUBLIC_SHARE_DECLARATIVE_VIEWER_PATH}`;
+  const selected = { files: [viewer, 'apps/ui/sources/selectedText.ts'], workspaceDirs: ['apps/server'] };
+  await unlink(fixture.path(viewer));
+  const result = await readSourceCaptureBuildInputs({ repoDir: fixture.root, component: 'server', descriptor: {
+    inputsByComponent: { server: selected },
+    tree: Object.fromEntries([...selected.files, 'apps/ui/sources/viewerText.ts'].map(path => [path, {}])),
+    overlay: {},
+  } });
+  assert.ok(result.files.includes('apps/ui/sources/selectedText.ts'));
+  assert.ok(result.files.includes('apps/server/generated/client.mjs'));
+  assert.equal(result.files.includes('apps/ui/sources/viewerText.ts'), false);
+  assert.deepEqual(result.workspaceDirs, selected.workspaceDirs);
+});
+
+test('live server reload detects an edit confined to a public viewer app alias', async t => {
+  const fixture = await writeServerViewerFixture(t, 'export { copy } from "@/viewerText";');
+  const textPath = fixture.path('apps/ui/sources/viewerText.ts');
+  const descriptors = await createDevServerReloadDescriptors({ serverDir: fixture.path('apps/server') });
+  const watcher = descriptors.find(descriptor => descriptor.target === 'server' && descriptor.paths.includes(textPath));
+  assert.ok(watcher, 'the server reload coordinator must watch the viewer app alias');
+  const before = await watcher.readSignatureAsync();
+  await writeFile(textPath, 'export const copy = "after the edit";');
+  assert.notEqual(await watcher.readSignatureAsync(), before);
+});
+
+test('server inventory exposes inputs for repair when a viewer import is incomplete', async t => {
+  const fixture = await writeServerViewerFixture(t, 'export { copy } from "@/viewerText"; import "./missing";');
+  const { files } = await readSourceComponentBuildInputs({ repoDir: fixture.root, component: 'server' });
+  assert.ok(files.includes('apps/ui/sources/viewerText.ts'));
+});
 
 test('workspace capture retains declared testkit source exports and their local fixture closure', async t => {
   const fixture = await createTempFixture(t, { prefix: 'happier-exported-testkit-inputs-' });
@@ -573,7 +628,7 @@ test('source web capture follows relative imports of its build scripts outside t
 
 test('server capture includes every transitive import and manifest needed by buildPublicShareViewer', async () => {
   const repoDir = new URL('../../../../../', import.meta.url).pathname;
-  const { files } = await readSourceComponentBuildInputs({ repoDir, component: 'server' });
+  const { files, watchPaths } = await readSourceComponentBuildInputs({ repoDir, component: 'server' });
   for (const required of [
     'apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs',
     'apps/cli/assets/bundled-plugin-manifests/design.json',
@@ -582,5 +637,24 @@ test('server capture includes every transitive import and manifest needed by bui
     'apps/ui/sources/components/artifacts/publicViewerTheme.ts',
   ]) {
     assert.ok(files.includes(required), `server capture must include ${required}`);
+  }
+  for (const required of [
+    'apps/ui/sources/components/artifacts/publicViewerText.ts',
+    'apps/ui/sources/components/workflows/triggers/lowerTriggerSentenceStart.ts',
+    'apps/ui/sources/text/translations/workflowTranslations.shared.ts',
+    'apps/ui/sources/sync/domains/workflows/workflowBlockLabel.ts',
+  ]) {
+    assert.ok(files.includes(required), `server capture must include ${required}`);
+    assert.ok(watchPaths.includes(join(repoDir, required)), `server reload must watch ${required}`);
+  }
+  for (const appOnly of [
+    'apps/ui/sources/components/ui/avatar/AvatarBrutalist.tsx',
+    'apps/ui/sources/components/ui/icons/Icon.tsx',
+    'apps/ui/sources/modal/index.ts',
+    'apps/ui/sources/sync/ops/home/homeActionOutcome.ts',
+    'apps/ui/sources/text/index.ts',
+  ]) {
+    assert.ok(!files.includes(appOnly), `server capture must skip app-only source ${appOnly}`);
+    assert.ok(!watchPaths.includes(join(repoDir, appOnly)), `server reload must skip app-only source ${appOnly}`);
   }
 });

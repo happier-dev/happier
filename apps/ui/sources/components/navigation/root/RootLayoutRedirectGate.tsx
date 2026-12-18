@@ -38,6 +38,7 @@ import { parseToken } from '@/utils/auth/parseToken';
 import { SignedOutRecoveryWorkflow } from '@/components/onboarding/preAuth/SignedOutRecoveryWorkflow';
 import { firstRouteParam } from '@/components/settings/teams/teamRouteParams';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
+import { holdWorkflowImportLink, WORKFLOW_IMPORT_LINK_PARAM } from '@/components/workflows/preview/workflowImportLink';
 
 const LazyKnownHomeGate = retryableLazy<React.ComponentProps<typeof import('@/components/sessions/access/KnownHomeGate')['KnownHomeGate']>>(
     () => import('@/components/sessions/access/KnownHomeGate').then((module) => ({ default: module.KnownHomeGate })),
@@ -63,10 +64,16 @@ function admitProtectedPath(value: unknown): string | null {
     return path;
 }
 
-function admitFriendReferral(path: string | null, value: unknown): string | undefined {
-    if (path !== SETTINGS_ROUTES.plan) return undefined;
-    const referral = CustomerReferralCodeV1Schema.safeParse(value);
-    return referral.success ? referral.data : undefined;
+/** The one query value a protected destination keeps through sign-in; every other one is dropped. */
+const PROTECTED_DESTINATION_VALUES: Readonly<Record<string, Readonly<{ param: string; admits: (value: unknown) => boolean }>>> = {
+    [SETTINGS_ROUTES.plan]: { param: CUSTOMER_REFERRAL_LINK_PARAM, admits: value => CustomerReferralCodeV1Schema.safeParse(value).success },
+    '/workflows/new': { param: 'importJson', admits: value => value === WORKFLOW_IMPORT_LINK_PARAM },
+};
+
+function admitDestinationValue(path: string | null, read: (param: string) => unknown): Readonly<Record<string, string>> | undefined {
+    const kept = path !== null && Object.hasOwn(PROTECTED_DESTINATION_VALUES, path) ? PROTECTED_DESTINATION_VALUES[path]! : undefined;
+    const value = kept && read(kept.param);
+    return kept && typeof value === 'string' && kept.admits(value) ? { [kept.param]: value } : undefined;
 }
 
 function readProtectedDestination(value: string): Readonly<{
@@ -74,18 +81,18 @@ function readProtectedDestination(value: string): Readonly<{
     homeId: string | null;
     explicitHome: boolean;
     accountId: string | null;
-    friendReferral?: string;
+    value?: Readonly<Record<string, string>>;
 }> | null {
     try {
         const parsed: unknown = JSON.parse(value);
         if (!Array.isArray(parsed) || (parsed.length !== 4 && parsed.length !== 5)) return null;
-        const [rawPath, homeId, explicitHome, accountId, rawReferral]: unknown[] = parsed;
+        const [rawPath, homeId, explicitHome, accountId, rawValue]: unknown[] = parsed;
         const path = admitProtectedPath(rawPath);
         if (!path || typeof explicitHome !== 'boolean') return null;
         if (homeId !== null && (typeof homeId !== 'string' || !homeId)) return null;
         if (explicitHome && homeId === null) return null;
         if (accountId !== null && (typeof accountId !== 'string' || !accountId)) return null;
-        return { path, homeId, explicitHome, accountId, friendReferral: admitFriendReferral(path, rawReferral) };
+        return { path, homeId, explicitHome, accountId, value: admitDestinationValue(path, () => rawValue) };
     } catch {
         return null;
     }
@@ -196,7 +203,7 @@ export function RootLayoutRedirectGate({ children }: { children: React.ReactNode
         }
         const path = withInternalRouteQueryParams(destination.path, {
             ...(destination.explicitHome || destination.path.startsWith('/session/') ? { serverId: activeHomeId } : {}),
-            ...(destination.friendReferral ? { [CUSTOMER_REFERRAL_LINK_PARAM]: destination.friendReferral } : {}),
+            ...destination.value,
         });
         const continuation = tryAdmitInternalRouteHref(path);
         if (!continuation) {
@@ -227,12 +234,13 @@ export function RootLayoutRedirectGate({ children }: { children: React.ReactNode
         const path = admitProtectedPath(pathname);
         const homeId = queryHomeId ?? (homeIdInPath ? routeHomeId : null) ?? (activeServerSnapshot.serverId || null);
         const entry = resolveWebServerEntrySignInRoute();
-        const friendReferral = admitFriendReferral(path, firstRouteParam(globalSearchParams[CUSTOMER_REFERRAL_LINK_PARAM]));
+        const value = admitDestinationValue(path, param => firstRouteParam(globalSearchParams[param]));
+        if (value?.importJson !== undefined) holdWorkflowImportLink();
         const intent = [path, homeId, Boolean(queryHomeId), accountId];
         // A bare link on a fresh device awaits the Home chosen in this attempt.
         // The auth operation and the destination's own access policy still own access.
         const href = path
-            ? withInternalRouteQueryParams(entry, { [PROTECTED_DESTINATION_PARAM]: JSON.stringify(friendReferral ? [...intent, friendReferral] : intent) })
+            ? withInternalRouteQueryParams(entry, { [PROTECTED_DESTINATION_PARAM]: JSON.stringify(value ? [...intent, ...Object.values(value)] : intent) })
             : entry;
         return queryHomeId
             ? <UnauthenticatedDestinationHome serverId={queryHomeId} href={href} />

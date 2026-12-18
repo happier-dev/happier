@@ -3,6 +3,7 @@ import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierPublicLinkCard } from '@happier-dev/plugin-ui/presentation';
+import type { PublicShareCommentSettingsV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { homeAdministrationReachPath } from '@/components/settings/home/governance/homeAdministrationRoutes';
 import { resolveHomeGovernanceViewState } from '@/components/settings/home/governance/homeGovernanceViewState';
@@ -12,6 +13,7 @@ import { CopiedPill } from '@/components/ui/copy/CopiedPill';
 import { formatCalendarDate } from '@/utils/datetime/cachedIntlFormatters';
 import { useHappierCopyFeedback } from '@happier-dev/plugin-ui/presentation';
 import { describePublicLinkNetworkChoice, PublicLinkNetworkSwitch } from '@/components/sharing/PublicLinkNetworkConfirmation';
+import { PublicLinkCommentControls } from '@/components/sharing/PublicLinkCommentControls';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Item } from '@/components/ui/lists/Item';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -53,12 +55,14 @@ const styles = StyleSheet.create({
 type Expiry = '7' | '30' | 'never';
 type Uses = 'unlimited' | '10' | '50';
 
-function readOptions(expiry: Expiry, uses: Uses, isConsentRequired: boolean, networkOff: boolean): SessionPublicLinkCreateOptions {
+function readOptions(expiry: Expiry, uses: Uses, isConsentRequired: boolean, networkOff: boolean,
+    comments: PublicShareCommentSettingsV1 | null): SessionPublicLinkCreateOptions {
     return {
         ...(expiry === 'never' ? {} : { expiresInDays: Number(expiry) }),
         ...(uses === 'unlimited' ? {} : { maxUses: Number(uses) }),
         isConsentRequired,
         ...(networkOff ? { networkOff: true } : {}),
+        ...comments,
     };
 }
 
@@ -216,6 +220,11 @@ export function SessionPublicLinkCard(props: Readonly<{
     onDelete: () => Promise<void>;
     canReplace?: boolean;
     canConfigureIsolation?: boolean;
+    /** The comment settings a new link starts with; present only when this link can carry comments. */
+    comments?: PublicShareCommentSettingsV1;
+    unpublishedNote?: string;
+    /** Settings of the issued link that change in place. */
+    publishedSettings?: React.ReactNode;
     /** Another operation on the issued link, drawn in the card's action row. */
     linkControl?: React.ReactNode;
     /** What the owner of this link learned about it, drawn first among the card's notices. */
@@ -230,6 +239,7 @@ export function SessionPublicLinkCard(props: Readonly<{
     const [uses, setUses] = React.useState<Uses>('unlimited');
     const [consent, setConsent] = React.useState(true);
     const [networkOff, setNetworkOff] = React.useState(false);
+    const [comments, setComments] = React.useState<PublicShareCommentSettingsV1 | null>(null);
     const [creating, setCreating] = React.useState(false);
     const [revoking, setRevoking] = React.useState(false);
     const [mutationFailure, setMutationFailure] = React.useState<PublicLinkCardFailure | null>(null);
@@ -257,6 +267,7 @@ export function SessionPublicLinkCard(props: Readonly<{
         && props.networkConsequenceStatus !== 'ready');
     const configure = () => {
         setNetworkOff(props.defaultNetworkOff ?? publicShare?.networkOff ?? false);
+        setComments(props.comments ?? null);
         setConfiguring(true);
         void props.onPrepareNetworkConsequence?.().catch(() => {});
     };
@@ -267,7 +278,7 @@ export function SessionPublicLinkCard(props: Readonly<{
         setMutationFailure(null);
         setCreating(true);
         try {
-            const options = readOptions(expiry, uses, consent, networkOff);
+            const options = readOptions(expiry, uses, consent, networkOff, comments);
             await props.onCreate(props.defaultNetworkOff === undefined ? options : { ...options, networkOff });
             if (mounted.current) setConfiguring(false);
         } catch (error) {
@@ -324,6 +335,7 @@ export function SessionPublicLinkCard(props: Readonly<{
             consentTitle={t('session.sharing.requireConsent')}
             consentDescription={t('session.sharing.requireConsentDescription')}
             replacementNote={t('session.collaboration.pane.newLinkReplaces')}
+            unpublishedNote={props.unpublishedNote}
             colors={{ border: theme.colors.border.default, inset: theme.colors.surface.inset, surface: theme.colors.surface.base,
                 text: theme.colors.text.primary, secondary: theme.colors.text.secondary, success: theme.colors.state.success.textForeground }}
             typography={{ title: { ...Typography.default('semiBold'), ...ITEM_TITLE_TEXT_METRICS.compact },
@@ -399,6 +411,9 @@ export function SessionPublicLinkCard(props: Readonly<{
                 onPress={configure}
             />}
             linkControl={props.linkControl}
+            publishedSettings={props.publishedSettings}
+            commentsControl={comments ? <PublicLinkCommentControls idPrefix="session-public-link-options" settings={comments} disabled={busy}
+                onChange={change => setComments(current => ({ ...current, ...change }))} /> : undefined}
             turnOffControl={<ToolbarButton
                 testID="session-public-link-turn-off"
                 label={t('session.collaboration.pane.turnOff')}

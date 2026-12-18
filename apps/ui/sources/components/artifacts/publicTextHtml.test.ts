@@ -1,0 +1,23 @@
+import { describe, expect, it } from 'vitest';
+
+import { renderPublicTextHtml } from './publicTextHtml';
+
+describe('renderPublicTextHtml', () => {
+    it('reads a prose document as Markdown under the page title, without markup or actionable unsafe links', () => {
+        const html = renderPublicTextHtml('# Plan\n\n- one\n  - nested\n- two\n\n<img src=x onerror=alert(1)> [go](javascript:alert(2))',
+            { title: 'Plan.md', mime: undefined });
+        expect(html).toContain('<h2>Plan</h2>');
+        expect(html).toContain('<ul><li>one<ul><li>nested</li></ul></li><li>two</li></ul>');
+        expect(html).not.toMatch(/<img|href/u);
+    });
+
+    it('keeps a mixed list as one list that goes on counting', () => {
+        expect(renderPublicTextHtml('1. Cut\n2. Check\n   - build\n   - tests\n3. Ship\n\n- after', { title: 'Steps.md', mime: undefined })).toBe(
+            '<ol><li>Cut</li><li>Check<ul><li>build</li><li>tests</li></ul></li><li>Ship</li></ol><ul><li>after</li></ul>');
+        expect(renderPublicTextHtml('4. Four\n5. Five', { title: 'Steps.md', mime: undefined })).toBe('<ol start="4"><li>Four</li><li>Five</li></ol>');
+    });
+
+    it('reads a code document as code, as its own page does', () => {
+        expect(renderPublicTextHtml('# not a heading', { title: 'setup.py', mime: undefined })).toBe('<pre><code># not a heading</code></pre>');
+    });
+});

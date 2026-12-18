@@ -19,6 +19,15 @@ export async function readPublicShareGuestGrantIdInTx(tx: Tx, publicShareId: str
     return row?.id ?? null;
 }
 
+/** The grant IDs of the given guests on one link, by guest secret hash. */
+export async function readPublicShareGuestGrantIdsInTx(tx: Tx, publicShareId: string, guestSecretHashes: readonly string[]): Promise<ReadonlyMap<string, string>> {
+    const rows = await tx.publicShareGuestGrant.findMany({
+        where: { publicShareId, guestSecretHash: { in: [...new Set(guestSecretHashes)] } },
+        select: { id: true, guestSecretHash: true },
+    });
+    return new Map(rows.map(row => [row.guestSecretHash, row.id]));
+}
+
 export async function hasPublicShareGuestContinuationInTx(tx: Tx, publicShareId: string, guestSecretHash: string): Promise<boolean> {
     return await readPublicShareGuestGrantIdInTx(tx, publicShareId, guestSecretHash) !== null;
 }

@@ -9,6 +9,7 @@ import { sync } from '@/sync/sync';
 import { t } from '@/text';
 
 import { isArtifactTextDocument, readArtifactCodeLanguage } from './artifactBrowserModel';
+import { artifactDocumentMarkdown } from './artifactCodeLanguage';
 import { ArtifactBinaryBody } from './ArtifactBinaryBody';
 import { ArtifactHtmlBody } from './ArtifactHtmlBody';
 import { ArtifactWidgetBody } from './ArtifactWidgetBody';
@@ -48,8 +49,7 @@ function ArtifactBodyFallback(props: ArtifactBodyProps) {
     const language = readArtifactCodeLanguage(artifact);
     // A code document's fence is presentation, never a selectable Doc passage; nor is a structured kind's body.
     if (language || artifact.bodyVersion === undefined || typeof artifact.body !== 'string' || !isArtifactTextDocument(artifact)) {
-        const markdown = language && body.length > 0 ? `\`\`\`${language.toLowerCase()}\n${body}\n\`\`\`` : body;
-        return <ArtifactProseBody testID="artifact:body" markdown={markdown} />;
+        return <ArtifactProseBody testID="artifact:body" markdown={artifactDocumentMarkdown(body, language)} />;
     }
     return <ArtifactPassageSelection artifactId={artifact.id} markdown={body}
         revision={{ headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion }}

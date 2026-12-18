@@ -25,7 +25,7 @@ const plain = {
 };
 
 interface ElementBoundary {
-    tag: string; textContent: string | null; click?: () => void;
+    tag: string; textContent: string | null; innerHTML?: string; click?: () => void;
     ownerDocument: DocumentBoundary;
     src?: string; srcdoc?: string; data?: string; href?: string; download?: string; type?: string; alt?: string; title?: string;
     value: string; hidden: boolean; disabled: boolean;
@@ -73,6 +73,12 @@ function createBrowserBoundary(delivery?: string) {
 // Inspect the attached DOM, not just the root children or detached created nodes.
 function attachedElements(elements: readonly ElementBoundary[]): ElementBoundary[] {
     return elements.flatMap(element => [element, ...attachedElements(element.childNodes)]);
+}
+
+/** The opened text: plain in a `pre`, or prose the served page renders into its own element. */
+function openedTexts(elements: readonly ElementBoundary[]): string[] {
+    return attachedElements(elements).flatMap(element => element.tag === 'pre' ? [element.textContent ?? '']
+        : element.attributes['data-public-share-prose'] === undefined ? [] : [(element.innerHTML ?? '').replace(/<[^>]*>/gu, '')]);
 }
 
 describe("isolated public viewer browser boundary", () => {
@@ -773,7 +779,7 @@ describe("isolated public viewer browser boundary", () => {
         const { root, elements } = createBrowserBoundary();
         renderPublicShareViewer(root as unknown as HTMLElement, result);
         expect(elements.some(element => element.tag === "p" && element.textContent?.includes("owner"))).toBe(true);
-        expect(elements.some(element => element.tag === "pre")).toBe(false);
+        expect(openedTexts(elements)).toEqual([]);
     });
     it("fetches by lookup alone without credentials and opens the canonical plain Artifact codec", async () => {
         const fetch = vi.fn<BrowserFetchBoundary>().mockResolvedValue(new Response(JSON.stringify(plain)));
@@ -836,7 +842,7 @@ describe("isolated public viewer browser boundary", () => {
             addEventListener() {} });
         await vi.waitFor(() => expect(elements.find(element => element.tag === 'p')?.textContent).toContain('revoked'));
         expect(elements.find(element => element.tag === 'h1')?.textContent).toBe('Shared content');
-        expect(elements.some(element => element.tag === 'pre')).toBe(false);
+        expect(openedTexts(elements)).toEqual([]);
         expect(fetch.mock.calls[0]?.[1]).toMatchObject({ credentials: 'omit', redirect: 'error' });
     });
 
@@ -852,7 +858,7 @@ describe("isolated public viewer browser boundary", () => {
         expect(retry?.textContent).toBe('Try again');
         expect(fetch).toHaveBeenCalledOnce();
         retry?.click?.();
-        await vi.waitFor(() => expect(elements.some(element => element.tag === 'pre')).toBe(true));
+        await vi.waitFor(() => expect(openedTexts(elements)).toHaveLength(1));
         expect(fetch).toHaveBeenCalledTimes(2);
     });
 
@@ -1166,14 +1172,14 @@ describe("isolated public viewer browser boundary", () => {
         let fragmentChanged: (() => void) | undefined;
         runInNewContext(viewerBrowserScript, { document, location: viewerLocation, fetch, TextEncoder, TextDecoder, URL, URLSearchParams, crypto: globalThis.crypto, Uint8Array,
             addEventListener: (type: string, callback: () => void) => { if (type === "hashchange") fragmentChanged = callback; } });
-        await vi.waitFor(() => expect(attachedElements(elements).find(element => element.tag === "pre")?.textContent).toBe("Opened text"));
+        await vi.waitFor(() => expect(openedTexts(elements)).toEqual(["Opened text"]));
         elements.find(element => element.tag === "button")?.click?.();
         await vi.waitFor(() => expect(elements.some(element => element.tag === "p" && element.textContent?.includes("Earlier messages"))).toBe(true));
-        expect(attachedElements(elements).find(element => element.tag === "pre")?.textContent).toBe("Opened text");
+        expect(openedTexts(elements)).toEqual(["Opened text"]);
         viewerLocation.hash = "#k=wrong";
         fragmentChanged?.();
         await vi.waitFor(() => expect(elements.some(element => element.tag === "p" && element.textContent?.includes("incomplete"))).toBe(true));
-        expect(attachedElements(elements).some(element => element.tag === "pre")).toBe(false);
+        expect(openedTexts(elements)).toEqual([]);
         expect(fetch).toHaveBeenCalledTimes(2);
     });
 
@@ -1231,7 +1237,7 @@ describe("isolated public viewer browser boundary", () => {
         await digest.mock.results[0].value;
         await new Promise<void>(resolve => setImmediate(resolve));
         digest.mockRestore();
-        expect(elements.some(element => element.tag === "pre")).toBe(false);
+        expect(openedTexts(elements)).toEqual([]);
         expect(elements.some(element => element.tag === 'a')).toBe(false);
         expect(fetch).toHaveBeenCalledTimes(1);
     });
@@ -1286,9 +1292,9 @@ describe("isolated public viewer browser boundary", () => {
             .mockResolvedValueOnce(new Response(JSON.stringify(page2)));
         runInNewContext(viewerBrowserScript, { document, location, fetch: browserFetch, TextEncoder, TextDecoder,
             URL, URLSearchParams, crypto: globalThis.crypto, Uint8Array, addEventListener() {} });
-        await vi.waitFor(() => expect(attachedElements(elements).some(el => el.textContent === "Second message")).toBe(true));
+        await vi.waitFor(() => expect(openedTexts(elements)).toContain("Second message"));
         elements.find(el => el.tag === "button")?.click?.();
-        await vi.waitFor(() => expect(attachedElements(elements).some(el => el.textContent === "First message")).toBe(true));
+        await vi.waitFor(() => expect(openedTexts(elements)).toContain("First message"));
         const renderedOrder = attachedElements(elements)
             .filter(el => el.tag === "section" && el.attributes["data-message-id"])
             .map(el => el.attributes["data-message-id"]);

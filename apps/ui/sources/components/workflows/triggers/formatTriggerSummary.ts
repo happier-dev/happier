@@ -32,6 +32,7 @@ import { HAPPIER_CLOCK_TIME_FORMAT } from '@happier-dev/plugin-ui/presentation';
 import { joinList } from '@/utils/text/joinList';
 import { resolveActionTitle } from '@/text/actionTitles';
 
+import { lowerTriggerSentenceStart } from './lowerTriggerSentenceStart';
 import { readOfflineTriggerEventName } from './readOfflineTriggerEventName';
 import type { ScheduleHoldPresentation } from './scheduleHoldPresentation';
 import { formatCalendarDate, formatClockTime, formatMonthName, formatOnceScheduleInstant, parseCalendarSchedule, presentSpentOnceSchedule, type OnceScheduleSource } from './triggerSchedule';
@@ -497,17 +498,6 @@ export function formatTriggerSetSentence(triggers: readonly TriggerSummarySource
     // An Event known only by its stored label reads as that label was written.
     return joinList([...clauses].map(([clause, trigger], index) => index === 0
         || (trigger.kind === 'pluginEvent' && clause === trigger.displayLabel?.trim()) ? clause : lowerTriggerSentenceStart(clause)));
-}
-
-/**
- * The one helper that lowers text continuing a sentence ("…and every day at 09:00", "When a session finishes
- * a turn"). It is for Happier's own sentences and the steps a person wrote: letters can't tell a name ("Slack",
- * "Linear"), so a declared Event title comes through `formatDeclaredEventSentenceTitle`. An acronym or a first word
- * with another capital ("MCP", "PR") and "I" keep theirs.
- */
-export function lowerTriggerSentenceStart(text: string): string {
-    return /^(?!I\s)\p{Lu}(?:\p{Ll}[^\p{Lu}\s]*(?:\s|$)|\s\p{Ll})/u.test(text)
-        ? text.charAt(0).toLocaleLowerCase(getPreferredLanguage()) + text.slice(1) : text;
 }
 
 /**

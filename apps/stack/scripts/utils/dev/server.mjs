@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path';
 import { resolveServerMigrationsEnabled } from '@happier-dev/cli-common/firstPartyRuntime/selfHostServerEnv';
 
 import { ensureDepsInstalled, hasUsableWorkspaceLastGreen, pmExecScript, pmSpawnScript, readWorkspaceComponentDependencyGraph } from '../proc/pm.mjs';
-import { resolveWorkspaceBuildInputWatchPaths } from '../fs/workspaceBuildInputs.mjs';
+import { readSourcePublicViewerInputs, resolveWorkspaceBuildInputWatchPaths } from '../fs/workspaceBuildInputs.mjs';
 import { killProcessTree, markSpawnedProcessPlannedExit, spawnProc } from '../proc/proc.mjs';
 import { applyHappyServerMigrations, ensureHappyServerManagedInfra } from '../server/infra/happy_server_infra.mjs';
 import { applyServerLightEnvDefaults } from '../server/apply_server_light_env_defaults.mjs';
@@ -323,6 +323,11 @@ export async function createDevServerReloadDescriptors({ serverDir, existsSyncIm
     console.warn(`[local] server input discovery failed; observing workspace corrections. ${error.message}`);
   }
   const serverAppPaths = resolveWorkspaceBuildInputWatchPaths(serverDir, { existsSyncImpl });
+  try {
+    serverAppPaths.push(...await readSourcePublicViewerInputs({ repoDir: repoRoot }));
+  } catch (error) {
+    console.warn(`[local] public viewer input discovery failed. ${error.message}`);
+  }
   const serverPrismaPaths = [join(serverDir, 'prisma'), join(repoRoot, COMMITTED_MIGRATIONS_DESCRIPTOR)];
   const makeDescriptor = (id, target, paths) => {
     const existingPaths = paths.filter((p) => existsSyncImpl(p));
@@ -336,7 +341,7 @@ export async function createDevServerReloadDescriptors({ serverDir, existsSyncIm
   };
 
   return [
-    makeDescriptor('server:app', 'server', serverAppPaths),
+    makeDescriptor('server:app', 'server', [...new Set(serverAppPaths)]),
     // The app-only migration plan was admitted before capture. Unlike ordinary
     // source edits, Prisma drift can invalidate its permission to skip migration.
     { ...makeDescriptor('server:prisma', 'server', serverPrismaPaths), invalidatesGeneration: true },

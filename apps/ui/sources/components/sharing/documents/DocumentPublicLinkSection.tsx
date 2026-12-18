@@ -7,6 +7,7 @@ const LOCALE_DATE_TIME_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({
     minute: '2-digit',
     second: '2-digit',
 });
+const FROZEN_TIME_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({ month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
@@ -29,10 +30,13 @@ import { alertActionExecutionFailure } from '@/sync/ops/actions/resolveActionExe
 import { DEFAULT_PUBLIC_SHARE_COMMENT_VISIBILITY_V1, type PublicShareCommentSettingsV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import { Item } from '@/components/ui/lists/Item';
 import { Icon } from '@/components/ui/icons/Icon';
+import { defaultArtifactPublicShareCommentModeV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
+import { PublicLinkCommentControls } from '@/components/sharing/PublicLinkCommentControls';
+import { describePublicLinkEnvironment } from '@/components/sharing/publicLinkEnvironment';
+import { useHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
+import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 
-type PublicShareCommentModeV1 = NonNullable<PublicShareCommentSettingsV1['commentMode']>;
-type PublicShareCommentVisibilityV1 = NonNullable<PublicShareCommentSettingsV1['commentVisibility']>;
 type LinkDestination = 'home' | 'cloud';
 const unsplashHost = new URL(UNSPLASH_PHOTO_IMAGE_ORIGIN_V1).host;
 
@@ -40,6 +44,7 @@ const styles = StyleSheet.create(theme => ({
     audit: { marginTop: theme.space.s8, gap: theme.space.s8 },
     comments: { marginTop: theme.space.s16, gap: theme.space.s16 },
     visit: { ...Typography.mono(), ...ITEM_SUBTITLE_TEXT_METRICS.compact, color: theme.colors.text.secondary },
+    fact: { ...ITEM_SUBTITLE_TEXT_METRICS.compact, color: theme.colors.text.secondary },
 }));
 
 /** Presentation only: bearer custody survives this row collapsing in the sheet's controller. */
@@ -49,8 +54,16 @@ export function DocumentPublicLinkSection(props: Readonly<{
     destination?: Readonly<{ selection: LinkDestination; select: (value: LinkDestination) => void }>;
     /** Set when Happier Cloud could also host this link once the person connects it. */
     onConnectCloud?: () => void;
+    /** The Work's current version, to say how far it has moved on since the link's preview froze. */
+    workVersion?: number;
 }>): React.ReactElement {
     const { link, idPrefix } = props;
+    const homeLabel = useHomeDisplayLabel(React.useMemo(() => getServerProfileById(link.configurationScope.serverId),
+        [link.configurationScope.serverId]));
+    const servedBy = link.cloudHosted ? t('setupOnboarding.relayCloudTitle') : homeLabel;
+    const frozen = link.publication ? link.frozen : undefined;
+    const frozenWhen = frozen ? formatWithCachedDateTimeFormatter(frozen.at, undefined, FROZEN_TIME_OPTIONS) : '';
+    const newerVersions = frozen?.version !== undefined && props.workVersion !== undefined ? props.workVersion - frozen.version : 0;
     const visual = props.kind === 'html' || props.kind === 'widget-definition.v1';
     const draftDesignPhotos = link.canChoosePhotoDelivery && !link.publication;
     const photoNetworkLabel = t('shareSheet.publicLink.unsplashNetwork', { host: unsplashHost });
@@ -74,7 +87,9 @@ export function DocumentPublicLinkSection(props: Readonly<{
         setPreviewPending(true);
         try {
             const outcome = await props.updatePreview(() => mounted.current, photoDelivery);
-            if (mounted.current && outcome.ok) link.recordPhotoDelivery(id, photoDelivery);
+            if (mounted.current && outcome.ok) {
+                link.recordPreviewUpdate(id, photoDelivery);
+            }
             if (mounted.current && !outcome.ok && outcome.code !== 'approval_canceled') {
                 alertActionExecutionFailure({ ...outcome, errorCode: outcome.code, error: outcome.message ?? outcome.reason }, {
                     fallbackMessage: t('session.collaboration.pane.linkLoadFailed'),
@@ -117,7 +132,12 @@ export function DocumentPublicLinkSection(props: Readonly<{
             if (mounted.current) setComments({ kind: 'failed', failure });
         }
     };
-    const commentMode = link.publication?.commentMode ?? 'off';
+    // What a new link starts with: the current link's choices, else the kind's default, the same one the server applies.
+    const newLinkComments: PublicShareCommentSettingsV1 = {
+        commentMode: link.publication?.commentMode ?? defaultArtifactPublicShareCommentModeV1(props.kind),
+        commentVisibility: link.publication?.commentVisibility ?? DEFAULT_PUBLIC_SHARE_COMMENT_VISIBILITY_V1,
+    };
+    const environment = describePublicLinkEnvironment(link.environmentNames);
     const commentsIssue = comments?.kind === 'failed' ? link.presentFailure(comments.failure, 'recipient') : null;
     // An encrypted link made before guest comments has no review key; only a new link can carry one.
     const needsNewLink = comments?.kind === 'failed'
@@ -146,14 +166,34 @@ export function DocumentPublicLinkSection(props: Readonly<{
             networkPolicyLabel={networkPolicyLabel} networkConsequenceStatus={networkConsequenceStatus}
             defaultNetworkOff={draftDesignPhotos ? true : undefined}
             onCreate={link.create} onDelete={link.remove} canReplace={!link.cloudHosted} canConfigureIsolation={!link.cloudHosted}
+            comments={newLinkComments} unpublishedNote={t('shareSheet.publicLink.nothingSharedYet')}
             notice={<>
                 {link.publicationGone ? <SurfaceStateCard testID={`${idPrefix}document-share-public-link-gone`} size="line"
                     kind="unavailable" title={t('shareSheet.publicLink.gone')} /> : null}
+                {environment ? <SurfaceStateCard testID={`${idPrefix}document-share-public-link-environment`} size="line"
+                    kind="warning" title={environment} /> : null}
+                {frozen ? <View testID={`${idPrefix}document-share-public-link-frozen`}>
+                    <Text style={styles.fact}>{frozen.version === undefined ? t('shareSheet.publicLink.frozenWhen', { when: frozenWhen })
+                        : t('shareSheet.publicLink.frozenAt', { version: frozen.version, when: frozenWhen })}</Text>
+                    {newerVersions > 0 ? <Text style={styles.fact}>{t('shareSheet.publicLink.newerVersions', { count: newerVersions })}</Text> : null}
+                </View> : null}
+                {link.publication ? <Text testID={`${idPrefix}document-share-public-link-served`} style={styles.fact}>
+                    {t('shareSheet.publicLink.servedBy', { name: servedBy })}
+                </Text> : null}
                 {link.publication && link.unsplashPhotoDelivery === 'linked_unsplash'
                     ? <Text testID={`${idPrefix}document-share-public-link-unsplash`}>
                         {t('shareSheet.publicLink.unsplashGuestSummary')}
                     </Text> : null}
             </>}
+            publishedSettings={link.publication ? <View style={styles.comments}>
+                <PublicLinkCommentControls idPrefix={`${idPrefix}document-share-public-link`} settings={link.publication}
+                    disabled={link.readOnly || comments?.kind === 'busy'} onChange={change => { void changeComments(change); }} />
+                {needsNewLink ? <SurfaceStateCard testID={`${idPrefix}document-share-public-link-comments-new-link`} size="line" kind="unavailable"
+                    title={t('shareSheet.publicLink.comments.newLinkNeeded')} />
+                    : commentsIssue ? <SurfaceStateCard testID={`${idPrefix}document-share-public-link-comments-failed`} size="line" kind="error"
+                        title={t('shareSheet.publicLink.comments.changeFailed')} reason={commentsIssue.message}
+                        diagnosticCode={commentsIssue.code} diagnosticDetail={commentsIssue.diagnosticDetail} /> : null}
+            </View> : undefined}
             linkControl={<>
                 {props.updatePreview && link.publication && !link.readOnly ? <ToolbarButton
                     testID={`${idPrefix}document-share-public-link-update-preview`} label={t('common.update')}
@@ -162,34 +202,6 @@ export function DocumentPublicLinkSection(props: Readonly<{
                     label={t('shareSheet.publicLink.audit')} disabled={link.readOnly || audit.loading} busy={audit.loading}
                     onPress={() => { void readAudit(); }} /> : null}
             </>} />
-        {link.publication ? <View style={styles.comments}>
-            <SegmentedChoiceItem<PublicShareCommentModeV1> testID={`${idPrefix}document-share-public-link-comments`}
-                testIDPrefix={`${idPrefix}document-share-public-link-comments`} presentation="flow"
-                title={t('shareSheet.publicLink.comments.title')} disabled={link.readOnly || comments?.kind === 'busy'}
-                options={[
-                    { id: 'off', label: t('shareSheet.publicLink.comments.off'), description: t('shareSheet.publicLink.comments.offDescription') },
-                    { id: 'view_only', label: t('shareSheet.publicLink.comments.viewOnly'), description: t('shareSheet.publicLink.comments.viewOnlyDescription') },
-                    { id: 'open', label: t('shareSheet.publicLink.comments.open'), description: t('shareSheet.publicLink.comments.openDescription') },
-                ]}
-                value={commentMode} onChange={next => { if (next !== commentMode) void changeComments({ commentMode: next }); }} />
-            {commentMode !== 'off' ? <SegmentedChoiceItem<PublicShareCommentVisibilityV1>
-                testID={`${idPrefix}document-share-public-link-guests-see`} testIDPrefix={`${idPrefix}document-share-public-link-guests-see`}
-                presentation="flow" title={t('shareSheet.publicLink.comments.guestsSee')} disabled={link.readOnly || comments?.kind === 'busy'}
-                options={[
-                    { id: 'own_and_replies', label: t('shareSheet.publicLink.comments.ownAndReplies'),
-                        description: t('shareSheet.publicLink.comments.ownAndRepliesDescription') },
-                    { id: 'everyone', label: t('shareSheet.publicLink.comments.everyone'), description: t('shareSheet.publicLink.comments.everyoneDescription') },
-                ]}
-                value={link.publication.commentVisibility ?? DEFAULT_PUBLIC_SHARE_COMMENT_VISIBILITY_V1}
-                onChange={next => { if (next !== (link.publication?.commentVisibility ?? DEFAULT_PUBLIC_SHARE_COMMENT_VISIBILITY_V1)) {
-                    void changeComments({ commentVisibility: next });
-                } }} /> : null}
-            {needsNewLink ? <SurfaceStateCard testID={`${idPrefix}document-share-public-link-comments-new-link`} size="line" kind="unavailable"
-                title={t('shareSheet.publicLink.comments.newLinkNeeded')} />
-                : commentsIssue ? <SurfaceStateCard testID={`${idPrefix}document-share-public-link-comments-failed`} size="line" kind="error"
-                    title={t('shareSheet.publicLink.comments.changeFailed')} reason={commentsIssue.message}
-                    diagnosticCode={commentsIssue.code} diagnosticDetail={commentsIssue.diagnosticDetail} /> : null}
-        </View> : null}
         {link.publication && (audit.failed || audit.rows) ? <View style={styles.audit}>
             {audit.failed ? <SurfaceStateCard size="line" kind="error" title={auditIssue?.message ?? t('session.collaboration.pane.linkLoadFailed')}
                 diagnosticCode={auditIssue?.code} diagnosticDetail={auditIssue?.diagnosticDetail}

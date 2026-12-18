@@ -48,12 +48,13 @@ async function listDesignWorkPreviews(scope: ServerAccountScope, ref: WorkRef, i
     ]);
     if (!outcome.ok) throw previewActionFailure(outcome);
     const { previews, cloudPreviews } = DesignPreviewListResultSchema.parse(outcome.result);
-    const matching = destination ? (cloudPreviews ?? []).filter(({ cloudDestination }) => (
+    // Each link reads its served copy's own facts; a Home preview's time stands in for a copy frozen before they existed.
+    if (destination) return (cloudPreviews ?? []).filter(({ cloudDestination }) => (
         cloudDestination.endpoint === destination.endpoint
         && cloudDestination.serverIdentityId === destination.serverIdentityId
         && cloudDestination.accountId === destination.accountId
-    )) : previews;
-    return matching.map(preview => preview.artifactId);
+    )).map(({ artifactId }) => ({ artifactId }));
+    return previews.map(({ artifactId, frozenAt }) => ({ artifactId, frozen: { at: frozenAt } }));
 }
 
 async function publishDesignWorkPreview(scope: ServerAccountScope, input: Parameters<typeof runDesignPreviewAction>[2],

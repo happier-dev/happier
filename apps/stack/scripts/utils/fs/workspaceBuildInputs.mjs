@@ -223,8 +223,8 @@ function readCargoWorkspaceMembers(cargoDir) {
   return [...members.matchAll(/"([^"]+)"/gu)].map(match => match[1]);
 }
 
-function resolveRelativeSourceFile(repoDir, fromRelPath, specifier) {
-  const base = resolve(repoDir, dirname(fromRelPath), specifier);
+function resolveRelativeSourceFile(repoDir, importer, specifier) {
+  const base = resolve(repoDir, dirname(importer), specifier);
   const tsMapped = /\.[cm]?js$/.test(base)
     ? [base.replace(/\.js$/, '.ts'), base.replace(/\.js$/, '.tsx'), base.replace(/\.mjs$/, '.mts'), base.replace(/\.cjs$/, '.cts')]
     : [];
@@ -245,16 +245,29 @@ function resolveRelativeSourceFile(repoDir, fromRelPath, specifier) {
   return null;
 }
 
-export async function readSourceComponentBuildInputs({ repoDir, component }) {
+function hasPublicShareViewer(repoDir) {
+  return existsSync(join(repoDir, 'apps/server/scripts/buildPublicShareViewer.mjs'));
+}
+
+export async function readSourcePublicViewerInputs({ repoDir, viewerInventory }) {
+  const projectDir = join(repoDir, 'apps/server');
+  if (!hasPublicShareViewer(repoDir) || !existsSync(join(projectDir, 'scripts/preparePublicRendererAssets.mjs'))) return [];
+  const { viewers } = viewerInventory ?? await collectBundledArtifactViewers(repoDir);
+  const { readPublicShareViewerSourceInputs } = await import('../../../../server/scripts/buildPublicShareViewer.mjs');
+  return readPublicShareViewerSourceInputs({ projectDir, viewers });
+}
+
+export async function readSourceComponentBuildInputs({ repoDir, component, includeAuthoredViewerInputs = true }) {
   const packages = await readWorkspacePackages(repoDir);
   const project = component === 'expo' ? 'ui' : component === 'daemon' ? 'cli' : 'server';
   // The public share viewer (server) and the web loader generator (expo) both
   // enumerate bundled viewers from manifests; capture those and each entry.
-  const viewerInventory = (component === 'server' && existsSync(join(repoDir, 'apps/server/scripts/buildPublicShareViewer.mjs')))
+  const viewerInventory = (component === 'server' && includeAuthoredViewerInputs && hasPublicShareViewer(repoDir))
     || (component === 'expo' && existsSync(join(repoDir, 'apps/ui/scripts/generateArtifactReadOnlyViewerLoaders.mjs')))
     ? await collectBundledArtifactViewers(repoDir) : null;
   const derivedBrowserBundles = new Set();
-  if (component === 'server' && existsSync(join(repoDir, 'apps/server/scripts/preparePublicRendererAssets.mjs'))) {
+  const preparesPublicRenderers = component === 'server' && existsSync(join(repoDir, 'apps/server/scripts/preparePublicRendererAssets.mjs'));
+  if (preparesPublicRenderers) {
     const { PUBLIC_RENDERER_ASSET_PATHS } = await import('../../../../server/scripts/publicRendererAssetPaths.mjs');
     for (const path of Object.values(PUBLIC_RENDERER_ASSET_PATHS)) derivedBrowserBundles.add(`apps/server/${path}`);
   }
@@ -386,6 +399,17 @@ export async function readSourceComponentBuildInputs({ repoDir, component }) {
         files.add(resolved);
         watchPaths.add(join(repoDir, resolved));
         if (/\.[cm]?[jt]sx?$/.test(resolved)) pendingRelative.push(resolved);
+      }
+    }
+    if (preparesPublicRenderers && viewerInventory) {
+      // The compiler knows which authored app inputs its browser aliases resolve
+      // to after TypeScript erases type imports. Include those in capture and reload.
+      const inputs = await readSourcePublicViewerInputs({ repoDir, viewerInventory });
+      for (const input of inputs) {
+        const path = relative(repoDir, input).split(sep).join('/');
+        if (isAbsolute(path) || path.startsWith('../') || derivedBrowserBundles.has(path)) continue;
+        files.add(path);
+        watchPaths.add(input);
       }
     }
     // These generated clients and their Prisma runtime are mutable build

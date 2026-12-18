@@ -1,6 +1,6 @@
 import type { WorkflowBlock } from '@happier-dev/protocol/workflows/workflowV1';
 
-import { lowerTriggerSentenceStart } from '@/components/workflows/triggers/formatTriggerSummary';
+import { lowerTriggerSentenceStart } from '@/components/workflows/triggers/lowerTriggerSentenceStart';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 

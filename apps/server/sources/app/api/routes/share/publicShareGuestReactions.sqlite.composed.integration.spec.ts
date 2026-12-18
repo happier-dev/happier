@@ -197,9 +197,13 @@ describe('public-share guest review comment reactions (real SQLite)', () => {
                     return response;
                 };
                 const added = await put({ operation: 'add', equalityToken: ownToken, encryptedPayload: await sealed(reaction) });
+                const peopleOrder: string[] = added.json().facts.map((fact: { actorId: string }) => fact.actorId);
                 expect(added.json().facts).toEqual(expect.arrayContaining([expect.objectContaining({ actorId: guestActorId, mine: true, equalityToken: ownToken })]));
                 expect(await client.list()).toMatchObject({ ok: true, value: { comments: expect.arrayContaining([expect.objectContaining({ id: targetId,
-                    reactions: [{ key: 'u:👍', reaction, count: 3, mine: true, viewerToken: ownToken }],
+                    reactions: [{ key: 'u:👍', reaction, count: 3, mine: true, viewerToken: ownToken, people: [
+                        { actorId: 'owner', author: 'owner', mine: false }, { actorId: 'account', author: 'account', mine: false },
+                        { actorId: guestActorId, author: 'guest', mine: true },
+                    ].sort((left, right) => peopleOrder.indexOf(left.actorId) - peopleOrder.indexOf(right.actorId)) }],
                 })]) } });
                 const fire: MessageReactionV1 = { kind: 'unicode', emoji: '🔥' };
                 const fireToken = deriveMessageReactionEqualityTokenV1({ targetKind: 'discussion_message', targetId, actorId: guestActorId }, fire, discussionKey);
@@ -429,6 +433,11 @@ describe('public-share guest review comment reactions (real SQLite)', () => {
                 expect.objectContaining({ actorId: guestAActorId, equalityToken: thumbsUpToken, mine: true }),
                 expect.objectContaining({ actorId: 'owner', author: 'owner', mine: false }),
             ]));
+
+            // Who reacted: the owner, or the guest whose comment carries the same reaction identity
+            expect(commentsA1.json().comments[0].guestActorId).toBe(guestAActorId);
+            expect(commentsA1.json().comments[0].reactions.map((fact: { actorId: string; author: string }) => [fact.actorId, fact.author]))
+                .toEqual(expect.arrayContaining([[guestAActorId, 'guest'], ['owner', 'owner']]));
 
             // Guest B sees mine: false on both reactions
             const commentsB1 = await app.inject({ method: 'GET', url: `${url}/comments`, headers: guestB });

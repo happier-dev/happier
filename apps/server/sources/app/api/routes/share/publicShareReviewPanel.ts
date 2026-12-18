@@ -1,10 +1,9 @@
 /// <reference lib="dom" />
 
 import type { ArtifactReviewAnchorsV1, ArtifactReviewLayerV1, ArtifactReviewPinV1 } from '@happier-dev/plugin-sdk/ui';
-import { formatExpressionFallbackV1, type MessageReactionV1, type PublicShareReviewOpenV1 } from '@happier-dev/protocol/sharing/public-viewer';
-import type { PublicShareGuestComment, PublicShareGuestCommentReaction, PublicShareReviewClient, PublicShareReviewFailure, PublicShareReviewPin } from './publicShareReviewClient';
-
-const GUEST_QUICK_REACTIONS: readonly string[] = ['👍', '❤️', '🎉', '👀'];
+import { DISCUSSION_QUICK_REACTIONS, type MessageReactionV1, type PublicShareReviewOpenV1 } from '@happier-dev/protocol/sharing/public-viewer';
+import { openPublicShareReactorList, readReactionGlyph } from './publicShareReactorList';
+import type { PublicShareGuestComment, PublicShareGuestCommentReaction, PublicShareGuestReactor, PublicShareReviewClient, PublicShareReviewFailure, PublicShareReviewPin } from './publicShareReviewClient';
 
 const GUEST_NAME_KEY = 'happier.publicShare.guestName';
 const FAILURE_COPY: Readonly<Record<PublicShareReviewFailure, string>> = {
@@ -58,6 +57,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
     let editing: Readonly<{ id: string; text: string }> | null = null;
     let replying: Readonly<{ id: string; text: string }> | null = null;
     let deleting: string | null = null;
+    let reacting: string | null = null;
     let busy = false;
     let notice: string | null = null;
     const pinListeners = new Set<(pins: readonly ArtifactReviewPinV1[]) => void>();
@@ -194,6 +194,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
     }
     function toggleReaction(comment: PublicShareGuestComment, reaction: MessageReactionV1, existing?: PublicShareGuestCommentReaction) {
         if (!canPost()) return;
+        reacting = null;
         void act(async () => {
             const result = await client.react(
                 comment.id,
@@ -206,28 +207,61 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
             return true;
         });
     }
-    function reactionBar(comment: PublicShareGuestComment): HTMLElement | null {
-        if (comment.reactions.length === 0 && !canPost()) return null;
-        const bar = element('div', { 'data-comment-reactions': '' });
+    /** The name a reactor signed their comments with; someone who only reacted has none. */
+    function reactorName(person: PublicShareGuestReactor): string {
+        if (person.mine) return 'You';
+        if (person.author === 'account') return 'Signed-in person';
+        const signed = comments.find(comment => comment.opened && (person.author === 'owner'
+            ? comment.author === 'owner' : comment.guestActorId === person.actorId));
+        return signed?.opened?.name ?? (person.author === 'owner' ? 'Owner' : 'Guest');
+    }
+    function showReactors(comment: PublicShareGuestComment, anchor: Element, key?: string) {
+        openPublicShareReactorList(panel, { anchor, reactions: comment.reactions, selected: key, nameOf: reactorName, signal,
+            ...(canPost() ? { remove: (reaction: PublicShareGuestCommentReaction) => toggleReaction(comment, reaction.reaction, reaction) } : {}) });
+    }
+    /** One pill per emoji: press yours to remove it or another to join it; who reacted opens from the pill's own menu. */
+    function reactionPills(comment: PublicShareGuestComment): HTMLElement | null {
+        if (comment.reactions.length === 0) return null;
+        const pills = element('div', { 'data-comment-reactions': '' });
         for (const pill of comment.reactions) {
-            const glyph = pill.reaction.kind === 'unicode' ? pill.reaction.emoji : formatExpressionFallbackV1(pill.reaction);
-            const btn = listButton(`${glyph} ${pill.count}`, () => toggleReaction(comment, pill.reaction, pill), {
-                'data-reaction-pill': pill.key,
-                'aria-pressed': String(pill.mine),
-                ...(canPost() ? {} : { disabled: '' }),
-            });
-            bar.append(btn);
+            const node = listButton(readReactionGlyph(pill.reaction), () => {
+                if (canPost()) toggleReaction(comment, pill.reaction, pill);
+                else showReactors(comment, node, pill.key);
+            }, { 'data-reaction-pill': pill.key, ...(canPost() ? { 'aria-pressed': String(pill.mine) } : { 'aria-haspopup': 'dialog' }) });
+            if (pill.count > 1) node.append(element('em', {}, String(pill.count)));
+            onList(node, 'contextmenu', event => { event.preventDefault(); showReactors(comment, node, pill.key); });
+            pills.append(node);
         }
-        if (canPost()) {
-            for (const emoji of GUEST_QUICK_REACTIONS) {
-                if (comment.reactions.some(pill => pill.reaction.kind === 'unicode' && pill.reaction.emoji === emoji)) continue;
-                bar.append(listButton(emoji, () => toggleReaction(comment, { kind: 'unicode', emoji }), {
-                    'data-reaction-add': emoji,
-                    'aria-label': `React with ${emoji}`,
-                }));
-            }
+        return pills;
+    }
+    function closeReacting(comment: PublicShareGuestComment) {
+        reacting = null;
+        render();
+        list.querySelector<HTMLElement>(`[data-comment-react="${CSS.escape(comment.id)}"]`)?.focus();
+    }
+    /** React, and while it is open the six quick reactions in place of the comment's other actions. */
+    function reactControls(comment: PublicShareGuestComment): readonly HTMLElement[] {
+        const open = reacting === comment.id;
+        const react = listButton('', () => {
+            if (open) { closeReacting(comment); return; }
+            reacting = comment.id;
+            render();
+            list.querySelector<HTMLElement>('[data-reaction-add]')?.focus();
+        }, { 'data-comment-react': comment.id, 'aria-label': 'React', 'aria-expanded': String(open) });
+        if (!open) return [react];
+        const bar = element('span', { 'data-comment-quick': '', role: 'group', 'aria-label': 'Reactions' });
+        for (const emoji of DISCUSSION_QUICK_REACTIONS) {
+            const mine = comment.reactions.find(pill => pill.mine && pill.reaction.kind === 'unicode' && pill.reaction.emoji === emoji);
+            bar.append(listButton(emoji, () => toggleReaction(comment, { kind: 'unicode', emoji }, mine), {
+                'data-reaction-add': emoji, 'aria-label': `React with ${emoji}`, 'aria-pressed': String(mine !== undefined),
+            }));
         }
-        return bar;
+        onList(bar, 'keydown', event => {
+            if (event.key !== 'Escape') return;
+            event.stopPropagation();
+            closeReacting(comment);
+        });
+        return [react, bar];
     }
     function line(comment: PublicShareGuestComment, root: boolean, now: number): HTMLElement {
         const node = element('div', { 'data-comment': '' });
@@ -262,7 +296,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
             const where = anchors?.describe(comment.opened.pin);
             node.append(element('p', { 'data-comment-where': '' }, where ?? (anchors ? 'On an earlier version' : '')));
         }
-        const reactions = reactionBar(comment);
+        const reactions = reactionPills(comment);
         if (reactions) node.append(reactions);
         if (deleting === comment.id) {
             const row = element('div', { 'data-comment-actions': '' });
@@ -276,14 +310,20 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
                 });
             }, { 'data-danger': '' }), listButton('Cancel', () => { deleting = null; render(); }));
             node.append(row);
-        } else if (canPost() && (comment.mine && comment.opened || root)) {
+        } else if (canPost()) {
             const row = element('div', { 'data-comment-actions': '' });
+            row.append(...reactControls(comment));
+            node.append(row);
+            if (reacting === comment.id) return node;
+            if (comment.reactions.length > 0) {
+                const people = listButton('Reactions', () => showReactors(comment, people), { 'aria-haspopup': 'dialog' });
+                row.append(people);
+            }
             if (root) row.append(listButton('Reply', () => { replying = { id: comment.id, text: '' }; render(); }));
             if (comment.mine && comment.opened) {
                 row.append(listButton('Edit', () => { editing = { id: comment.id, text: comment.opened?.text ?? '' }; render(); }),
                     listButton('Delete', () => { deleting = comment.id; render(); }));
             }
-            node.append(row);
         }
         return node;
     }
@@ -343,14 +383,12 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
             contextText.textContent = picked ? (picked.label.startsWith('On ') ? picked.label : `Pinned to ${picked.label}`) : '';
             emailField.hidden = review.email.mode === 'hidden';
             encryption.hidden = !input.encrypted;
-            text.placeholder = pickable() ? 'Add a comment… Choose Comment in the viewer tools to pin it.' : 'Add a comment…';
         } else footer.replaceChildren(element('p', { 'data-comments-note': '' }, `${modeLine(review)} Ask the owner if you want to add one.`));
         status.textContent = notice ?? '';
         status.hidden = !notice;
         updatePost();
         publishPins();
     }
-    let pickable = () => false;
     function select(comment: PublicShareGuestComment) {
         selected = comment.id;
         if (comment.opened?.pin) anchors?.reveal(comment.opened.pin);
@@ -379,7 +417,6 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         render();
         text.focus();
     };
-    pickable = () => canPost();
     return {
         connect(next) { anchors = next; render(); },
         observePins(listener) {

@@ -1,4 +1,4 @@
-import { ANALYTICS_VIEW_ARTIFACT_KIND_V1, readDesignPreviewPhotoDeliveryV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { ANALYTICS_VIEW_ARTIFACT_KIND_V1, readDesignPreviewFrozenV1, readDesignPreviewPhotoDeliveryV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { readAccountResourceSealRecipient } from '@/sync/api/account/readAccountResourceSealRecipient';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { ArtifactActionInputSchemasV1, STORAGE_INVENTORY_READ_ACTION_ID_V1, ArtifactDocumentV1Schema, projectArtifactHeaderV1, type ArtifactActionInputV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
@@ -131,7 +131,9 @@ async function executeCloudArtifactPublicLink(params: Readonly<{
             account.assertCurrent();
             signal?.throwIfAborted();
             const unsplashPhotoDelivery = opened && readDesignPreviewPhotoDeliveryV1(opened);
-            return { publicShares: [publicShare], ...(unsplashPhotoDelivery ? { unsplashPhotoDelivery } : {}) };
+            // The copy Cloud serves says when it froze; a refused update leaves it behind the Home preview.
+            const frozen = opened && readDesignPreviewFrozenV1(opened);
+            return { publicShares: [publicShare], ...(unsplashPhotoDelivery ? { unsplashPhotoDelivery } : {}), ...(frozen ? { frozen } : {}) };
         } finally {
             key.fill(0);
         }

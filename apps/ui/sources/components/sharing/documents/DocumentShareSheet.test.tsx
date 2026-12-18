@@ -33,6 +33,9 @@ import { CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1, CloudDesignPreviewPublicatio
 import { projectBotTemplateArtifactHeaderV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { useDocumentPublicLinkController } from './useDocumentPublicLinkController';
 import { DocumentPublicLinkSection } from './DocumentPublicLinkSection';
+import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
+import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { buildWidgetDefinitionArtifactHeaderV1, buildWidgetSurfaceArtifactHeaderV1, buildWidgetSurfaceArtifactIdV1, WIDGET_DEFINITION_ARTIFACT_KIND_V1, WidgetAreaLayoutV1Schema, WidgetAreaLayoutV1StoredSchema, WidgetDefinitionV1Schema, type WidgetDefinitionV1, type WidgetInputBindingsV1 } from '@happier-dev/protocol/widgets';
 import { widgetInstalledPackage, widgetProjectionEntry } from '@/dev/testkit/fixtures/pluginWidgetProjectionFixtures';
 import { AppShellPluginUiProjectionValueProvider } from '@/components/appShell/plugins/AppShellPluginUiProjection';
@@ -48,6 +51,8 @@ import { createArtifactListHttpResponse, createArtifactReadBatchHttpResponse, pr
 import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { accountDirectoryAuthCredentials } from '@/auth/storage/tokenStorage';
+import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
+import { ArtifactEncryption } from '@/sync/encryption/artifactEncryption';
 import { resolveSelectedAccountServiceEndpoint, setAccountServiceEndpoint } from '@/sync/domains/server/serverProfiles';
 import { HAPPIER_CLOUD_ORIGIN } from '@happier-dev/cli-common/happierCloud';
 import { useRouter } from 'expo-router';
@@ -2211,6 +2216,134 @@ describe('DocumentShareSheet', () => {
         await modalScreen.unmount();
     });
 
+    it('says which Work version the served copy froze and who serves it, and moves both on refresh, refusal and reopen', async () => {
+        // The host serves its one Artifact; here it is the frozen Home copy the Work's link points at, stamped by its publish.
+        const homeCopy = (version: number, at: number) => ({
+            header: { kind: 'design_preview.v1', title: 'Review', unsplashPhotoDelivery: 'embedded', sourceVersion: version, frozenAt: at }, body: '{}' });
+        host.document = homeCopy(14, Date.UTC(2026, 11, 14, 9, 30));
+        host.publicShare = { id: 'existing-share', subject: { kind: 'artifact', id: 'wf-1' },
+            expiresAt: null, maxUses: null, useCount: 0, isConsentRequired: false, networkOff: false,
+            createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' };
+        const scope = { serverId: host.serverId, accountId: 'owner' };
+        // The Design plugin's preview list is the boundary here; its Home time only stands in for a copy without a stamp.
+        const subject = { key: 'work-1', list: async () => [{ artifactId: 'wf-1', frozen: { at: Date.UTC(2026, 11, 1, 12, 0) } }],
+            prepare: async () => null };
+        const refresh = vi.fn(async () => {
+            // Stands for the Design publish Action, which writes the newly stamped Home copy.
+            host.document = homeCopy(17, Date.UTC(2026, 11, 15, 10, 0));
+            return { ok: true as const, result: null };
+        });
+        function WorkLink() {
+            const link = useDocumentPublicLinkController({ scope, subject, kind: 'design_preview.v1', enabled: true, canManage: true });
+            return <DocumentPublicLinkSection link={link} idPrefix="" kind="design_preview.v1" updatePreview={refresh} workVersion={17} />;
+        }
+        const text = (screen: Awaited<ReturnType<typeof renderScreen>>, id: string) =>
+            [...new Set(screen.findAllByTestId(id).flatMap(node => node.findAll(child => typeof child.children[0] === 'string')
+                .map(child => child.children.join(''))))].join(' | ');
+        const when = (at: number) => formatWithCachedDateTimeFormatter(at, undefined,
+            { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+        const frozenLine = (version: number, at: number) => t('shareSheet.publicLink.frozenAt', { version, when: when(at) });
+        const home = resolveHomeDisplayLabel(getServerProfileById(host.serverId), '');
+        const modalScreen = await renderScreen(<ModalProvider>{null}</ModalProvider>);
+        const pressUpdate = async (screen: Awaited<ReturnType<typeof renderScreen>>) => {
+            await screen.pressByTestIdAsync('document-share-public-link-update-preview');
+            await modalScreen.pressByTestIdAsync('public-link-network-confirm');
+            await settle();
+        };
+        let screen = await renderScreen(<WorkLink />);
+        try {
+            await settle();
+            expect(text(screen, 'document-share-public-link-frozen')).toContain(frozenLine(14, Date.UTC(2026, 11, 14, 9, 30)));
+            expect(text(screen, 'document-share-public-link-frozen')).toContain(t('shareSheet.publicLink.newerVersions', { count: 3 }));
+            expect(text(screen, 'document-share-public-link-served')).toContain(t('shareSheet.publicLink.servedBy', { name: home }));
+
+            await pressUpdate(screen);
+            expect(refresh).toHaveBeenCalledTimes(1);
+            expect(text(screen, 'document-share-public-link-frozen')).toContain(frozenLine(17, Date.UTC(2026, 11, 15, 10, 0)));
+            expect(text(screen, 'document-share-public-link-frozen')).not.toContain(t('shareSheet.publicLink.newerVersions', { count: 3 }));
+
+            // Reopening the same link reads the same frozen copy, and the URL stays the one already issued.
+            await screen.unmount();
+            screen = await renderScreen(<WorkLink />);
+            await settle();
+            expect(text(screen, 'document-share-public-link-frozen')).toContain(frozenLine(17, Date.UTC(2026, 11, 15, 10, 0)));
+            expect(host.publicRequests.filter(request => request.method !== 'GET')).toEqual([]);
+        } finally {
+            await screen.unmount();
+        }
+
+        const disconnect = await connectCloudAccount();
+        // The Cloud Account's own key custody opens the copy Cloud serves; the fixture seals each copy as Cloud holds it.
+        const cloudOwner = await createEncryptionFromAuthCredentials({
+            token: 'cloud-owner-token', secret: encodeBase64(new Uint8Array(32).fill(23), 'base64url'),
+        });
+        await accountDirectoryAuthCredentials.set({ endpoint: CLOUD_ENDPOINT, serverIdentityId: CLOUD_IDENTITY },
+            { token: `header.${Buffer.from(JSON.stringify({ sub: CLOUD_ACCOUNT })).toString('base64url')}.signature` },
+            { retainedContentKey: { publicKey: encodeBase64(cloudOwner.contentDataKey, 'base64'),
+                machineKey: encodeBase64(cloudOwner.getContentPrivateKey(), 'base64') } });
+        const cloudDataKey = new Uint8Array(32).fill(41);
+        const cloudCopy = async (stamp?: Readonly<{ version: number; at: number }>) => ({
+            header: await new ArtifactEncryption(cloudDataKey).encryptHeader({ kind: 'design_preview.v1', title: 'Review',
+                unsplashPhotoDelivery: 'embedded', ...(stamp ? { sourceVersion: stamp.version, frozenAt: stamp.at } : {}) }),
+            dataEncryptionKey: encodeBase64(await cloudOwner.encryptEncryptionKey(cloudDataKey, { suite: 'legacy', purpose: 'artifact' }), 'base64'),
+        });
+        // Cloud first serves a copy frozen before copies carried their facts.
+        host.cloudPublication = {
+            publicShare: { id: 'existing-cloud-share', subject: { kind: 'artifact', id: CLOUD_PREVIEW_ID }, expiresAt: null, maxUses: null,
+                useCount: 0, isConsentRequired: false, networkOff: false, createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1', commentMode: 'open' },
+            viewerOrigin: CLOUD_ENDPOINT, headerVersion: 1, bodyVersion: 1, sealedDiscussionKey: null, discussionDataEncryptionKey: null,
+            ...await cloudCopy(),
+        };
+        const cloud = { key: CLOUD_ACCOUNT, destination: CLOUD_DESTINATION,
+            link: createDesignCloudPreviewPublicLink({ scope, destination: CLOUD_DESTINATION }) };
+        // Home facts a Cloud link must never report: the Home preview is already at version 16.
+        const cloudSubject = { key: 'work-1-cloud', list: async () => [{ artifactId: CLOUD_PREVIEW_ID,
+            frozen: { at: Date.UTC(2026, 11, 14, 9, 30), version: 16 } }], prepare: async () => null };
+        const cloudWrites = [{ version: 15, at: Date.UTC(2026, 11, 13, 8, 0) }, null, { version: 17, at: Date.UTC(2026, 11, 15, 10, 0) }];
+        const cloudRefresh = vi.fn(async () => {
+            const stamp = cloudWrites.shift();
+            if (!stamp) {
+                return { ok: false as const, code: 'cloud_link_destination_outcome_unknown', reason: 'cloud_link_destination_outcome_unknown',
+                    effectAttempted: false };
+            }
+            // Stands for the Cloud write the real refresh makes; the Cloud server then serves the new copy.
+            host.cloudPublication = { ...host.cloudPublication!, ...await cloudCopy(stamp) };
+            return { ok: true as const, result: null };
+        });
+        function CloudLink() {
+            const link = useDocumentPublicLinkController({ scope, subject: cloudSubject, cloud, enabled: true, canManage: true });
+            return <DocumentPublicLinkSection link={link} idPrefix="" kind="design_preview.v1" updatePreview={cloudRefresh} workVersion={17} />;
+        }
+        let cloudScreen = await renderScreen(<CloudLink />);
+        try {
+            await settle();
+            expect(text(cloudScreen, 'document-share-public-link-served'))
+                .toContain(t('shareSheet.publicLink.servedBy', { name: t('setupOnboarding.relayCloudTitle') }));
+            expect(cloudScreen.findAllByTestId('document-share-public-link-frozen')).toHaveLength(0);
+
+            // The first successful refresh stamps Cloud's copy, and the open sheet shows it without reopening.
+            await pressUpdate(cloudScreen);
+            expect(text(cloudScreen, 'document-share-public-link-frozen')).toContain(frozenLine(15, Date.UTC(2026, 11, 13, 8, 0)));
+            expect(text(cloudScreen, 'document-share-public-link-frozen')).toContain(t('shareSheet.publicLink.newerVersions', { count: 2 }));
+
+            // A refused update leaves Cloud's copy; reopened, the sheet still reports it rather than the Home preview.
+            await pressUpdate(cloudScreen);
+            await cloudScreen.unmount();
+            cloudScreen = await renderScreen(<CloudLink />);
+            await settle();
+            expect(text(cloudScreen, 'document-share-public-link-frozen')).toContain(frozenLine(15, Date.UTC(2026, 11, 13, 8, 0)));
+
+            await pressUpdate(cloudScreen);
+            expect(cloudRefresh).toHaveBeenCalledTimes(3);
+            expect(text(cloudScreen, 'document-share-public-link-frozen')).toContain(frozenLine(17, Date.UTC(2026, 11, 15, 10, 0)));
+            expect(text(cloudScreen, 'document-share-public-link-frozen')).not.toContain(t('shareSheet.publicLink.newerVersions', { count: 2 }));
+        } finally {
+            await cloudScreen.unmount();
+            await modalScreen.unmount();
+            await disconnect();
+        }
+    });
+
     it('lets the owner inspect the typed refusal when a Design preview update fails', async () => {
         host.publicShare = { id: 'existing-share', subject: { kind: 'artifact', id: 'wf-1' },
             expiresAt: null, maxUses: null, useCount: 0, isConsentRequired: false, networkOff: false,
@@ -2238,6 +2371,33 @@ describe('DocumentShareSheet', () => {
         expect(modal.alert.mock.lastCall?.[1]).toContain('preview-update-request');
         expect(modal.alert.mock.lastCall?.[1]).toContain('home.database.transaction');
         expect(host.publicRequests.map(request => request.method)).toEqual(['GET']);
+    });
+
+    it('creates the link with the comment settings chosen before it existed, and says which environment values it shows', async () => {
+        host.document = { ...WORKFLOW_DOCUMENT, body: JSON.stringify({ kind: 'workflow-definition.v1', definition: {
+            version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'step', id: 'ship', name: 'Ship', input: [], result: { kind: 'text' },
+                document: { text: 'Ship it', references: [], attachments: [] },
+                execution: { environmentVariables: { DEPLOY_TOKEN: 'private-value' } } }],
+        } }) };
+        const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="workflow-definition.v1" />);
+        await settle();
+        await screen.pressByTestIdAsync('document-share-public-link');
+        await settle();
+        await screen.pressByTestIdAsync('session-public-link-create');
+        await settle();
+        expect(screen.findByTestId('document-share-public-link-environment')).not.toBeNull();
+        expect(screen.getTextContent()).toContain('DEPLOY_TOKEN');
+        expect(screen.getTextContent()).not.toContain('private-value');
+
+        await screen.pressByTestIdAsync('session-public-link-options-guests-see:everyone');
+        await screen.pressByTestIdAsync('session-public-link-options-comments:view_only');
+        await settle();
+        expect(host.publicRequests.filter(request => request.method !== 'GET')).toEqual([]);
+        await screen.pressByTestIdAsync('session-public-link-options-create');
+        await settle();
+        expect(host.publicRequests.filter(request => request.method !== 'GET')).toEqual([
+            { method: 'POST', body: expect.objectContaining({ commentMode: 'view_only', commentVisibility: 'everyone' }) }]);
+        expect(screen.findByTestId('session-public-link-options')).toBeNull();
     });
 
     it('sets guest comments and what guests see on the existing link through the update Action', async () => {

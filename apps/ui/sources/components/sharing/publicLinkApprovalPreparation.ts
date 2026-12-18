@@ -11,6 +11,7 @@ import { HappyError } from '@/utils/errors/errors';
 import { t } from '@/text';
 import { PublicLinkNetworkConfirmation, describePublicLinkNetworkConsequence,
     hasSamePublicLinkNetworkConsequence, hasSamePublicLinkNetworkPolicy } from './PublicLinkNetworkConfirmation';
+import { describePublicLinkEnvironment, readPublicLinkEnvironmentNames } from './publicLinkEnvironment';
 import { readArtifactPublicNetworkResource,
     type ArtifactPublicNetworkOpenedV1, type ArtifactPublicNetworkResourceV1 } from './documents/artifactPublicNetworkPreparation';
 
@@ -29,6 +30,7 @@ export async function preparePublicLinkApproval(input: Readonly<{
     let available = false;
     let label = t('session.collaboration.pane.linkNetworkUnknown');
     let initiallyOff = false;
+    let disclosure: string | null = null;
     let sessionInput: ReturnType<typeof SessionPublicLinkCreateActionInputV1Schema.parse> | null = null;
     let sessionConsequence: SessionPublicVisualNetworkConsequence | null = null;
     let artifactInput: ReturnType<typeof ArtifactPublicLinkCreateInputV1Schema.parse> | null = null;
@@ -52,6 +54,7 @@ export async function preparePublicLinkApproval(input: Readonly<{
         if (!result.ok) throw new HappyError(result.error, false, { code: result.errorCode });
         opened = ArtifactActionOutputSchemasV1['artifact.get'].parse(result.result).artifact;
         if (opened) {
+            disclosure = describePublicLinkEnvironment(readPublicLinkEnvironmentNames(opened));
             resource = await readArtifactPublicNetworkResource({ opened, scope, account, signal: input.signal });
             check();
             available = true;
@@ -75,7 +78,7 @@ export async function preparePublicLinkApproval(input: Readonly<{
         };
         const cancel = () => { settle(null); if (modalId) Modal.hide(modalId); };
         modalId = Modal.show({ component: PublicLinkNetworkConfirmation,
-            props: { label, available, initiallyOff, onConfirm: (off: boolean) => settle(off) },
+            props: { label, available, initiallyOff, disclosure, onConfirm: (off: boolean) => settle(off) },
             chrome: { kind: 'card', header: 'none', title: t('session.sharing.publicLink'), phonePresentation: 'sheet' },
             onHostUnmount: () => settle(null), onRequestClose: () => settle(null),
         });

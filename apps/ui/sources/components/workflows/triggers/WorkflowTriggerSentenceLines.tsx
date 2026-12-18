@@ -30,7 +30,7 @@ import { WorkflowStepIoPaneHeading, WorkflowStepIoPaneNote } from '../editor/ste
 import { workflowSentenceStyles } from '../sentence/workflowSentenceStyles';
 import { TriggerEventStepContext, type TriggerEventStep } from './TriggerPluginEventRows';
 import type { TriggerEditorHref } from './triggerEditorDestination';
-import { lowerTriggerSentenceStart } from './formatTriggerSummary';
+import { lowerTriggerSentenceStart } from './lowerTriggerSentenceStart';
 import type { WorkflowTriggerStartOption } from './workflowTriggerStarts';
 
 /** One trigger of the workflow, as `WorkflowTriggerSection` already models and writes it. */

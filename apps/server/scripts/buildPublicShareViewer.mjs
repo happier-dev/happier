@@ -3,9 +3,10 @@ import { build } from 'esbuild';
 import { readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { collectBundledArtifactViewers } from '../../../scripts/workspaces/collectBundledArtifactViewers.mjs';
-import { PUBLIC_RENDERER_ASSET_PATHS } from './publicRendererAssetPaths.mjs';
+import { publicViewerAppAliases } from '../../../scripts/workspaces/publicViewerAppAliases.mjs';
+import { PUBLIC_RENDERER_ASSET_PATHS, PUBLIC_SHARE_DECLARATIVE_VIEWER_PATH } from './publicRendererAssetPaths.mjs';
 import { publicRendererNativeOnlyPlugin } from './publicRendererNativeOnlyPlugin.mjs';
 
 const defaultProjectDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -21,6 +22,74 @@ function bundleInputPaths(result, repoRoot) {
         .map(path => resolve(repoRoot, path));
 }
 
+function publicViewerBuildOptions(projectDir) {
+    const repoRoot = resolve(projectDir, '../..');
+    return {
+        absWorkingDir: repoRoot,
+        outdir: resolve(projectDir, 'dist/public-share-viewer'),
+        bundle: true, write: false, platform: 'browser', format: 'esm', target: ['es2022'],
+        tsconfig: resolve(projectDir, 'tsconfig.publicViewer.json'),
+        conditions: ['happier-source'],
+    };
+}
+
+function lazyViewerEntries(projectDir, viewers) {
+    return new Set([resolve(projectDir, PUBLIC_SHARE_DECLARATIVE_VIEWER_PATH), ...viewers.values()]);
+}
+
+/** Source capture uses the browser compiler to resolve authored viewer imports. */
+export async function readPublicShareViewerSourceInputs({ projectDir, viewers }) {
+    const inputs = new Set();
+    try {
+        await build({
+            ...publicViewerBuildOptions(projectDir),
+            entryPoints: [...lazyViewerEntries(projectDir, viewers)],
+            packages: 'external',
+            logLevel: 'silent',
+            plugins: [publicViewerAppAliases(resolve(projectDir, '../ui/sources')), {
+                name: 'public-share-source-inputs',
+                setup({ onLoad }) {
+                    onLoad({ filter: /.*/, namespace: 'file' }, ({ path }) => { inputs.add(path); });
+                },
+            }],
+        });
+    } catch (error) {
+        // Incomplete edits still have inputs to watch. The full viewer build owns compiler failures.
+        if (!Array.isArray(error.errors) || inputs.size === 0) throw error;
+    }
+    return [...inputs].sort();
+}
+
+/**
+ * A viewer may read the app's own presenters, so a public page words and draws a thing exactly as the app does.
+ * The app's locale catalog, and the Action and builtin Workflow definitions the presenters only take names from,
+ * are many times the page: its English words come from one small module and the names are written out here.
+ */
+async function createAppPresenterPlugin(repoRoot) {
+    const uiSources = resolve(repoRoot, 'apps/ui/sources');
+    const protocol = resolve(repoRoot, 'packages/protocol/src');
+    const actionSpecs = resolve(protocol, 'actions/actionSpecs.ts');
+    const builtinWorkflows = resolve(protocol, 'workflows/builtins/catalog.ts');
+    const [{ listActionSpecs }, { getBuiltinWorkflowCatalogV1 }] = await Promise.all([
+        import(pathToFileURL(actionSpecs).href), import(pathToFileURL(builtinWorkflows).href),
+    ]);
+    const names = new Map([
+        ['@happier-dev/protocol/actions/actionSpecs', `const specs = ${JSON.stringify(listActionSpecs().map(({ id, title }) => ({ id, title })))};
+export const listActionSpecs = () => specs;`],
+        ['@happier-dev/protocol/workflows', `const catalog = ${JSON.stringify(getBuiltinWorkflowCatalogV1().map(({ id, titleKey }) => ({ id, titleKey })))};
+export const getBuiltinWorkflowCatalogV1 = () => catalog;`],
+    ]);
+    return {
+        inputPaths: [actionSpecs, builtinWorkflows],
+        plugin: { name: 'public-share-app-presenters', setup({ onResolve, onLoad }) {
+            const fromApp = importer => importer.startsWith(uiSources);
+            onResolve({ filter: /^@happier-dev\/protocol\/(?:actions\/actionSpecs|workflows)$/ }, ({ path, importer }) => (
+                fromApp(importer) ? { path, namespace: 'public-share' } : undefined));
+            onLoad({ filter: /^@happier-dev\//, namespace: 'public-share' }, ({ path }) => ({ contents: names.get(path) }));
+        } },
+    };
+}
+
 /** Generate the browser asset consumed in place by source and bundled servers. */
 export async function buildPublicShareViewerBundle({ projectDir = defaultProjectDir, check = false, printPatch = false, traceInputs = false } = {}) {
     const requireUi = createRequire(resolve(projectDir, '../ui/package.json'));
@@ -29,12 +98,9 @@ export async function buildPublicShareViewerBundle({ projectDir = defaultProject
     const repoRoot = resolve(projectDir, '../..');
     const entry = resolve(sourceDir, 'publicShareViewerBrowser.ts');
     const options = {
-        absWorkingDir: repoRoot,
+        ...publicViewerBuildOptions(projectDir),
         metafile: traceInputs,
-        outdir: resolve(projectDir, 'dist/public-share-viewer'),
-        bundle: true, write: false, minify: true, platform: 'browser', format: 'esm', target: ['es2022'],
-        tsconfig: resolve(projectDir, 'tsconfig.publicViewer.json'),
-        conditions: ['happier-source'],
+        minify: true,
         // Source builds bind portable presentation to the workspace's existing web host runtime.
         alias: {
             'react': dirname(requireUi.resolve('react/package.json')),
@@ -44,14 +110,17 @@ export async function buildPublicShareViewerBundle({ projectDir = defaultProject
         },
         define: { 'process.env.NODE_ENV': '"production"', '__DEV__': 'false' },
         legalComments: 'eof',
-        plugins: [publicRendererNativeOnlyPlugin],
+        plugins: [publicRendererNativeOnlyPlugin, publicViewerAppAliases(resolve(projectDir, '../ui/sources'))],
     };
+    // Registers the source runtime the presenter names are read through.
     const { viewers, inputPaths } = await collectBundledArtifactViewers(repoRoot);
+    const appPresenters = await createAppPresenterPlugin(repoRoot);
+    options.plugins.push(appPresenters.plugin);
     const byKind = [...viewers];
-    const declarativeEntry = resolve(sourceDir, 'publicDeclarativeViewer.ts');
+    const declarativeEntry = resolve(projectDir, PUBLIC_SHARE_DECLARATIVE_VIEWER_PATH);
     // esbuild's shared chunks can pull a lazy viewer's additional exports into the shell
     // when both import the same Protocol module. Give each presentation its own output.
-    const lazyAssets = new Map(await Promise.all([...new Set([declarativeEntry, ...byKind.map(([, path]) => path)])].map(async path => {
+    const lazyAssets = new Map(await Promise.all([...lazyViewerEntries(projectDir, viewers)].map(async path => {
         const built = await build({ ...options, entryPoints: [path] });
         const file = built.outputFiles[0];
         return [path, { id: assetId(file), script: file.text, inputs: bundleInputPaths(built, repoRoot) }];
@@ -100,7 +169,7 @@ export async function buildPublicShareViewerBundle({ projectDir = defaultProject
             await rm(staged, { force: true });
         }
     }
-    return { inputPaths: [...new Set([...inputPaths, ...bundleInputPaths(result, repoRoot), ...[...lazyAssets.values()].flatMap(asset => asset.inputs)])] };
+    return { inputPaths: [...new Set([...inputPaths, ...appPresenters.inputPaths, ...bundleInputPaths(result, repoRoot), ...[...lazyAssets.values()].flatMap(asset => asset.inputs)])] };
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

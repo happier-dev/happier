@@ -21,7 +21,7 @@ import {
     resolvePreferredShareableServerUrl,
     resolveValidatedShareableServerUrl,
 } from '@/sync/domains/server/url/shareableServerUrl';
-import { buildStoredContentPublicShareUrlV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
+import { buildStoredContentPublicShareUrlV1, type PublicShareCommentSettingsV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { SessionPublicVisualNetworkConsequence } from '@/sync/api/session/sessionPublicVisualNetworkConsequence';
 import { describePublicLinkNetworkConsequence, hasSamePublicLinkNetworkConsequence } from '@/components/sharing/PublicLinkNetworkConfirmation';
@@ -43,7 +43,9 @@ export type SessionPublicLinkControllerInput = Readonly<{
     authorityCurrent?: boolean;
 }>;
 
-export type SessionPublicLinkCreateOptions = Readonly<{ expiresInDays?: number; maxUses?: number; isConsentRequired: boolean; networkOff?: boolean }>;
+export type SessionPublicLinkCreateOptions = Readonly<{ expiresInDays?: number; maxUses?: number; isConsentRequired: boolean; networkOff?: boolean }>
+    /** Only a document's link takes comments. */
+    & PublicShareCommentSettingsV1;
 
 const MILLISECONDS_PER_DAY = 24 * 60 * 60 * 1000;
 

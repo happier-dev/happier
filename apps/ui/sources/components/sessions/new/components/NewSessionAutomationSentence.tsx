@@ -14,7 +14,8 @@ import { FloatingOverlay, type FloatingOverlayArrow } from '@/components/ui/over
 import { Text } from '@/components/ui/text/Text';
 import { WorkflowSentenceChip, WorkflowSentenceUnit } from '@/components/workflows/sentence/WorkflowSentenceChip';
 import { workflowSentenceStyles } from '@/components/workflows/sentence/workflowSentenceStyles';
-import { formatCronSentence, formatTriggerSummary, lowerTriggerSentenceStart, weekdayName } from '@/components/workflows/triggers/formatTriggerSummary';
+import { formatCronSentence, formatTriggerSummary, weekdayName } from '@/components/workflows/triggers/formatTriggerSummary';
+import { lowerTriggerSentenceStart } from '@/components/workflows/triggers/lowerTriggerSentenceStart';
 import {
     buildTriggerDefinition,
     readDeviceTimeZone,

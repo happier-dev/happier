@@ -6522,6 +6522,36 @@ describe('WorkflowEditorHostScreen composition', () => {
             await screen.unmount();
         });
 
+        it('opens the Workflow a public page handed over in the address, and takes it out of the address', async () => {
+            const { buildWorkflowImportLink } = await import('../preview/workflowImportLink');
+            const handedOver = new URL(buildWorkflowImportLink('https://app.example.test', JSON.stringify({
+                kind: 'happier.workflow', version: 1, definition: { version: 1, inputs: [],
+                    defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } }, blocks: [{
+                    kind: 'step', id: 'notes', name: 'Write the notes', input: [], result: { kind: 'text' },
+                    document: { text: 'Écris les notes ✅', references: [], attachments: [] },
+                }] },
+            })));
+            const replaceState = vi.fn();
+            vi.stubGlobal('location', { pathname: handedOver.pathname, search: handedOver.search, hash: handedOver.hash });
+            vi.stubGlobal('history', { state: null, replaceState });
+            try {
+                await serveMountedDraftActionHome();
+                const screen = await renderRunEditor(
+                    <WorkflowEditorHostScreen source={{ kind: 'new', requestImport: true, importFromLink: true }} />);
+                await vi.waitFor(async () => {
+                    await act(async () => {});
+                    expect(readBodyProps()?.draftStore.get()).toMatchObject({ blocks: [expect.objectContaining({
+                        id: 'notes', document: expect.objectContaining({ text: 'Écris les notes ✅' }),
+                    })] });
+                });
+                expect(workflowDocumentPicker.pick).not.toHaveBeenCalled();
+                expect(replaceState).toHaveBeenCalledWith(null, '', '/workflows/new?importJson=link');
+                await screen.unmount();
+            } finally {
+                vi.unstubAllGlobals();
+            }
+        });
+
         it('resets collected Run inputs, the open composer and Run as when the source changes', async () => {
             definitionActions.get.mockResolvedValue({
                 definitionId: 'definition-b',

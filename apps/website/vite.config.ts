@@ -3,6 +3,7 @@ import react from '@vitejs/plugin-react';
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { isSvgAndroidTouchSoundImport } from '../../packages/plugin-sdk/src/ui/build/isSvgAndroidTouchSoundImport';
+import { publicViewerTextModule } from '../../scripts/workspaces/publicViewerAppAliases.mjs';
 import { rebaseDocsLinks, renderSiteOrigin, websiteDeployment } from './scripts/siteDeployment.mjs';
 import { productionSupporterCheckoutProblem } from './src/r11/engines/supporterCheckout';
 
@@ -13,6 +14,21 @@ function webNativeOnlyModules(): Plugin {
         enforce: 'pre',
         resolveId(request, importer) {
             return isSvgAndroidTouchSoundImport(request, importer) ? stub : undefined;
+        },
+    };
+}
+
+const APP_SOURCES = path.resolve(import.meta.dirname, '../ui/sources');
+
+/** An app viewer on this site takes its words from the public viewers' English module, as on a public link. */
+function publicViewerWords(): Plugin {
+    return {
+        name: 'happier:public-viewer-words',
+        enforce: 'pre',
+        resolveId(request) {
+            if (!path.isAbsolute(request)) return undefined;
+            const words = publicViewerTextModule(normalizePath(path.relative(APP_SOURCES, request)));
+            return words === undefined ? undefined : path.join(APP_SOURCES, words);
         },
     };
 }
@@ -145,7 +161,7 @@ export default defineConfig(({ isSsrBuild, mode }) => ({
     // has a built page" assertion could only ever check the empty shell Vite
     // itself emitted. It now runs from the prerenderer, after every file exists
     // — see scripts/sitemap.mjs.
-    plugins: [react(), assertAnalyticsKey(mode), assertSupporterCheckoutLinks(), deploymentLinks(deployment), webNativeOnlyModules()],
+    plugins: [react(), assertAnalyticsKey(mode), assertSupporterCheckoutLinks(), deploymentLinks(deployment), webNativeOnlyModules(), publicViewerWords()],
     define: {
         'import.meta.env.HAPPIER_SITE_ORIGIN': JSON.stringify(deployment.siteOrigin),
         __HAPPIER_PUBLIC_PLANS__: buildPlansSnapshot(mode),
@@ -156,7 +172,9 @@ export default defineConfig(({ isSsrBuild, mode }) => ({
     resolve: {
         dedupe: ['preact'],
         alias: {
-            '@': path.resolve(import.meta.dirname, './src'),
+            // Website source imports itself by relative path, so `@/` only ever comes from an app viewer the Store
+            // preview loads (publicViewerWords).
+            '@': APP_SOURCES,
             /*
              * PREACT, NOT REACT, IN THE SHIPPED BUNDLE.
              *

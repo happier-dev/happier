@@ -63,6 +63,7 @@ vi.mock('@/modal', async () => {
 });
 
 import { useSegments } from 'expo-router';
+import { buildWorkflowImportLink, takeWorkflowImportLink } from '@/components/workflows/preview/workflowImportLink';
 import { RootLayoutRedirectGate, WebServerOverrideGate } from './RootLayoutRedirectGate';
 
 await initializeAuthRouteRuntimeForTests();
@@ -161,6 +162,64 @@ describe('RootLayoutRedirectGate', () => {
         } finally {
             await screen.unmount();
         }
+    });
+
+    it('hands a Workflow from a public page through sign-in, without writing it into an address', async () => {
+        const document = '{"kind":"happier.workflow"}';
+        const link = new URL(buildWorkflowImportLink('https://app.example.test', document));
+        authState.isAuthenticated = false;
+        setNav('/workflows/new', ['(app)', 'workflows', 'new'], { importJson: 'link' });
+        const stored = new Map<string, string>();
+        vi.stubGlobal('sessionStorage', {
+            getItem: (key: string) => stored.get(key) ?? null,
+            setItem: (key: string, value: string) => { stored.set(key, value); },
+            removeItem: (key: string) => { stored.delete(key); },
+        });
+        vi.stubGlobal('location', { pathname: link.pathname, search: link.search, hash: link.hash });
+        const shell = <RootLayoutRedirectGate><></></RootLayoutRedirectGate>;
+        const screen = await renderGateScreen(shell);
+        try {
+            const href: string = screen.findByType('Redirect').props.href;
+            expect(href).not.toContain(link.hash.slice('#workflow='.length));
+            vi.stubGlobal('location', { pathname: '/', search: '', hash: '' });
+            authState.isAuthenticated = true;
+            setNav('/', ['index'], { onboardingDestination: new URL(href, 'https://app.example.test').searchParams.get('onboardingDestination')! });
+            await screen.update(<InjectedAuthProvider credentials={{ token: 'e30.eyJzdWIiOiJhY2NvdW50LWEifQ.signature' }}>{shell}</InjectedAuthProvider>);
+            await vi.waitFor(() => expect(replaceSpy).toHaveBeenCalledWith('/workflows/new?importJson=link'));
+            expect(takeWorkflowImportLink()).toBe(document);
+            expect(takeWorkflowImportLink()).toBeNull();
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('lets a newer Workflow link retire one whose sign-in was abandoned, so a reload cannot open the older one', async () => {
+        const abandoned = '{"kind":"happier.workflow","name":"A"}';
+        const opened = '{"kind":"happier.workflow","name":"B"}';
+        const first = new URL(buildWorkflowImportLink('https://app.example.test', abandoned));
+        const second = new URL(buildWorkflowImportLink('https://app.example.test', opened));
+        authState.isAuthenticated = false;
+        setNav('/workflows/new', ['(app)', 'workflows', 'new'], { importJson: 'link' });
+        const stored = new Map<string, string>();
+        vi.stubGlobal('sessionStorage', {
+            getItem: (key: string) => stored.get(key) ?? null,
+            setItem: (key: string, value: string) => { stored.set(key, value); },
+            removeItem: (key: string) => { stored.delete(key); },
+        });
+        vi.stubGlobal('location', { pathname: first.pathname, search: first.search, hash: first.hash });
+        const screen = await renderGateScreen(<RootLayoutRedirectGate><></></RootLayoutRedirectGate>);
+        await screen.unmount();
+        // The person abandons that sign-in, then opens a second link while signed in.
+        const address = { pathname: second.pathname, search: second.search, hash: second.hash };
+        vi.stubGlobal('location', address);
+        vi.stubGlobal('history', { state: null, replaceState: (_state: unknown, _title: string, url: string) => {
+            const next = new URL(url, 'https://app.example.test');
+            Object.assign(address, { pathname: next.pathname, search: next.search, hash: next.hash });
+        } });
+        expect(takeWorkflowImportLink()).toBe(opened);
+        // Reloading the second link's page keeps ?importJson=link but no longer carries a Workflow.
+        expect(address.hash).toBe('');
+        expect(takeWorkflowImportLink()).toBeNull();
     });
 
     it('does not re-render its children (Stack subtree) on a pathname/segments-only change', async () => {
@@ -332,11 +391,11 @@ describe('RootLayoutRedirectGate', () => {
             <WebServerOverrideGate><RootLayoutRedirectGate><React.Fragment /></RootLayoutRedirectGate></WebServerOverrideGate>,
         );
         try {
-            await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+            await vi.waitFor(() => expect(screen.findAllByTestId('home-unreachable').length).toBeGreaterThan(0));
             expect(runtimeFetchSpy).toHaveBeenCalledWith('https://unreachable.example.test/health', expect.any(Object));
             expect(listServerProfiles().some((profile) => profile.serverUrl === 'https://unreachable.example.test')).toBe(false);
             expect(getActiveServerSnapshot().serverId).toBe(activeBefore);
-            expect(replaceSpy).toHaveBeenCalledWith('/settings/server/add?address=https%3A%2F%2Funreachable.example.test&source=url');
+            expect(replaceSpy).not.toHaveBeenCalled();
         } finally {
             await screen.unmount();
         }

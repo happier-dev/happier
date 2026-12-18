@@ -312,8 +312,8 @@ export async function readSourceRevisionOverlayBytes({ descriptor, path, sourceD
 
 /** Authored membership comes from the selection; the host supplies generated inputs. */
 export async function readSourceCaptureBuildInputs({ repoDir, component, descriptor }) {
-  const live = await readSourceComponentBuildInputs({ repoDir, component });
   const selected = descriptor?.inputsByComponent?.[component];
+  const live = await readSourceComponentBuildInputs({ repoDir, component, includeAuthoredViewerInputs: !selected });
   if (!selected) return live;
   const hostFiles = live.files.filter(path =>
     !Object.hasOwn(descriptor.tree, path) && !Object.hasOwn(descriptor.overlay, path));

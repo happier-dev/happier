@@ -18,14 +18,11 @@ import type { WorkflowBlockAction } from './WorkflowBlockActionsMenu';
 import { WorkflowBlockHeading, type WorkflowBlockNameEditor } from './WorkflowBlockHeading';
 import { WorkflowContainerBody, WorkflowContainerLane, WorkflowContainerOptionsControl } from './WorkflowContainerBody';
 import { WORKFLOW_BLOCK_KIND_GLYPH } from '@/components/workflows/presentation/workflowBlockKindGlyph';
+import { failurePolicyLabel } from '../presentation/workflowContainerSentences';
 import { WorkflowNumberField } from './WorkflowNumberField';
 import { workflowEditorStyles } from './workflowEditorStyles';
 
 type ParallelBlock = Extract<WorkflowBlock, Readonly<{ kind: 'parallel' }>>;
-
-export function failurePolicyLabel(policy: WorkflowFailurePolicy): string {
-    return policy === 'fail_stop' ? t('workflows.failurePolicy.failStop') : t('workflows.failurePolicy.collectOutcomes');
-}
 
 /**
  * When a step fails: one of two short options, so a value choice whose
@@ -83,18 +80,6 @@ export function WorkflowMaxConcurrentControl(props: Readonly<{
  */
 function formatWorkflowGroupMeta(block: ParallelBlock): string {
     const parts = [t('workflows.page.inspector.laneCount', { count: block.branches.length })];
-    if (block.maxConcurrent !== undefined && Number.isFinite(block.maxConcurrent)) {
-        parts.push(t('workflows.page.inspector.atATime', { count: block.maxConcurrent }));
-    }
-    return parts.join(' · ');
-}
-
-/** "Side by side · 2 lanes · Stop this group on failure · 3 at a time". */
-export function formatWorkflowGroupSentence(block: ParallelBlock): string {
-    const parts = [
-        t('workflows.page.inspector.lanes', { count: block.branches.length }),
-        failurePolicyLabel(block.failurePolicy),
-    ];
     if (block.maxConcurrent !== undefined && Number.isFinite(block.maxConcurrent)) {
         parts.push(t('workflows.page.inspector.atATime', { count: block.maxConcurrent }));
     }

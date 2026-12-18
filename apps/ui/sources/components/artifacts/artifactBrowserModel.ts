@@ -34,6 +34,7 @@ import { resolveApprovalHomeServerId } from '@/components/approvals/approvalHome
 import { buildBotTemplateRecipientRoute } from '@/components/sessions/bots/templates/botTemplateRecipientDestination';
 import { resolveBotTemplateArtifactReleaseSourceV2 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { artifactViewRoute } from './artifactViewRoute';
+import { resolveArtifactCodeLanguage } from './artifactCodeLanguage';
 export { artifactViewRoute } from './artifactViewRoute';
 
 /**
@@ -188,25 +189,9 @@ export function readArtifactProvenance(artifact: Pick<DecryptedArtifact, 'proven
 /** What a card previews: the body when it is loaded, else the header's excerpt; never a request. */
 export type ArtifactPreview = HappierArtifactPreview;
 
-const CODE_EXTENSIONS: Readonly<Record<string, string>> = {
-    ts: 'TypeScript', tsx: 'TypeScript', js: 'JavaScript', jsx: 'JavaScript', mjs: 'JavaScript', cjs: 'JavaScript',
-    json: 'JSON', py: 'Python', rs: 'Rust', go: 'Go', rb: 'Ruby', java: 'Java', kt: 'Kotlin', swift: 'Swift',
-    sh: 'Shell', css: 'CSS', html: 'HTML', sql: 'SQL', yaml: 'YAML', yml: 'YAML', toml: 'TOML', c: 'C', cpp: 'C++',
-};
-
-function extensionOf(name: string | null): string | null {
-    if (!name) return null;
-    const match = /\.([a-z0-9]+)$/i.exec(name);
-    return match ? match[1]!.toLowerCase() : null;
-}
-
 /** The artifact's content language for a code document (from its source path or title), else `null`. */
 export function readArtifactCodeLanguage(artifact: Pick<DecryptedArtifact, 'header' | 'title' | 'provenance'>): string | null {
-    const mime = nonEmptyString(artifact.header?.mime);
-    if (mime === 'text/markdown') return null;
-    const ext = extensionOf(readArtifactProvenance(artifact)?.path ?? null) ?? extensionOf(artifact.title);
-    if (ext && ext !== 'md' && ext !== 'markdown' && ext !== 'txt') return CODE_EXTENSIONS[ext] ?? null;
-    return null;
+    return resolveArtifactCodeLanguage({ mime: artifact.header?.mime, path: readArtifactProvenance(artifact)?.path, title: artifact.title });
 }
 
 /**

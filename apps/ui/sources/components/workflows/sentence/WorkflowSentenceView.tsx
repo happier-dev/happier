@@ -36,12 +36,12 @@ import {
 } from '../editor/workflowEditorDraftStore';
 import { WORKFLOW_BLOCK_KIND_GLYPH } from '../presentation/workflowBlockKindGlyph';
 import { formatWorkflowSummaryStepName } from '../presentation/workflowSummaryLine';
-import { formatWorkflowConditionSentence } from '../presentation/workflowConditionPresentation';
 import {
   WorkflowSentenceChip,
   WorkflowSentenceWord,
   WorkflowSentenceUnit,
 } from './WorkflowSentenceChip';
+import { projectWorkflowSentenceEndLines, projectWorkflowSentenceLines } from './workflowSentenceLines';
 import { workflowSentenceStyles } from './workflowSentenceStyles';
 import { useWorkflowSentenceWhereStatusSlot, WorkflowSentenceWhereStatus, WorkflowSentenceWhereStatusProvider } from './workflowSentenceWhereStatus';
 
@@ -316,119 +316,40 @@ function WorkflowSentenceSteps(
     },
     [blocks, draftStore, onChange, onSelectBlock, requestPromptFocus],
   );
-  // A conditional reads as its own clause (Reviews lab prauto-sentence): "if ⟨condition⟩ → ⟨then…⟩", then
-  // "otherwise → ⟨otherwise…⟩" on the next line. Only a draft with an `if` reads the whole draft for its words.
+  // Only a draft with an `if` reads the whole draft for its words (the condition sentence).
   const conditionalDraft = useWorkflowEditorSelector(props.draftStore, readConditionalDraft);
   const stepChip = useWorkflowSentenceStepChip(props);
   // A nested step is marked by the editor's one selection; the card under the sentence stays the
   // containing top-level step's own card.
   const nestedSelected = (blockId: string) => props.shownBlockId !== null && props.selectedBlockId === blockId;
-  // A branch's own steps: the first follows its lead word, the rest read "then".
-  const branch = (steps: readonly WorkflowBlock[], lead: string) =>
-    steps.map((step, index) => (
-      <WorkflowSentenceUnit
-        key={step.id}
-        word={index === 0 ? lead : t('workflows.sentence.then')}
-      >
-        {stepChip(step, nestedSelected(step.id))}
-      </WorkflowSentenceUnit>
-    ));
-  // Lab 3 (workflow-canvas-v2-1205) grammar: a loop, a lane, a Group or a step's failure handler opens
-  // indented lines for its own steps under the step that owns them.
-  const lines: SentenceLine[] = [];
-  let current: SentenceLine = { nodes: [], depth: 0 };
-  const open = (depth: number, testID?: string): SentenceLine => {
-    if (current.nodes.length > 0 || current.testID !== undefined) lines.push(current);
-    current = { nodes: [], depth, ...(testID === undefined ? {} : { testID }) };
-    return current;
-  };
-  const clauseTestID = (blockId: string, list: string) => `${props.testIDPrefix}-sentence-clause:${blockId}:${list}`;
-  /** Emits the lines of a block's own step lists; true when it emitted any. */
-  const children = (block: WorkflowBlock, depth: number): boolean => {
-    let emitted = false;
-    const list = (steps: readonly WorkflowBlock[], lead: string, testID: string) => {
-      emitted = true;
-      return seq(steps, depth + 1, lead, testID);
-    };
-    if (block.kind === 'loop') {
-      list(block.body, loopLead(block.repetition.kind), clauseTestID(block.id, 'body'));
-    } else if (block.kind === 'parallel') {
-      block.branches.forEach((lane, index) => list(
-        lane.blocks,
-        lane.name ?? t('workflows.sentence.lane', { number: index + 1 }),
-        clauseTestID(block.id, `branches.${index}`),
-      ));
-    } else if (block.kind === 'group') {
-      list(block.body, t('workflows.sentence.inside'), clauseTestID(block.id, 'body'));
-      if (block.always !== undefined && block.always.length > 0) {
-        list(block.always, t('workflows.sentence.always'), clauseTestID(block.id, 'always'));
-      }
-    } else if (block.kind === 'if') {
-      for (const step of [...block.then, ...block.otherwise]) emitted = children(step, depth) || emitted;
-    }
-    if ('onFailure' in block && block.onFailure !== undefined) {
-      const failure = list(block.onFailure.steps, t('workflows.sentence.ifItFails'), clauseTestID(block.id, 'onFailure'));
-      failure.nodes.push(
-        <WorkflowSentenceWord key="then">
-          {block.onFailure.then === 'continue'
-            ? t('workflows.sentence.thenContinue')
-            : t('workflows.sentence.thenStopRun')}
-        </WorkflowSentenceWord>,
-      );
-    }
-    return emitted;
-  };
-  function seq(steps: readonly WorkflowBlock[], depth: number, lead: string | null, testID?: string): SentenceLine {
-    const line = open(depth, testID);
-    steps.forEach((block, index) => {
-      const word = index === 0 ? lead : t('workflows.sentence.then');
-      if (block.kind === 'if' && conditionalDraft !== null) {
-        if (current.nodes.length > 0) open(depth);
-        if (index === 0 && lead !== null) {
-          current.nodes.push(<WorkflowSentenceWord key={`${block.id}:lead`}>{lead}</WorkflowSentenceWord>);
-        }
-        const shown = depth === 0 ? block.id === props.shownBlockId : props.shownBlockId !== null;
-        current.nodes.push(
-          <WorkflowSentenceUnit key={block.id} word={t('workflows.sentence.if')}>
+  const lines = projectWorkflowSentenceLines(blocks, conditionalDraft ?? props).map((line): SentenceLine => ({
+    depth: line.depth,
+    ...(line.clause === undefined ? {} : { testID: `${props.testIDPrefix}-sentence-clause:${line.clause.blockId}:${line.clause.list}` }),
+    nodes: line.parts.map((part) => {
+      if (part.kind === 'word') return <WorkflowSentenceWord key={part.key}>{part.text}</WorkflowSentenceWord>;
+      if (part.kind === 'condition') {
+        const shown = part.topLevel ? part.block.id === props.shownBlockId : props.shownBlockId !== null;
+        return (
+          <WorkflowSentenceUnit key={part.key} word={part.word}>
             <WorkflowSentenceChip
               // It selects the If's own card, so it carries the step chips' selection.
               kind="step"
               icon={WORKFLOW_BLOCK_KIND_GLYPH.if}
               title={t('workflows.editor.unnamedIf')}
-              label={formatWorkflowConditionSentence(conditionalDraft, block.when)}
-              selected={shown && ((depth === 0 && props.selectedBlockId === null) || props.selectedBlockId === block.id)}
-              onPress={() => props.onSelectStep(block.id)}
-              testID={`${props.testIDPrefix}-sentence-if:${block.id}`}
+              label={part.sentence}
+              selected={shown && ((part.topLevel && props.selectedBlockId === null) || props.selectedBlockId === part.block.id)}
+              onPress={() => props.onSelectStep(part.block.id)}
+              testID={`${props.testIDPrefix}-sentence-if:${part.block.id}`}
             />
-          </WorkflowSentenceUnit>,
-          ...branch(block.then, t('workflows.sentence.leadsTo')),
-        );
-        if (block.otherwise.length > 0) {
-          open(depth);
-          current.nodes.push(...branch(block.otherwise, t('workflows.sentence.otherwise')));
-        }
-        children(block, depth);
-        // What follows the conditional starts its own line.
-        open(depth);
-        return;
-      }
-      const chip = stepChip(block, depth === 0 ? block.id === props.shownBlockId : nestedSelected(block.id));
-      current.nodes.push(
-        word === null ? (
-          <React.Fragment key={block.id}>{chip}</React.Fragment>
-        ) : (
-          <WorkflowSentenceUnit key={block.id} word={word}>
-            {chip}
           </WorkflowSentenceUnit>
-        ),
-      );
-      // The next step reads on after its children, at its own depth.
-      if (children(block, depth)) open(depth);
-    });
-    return line;
-  }
-  seq(blocks, 0, null);
-  open(0);
+        );
+      }
+      const chip = stepChip(part.block, part.topLevel ? part.block.id === props.shownBlockId : nestedSelected(part.block.id));
+      return part.word === null
+        ? <React.Fragment key={part.key}>{chip}</React.Fragment>
+        : <WorkflowSentenceUnit key={part.key} word={part.word}>{chip}</WorkflowSentenceUnit>;
+    }),
+  }));
   const addStep = props.documentEditable ? (
     <WorkflowAddBlockMenu
       key="add-step"
@@ -495,13 +416,6 @@ function WorkflowSentenceSteps(
 
 type SentenceLine = { nodes: React.ReactNode[]; depth: number; testID?: string };
 
-const loopLead = (repetition: Extract<WorkflowBlock, { kind: 'loop' }>['repetition']['kind']): string =>
-  repetition === 'items'
-    ? t('workflows.sentence.forEachItem')
-    : repetition === 'count'
-      ? t('workflows.sentence.eachTime')
-      : t('workflows.sentence.eachRound');
-
 /** One step's chip, named as the summary line names it, with its agent's mark when it runs an agent. */
 function useWorkflowSentenceStepChip(
   props: Pick<WorkflowSentenceViewProps, 'draftStore' | 'place' | 'testIDPrefix'> &
@@ -549,20 +463,17 @@ function WorkflowSentenceEndRows(
     }>,
 ) {
   const stepChip = useWorkflowSentenceStepChip(props);
-  const row = (list: 'onRunFailure' | 'alwaysAtEnd', steps: readonly WorkflowBlock[], lead: string) =>
-    steps.length === 0 ? null : (
-      <View key={list} style={workflowSentenceStyles.line} testID={`${props.testIDPrefix}-sentence-end:${list}`}>
-        {steps.map((step, index) => (
-          <WorkflowSentenceUnit key={step.id} word={index === 0 ? lead : t('workflows.sentence.then')}>
-            {stepChip(step, props.selectedBlockId === step.id)}
-          </WorkflowSentenceUnit>
-        ))}
-      </View>
-    );
   return (
     <>
-      {row('onRunFailure', props.onRunFailure, t('workflows.sentence.ifRunFails'))}
-      {row('alwaysAtEnd', props.alwaysAtEnd, t('workflows.sentence.alwaysAtEnd'))}
+      {projectWorkflowSentenceEndLines(props).map((line) => (
+        <View key={line.list} style={workflowSentenceStyles.line} testID={`${props.testIDPrefix}-sentence-end:${line.list}`}>
+          {line.parts.map((part) => (
+            <WorkflowSentenceUnit key={part.key} word={part.word}>
+              {stepChip(part.block, props.selectedBlockId === part.block.id)}
+            </WorkflowSentenceUnit>
+          ))}
+        </View>
+      ))}
     </>
   );
 }

@@ -24,7 +24,7 @@ import {
 } from '@/app/expressions/messageReactions';
 import { deriveAccountRecipientEnvelopeReadinessFromRow } from '@/app/encryption/accountRecipientEnvelopeReadiness';
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
-import { readPublicShareGuestGrantIdInTx } from '@/app/api/routes/share/publicShareMessageAccessGrant';
+import { readPublicShareGuestGrantIdInTx, readPublicShareGuestGrantIdsInTx } from '@/app/api/routes/share/publicShareMessageAccessGrant';
 import { tryParseEncryptedDataKeyV0 } from '@/app/api/routes/share/encryptedDataKeyValidation';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { RECIPIENT_READINESS_SELECT, type RecipientReadinessRow } from '@/app/session/encryption/sessionDataKeyRecipientProjection';
@@ -163,9 +163,13 @@ export async function readGuestReviewCommentsInTx(tx: Tx, access: ReviewAccess, 
         select: reviewMessageSelect, orderBy: { seq: 'desc' }, take: page.limit + 1,
     }) : [];
     const selected = rows.slice(0, page.limit);
+    const guestHashes = selected.flatMap(row => row.publicReviewGuestHash ?? []);
+    const guestActorIds = guestHashes.length > 0 ? await readPublicShareGuestGrantIdsInTx(tx, share.id, guestHashes) : new Map<string, string>();
     const matching = selected.flatMap(row => {
         const comment = projectReviewComment(row, access.guestHash);
-        return (comment.content.t === 'plain') === (access.mode === 'plain') ? [{ ...comment, author: reviewCommentAuthor(row) }] : [];
+        const guestActorId = row.publicReviewGuestHash === null ? undefined : guestActorIds.get(row.publicReviewGuestHash);
+        return (comment.content.t === 'plain') === (access.mode === 'plain')
+            ? [{ ...comment, author: reviewCommentAuthor(row), ...(guestActorId ? { guestActorId } : {}) }] : [];
     });
     const targetIds = matching.map(comment => comment.id);
     const [accountFactsByTarget, guestFactsByTarget] = targetIds.length > 0

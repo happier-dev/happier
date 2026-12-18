@@ -222,7 +222,7 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
                     key={`${publicLink.scopeKey}:${publicLink.publication?.id ?? 'off'}:${publicLink.publication?.updatedAt ?? ''}`}
                     link={publicLink} idPrefix={context.idPrefix} kind={anonymousKind} updatePreview={updatePreview}
                     destination={cloud ? linkDestination : undefined}
-                    onConnectCloud={workPreview && suggestCloudLinks && !cloud ? connectCloud : undefined} />,
+                    onConnectCloud={workPreview && suggestCloudLinks && !cloud ? connectCloud : undefined} workVersion={workPreview ? props.revision?.bodyVersion : undefined} />,
         } } : {}),
     };
     return <>

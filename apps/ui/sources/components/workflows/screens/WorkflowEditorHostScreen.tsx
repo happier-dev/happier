@@ -151,6 +151,7 @@ import {
 } from '@/sync/domains/workflows/workflowDocumentFile';
 import { confirmWorkflowDocumentExport } from '../actions/confirmWorkflowDocumentExport';
 import { WorkflowImportReview } from '../editor/WorkflowImportReview';
+import { takeWorkflowImportLink } from '../preview/workflowImportLink';
 import { useUnsavedDraftNavigationGuard } from '@/utils/navigation/useUnsavedDraftNavigationGuard';
 import { readWorkflowAgentRevision, type WorkflowAgentRevision } from '@/sync/domains/workflows/workflowAgentRevision';
 import { useWorkflowAgentAuthoring, workflowSideChatRecord } from '../authoring/useWorkflowAgentAuthoring';
@@ -209,6 +210,8 @@ export type WorkflowEditorSource =
         exampleKey?: string;
         builtinId?: string;
         requestImport?: boolean;
+        /** With `requestImport`: the document is in this page's own address instead of a file. */
+        importFromLink?: boolean;
         /**
          * Opaque handle to an accepted definition a person chose to review as a
          * new Run after in-place recovery proved impossible. It seeds the draft
@@ -2826,8 +2829,9 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     React.useEffect(() => {
         if (props.source.kind !== 'new' || props.source.requestImport !== true || importRequestedRef.current) return;
         importRequestedRef.current = true;
-        handleImportJson();
-    }, [handleImportJson, props.source]);
+        if (props.source.importFromLink === true) openWorkflowText(async () => takeWorkflowImportLink());
+        else handleImportJson();
+    }, [handleImportJson, openWorkflowText, props.source]);
 
     const onTriggerEditSeedApplied = useEventCallback<Parameters<NonNullable<React.ComponentProps<typeof WorkflowTriggerSection>['onEditSeedApplied']>>, void>((trigger, seed) => {
         const current = snapshotRef.current;

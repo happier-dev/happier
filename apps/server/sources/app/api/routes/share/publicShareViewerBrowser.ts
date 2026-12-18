@@ -3,6 +3,7 @@
 import { disposePublicShareViewerContent, loadPublicShareViewerContent, renderPublicShareViewer, type PublicSessionOpenedMessage, type PublicShareViewerRenderOptions } from "./publicShareViewerClient";
 import { readPublicShareGuestSecret } from "./publicShareReviewClient";
 import { loadArtifactViewer } from 'happier:public-artifact-viewers';
+import { renderPublicTextHtml } from '../../../../../../ui/sources/components/artifacts/publicTextHtml';
 
 const root = document.getElementById("public-share-viewer");
 if (root) {
@@ -13,7 +14,9 @@ if (root) {
     // or malformed delivery metadata keeps active files download-only.
     const renderOptions: PublicShareViewerRenderOptions = {
         delivery: root.getAttribute('data-public-share-delivery') === 'isolated-origin' ? 'isolated-origin' : 'main-origin',
+        appUrl: root.getAttribute('data-public-share-app') ?? undefined,
         loadArtifactViewer,
+        renderText: renderPublicTextHtml,
         review: { fetch: globalThis.fetch.bind(globalThis), origin: location.origin, storage, randomBytes },
     };
     const guestSecret = (lookupId: string) => readPublicShareGuestSecret(storage, lookupId, randomBytes);

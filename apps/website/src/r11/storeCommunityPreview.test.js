@@ -49,6 +49,9 @@ describe('renderCommunityListingMarkdown', () => {
   });
 });
 
+// jsdom lays nothing out, so the browser's size observer has nothing to report.
+globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} };
+
 describe('mountCommunityPayloadPreview', () => {
   it('mounts the shared Workflow viewer from a live Community version payload', async () => {
     const payload = freezeRegistryWorkflowV1({
@@ -89,7 +92,6 @@ describe('mountCommunityPayloadPreview', () => {
 
   it('mounts the shared Design preview viewer from a live Community version payload', async () => {
     window.matchMedia ??= () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
-    globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} };
     const work = {
       v: 1,
       kind: 'design_work.v1',

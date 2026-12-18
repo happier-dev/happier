@@ -26,7 +26,8 @@ import {
   type SessionLifecycleWhen,
   type TriggerWhenValue,
 } from '@/components/workflows/triggers/sessionTriggerForm';
-import { formatTriggerSummary, lowerTriggerSentenceStart, readSessionLifecycleKind } from '@/components/workflows/triggers/formatTriggerSummary';
+import { formatTriggerSummary, readSessionLifecycleKind } from '@/components/workflows/triggers/formatTriggerSummary';
+import { lowerTriggerSentenceStart } from '@/components/workflows/triggers/lowerTriggerSentenceStart';
 import { prepareWorkflowSentenceEditorEntry } from '@/components/workflows/authoring/workflowSentenceAuthoring';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { matchesPluginEventAutomationEditSeed, type PluginEventAutomationEditSeed } from '@/sync/domains/automations/pluginEventAutomationEditSeed';

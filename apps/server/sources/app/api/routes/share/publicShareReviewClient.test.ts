@@ -175,13 +175,15 @@ describe('public share guest review client', () => {
         expect(listed.ok).toBe(true);
         if (!listed.ok) return;
         expect(listed.value.comments[0]!.reactions).toEqual([
-            { key: 'u:👍', reaction: thumbs, count: 1, mine: false, viewerToken: null },
+            { key: 'u:👍', reaction: thumbs, count: 1, mine: false, viewerToken: null,
+                people: [{ actorId: 'owner', author: 'owner', mine: false }] },
         ]);
 
         const added = await reviews.react('c1', { operation: 'add', reaction: thumbs });
         expect(added).toEqual({
             ok: true,
-            value: [{ key: 'u:👍', reaction: thumbs, count: 2, mine: true, viewerToken: guestToken }],
+            value: [{ key: 'u:👍', reaction: thumbs, count: 2, mine: true, viewerToken: guestToken,
+                people: [{ actorId: 'owner', author: 'owner', mine: false }, { actorId: 'guest-grant-1', author: 'guest', mine: true }] }],
         });
         const [putUrl, putInit] = fetch.mock.calls[1]!;
         expect(String(putUrl)).toBe('https://share.example.test/v1/public-shares/look%20up/comments/c1/reactions?consent=true');
@@ -196,7 +198,8 @@ describe('public share guest review client', () => {
         const removed = await reviews.react('c1', { operation: 'remove', equalityToken: guestToken });
         expect(removed).toEqual({
             ok: true,
-            value: [{ key: 'u:👍', reaction: thumbs, count: 1, mine: false, viewerToken: null }],
+            value: [{ key: 'u:👍', reaction: thumbs, count: 1, mine: false, viewerToken: null,
+                people: [{ actorId: 'owner', author: 'owner', mine: false }] }],
         });
         const removeBody = JSON.parse(String(fetch.mock.calls[2]![1]?.body));
         expect(removeBody).toEqual({ operation: 'remove', equalityToken: guestToken });

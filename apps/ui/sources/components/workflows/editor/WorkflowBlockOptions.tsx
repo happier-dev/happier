@@ -57,9 +57,10 @@ import { findWorkflowActionSpec } from '@/components/workflows/presentation/work
 import { formatWorkflowConditionSentence } from '../presentation/workflowConditionPresentation';
 import { WorkflowConditionEditor } from './WorkflowConditionEditor';
 import { formatWorkflowContinuitySummary, useWorkflowContinuedSessionLabel, WorkflowContinuityControls } from './WorkflowContinuityControls';
-import { formatWorkflowGroupSentence, WorkflowGroupOptions } from './WorkflowGroupEditor';
+import { WorkflowGroupOptions } from './WorkflowGroupEditor';
 import type { WorkflowInspectorProps } from './WorkflowInspector';
-import { formatWorkflowLoopSentence, WorkflowLoopOptions } from './WorkflowLoopEditor';
+import { formatWorkflowGroupSentence, formatWorkflowLoopSentence } from '../presentation/workflowContainerSentences';
+import { WorkflowLoopOptions } from './WorkflowLoopEditor';
 import { formatWorkflowResultSummary, formatWorkflowStepReplySummary, WorkflowFieldPair, WorkflowKindCardLabelTrack } from './WorkflowStepDataEditor';
 import {
     WORKFLOW_SESSION_FIELD_IDS_BESIDE_ENGINE,

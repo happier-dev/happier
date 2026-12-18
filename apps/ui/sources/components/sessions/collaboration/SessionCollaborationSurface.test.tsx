@@ -6,6 +6,7 @@ import { createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/
 import { createCollaborationSessionRecord, createSessionCollaborationHttpBoundary } from '@/dev/testkit/harness/sessionCollaborationNetworkBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { ModalChromeHost } from '@/dev/testkit/harness/modalChromeHost';
 import { teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { SessionSharingCompatibilityRoute } from '@/app/(app)/session/[id]/sharing';
 import { resolveTeamSignInDestination } from '@/components/teams/entry/teamSignInHome';
@@ -22,6 +23,7 @@ import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessi
 import { SessionCollaborationSurface } from './SessionCollaborationSurface';
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { publishSessionCollaborationIntent, resetSessionCollaborationIntentsForTests } from './sessionCollaborationIntent';
+import type { CustomModalInjectedProps } from '@/modal/types';
 import { t } from '@/text';
 
 const publicationModal = vi.hoisted(() => ({
@@ -390,7 +392,19 @@ describe('SessionCollaborationSurface', () => {
         expect(screen.getTextContent()).toContain(t('session.collaboration.pane.linkGrants'));
 
         await screen.pressByTestIdAsync('session-public-link-turn-off');
-        await vi.waitFor(() => expect(publicationModal.confirm).toHaveBeenCalled());
+        // Removal asks in the native Action review; nothing is removed before the person approves it there.
+        type Review = Readonly<{
+            component: React.ComponentType<CustomModalInjectedProps>; props: Record<string, unknown>; chrome?: { testID?: string };
+        }>;
+        const readReview = () => publicationModal.show.mock.calls.map(([config]) => config as Review)
+            .find(config => config.chrome?.testID === 'actions.confirmation-review.modal');
+        await vi.waitFor(() => expect(readReview()).toBeDefined());
+        const { component: Review, props } = readReview()!;
+        const review = await renderScreen(<ModalChromeHost>
+            {setChrome => <Review {...props} onClose={() => {}} setChrome={setChrome} />}
+        </ModalChromeHost>);
+        expect(writes).toEqual([]);
+        await review.pressByTestIdAsync('actions.confirmation-review.decision-approve');
         await vi.waitFor(() => expect(writes).toEqual(['delete']));
         await vi.waitFor(() => expect(screen.findByTestId('session-public-link-create')).not.toBeNull());
     });

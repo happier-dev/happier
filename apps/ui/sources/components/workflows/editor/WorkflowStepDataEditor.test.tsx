@@ -13,7 +13,7 @@ import { formatWorkflowValueReference } from '../presentation/workflowValuePrese
 import { WorkflowBindingRow, WorkflowStepDataEditor, WorkflowValueReferenceEditor } from './WorkflowStepDataEditor';
 import { formatWorkflowConditionSentence } from '../presentation/workflowConditionPresentation';
 import { WorkflowConditionEditor } from './WorkflowConditionEditor';
-import { formatWorkflowLoopSentence } from './WorkflowLoopEditor';
+import { formatWorkflowLoopSentence } from '../presentation/workflowContainerSentences';
 import { getBuiltinWorkflowCatalogV1 } from '@happier-dev/protocol/workflows/builtins/catalog';
 import { buildWorkflowEditorDraftFromDefinition } from '@/sync/domains/workflows/workflowAuthoring';
 

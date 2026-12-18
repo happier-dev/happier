@@ -41,6 +41,63 @@ it("marks replies from another guest as unverified while preserving owner attrib
   }
 });
 
+it("lists who reacted by the names people signed with, and lets only the guest's own reaction go", async () => {
+  // jsdom draws no top layer; the platform dialog is the only piece stood in for here.
+  HTMLDialogElement.prototype.showModal = function (this: HTMLDialogElement) { this.setAttribute("open", ""); };
+  HTMLDialogElement.prototype.close = function (this: HTMLDialogElement) { this.dispatchEvent(new Event("close")); };
+  const review = { commentMode: "open" as const, commentVisibility: "everyone" as const, sealedDiscussionKey: null, email: { mode: "hidden" as const } };
+  const pill = (emoji: string, people: PublicShareGuestComment["reactions"][number]["people"]) => ({
+    key: `u:${emoji}`, reaction: { kind: "unicode" as const, emoji }, count: people.length,
+    mine: people.some(person => person.mine), viewerToken: people.some(person => person.mine) ? "my-token" : null, people,
+  });
+  const comment = (id: string, name: string, extra: Partial<PublicShareGuestComment>): PublicShareGuestComment => ({
+    id, replyTo: null, mine: false, createdAt: 1, opened: { name, text: name, pin: null }, reactions: [], ...extra,
+  });
+  const react = vi.fn<PublicShareReviewClient["react"]>(async () => ({ ok: true, value: [] }));
+  const client: PublicShareReviewClient = {
+    readable: true, react,
+    list: async () => ({ ok: true, value: { review, nextBeforeSeq: null, comments: [
+      comment("root", "Jules Roche", { mine: true, author: "guest", guestActorId: "me", reactions: [
+        pill("❤️", [{ actorId: "owner", author: "owner", mine: false }, { actorId: "ben", author: "guest", mine: false }]),
+        pill("🎉", [{ actorId: "quiet", author: "guest", mine: false }, { actorId: "me", author: "guest", mine: true }]),
+        // Two signed-in people share one anonymous identity and still read as two.
+        pill("👀", [{ actorId: "account", author: "account", mine: false }, { actorId: "account", author: "account", mine: false }]),
+      ] }),
+      comment("ben-note", "Ben Li", { author: "guest", guestActorId: "ben" }),
+      comment("owner-reply", "Mika", { author: "owner", replyTo: "root" }),
+    ] } }),
+    post: async () => ({ ok: false, failure: "invalid" }), edit: async () => ({ ok: false, failure: "invalid" }), remove: async () => ({ ok: false, failure: "invalid" }),
+  };
+  const panel = document.createElement("aside");
+  document.body.append(panel);
+  const controller = new AbortController();
+  try {
+    mountPublicShareReviewPanel(panel, { client, review, encrypted: false, storage: null, signal: controller.signal });
+    const people = () => [...panel.querySelectorAll("button")].find(button => button.textContent === "Reactions");
+    await vi.waitFor(() => expect(people()).toBeDefined());
+    people()!.click();
+    const names = () => [...panel.querySelectorAll<HTMLElement>("[data-reactor]:not([hidden]) b")].map(node => node.textContent);
+    expect(names()).toEqual(["You", "Mika", "Ben Li", "Guest", "Signed-in person", "Signed-in person"]);
+    panel.querySelectorAll<HTMLElement>("[role=tab]")[2]!.click();
+    expect(names()).toEqual(["You", "Guest"]);
+    const removable = panel.querySelectorAll<HTMLElement>("[data-reactor-glyphs] button");
+    expect(removable).toHaveLength(1);
+    removable[0]!.click();
+    expect(react).toHaveBeenCalledWith("root", { operation: "remove", equalityToken: "my-token" });
+    expect(panel.querySelector("dialog")).toBeNull();
+
+    // Quick reactions stay behind React until the guest asks for them.
+    expect(panel.querySelector("[data-reaction-add]")).toBeNull();
+    await vi.waitFor(() => expect(panel.querySelector("[data-reaction-pill]")).toBeNull());
+    panel.querySelector<HTMLElement>("[data-comment-react=root]")!.click();
+    panel.querySelector<HTMLElement>("[data-reaction-add='🚀']")!.click();
+    expect(react).toHaveBeenLastCalledWith("root", { operation: "add", reaction: { kind: "unicode", emoji: "🚀" } });
+  } finally {
+    controller.abort();
+    panel.remove();
+  }
+});
+
 async function forceGcAndSettle(): Promise<void> {
   for (let i = 0; i < 4; i += 1) {
     global.gc?.();

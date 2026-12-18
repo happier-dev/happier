@@ -21,18 +21,17 @@ import {
     type WorkflowItemExecutionMode,
     type WorkflowMaxIterationsV1,
     type WorkflowRepetition,
-    workflowInputToFieldHint,
 } from '@happier-dev/protocol/workflows/workflowV1';
 
 import type { WorkflowBlockAction } from './WorkflowBlockActionsMenu';
 import { WorkflowBlockConditionContext, WorkflowBlockHeading, type WorkflowBlockNameEditor } from './WorkflowBlockHeading';
-import { formatWorkflowConditionSentence, resolveWorkflowConditionProse } from '../presentation/workflowConditionPresentation';
+import { resolveWorkflowConditionProse } from '../presentation/workflowConditionPresentation';
+import { failurePolicyLabel, formatWorkflowLoopSentence, formatWorkflowRoundLimit } from '../presentation/workflowContainerSentences';
 import { WorkflowConditionEditor } from './WorkflowConditionEditor';
 import { WorkflowContainerBody, WorkflowContainerLane, WorkflowContainerOptionsControl, WorkflowSpineSegment } from './WorkflowContainerBody';
-import { failurePolicyLabel, WorkflowFailurePolicyControl, WorkflowMaxConcurrentControl } from './WorkflowGroupEditor';
+import { WorkflowFailurePolicyControl, WorkflowMaxConcurrentControl } from './WorkflowGroupEditor';
 import { WORKFLOW_BLOCK_KIND_GLYPH } from '@/components/workflows/presentation/workflowBlockKindGlyph';
 import { WorkflowNumberField } from './WorkflowNumberField';
-import { formatWorkflowFieldLabel, formatWorkflowValueReference } from '../presentation/workflowValuePresentation';
 import { WorkflowReferenceSentence, WorkflowValueReferenceEditor } from './WorkflowStepDataEditor';
 import { useWorkflowDocumentGridStyles, workflowEditorStyles } from './workflowEditorStyles';
 import { resolveWorkflowUnnamedHeading, workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
@@ -99,51 +98,6 @@ export function repetitionForMode(
                 },
             };
     }
-}
-
-/**
- * The loop read as one sentence on the rail: "Repeat 3 times", "For each item
- * in ← Plan result · 3 at a time", "Repeat until ← … is Yes", "Repeat until a
- * step says stop".
- */
-export function formatWorkflowLoopSentence(draft: WorkflowEditorDraft, block: LoopBlock): string {
-    const repetition = block.repetition;
-    switch (repetition.kind) {
-        case 'count': {
-            const count = repetition.count;
-            return t('workflows.page.inspector.repeatTimes', {
-                count: count.kind === 'literal' && typeof count.value === 'number'
-                    ? count.value
-                    : formatWorkflowValueReference(draft, count),
-            });
-        }
-        case 'items': {
-            const parts = [t('workflows.page.inspector.forEachIn', { source: formatWorkflowValueReference(draft, repetition.items) })];
-            if (repetition.execution === 'parallel' && repetition.maxConcurrent !== undefined && Number.isFinite(repetition.maxConcurrent)) {
-                parts.push(t('workflows.page.inspector.atATime', { count: repetition.maxConcurrent }));
-            }
-            return parts.join(' · ');
-        }
-        case 'until':
-            return t('workflows.page.inspector.repeatUntil', { condition: formatWorkflowConditionSentence(draft, repetition.stopWhen) });
-        case 'evaluate':
-            return t('workflows.page.inspector.repeatUntilDecided');
-    }
-}
-
-/**
- * The round guard as a reader says it: a number, or the run input that supplies it, read by its
- * default when it has one ("At most 4 rounds") and otherwise by its title. A cleared field says
- * nothing while the validator asks for a number.
- */
-function formatWorkflowRoundLimit(draft: WorkflowEditorDraft, maxIterations: WorkflowMaxIterationsV1): string | null {
-    if (typeof maxIterations !== 'number') {
-        const input = draft.inputs.find((candidate) => candidate.name === maxIterations.name);
-        if (typeof input?.default === 'number' && Number.isFinite(input.default)) return t('workflows.loop.atMostRounds', { count: input.default });
-        const name = input === undefined ? maxIterations.name : formatWorkflowFieldLabel(input.name, workflowInputToFieldHint(input).title);
-        return t('workflows.loop.atMostRoundsInput', { name });
-    }
-    return Number.isFinite(maxIterations) ? t('workflows.loop.atMostRounds', { count: maxIterations }) : null;
 }
 
 /**

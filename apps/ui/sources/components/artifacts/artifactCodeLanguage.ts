@@ -1,0 +1,23 @@
+const CODE_EXTENSIONS: Readonly<Record<string, string>> = {
+    ts: 'TypeScript', tsx: 'TypeScript', js: 'JavaScript', jsx: 'JavaScript', mjs: 'JavaScript', cjs: 'JavaScript',
+    json: 'JSON', py: 'Python', rs: 'Rust', go: 'Go', rb: 'Ruby', java: 'Java', kt: 'Kotlin', swift: 'Swift',
+    sh: 'Shell', css: 'CSS', html: 'HTML', sql: 'SQL', yaml: 'YAML', yml: 'YAML', toml: 'TOML', c: 'C', cpp: 'C++',
+};
+
+function extensionOf(name: string | null | undefined): string | null {
+    if (!name) return null;
+    const match = /\.([a-z0-9]+)$/i.exec(name);
+    return match ? match[1]!.toLowerCase() : null;
+}
+
+/** The language a text document is written in, from its source path or its title; `null` when it is prose. */
+export function resolveArtifactCodeLanguage(document: Readonly<{ mime: unknown; path?: string | null; title: string | null | undefined }>): string | null {
+    if (document.mime === 'text/markdown') return null;
+    const ext = extensionOf(document.path) ?? extensionOf(document.title);
+    return ext ? CODE_EXTENSIONS[ext] ?? null : null;
+}
+
+/** A code document reads as one fenced block, prose as it is written. */
+export function artifactDocumentMarkdown(body: string, language: string | null): string {
+    return language && body.length > 0 ? `\`\`\`${language.toLowerCase()}\n${body}\n\`\`\`` : body;
+}

@@ -7,7 +7,6 @@
   },
   "files": ["sources/storage/types.ts"],
   "include": [
-    "../ui/sources/components/workflows/flow/WorkflowReadOnlyViewer.ts",
     "sources/app/api/routes/share/publicArtifactViewers.d.ts",
     "sources/app/api/routes/share/publicShareViewerBrowser.ts",
     "sources/app/api/routes/share/publicShareViewerClient.test.ts"

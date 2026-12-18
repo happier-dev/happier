@@ -17,7 +17,8 @@ import { HappyError } from '@/utils/errors/errors';
 import { SessionAccessApiError } from '@/sync/api/session/sessionAccessApi';
 import { presentSessionAccessFailure } from '@/components/sessions/access/presentSessionAccessFailure';
 import type { createDesignCloudPreviewPublicLink } from '@/sync/api/accountDirectory/designCloudPreviewPublicLink';
-import type { DesignPreviewPhotoDeliveryV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { WORKFLOW_DEFINITION_ARTIFACT_KIND_V1, type DesignPreviewPhotoDeliveryV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { readPublicLinkEnvironmentNames } from '../publicLinkEnvironment';
 import { readArtifactPublicNetworkResource, type ArtifactPublicNetworkOpenedV1 } from './artifactPublicNetworkPreparation';
 import { hasSamePublicLinkNetworkPolicy } from '../PublicLinkNetworkConfirmation';
 
@@ -28,14 +29,16 @@ function isPublicLinkGone(error: unknown): boolean {
     return code === 'public_share_not_found' || code === 'public_share_unavailable';
 }
 
+/** What a Work link's frozen preview shows: when it was frozen and, for an Account Work, which Work version. */
+export type DocumentPublicLinkFrozen = Readonly<{ at: number; version?: number }>;
 type State = Readonly<{ publication: StoredContentPublicShareV1 | null; loaded: boolean; loading: boolean; error: boolean; failure?: unknown;
-    unsplashPhotoDelivery?: DesignPreviewPhotoDeliveryV1 }>;
+    unsplashPhotoDelivery?: DesignPreviewPhotoDeliveryV1; frozen?: DocumentPublicLinkFrozen }>;
 const EMPTY_STATE: State = { publication: null, loaded: false, loading: false, error: false };
 
 /** Work links point at the owner's frozen previews. Other Artifacts serve as their own subject. */
 export type DocumentPublicLinkSubject = Readonly<{
     key?: string;
-    list(isCurrent: () => boolean): Promise<readonly string[]>;
+    list(isCurrent: () => boolean): Promise<readonly Readonly<{ artifactId: string; frozen?: DocumentPublicLinkFrozen }>[]>;
     prepare(request: (actionId: 'artifact.get', input: unknown) => Promise<unknown | null>, isCurrent: () => boolean,
         unsplashPhotoDelivery: DesignPreviewPhotoDeliveryV1): Promise<string | null>;
 }>;
@@ -77,6 +80,8 @@ export function useDocumentPublicLinkController(input: Readonly<{
     // The link this sheet showed was found turned off or replaced elsewhere; it outlives the row's remount and ends with a new link.
     const [gone, setGone] = React.useState(false);
     const [networkPolicy, setNetworkPolicy] = React.useState<ReturnType<typeof readArtifactPublicNetworkPolicyV1> | null>(null);
+    const [environmentNames, setEnvironmentNames] = React.useState<readonly string[]>([]);
+    const workflow = artifactId !== null && input.kind === WORKFLOW_DEFINITION_ARTIFACT_KIND_V1;
     const visual = artifactId !== null && (input.kind === 'html' || input.kind === 'widget-definition.v1');
     const [execute] = React.useState(() => createFrontDoorActionExecute(undefined, {
         onPublicLinkIssued: (value) => { if (mounted.current && permitted.current) issued.current = value; },
@@ -113,7 +118,8 @@ export function useDocumentPublicLinkController(input: Readonly<{
         setGone(false);
     }, [scopeKey]);
 
-    const apply = React.useCallback((value: StoredContentPublicShareV1 | null, unsplashPhotoDelivery?: DesignPreviewPhotoDeliveryV1 | null) => {
+    const apply = React.useCallback((value: StoredContentPublicShareV1 | null, unsplashPhotoDelivery?: DesignPreviewPhotoDeliveryV1 | null,
+        frozen?: DocumentPublicLinkFrozen | null) => {
         if (!isReadCurrent()) return;
         const previous = publication.current;
         if (!value || issued.current?.shareId !== value.id
@@ -121,9 +127,12 @@ export function useDocumentPublicLinkController(input: Readonly<{
             issued.current = null;
         }
         publication.current = value;
-        setState(state => ({ publication: value, loaded: true, loading: false, error: false,
-            unsplashPhotoDelivery: unsplashPhotoDelivery === undefined && value?.id === state.publication?.id
-                ? state.unsplashPhotoDelivery : unsplashPhotoDelivery ?? undefined }));
+        setState(state => {
+            const same = value?.id === state.publication?.id;
+            return { publication: value, loaded: true, loading: false, error: false,
+                unsplashPhotoDelivery: unsplashPhotoDelivery === undefined && same ? state.unsplashPhotoDelivery : unsplashPhotoDelivery ?? undefined,
+                frozen: frozen === undefined && same ? state.frozen : frozen ?? undefined };
+        });
     }, [isReadCurrent]);
 
     const refreshRef = React.useRef<() => Promise<void>>(async () => {});
@@ -160,8 +169,8 @@ export function useDocumentPublicLinkController(input: Readonly<{
         try {
             const current = () => isReadCurrent() && reading === revision.current;
             async function readPublication() {
-                const candidates = subject ? await subject.list(current) : artifactId ? [artifactId] : [];
-                for (const candidate of candidates) {
+                const candidates = subject ? await subject.list(current) : artifactId ? [{ artifactId }] : [];
+                for (const { artifactId: candidate, frozen } of candidates) {
                     if (!current()) return undefined;
                     const value = await request('artifact.public_link.list', {
                         artifactId: candidate, ...(audience === 'signed_in' ? { audience } : {}),
@@ -170,13 +179,17 @@ export function useDocumentPublicLinkController(input: Readonly<{
                     if (value === null || !current()) return undefined;
                     const response = ArtifactActionOutputSchemasV1['artifact.public_link.list'].parse(value);
                     const active = response.publicShares.find(row => row.subject.kind === 'artifact' && row.subject.id === candidate);
-                    if (active) return { active, unsplashPhotoDelivery: response.unsplashPhotoDelivery };
+                    if (!active) continue;
+                    // The served copy states its own facts. A Cloud link reports only Cloud's copy, which a refused
+                    // update leaves behind the Home preview; an unstamped Home copy falls back to the Home list.
+                    const served = !subject ? undefined : cloudHosted ? response.frozen : response.frozen ?? frozen;
+                    return { active, unsplashPhotoDelivery: response.unsplashPhotoDelivery, frozen: served };
                 }
                 return null;
             }
             const [publicationRead, content] = await Promise.all([
                 readPublication(),
-                visual ? request('artifact.get', { artifactId }, { readOnly: true }) : Promise.resolve(null),
+                visual || workflow ? request('artifact.get', { artifactId }, { readOnly: true }) : Promise.resolve(null),
             ]);
             if (!current() || publicationRead === undefined) return;
             if (visual) {
@@ -186,12 +199,16 @@ export function useDocumentPublicLinkController(input: Readonly<{
                 if (!isReadCurrent() || reading !== revision.current) return;
                 setNetworkPolicy(resource.policy);
             }
+            if (workflow) {
+                const opened = ArtifactActionOutputSchemasV1['artifact.get'].parse(content).artifact;
+                setEnvironmentNames(opened ? readPublicLinkEnvironmentNames(opened) : []);
+            }
             if (publicationRead) targetArtifact.current = { id: publicationRead.active.subject.id };
-            apply(publicationRead?.active ?? null, publicationRead?.unsplashPhotoDelivery ?? null);
+            apply(publicationRead?.active ?? null, publicationRead?.unsplashPhotoDelivery ?? null, publicationRead?.frozen ?? null);
         } catch (failure) {
             if (isReadCurrent() && reading === revision.current) setState(previous => ({ ...previous, loading: false, error: true, failure }));
         }
-    }, [apply, artifactId, audience, cloudDestination, enabled, isReadCurrent, request, subject, visual, openNetworkResource]);
+    }, [apply, artifactId, audience, cloudDestination, cloudHosted, enabled, isReadCurrent, request, subject, visual, workflow, openNetworkResource]);
     refreshRef.current = reload;
     React.useEffect(() => { void reload(); }, [reload]);
 
@@ -226,7 +243,9 @@ export function useDocumentPublicLinkController(input: Readonly<{
         }
         const settings = { ...(options.expiresInDays ? { expiresAt: Date.now() + options.expiresInDays * 24 * 60 * 60 * 1000 } : {}),
             ...(options.maxUses ? { maxUses: options.maxUses } : {}), isConsentRequired: options.isConsentRequired,
-            ...(options.networkOff && !subject ? { networkOff: true } : {}) };
+            ...(options.networkOff && !subject ? { networkOff: true } : {}),
+            ...(options.commentMode ? { commentMode: options.commentMode } : {}),
+            ...(options.commentVisibility ? { commentVisibility: options.commentVisibility } : {}) };
         const value = await request('artifact.public_link.create', audience === 'signed_in'
             ? { artifactId: target, audience } : { artifactId: target, ...settings, ...(cloudDestination ? { cloudDestination } : {}) },
         { confirmed: true });
@@ -236,6 +255,8 @@ export function useDocumentPublicLinkController(input: Readonly<{
         publication.current = null;
         setGone(false);
         apply(publicShare, unsplashPhotoDelivery);
+        // The preview this link froze was published just now; its owner says which version it holds.
+        if (subject) void refreshRef.current();
         return publicShare;
     }, [apply, artifactId, audience, cloudDestination, isCurrent, request, subject, visual, openNetworkResource, networkPolicy, state.unsplashPhotoDelivery]);
     const remove = React.useCallback(async () => {
@@ -319,11 +340,14 @@ export function useDocumentPublicLinkController(input: Readonly<{
         }
         return { code: failure.errorCode, message: presentation.reason, retryable: !isPublicLinkGone(error), diagnosticDetail };
     }, [cloudHosted]);
-    const recordPhotoDelivery = (shareId: string, unsplashPhotoDelivery: DesignPreviewPhotoDeliveryV1) => {
-        if (isReadCurrent()) setState(state => state.publication?.id === shareId ? { ...state, unsplashPhotoDelivery } : state);
+    /** A preview update succeeded: keep the chosen photos, and for a Work link read the facts of the copy now served. */
+    const recordPreviewUpdate = (shareId: string, unsplashPhotoDelivery: DesignPreviewPhotoDeliveryV1) => {
+        if (!isReadCurrent()) return;
+        setState(state => state.publication?.id === shareId ? { ...state, unsplashPhotoDelivery } : state);
+        if (subject) void reload();
     };
-    return { ...state, publicationGone: gone && isCurrent(), issue: state.error ? presentFailure(state.failure) : null, presentFailure, networkPolicy, scopeKey, configurationScope: scope, shareUrl: canManage && issued.current?.shareId === state.publication?.id ? issued.current?.url ?? null : null,
-        canChoosePhotoDelivery: subject !== undefined, recordPhotoDelivery,
+    return { ...state, publicationGone: gone && isCurrent(), issue: state.error ? presentFailure(state.failure) : null, presentFailure, networkPolicy, environmentNames, scopeKey, configurationScope: scope, shareUrl: canManage && issued.current?.shareId === state.publication?.id ? issued.current?.url ?? null : null,
+        canChoosePhotoDelivery: subject !== undefined, recordPreviewUpdate,
         cloudHosted, uploadPreview,
         readOnly: !canManage, pendingApproval: approval.approvalPending, reload, create, remove, updateComments, listAccessLog,
         openPendingApproval: () => { if (approval.approvalId) router.push(`/inbox/approvals/${encodeURIComponent(approval.approvalId)}?serverId=${encodeURIComponent(scope.serverId)}`); } };

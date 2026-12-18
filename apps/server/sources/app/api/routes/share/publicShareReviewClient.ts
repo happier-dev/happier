@@ -37,7 +37,11 @@ export type PublicShareGuestCommentReaction = Readonly<{
     count: number;
     mine: boolean;
     viewerToken: string | null;
+    /** Who reacted, in the order they did. */
+    people: readonly PublicShareGuestReactor[];
 }>;
+/** Only guests carry an identity of their own; the server sends other people as their role. */
+export type PublicShareGuestReactor = Readonly<{ actorId: string; author: 'guest' | 'owner' | 'account'; mine: boolean }>;
 export type PublicShareGuestReactionChange = Readonly<
     | { operation: 'add'; reaction: MessageReactionV1 }
     | { operation: 'remove'; equalityToken: string }
@@ -46,6 +50,8 @@ type GuestReviewCommentWire = ReturnType<typeof PublicShareReviewGuestCommentsV1
 export type PublicShareGuestComment = Readonly<{
     id: string; replyTo: string | null; mine: boolean; createdAt: number;
     author?: GuestReviewCommentWire['author'];
+    /** The guest's reaction identity, which names their reactions elsewhere in the panel. */
+    guestActorId?: string;
     /** Null when this device cannot open the comment (wrong key or a damaged body). */
     opened: Readonly<{ name: string; text: string; pin: PublicShareReviewPin | null }> | null;
     reactions: readonly PublicShareGuestCommentReaction[];
@@ -117,7 +123,7 @@ export function createPublicShareReviewClient(input: Readonly<{
 
     async function openReactions(messageId: string, rows: GuestReviewCommentWire['reactions']): Promise<readonly PublicShareGuestCommentReaction[]> {
         if (!rows || rows.length === 0) return [];
-        const groups = new Map<string, { reaction: MessageReactionV1; count: number; mine: boolean; viewerToken: string | null }>();
+        const groups = new Map<string, { reaction: MessageReactionV1; count: number; mine: boolean; viewerToken: string | null; people: PublicShareGuestReactor[] }>();
         for (const row of rows) {
             if (row.targetKind !== 'discussion_message' || row.targetId !== messageId) continue;
             let raw: unknown = null;
@@ -142,9 +148,11 @@ export function createPublicShareReviewClient(input: Readonly<{
             }
             const viewerToken = row.author === 'guest' && row.mine ? row.equalityToken : null;
             const k = reactionKey(parsed.data);
+            const person = { actorId: row.actorId, author: row.author, mine: row.mine };
             const existing = groups.get(k);
             if (existing) {
                 existing.count += 1;
+                existing.people.push(person);
                 if (viewerToken) { existing.mine = true; existing.viewerToken = viewerToken; }
             } else {
                 groups.set(k, {
@@ -152,6 +160,7 @@ export function createPublicShareReviewClient(input: Readonly<{
                     count: 1,
                     mine: row.mine,
                     viewerToken,
+                    people: [person],
                 });
             }
         }
@@ -174,6 +183,7 @@ export function createPublicShareReviewClient(input: Readonly<{
             id: row.id, replyTo: row.replyTo ?? null, mine: row.mine, createdAt: row.createdAt,
             // Mutation results and older viewers' server responses omit author. Only guests start threads or post as this visitor.
             author: row.author ?? (row.mine || row.replyTo === undefined ? 'guest' : undefined),
+            ...(row.guestActorId ? { guestActorId: row.guestActorId } : {}),
             opened: display && text ? { name: display.name, text, pin: display.pin ?? null } : null,
             reactions: await openReactions(row.id, row.reactions),
         };
