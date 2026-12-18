@@ -3206,9 +3206,11 @@ export function useMachineFields<const Specs extends readonly AnyMachineFieldSpe
     let previous: MachineFieldsTuple<Specs> = emptyValues;
     return (): MachineFieldsTuple<Specs> => {
       const state = store.getState();
-      const next = stableSpecs.map((spec) =>
-        readMachineField(state, normalizedMachineId, spec.section, spec.field, serverId),
-      );
+      const next = stableSpecs.map((spec) => (
+        spec.section === 'metadata'
+          ? readMachineField(state, normalizedMachineId, 'metadata', spec.field, serverId)
+          : readMachineField(state, normalizedMachineId, 'daemonState', spec.field, serverId)
+      ));
       if (next.length === previous.length && next.every((value, index) => Object.is(value, previous[index]))) {
         return previous;
       }
