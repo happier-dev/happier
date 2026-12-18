@@ -37,9 +37,11 @@ const apk = [
     canRunOnMac: (env) => Boolean(env.JAVA_HOME && (env.ANDROID_HOME || env.ANDROID_SDK_ROOT)) },
   { id: 'mobile:publish-apk', placement: 'linux-release-shared', trusted: true, needsReleaseNotes: true, deps: ['mobile:build-apk'] },
 ];
-const native = ['android', 'ios'].map((platform) => ({
-  id: `mobile:build-${platform}`, platform, placement: `mobile-${platform}`, trusted: true, deps: [],
-}));
+const ios = {
+  id: 'mobile:build-ios', platform: 'ios', placement: 'mobile-ios', trusted: true, deps: [],
+  canRunOnMac: () => true,
+};
+const native = [{ id: 'mobile:build-android', platform: 'android', placement: 'mobile-android', trusted: true, deps: [] }, ios];
 const submit = native.map(({ platform, id }) => ({
   id: `mobile:submit-${platform}`, platform, placement: 'linux-release-shared', trusted: true,
   withholdSharedSigningSecrets: true, deps: [id],
@@ -82,7 +84,7 @@ const desktopPromote = {
 const uiReleaseNodes = [...ota, ...apk, ...native, ...submit, testflight, appStore, devIos,
   ...desktopBuilds, ...desktopFinalizers, desktopValidation, desktopPublish, desktopPromote];
 
-function selectUiReleaseNodes(admitted) {
+function selectUiReleaseNodes(admitted, localIos) {
   const dev = admitted.environment === 'dev';
   const devUi = dev && (admitted.deployTargets ?? []).includes('ui');
   const action = admitted.dispatch?.uiExpoAction ?? admitted.uiExpoAction ?? (devUi ? 'full' : 'none');
@@ -90,10 +92,9 @@ function selectUiReleaseNodes(admitted) {
   const completed = admitted.uiCompleted ?? {};
   const buildsNative = selectsMobileNative(action);
   const submits = selectsMobileSubmit(action);
-  return new Set([
+  const selected = [
     ...(!completed.ota && ['ota', 'full'].includes(action) ? ota : []),
     ...(!completed.apk && buildsNative ? apk : []),
-    ...(dev && buildsNative && !completed.nativeIos ? [devIos] : []),
     ...(!dev && buildsNative ? native.filter(({ platform }) =>
       !completed[platform === 'ios' ? 'nativeIos' : 'nativeAndroid']) : []),
     ...(!dev && submits ? submit.filter(({ platform }) =>
@@ -102,7 +103,9 @@ function selectUiReleaseNodes(admitted) {
     ...(!completed.desktop && desktopMode !== 'none' ? [...desktopBuilds, ...desktopFinalizers] : []),
     ...(!completed.desktop && desktopMode === 'build_and_publish'
       ? [...(!dev ? [desktopValidation] : []), desktopPublish, desktopPromote] : []),
-  ].map(({ id }) => id));
+  ].map(({ id }) => id);
+  if (dev && buildsNative && !completed.nativeIos) selected.push(...(localIos ? devIosNodeIds(submits) : [devIos.id]));
+  return new Set(selected);
 }
 
 export const RELEASE_PRODUCT_MANIFESTS = Object.freeze({
@@ -257,14 +260,16 @@ export function resolveReleaseGraphProducts(admitted, resumeNodeIds = admitted.r
   return { channel, dev, products, npmProducts, resumedVersions, rollingComplete, serverDeployRequested };
 }
 
-export function planGraph(admitted, { dryRun = false, resumeNodeIds, requestedNodeIds } = {}) {
+export function planGraph(admitted, { dryRun = false, resumeNodeIds, requestedNodeIds, host } = {}) {
   const { channel, dev, products, npmProducts, resumedVersions, rollingComplete, serverDeployRequested } = resolveReleaseGraphProducts(admitted, resumeNodeIds);
   const plansNpm = Object.values(npmProducts).some(Boolean) && !enabled(admitted.resumeNpmComplete);
   const needsLauncher = (products.cli && !resumedVersions.cli) || (products.stack && !resumedVersions.stack)
     || (plansNpm && (npmProducts.cli || npmProducts.stack));
   const resumedIds = resumeNodeIds && new Set(resumeNodeIds);
   if (requestedNodeIds && !resumedIds) throw new Error('[release] --nodes requires a saved operation to resume');
-  const uiIds = selectUiReleaseNodes(admitted);
+  const localIos = dev && host && canRunReleaseNodeInPlace(ios, host);
+  const localDevIosNodes = localIos ? new Set(devIosNodeIds(true)) : new Set();
+  const uiIds = selectUiReleaseNodes(admitted, localIos);
   const facts = admitted.bumpPlan ?? {};
   const serverDeploy = serverDeployRequested && !enabled(facts.resume_deploy_server_complete);
   const uiDeploy = !dev && (products['ui-web'] || enabled(facts.resume_deploy_ui_web_requested))
@@ -332,7 +337,7 @@ export function planGraph(admitted, { dryRun = false, resumeNodeIds, requestedNo
       ...node.deps.filter((id) => node.id !== docker.id || (id === validate.id
         ? resumedIds ? admitted.resumeDockerProducts?.includes('cli') : buildDevBox
         : resumedIds ? admitted.resumeDockerProducts?.includes('server') : buildRelay)),
-      ...(publishesBeforeIssueAdvance(node) ? [snapshot.id] : []),
+      ...(publishesBeforeIssueAdvance(node) || (localIos && node.id === ios.id) ? [snapshot.id] : []),
       ...(needsUiAssets(node) ? [uiAssetPublish.id] : []),
       ...(smokeConsumers.includes(node) ? [sourceBinarySmoke.id] : []),
       ...(node.id === main.id ? [...deploymentNodes.map(({ id }) => id), uiAssetPublish.id, ...uiReleaseNodes.filter((entry) => !entry.nonBlocking || entry.requiredDispatch).map(({ id }) => id)] : []),
@@ -340,7 +345,7 @@ export function planGraph(admitted, { dryRun = false, resumeNodeIds, requestedNo
     ]
       .filter((id) => selectedIds.has(id) && (node.id !== npm.id || id === snapshot.id || (id === windows.id
         ? npmProducts.cli || npmProducts.stack : npmProducts[id.split(':')[0]]))),
-    ...(dev && node.id.startsWith('desktop:') ? { nonBlocking: true, bestEffort: true } : {}),
+    ...(dev && (node.id.startsWith('desktop:') || localDevIosNodes.has(node.id)) ? { nonBlocking: true, bestEffort: true } : {}),
     ...(node.platform && node.id.startsWith('mobile:build-') && selectedIds.has(`mobile:submit-${node.platform}`)
       ? { storeSubmit: true } : {}),
     ...(node.id === devIos.id ? { devIosSubmit: selectsMobileSubmit(admitted.uiExpoAction

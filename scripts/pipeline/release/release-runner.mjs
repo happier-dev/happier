@@ -12,12 +12,13 @@ export async function runRelease({
   env = process.env, dryRun = false, resume, admittedNodeIds, requestedNodeIds, inspectCandidate,
 }) {
   const request = await admit();
-  const nodes = planGraph(request, { dryRun, resumeNodeIds: resume?.nodeIds ?? admittedNodeIds, requestedNodeIds });
+  const host = { mode, platform, env };
+  const nodes = planGraph(request, { dryRun, resumeNodeIds: resume?.nodeIds ?? admittedNodeIds, requestedNodeIds, host });
   const pending = new Map(nodes.filter((node) => node.selectedForResume !== false).map((node) => [node.id, node]));
   const completed = new Map(Object.entries(resume?.completed ?? {}));
   const verifySource = request.verifySource;
   const localNodeIds = new Set([...pending.values()]
-    .filter((node) => canRunReleaseNodeInPlace(node, { mode, platform, env })).map(({ id }) => id));
+    .filter((node) => canRunReleaseNodeInPlace(node, host)).map(({ id }) => id));
   const hasHostedBuild = verifySource && [...pending.values()].some((node) =>
     canBuildBeforeSourceValidation(node) && !completed.has(node.id) && !localNodeIds.has(node.id));
   let admitted = nodes.length ? await prepare(request, nodes, { hasHostedBuild }) : request;

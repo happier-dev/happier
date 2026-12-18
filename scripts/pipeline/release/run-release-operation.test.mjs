@@ -852,6 +852,17 @@ else writeFileSync(join(process.argv.at(-1), 'ci-summary.json'), JSON.stringify(
     const output = job.steps.find(({ uses }) => uses === './.github/actions/cache-android-native-inputs').with.digest;
     assert.equal(evaluate(output ?? '${{ undefined }}', inputs, {}, {}, steps), digest);
   });
+  await t.test('hosted TestFlight admits the Mac-submitted IPA identity without an artifact run', async () => {
+    const storeBuild = { easBuildId: '', buildNumber: '79', appVersion: '1.2.3' };
+    const inputs = projectHostedReleaseNodeInputs([RELEASE_NODES.find(({ id }) => id === 'mobile:testflight')], {
+      repository, environment: 'dev', profile: 'integrated', sourceSha: sha, controlSha: sha,
+      ciRunId: '21', operationId: 'rel_local_ipa_fixture', versions: { mobile: '1.2.3' },
+    }, (id) => id === 'mobile:submit-ios' ? { sourceSha: sha, storeBuild } : { sourceSha: sha, artifact: 'local.ipa' });
+    await admitPlacement(inputs);
+    const transfer = JSON.parse(await readFile(output, 'utf8'));
+    assert.deepEqual(transfer.upstream, {});
+    assert.deepEqual(transfer.localIosBuild, storeBuild);
+  });
   await t.test('Docker dispatch and ingress carry only the selected binary version', async () => {
     const admitted = {
       repository, environment: 'production', profile: 'hotfix', sourceSha: sha, controlSha: sha,

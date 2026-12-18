@@ -503,10 +503,11 @@ unrelated labels and never comments or closes issues.
 
 ### Release scheduling and dependency caches
 
-The dev iOS build and submit run in a separate release graph through the
-hosted iOS and shared Linux placements. The coordinator records the child run
-URL and releases the dev channel without waiting for iOS. The TestFlight
-follow-up uses the original IPA build number and app version.
+The hosted dev coordinator delegates iOS build and submit to a child release
+and records its run URL. The Mac coordinator builds iOS and submits the IPA
+in the parent operation when submission is selected. Other dev products can
+complete while iOS is running. On both hosts, TestFlight runs independently
+using the original IPA build number and app version.
 
 Dev desktop delivery is optional. Its graph surfaces show failures and identify
 the affected runs. The coordinator waits for desktop phases that started, and
@@ -559,13 +560,17 @@ run:
 node scripts/pipeline/run.mjs release --run local --channel dev --source-sha <sha> --ci-run-id <id>
 ```
 
-To build the Android APK on the release Mac, export `JAVA_HOME` for JDK 17
-and `ANDROID_HOME` or `ANDROID_SDK_ROOT` for the installed Android SDK and NDK
-in the release process environment. The build uses the release Keychain
-bundle's `EXPO_TOKEN`, the existing EAS signing credentials, and the operator's
-`gh` login for fingerprint reads. If either
-toolchain setting is missing, the runner dispatches the APK build to GitHub.
-An APK build already dispatched before a resume stays on its original runner.
+Selected dev iOS builds use the release Mac's Xcode, Fastlane and
+CocoaPods. The build uses the release Keychain bundle's `EXPO_TOKEN` and
+the existing EAS signing credentials. iOS submission also uses the bundle's
+App Store Connect API key. TestFlight stays on GitHub with
+the submitted build identity.
+
+To build Android APKs on the release Mac, export `JAVA_HOME` for JDK 17
+and `ANDROID_HOME` or `ANDROID_SDK_ROOT` for the installed Android SDK and NDK.
+The runner dispatches APK builds to GitHub when either toolchain setting
+is missing. A build already dispatched before a resume stays on its original
+runner.
 
 Local production and hotfix execution takes a hmaint-approved intent.
 A release started on the Mac can publish Docker images and the

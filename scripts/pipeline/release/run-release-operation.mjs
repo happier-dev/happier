@@ -23,6 +23,7 @@ import { readHostedReleaseOperationStatus, readHostedReleaseResume, resolveRelea
 import { resolvePublishedCandidate } from './verify-release-candidate-identity.mjs';
 
 import { nativeBuildCacheDigest } from '../expo/native-build-cache-inputs.mjs';
+import { parseTestflightBuildRequest } from '../expo/testflight-build-request.mjs';
 import { hostedReleaseIdentityFromEnvironment, prepareHostedRelease } from './prepare-hosted-release.mjs';
 export { hostedReleaseRequestFromEnvironment } from './prepare-hosted-release.mjs';
 
@@ -243,6 +244,11 @@ export function projectHostedReleaseNodeInputs(group, request, out) {
   const deps = Object.fromEntries(artifacts.filter((id) => !ids.includes(id) && !RELEASE_NODES.find((node) => node.id === id)?.workflow)
     .flatMap((id) => out(id)?.hostedRun ? [[id, out(id).hostedRun.id]] : []));
   const placement = group[0].placement;
+  // The local dev submit already uploaded the IPA. TestFlight needs only its build identity.
+  const iosSubmit = request.environment === 'dev' && ids.includes('mobile:testflight') ? out('mobile:submit-ios') : undefined;
+  const localIosBuild = iosSubmit && !iosSubmit.hostedRun
+    ? iosSubmit.skipped ? { skipped: true } : iosSubmit.storeBuild
+    : undefined;
   const npmProducts = group[0].id === 'npm:publish' ? npmProductsForNode(group[0]) : undefined;
   return {
     placement, channel: request.environment, validation_profile: request.profile,
@@ -252,7 +258,7 @@ export function projectHostedReleaseNodeInputs(group, request, out) {
     nodes: JSON.stringify({ ids: ids.join(','), versions: Object.fromEntries([...new Set([
       ...nodeProducts(group), ...(npmProducts ?? []), ...Object.keys(deps).map((id) => id.split(':')[0]).filter((product) => Object.hasOwn(RELEASE_PRODUCT_MANIFESTS, product)),
     ])].map((product) => [product, releaseNodeVersion(request, `${product}:publish`)])),
-      sourceBranch: request.sourceBranch, deps,
+      sourceBranch: request.sourceBranch, deps, localIosBuild,
       npmProducts,
       desktopCliVersion: ids.includes('desktop:validate') ? out('cli:validate')?.version : undefined,
       devIosSubmit: group.find(({ id }) => id === 'mobile:dev-ios')?.devIosSubmit,
@@ -642,6 +648,10 @@ export async function admitHostedNodes(input, { repoRoot, output }) {
   }
   const dependencies = new Set(selected.flatMap((node) => node.deps));
   const upstream = Object.fromEntries(Object.entries(context.deps).filter(([id, runId]) => dependencies.has(id) && Number.isSafeInteger(runId) && runId > 0));
+  const localIosBuild = input.environment === 'dev' && selectedIds.includes('mobile:testflight')
+    && context.localIosBuild !== undefined && !Object.keys(upstream).length
+    ? parseTestflightBuildRequest(context.localIosBuild)
+    : undefined;
   const publishesDocker = selected.some(({ id }) => id === 'docker:publish');
   const dockerProducts = publishesDocker ? Object.keys(versions) : [];
   if (publishesDocker && (dockerProducts.length === 0
@@ -668,7 +678,7 @@ export async function admitHostedNodes(input, { repoRoot, output }) {
     storeSubmit: selected.filter(({ id }) => context.storeSubmit?.includes(id)).map(({ id }) => id),
     workflowRef: process.env.GITHUB_REF_NAME,
   }, repoRoot, products, versions);
-  const transfer = { ...resolved, ci: undefined, context: undefined, nodes: selectedIds, upstream };
+  const transfer = { ...resolved, ci: undefined, context: undefined, nodes: selectedIds, upstream, localIosBuild };
   await writeFile(output, JSON.stringify(transfer));
   if (admitted.ciWaiver && process.env.GITHUB_STEP_SUMMARY) {
     await appendFile(process.env.GITHUB_STEP_SUMMARY, `- Exact-SHA CI evidence: **WAIVED**\n- Reason: ${admitted.ciWaiver.reason}\n`);
