@@ -4,6 +4,7 @@ import { installHostResourceWatchSocket } from './resourceWatchSocket.testFixtur
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { ExternalActionRequestEnvelopeV1Schema, projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { createDeploymentReadControllerV1 } from '@happier-dev/deployments';
 import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import type { DeploymentEnvironmentHealthAggregateV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
@@ -186,10 +187,15 @@ it.each([
     if (recovery === 'steady-detail') Object.defineProperty(AbortSignal, 'any', { configurable: true, value: undefined });
     const publishDetail = vi.fn();
     const firstRow = rows[0]!;
-    const detail = { ...createDeploymentEnvironmentDetailV1({ environment: firstRow.environment }),
-        runtimeTargetLink: firstRow.runtimeTargetLink, builtInUrls: null, memberVersions: {}, secretRevisions: [] };
-    const stop = recovery === 'steady-detail'
-        ? transport.observeEnvironmentHealth!(scope, detail, publishDetail, { signal: abort.signal })
+    let currentDetail = createDeploymentEnvironmentDetailV1({ environment: firstRow.environment,
+        targetLinks: [{ targetLink: firstRow.runtimeTargetLink }] });
+    const controller = createDeploymentReadControllerV1({ scope, transport: { ...transport,
+        readEnvironment: async () => ({ ok: true, value: currentDetail }),
+    } });
+    const detailLease = recovery === 'steady-detail'
+        ? controller.acquireEnvironment(firstRow.environment.id, { mounted: true, visible: true, focused: true }, { health: true })
+        : null;
+    const stop = detailLease ? detailLease.subscribe(publishDetail)
         : transport.observeEnvironmentCollectionHealth!(scope, rows, () => {}, { signal: abort.signal });
     try {
         await vi.waitFor(() => expect(requests).toContain(open));
@@ -205,7 +211,16 @@ it.each([
             refuseParkedWatch?.();
         }
         const openCount = requests.length;
-        if (recovery === 'steady-detail') {
+        if (detailLease) {
+            await vi.waitFor(() => expect(detailLease.getSnapshot().value?.healthFeed?.status).toBe('ready'));
+            const protection = currentDetail.environment.protection === 'production' ? 'nonProduction' : 'production';
+            currentDetail = { ...currentDetail, environment: { ...currentDetail.environment, protection,
+                revision: currentDetail.environment.revision + 1 } };
+            await detailLease.refresh();
+            expect(detailLease.getSnapshot().value?.environment.protection).toBe(protection);
+            await vi.waitFor(() => expect(detailLease.getSnapshot().value?.healthFeed?.status).toBe('ready'));
+            expect(requests.filter(method => method === open)).toHaveLength(1);
+            expect(requests.filter(method => method === read)).toHaveLength(1);
             const published = publishDetail.mock.calls.length;
             const authorized = admissions.length;
             const homeRequests = homes.requestsFor('/v1/machines/read-batch').length;
@@ -258,6 +273,8 @@ it.each([
     } finally {
         abort.abort();
         stop();
+        detailLease?.release();
+        controller.retire();
         measureBindings.mockRestore();
         socket.mockRestore();
         if (recovery === 'steady-detail') {

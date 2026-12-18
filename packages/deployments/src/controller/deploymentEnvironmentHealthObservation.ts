@@ -24,10 +24,30 @@ export function deploymentEnvironmentHealthBasisV1(detail: DeploymentEnvironment
 
 export function stopDeploymentEnvironmentHealthObservationV1(entry: Entry): void {
     const observation = entry.healthObservation;
-    if (!observation) return;
     entry.healthObservation = undefined;
-    observation.abort.abort();
-    observation.stop?.();
+    releaseObservation(observation);
+}
+
+function releaseObservation(observation: DeploymentEnvironmentHealthObservationV1 | undefined): void {
+    observation?.abort.abort();
+    observation?.stop?.();
+}
+
+function replaceObservation(entry: Entry, basis: string, subscribe: (signal: AbortSignal) => () => void): void {
+    const previous = entry.healthObservation;
+    const current: DeploymentEnvironmentHealthObservationV1 = { basis, abort: new AbortController() };
+    entry.healthObservation = current;
+    try {
+        // The new projection may borrow the same Resource. Acquire it before releasing the last old borrower.
+        const stop = subscribe(current.abort.signal);
+        if (current.abort.signal.aborted) stop();
+        else current.stop = stop;
+    } catch (error) {
+        if (entry.healthObservation === current) stopDeploymentEnvironmentHealthObservationV1(entry);
+        throw error;
+    } finally {
+        releaseObservation(previous);
+    }
 }
 
 /** The controller's existing projection and demand entries own this subscription. */
@@ -35,22 +55,20 @@ export function reconcileDeploymentEnvironmentHealthObservationV1(entry: Entry, 
     scope: DeploymentReadScopeV1, transport: DeploymentReadTransportV1,
     onHealth?: Parameters<NonNullable<DeploymentReadTransportV1['observeEnvironmentCollectionHealth']>>[2]): void {
     const detail = entry.projection.getSnapshot().value as DeploymentEnvironmentReadDetailV1 | null;
-    if (!enabled || !detail || !transport.observeEnvironmentHealth) {
+    const observe = transport.observeEnvironmentHealth;
+    if (!enabled || !detail || !observe) {
         stopDeploymentEnvironmentHealthObservationV1(entry);
         return;
     }
     const basis = deploymentEnvironmentHealthBasisV1(detail);
     if (entry.healthObservation?.basis === basis) return;
-    stopDeploymentEnvironmentHealthObservationV1(entry);
-    const observation: DeploymentEnvironmentHealthObservationV1 = { basis, abort: new AbortController() };
-    entry.healthObservation = observation;
-    observation.stop = transport.observeEnvironmentHealth(scope, detail, (healthFeed, healthAggregate) => {
-        if (observation.abort.signal.aborted) return;
+    replaceObservation(entry, basis, signal => observe(scope, detail, (healthFeed, healthAggregate) => {
+        if (entry.healthObservation?.abort.signal !== signal) return;
         const snapshot = entry.projection.getSnapshot();
         if (snapshot.value) entry.projection.publish({ ...snapshot,
             value: { ...snapshot.value as DeploymentEnvironmentReadDetailV1, healthFeed, healthAggregate } });
         onHealth?.(detail.environment.id, healthAggregate, healthFeed.leadingCause);
-    }, { signal: observation.abort.signal });
+    }, { signal }));
 }
 
 /** The same controller demand owns Domain facts; Home metadata never waits for a Machine. */
@@ -58,7 +76,8 @@ export function reconcileDeploymentDomainHealthObservationV1(entry: Entry, enabl
     scope: DeploymentReadScopeV1, environmentId: string, transport: DeploymentReadTransportV1,
     environmentDetail?: DeploymentEnvironmentReadDetailV1 | null): void {
     const page = entry.projection.getSnapshot().value as DeploymentDomainReadPageV1 | null;
-    if (!enabled || !page?.items.length || !transport.observeDomainHealth || environmentDetail === null) {
+    const observe = transport.observeDomainHealth;
+    if (!enabled || !page?.items.length || !observe || environmentDetail === null) {
         stopDeploymentEnvironmentHealthObservationV1(entry);
         return;
     }
@@ -68,13 +87,10 @@ export function reconcileDeploymentDomainHealthObservationV1(entry: Entry, enabl
         page.items.map(({ domain }) => [domain.id, domain.revision, domain.targetLinkId]),
     ]);
     if (entry.healthObservation?.basis === basis) return;
-    stopDeploymentEnvironmentHealthObservationV1(entry);
-    const observation: DeploymentEnvironmentHealthObservationV1 = { basis, abort: new AbortController() };
-    entry.healthObservation = observation;
-    observation.stop = transport.observeDomainHealth(scope, environmentId, page.items, items => {
-        if (observation.abort.signal.aborted) return;
+    replaceObservation(entry, basis, signal => observe(scope, environmentId, page.items, items => {
+        if (entry.healthObservation?.abort.signal !== signal) return;
         const snapshot = entry.projection.getSnapshot();
         if (snapshot.value) entry.projection.publish({ ...snapshot,
             value: { ...snapshot.value as DeploymentDomainReadPageV1, items } });
-    }, { signal: observation.abort.signal, ...(environmentDetail ? { environmentDetail } : {}) });
+    }, { signal, ...(environmentDetail ? { environmentDetail } : {}) }));
 }
