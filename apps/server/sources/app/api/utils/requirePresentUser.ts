@@ -1,6 +1,5 @@
 import { z } from "zod/mini";
-import { db } from "@/storage/db";
-import type { Tx } from "@/storage/inTx";
+import { hasFullMachineCustody, readRequestMachineDriveReach, type MachineDrivePolicy } from "@/app/machines/machineDriveReach";
 import { hasVerifiedMachineBinding } from "@/app/auth/accountSignIns";
 import { PRESENT_USER_REQUIRED_ERROR } from "./apiTokenRouteAdmission";
 
@@ -69,7 +68,6 @@ export async function requireNonMachinePresentUserSignIn(
 }
 
 type PairingSignInFacts = AuthenticatedRouteRequest & Readonly<{
-    userId: string;
     authAuthority?: unknown;
     authSignInId?: string;
     authTerminalCredential?: unknown;
@@ -78,29 +76,21 @@ type PairingSignInFacts = AuthenticatedRouteRequest & Readonly<{
 
 /** Device approval requires current, interactive Account authority. A Full Machine
  * has Account custody, while a Restricted Machine has only installation custody. */
-export async function isPairingPresentUserSignIn(
-    reader: Pick<Tx, "machine">,
+export function isPairingPresentUserSignIn(
     request: PairingSignInFacts,
     machineId: string | null | undefined,
-): Promise<boolean> {
+    machineDriveReach: MachineDrivePolicy | undefined,
+): boolean {
     if (!isPresentUserAuthTokenKind(request.authTokenKind) || request.authAuthority !== "present_user"
         || request.authTokenLegacy !== false || !request.authSignInId || request.authTerminalCredential !== undefined) return false;
     if (machineId === null) return request.authTokenKind === "account";
-    if (machineId === undefined) return false;
-    const full = await reader.machine.findFirst({
-        where: {
-            id: machineId, accountId: request.userId, signInId: request.authSignInId,
-            accessClass: "full", revokedAt: null, replacedByMachineId: null,
-        },
-        select: { id: true },
-    });
-    return full !== null;
+    return machineId !== undefined && hasFullMachineCustody(machineDriveReach);
 }
 
 export async function requirePairingPresentUserSignIn(
     request: PairingSignInFacts & Readonly<{ authMachineId?: string | null }>,
     reply: AuthenticatedRouteReply,
 ): Promise<unknown> {
-    if (await isPairingPresentUserSignIn(db, request, request.authMachineId)) return undefined;
+    if (isPairingPresentUserSignIn(request, request.authMachineId, readRequestMachineDriveReach(request))) return undefined;
     return reply.code(403).send({ error: PRESENT_USER_REQUIRED_ERROR });
 }

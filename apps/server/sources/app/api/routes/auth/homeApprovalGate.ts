@@ -228,7 +228,7 @@ export function registerHomeLoginApprovalRoutes(app: Fastify): void {
             const approver = await auth.isSignedCredentialCurrent(tx, {
                 accountId: request.userId, tokenEpoch: request.authTokenEpoch, signInId: request.authSignInId,
             });
-            if (!await isPairingPresentUserSignIn(tx, request, approver?.signIn?.machineId)) {
+            if (!isPairingPresentUserSignIn(request, approver?.signIn?.machineId, approver?.signIn?.machineDriveReach)) {
                 return 'present_user_required' as const;
             }
             const account = await tx.account.findUnique({ where: { id: request.userId }, select: { status: true } });

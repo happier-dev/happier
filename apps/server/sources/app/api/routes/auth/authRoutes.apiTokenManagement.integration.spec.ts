@@ -70,6 +70,16 @@ function bearer(token: string): Readonly<{ authorization: string }> {
     return { authorization: `Bearer ${token}` };
 }
 
+async function createFullMachineTerminal(accountId: string): Promise<string> {
+    const signIn = await db.accountSignIn.create({ data: { accountId, kind: "terminal" } });
+    await db.machine.create({ data: {
+        id: randomUUID(), accountId, signInId: signIn.id, accessClass: "full", metadata: "{}",
+    } });
+    return auth.createToken(accountId, undefined, {
+        kind: "terminal", authority: "account_automation", signIn: { existing: signIn.id },
+    });
+}
+
 describe("authRoutes (API-token management) (integration)", () => {
     let harness: LightSqliteHarness;
 
@@ -661,13 +671,15 @@ describe("authRoutes (API-token management) (integration)", () => {
         const tokenLabel = await prepareE2eeAccountApiTokenLabel(account.id, tokenId, "Encrypted SDK");
         await app.ready();
         try {
-            const { id: signInId } = await db.accountSignIn.create({ data: { accountId: account.id, kind: 'terminal' } });
-            const machineTerminal = await auth.createToken(account.id, undefined, {
-                signIn: { existing: signInId }, kind: 'terminal', authority: 'account_automation',
+            const machineSignIn = await db.accountSignIn.create({ data: { accountId: account.id, kind: 'account' } });
+            const machineAccount = await auth.createToken(account.id, undefined, {
+                signIn: { existing: machineSignIn.id }, kind: 'account', authority: 'present_user',
             });
-            await db.machine.create({ data: { id: randomUUID(), accountId: account.id, signInId, metadata: 'test' } });
+            await db.machine.create({ data: {
+                id: randomUUID(), accountId: account.id, signInId: machineSignIn.id, metadata: 'test',
+            } });
             const refused = await app.inject({ method: 'POST', url: ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1,
-                headers: bearer(machineTerminal), payload: { tokenId, label: tokenLabel, encryption: { access: encryptionAccess } } });
+                headers: bearer(machineAccount), payload: { tokenId, label: tokenLabel, encryption: { access: encryptionAccess } } });
             expect(refused.statusCode).toBe(403);
             expect(refused.json()).toEqual({ error: 'present_user_required' });
             const create = () => app.inject({
@@ -816,8 +828,8 @@ describe("authRoutes (API-token management) (integration)", () => {
         await app.ready();
         try {
             const label = await prepareE2eeAccountApiTokenLabel(accountId, tokenId, "Explicit SDK content access");
-            const mint = (encryptionAccess: typeof access, grant?: unknown) => app.inject({
-                method: "POST", url: ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, headers: bearer(signed), payload: {
+            const mint = (encryptionAccess: typeof access, grant?: unknown, credential = signed) => app.inject({
+                method: "POST", url: ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, headers: bearer(credential), payload: {
                     tokenId, label, ...(grant ? { grant } : {}), encryption: { access: encryptionAccess },
                 },
             });
@@ -832,9 +844,17 @@ describe("authRoutes (API-token management) (integration)", () => {
                 .toEqual({ error: "credential_scope_denied" });
             expect((await mint({ ...access, accountXWingPublicKey: encodeBase64(new Uint8Array(recipient.publicKey.length), "base64url") })).json())
                 .toEqual({ error: "api_token_encryption_not_ready" });
-            const created = await mint(access);
-            expect(created.statusCode, created.body).toBe(200);
-            const { token } = AccountApiTokensCreateActionOutputV1Schema.parse(created.json());
+            const terminal = await createFullMachineTerminal(accountId);
+            const refusedScope = await mint(access, {
+                ...API_TOKEN_FULL_GRANT_V1, targets: { sessions: ["scoped-session"], machines: [] },
+            }, terminal);
+            const created = await mint(access, undefined, terminal);
+            expect.soft(refusedScope.statusCode).toBe(403);
+            expect.soft(refusedScope.json()).toEqual({ error: "credential_scope_denied" });
+            expect(created.statusCode).toBe(200);
+            const { token, apiToken } = AccountApiTokensCreateActionOutputV1Schema.parse(created.json());
+            expect(apiToken).toMatchObject({ tokenId, hasEncryptionAccess: true });
+            expect(await auth.verifyToken(token)).toMatchObject({ userId: accountId, authTokenKind: "api_token" });
             const read = () => app.inject({ method: "POST", url: ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1, headers: bearer(token), payload: {} });
             expect(await openApiTokenEncryptionAccessV2({ context, wrappingSecret, encryptionAccess: (await read()).json().encryptionAccess }))
                 .toEqual({ contentPrivateKey: legacyContent.secretKey, contentRoot });
@@ -906,16 +926,23 @@ describe("authRoutes (API-token management) (integration)", () => {
         await app.ready();
 
         try {
+            const terminalToken = await createFullMachineTerminal(account.id);
             const requestedTokenId = randomUUID();
-            const created = await app.inject({
-                method: "POST",
-                url: ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1,
-                headers: bearer(signedToken),
-                payload: { tokenId: requestedTokenId, label: await preparePlainAccountApiTokenLabel(account.id, "CI deploy"), expiresAt: "2030-08-22T12:00:00.000Z" },
+            const payload = {
+                tokenId: requestedTokenId, label: await preparePlainAccountApiTokenLabel(account.id, "CI deploy"),
+                expiresAt: "2030-08-22T12:00:00.000Z",
+            };
+            const create = (headers?: Readonly<{ authorization: string }>) => app.inject({
+                method: "POST", url: ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, headers, payload,
             });
-
+            expect((await create()).statusCode).toBe(401);
+            expect(await auth.listApiTokens(account.id)).toEqual([]);
+            const created = await create(bearer(terminalToken));
             expect(created.statusCode).toBe(200);
-            const createdBody = created.json();
+            const createdBody = AccountApiTokensCreateActionOutputV1Schema.parse(created.json());
+            const duplicate = await create(bearer(terminalToken));
+            expect(duplicate.statusCode).toBe(409);
+            expect(duplicate.json()).toEqual({ error: "api_token_id_conflict" });
             expect(createdBody).toEqual({
                 token: expect.stringMatching(/^hap_v1_[0-9a-f-]{36}_[A-Za-z0-9_-]{43}$/u),
                 apiToken: {
@@ -942,6 +969,8 @@ describe("authRoutes (API-token management) (integration)", () => {
             });
             expect(signedList.statusCode).toBe(200);
             expect(signedList.json()).toEqual({ tokens: [createdBody.apiToken] });
+            // Verifying the bearer stamps lastUsedAt, so check it after the exact list projection.
+            expect(await auth.verifyToken(createdBody.token)).toMatchObject({ userId: account.id, authTokenKind: "api_token" });
             expect(signedList.body).not.toContain(createdBody.token);
             const parsedBearer = parseAccountApiTokenBearerV1(createdBody.token);
             expect(parsedBearer).not.toBeNull();
@@ -979,7 +1008,6 @@ describe("authRoutes (API-token management) (integration)", () => {
                 expect(response.json()).toEqual({ error: "present_user_required" });
             }
 
-            const terminalToken = await auth.createToken(account.id, { session: "api-token-management-terminal" }, { signIn: { none: "readiness" }, kind: "terminal", authority: "account_automation" });
             const terminalList = await app.inject({
                 method: "POST",
                 url: ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1,

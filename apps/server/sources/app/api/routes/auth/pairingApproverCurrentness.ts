@@ -3,7 +3,7 @@ import { isPairingPresentUserSignIn } from '@/app/api/utils/requirePresentUser';
 import { acquireAccountSessionOwnerMetadataFenceInTx, AccountSessionOwnerMetadataFenceAccountNotFoundError } from '@/app/encryption/accountSessionOwnerMetadataFence';
 import type { Tx } from '@/storage/inTx';
 
-export async function admitPairingApproverInTx(tx: Tx, request: Parameters<typeof isPairingPresentUserSignIn>[1] & Readonly<{
+export async function admitPairingApproverInTx(tx: Tx, request: Parameters<typeof isPairingPresentUserSignIn>[0] & Readonly<{
     userId: string;
     authTokenEpoch?: number;
     authSignInId?: string;
@@ -20,7 +20,7 @@ export async function admitPairingApproverInTx(tx: Tx, request: Parameters<typeo
         signInId: request.authSignInId, legacySignIn: request.authLegacySignIn,
     });
     if (!current) return "invalid_token";
-    return await isPairingPresentUserSignIn(tx, request, current.signIn?.machineId)
+    return isPairingPresentUserSignIn(request, current.signIn?.machineId, current.signIn?.machineDriveReach)
         ? "admitted"
         : "present_user_required";
 }

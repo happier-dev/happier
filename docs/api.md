@@ -915,12 +915,14 @@ extended while server introspection is unavailable.
 
 The direct Account-server routes behind Settings and daemon verification are:
 
-- `POST /v1/auth/api-tokens/create` — requires `present_user` and returns the
-  plaintext bearer once with its non-secret summary; accepts optional `grant`
-  and `embedConfig`. Its strict optional
-  `encryption` arm lets a trusted current device supply one token-bound wrapped
-  Account content key in the same atomic insert; a partial arm is rejected and
-  never falls back to bearer-only creation.
+- `POST /v1/auth/api-tokens/create` returns the bearer once with its non-secret
+  summary. In 0.3 development, this route accepts the current unbound Account app
+  sign-in and the direct ordinary terminal sign-in. A terminal bound to a Machine
+  requires current Full custody on its own Account. The CLI's ordinary Action
+  approval is decided before its effect calls Home. The route accepts optional
+  `grant` and `embedConfig`. The strict optional `encryption` input supplies one
+  token-bound wrapped Account content key in the same atomic insert. Home refuses
+  incomplete encryption input, and v2 requires direct execution.
 - `POST /v1/auth/api-tokens/list` — returns non-secret summaries through the
   signed Account credential path, including the required
   `hasEncryptionAccess` fact, grant, embed configuration and `activeChildCount`.

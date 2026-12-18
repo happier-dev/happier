@@ -6836,10 +6836,13 @@ without an installation key requires re-pairing.
   requires an interactive sign-in with present-user authority. A sign-in bound to
   a current Full Machine can approve. A Restricted Machine receives the typed
   `present_user_required` refusal, as do calls made with automation authority.
-- Account Security changes such as recovery-key rotation, password changes,
-  encryption migration and API-token issuance require a current unbound Account
-  app sign-in with present-user authority. Home returns `present_user_required`
-  for Machine-bound, terminal, legacy and automation credentials on these writes.
+- Account Security changes such as recovery-key rotation, password changes and
+  encryption migration require a current unbound Account app sign-in with
+  present-user authority. Home returns `present_user_required` for Machine-bound,
+  terminal, legacy and automation credentials on those writes. In 0.3
+  development, direct API-token creation also accepts an ordinary recorded
+  terminal sign-in. A Machine-bound terminal needs current Full custody on the
+  authenticated Account. The v2 content-key wrapper requires direct execution.
   PQ enrollment preparation (`prepare_pq_enrollment`), PQ enrollment (`enroll_pq`),
   and Account-scoped reseal completion (`reseal/complete`) instead accept any
   person-class credential (CLI and daemon included), because the incumbent-key

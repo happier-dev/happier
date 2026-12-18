@@ -8,8 +8,14 @@ import { authRoutes } from './authRoutes';
 import { enableAuthentication } from '../../utils/enableAuthentication';
 import { createAppCloseTracker } from '../../testkit/appLifecycle';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { initializeServerIdentityCache } from '@/app/serverIdentity/serverIdentity';
 import { buildHomeLoginApprovalDecisionHttpPathV1, HOME_LOGIN_APPROVALS_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountDirectory';
+import {
+    ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1,
+    ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1,
+    AccountApiTokensCreateActionOutputV1Schema,
+} from '@happier-dev/protocol/auth/accountApiTokens';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import type { MachineAccessClassV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { machinesRoutes } from '../machines/machinesRoutes';
@@ -105,6 +111,67 @@ describe('unbound app authority for Machine and Account key operations', () => {
                 expect.soft(result.statusCode, `${label} ${route.url}: ${result.body}`).toBe(appStatus);
             }
         }
+    });
+
+    it('uses the joined Full custody for Home pairing and token creation and keeps revoke scoped to the requester', async () => {
+        const app = createTestApp();
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const installedAccount = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const installedToken = await auth.createApiToken({
+            accountId: installedAccount.id, tokenId: randomUUID(),
+            label: await preparePlainAccountApiTokenLabel(installedAccount.id, 'Installed Account token'),
+        });
+        const terminal = await auth.createToken(account.id, undefined, {
+            signIn: 'new', kind: 'terminal', authority: 'account_automation',
+        });
+        const signInId = (await auth.verifyToken(terminal))?.signIn?.id;
+        if (!signInId) throw new Error('Expected the signed terminal sign-in');
+        const machine = await db.machine.create({ data: {
+            id: randomUUID(), accountId: account.id, signInId, accessClass: 'restricted', metadata: 'test',
+            driveReach: { kind: 'own_machine' },
+        } });
+        const headers = { authorization: `Bearer ${terminal}` };
+        const pairing = () => app.inject({ method: 'GET', url: HOME_LOGIN_APPROVALS_HTTP_PATH_V1, headers });
+        const create = async () => app.inject({
+            method: 'POST', url: ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, headers,
+            payload: { tokenId: randomUUID(), label: await preparePlainAccountApiTokenLabel(account.id, 'CLI token') },
+        });
+        const revoke = (tokenId: string) => app.inject({
+            method: 'POST', url: ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1, headers, payload: { tokenId },
+        });
+
+        for (const refused of [await pairing(), await create()]) {
+            expect(refused.statusCode).toBe(403);
+            expect(refused.json()).toEqual({ error: 'present_user_required' });
+        }
+        expect(await auth.listApiTokens(account.id)).toEqual([]);
+
+        await db.machine.update({ where: { id: machine.id }, data: { accessClass: 'full' } });
+        const foreignRevoke = await revoke(installedToken.tokenId);
+        expect(foreignRevoke.statusCode).toBe(200);
+        expect(foreignRevoke.json()).toEqual({ revoked: false });
+        expect(await auth.verifyToken(installedToken.token)).toMatchObject({ userId: installedAccount.id, authTokenKind: 'api_token' });
+        let fullCustodyLookups = 0;
+        const stop = observeSqliteRequests({ before: query => {
+            if (query.model === 'Machine' && query.action === 'findFirst'
+                && (query.args as { where?: { id?: unknown } })?.where?.id === machine.id) fullCustodyLookups++;
+        } });
+        const created = await (async () => {
+            try {
+                expect((await pairing()).statusCode).toBe(200);
+                return await create();
+            } finally {
+                stop();
+            }
+        })();
+        expect.soft(fullCustodyLookups).toBe(0);
+        expect(created.statusCode).toBe(200);
+        const { token, apiToken: { tokenId } } = AccountApiTokensCreateActionOutputV1Schema.parse(created.json());
+        expect(await auth.verifyToken(token)).toMatchObject({ userId: account.id, authTokenKind: 'api_token' });
+        const revoked = await revoke(tokenId);
+        expect(revoked.statusCode).toBe(200);
+        expect(revoked.json()).toEqual({ revoked: true });
+        expect(await auth.verifyToken(token)).toBeNull();
     });
 
     it('refuses Machine custody to change grants or revoke a Machine', async () => {

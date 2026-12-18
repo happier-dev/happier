@@ -17,6 +17,10 @@ export type MachineDrivePolicy = Readonly<{
 
 export type VerifiedMachineDriveReach = Readonly<MachineDrivePolicy & { machineId: string }>;
 
+export function hasFullMachineCustody(policy: MachineDrivePolicy | undefined): boolean {
+    return policy?.restricted === false;
+}
+
 const deniedPolicy: MachineDrivePolicy = Object.freeze({ rule: denied, restricted: true });
 const unrestrictedPolicy: MachineDrivePolicy = Object.freeze({ rule: unrestricted, restricted: false });
 const restrictedOwnMachinePolicy: MachineDrivePolicy = Object.freeze({ rule: ownMachine, restricted: true });

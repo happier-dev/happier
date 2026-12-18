@@ -11,6 +11,8 @@ import {
     type CreatedApiToken,
 } from "@/app/auth/auth";
 import {
+    isNonMachinePresentUserSignIn,
+    PRESENT_USER_REQUIRED_ERROR,
     PresentUserRequiredResponseSchema,
     requireNonMachinePresentUserSignIn,
     requirePresentUser,
@@ -55,7 +57,7 @@ export function registerAccountApiTokenManagementRoutes(app: Fastify): void {
         ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1,
         {
             config: { rateLimit: resolveApiHotEndpointRateLimit(process.env, "auth.apiTokens.mutate") },
-            preHandler: [app.authenticate, requireNonMachinePresentUserSignIn],
+            preHandler: app.authenticate,
             attachValidation: true,
             schema: {
                 body: AccountApiTokensCreateHttpInputV1Schema,
@@ -68,6 +70,12 @@ export function registerAccountApiTokenManagementRoutes(app: Fastify): void {
             },
         },
         async (request, reply) => {
+            const directTerminalSignIn = request.authTokenKind === "terminal"
+                && request.authTokenLegacy === false && request.authSignInId !== undefined
+                && request.authTerminalCredential === undefined && !request.externalActionExecutionAuthorized;
+            if (!directTerminalSignIn && !isNonMachinePresentUserSignIn(request)) {
+                return await reply.code(403).send({ error: PRESENT_USER_REQUIRED_ERROR });
+            }
             if (request.validationError) {
                 return await reply.code(400).send({ error: "invalid_request" });
             }
@@ -92,6 +100,7 @@ export function registerAccountApiTokenManagementRoutes(app: Fastify): void {
                         tokenEpoch: request.authTokenEpoch,
                         signInId: request.authSignInId,
                         legacySignIn: request.authLegacySignIn,
+                        ...(directTerminalSignIn ? { directTerminalSignIn: true } : {}),
                     },
                     label: request.body.label,
                     expiresAt,

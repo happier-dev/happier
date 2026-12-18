@@ -3,7 +3,7 @@ import { ManagedTerminalEnrollmentScopeSchema, pendingManagedTerminalEnrollmentI
     type ManagedTerminalEnrollmentScope } from "./managedTerminalEnrollment";
 import { matchesWorkflowRequesterConfirmationInputV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { CREDENTIAL_LAST_USED_UPDATE_INTERVAL_MS, createAccountSignInInTx, hasVerifiedMachineBinding, readSignedAccountSignIn, retireSignInBoundStateInTx, revokeAccountSignInInTx, readLegacyPairingId, isLegacyPairingCurrent } from "./accountSignIns";
-import type { MachineDrivePolicy } from "@/app/machines/machineDriveReach";
+import { hasFullMachineCustody, type MachineDrivePolicy } from "@/app/machines/machineDriveReach";
 import { isSignedCredentialAccountCurrent, isSignedCredentialRecordCurrent } from "./signedCredentialCurrentness";
 import { RefreshCredentialBootstrapRefusedError, issueRefreshCredentialInTx, type RefreshCredentialMintContext } from './refreshCredentials';
 import * as privacyKit from "privacy-kit";
@@ -599,7 +599,10 @@ function projectApiTokenSummary(
 
 type CreateApiTokenParams = Readonly<{
     accountId: string; tokenId: string; label: PrivateLabelStoredV1; expiresAt?: Date | null;
-    signedCredential?: Pick<SignedCredentialIdentity, 'tokenEpoch' | 'signInId' | 'legacySignIn'>;
+    signedCredential?: Pick<SignedCredentialIdentity, 'tokenEpoch' | 'signInId' | 'legacySignIn'> & Readonly<{
+        /** Home verified an ordinary, direct terminal sign-in for token creation. */
+        directTerminalSignIn?: true;
+    }>;
     encryption?: AccountApiTokenCreateEncryptionV1;
     authenticationEvidence?: readonly AuthTokenAuthenticationEvidenceV1[];
     grant?: ApiTokenGrantV1; embedConfig?: EmbedConfigV1;
@@ -1960,8 +1963,11 @@ class AuthModule {
             if (params.signedCredential) {
                 const credential = await this.isSignedCredentialCurrent(tx, { accountId, ...params.signedCredential });
                 if (!credential) throw new ApiTokenOperationError("credential_scope_denied");
-                // Recheck the recorded binding under the mint fence, including deferred OAuth exchange.
-                if (hasVerifiedMachineBinding(credential.signIn?.machineId)) {
+                // Consume current Machine custody under the mint fence. OAuth exchange also reaches this owner.
+                const { signIn } = credential;
+                const machineBound = hasVerifiedMachineBinding(signIn?.machineId);
+                const directTerminal = params.signedCredential.directTerminalSignIn === true;
+                if (directTerminal ? !signIn || (machineBound && !hasFullMachineCustody(signIn.machineDriveReach)) : machineBound) {
                     throw new ApiTokenOperationError("present_user_required");
                 }
             }
