@@ -269,6 +269,8 @@ export const DiscussionRow = React.memo(function DiscussionRow(props: Readonly<{
     approvalArtifactId?: string;
     statusWords?: boolean;
     presented?: boolean;
+    pluginContext?: string | null;
+    pluginMark?: string | null;
 }>): React.ReactElement {
     const { discussion } = props;
     const selection = useCollectionRowSelection(props.multiSelection, discussion.id);
@@ -365,7 +367,7 @@ export const DiscussionRow = React.memo(function DiscussionRow(props: Readonly<{
             accessibilityLabel={buildDiscussionRowAccessibilityLabel({
                 title,
                 // The glyph's state is spoken first, as its word.
-                subtitle: [...(statusGlyph?.word ? [statusGlyph.word] : []), ...(summaryLine ? [summaryLine] : []), ...subtitle],
+                subtitle: [statusGlyph?.word ?? '', summaryLine ?? '', ...subtitle, props.pluginContext ?? '', props.pluginMark ?? ''],
                 unreadCount: discussion.unreadCount,
                 unreadMentionCount: mentioned ? discussion.unreadMentionCount : 0,
                 relativeTime,
@@ -401,8 +403,10 @@ export const DiscussionRow = React.memo(function DiscussionRow(props: Readonly<{
                     numberOfLines={1}
                 >
                     {title}
+                    {props.pluginMark ? <Text style={styles.subtitle}>{` · ${props.pluginMark}`}</Text> : null}
                 </Text>}
             subtitle={<Text testID={`session-discussion-row-subtitle-${discussion.id}`} style={styles.subtitle} numberOfLines={1}>{secondLine}</Text>}
+            subtitleAccessory={props.pluginContext ? <Text style={styles.subtitle} numberOfLines={1}>{props.pluginContext}</Text> : undefined}
             rightElement={trailing}
         />
         </WorkspaceDestinationRow>

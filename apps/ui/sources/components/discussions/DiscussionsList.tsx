@@ -10,6 +10,8 @@ import { getUnsupportedEntityFilterFieldsV1 } from '@happier-dev/protocol/collec
 import type { EntityListFilterResultV1 } from '@happier-dev/protocol/collections/filter/entityListFilterV1';
 import { useCollectionSpaceFilter } from '@/components/ui/lists/collection/useCollectionSpaceFilter';
 import { useCollectionSpaceHeader } from '@/components/ui/lists/collection/useCollectionSpaceHeader';
+import { readCollectionPluginDetails, useCollectionListExtensions } from '@/components/ui/lists/collection/useCollectionListExtensions';
+import { useAppShellPluginUiDeclarationSources } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { usePluginSurfaceFocusEligibility } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import type { CollectionConditionBindings } from '@happier-dev/plugin-ui/components';
 import { useIsFocused } from '@/components/appShell/workspace/destinationRoute';
@@ -125,6 +127,12 @@ function buildDiscussionConditionBindings(): CollectionConditionBindings {
     } };
 }
 const DISCUSSION_SPACE_ICON = { kind: 'icon', name: 'conversations' } as const;
+const DISCUSSION_EXTENSION_FACTS: ReadonlyMap<string, (row: DiscussionOpenedSummaryV1) => unknown> = new Map([
+    ['messageSeq', row => row.messageSeq],
+    ['unreadCount', row => row.unreadCount],
+    ['lastMessageAt', row => row.latestMessage.createdAt],
+]);
+const NO_DISCUSSION_EXTENSION_DETAILS = Object.freeze([]);
 
 /** Summary facts stay held by the repository; attention exists only where the current scoped join knows it. */
 function discussionListFilterFacts(row: DiscussionOpenedSummaryV1, attention?: DiscussionListRow): DiscussionListFilterFactsV1 {
@@ -286,6 +294,10 @@ function DiscussionsListReady(props: Readonly<{
     const { theme } = useUnistyles();
     const column = props.presentation === 'column';
     const statusWords = useSetting('sessionListStatusWords');
+    const { details } = useCollectionListExtensions('discussion', DISCUSSION_EXTENSION_FACTS);
+    const projectionScope = useAppShellPluginUiDeclarationSources().accountLifetime?.scope;
+    const pluginDetails = projectionScope && areServerAccountScopesEqual(projectionScope, props.scope)
+        ? details : NO_DISCUSSION_EXTENSION_DETAILS;
     const presented = useLayoutPresentationActive();
     const focused = useIsFocused();
     const focusEligible = usePluginSurfaceFocusEligibility();
@@ -532,8 +544,10 @@ function DiscussionsListReady(props: Readonly<{
                         presented={presented}
                         attentionReason={attention.get(item.discussion.id)?.attentionReason ?? null}
                         attentionType={attention.get(item.discussion.id)?.attentionType ?? null}
-                    word={attention.get(item.discussion.id)?.word}
+                        word={attention.get(item.discussion.id)?.word}
                         agentName={attention.get(item.discussion.id)?.agentName}
+                        pluginContext={readCollectionPluginDetails(pluginDetails, undefined, item.discussion, 'context', true)}
+                        pluginMark={readCollectionPluginDetails(pluginDetails, undefined, item.discussion, 'mark', true)}
                         selected={activeDiscussionKey === item.discussion.id}
                         multiSelection={selectionStore}
                         // The Discussion's own page: what its press opens beside no Session pane, carried by drag and Open in.
@@ -637,7 +651,7 @@ function DiscussionsListReady(props: Readonly<{
             case 'archived_load_more':
                 return <Pressable testID="session-discussion-archived-load-more" style={styles.more} accessibilityRole="button" onPress={() => void loadMoreList('archived')}><Text style={styles.moreText}>{t('session.collaboration.discussion.loadMore')}</Text></Pressable>;
         }
-    }, [active.errorCode, active.items.length, active.status, activeCount, activeDiscussionKey, archived.errorCode, attention, archived.status, archivedExpanded, column, items, loadMoreList, openDiscussion, openNewDiscussion, presented, props.address.serverId, props.surface, retryActive, sourceSurface, retryArchived, statusWords, theme.colors.text.tertiary, toggleArchived, viewerAccountId]);
+    }, [active.errorCode, active.items.length, active.status, activeCount, activeDiscussionKey, archived.errorCode, attention, archived.status, archivedExpanded, column, items, loadMoreList, openDiscussion, openNewDiscussion, pluginDetails, presented, props.address.serverId, props.surface, retryActive, sourceSurface, retryArchived, statusWords, theme.colors.text.tertiary, toggleArchived, viewerAccountId]);
 
     // Nothing retained and nothing readable: the whole list is one pane state.
     if (!column && active.items.length === 0 && active.status === 'locked') {

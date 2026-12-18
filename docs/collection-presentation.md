@@ -287,6 +287,10 @@ Session rows read `branch` from the row's held Session metadata. A declaration
 with a `rowMark` can use that fact in the `context` or `mark` slot. A row
 without a branch has no detail. Session marks require no Resource read.
 
+Discussion marks can use `messageSeq`, `unreadCount` and `lastMessageAt` from
+the held Discussion summary. A declared mark appears in its chosen slot on
+active and archived rows for the projection's Home and Account.
+
 The Workflow list reads `stepCount`, `lastRunAt` and `state` from its held
 row facts. Runs expose `createdAt`, `result` and `startedBy`. Extensions can
 render declared columns and row marks from these facts. Column choices use

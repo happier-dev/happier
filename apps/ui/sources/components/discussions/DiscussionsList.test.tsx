@@ -363,7 +363,11 @@ describe('DiscussionsList and its Session anchor consumer', () => {
         expect(screen.findByTestId('session-discussion-row-active-1')!.props.accessibilityState.checked).toBe(true);
         expect(rowCounters.get('session-discussion-row-active-2')?.read().commits).toBe(0);
     });
-    it.each([false, true])('shows a declared Discussion detail only in its own Home (different Home: %s)', async activeDifferentHome => {
+    it.each([
+        { homeList: true, activeDifferentHome: false },
+        { homeList: false, activeDifferentHome: false },
+        { homeList: false, activeDifferentHome: true },
+    ])('shows a declared Discussion detail only in its own Home (Home list: $homeList, different Home: $activeDifferentHome)', async ({ homeList, activeDifferentHome }) => {
         const plugin = definePlugin({
             id: 'com.acme.discussions',
             version: '1.0.0',
@@ -384,7 +388,7 @@ describe('DiscussionsList and its Session anchor consumer', () => {
         discussionApi.list.mockImplementation(async input => input.state === 'archived'
             ? succeededList([], null)
             : succeededList([summary('plugin-detail', { title: 'Release review', messageSeq: 17 })], null));
-        const { screen } = await renderConversations({ homeList: !activeDifferentHome, column: true, pluginUiProjection, activeDifferentHome });
+        const { screen } = await renderConversations({ homeList, column: true, pluginUiProjection, activeDifferentHome });
         await flushHookEffects();
         await vi.waitFor(() => expect(screen.findByTestId('session-discussion-row-plugin-detail')).not.toBeNull());
         const row = screen.findByTestId('session-discussion-row-plugin-detail');
