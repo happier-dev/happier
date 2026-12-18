@@ -5,7 +5,7 @@ import { ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1, ArtifactDo
   ArtifactSignedInLinkJoinCommitResultV1Schema, type ArtifactActionInputV1, type ArtifactSignedInLinkJoinReadV1 } from '../../artifacts/artifactActionsV1.js';
 import { defaultArtifactPublicShareCommentModeV1, getArtifactUseTargetV1, type ArtifactSharingResourceV1 } from '../../artifacts/artifactSharingV1.js';
 import type { ArtifactHtmlBundleV1 } from '../../artifacts/artifactHtmlV1.js';
-import { readDesignPreviewPhotoDeliveryV1 } from '../../artifacts/artifactKindV1.js';
+import { readDesignPreviewFrozenV1, readDesignPreviewPhotoDeliveryV1 } from '../../artifacts/artifactKindV1.js';
 import { sealPublicShareDataKeyV1, openPublicShareDataKeyV1 } from '../../crypto/publicShareEncryptedDataKeyEnvelopeV0.js';
 import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
 import { sealEncryptedDataKeyEnvelopeV1 } from '../../crypto/encryptedDataKeyEnvelopeV1.js';
@@ -343,7 +343,8 @@ export function createArtifactPublicLinkActionsV1(params: OwnerReviewContent & R
     if (args.actionId === 'artifact.public_link.list') {
       const links = await readArtifactPublicLinksV1({ ...params, artifactId: input.artifactId, audience, signal: args.signal });
       const unsplashPhotoDelivery = readDesignPreviewPhotoDeliveryV1(resource.header);
-      return unsplashPhotoDelivery === undefined ? links : { ...links, unsplashPhotoDelivery };
+      const frozen = readDesignPreviewFrozenV1(resource.header);
+      return { ...links, ...(unsplashPhotoDelivery === undefined ? {} : { unsplashPhotoDelivery }), ...(frozen ? { frozen } : {}) };
     }
     if (args.actionId === 'artifact.public_link.update') {
       const { shareId, cloudDestination: _cloudDestination, ...settings } = ArtifactActionInputSchemasV1[args.actionId].parse(input);

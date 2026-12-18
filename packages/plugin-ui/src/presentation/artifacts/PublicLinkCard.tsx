@@ -28,6 +28,8 @@ export type HappierPublicLinkCardProps = Readonly<{
   consentTitle: string;
   consentDescription: string;
   replacementNote: string;
+  /** Under the options of a first link, where the replacement note stands for a new one. */
+  unpublishedNote?: string;
   colors: Readonly<{ border: string; inset: string; surface: string; text: string; secondary: string; success: string }>;
   typography: Readonly<{ title: HappierPortableStyle; subtitle: HappierPortableStyle; emphasizedSubtitle: HappierPortableStyle; mono: HappierPortableStyle; consentTitle: HappierPortableStyle }>;
   Text: ComponentType<Readonly<{ children?: ReactNode; style?: HappierStyleProp; testID?: string; numberOfLines?: number; selectable?: boolean }>>;
@@ -52,8 +54,12 @@ export type HappierPublicLinkCardProps = Readonly<{
   networkTitle?: string;
   networkDescription?: string;
   networkControl?: ReactNode;
+  /** Who may comment and what guests see, chosen with the other options (a document's link). */
+  commentsControl?: ReactNode;
   cancelControl: ReactNode;
   submitControl: ReactNode;
+  /** Settings of the issued link that change in place, under its actions. */
+  publishedSettings?: ReactNode;
 }>;
 
 /** Shared public-link anatomy. The host owns publication, bearer custody and every effect. */
@@ -82,6 +88,7 @@ export function HappierPublicLinkCard(props: HappierPublicLinkCardProps) {
         <Text testID="session-public-link-detail" style={meta}>{props.detail}</Text>
         {props.qr ? <View style={styles.qr} testID="session-public-link-qr-code">{props.qr}</View> : null}
         <View style={styles.actions}>{props.qrControl}{props.newControl}{props.linkControl}<View style={styles.grow} />{props.turnOffControl}</View>
+        {props.publishedSettings}
       </> : null}
       {!props.published && !props.configuring && props.loaded && props.createControl ? <>
         <Text style={meta}>{props.description}</Text>
@@ -104,7 +111,9 @@ export function HappierPublicLinkCard(props: HappierPublicLinkCardProps) {
           </View>
           {props.networkControl}
         </View> : null}
-        {props.published ? <Text style={meta}>{props.replacementNote}</Text> : null}
+        {props.commentsControl}
+        {props.published ? <Text style={meta}>{props.replacementNote}</Text>
+          : props.unpublishedNote ? <Text style={meta}>{props.unpublishedNote}</Text> : null}
         <View style={styles.actions}><View style={styles.grow} />{props.cancelControl}{props.submitControl}</View>
       </View> : null}
     </View>

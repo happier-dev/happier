@@ -122,6 +122,8 @@ export const PublicShareReviewGuestCommentsV1Schema = lazyZodSchema(() => z.exte
   comments: z.array(z.extend(PublicShareReviewCommentV1Schema, {
     reactions: z.optional(z.array(PublicShareGuestReactionV1Schema)),
     author: z.optional(PublicShareReviewAuthorV1Schema),
+    /** The guest's reaction identity on this link, so a reaction reads as the name its author signed with. */
+    guestActorId: z.optional(z.string().check(z.minLength(1))),
   })),
   nextBeforeSeq: z.nullable(z.number().check(z.int(), z.positive())),
 }));

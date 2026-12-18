@@ -41,6 +41,8 @@ export type ArtifactReviewLayerV1 = Readonly<{
 
 /** A portable browser presentation of opened Artifact bytes. The host owns authentication and reads. */
 export type ArtifactReadOnlyViewerV1 = Readonly<{
+    /** What the reader is looking at ("Workflow"), for the line under the title on a page of its own. */
+    label?: string;
     /** Mount in the supplied element. Return a cleanup, or null to leave presentation to the host. */
     mount(root: HTMLElement, input: ArtifactReadOnlyViewerInputV1): (() => void) | null;
 }>;

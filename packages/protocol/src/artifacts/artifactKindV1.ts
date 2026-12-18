@@ -35,6 +35,13 @@ export function readDesignPreviewPhotoDeliveryV1(header: Readonly<Record<string,
     if (header.kind !== DESIGN_PREVIEW_ARTIFACT_KIND_V1) return undefined;
     return header.unsplashPhotoDelivery === 'linked_unsplash' ? 'linked_unsplash' : 'embedded';
 }
+
+/** When a frozen preview copy was frozen and, for an Account Work, which Work version it holds, read from the copy itself. */
+export function readDesignPreviewFrozenV1(header: Readonly<Record<string, unknown>>): Readonly<{ at: number; version?: number }> | undefined {
+    const { kind, frozenAt, sourceVersion } = header;
+    if (kind !== DESIGN_PREVIEW_ARTIFACT_KIND_V1 || typeof frozenAt !== 'number' || !Number.isInteger(frozenAt) || frozenAt < 0) return undefined;
+    return { at: frozenAt, ...(typeof sourceVersion === 'number' && Number.isInteger(sourceVersion) && sourceVersion > 0 ? { version: sourceVersion } : {}) };
+}
 export const DESIGN_ARTIFACT_KINDS_V1 = [DESIGN_WORK_ARTIFACT_KIND_V1, DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_PREVIEW_ARTIFACT_KIND_V1] as const;
 
 export function isDesignArtifactKindV1(kind: unknown): kind is typeof DESIGN_ARTIFACT_KINDS_V1[number] {

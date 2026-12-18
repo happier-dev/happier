@@ -366,6 +366,9 @@ export const ArtifactActionOutputSchemasV1 = {
   'artifact.public_link.update': lazyZodSchema(() => ArtifactPublicShareUpdateResponseV1Schema),
   'artifact.public_link.list': lazyZodSchema(() => z.strictObject({ ...StoredContentPublicSharesListResponseV1Schema.shape,
     unsplashPhotoDelivery: z.optional(z.enum(DESIGN_PREVIEW_PHOTO_DELIVERY_V1)),
+    /** When the served frozen copy was frozen and which Work version it holds, read from that copy's header. */
+    frozen: z.optional(z.strictObject({ at: z.number().check(z.int(), z.nonnegative()),
+      version: z.optional(z.number().check(z.int(), z.positive())) })),
   })),
   'artifact.public_link.join': ArtifactSignedInLinkJoinResultV1Schema,
   'artifact.revisions.trim': ArtifactRevisionTrimResultV1Schema,

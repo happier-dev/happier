@@ -110,6 +110,15 @@ function projectPortableDefinition(
   };
 }
 
+/**
+ * A Workflow as another person can take it: no Account, Machine, credential, environment or attachment of the
+ * author's, with nested Workflows still named by the reference they had. A Store publication and a public
+ * link's copy share this one projection.
+ */
+export function projectPortableWorkflowDefinitionV1(definition: WorkflowDefinitionV1): WorkflowDefinitionV1 {
+  return projectPortableDefinition(definition, ref => ref)!;
+}
+
 const StoreWorkflowMemberV1Schema = lazyZodSchema(() => z.strictObject({
   key: RegistryCopyMemberKeyV1Schema,
   title: name,
