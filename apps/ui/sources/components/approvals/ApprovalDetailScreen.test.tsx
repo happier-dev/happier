@@ -1837,6 +1837,8 @@ describe('ApprovalDetailScreen', () => {
 
     // The check and its typed Skip are told on the page, not only in the transcript.
     expect(screen.findByTestId('approvals.automatic-checks:consent')).not.toBeNull();
+    expect(screen.getTextContent()).not.toContain(t('workflows.triggers.checks.consentOnlyYou'));
+    expect(screen.getTextContent()).toContain(t('workflows.triggers.checks.consentOnlyYouForPerson'));
     expect(screen.findByTestId('approvals.automatic-checks:skipped:0')).not.toBeNull();
     // This Account may author the consent, so Allow stands beside Skip; approving the Action is not offered.
     expect(decisionButton(screen, 'approvals.approve')?.props.title).toBe(t('workflows.triggers.checks.allow'));

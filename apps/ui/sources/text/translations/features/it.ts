@@ -10487,7 +10487,6 @@ const it: typeof en = {
         ].filter((part): part is string => part !== null);
         return parts.join(' · ');
     },
-    quickDecision: { allowOnce: 'Consenti una volta' },
     keyHints: { move: 'sposta', fullPage: 'pagina intera', close: 'chiudi', answering: 'Rispondere apre la successiva' },
     tabs: { a11y: 'Vista della posta in arrivo', needsYou: 'Ti aspetta', updates: 'Novità', mentions: "Menzioni" },
     groups: {
@@ -22750,6 +22749,7 @@ const it: WorkflowTriggersCopy = {
         consentChangedMatch: ({ workflow }: { workflow: string }) => `${workflow} ora gira prima di più azioni`,
         consentReask: "Ti viene richiesto quando cambiano i suoi passaggi o le azioni che precede, non quando cambia solo Attendi, Notifica o Se fallisce.",
         consentOnlyYou: "Solo tu puoi consentirlo, da questo account. L’agente può saltarlo per proseguire; intanto attende nella tua posta.",
+        consentOnlyYouForPerson: "Solo tu puoi consentire questo controllo da questo account. Puoi anche saltarlo per continuare. Resta nella posta in arrivo finché non rispondi.",
         reviewStepsFailed: "Impossibile caricare i passaggi.",
         agentStepNote: "Questo passaggio esegue un agente con queste istruzioni.",
         stepChanged: "Modificato",

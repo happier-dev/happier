@@ -16,6 +16,7 @@ import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/appro
 import {
   describeUnnamedApprovalRequester,
   isHappierGuardApproval,
+  readApprovalRequestCancellation,
   readApprovalRequesterSurface,
   resolveApprovalHomeName,
   resolveApprovalHomeSentenceName,
@@ -27,7 +28,7 @@ import { readApprovalOriginMachineId } from '@/components/approvals/approvalEndp
 import { InboxWorkRow } from '../InboxWorkRow';
 import { InboxRelativeTime } from '../InboxRelativeTime';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { readApprovalQuickActions } from '@/components/approvals/approvalQuickActions';
+import { canShowApprovalQuickActions } from '@/components/approvals/approvalQuickActions';
 import { readActionApprovalReview, type ActionApprovalReview } from '@/components/approvals/actionApprovalReview';
 import { readProjectCommandApproval } from '@/components/approvals/ProjectCommandApprovalFacts';
 import { ApprovalDecisionBar } from '@/components/approvals/ApprovalDecisionBar';
@@ -38,6 +39,7 @@ import {
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useApprovalRequesterViewer } from '@/components/approvals/ApprovalRequesterConfirmationSection';
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 
 const NO_SESSION_ADDRESSES: readonly SessionAddress[] = Object.freeze([]);
 
@@ -48,14 +50,14 @@ const NO_SESSION_ADDRESSES: readonly SessionAddress[] = Object.freeze([]);
 const ROW_BUTTON_REACH = { top: 0, bottom: 0 } as const;
 
 /**
- * A simple approval's one-shot answer from its row (lab coordination P4): a quiet Deny and a bordered
- * Allow once, through the same decision owner the approval page uses. Only the shared review owner
- * offers it (`readApprovalQuickActions`); anything it cannot show whole stays behind Review.
+ * A simple approval's one-shot answer from its row uses the same verbs and decision handling as its page.
+ * The shared review decides which requests the row can show whole.
  */
 function ApprovalInboxDecision(
   props: Readonly<{
     artifact: DecryptedArtifact;
     approval: ApprovalRequest;
+    requesterSurface: string;
     /** The verb and irreversibility the approval page and the transcript card read from the same owner. */
     review: Pick<ActionApprovalReview, 'approveVerb' | 'irreversible'>;
     sessionId: string;
@@ -68,12 +70,15 @@ function ApprovalInboxDecision(
     props.sessionId,
     props.serverId,
   );
-  const [deciding, setDeciding] = React.useState<'approve' | 'reject' | null>(
-    null,
-  );
+  const { binding } = useServerCredentialAccountScopeBinding(props.serverId);
+  const viewerScope = binding?.isCurrent() ? binding.scope : null;
+  const cancellation = readApprovalRequestCancellation({ surface: props.requesterSurface,
+    agentId: props.approval.createdBy.agentId, requesterAccountId: props.approval.v === 2 ? props.approval.executionOriginV1.accountId : null,
+    viewerAccountId: viewerScope?.accountId });
+  const [deciding, setDeciding] = React.useState<'approve' | 'reject' | 'cancel' | null>(null);
   const [recorded, setRecorded] = React.useState(false);
   const { approveVerb, irreversible } = props.review;
-  const run = (decision: 'approve' | 'reject') => {
+  const run = (decision: 'approve' | 'reject' | 'cancel') => {
     if (deciding) return;
     setDeciding(decision);
     fireAndForget(
@@ -90,11 +95,12 @@ function ApprovalInboxDecision(
   return (
     <ApprovalDecisionBar size="small" quiet hitReach={ROW_BUTTON_REACH} disabled={deciding !== null} irreversible={irreversible} hideIrreversibleNote
       approve={{ testID: `inbox.approval.${props.artifact.id}.allow_once`,
-        label: approveVerb ?? t('inbox.work.quickDecision.allowOnce'), busy: deciding === 'approve',
+        label: approveVerb ?? undefined, busy: deciding === 'approve',
         onPress: () => run('approve') }}
-      reject={{ testID: `inbox.approval.${props.artifact.id}.deny`,
-        busy: deciding === 'reject',
-        onPress: () => run('reject') }} />
+      dismiss={cancellation ? { ...cancellation, testID: `inbox.approval.${props.artifact.id}.cancel`,
+        busy: deciding === 'cancel', onPress: () => run('cancel') } : undefined}
+      reject={cancellation ? undefined : { testID: `inbox.approval.${props.artifact.id}.deny`,
+        busy: deciding === 'reject', onPress: () => run('reject') }} />
   );
 }
 
@@ -115,12 +121,12 @@ export const ApprovalInboxCard = React.memo(
       narrow?: boolean;
       /**
        * The rail popover's inline answer (lab `inbox-I2`): one bordered action that opens the request.
-       * A simple request the shared review shows whole is answered there instead (Deny / Allow once);
+       * A simple request the shared review shows whole is answered there instead;
        * anything else is decided on its page, which shows what would run first.
        */
       inlineActionLabel?: string;
       /**
-       * A phone's page row has no room beside its text: a simple request's Deny / Allow once sit beneath
+       * A phone's page row has no room beside its text: a simple request's decisions sit beneath
        * it instead (lab coordination `P4-Ap`). Anything else is opened by the row itself.
        */
       decideBelow?: boolean;
@@ -199,12 +205,13 @@ export const ApprovalInboxCard = React.memo(
     const homeName = resolveApprovalHomeName(serverId);
     // While the Home's list is still being read, no claim is made about where the session lives.
     const builtIn = parsedApproval?.family === 'built_in';
+    const requesterSurface = readApprovalRequesterSurface(parsedApproval?.request ?? null, builtIn);
     const askingSession = isHappierGuardApproval(parsedApproval?.request ?? null, builtIn)
       ? t('detailPages.approval.requesterGuard')
       : sessionTitle ??
       (sessionId && !(serverId && scopedReading.status === 'resolving')
         ? describeUnnamedApprovalRequester(
-            readApprovalRequesterSurface(parsedApproval?.request ?? null, builtIn),
+            requesterSurface,
             resolveApprovalHomeSentenceName(serverId),
           )
         : null);
@@ -240,9 +247,8 @@ export const ApprovalInboxCard = React.memo(
     ].filter(isFact);
     const quickActions = React.useMemo(
       () =>
-        serverId && (props.inlineActionLabel || props.decideBelow)
-          ? readApprovalQuickActions(readOpenApprovalInboxEntry(props.artifact), serverId, requesterMayDecide)
-          : null,
+        Boolean(props.inlineActionLabel || props.decideBelow)
+          && canShowApprovalQuickActions(readOpenApprovalInboxEntry(props.artifact), serverId, requesterMayDecide),
       [props.artifact, props.inlineActionLabel, props.decideBelow, requesterMayDecide, serverId],
     );
     const quickApproval =
@@ -254,6 +260,7 @@ export const ApprovalInboxCard = React.memo(
         <ApprovalInboxDecision
           artifact={props.artifact}
           approval={quickApproval}
+          requesterSurface={requesterSurface}
           review={review}
           sessionId={sessionId}
           serverId={serverId}

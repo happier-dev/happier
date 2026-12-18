@@ -35,7 +35,7 @@ const { storage } = await import('@/sync/domains/state/storageStore');
 const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
 const { removeServerProfile, resolveServerProfileScopeIdForIdentifier, setServerProfileIdentityForUrl, upsertServerProfile } = await import('@/sync/domains/server/serverProfiles');
 const { buildDiscussionRequesterApprovalArtifact } = await import('@/dev/testkit/fixtures/discussionRequesterApprovalArtifact');
-const { readApprovalQuickActions } = await import('@/components/approvals/approvalQuickActions');
+const { canShowApprovalQuickActions } = await import('@/components/approvals/approvalQuickActions');
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
 const { createAccountTokenForTests, waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
 
@@ -435,9 +435,7 @@ describe('ApprovalInboxCard', () => {
     expect(screen.findHostByTestId(`inbox.approval.${artifact.id}.allow_once`)).toBeFalsy();
     expect(screen.findHostByTestId(`inbox.approval.${artifact.id}.deny`)).toBeFalsy();
     expect(screen.findHostByTestId(`inbox.approval.${artifact.id}.review`)).toBeTruthy();
-    expect(readApprovalQuickActions(readOpenApprovalInboxEntry(artifact), serverIdB, true)).toMatchObject({
-      artifactId: artifact.id, actionId: 'approval.request.decide', decisions: ['reject', 'approve'],
-    });
+    expect(canShowApprovalQuickActions(readOpenApprovalInboxEntry(artifact), serverIdB, true)).toBe(true);
   });
   it('offers requester-bound quick decisions after the requester restores the Home under another local profile id', async () => {
     const { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } =
@@ -488,7 +486,44 @@ describe('ApprovalInboxCard', () => {
     const plain = await renderScreen(<ApprovalInboxCard artifact={ordinary} inlineActionLabel="Review" onPress={() => {}} />);
     expect(plain.getTextContent()).not.toContain(t('projects.scripts.setup.agentAsksRememberedRow'));
   });
-  it('sets a simple request\'s Deny and Allow once beneath the row on a phone, outside the row button', async () => {
+  it('uses the detail decision verbs for the requester and another person on a phone', async () => {
+    const { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } =
+      await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+    const previousApplied = getAppliedActiveServerSnapshot();
+    const previousAvailable = isAppliedActiveServerRuntimeAvailable();
+    const serverUrl = 'https://home-b.example.test';
+    publishAppliedActiveServerSnapshot({ serverId: serverIdB, serverUrl, generation: 1 }, true);
+    storage.setState({ profileScope: { serverId: serverIdB, accountId: 'viewer' } });
+    try {
+      await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId: serverIdB }, {
+        token: createAccountTokenForTests('viewer', { currentAccount: true }),
+      });
+      const { ApprovalInboxCard } = await import('./ApprovalInboxCard');
+      for (const [requester, expected, absent] of [
+        ['viewer', t('approvals.cancelRequest'), t('approvals.reject')],
+        ['another', t('approvals.reject'), t('approvals.cancelRequest')],
+      ]) {
+        const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+          createdBy: { surface: 'cli', sessionId: 'session-1' }, actionId: 'account.name.set', actionArgs: { name: 'Captain' },
+          summary: 'Change name', executionOriginV1: { v: 1, authority: 'present_user', surface: 'cli',
+            caller: { kind: 'host' }, serverId: serverIdB, accountId: requester, actionId: 'account.name.set', requestId: 'request-a' } });
+        const artifact = { ...createApprovalArtifact(), header: { ...buildApprovalRequestArtifactHeaderV1(request), sessionId: 'session-1' },
+          body: JSON.stringify(request) } satisfies DecryptedArtifact;
+        const screen = await renderScreen(<ApprovalInboxCard artifact={artifact} decideBelow narrow onPress={() => {}} />);
+        await waitForHomeGovernance(() => {
+          expect(screen.getTextContent()).toContain(t('approvals.approve'));
+          expect(screen.getTextContent()).toContain(expected);
+        });
+        expect(screen.getTextContent()).not.toContain(absent);
+        await screen.unmount();
+      }
+    } finally {
+      await TokenStorage.removeCredentialsForServerUrl(serverUrl, { serverId: serverIdB });
+      publishAppliedActiveServerSnapshot(previousApplied, previousAvailable);
+    }
+  });
+
+  it('sets a simple request\'s decisions beneath the row on a phone, outside the row button', async () => {
     const { ApprovalInboxCard } = await import('./ApprovalInboxCard');
     const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
       createdBy: { surface: 'cli', sessionId: 'session-1' }, actionId: 'account.name.set', actionArgs: { name: 'Captain' },

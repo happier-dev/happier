@@ -10515,7 +10515,6 @@ const fr: typeof en = {
         ].filter((part): part is string => part !== null);
         return parts.join(' · ');
     },
-    quickDecision: { allowOnce: 'Autoriser une fois' },
     keyHints: { move: 'naviguer', fullPage: 'page entière', close: 'fermer', answering: 'Répondre ouvre la suivante' },
     tabs: { a11y: 'Vue de la boîte de réception', needsYou: 'T’attend', updates: 'Nouveautés', mentions: "Mentions" },
     groups: {
@@ -22830,6 +22829,7 @@ const fr: WorkflowTriggersCopy = {
         consentChangedMatch: ({ workflow }: { workflow: string }) => `${workflow} s’exécute maintenant avant plus d’actions`,
         consentReask: "On te redemande quand ses étapes ou les actions qu’il précède changent, pas quand seuls Attendre, Notifier ou En cas d’échec changent.",
         consentOnlyYou: "Toi seul peux l’autoriser, depuis ce compte. L’agent peut l’ignorer pour continuer ; en attendant, il patiente dans ta boîte de réception.",
+        consentOnlyYouForPerson: "Toi seul peux autoriser cette vérification depuis ce compte. Tu peux aussi l’ignorer pour continuer. Elle attend ta réponse dans ta boîte de réception.",
         reviewStepsFailed: "Impossible de charger ses étapes.",
         agentStepNote: "Cette étape lance un agent avec ces instructions.",
         stepChanged: "Modifiée",

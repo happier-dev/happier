@@ -128,6 +128,7 @@ describe('Action before checks on the approval card', () => {
         checks={pending}
         actionTitle="Deploy"
         serverId={null}
+        requestedByAgent
         onOpenRoute={() => undefined}
         testID="checks"
       />,

@@ -10394,7 +10394,6 @@ const zhHant: typeof en = {
         ].filter((part): part is string => part !== null);
         return parts.join(' · ');
     },
-    quickDecision: { allowOnce: '允許一次' },
     keyHints: { move: '移動', fullPage: '完整頁面', close: '關閉', answering: '回答後會開啟下一個' },
     tabs: { a11y: '收件匣檢視', needsYou: '需要你', updates: '動態', mentions: "提及" },
     groups: {
@@ -22646,6 +22645,7 @@ const zhHant: WorkflowTriggersCopy = {
         consentChangedMatch: ({ workflow }: { workflow: string }) => `${workflow} 現在會在更多動作前執行`,
         consentReask: "當其步驟或其前置的動作變更時會再次詢問；僅等待、通知或失敗時的設定變更不會詢問。",
         consentOnlyYou: "只有你能在此帳號中允許它。代理可以略過以繼續；在此之前它會在你的收件匣中等待。",
+        consentOnlyYouForPerson: "只有你能在此帳號中允許這項檢查。你也可以略過它並繼續。在你回覆之前，它會留在收件匣中。",
         reviewStepsFailed: "無法載入步驟。",
         agentStepNote: "此步驟會依這些指示執行一個代理。",
         stepChanged: "已變更",

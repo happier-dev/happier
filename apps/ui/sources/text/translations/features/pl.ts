@@ -10514,7 +10514,6 @@ const pl: typeof en = {
         ].filter((part): part is string => part !== null);
         return parts.join(' · ');
     },
-    quickDecision: { allowOnce: 'Zezwól raz' },
     keyHints: { move: 'przejdź', fullPage: 'cała strona', close: 'zamknij', answering: 'Odpowiedź otwiera następną' },
     tabs: { a11y: 'Widok skrzynki', needsYou: 'Czeka na ciebie', updates: 'Nowości', mentions: "Wzmianki" },
     groups: {
@@ -22778,6 +22777,7 @@ const pl: WorkflowTriggersCopy = {
         consentChangedMatch: ({ workflow }: { workflow: string }) => `${workflow} działa teraz przed większą liczbą akcji`,
         consentReask: "Zapytamy ponownie, gdy zmienią się jego kroki lub akcje, przed którymi działa, a nie gdy zmieni się tylko Czekaj, Powiadom lub Przy błędzie.",
         consentOnlyYou: "Tylko Ty możesz na to zezwolić, z tego konta. Agent może to pominąć, aby kontynuować; do tego czasu czeka to w Twojej skrzynce.",
+        consentOnlyYouForPerson: "Tylko Ty możesz zezwolić na to sprawdzenie z tego konta. Możesz je też pominąć i kontynuować. Do czasu Twojej odpowiedzi czeka w skrzynce odbiorczej.",
         reviewStepsFailed: "Nie udało się wczytać kroków.",
         agentStepNote: "Ten krok uruchamia agenta z tymi instrukcjami.",
         stepChanged: "Zmieniono",

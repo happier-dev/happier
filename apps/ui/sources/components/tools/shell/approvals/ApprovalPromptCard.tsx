@@ -58,6 +58,7 @@ import { CapabilityEnableApproval } from '@/components/sessions/capabilities/Cap
 import type { TranscriptPermissionDisabledReason } from '@/utils/sessions/deriveTranscriptInteraction';
 import { ToolOutcomeStatus } from '../presentation/ToolOutcomeStatus';
 import { formatApprovalStatusLabel } from '@/components/approvals/approvalStatusLabel';
+import { isApprovalAgentRequester, readApprovalRequesterSurface } from '@/components/approvals/approvalRequesterLabels';
 import { useApprovalAccountLabel, useApprovalRequesterViewer } from '@/components/approvals/ApprovalRequesterConfirmationSection';
 import { resolveUnknownAccountActorName } from '@/sync/domains/account/accountActorPresentation';
 import { resolveApprovalVisualTranscriptOccurrence } from '@/components/approvals/approvalVisualTranscriptOccurrence';
@@ -264,6 +265,7 @@ function TargetActionApprovalPromptCard(props: ApprovalPromptCardProps<TargetAct
     const consentWithDecision = checks.decision?.kind === 'consent' && !decisionRecorded && !requesterDecision.withheld;
     const checksCard = automaticChecks ? (
         <ApprovalAutomaticChecks checks={automaticChecks} actionTitle={props.approval.summary} serverId={approvalHome.serverId}
+            requestedByAgent={isApprovalAgentRequester(readApprovalRequesterSurface(props.approval, false), props.approval.createdBy.agentId)}
             {...automaticChecksPresentation} failureReason={failure?.reason ?? null}
             onOpenRoute={openChecksRoute} testID="approval-prompt-automatic-checks" />
     ) : null;
@@ -556,6 +558,7 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
     const consentWithDecision = checksDecision?.kind === 'consent' && !decisionRecorded && !requesterDecision.withheld;
     const checksCard = automaticChecks ? (
         <ApprovalAutomaticChecks checks={automaticChecks} actionTitle={actionTitle} serverId={approvalHome.serverId}
+            requestedByAgent={isApprovalAgentRequester(readApprovalRequesterSurface(props.approval, true), props.approval.createdBy.agentId)}
             {...automaticChecksPresentation} failureReason={failureOutcome?.reason ?? null}
             onOpenRoute={openChecksRoute} testID="approval-prompt-automatic-checks" />
     ) : null;

@@ -10434,7 +10434,6 @@ const ja: typeof en = {
         ].filter((part): part is string => part !== null);
         return parts.join(' · ');
     },
-    quickDecision: { allowOnce: '今回のみ許可' },
     keyHints: { move: '移動', fullPage: 'ページ全体', close: '閉じる', answering: '回答すると次が開きます' },
     tabs: { a11y: '受信トレイの表示', needsYou: '対応が必要', updates: '更新', mentions: "メンション" },
     groups: {
@@ -22686,6 +22685,7 @@ const ja: WorkflowTriggersCopy = {
         consentChangedMatch: ({ workflow }: { workflow: string }) => `${workflow} はより多くのアクションの前に実行されるようになりました`,
         consentReask: "手順や実行前のアクションが変わると再度確認されます。待機・通知・失敗時だけの変更では確認されません。",
         consentOnlyYou: "許可できるのはこのアカウントのあなただけです。エージェントはスキップして続行できます。それまでは受信箱で待機します。",
+        consentOnlyYouForPerson: "このチェックを許可できるのは、このアカウントのあなただけです。スキップして続行することもできます。応答するまでは受信箱で待機します。",
         reviewStepsFailed: "ステップを読み込めませんでした。",
         agentStepNote: "このステップはこの指示でエージェントを実行します。",
         stepChanged: "変更あり",

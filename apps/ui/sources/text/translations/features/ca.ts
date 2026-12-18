@@ -10480,7 +10480,6 @@ const ca: typeof en = {
         ].filter((part): part is string => part !== null);
         return parts.join(' · ');
     },
-    quickDecision: { allowOnce: 'Permet un cop' },
     keyHints: { move: 'moure', fullPage: 'pàgina completa', close: 'tancar', answering: 'En respondre s’obre la següent' },
     tabs: { a11y: 'Vista de la safata', needsYou: 'Et necessita', updates: 'Novetats', mentions: "Mencions" },
     groups: {
@@ -22768,6 +22767,7 @@ const ca: WorkflowTriggersCopy = {
         consentChangedMatch: ({ workflow }: { workflow: string }) => `${workflow} ara s’executa abans de més accions`,
         consentReask: "Se’t torna a preguntar quan canvien els seus passos o les accions que precedeix, no quan només canvia Esperar, Notificar o Si falla.",
         consentOnlyYou: "Només tu el pots permetre, des d’aquest compte. L’agent el pot ometre per continuar; mentrestant espera a la teva safata.",
+        consentOnlyYouForPerson: "Només tu pots permetre aquesta comprovació des d’aquest compte. També la pots ometre per continuar. T’espera a la safata d’entrada fins que responguis.",
         reviewStepsFailed: "No s’han pogut carregar els passos.",
         agentStepNote: "Aquest pas executa un agent amb aquestes instruccions.",
         stepChanged: "Canviat",

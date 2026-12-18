@@ -102,15 +102,21 @@ export function describeUnnamedApprovalRequester(
  * line, under their Account, with no Agent asking for them. They withdraw it (Cancel request); anyone who did not
  * ask answers it (Deny). One way to say no, decided here for every surface that offers one (R19-D6).
  */
-export function isApprovalAskedByViewer(input: Readonly<{
+export function readApprovalRequestCancellation(input: Readonly<{
   surface: string;
   agentId?: string | null;
   requesterAccountId?: string | null;
   viewerAccountId?: string | null;
-}>): boolean {
+}>) {
   const surface = input.surface.trim();
-  return (surface === 'ui' || surface === 'cli') && !input.agentId?.trim()
-    && Boolean(input.requesterAccountId) && input.requesterAccountId === input.viewerAccountId;
+  if ((surface !== 'ui' && surface !== 'cli') || input.agentId?.trim()
+    || !input.requesterAccountId || input.requesterAccountId !== input.viewerAccountId) return null;
+  return { label: t('approvals.cancelRequest'), accessibilityHint: t('approvals.dismissHint') };
+}
+
+/** A Workflow Run is the requester even when its host carries an Agent identity. */
+export function isApprovalAgentRequester(surface: string, agentId?: string | null): boolean {
+  return surface !== 'workflow_run' && (surface === 'agent' || surface === 'session_agent' || Boolean(agentId?.trim()));
 }
 
 const ORIGIN_LABEL_KEYS = {

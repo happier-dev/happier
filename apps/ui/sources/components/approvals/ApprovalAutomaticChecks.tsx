@@ -213,6 +213,7 @@ export const ApprovalAutomaticChecks = React.memo(
       checks: PresentedApprovalAutomaticChecks;
       actionTitle: string;
       serverId: string | null;
+      requestedByAgent?: boolean;
       /** Opens an in-app route (a check's Run, a shared check's workflow); absent where the card cannot navigate. */
       onOpenRoute?: (route: string) => void;
       /** The settled request's failure reason, which a refusal's block carries (the card then leaves it out). */
@@ -359,7 +360,9 @@ export const ApprovalAutomaticChecks = React.memo(
               testID={props.testID ? `${props.testID}:review-steps` : undefined} />
           ) : null}
           <Text variant="meta" style={styles.secondary}>
-            {t('workflows.triggers.checks.consentOnlyYou')}
+            {props.requestedByAgent
+              ? t('workflows.triggers.checks.consentOnlyYou')
+              : t('workflows.triggers.checks.consentOnlyYouForPerson')}
           </Text>
         </View>
       );

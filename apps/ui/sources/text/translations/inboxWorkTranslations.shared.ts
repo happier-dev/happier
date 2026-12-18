@@ -13,7 +13,6 @@ export const en = {
         ].filter((part): part is string => part !== null);
         return parts.join(' · ');
     },
-    quickDecision: { allowOnce: 'Allow once' },
     keyHints: { move: 'move', fullPage: 'full page', close: 'close', answering: 'Answering opens the next one' },
     tabs: {
         a11y: 'Inbox view',
