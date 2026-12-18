@@ -1524,7 +1524,7 @@ it.each(['configured', 'refused', 'webhooks-off'] as const)('settles native Add 
 
 // The alternate Machine can finish its first origin read after the native form opens.
 // R17-D3 (refusedInDraft): the open form keeps its draft until the write settles, and a refused write comes back to it.
-it.each(['submitted', 'machineService', 'invalidDefinition', 'replyLostAndCompensated', 'replyLostAfterSave', 'cancelled', 'switched', 'refreshedBeforeWatcher', 'telemetryWatcherEstablishing', 'projectionRefused', 'retiredWhileOpening', 'secondCheck', 'refusedInDraft', 'watcherOwnershipChanged', 'watcherRefreshedDuringWrite'] as const)('Add check writes once on Save and nothing on Cancel (%s)', async (outcome) => {
+it.each(['submitted', 'machineService', 'invalidDefinition', 'replyLostAndCompensated', 'replyLostAfterSave', 'cancelled', 'switched', 'refreshedBeforeWatcher', 'telemetryWatcherEstablishing', 'projectionRefused', 'rendererBlocked', 'schemaRefused', 'retiredWhileOpening', 'secondCheck', 'refusedInDraft', 'watcherOwnershipChanged', 'watcherRefreshedDuringWrite'] as const)('Add check writes once on Save and nothing on Cancel (%s)', async (outcome) => {
     const { createDeferred } = await import('@/dev/testkit/hooks/createDeferred');
     const { AddCheckSetup } = await import('@/components/projects/deployments/AddCheckSetup');
     const { Modal, ModalProvider } = await import('@/modal');
@@ -1649,6 +1649,10 @@ it.each(['submitted', 'machineService', 'invalidDefinition', 'replyLostAndCompen
     const describeMachines = new Set<string>();
     let catalogRefresh: 'label' | 'renderer' | null = null;
     let refuseProjection = outcome === 'projectionRefused';
+    const rendererReason = 'generated_react_native_artifact_missing';
+    let blockRenderer = outcome === 'rendererBlocked';
+    let refuseSchema = outcome === 'schemaRefused';
+    let schemasRead = 0;
     let holdSchema = outcome === 'retiredWhileOpening';
     let openedSchemaRead = false;
     let heldSetupAction = Promise.resolve();
@@ -1657,8 +1661,14 @@ it.each(['submitted', 'machineService', 'invalidDefinition', 'replyLostAndCompen
             if (refuseProjection) return { protocolVersion: 1 };
             const selected = peer && peer.machineId === request.machineId ? peer : { projection, event };
             if (request.machineId) describeMachines.add(request.machineId);
-            const currentEvent = catalogRefresh === 'label' && selected !== peer
-                ? { ...selected.event, event: { ...selected.event.event, title: 'Updated health status label' } }
+            const surface = selected.event.setupSurface;
+            const currentEvent = blockRenderer && surface
+                // R29: the selected Watcher described the Event, with its native artifact blocked.
+                ? { ...selected.event, setupSurface: { ...surface, selectedRenderer: {
+                    ...surface.selectedRenderer, availability: { state: 'blocked', reason: rendererReason, diagnostics: [] },
+                } } }
+                : catalogRefresh === 'label' && selected !== peer
+                    ? { ...selected.event, event: { ...selected.event.event, title: 'Updated health status label' } }
                 : catalogRefresh === 'renderer' && selected.event.setupSurface
                     ? { ...selected.event, setupSurface: { ...selected.event.setupSurface, projectionGeneration: 2 } }
                     : selected.event;
@@ -1668,9 +1678,13 @@ it.each(['submitted', 'machineService', 'invalidDefinition', 'replyLostAndCompen
             const response = { protocolVersion: 1, projection: currentProjection, automationEligibleEvents: [currentEvent] };
             return selected === peer ? alternateProjection.promise.then(() => response) : response;
         }
-        if (request.method === RPC_METHODS.DAEMON_PLUGIN_ACTION_SCHEMAS_READ && holdSchema) {
-            openedSchemaRead = true;
-            return schemaResponse.promise.then(() => ({ ok: true, inputSchema: event.setupAction.inputSchema }));
+        if (request.method === RPC_METHODS.DAEMON_PLUGIN_ACTION_SCHEMAS_READ) {
+            schemasRead++;
+            if (refuseSchema) return { ok: false, code: 'credential_scope_denied' };
+            if (holdSchema) {
+                openedSchemaRead = true;
+                return schemaResponse.promise.then(() => ({ ok: true, inputSchema: event.setupAction.inputSchema }));
+            }
         }
         if (request.method === RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE)
             return heldSetupAction.then(() => ({ ok: true, result: { v: 1, sourceInstanceId, sourceContractVersion: 1,
@@ -1724,8 +1738,14 @@ it.each(['submitted', 'machineService', 'invalidDefinition', 'replyLostAndCompen
         const projectionEntry = () => readObservedDaemonMergedProjectionCacheEntry({
             ...scope, accountLifetime: lifetime, sections: PLUGIN_EVENT_AUTOMATION_SECTIONS,
         });
-        if (outcome === 'projectionRefused' || outcome === 'retiredWhileOpening') {
+        if (outcome === 'projectionRefused' || outcome === 'rendererBlocked' || outcome === 'schemaRefused' || outcome === 'retiredWhileOpening') {
             const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+            const refusalCode = {
+                projectionRefused: 'invalid-response',
+                rendererBlocked: rendererReason,
+                schemaRefused: 'credential_scope_denied',
+                retiredWhileOpening: 'event_retired',
+            }[outcome];
             if (outcome === 'retiredWhileOpening') {
                 await waitForHomeGovernance(() => expect(openedSchemaRead).toBe(true));
                 catalogRefresh = 'renderer';
@@ -1735,13 +1755,25 @@ it.each(['submitted', 'machineService', 'invalidDefinition', 'replyLostAndCompen
                 }));
             }
             await waitForHomeGovernance(() => expect(screen!.findByType(SurfaceStateCard).props.diagnosticCode)
-                .toBe(outcome === 'projectionRefused' ? 'invalid-response' : 'event_retired'));
+                .toBe(refusalCode));
             const state = screen.findByType(SurfaceStateCard);
             expect(state.props.reason).toBeTruthy();
             expect(modal).not.toHaveBeenCalled();
             expect(rpc.hostActions).toEqual([]);
             expect(workflows.creates).toEqual([]);
+            if (outcome === 'rendererBlocked') expect(schemasRead).toBe(0);
+            if (outcome === 'schemaRefused') expect(schemasRead).toBe(1);
             refuseProjection = false;
+            refuseSchema = false;
+            if (blockRenderer) {
+                blockRenderer = false;
+                await act(async () => publishMachineContributionRegistryProjectionInvalidation(scope, 'refresh'));
+                await waitForHomeGovernance(() => expect(projectionEntry()).toMatchObject({
+                    kind: 'ready', inputs: { automationEligibleEvents: [{ setupSurface: { selectedRenderer: {
+                        availability: { state: 'available' },
+                    } } }] },
+                }));
+            }
             holdSchema = false;
             await act(async () => schemaResponse.resolve());
             await act(async () => state.props.action.onPress());

@@ -2186,7 +2186,7 @@ describe('Account Workflow Library and settings', () => {
             // exact private GET fails, so this reaches saved-source resolution.
             home.answer(serverId, `GET /v3/automations/${rows[0]!.id}`, { select: (_input, request) =>
                 (request.init?.method ?? 'GET').toUpperCase() === 'GET'
-                    ? { status: 503, body: { error: 'unavailable' } }
+                    ? { status: 403, body: { error: 'automation_resource_consent_required' } }
                     : { body: rows[0] } });
         }
         const savedCount = rows.length;
@@ -2195,6 +2195,11 @@ describe('Account Workflow Library and settings', () => {
             onRequestClose={() => undefined} eventSeed={{ eventRef: { pluginId: 'acme.monitor', localId: 'issue-transition' },
                 sourceInstanceId: 'project:42', setupInput: { subject: 'prebound-subject' } }} />);
         await waitForHomeGovernance(() => expect(screen.findByTestId('automation-event-source-intake-unavailable')).not.toBeNull());
+        if (condition === 'unavailable') {
+            const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+            const refusal = screen.findAllByType(SurfaceStateCard).find(card => card.props.testID === 'automation-event-source-intake-unavailable');
+            expect(refusal?.props.diagnosticCode).toBe('automation_resource_consent_required');
+        }
         expect(home.requests.slice(requestsBeforeIntake).filter(request => request.method === 'GET'
             && rows.some(row => request.path === `/v3/automations/${row.id}`)).map(request => request.path).sort())
             .toEqual(rows.map(row => `/v3/automations/${row.id}`).sort());

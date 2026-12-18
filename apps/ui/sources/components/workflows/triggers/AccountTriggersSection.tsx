@@ -50,6 +50,7 @@ import { readWorkflowTriggerWebhookRefusal, WorkflowActionError } from '@/sync/d
 import { newHostedDataViewAutomationDraft, prepareHostedDataViewDelivery, saveHostedDataViewAutomation } from '@/sync/domains/workflows/hostedDataViewAutomation';
 import { sync } from '@/sync/sync';
 import { t, tLoose } from '@/text';
+import { HappyError } from '@/utils/errors/errors';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { accountTriggerRemoval, projectAccountTriggerRows, readAccountCloudDataViewSchedule, type AccountTriggerRow } from './accountTriggerRows';
@@ -514,7 +515,7 @@ function ExistingAccountEventSourceIntake(props: Omit<NewAccountTriggerPopoverPr
     const thenOptions = useTriggerThenOptions(props.accountLifetime === undefined ? {} : { accountLifetime: props.accountLifetime });
     const [resolution, setResolution] = React.useState<
         | Readonly<{ kind: 'loading' }>
-        | Readonly<{ kind: 'unavailable' }>
+        | Readonly<{ kind: 'unavailable'; failure?: unknown }>
         | Readonly<{ kind: 'new' }>
         | Readonly<{ kind: 'existing'; set: WorkflowTriggerSetV1; seed: PluginEventAutomationEditSeed }>
     >({ kind: 'loading' });
@@ -530,8 +531,11 @@ function ExistingAccountEventSourceIntake(props: Omit<NewAccountTriggerPopoverPr
                 trigger.kind === 'pluginEvent' && trigger.eventRef.pluginId === pluginId && trigger.eventRef.localId === localId
                     ? [{ set, automationId: set.automationId, triggerId: trigger.id }] : []));
             const seeds = await sync.getAutomationPluginEventEditSeeds(candidates, controller.signal, { accountLifetime: lifetime });
-            if (!seeds) throw new Error('Saved Event source is unavailable');
             if (controller.signal.aborted || !lifetime.isCurrent()) return;
+            if (!seeds) {
+                setResolution({ kind: 'unavailable' });
+                return;
+            }
             const matches = seeds.flatMap((seed, index) => seed.source.sourceInstanceId === props.sourceInstanceId
                 ? [{ set: candidates[index]!.set, seed }] : []);
             const [match] = matches;
@@ -539,15 +543,21 @@ function ExistingAccountEventSourceIntake(props: Omit<NewAccountTriggerPopoverPr
             else if (matches.length === 1 && match && readWorkflowTriggerSetForm(match.set, match.seed.triggerId)) {
                 setResolution({ kind: 'existing', ...match });
             } else setResolution({ kind: 'unavailable' });
-        })().catch(() => {
-            if (!controller.signal.aborted && lifetime.isCurrent()) setResolution({ kind: 'unavailable' });
+        })().catch(failure => {
+            if (!controller.signal.aborted && lifetime.isCurrent()) setResolution({ kind: 'unavailable', failure });
         });
         return () => { retirement.dispose(); controller.abort(); };
     }, [inventory.status, localId, pluginId, props.accountLifetime, props.sourceInstanceId, resolution.kind]);
-    if (resolution.kind === 'unavailable' || (resolution.kind === 'loading' && inventory.status === 'failed')) return <SurfaceStateCard
-        testID="automation-event-source-intake-unavailable" size="line" kind="unavailable"
-        title={t('automations.form.trigger.sourceUnavailable')}
-        action={{ label: t('common.retry'), onPress: () => { inventory.retry(); setResolution({ kind: 'loading' }); } }} />;
+    if (resolution.kind === 'unavailable' || (resolution.kind === 'loading' && inventory.status === 'failed')) {
+        const failure = resolution.kind === 'unavailable' ? resolution.failure : inventory.failure;
+        const code = failure instanceof HappyError || failure instanceof WorkflowActionError ? failure.code : null;
+        return <SurfaceStateCard
+            testID="automation-event-source-intake-unavailable" size="line" kind="unavailable"
+            title={t('automations.form.trigger.sourceUnavailable')}
+            reason={failure === undefined ? undefined : formatWorkflowProblemMessage(failure)}
+            diagnosticCode={code ?? undefined}
+            action={{ label: t('common.retry'), onPress: () => { inventory.retry(); setResolution({ kind: 'loading' }); } }} />;
+    }
     if (resolution.kind === 'loading') return <SurfaceStateCard size="line" kind="loading" title={t('common.loading')} />;
     if (resolution.kind === 'new') return <NewAccountTriggerDraftPopover {...props} />;
     const { seed, set } = resolution;

@@ -365,8 +365,13 @@ export async function configurePluginEventAutomationSetup(params: Readonly<{
             ? { eventRef: initial.event.event.identity, setupInput: { serverId } } : explicitSeed;
         if (seed && (!arePluginContributionIdentitiesEqual(seed.eventRef, initial.event.event.identity)
             || (seed.monitoringMachineId !== undefined && seed.monitoringMachineId !== initial.origin.machineTarget.target.machineId))) return { kind: 'unavailable', reason: 'invalid_seed' };
-        const customSetupSurface = initial.event.setupSurface?.selectedRenderer.availability.state === 'available';
-        if ((params.requireNativeRenderer || params.savedSourceRendererInput) && !customSetupSurface) return { kind: 'unavailable' };
+        const rendererAvailability = initial.event.setupSurface?.selectedRenderer.availability;
+        const customSetupSurface = rendererAvailability?.state === 'available';
+        if ((params.requireNativeRenderer || params.savedSourceRendererInput) && !customSetupSurface) {
+            return rendererAvailability
+                ? { kind: 'unavailable', code: rendererAvailability.reason, reason: rendererAvailability.reason }
+                : { kind: 'unavailable' };
+        }
         actionSnapshotRef.current = initial.actionSnapshot;
         const requesterService = explicitSeed?.requesterConnectedAccountService;
         const resolveConnectedAccountOptions: PluginContributedActionConnectedAccountOptionsTransport | undefined =
@@ -526,7 +531,13 @@ export async function configurePluginEventAutomationSetup(params: Readonly<{
                 : selection;
         if (settled.kind === 'cancelled') return { kind: 'cancelled' };
         if (settled.kind === 'superseded') return settled;
-        if (settled.kind !== 'submitted') return { kind: 'unavailable' };
+        if (settled.kind === 'unavailable') {
+            if ('failure' in settled && settled.failure) {
+                const { ok: _ok, ...failure } = settled.failure;
+                return { kind: 'unavailable', ...failure };
+            }
+            return { kind: 'unavailable', code: settled.reason, reason: settled.reason };
+        }
         if (operationScope.signal.aborted) return { kind: 'unavailable' };
 
         const current = await load(initial.origin);
@@ -655,9 +666,7 @@ export async function configurePluginEventAutomationSetup(params: Readonly<{
             ...(surfaceHold ? { surfaceHold } : {}),
         };
     } catch {
-        return operationScope.signal.aborted || !params.accountLifetime.isCurrent()
-            ? { kind: 'unavailable' }
-            : { kind: 'unavailable' };
+        return { kind: 'unavailable' };
     } finally {
         if (!handedSurfaceHold) surfaceHold?.close();
         actionSnapshotRef.current = null;
