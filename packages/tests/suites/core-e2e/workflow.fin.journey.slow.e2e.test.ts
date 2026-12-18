@@ -16,6 +16,8 @@ import { buildWorkflowDefinitionCandidate, buildWorkflowEditorDraftFromDefinitio
 import { createWorkflowEditorDraft } from '../../../../apps/ui/sources/sync/domains/workflows/workflowEditorDraft';
 import { createWorkflowRunListRowRoute, readWorkflowRunTarget } from '../../../../apps/ui/sources/sync/domains/workflows/workflowRunRoute';
 import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
+import { connectStdioMcp, parseToolJson } from '../../src/testkit/externalMcp';
+import { resolveCliTestLaunchSpec } from '../../src/testkit/process/cliLaunchSpec';
 import { waitFor } from '../../src/testkit/timing';
 import { createRunDirs } from '../../src/testkit/runDir';
 
@@ -181,6 +183,29 @@ describe('FIN saved Workflow journeys through UI Actions and a real daemon', () 
     expect(opened.run.machineId).toBe(machine.target.machineId);
     const history = WorkflowRunListResultV1Schema.parse(await act('workflow.run.list', { sourceArtifactId: saved.definitionId }));
     expect(history.runs.map(run => run.id)).toContain(started.run.id);
+
+    const launch = await resolveCliTestLaunchSpec({ testDir: run.testDir('external-mcp'), env: process.env },
+      { preferSourceEntrypoint: true, skipSharedDepsBuild: true });
+    try {
+      const { client } = await connectStdioMcp({ command: launch.command, args: [...launch.args, 'mcp', 'serve'],
+        cwd: launch.cwd, env: { ...process.env, ...launch.env, CI: '1',
+          HAPPIER_HOME_DIR: machine.homeDir, HAPPIER_SERVER_URL: fixture!.actionServerApiUrl } });
+      try {
+        const reply = await client.callTool({ name: 'action_execute', arguments: {
+          actionId: 'workflow.run.get', input: { runId: started.run.id },
+        } });
+        expect(reply.isError).not.toBe(true);
+        const external = WorkflowRunGetResultV1Schema.parse(parseToolJson(reply));
+        expect(external.run).toMatchObject({ id: started.run.id, machineId: machine.target.machineId });
+        expect(external.authoredDefinition).toEqual(saved.definition);
+        expect(external.definition).toEqual(opened.definition);
+        expect(external.acceptedContext).toEqual(opened.acceptedContext);
+      } finally {
+        await client.close();
+      }
+    } finally {
+      await launch.cleanup?.();
+    }
   });
 
   it('FD1-1 saves the flaky-test Check first starter and opens a quiet Run without starting the Agent branch', async () => {
