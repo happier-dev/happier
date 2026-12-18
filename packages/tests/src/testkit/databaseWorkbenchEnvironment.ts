@@ -39,6 +39,7 @@ type Machine = Awaited<ReturnType<Fixture['enrollDaemon']>>;
 export async function provisionDatabaseWorkbenchEnvironment(
   fixture: Fixture, owner: Owner, machine: Machine, deployments: ReturnType<typeof trackDatabaseWorkbenchDeployments>, name: string,
 ) {
+  const ownerCli = await owner.actionsFromEnrolledCli(machine);
   const installation = MachineInstallationIdentityV1Schema.parse(
     JSON.parse(
       await readFile(
@@ -59,7 +60,7 @@ export async function provisionDatabaseWorkbenchEnvironment(
     input: unknown,
     machineTarget = false,
   ) {
-    const result = await owner.executeReviewed(
+    const result = await (machineTarget ? ownerCli : owner).executeReviewed(
       actionId,
       input,
       machineTarget
@@ -182,11 +183,14 @@ export async function provisionDatabaseWorkbenchEnvironment(
   );
   if (!record.ok)
     throw new Error(`DBW deployment fixture receipt read failed (${record.error})`);
+  const { contentArtifactId } = record.deployment;
+  if (!contentArtifactId)
+    throw new Error('DBW deployment fixture receipt omitted its content Artifact');
   const artifact = await runWithServerHttpBaseUrl(
     fixture.server.baseUrl,
     () =>
       createCredentialedAccountArtifactStore(owner.credentials).read(
-        record.deployment.contentArtifactId,
+        contentArtifactId,
       ),
   );
   if (!artifact || typeof artifact.body !== 'string')
@@ -195,7 +199,8 @@ export async function provisionDatabaseWorkbenchEnvironment(
     .ownServer?.approvedInputBasis.physicalProjectName;
   if (!project)
     throw new Error('DBW deployment fixture receipt omitted its native project');
-  expect(project).toBe(recordedProject);
+  if (project !== recordedProject)
+    throw new Error('DBW deployment fixture receipt names a different native project');
   const container = (
     await run('docker', [
       'ps',
@@ -304,6 +309,6 @@ export async function provisionDatabaseWorkbenchEnvironment(
     serviceId: 'database',
     database: 'app',
   };
-  return { reviewed, asPerson, onMachine, address, environment, initial, targetLinkId, deployed, target,
+  return { reviewed, asPerson, ownerCli, onMachine, address, environment, initial, targetLinkId, deployed, target,
     admin, password, bind, update, writeRole };
 }

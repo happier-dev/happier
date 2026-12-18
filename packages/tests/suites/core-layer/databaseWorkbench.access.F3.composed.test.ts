@@ -89,7 +89,7 @@ it('TS.P3.F3: an editor applies through the bounded write role; editing off, mis
       },
     });
     step('enrolled');
-    const { reviewed, asPerson, onMachine, address, initial, targetLinkId, deployed, target,
+    const { reviewed, asPerson, ownerCli, onMachine, address, initial, targetLinkId, deployed, target,
       admin, password, bind, update, writeRole } = await provisionDatabaseWorkbenchEnvironment(
       fixture, owner, machine, deployments, 'F3 editors',
     );
@@ -99,7 +99,7 @@ it('TS.P3.F3: an editor applies through the bounded write role; editing off, mis
     step('deployed and table seeded');
     // The signed Person settles any Ask from the terminal automation requester.
     const invoke = (actionId: DatabaseActionIdV1, input: unknown) =>
-      owner.executeReviewed(
+      ownerCli.executeReviewed(
         'action.invoke',
         {
           action: {
@@ -467,12 +467,54 @@ it('TS.P3.F3: an editor applies through the bounded write role; editing off, mis
     await update({ dataEditorMode: 'managers' });
     step('remove write role next');
     await bind([], [writeRole]);
-    expect(await apply('no-role')).toMatchObject({
+    const retryApply = () => apply('retry committed');
+    expect(await retryApply()).toMatchObject({
       ok: false,
       errorCode: 'write_role_setup_required',
     });
     expect(
       (await admin('SELECT note FROM dbw_f3 WHERE id = 1')).stdout.trim(),
     ).toBe('committed');
+    await bind([{ ...writeRole, source: await password('F3 replacement write') }]);
+    const retried = await retryApply();
+    if (!retried.ok) throw new Error(`F3 editor Apply retry refused (${retried.errorCode})`);
+    expect(DatabaseOperationResultV1Schema.parse(retried.result)).toMatchObject({ ok: true, status: 'committed', updated: '1' });
+    expect((await admin('SELECT note FROM dbw_f3 WHERE id = 1')).stdout.trim()).toBe('retry committed');
+
+    // Hold the real database request after admission. The Machine grant stays
+    // live so the next refusal witnesses Environment access withdrawal.
+    const holder = Promise.allSettled([admin(
+      "SET application_name = 'dbw_f3_admission_holder'; BEGIN; LOCK TABLE dbw_f3 IN ACCESS EXCLUSIVE MODE; SELECT pg_sleep(600)",
+    )]);
+    const releaseLock = () => admin("SELECT pg_cancel_backend(pid) FROM pg_stat_activity WHERE application_name = 'dbw_f3_admission_holder' AND state = 'active'");
+    let activeRead: ReturnType<typeof invokeAsPerson> | undefined;
+    try {
+      await waitFor(async () => (await admin("SELECT count(*) FROM pg_stat_activity WHERE application_name = 'dbw_f3_admission_holder' AND wait_event = 'PgSleep'"))
+        .stdout.trim() === '1', { context: 'F3 native blocker owns the table lock' });
+      activeRead = invokeAsPerson(viewer, DATABASE_STATEMENT_RUN_ACTION_ID_V1, {
+        ...read, statement: { sql: 'SELECT note FROM dbw_f3 WHERE id = 2 /* DBW_F3_ADMITTED_READ */', parameters: [] },
+      });
+      void activeRead.catch(() => {});
+      await waitFor(async () => (await admin("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%DBW_F3_ADMITTED_READ%'"))
+        .stdout.trim() === '1', { context: 'F3 signed member operation reached the native lock' });
+
+      const current = ProjectSourcesReadOutputV1Schema.parse(await asPerson('projects.sources.read', projectAddress));
+      if (!current.ok) throw new Error(`F3 Environment Project read refused (${current.error})`);
+      expect(await owner.execute('projects.sources.update', {
+        ...projectAddress, expectedRevision: current.source.revision, patch: { audience: [] },
+      }, { presentUserConfirmation: { actionId: 'projects.sources.update' } })).toMatchObject({ ok: true, result: { ok: true } });
+      expect(await invokeAsPerson(viewer, DATABASE_STATEMENT_RUN_ACTION_ID_V1, read))
+        .toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
+
+      await releaseLock();
+      const finished = await activeRead;
+      if (!finished.ok) throw new Error(`F3 admitted member read refused (${finished.errorCode})`);
+      expect(DatabaseOperationResultV1Schema.parse(finished.result)).toMatchObject({
+        ok: true, operation: 'statement.run', results: [{ rows: [{ cells: [{ type: 'text', value: 'committed' }] }] }],
+      });
+    } finally {
+      await releaseLock();
+      await Promise.allSettled([holder, activeRead]);
+    }
   });
 }, 1_200_000);
