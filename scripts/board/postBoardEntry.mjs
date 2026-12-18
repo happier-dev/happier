@@ -98,7 +98,7 @@ function* boardEntries(content, continuation = {}, includeBody = true) {
 const lineEnd = (content, start, newline, end) => newline > start && content[newline - 1] === '\r' ? end - 1 : end;
 
 /** Decode only one chunk and an unfinished line at a time, using the writer's Markdown parser. */
-export async function readBoardHeadingChunks(chunks, emit) {
+export async function* readBoardHeadingChunks(chunks) {
   const parser = createBoardParser({}, false);
   const decoder = new StringDecoder('utf8');
   let tail = '';
@@ -107,14 +107,14 @@ export async function readBoardHeadingChunks(chunks, emit) {
     let start = 0;
     for (let newline; (newline = content.indexOf('\n', start)) !== -1; start = newline + 1) {
       const entry = parser.push(content.slice(start, lineEnd(content, start, newline, newline)));
-      if (entry) emit(entry);
+      if (entry) yield entry;
     }
     tail = content.slice(start);
   }
   const previous = parser.push(tail + decoder.end());
-  if (previous) emit(previous);
+  if (previous) yield previous;
   const last = parser.finish();
-  if (last) emit(last);
+  if (last) yield last;
 }
 
 export function readBoardEntries(content, continuation) {
@@ -321,21 +321,30 @@ async function inspectNames(board, headings, entries, actions) {
   };
   history: for await (const file of files()) {
     // The main board precedes the rotation archive for successor suggestions.
-    for (const parsed of boardEntries(await read(file))) {
-      const name = nameKey(parsed.sender);
-      known.add(name);
-      missing.delete(name);
-      suggestions.add(parsed.sender);
-      if (parsed.kind === 'CLAIM') claims.push(parsed.sender);
-      const stamp = /^### (\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}) UTC/u.exec(parsed.heading);
-      const when = stamp ? Date.parse(`${stamp[1]}T${stamp[2]}:00Z`) : NaN;
-      const key = liveNameKey(parsed.sender);
-      if (file === board && when < cutoff) covered = true;
-      if (file !== ARCHIVED_BOARD_PATH && when >= cutoff && when <= now && !live.has(key)) {
-        live.set(key, parsed.sender);
-        missingLive.delete(key);
+    const handle = await fs.open(file, 'r').catch(error => {
+      if (error.code === 'ENOENT') return undefined;
+      throw error;
+    });
+    if (!handle) continue;
+    try {
+      for await (const parsed of readBoardHeadingChunks(handle.createReadStream({ autoClose: false }))) {
+        const name = nameKey(parsed.sender);
+        known.add(name);
+        missing.delete(name);
+        suggestions.add(parsed.sender);
+        if (parsed.kind === 'CLAIM') claims.push(parsed.sender);
+        const stamp = /^### (\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}) UTC/u.exec(parsed.heading);
+        const when = stamp ? Date.parse(`${stamp[1]}T${stamp[2]}:00Z`) : NaN;
+        const key = liveNameKey(parsed.sender);
+        if (file === board && when < cutoff) covered = true;
+        if (file !== ARCHIVED_BOARD_PATH && when >= cutoff && when <= now && !live.has(key)) {
+          live.set(key, parsed.sender);
+          missingLive.delete(key);
+        }
+        if (!ended.size && !missing.size && !missingLive.size) break history;
       }
-      if (!ended.size && !missing.size && !missingLive.size) break history;
+    } finally {
+      await handle.close();
     }
   }
   const tables = /^(?:\|\s*\*\*(.+?)\*\*\s*\|)/gmu;

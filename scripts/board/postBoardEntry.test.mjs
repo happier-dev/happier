@@ -673,11 +673,11 @@ test('screening stops at proven senders but follows unresolved actions into the 
   const f = await fixture(t, header + heading('WRITER') + heading('LIVE') + '<!--\n' + heading('ARCHIVED') + '-->\n');
   const archive = path.join(f.directory, 'board-archive', `HANDOFF-before-${stamp.slice(0, 10)}.md`);
   await seed(f.directory, { [path.relative(f.directory, archive)]: heading('ARCHIVED') });
-  const readFile = fs.readFile.bind(fs);
+  const open = fs.open.bind(fs);
   let archiveReads = 0;
-  t.mock.method(fs, 'readFile', (target, ...args) => {
+  t.mock.method(fs, 'open', (target, ...args) => {
     if (path.resolve(String(target)) === archive) archiveReads++;
-    return readFile(target, ...args);
+    return open(target, ...args);
   });
   for (const recipient of ['LIVE', 'ARCHIVED']) {
     const entry = `### ${stamp} UTC — WRITER → ${recipient} (act) — ASK — refresh\nBody\n`;
@@ -718,22 +718,46 @@ test('a board that covers the live window screens (act) addressees without readi
   assert.ok((await fs.readFile(f.board, 'utf8')).includes('— ASK — refresh'));
 });
 
-test('an ordinary post reads the board once to screen and once under the lock', async t => {
-  const { board, entryFile } = await fixture(t);
+test('screening reads only a prefix once the sender and action recipient are proven', async t => {
+  const stamp = utcHeading(Date.now() - 60_000);
+  const post = sender => `### ${stamp} UTC — ${sender} → P03 ORCH — CLAIM — handoff\n\n`;
+  const history = post('PREFIX-WRITER') + post('PREFIX-READER') + post('PREFIX-OLDER') + 'historic body\n'.repeat(900_000);
+  const { board, entryFile } = await fixture(t, history);
   const resolved = await fs.realpath(board);
-  const reads = [];
+  const entry = `### ${stamp} UTC — PREFIX-WRITER → PREFIX-READER (act) — ASK — refresh\nBody\n`;
+  await fs.writeFile(entryFile, entry);
   const readFile = fs.readFile.bind(fs);
   const open = fs.open.bind(fs);
-  t.mock.method(fs, 'readFile', (target, ...rest) => {
-    if (path.resolve(String(target)) === resolved) reads.push('readFile');
-    return readFile(target, ...rest);
+  let screened = 0;
+  let locked = 0;
+  const isBoard = target => path.resolve(String(target)) === resolved;
+  t.mock.method(fs, 'readFile', async (target, ...args) => {
+    const data = await readFile(target, ...args);
+    if (isBoard(target)) screened += Buffer.byteLength(data);
+    return data;
   });
-  t.mock.method(fs, 'open', (target, ...rest) => {
-    if (path.resolve(String(target)) === resolved) reads.push('open');
-    return open(target, ...rest);
+  t.mock.method(fs, 'open', async (target, ...args) => {
+    const file = await open(target, ...args);
+    if (isBoard(target)) {
+      const read = file.readFile.bind(file);
+      const stream = file.createReadStream.bind(file);
+      file.readFile = async (...options) => {
+        const bytes = await read(...options);
+        locked += bytes.length;
+        return bytes;
+      };
+      file.createReadStream = options => {
+        const reading = stream(options);
+        reading.once('close', () => { screened += reading.bytesRead; });
+        return reading;
+      };
+    }
+    return file;
   });
   await postBoardEntry(board, entryFile);
-  assert.deepEqual(reads.sort(), ['open', 'readFile']);
+  assert.equal(locked, Buffer.byteLength(history));
+  assert.ok(screened > 0 && screened < locked, `Screening read ${screened} of ${locked} bytes`);
+  assert.equal(await readFile(board, 'utf8'), entry + history);
 });
 
 test('a same-size rewrite outside the lock refuses the stale replacement', async t => {

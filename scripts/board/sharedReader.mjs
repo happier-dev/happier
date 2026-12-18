@@ -96,9 +96,14 @@ async function readSource(board, signal, names, prepend) {
     const count = prepend?.bytes ?? Number(stat.size);
     const headings = [];
     const routes = prepend ? undefined : routingSnapshot();
-    if (count) await readBoardHeadingChunks(file.createReadStream({
-      autoClose: false, start: 0, end: count - 1, signal,
-    }), routes ? routes.add : entry => headings.push(entry));
+    if (count) {
+      for await (const entry of readBoardHeadingChunks(file.createReadStream({
+        autoClose: false, start: 0, end: count - 1, signal,
+      }))) {
+        if (routes) routes.add(entry);
+        else headings.push(entry);
+      }
+    }
     // A concurrent edit gets a new observation, and the unstable bytes never
     // become the shared result.
     if (boardVersion(await file.stat({ bigint: true })) !== boardVersion(stat)) return null;
