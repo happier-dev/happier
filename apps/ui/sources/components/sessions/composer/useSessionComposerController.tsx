@@ -6372,7 +6372,7 @@ export function useSessionComposerController({
                                 onPress: () => fireAndForget(handlePendingQueueAction(connectionStatus.pendingQueueAction!), { tag: 'SessionView.pendingQueueAction' }),
                             } }
                             : connectionStatus.inactiveAction === 'stop'
-                                ? { ...connectionStatus, action: {
+                                ? { ...connectionStatus, wrapText: true, action: {
                                     label: t('sessionInfo.keepSessionStopped'),
                                     onPress: () => fireAndForget(keepSessionStopped(), { tag: 'SessionView.keepStopped' }),
                                 } }

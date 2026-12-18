@@ -177,7 +177,7 @@ import { AgentInputEngineDetail } from './components/AgentInputEngineDetail';
 import { SessionModelSourceBrowseHandoffContext, type SessionModelSourceBrowseHandoff } from '@/components/sessions/modelPicker/SessionModelSourceBrowseHandoff';
 import {
     SessionInstrumentStrip,
-    type SessionInstrumentStripLineAction,
+    type SessionInstrumentStripConnectionStatus,
     type SessionInstrumentStripPermission,
     type SessionInstrumentStripQuota,
 } from './instrumentStrip';
@@ -617,23 +617,9 @@ interface AgentInputProps {
     composerOptionsInput?: ComposerOptionsInputV1 | null;
     onAbort?: () => void | Promise<void>;
     showAbortButton?: boolean;
-    connectionStatus?: {
-        text: string;
-        color: string;
-        dotColor: string;
-        isPulsing?: boolean;
+    connectionStatus?: SessionInstrumentStripConnectionStatus & {
         /** The line names an unavailable launch target; the Machine chip beside it is the one way to change it. */
         recovery?: 'machine';
-        /** The one trailing action the line offers (the guard's Keep running). */
-        action?: SessionInstrumentStripLineAction;
-        /** A second, quieter way forward after the action (Sign in beside a connected account's switch). */
-        secondaryAction?: SessionInstrumentStripLineAction;
-        /** The longer explanation behind the short line (a Provider binding's body), shown as its tooltip. */
-        detail?: string;
-        /** A coming stop: the line ends with a countdown to it, ticking in its own leaf. */
-        countdownTo?: number;
-        /** Which guard moment the line shows; a change cross-fades the line. */
-        transitionKey?: string;
     };
     /**
      * `compact`: an ask box on a page about one thing (the machine page's "Ask an agent", lab `ra`

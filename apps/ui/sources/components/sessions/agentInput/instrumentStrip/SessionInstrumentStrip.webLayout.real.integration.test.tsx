@@ -109,6 +109,41 @@ async function measureStrip(
 }
 
 describe('the composer status line on a phone (owner 2026-11-10)', () => {
+  it('keeps the restart consequence readable beside Keep stopped', async () => {
+    const consequence = 'Stopped · Next message can restart it';
+    const keepStopped = 'Keep stopped';
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await act(async () => {
+      root!.render(
+        <View testID="frame" style={{ width: 310 }}>
+          <SessionInstrumentStrip
+            connectionStatus={{
+              text: consequence,
+              color: '#888',
+              dotColor: '#888',
+              wrapText: true,
+              action: { label: keepStopped, onPress: () => {} },
+            }}
+            statusTrailingActions={<View style={{ width: 24, height: 24 }} />}
+          />
+        </View>,
+      );
+    });
+    const layout = await measureWebLayout(host, {
+      viewport: { width: 390, height: 844 },
+      texts: [consequence, keepStopped],
+      settle: (replay) => act(replay),
+    });
+    const status = layout.rect('agent-input-connection-status-text');
+    const action = layout.rect('agent-input-connection-recovery');
+    expect(status.clipped).not.toBe(true);
+    expect(action.clipped).not.toBe(true);
+    expect(action.left).toBeGreaterThanOrEqual(status.right - 0.5);
+    expect(action.right).toBeLessThanOrEqual(layout.rect('frame').right + 0.5);
+  });
+
   it('keeps a trailing instrument on the status line instead of wrapping it to a row of its own', async () => {
     host = document.createElement('div');
     document.body.appendChild(host);

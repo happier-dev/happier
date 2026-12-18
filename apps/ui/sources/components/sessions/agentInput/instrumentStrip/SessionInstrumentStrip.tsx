@@ -63,6 +63,8 @@ export type SessionInstrumentStripConnectionStatus = Readonly<{
     color: string;
     dotColor: string;
     isPulsing?: boolean;
+    /** Keep the full explanation visible when it describes the consequence of the action. */
+    wrapText?: boolean;
     action?: SessionInstrumentStripLineAction;
     /** A second way forward after the action (Sign in beside a connected account's one-tap switch); quiet. */
     secondaryAction?: SessionInstrumentStripLineAction;
@@ -393,8 +395,8 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
                             ]}
                             // The status row stays one line (owner 2026-11-11): the sentence gives way with an ellipsis,
                             // its action and the instruments keep their width; its full words stay its accessible text.
-                            // Stacked at the accessibility sizes, it has the row to itself and wraps instead.
-                            numberOfLines={lineStacks ? undefined : 1}
+                            // Stacked at accessibility sizes or when the action needs its full explanation, let it wrap.
+                            numberOfLines={lineStacks || props.connectionStatus.wrapText ? undefined : 1}
                         >
                             {props.connectionStatus.text}
                             {props.connectionStatus.countdownTo !== undefined ? (
