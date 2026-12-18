@@ -17,14 +17,13 @@ import { readRequesterProviderMachineActionRoleV1 } from '@happier-dev/protocol/
 import { projectApiTokenSessionSpawnAdmissionV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { SessionSpawnNewActionInputV2Schema, admitSessionSpawnNewTargetedAuthoringInputV2, projectPresentSessionSpawnFirstInputCreationTagV1, type SessionSpawnNewActionAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
-import { projectConnectedServiceSessionGrantContentV1, readRestrictedSpawnConnectedServiceSelectionV1, readRestrictedSpawnSavedSecretSelectionV1,
-    sealRestrictedSpawnSelectedGrantsV1, sealRestrictedSpawnSessionDataKeyV1, type RestrictedSpawnSelectedGrantV1,
-    verifyRestrictedSpawnSessionRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import { projectConnectedServiceSessionGrantContentV1, publishRestrictedSpawnSessionV1,
+    readRestrictedSpawnConnectedServiceSelectionV1, readRestrictedSpawnSavedSecretSelectionV1,
+    type RestrictedSpawnSelectedGrantV1, verifyRestrictedSpawnSessionRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { createSessionOwnerMetadataV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { buildScopedSessionBirthMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { createResourceDataKey } from '@/sync/encryption/resourceDataKey';
-import { RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER, SessionSecretGrantResultV1Schema } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import { refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { getActionSpec, isActionAboutSessionV1, projectExternalActionMachineRuntimeDemandV1, projectSessionSpawnNewApiRequest } from '@happier-dev/protocol/actions/actionSpecs';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
@@ -1005,67 +1004,32 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         const receipt = SessionSpawnNewResultV1Schema.safeParse(result.result);
         if (!receipt.success || receipt.data.type !== 'pending' || receipt.data.outcome !== 'accepted' || !receipt.data.sessionId) return result;
         const { sessionId } = receipt.data;
-        const { machineId } = authorization.binding;
         try {
-            return await withActionAccountRequestSignal(current, signal, async publishSignal => {
+            await withActionAccountRequestSignal(current, signal, async publishSignal => {
                 current.assertCurrent();
                 publishSignal?.throwIfAborted();
                 const overlay = spawnInput?.secretReferenceOverlay;
                 const selection = overlay ? readRestrictedSpawnSavedSecretSelectionV1(overlay) : [];
                 if (!selection) throw new Error('Expected revision-pinned Saved Secrets for the installed Session');
-                const selectedGrants = await sealRestrictedSpawnSelectedGrantsV1({
-                    binding: authorization.binding, installation, sessionId, randomBytes: getRandomBytes,
+                await publishRestrictedSpawnSessionV1({
+                    authorization, installation, sessionId,
+                    dataKey: restrictedSessionDataKey, randomBytes: getRandomBytes,
+                    checkCurrent: () => { current.assertCurrent(); publishSignal?.throwIfAborted(); },
                     selected: [...selection.map(({ ref, credential }) => ({ credential, open: async () => {
                         const revision = credential.resourceRevision;
                         const material = await readSavedSecretReferenceInContext(current, ref, publishSignal,
                             { expectedRevision: revision, requireManage: false });
                         return material.ok && material.revision === revision ? { kind: 'savedSecret' as const, value: material.value } : null;
                     } })), ...lentConnectedServices],
+                    request: async (method, path, body, publicationHeaders) => {
+                        const response = await current.request(path, { method, headers: { ...headers, ...publicationHeaders },
+                            body: JSON.stringify(body), signal: publishSignal }, { includeAuth: true, retry: 'none' });
+                        const responseBody: unknown = await response.json();
+                        return { status: response.status, ok: response.ok, body: responseBody };
+                    },
                 });
-                if (selectedGrants === null) throw new Error('Selected Session grants are unavailable');
-                current.assertCurrent();
-                publishSignal?.throwIfAborted();
-                const path = `/v1/access-keys/${encodeURIComponent(sessionId)}/${encodeURIComponent(machineId)}`;
-                const requestOptions = { includeAuth: true, retry: 'none' as const };
-                const machineEnvelope = restrictedSessionDataKey ? await sealRestrictedSpawnSessionDataKeyV1({
-                    binding: authorization.binding, installation, sessionId, dataKey: restrictedSessionDataKey, randomBytes: getRandomBytes,
-                }) : null;
-                if (authorization.binding.accountEncryptionMode === 'e2ee' && !machineEnvelope) throw new Error('Session Machine recipient unavailable');
-                const envelopeFields = machineEnvelope ? { machineEnvelope: encodeBase64(machineEnvelope) } : {};
-                current.assertCurrent();
-                publishSignal?.throwIfAborted();
-                const response = await current.request(path, { method: 'POST', headers,
-                    body: JSON.stringify({ data: `session-machine-control:${encodeBase64(getRandomBytes(16), 'base64url')}`, ...envelopeFields }),
-                    signal: publishSignal }, requestOptions);
-                const body = readRecord(await response.json());
-                publishSignal?.throwIfAborted();
-                current.assertCurrent();
-                if (!(response.ok && body?.success === true) && !(response.status === 409 && body?.error === 'Access key already exists')) {
-                    throw new Error(`Session Machine access-key publication failed (${response.status})`);
-                }
-                if (response.status === 409 && machineEnvelope) {
-                    const repaired = await current.request(`${path}/machine-envelope`, { method: 'PUT', headers,
-                        body: JSON.stringify(envelopeFields), signal: publishSignal }, requestOptions);
-                    const repairBody = readRecord(await repaired.json());
-                    current.assertCurrent();
-                    publishSignal?.throwIfAborted();
-                    if (!(repaired.ok && repairBody.success === true)
-                        && !(repaired.status === 409 && repairBody.error === 'machine-envelope-already-set')) {
-                        throw new Error(`Session Machine key envelope publication failed (${repaired.status})`);
-                    }
-                }
-                const published = await current.request(`/v1/sessions/${encodeURIComponent(sessionId)}/machine-secret-grants`, {
-                    method: 'POST', headers: { ...headers, [RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER]: authorization.token },
-                    body: JSON.stringify(selectedGrants), signal: publishSignal,
-                }, requestOptions);
-                const parsed = SessionSecretGrantResultV1Schema.safeParse(await published.json());
-                current.assertCurrent();
-                publishSignal?.throwIfAborted();
-                if (!published.ok || !parsed.success || !parsed.data.ok) {
-                    throw new Error(`Selected Session grant publication failed (${published.status})`);
-                }
-                return result;
             });
+            return result;
         } catch (error) {
             if (isActionAccountScopeChangedError(error)) return failure('action_account_scope_changed');
             signal?.throwIfAborted();

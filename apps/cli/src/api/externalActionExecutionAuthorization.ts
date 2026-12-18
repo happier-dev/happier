@@ -91,12 +91,11 @@ import { deriveDeploymentPrepareSessionSpawnInputV1, DeploymentPrepareInputV1Sch
 import { isSessionActionChildCreationRootV1, readSessionActionChildCreationRpcEffectV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationActionIdsV1';
 import { SessionCreationTargetPreparationRequestV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationTargetPreparationV1';
 import { buildSessionActionChildCreationProofPayloadV1, deriveDeploymentPrepareSessionCreationIdentityV1,
-  projectConnectedServiceSessionGrantContentV1, readRestrictedSpawnConnectedServiceSelectionV1, type RestrictedSpawnSelectedGrantV1,
-  readRestrictedSpawnSavedSecretSelectionV1, sealRestrictedSpawnSelectedGrantsV1, sealRestrictedSpawnSessionDataKeyV1,
-  verifyRestrictedSpawnSessionRecipientV1,
+  projectConnectedServiceSessionGrantContentV1, publishRestrictedSpawnSessionV1, readRestrictedSpawnConnectedServiceSelectionV1,
+  readRestrictedSpawnSavedSecretSelectionV1,
+  type RestrictedSpawnSelectedGrantV1, verifyRestrictedSpawnSessionRecipientV1,
 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
-import { RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER, SessionSecretGrantResultV1Schema } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import { resolveConnectedAccountExportDeclarationV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1, MachineAccessClassV1Schema, type MachineAccessClassV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import type { ActionRequiredAuthority } from '@happier-dev/protocol/actions/metadata';
@@ -2221,8 +2220,9 @@ async function prepareOriginalAccountAction(
             const selection = overlay ? readRestrictedSpawnSavedSecretSelectionV1(overlay) : [];
             if (!selection) throw new Error('Expected revision-pinned Saved Secrets for the installed Session');
             const { withExactSavedSecretResourceForOperation } = await import('@/settings/secrets/savedSecretCatalogRead');
-            const selectedGrants = await sealRestrictedSpawnSelectedGrantsV1({ binding: root,
-              installation: sessionSpawnInstallation, sessionId, randomBytes,
+            await publishRestrictedSpawnSessionV1({
+              authorization, installation: sessionSpawnInstallation, sessionId,
+              dataKey: restrictedSessionDataKey, randomBytes, checkCurrent,
               selected: [...selection.map(({ credential }) => ({ credential, open: async () => {
                 const { resourceId, resourceRevision: revision } = credential;
                 await checkCurrent();
@@ -2232,36 +2232,13 @@ async function prepareOriginalAccountAction(
                 await checkCurrent();
                 return value === null ? null : { kind: 'savedSecret' as const, value };
               } })), ...lentConnectedServices],
+              request: async (method, path, body, publicationHeaders) => {
+                const response = await axios[method === 'POST' ? 'post' : 'put']<unknown>(`${homeUrl}${path}`, body, {
+                  headers: { ...deliveryHeaders, ...publicationHeaders }, signal, maxRedirects: 0, validateStatus: () => true,
+                });
+                return { status: response.status, ok: response.status === 200, body: response.data };
+              },
             });
-            if (!selectedGrants) throw new Error('Selected Session grants are unavailable');
-            await checkCurrent();
-            const url = `${homeUrl}/v1/access-keys/${encodeURIComponent(sessionId)}/${encodeURIComponent(destinationId)}`;
-            const config = { headers: deliveryHeaders, signal, maxRedirects: 0, validateStatus: () => true };
-            const machineEnvelope = restrictedSessionDataKey ? await sealRestrictedSpawnSessionDataKeyV1({
-              binding: root, installation: sessionSpawnInstallation, sessionId, dataKey: restrictedSessionDataKey, randomBytes,
-            }) : null;
-            if (root.accountEncryptionMode === 'e2ee' && !machineEnvelope) throw new Error('Session Machine recipient unavailable');
-            const envelopeFields = machineEnvelope ? { machineEnvelope: encodeBase64(machineEnvelope) } : {};
-            await checkCurrent();
-            const key = await axios.post<{ success?: unknown; error?: unknown }>(url,
-              { data: `session-machine-control:${encodeBase64(randomBytes(16), 'base64url')}`, ...envelopeFields }, config);
-            await checkCurrent();
-            if (!(key.status === 200 && key.data?.success === true) && !(key.status === 409 && key.data?.error === 'Access key already exists'))
-              throw new Error(`Session Machine access-key publication failed (${key.status})`);
-            if (key.status === 409 && machineEnvelope) {
-              const repair = await axios.put<{ success?: unknown; error?: unknown }>(`${url}/machine-envelope`, envelopeFields, config);
-              await checkCurrent();
-              if (!(repair.status === 200 && repair.data?.success === true)
-                && !(repair.status === 409 && repair.data?.error === 'machine-envelope-already-set')) {
-                throw new Error(`Session Machine key envelope publication failed (${repair.status})`);
-              }
-            }
-            const grants = await axios.post<unknown>(`${homeUrl}/v1/sessions/${encodeURIComponent(sessionId)}/machine-secret-grants`,
-              selectedGrants, { ...config, headers: { ...deliveryHeaders, [RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER]: authorization.token } });
-            await checkCurrent();
-            const parsed = SessionSecretGrantResultV1Schema.safeParse(grants.data);
-            if (grants.status !== 200 || !parsed.success || !parsed.data.ok)
-              throw new Error(`Selected Session grant publication failed (${grants.status})`);
           } catch (error) {
             signal?.throwIfAborted();
             return { ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown', requestId: root.requestId,

@@ -638,7 +638,7 @@ describe('captured Account Action response decoding', () => {
         expect(asked()).toEqual([`/v1/actions/${onMachine[0]}/execution-authorization`, '/v1/actions/session.goal.set/execution-authorization']);
     });
 
-    it.each(['caller', 'composer'] as const)('publishes the accepted Restricted E2EE birth with only invocation and Session material at the installed host (%s)', async caller => {
+    it.each(['caller', 'composer', 'Account retirement', 'caller cancellation'] as const)('publishes the accepted Restricted E2EE birth with only invocation and Session material at the installed host (%s)', async caller => {
         const { deriveAccountContentRootV2, deriveAccountSigningSeedV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
         const { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } = await import('@happier-dev/protocol/crypto/accountMlDsa65');
         const { createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigningInput } = await import('@happier-dev/protocol/crypto/accountPqEnrollment');
@@ -734,15 +734,35 @@ describe('captured Account Action response decoding', () => {
             expect(body).toEqual({ operation: 'set', machineId, installationId, sessionId, grants: [] });
             return { body: { ok: true, grants: [] } };
         } });
-        const result = await executeOriginalAccountMachineAction({ account: captured, actionId: root.actionId, requestId: root.requestId,
-            authority: 'present_user', machineId, restrictedSpawnBeforeActionSelection: beforeRules,
-            input: { ...projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({
-                creationKey: root.requestId, executionTarget: { serverId, machineId }, directory: { kind: 'path', path: '/tmp' }, permissionMode: 'default',
-                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
-            })), ...(caller === 'composer' ? { observeSessionCommit: true } : {}) } });
-        // The app's public client joins this receipt for its callers; the composer presents it first, as before.
-        expect(result).toMatchObject({ ok: true, result: { type: 'pending', outcome: 'accepted', sessionId } });
-        expect(homes.requestsFor(grantPath)).toHaveLength(1);
+        const cancellation = new AbortController();
+        const retiresAccount = caller === 'Account retirement';
+        const cancelsCaller = caller === 'caller cancellation';
+        if (retiresAccount || cancelsCaller) setRuntimeFetch(async (input, init) => {
+            const response = await homes.request(input, init);
+            if (String(input) === `${captured.endpointUrl}${accessPath}` && init?.method === 'POST') {
+                const decode = response.json.bind(response);
+                vi.spyOn(response, 'json').mockImplementation(async () => {
+                    const body: unknown = await decode();
+                    if (retiresAccount) await TokenStorage.removeCredentialsForServerUrl(captured.endpointUrl, { serverId });
+                    else cancellation.abort();
+                    return body;
+                });
+            }
+            return response;
+        });
+        try {
+            const result = executeOriginalAccountMachineAction({ account: captured, actionId: root.actionId, requestId: root.requestId,
+                authority: 'present_user', machineId, restrictedSpawnBeforeActionSelection: beforeRules, signal: cancellation.signal,
+                input: { ...projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({
+                    creationKey: root.requestId, executionTarget: { serverId, machineId }, directory: { kind: 'path', path: '/tmp' }, permissionMode: 'default',
+                    agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+                })), ...(caller === 'composer' ? { observeSessionCommit: true } : {}) } });
+            if (cancelsCaller) await expect(result).rejects.toMatchObject({ name: 'AbortError' });
+            else await expect(result).resolves.toMatchObject(retiresAccount
+                ? { ok: false, errorCode: 'action_account_scope_changed' }
+                : { ok: true, result: { type: 'pending', outcome: 'accepted', sessionId } });
+            expect(homes.requestsFor(grantPath)).toHaveLength(retiresAccount || cancelsCaller ? 0 : 1);
+        } finally { installHomeGovernanceBoundaries(homes); }
     }, 25_000);
 
     it.each([
