@@ -10,6 +10,7 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { mountedRenderMethodV1, MountedRenderRequestV1Schema, type MountedRenderResponseV1 } from '@happier-dev/protocol/plugins/ui/mountedRenderV1';
+import { readMachineResourcesPolicyV1SnapshotFromMetadata } from '@happier-dev/protocol/machines/resources/machineResourcesPolicyV1';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID, runDesignRenderAction } from '@happier-dev/plugins-design';
 import { ARTIFACT_UPLOAD_PATH_V1, decodeArtifactUploadMetadataV1 } from '@happier-dev/transfers';
@@ -274,6 +275,10 @@ it.skipIf(!managedRuntimeHome)('routes the admitted Session requester through mo
         partitionOwner: createBrowserStoragePartitionOwner({ storageRootDirectory: directory }) });
     const runtime = await createProductBrowserSidecarControlAdapterFactory({
         profileStore: profiles,
+        readMachineResourcesPolicy: () => readMachineResourcesPolicyV1SnapshotFromMetadata({
+            metadata: { resourcesPolicyV1: { v: 1, processes: { browserMaxConcurrent: 1 } } },
+            metadataVersion: 1, hasContentKey: true,
+        }),
         ...(process.env.HAPPIER_TEST_FINITE_RENDER_NO_SANDBOX === '1' ? { createLaunchOwnerFactory: options =>
             createBrowserSidecarLaunchOwnerControlAdapterFactory({ ...options, spawnProcess: (file, args) =>
                 spawn(file, [...args, '--no-sandbox'], { stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe'] }) }) } : {}),
@@ -293,6 +298,10 @@ it.skipIf(!managedRuntimeHome)('routes the admitted Session requester through mo
     const requested: { path: string; authorization: string | undefined; authority: string | string[] | undefined }[] = [];
     const home = createServer((request, response) => {
         const path = request.url ?? '';
+        if (path === '/browser-fixture') {
+            response.writeHead(200, { 'Content-Type': 'text/html' }).end('<!doctype html><title>Browser fixture</title>');
+            return;
+        }
         requested.push({ path, authorization: request.headers.authorization, authority: request.headers[AUTHORITY_CEILING_HEADER_V1] });
         if (request.headers.authorization !== `Bearer ${token}`) {
             response.writeHead(401).end();
@@ -429,6 +438,20 @@ it.skipIf(!managedRuntimeHome)('routes the admitted Session requester through mo
         await expect(invoke(owner, { ...target, format: 'pdf', pages: [{ ...square, frameRevision: 20 }] }, DESIGN_ACTION_IDS.screenshot))
             .resolves.toMatchObject({ status: 'failed', code: 'stale_renderer' });
         expect(launches).toBe(4);
+
+        const view = { browserSessionId: 'limit_session', viewId: 'active' };
+        await expect(runtime.adapter.dispatchCommand({
+            ...view, kind: 'openView', commandId: 'open_limit_session', platform: 'web', focus: false,
+            target: { kind: 'externalUrl', targetId: 'fixture', url: `http://127.0.0.1:${address.port}/browser-fixture` },
+        })).resolves.toMatchObject({ status: 'dispatched' });
+        await expect(invoke(owner)).resolves.toMatchObject({ status: 'failed', code: 'browser_limit_reached',
+            message: expect.stringMatching(/1 of 1 browser engines are in use.*retry/i) });
+        await expect(runtime.adapter.dispatchCommand({ ...view, kind: 'closeView', commandId: 'close_limit_session' }))
+            .resolves.toMatchObject({ status: 'dispatched' });
+        await expect(invoke(owner)).resolves.toMatchObject({ status: 'executed', value: {
+            placement: 'daemon', engine: 'chromium',
+            observation: { nodes: [{ nodeId: 'title', properties: { color: 'rgb(255, 0, 0)' } }] },
+        } });
     } finally {
         registry?.dispose();
         try { if (runtime.ok) await runtime.dispose?.(); }

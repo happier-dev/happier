@@ -3720,6 +3720,18 @@ inspected `../0.2` frontier at `519c05dc1320396738f42babf2d6a2a2af754e4f`, inclu
 scoped staged and unstaged changes, has no Workflow trigger contract or V2 recipe
 at these paths. No released compatibility direction or adapter is inferred.
 
+## Managed Browser engine limits (unreleased 0.3)
+
+The paired CLI, app, Protocol and SDK builds use `browser_limit_reached` when
+the Machine's configured engine count is exhausted. The existing closed
+Browser command error schema in earlier 0.3 development builds used
+`waiting_for_memory`. Each generation rejects the other's code at the strict
+Action decoder, so ship the producer, decoders and generated DTOs together.
+The 0.2 line had neither this refusal nor this policy. The 0.3 Machine resources
+policy still uses a positive count to limit new engines and `null` to clear the
+limit. The current CLI applies that decision to Browser opens and finite
+Design rendering.
+
 ## Shared-Session managed Browser (unreleased 0.3)
 
 Session Browser reads and commands use the existing Session RPC selector. Home

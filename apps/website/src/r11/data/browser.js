@@ -432,7 +432,7 @@ export default {
           claim: 'Each one says plainly what it can and cannot do',
           body: 'Every control works with the engine it belongs to, and tells you plainly when it can’t.',
           specs: [
-            ['Agent browser', 'Everything: live view, take over, profiles, extensions, password fill, recording'],
+            ['Agent browser', 'Live view, take over, profiles, extensions, password fill, and recording. Machine owners can set a concurrency limit.'],
             ['Desktop app browser', 'For you to browse, with native DevTools and screenshots'],
             ['Phone browser', 'For you to browse on iPhone and Android'],
             ['Web app preview', 'Quick previews of your local app inside the web app'],

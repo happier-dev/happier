@@ -144,9 +144,7 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
   browserStartup?: Pick<Parameters<typeof startDaemonSessionControlRuntime>[0],
     'browserSidecarControlAdapterFactory' | 'resolveServerFeaturesSnapshot' | 'onBrowserControlRoutesReady'
     | 'resolveCurrentMachineExecutionOriginContext' | 'agentIsolation' | 'getApiMachineForSessions'
-    | 'openTeamCredentialProviderBinding'> & Readonly<{
-      readMachineMemory?: () => import('@happier-dev/protocol').MachineVitalsSampleV1['memory'] | null;
-    }>;
+    | 'openTeamCredentialProviderBinding'>;
 }> = {}): Promise<AttachedManagedRunFixture> {
   let preparationPhase = 'managed Run fixture';
   onTestFailed(() => { console.info('Attached managed Run fixture phase:', preparationPhase); });

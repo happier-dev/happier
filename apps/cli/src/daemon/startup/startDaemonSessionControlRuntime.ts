@@ -449,7 +449,7 @@ import type { BrowserRecordingRoutes } from '../browser/recording/routes';
 export type { DaemonBrowserStoragePurgeOwner } from '@/daemon/browser/control/routePublication';
 import type { DaemonBrowserStoragePurgeOwner } from '@/daemon/browser/control/routePublication';
 
-import type { BrowserSidecarControlAdapterFactory, BrowserSidecarControlAdapterFactoryInput } from '../browser/sidecar/controlAdapter';
+import type { BrowserSidecarControlAdapterFactory } from '../browser/sidecar/controlAdapter';
 
 import { type BrowserDaemonFeatureGate } from '../browser/featureGate';
 import type { MachineLiveStreamCaptureRegistry } from '../peer/mediation/stream';
@@ -1467,7 +1467,6 @@ export async function startDaemonSessionControlRuntime(
     liveStreamCaptureRegistry?: MachineLiveStreamCaptureRegistry;
     simulatorInputLeaseManager?: SimulatorInputLeaseManager;
     browserSidecarControlAdapterFactory?: BrowserSidecarControlAdapterFactory;
-    readMachineMemory?: BrowserSidecarControlAdapterFactoryInput['readMachineMemory'];
     resolveServerFeaturesSnapshot?: () =>
       | Promise<CliServerFeaturesSnapshot | undefined>
       | CliServerFeaturesSnapshot

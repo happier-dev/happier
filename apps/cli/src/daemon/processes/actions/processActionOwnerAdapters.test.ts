@@ -55,9 +55,7 @@ describe('Process Actions through retained lifecycle owners', () => {
                 connectTransport: async () => ({ transport: { openPage: async () => ({ targetId: 'page', sessionId: 'cdp' }),
                     dispatchPageCommand: async () => ({}), dispatchBrowserCommand: async () => ({ success: true }) } }),
             }) });
-        const browser = await factory({ machineId: 'machine', readMachineMemory: () => ({ reported: true,
-            totalBytes: 8 * 1024 ** 3, availableBytes: 8 * 1024 ** 3, usedBytes: 0,
-            pressure: { level: 'calm', source: 'none' } }) });
+        const browser = await factory({ machineId: 'machine' });
         if (!browser.ok) throw new Error(browser.disabledReason);
         try {
             const originalOpen = { kind: 'openView', commandId: 'original-open', browserSessionId: 'session',

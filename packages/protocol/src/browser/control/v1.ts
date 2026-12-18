@@ -120,7 +120,7 @@ export const BrowserCommandErrorCodeV1Schema = lazyZodSchema(() => z.enum([
   'permission_denied',
   'profile_policy_denied',
   'policy_unavailable',
-  'waiting_for_memory',
+  'browser_limit_reached',
   'session_not_found',
   'unsupported_command',
   'view_not_found',

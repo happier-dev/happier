@@ -59,7 +59,7 @@ export type DesignRenderEffects = Readonly<{
     openRepo(ref: RepoRenderTarget['ref'], basis: RepoRenderTarget['repoSaveBasis']): Promise<RenderContent>;
     render(frames: readonly FiniteDesignFrame[]): Promise<
         | Readonly<{ ok: true; observations: readonly FiniteRenderObservation[]; cleanupFailed?: true }>
-        | Readonly<{ ok: false; errorCode: string; cleanupFailed?: true }>>;
+        | Readonly<{ ok: false; errorCode: string; message?: string; cleanupFailed?: true }>>;
     persist(pngBase64: string, ref: DesignRenderTarget['ref'], destination: CaptureDestination): Promise<SavedScreenshot>;
 }>;
 
@@ -177,7 +177,7 @@ export async function runDesignRenderAction(localId: RenderActionId, input: Json
         if (operation.kind === 'pdf' && (rendered.errorCode === 'design_renderer_unavailable' || rendered.errorCode === 'adapter_unavailable')) {
             failure('design_pdf_requires_chromium', 'Choose a connected Machine with managed Chromium to export PDF.', rendered.cleanupFailed);
         }
-        failure(rendered.errorCode, 'Managed Chromium could not render the Design frame.', rendered.cleanupFailed);
+        failure(rendered.errorCode, rendered.message ?? 'Managed Chromium could not render the Design frame.', rendered.cleanupFailed);
     }
     const observation = rendered.observations[0];
     if (!observation || observation.kind !== operation.kind) failure('invalid_render_response', 'Managed Chromium returned an invalid observation.', rendered.cleanupFailed);

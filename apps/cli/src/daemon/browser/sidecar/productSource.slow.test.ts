@@ -136,7 +136,7 @@ describe('managed browser live Session execution', () => {
                     platform: 'web', target: { kind: 'externalUrl', targetId: 'fixture', url },
                 } } satisfies Parameters<typeof execute>[0];
                 if (browserSessionId === 'live_session_b') {
-                    expect(await execute(openArgs)).toMatchObject({ status: 'failed', completion: 'known', error: { code: 'waiting_for_memory', retryable: true } });
+                    expect(await execute(openArgs)).toMatchObject({ status: 'failed', completion: 'known', error: { code: 'browser_limit_reached', retryable: true } });
                     expect(profiles.listProfiles()).toHaveLength(1);
                     expect(await resourcesPolicy.set({ expectedRevision: metadataVersion, patch: { processes: { browserMaxConcurrent: 2 } } }))
                         .toMatchObject({ status: 'applied' });
@@ -233,7 +233,8 @@ describe('managed browser live Session execution', () => {
                 kind: 'openView', commandId: 'open_live_session_c', browserSessionId: 'live_session_c', viewId: 'view',
                 platform: 'web', target: { kind: 'externalUrl', targetId: 'fixture', url },
             } } satisfies Parameters<typeof execute>[0];
-            expect(await execute(retryArgs)).toMatchObject({ error: { code: 'waiting_for_memory' } });
+            expect(await execute(retryArgs)).toMatchObject({ status: 'failed', completion: 'known',
+                error: { code: 'browser_limit_reached', retryable: true } });
             expect(await execute({ actionId: 'browser.view.close', context: {}, input: {
                 kind: 'closeView', commandId: 'close_live_session_b', browserSessionId: 'live_session_b', viewId: 'view',
             } })).toMatchObject({ status: 'dispatched' });

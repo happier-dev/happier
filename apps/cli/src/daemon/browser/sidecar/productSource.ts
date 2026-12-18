@@ -359,17 +359,12 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
             if (policy && policy.status !== 'ready') {
                 return { code: 'policy_unavailable', message: 'Browser resource settings are unavailable.' } as const;
             }
-            // Live Linux observation, 2026-10-12T13:24:11Z: peak main + descendants RSS
-            // was 2340.7 MiB across eleven Chromium trees. RSS can double-count shared pages.
-            // The vitals owner reports effective memory including Linux cgroup limits.
-            const memory = factoryInput.readMachineMemory?.();
-            const ram = memory?.reported ? memory.totalBytes : 0;
-            const automatic = Math.min(4, Math.max(1, Number.isFinite(ram) ? Math.floor(ram / (4 * 1024 ** 3)) : 1));
-            const limit = policy?.status === 'ready' ? policy.policy.processes.browserMaxConcurrent ?? automatic : automatic;
+            const limit = policy?.policy.processes.browserMaxConcurrent ?? null;
+            if (limit === null) return undefined;
             const activeEngines = [...sessions.values()].filter(session => session.promise).length;
             if (activeEngines >= limit) return {
-                code: 'waiting_for_memory',
-                message: `Waiting for memory: ${activeEngines} of ${limit} browser sidecars are in use. Close a browser or raise the browser limit in resource settings, then retry.`,
+                code: 'browser_limit_reached',
+                message: `Browser limit reached. ${activeEngines} of ${limit} browser engines are in use. Close a browser or raise the limit in Machine Guard, then retry.`,
             } as const;
             return undefined;
         }
@@ -379,7 +374,7 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
             if (scope?.signal?.aborted) return { ok: false, errorCode: 'cancelled' };
             if (disposal) return { ok: false, errorCode: 'adapter_unavailable' };
             const denied = engineCapacityFailure();
-            if (denied) return { ok: false, errorCode: denied.code };
+            if (denied) return { ok: false, errorCode: denied.code, message: denied.message };
 
             const batchId = randomUUID();
             let result: FiniteRenderResult;

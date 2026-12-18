@@ -2877,7 +2877,6 @@ export async function startDaemon(
       },
       readSpawnFailureLimits: () => machineVitals?.latest()?.limits,
       readMachineResourcesPolicy: () => machineResourcesPolicy?.read() ?? { status: 'unavailable' },
-      readMachineMemory: () => machineVitals?.latest()?.memory ?? null,
       readDoctorResourceVitals: () => ({ sample: machineVitals?.latest() ?? null,
         attention: machineResourceSummary?.getSummary()?.attention ?? null, self: daemonSelfVitals.snapshot() }),
       readMachine: (id, options) => api.getMachine(id, options),

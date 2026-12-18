@@ -1,17 +1,9 @@
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
-import { totalmem } from 'node:os';
-import { join } from 'node:path';
 import { readFile, readdir, readlink } from 'node:fs/promises';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readMachineResourcesPolicyV1SnapshotFromMetadata } from '@happier-dev/protocol/machines/resources/machineResourcesPolicyV1';
 import { BrowserCommandDispatchResultV1Schema } from '@happier-dev/protocol/browser/control/v1';
-import { MachineVitalsSampleV1Schema } from '@happier-dev/protocol/machines/vitals/machineVitalsSampleV1';
-import type { MachineVitalsSampleV1 } from '@happier-dev/protocol';
-import { createLinuxVitalsFixture } from '../../vitals/readers/linux.testkit';
-import { createLinuxMachineVitalsReader } from '../../vitals/readers/linux';
-import { createMachineVitalsSampler } from '../../vitals/createMachineVitalsSampler';
-import { createMinuteHistoryStore } from '../../vitals/history/minuteHistoryStore';
 import { installLocalServiceCensusFixture } from '../../local/services/inventory/platform/censusFixture.testkit';
 import { createBrowserProfileStore } from '../profiles/store';
 import { createBrowserStoragePartitionOwner } from '../storage/partitions';
@@ -20,7 +12,6 @@ import { createProductBrowserSidecarControlAdapterFactory } from './productSourc
 
 // OS memory, process/filesystem and CDP network boundaries only; admission,
 // profiles, process settlement and view bindings execute their real owners.
-vi.mock('node:os', async original => ({ ...await original<typeof import('node:os')>(), totalmem: vi.fn() }));
 vi.mock('node:fs/promises', async original => {
     const actual = await original<typeof import('node:fs/promises')>();
     return { ...actual, readFile: vi.fn(actual.readFile), readdir: vi.fn(actual.readdir), readlink: vi.fn(actual.readlink) };
@@ -30,15 +21,12 @@ beforeEach(async () => {
     vi.mocked(readFile).mockImplementation(fs.readFile);
     vi.mocked(readdir).mockImplementation(fs.readdir);
     vi.mocked(readlink).mockImplementation(fs.readlink);
-    vi.mocked(totalmem).mockReturnValue(4 * 1024 ** 3);
 });
 afterEach(() => vi.clearAllMocks());
 
 async function host(initialOverride: number | null = null,
     openPage = async () => ({ targetId: 'target', sessionId: 'cdp' }),
-    dispatchPageCommand = async () => ({}),
-    readMachineMemory: () => MachineVitalsSampleV1['memory'] | null = () => ({ reported: true,
-        totalBytes: 4 * 1024 ** 3, availableBytes: 4 * 1024 ** 3, usedBytes: 0, pressure: { level: 'calm', source: 'none' } })) {
+    dispatchPageCommand = async () => ({})) {
     let override = initialOverride;
     let failTransportDisposal = false;
     let rejectBrowserClose = false;
@@ -79,8 +67,7 @@ async function host(initialOverride: number | null = null,
                 } } }),
         }),
     });
-    const factoryInput = { machineId: 'machine', readMachineMemory };
-    const runtime = await factory(factoryInput);
+    const runtime = await factory({ machineId: 'machine' });
     if (!runtime.ok) throw new Error(runtime.disabledReason);
     const open = (session: string, viewId = 'view', profileId?: string) => runtime.adapter.dispatchCommand({ kind: 'openView', commandId: `open_${session}_${viewId}`,
         browserSessionId: session, viewId, platform: 'web', focus: true,
@@ -92,7 +79,28 @@ async function host(initialOverride: number | null = null,
         rejectBrowserClose: () => { rejectBrowserClose = true; } };
 }
 
-describe('browser session memory admission', () => {
+describe('browser engine admission', () => {
+    it('admits a fifth concurrent engine with no configured limit', async () => {
+        const h = await host();
+        try {
+            const results = await Promise.all(Array.from({ length: 5 }, (_, i) => h.open(`session_${i}`)));
+            expect(results).toMatchObject(Array.from({ length: 5 }, () => ({ status: 'dispatched' })));
+            expect(h.children).toHaveLength(5);
+        } finally { await h.runtime.dispose?.(); }
+    });
+
+    it('reports the operator-set browser limit when a distinct engine cannot start', async () => {
+        const h = await host(1);
+        try {
+            expect(await h.open('first')).toMatchObject({ status: 'dispatched' });
+            const refused = BrowserCommandDispatchResultV1Schema.parse(await h.open('second'));
+            expect(refused).toMatchObject({ status: 'failed', completion: 'known', error: {
+                code: 'browser_limit_reached', retryable: true, message: expect.stringMatching(/1 of 1 .* in use/),
+            } });
+            expect(h.children).toHaveLength(1);
+        } finally { await h.runtime.dispose?.(); }
+    });
+
     it('settles retained Session stop through process teardown when Browser.close is rejected', async () => {
         const h = await host();
         h.profiles.register({ profileId: 'retained-stop', storageMode: 'user',
@@ -105,42 +113,9 @@ describe('browser session memory admission', () => {
         } finally { await h.runtime.dispose?.(); }
     });
 
-    it('keeps one usable engine when memory is unreported and honors an explicit override', async () => {
-        const h = await host(null, undefined, undefined, () => null);
-        try {
-            expect(await h.open('first')).toMatchObject({ status: 'dispatched' });
-            expect(await h.open('second')).toMatchObject({ status: 'failed', error: { code: 'waiting_for_memory' } });
-            h.setOverride(2);
-            expect(await h.open('second')).toMatchObject({ status: 'dispatched' });
-        } finally { await h.runtime.dispose?.(); }
-    });
-
-    it('uses the sampler effective cgroup total instead of physical host RAM', async () => {
-        vi.mocked(totalmem).mockReturnValue(128 * 1024 ** 3);
-        const fixture = await createLinuxVitalsFixture();
-        await fixture.put('/proc/meminfo', 'MemTotal: 134217728 kB\nMemAvailable: 67108864 kB\n');
-        await fixture.put('/proc/self/mountinfo', '1 0 0:1 / /sys/fs/cgroup rw - cgroup2 cgroup rw\n');
-        await fixture.put('/sys/fs/cgroup/memory.max', String(8 * 1024 ** 3));
-        await fixture.put('/sys/fs/cgroup/memory.current', String(1024 ** 3));
-        await fixture.put('/sys/fs/cgroup/memory.stat', 'inactive_file 0\n');
-        const sampler = createMachineVitalsSampler({ readers: createLinuxMachineVitalsReader({ root: fixture.root }),
-            historyStore: await createMinuteHistoryStore({ directory: join(fixture.root, 'history') }) });
-        let h: Awaited<ReturnType<typeof host>> | undefined;
-        try {
-            await sampler.start();
-            const sample = MachineVitalsSampleV1Schema.parse(sampler.latest());
-            expect(sample.memory).toMatchObject({ reported: true, totalBytes: 8 * 1024 ** 3, limitSource: 'cgroup' });
-            h = await host(null, undefined, undefined, () => sampler.latest()?.memory ?? null);
-            expect(await h.open('first')).toMatchObject({ status: 'dispatched' });
-            expect(await h.open('second')).toMatchObject({ status: 'dispatched' });
-            expect(BrowserCommandDispatchResultV1Schema.parse(await h.open('third')))
-                .toMatchObject({ status: 'failed', error: { code: 'waiting_for_memory', retryable: true } });
-        } finally { await h?.runtime.dispose?.(); await sampler.stop(); await fixture.cleanup(); }
-    });
-
     it('releases an engine with no usable views after a failed first open so a waiting session can recover', async () => {
         let failOpen = true;
-        const h = await host(null, async () => {
+        const h = await host(1, async () => {
             if (failOpen) { failOpen = false; throw new Error('CDP page creation failed'); }
             return { targetId: 'target', sessionId: 'cdp' };
         });
@@ -155,7 +130,7 @@ describe('browser session memory admission', () => {
         let resolvePage!: (value: { targetId: string; sessionId: string }) => void;
         const pendingPage = new Promise<{ targetId: string; sessionId: string }>(resolve => { resolvePage = resolve; });
         let opens = 0;
-        const h = await host(null, async () => {
+        const h = await host(1, async () => {
             if (++opens === 1) throw new Error('First CDP page creation failed');
             return pendingPage;
         });
@@ -163,36 +138,33 @@ describe('browser session memory admission', () => {
             const failed = h.open('same', 'failed');
             const pending = h.open('same', 'pending');
             expect(await failed).toMatchObject({ status: 'failed' });
-            expect(await h.open('waiting')).toMatchObject({ error: { code: 'waiting_for_memory' } });
+            expect(await h.open('waiting')).toMatchObject({ error: { code: 'browser_limit_reached' } });
             resolvePage({ targetId: 'pending', sessionId: 'cdp' });
             expect(await pending).toMatchObject({ status: 'dispatched' });
             expect(h.runtime.adapter.listViews?.('same')).toHaveLength(1);
         } finally { resolvePage({ targetId: 'pending', sessionId: 'cdp' }); await h.runtime.dispose?.(); }
     });
 
-    it.each([[4, 1], [8 - 1 / 1024 ** 3, 1], [8, 2], [12 - 1 / 1024 ** 3, 2], [12, 3], [16 - 1 / 1024 ** 3, 3], [16, 4], [128, 4]])(
-        'admits up to the derived bound on %s GiB, including concurrent starts and existing-session views', async (ram, limit) => {
-            const h = await host(null, undefined, undefined, () => ({ reported: true,
-                totalBytes: ram * 1024 ** 3, availableBytes: ram * 1024 ** 3, usedBytes: 0,
-                pressure: { level: 'calm', source: 'none' } }));
-            try {
-                const opened = await Promise.all(Array.from({ length: limit + 1 }, (_, i) => h.open(`session_${i}`)));
-                expect(opened.slice(0, limit).every(result => result.status === 'dispatched')).toBe(true);
-                expect(opened[limit]).toMatchObject({ status: 'failed', completion: 'known', error: { code: 'waiting_for_memory', retryable: true } });
-                expect(await h.open('session_0', 'second')).toMatchObject({ status: 'dispatched' });
-                const waiting = await h.open('waiting');
-                expect(waiting).toMatchObject({ status: 'failed', completion: 'known', error: { code: 'waiting_for_memory', retryable: true } });
-                expect(BrowserCommandDispatchResultV1Schema.safeParse(waiting).success).toBe(true);
-                expect(h.children).toHaveLength(limit);
-                expect(h.profiles.listProfiles()).toHaveLength(limit);
-            } finally { await h.runtime.dispose?.(); }
-        });
+    it('reserves one slot per new engine during concurrent starts and reuses an existing engine for another view', async () => {
+        const h = await host(2);
+        try {
+            const opened = await Promise.all(['first', 'second', 'third'].map(session => h.open(session)));
+            expect(opened).toMatchObject([
+                { status: 'dispatched' },
+                { status: 'dispatched' },
+                { status: 'failed', completion: 'known', error: { code: 'browser_limit_reached' } },
+            ]);
+            expect(await h.open('first', 'second_view')).toMatchObject({ status: 'dispatched' });
+            expect(h.children).toHaveLength(2);
+            expect(h.profiles.listProfiles()).toHaveLength(2);
+        } finally { await h.runtime.dispose?.(); }
+    });
 
     it('retries waiting opens after the last view closes or a process exits, keeping other sessions intact', async () => {
-        const h = await host();
+        const h = await host(1);
         try {
             expect(await h.open('first')).toMatchObject({ status: 'dispatched' });
-            expect(await h.open('waiting')).toMatchObject({ error: { code: 'waiting_for_memory' } });
+            expect(await h.open('waiting')).toMatchObject({ error: { code: 'browser_limit_reached' } });
             expect(await h.runtime.adapter.dispatchCommand({ kind: 'closeView', commandId: 'close', browserSessionId: 'first', viewId: 'view' }))
                 .toMatchObject({ status: 'dispatched' });
             expect(await h.open('waiting')).toMatchObject({ status: 'dispatched' });
@@ -203,13 +175,13 @@ describe('browser session memory admission', () => {
     });
 
     it('keeps a stopping engine admitted until its actual exit, then allows a waiting session to retry', async () => {
-        const h = await host();
+        const h = await host(1);
         try {
             expect(await h.open('first')).toMatchObject({ status: 'dispatched' });
             const stopping = h.deferProcessExit();
             const close = h.runtime.adapter.dispatchCommand({ kind: 'closeView', commandId: 'close', browserSessionId: 'first', viewId: 'view' });
             await stopping;
-            expect(await h.open('waiting')).toMatchObject({ error: { code: 'waiting_for_memory' } });
+            expect(await h.open('waiting')).toMatchObject({ error: { code: 'browser_limit_reached' } });
             h.children[0]!.emit('exit', 0, 'SIGTERM');
             expect(await close).toMatchObject({ status: 'dispatched' });
             expect(await h.open('waiting')).toMatchObject({ status: 'dispatched' });
@@ -228,7 +200,7 @@ describe('browser session memory admission', () => {
         const navigating = new Promise<void>(resolve => { started = resolve; });
         let acknowledge!: () => void;
         const acknowledgement = new Promise<void>(resolve => { acknowledge = resolve; });
-        const h = await host(null, undefined, async () => { started(); await acknowledgement; return {}; });
+        const h = await host(1, undefined, async () => { started(); await acknowledgement; return {}; });
         try {
             expect(await h.open('first')).toMatchObject({ status: 'dispatched' });
             const navigation = h.runtime.adapter.dispatchCommand({ kind: 'navigate', commandId: 'navigate',
@@ -236,29 +208,29 @@ describe('browser session memory admission', () => {
             await navigating;
             expect(await h.runtime.adapter.dispatchCommand({ kind: 'closeView', commandId: 'close', browserSessionId: 'first', viewId: 'view' }))
                 .toMatchObject({ status: 'dispatched' });
-            expect(await h.open('waiting')).toMatchObject({ error: { code: 'waiting_for_memory' } });
+            expect(await h.open('waiting')).toMatchObject({ error: { code: 'browser_limit_reached' } });
             acknowledge();
             await navigation;
             expect(await h.open('waiting')).toMatchObject({ status: 'dispatched' });
         } finally { acknowledge(); await h.runtime.dispose?.(); }
     });
 
-    it('applies custom overrides on the next open without stopping existing work and restores Auto', async () => {
+    it('applies custom overrides on the next open without stopping existing work and clears the limit', async () => {
         const h = await host(5);
         try {
             for (let i = 0; i < 5; i++) expect(await h.open(`session_${i}`)).toMatchObject({ status: 'dispatched' });
-            expect(await h.open('waiting')).toMatchObject({ error: { code: 'waiting_for_memory' } });
+            expect(await h.open('waiting')).toMatchObject({ error: { code: 'browser_limit_reached' } });
             h.setOverride(6);
             expect(await h.open('waiting')).toMatchObject({ status: 'dispatched' });
             h.setOverride(null);
-            expect(await h.open('another')).toMatchObject({ error: { code: 'waiting_for_memory' } });
+            expect(await h.open('another')).toMatchObject({ status: 'dispatched' });
             expect(await h.open('session_0', 'second')).toMatchObject({ status: 'dispatched' });
-            expect(h.children).toHaveLength(6);
+            expect(h.children).toHaveLength(7);
         } finally { await h.runtime.dispose?.(); }
     });
 
     it('releases an exited engine even when CDP cleanup fails, while keeping that profile unusable', async () => {
-        const h = await host();
+        const h = await host(1);
         try {
             expect(await h.open('first')).toMatchObject({ status: 'dispatched' });
             h.failNextTransportDisposal();

@@ -14,8 +14,7 @@ export const WARM_SESSION_HOST_IDLE_RSS_BYTES = 224 * 1024 * 1024;
 export const MachineProcessesPolicyV1Schema = lazyZodSchema(() => z.strictObject({
   allProcessesVisible: z._default(z.boolean(), false),
   toolIdleCloseMs: z._default(z.nullable(z.number().check(z.int(), z.minimum(1_000), z.maximum(Number.MAX_SAFE_INTEGER))), 300_000),
-  // null uses the launch owner's RAM-derived admission; custom counts have only
-  // the numeric representation boundary, not Auto's four-engine maximum.
+  // Null leaves browser concurrency uncapped by Happier.
   browserMaxConcurrent: z._default(z.nullable(z.number().check(z.int(), z.minimum(1), z.maximum(Number.MAX_SAFE_INTEGER))), null),
   // Omitted and null both use the daemon's memory-derived admission.
   warmSessionHost: z.optional(z.nullable(z.boolean())),

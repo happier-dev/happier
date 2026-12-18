@@ -36,7 +36,7 @@ export function AgentToolsSection(props: Readonly<{ settings: MachineResourcesPo
             onChange={toolIdleCloseMs => save('idle', { toolIdleCloseMs })} />
         <GuardSelectRow<number | null> testID="machine-guard-browser-limit" title={t('machineGuard.tools.browserTitle')}
             subtitle={t('machineGuard.tools.browserHelp')} label={t('machineGuard.tools.browserTitle')}
-            value={policy.browserMaxConcurrent} format={value => value === null ? t('machineGuard.tools.automatic') : String(value)}
+            value={policy.browserMaxConcurrent} format={value => value === null ? t('machineGuard.tools.browserNoLimit') : String(value)}
             presets={[null, 1, 2, 3, 4]} editable={props.editable} failed={failure('browsers')}
             custom={{ title: t('machineGuard.tools.customBrowsers.title'), body: t('machineGuard.tools.customBrowsers.body'), invalid: t('machineGuard.tools.customBrowsers.invalid'),
                 defaultValue: String(policy.browserMaxConcurrent ?? ''), parse: raw => {

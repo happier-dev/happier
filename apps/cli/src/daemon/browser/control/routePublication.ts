@@ -60,7 +60,7 @@ import { createBrowserExtensionService } from "@/daemon/browser/extensions/servi
 import { createBrowserProfilePasskeyImporter } from "@/daemon/browser/profiles/importPasskeys";
 import { createBrowserProfileCookieImporter } from "@/daemon/browser/profiles/importCookies";
 import { createBrowserProfilePasskeyAuthenticator } from "@/daemon/browser/profiles/passkeys";
-import type { BrowserSidecarContextCaptureSurface, BrowserSidecarControlAdapterFactory, BrowserSidecarControlAdapterFactoryInput, BrowserSidecarControlAdapterFactoryResult } from "@/daemon/browser/sidecar/controlAdapter";
+import type { BrowserSidecarContextCaptureSurface, BrowserSidecarControlAdapterFactory, BrowserSidecarControlAdapterFactoryResult } from "@/daemon/browser/sidecar/controlAdapter";
 import { createProductBrowserSidecarControlAdapterFactory } from "@/daemon/browser/sidecar/productSource";
 import { createBrowserDaemonViewDiscovery, type BrowserDaemonViewDiscovery } from './viewDiscovery';
 import { createBrowserDaemonFeatureGate, type BrowserDaemonFeatureGate } from "@/daemon/browser/featureGate";
@@ -108,7 +108,6 @@ onBrowserContextRoutesReady?: (routes: BrowserContextRoutes) => void;
 onBrowserAutomationRoutesReady?: (routes: BrowserAutomationRoutes) => void;
 liveStreamCaptureRegistry?: MachineLiveStreamCaptureRegistry;
 browserSidecarControlAdapterFactory?: BrowserSidecarControlAdapterFactory;
-readMachineMemory?: BrowserSidecarControlAdapterFactoryInput['readMachineMemory'];
 browserDaemonFeatureGate?: BrowserDaemonFeatureGate;
 browserContextSourceFactory?: (
       input: Readonly<{ machineId: string }>,
@@ -793,7 +792,6 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
         const browserSidecarControlAdapterResult =
           await browserSidecarControlAdapterFactory({
             machineId: params.machineId,
-            readMachineMemory: params.readMachineMemory,
             resolveInputControl: resolveBrowserInputControl,
             readSessionIdle: browserAutomationOwners.readSessionIdle,
           });

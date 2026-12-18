@@ -4,7 +4,7 @@ import { browserViewKey } from '@happier-dev/protocol/browser/view/key';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { BrowserEventV1Schema, BrowserNavigationStateChangedEventV1Schema, BrowserTitleChangedEventV1Schema } from '@happier-dev/protocol/browser/events/v1';
 import { BrowserHttpUrlV1Schema } from '@happier-dev/protocol/browser/url';
-import type { BrowserEventV1, BrowserCommandDispatchResultV1, BrowserCommandErrorCodeV1, BrowserCommandV1, BrowserSidecarErrorCodeV1, BrowserProfileV1, BrowserViewTargetV1, BrowserPlatformV1, MachineVitalsSampleV1 } from '@happier-dev/protocol';
+import type { BrowserEventV1, BrowserCommandDispatchResultV1, BrowserCommandErrorCodeV1, BrowserCommandV1, BrowserSidecarErrorCodeV1, BrowserProfileV1, BrowserViewTargetV1, BrowserPlatformV1 } from '@happier-dev/protocol';
 import type { SurfaceInputControl } from '../../surfaces/inputControl';
 import { isBrowserSidecarCdpCommandNotDispatched, type BrowserSidecarCdpTransportError } from './cdpTransport';
 import type { HappierProcessRoot } from '@/daemon/processes/ownership/types';
@@ -77,7 +77,6 @@ export type BrowserSidecarViewLifecycleSubscriber = (event: BrowserSidecarViewLi
 
 export type BrowserSidecarControlAdapterFactoryInput = Readonly<{
     machineId: string;
-    readMachineMemory?: () => MachineVitalsSampleV1['memory'] | null;
     resolveInputControl?: (view: Readonly<{ browserSessionId: string; viewId: string }>) => SurfaceInputControl | undefined;
     readSessionIdle?: (browserSessionId: string) => Readonly<{ idle: boolean; settledAt?: number }>;
 }>;

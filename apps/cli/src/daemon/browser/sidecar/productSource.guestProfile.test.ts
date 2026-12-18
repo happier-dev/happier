@@ -103,8 +103,7 @@ it.each([
                 } } }),
             });
         },
-    })({ machineId: 'machine', readMachineMemory: () => ({ reported: true, totalBytes: 8 * 1024 ** 3,
-        availableBytes: 8 * 1024 ** 3, usedBytes: 0, pressure: { level: 'calm', source: 'none' } }) });
+    })({ machineId: 'machine' });
     if (!runtime.ok) throw new Error(runtime.errorCode);
     const contextCapture = runtime.contextCapture;
     const subscribeViewLifecycle = contextCapture?.subscribeViewLifecycle;

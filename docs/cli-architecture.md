@@ -9385,28 +9385,21 @@ Guard's Agent tools controls
 write idle-close and browser concurrency through the existing resources-policy
 Action; they do not introduce another policy store or approval floor.
 
-In unreleased 0.3 source, agent browser sidecars are admitted at the existing
-[`productSource`](../apps/cli/src/daemon/browser/sidecar/productSource.ts) Session
-launch owner. Auto reads the vitals sampler's reported effective memory total,
-including Linux cgroup limits, and allows one engine per 4 GiB, at least one and
-at most four: two at 8 GiB, three at 12 GiB, four at 16 GiB. An unavailable memory
-sample keeps one usable engine. The budget rounds up the
-2026-10-12 Linux observation of a 2340.7 MiB Chromium tree (main process,
-renderers and helpers) to the next binary GiB budget, 4 GiB. Aggregate RSS can
-double-count shared pages; this is a concurrency sizing proxy, not a process
-memory ceiling or a guarantee for arbitrary pages.
-`processes.browserMaxConcurrent` in the same resources policy overrides Auto;
-null restores Auto and a positive safe integer permits a custom count through
-`machines.resources.policy.set`. Changes apply to the next open without stopping
-existing engines. Starting and stopping engines occupy slots; additional views
-of an already admitted Session reuse its engine. A failed open with no usable
-views retires its engine through the profile lifecycle once no sibling command
-is still using it. At capacity, the open returns
-`waiting_for_memory`, retryable with known no-effect completion. The caller
-retries after the last view closes, the Session profile is purged, an exited
-engine is retired, or the override is raised. Nothing launches later from a
-hidden queue. Close and cleanup settle the engine through its original launch
-and profile owners before releasing its slot. Tool-idle close remains separate.
+In unreleased 0.3 source, the
+[`productSource`](../apps/cli/src/daemon/browser/sidecar/productSource.ts)
+launch owner admits agent browser sidecars and finite Design renderers. By default
+Happier sets no concurrency limit. Set a positive `processes.browserMaxConcurrent`
+in Machine Guard or through `machines.resources.policy.set` to limit new engines.
+Use `null` to clear the limit. A limit change applies to the next launch.
+Starting and stopping engines occupy slots, and additional views of an admitted
+Session reuse its engine. A failed open with no usable views retires its engine
+through the profile lifecycle once sibling commands settle.
+
+At the configured limit, the daemon returns `browser_limit_reached` with the
+active count and configured limit. Browser commands mark the refusal retryable
+with known no-effect completion. Retry after an engine exits or raise the limit.
+Close and cleanup settle the engine through its existing launch and profile
+owners before releasing its slot. Tool-idle close remains separate.
 
 Doctor's process section projects this owner through `machines.processes.list`; its
 cleanup projects the confirmed Left-behind Action with terminal confirmation. Without
