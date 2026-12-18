@@ -134,6 +134,7 @@ function installActionCatalogDaemonControlTransport(
 async function installAccountCatalogDaemonTransport(params: Readonly<{
   sessionId: string;
   readMetadata: () => Readonly<Record<string, unknown>> | null;
+  isRecipient?: () => boolean;
   mode?: 'plain' | 'e2ee';
   serveAccountCatalog?: boolean;
   machineActionDirectTargetTransport?: Parameters<typeof createCliActionExecutorFromCredentials>[0]['machineActionDirectTargetTransport'];
@@ -155,7 +156,7 @@ async function installAccountCatalogDaemonTransport(params: Readonly<{
     const metadata = params.readMetadata();
     if (!metadata) return reply.code(404).send({ error: 'not_found' });
     return { session: createSessionRecordFixture({ id: params.sessionId, encryptionMode: mode,
-      share: null,
+      share: params.isRecipient?.() ? { accessLevel: 'admin', canApprovePermissions: true } : null,
       metadata: mode === 'plain' ? JSON.stringify(metadata) : encodeBase64(encrypt(secret, 'legacy', metadata)),
     }) };
   });
@@ -173,7 +174,7 @@ async function installAccountCatalogDaemonTransport(params: Readonly<{
       ? getResolvedContributionRegistry() : createResolvedContributionRegistry({}), pluginIds: [] }) });
   await registryLease.release();
   const control = installActionCatalogDaemonControlTransport(executor);
-  return { executor, getSessionReads: () => sessionReads, close: async () => {
+  return { executor, credentials, getSessionReads: () => sessionReads, close: async () => {
     restore(); await control.close(); await app.close();
   } };
 }
@@ -186,10 +187,16 @@ const catalogHostTurn = {
 };
 
 function createProductionSessionDaemonExecutor(credentials: Parameters<typeof createCliActionExecutorFromCredentials>[0]['credentials'],
-  createExecutor?: Parameters<typeof createDaemonSessionAccountActionExecutor>[0]['createExecutor']) {
+  createExecutor?: Parameters<typeof createDaemonSessionAccountActionExecutor>[0]['createExecutor'],
+  catalogMode?: 'plain' | 'e2ee') {
   return createDaemonSessionAccountActionExecutor({
     serverId: getTestServerBinding().serverId, serverHttpBaseUrl: getTestServerBinding().serverUrl,
     token: credentials.token, credentials, machineId: 'machine-1',
+    ...(catalogMode ? { readAccountEncryptionMode: async (signal?: AbortSignal) => {
+      const { readAccountEncryptionCurrentnessForRead } = await import('@/api/client/accountEncryptionCurrentnessObservation');
+      return (await readAccountEncryptionCurrentnessForRead({ credentials, token: credentials.token,
+        serverBaseUrl: getTestServerBinding().serverUrl, signal })).mode;
+    } } : {}),
     // Home authorization issuance is the remote boundary. The production daemon
     // and credentialed executor consume its strict, request-bound result.
     prepareExternalActionAuthorization: async ({ operation, sessionActionOrigin }) => {
@@ -199,7 +206,7 @@ function createProductionSessionDaemonExecutor(credentials: Parameters<typeof cr
       return { target, authorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture-home-authorization', binding: {
         accountId: 'account-1', authentication: { kind: 'account', tokenEpoch: 0 },
         serverIdentityId: 'srv_test-home', machineId: 'machine-1', custodianAccountId: 'account-1', installationId: 'fixture-installation',
-        actionId: operation.actionId, requestId: operation.requestId, target, accountEncryptionMode: 'plain',
+        actionId: operation.actionId, requestId: operation.requestId, target, accountEncryptionMode: catalogMode ?? 'plain',
         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(ExternalActionRequestEnvelopeSchema.parse({ v: 1, requestId: operation.requestId, target, input: operation.input })),
         sessionActionOrigin, sessionActionSource: { machineId: 'machine-1', installationId: 'fixture-installation' },
       } }) };
@@ -1876,6 +1883,46 @@ describe('createHappierMcpServer real host admission', () => {
     } finally {
       await daemon.close();
     }
+  });
+
+  it.each(['plain', 'e2ee'] as const)('reads the requester Session once per admitted catalog search (%s)', async (mode) => {
+    const sessionId = 'c444444444444444444444444';
+    const controller = new AbortController();
+    let memoryEnabled = true;
+    let recipient = false;
+    let cancelDuringRead = false;
+    const daemon = await installAccountCatalogDaemonTransport({
+      sessionId, mode, isRecipient: () => recipient,
+      readMetadata: () => {
+        if (cancelDuringRead) controller.abort();
+        return { ...createTestMetadata(), work: { memoryEnabled } };
+      },
+    });
+    const execute = createProductionSessionDaemonExecutor(daemon.credentials, () => daemon.executor, mode);
+    const search = (requestId: string) => execute({
+      kind: 'action.execute', actionId: 'action.spec.search', requestId, input: { query: 'memory', limit: 100 },
+      witness: { ...catalogHostTurn.getActiveTurnPermissionWitness(), inputId: 'catalog-input', userMessageSeq: 1,
+        userMessageSeqs: [1], workDepth: 0, callerPermissionMode: 'yolo',
+        agentStartCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 } },
+    }, { sessionId, isCurrent: async () => true, signal: controller.signal });
+    try {
+      for (const enabled of [true, false]) {
+        memoryEnabled = enabled;
+        const result = await search('catalog-' + enabled);
+        if (!result.ok) throw new Error(result.errorCode);
+        const { actionSpecs } = z.object({ actionSpecs: z.array(z.object({ id: z.string() })) }).parse(result.result);
+        expect(actionSpecs.some(spec => spec.id === 'memory.remember')).toBe(enabled);
+      }
+      const admittedReads = daemon.getSessionReads();
+      recipient = true;
+      await expect(search('catalog-recipient')).resolves.toMatchObject({
+        ok: false, errorCode: 'target_unavailable', details: { reason: 'session_not_owner' },
+      });
+      recipient = false;
+      cancelDuringRead = true;
+      await expect(search('catalog-cancelled')).resolves.toMatchObject({ ok: false, errorCode: 'cancelled' });
+      expect(admittedReads).toBe(2);
+    } finally { await daemon.close(); }
   });
 
   it.each(['plain', 'e2ee'] as const)('uses live Session memory choice for direct tools, discovery and generic write admission (%s)', async (mode) => {

@@ -29,6 +29,8 @@ type HostRequesterContext = Pick<RpcHandlerContext, 'authorization' | 'machineAd
     | 'originalActionEnvelope' | 'workspaceSyncSourceExecution' | 'deadlineAtMs' | 'requestStartedAtMs' | 'reviewedChildActionContext'>;
 
 export type RpcActionExecutorContext = ActionExecutorContext & HostRequesterContext & Readonly<{
+    /** In-process only. Session admission has already opened the requester's owner metadata. */
+    readAdmittedSessionMemoryEnabled?: (sessionId: string, requestId?: ActionExecutorContext['actionRequestId']) => boolean | undefined;
     verifiedExternalActionRequester?: VerifiedExternalActionRequester;
     signal?: AbortSignal;
     operationProgress?: NonNullable<RpcLocalActionContext['operationProgress']>;

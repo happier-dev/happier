@@ -31,6 +31,7 @@ import { fetchSessionById, type RawSessionRecord } from '@/session/transport/htt
 import type { AdmittedSessionOwnerRead } from '@/daemon/agentIsolation/agentIsolationAccountCustody';
 import { resolveSessionStoredContentEncryptionMode, tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { resolveSessionApprovalProfileReferenceV1 } from '@happier-dev/protocol/actions/approvalProfiles';
+import { readSessionMemoryEnabledV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
 import { resolveSessionRoleRpcOrigin } from '@/session/actions/sessionRoleRpcOrigin';
 import { resolveActionOriginationPreferenceFailureV1 } from '@happier-dev/protocol/actions/executor/actionOriginationPreferences';
 import { actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
@@ -728,6 +729,11 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
     const runsManagedUpdates = isManagedUpdatesParentActionIdV1(operation.actionId);
     const executionContext: RpcActionExecutorContext = {
       ...context,
+      ...(admitted.sessionOwnerMetadata && (operation.actionId === 'action.spec.search' || operation.actionId === 'action.spec.get')
+        ? { readAdmittedSessionMemoryEnabled: (sessionId: string, requestId?: ActionExecutorContext['actionRequestId']) =>
+          sessionId === authority.sessionId && requestId === operation.requestId
+            ? readSessionMemoryEnabledV1(admitted.sessionOwnerMetadata) : undefined }
+        : {}),
       ...(source ? { defaultSessionMachineId: source.machineId } : {}),
       ...(external ? { externalActionExecutionAuthorization: external.authorization, externalActionTarget: external.target } : {}),
       ...(requesterHistoryWorkspace ? { externalActionTarget: {

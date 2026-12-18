@@ -2540,23 +2540,28 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         const catalogSessionId = readNonEmptyString(context?.defaultSessionId);
         if (params.pluginActionExecutionOwner === 'current_process' && context?.surface === 'agent'
           && catalogSessionId && (actionId === 'action.spec.get' || actionId === 'action.spec.search')) {
-          const { createCliBoundSessionMetadataReader } = await import('./resolveCliActionCallerSession');
-          // A reader belongs to one invocation: its preparation-local cache must
-          // never turn a daemon's long-lived catalog into a stale Session policy.
-          const readMetadata = createCliBoundSessionMetadataReader({
-            credentials, token: credentials.token, sessionId: catalogSessionId,
-            ...resolveSessionMetadataCryptoFromCredentials(credentials),
-            resolveTransportForSession: async (sessionId) => resolveSessionTransportContext({
-              reason: 'session-action',
-              credentials, idOrPrefix: sessionId,
-              serverFeaturesSnapshot: await resolveServerFeaturesSnapshotForCredentials(credentials),
-              ...(signal ? { signal } : {}),
-            }),
-          });
-          const metadata = await readMetadata();
+          const localContext: RpcActionExecutorContext = context;
+          if (typeof localContext.readAdmittedSessionMemoryEnabled === 'function' && !credentials.encryptionUnavailable
+            && sameStoredCredentials(credentials, params.credentials)) {
+            sessionMemoryEnabled = localContext.readAdmittedSessionMemoryEnabled(catalogSessionId, context.actionRequestId);
+          }
+          if (sessionMemoryEnabled === undefined) {
+            const { createCliBoundSessionMetadataReader } = await import('./resolveCliActionCallerSession');
+            const readMetadata = createCliBoundSessionMetadataReader({
+              credentials, token: credentials.token, sessionId: catalogSessionId,
+              ...resolveSessionMetadataCryptoFromCredentials(credentials),
+              resolveTransportForSession: async (sessionId) => resolveSessionTransportContext({
+                reason: 'session-action',
+                credentials, idOrPrefix: sessionId,
+                serverFeaturesSnapshot: await resolveServerFeaturesSnapshotForCredentials(credentials),
+                ...(signal ? { signal } : {}),
+              }),
+            });
+            const metadata = await readMetadata();
+            if (!metadata) return actionFailure(signal?.aborted ? 'cancelled' : 'target_unavailable');
+            sessionMemoryEnabled = readSessionMemoryEnabledV1(metadata);
+          }
           if (signal?.aborted) return actionFailure('cancelled');
-          if (!metadata) return actionFailure('target_unavailable');
-          sessionMemoryEnabled = readSessionMemoryEnabledV1(metadata);
         }
         if (
           !usesInstalledAccount
