@@ -16,6 +16,7 @@ import { resolvePreferredServerIdForSessionId } from '@/sync/runtime/orchestrati
 import { createPluginUiProjectedActionResolver } from '@/sync/domains/plugins/ui/projection';
 import { readPluginUiContributionOrigin } from '@/sync/domains/plugins/ui/projectionUnion';
 import { readPluginUiAccountExecutableOrigin } from '@/sync/domains/plugins/ui/projectionOrigins';
+import { mountedPluginUiSections } from '@/sync/domains/plugins/ui/projectionSections';
 import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { usePluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/projection';
 import { usePluginExecutionOriginProjectionDemand } from '@/sync/domains/machines/administration/usePluginExecutionOriginProjectionDemand';
@@ -46,31 +47,38 @@ export function CommandPalettePluginActionProjectionDemand() {
     const accountLifetime = useAppShellPluginUiProjection(selectAccountLifetime);
     const availability = usePluginAccountAvailabilityReader(accountLifetime?.scope ?? null);
     const installed = availability?.readInstalledPlugins();
-    const targets = React.useMemo(() => {
-        const byTarget = new Map<string, MachineAdministrationTargetV1>();
+    const demands = React.useMemo(() => {
+        const byTarget = new Map<string, { target: MachineAdministrationTargetV1; sections: Set<string> }>();
         if (installed?.kind === 'available') for (const plugin of installed.plugins) for (const installation of plugin.installations) {
             const declaration = installation.declaration;
             // An unknown source-bound declaration cannot prove that it has no Actions.
             if (declaration && !declaration.contributes?.actions?.some(hasGlobalPalettePlacement)) continue;
             const { serverIdentityId, machineId } = installation.materialization;
-            byTarget.set(JSON.stringify([serverIdentityId, machineId]), { serverIdentityId, machineId });
+            const key = JSON.stringify([serverIdentityId, machineId]);
+            let demand = byTarget.get(key);
+            if (!demand) {
+                demand = { target: { serverIdentityId, machineId }, sections: new Set() };
+                byTarget.set(key, demand);
+            }
+            // AppShell already presents complete mounted plugin slices while the rest
+            // of the Machine's catalogue stays passive.
+            for (const section of mountedPluginUiSections(plugin.pluginId)) demand.sections.add(section);
         }
-        return [...byTarget.values()];
+        return [...byTarget].map(([key, { target, sections }]) => ({ key, target, sections: [...sections].sort() }));
     }, [installed]);
     return React.createElement(React.Fragment, null,
         React.createElement(GlobalPaletteActionOriginDemands),
-        targets.map(target => React.createElement(CommandPaletteMachineActionProjectionDemand, {
-            key: JSON.stringify([target.serverIdentityId, target.machineId]), target, accountLifetime,
+        demands.map(demand => React.createElement(CommandPaletteMachineActionProjectionDemand, {
+            key: demand.key, target: demand.target, sections: demand.sections, accountLifetime,
         })),
     );
 }
 
 function GlobalPaletteActionOriginDemands() {
     const actions = useAppShellPluginUiProjection(selectProjectedActions);
-    const pluginIds = new Set<string>();
-    for (const action of Object.values(actions ?? {})) {
-        if (hasGlobalPalettePlacement(action) && !readPluginUiAccountExecutableOrigin(action)) pluginIds.add(action.pluginId);
-    }
+    const pluginIds = React.useMemo(() => new Set(Object.values(actions ?? {})
+        .filter(action => hasGlobalPalettePlacement(action) && !readPluginUiAccountExecutableOrigin(action))
+        .map(action => action.pluginId)), [actions]);
     return React.createElement(React.Fragment, null, [...pluginIds].map(pluginId =>
         React.createElement(GlobalPaletteActionOriginDemand, { key: pluginId, pluginId })));
 }
@@ -83,18 +91,20 @@ function GlobalPaletteActionOriginDemand({ pluginId }: Readonly<{ pluginId: stri
 
 type MachineActionProjectionDemandProps = Readonly<{
     target: MachineAdministrationTargetV1;
+    sections: readonly string[];
     accountLifetime: ActiveServerAccountScopeLifetime | null;
 }>;
 
 const CommandPaletteMachineActionProjectionDemand = React.memo(function CommandPaletteMachineActionProjectionDemand(props: MachineActionProjectionDemandProps) {
     usePluginExecutionOriginProjectionDemand(props.target, {
         accountLifetime: props.accountLifetime,
-        sections: COMMAND_PALETTE_PROJECTION_SECTIONS,
+        sections: props.sections,
         observe: false,
     });
     return null;
 }, (left: MachineActionProjectionDemandProps, right: MachineActionProjectionDemandProps) => left.accountLifetime === right.accountLifetime
-    && left.target.serverIdentityId === right.target.serverIdentityId && left.target.machineId === right.target.machineId);
+    && left.target.serverIdentityId === right.target.serverIdentityId && left.target.machineId === right.target.machineId
+    && left.sections.length === right.sections.length && left.sections.every((section, index) => section === right.sections[index]));
 
 /**
  * Home Search consumes the AppShell's selected Action union. Each Action keeps

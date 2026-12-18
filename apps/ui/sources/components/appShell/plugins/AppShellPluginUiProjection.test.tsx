@@ -636,6 +636,7 @@ function installSelectedAppScopePluginFixture(input: Readonly<{
     accountId?: string;
     contributes?: ReturnType<typeof PluginContributesV2Schema.parse>;
     releaseMetadataPending?: boolean;
+    observeSnapshot?: (snapshot: PluginAccountAvailabilitySnapshot) => void;
 }>): PluginMachineMaterializationExecutionOriginV1 {
     const artifacts = input.artifacts ?? [];
     const accountId = input.accountId ?? APP_SCOPE_FIXTURE.accountId;
@@ -753,6 +754,7 @@ function installSelectedAppScopePluginFixture(input: Readonly<{
         },
         snapshot,
     });
+    input.observeSnapshot?.(snapshot);
     return origin;
 }
 
@@ -2354,6 +2356,83 @@ describe('AppShellPluginUiProjectionProvider', () => {
         });
         expect(loadInstalledBundle).toHaveBeenCalledTimes(1);
         expect(artifactByteRead).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not describe unrelated Session Actions or Resources when global Search opens', async () => {
+        const { AppShellPluginUiProjectionProvider } = await import('./AppShellPluginUiProjection');
+        const { CommandPalettePluginActionProjectionDemand } =
+            await import('@/components/appShell/commandPalette/useCommandPalettePluginActionPresentation');
+        const machineId = 'machine-1';
+        const paletteId = 'acme.palette-cost';
+        const sessionId = 'acme.session-cost';
+        storageState.machines = [createLiveMachine(machineId)];
+        const action = { id: 'open', title: 'Find this catalogue', scopes: ['global'], surfaces: ['ui'],
+            placementBindings: ['commandPalette'], execution: { target: 'daemon' }, dangerLevel: 'safe' };
+        const sessionAction = { ...action, id: 'session-task', title: 'Other Session Action', scopes: ['session'],
+            placementBindings: [] };
+        let availability!: PluginAccountAvailabilitySnapshot;
+        const origin = installSelectedAppScopePluginFixture({ machineId, pluginId: paletteId,
+            contributes: PluginContributesV2Schema.parse({ actions: [action] }),
+            observeSnapshot: snapshot => { availability = snapshot; },
+        });
+        const materialization = availability.materializations[0]!;
+        const sessionMaterialization = { ...materialization, pluginId: sessionId, materializationId: 'session-cost-install',
+            sourceClass: 'localPath' as const, portableRelease: false,
+            declaredManifest: PluginPortableReleaseManifestV1Schema.parse({ schemaVersion: 2, id: sessionId, version: '1.0.0',
+                displayName: sessionId, runtime: { apiVersion: 1 }, contributes: { actions: [sessionAction] } }),
+        };
+        const lifetime = captureActiveServerAccountScopeLifetime()!;
+        const materializations = [materialization, sessionMaterialization];
+        replacePluginAccountAvailabilityProjection({ scope: lifetime.scope, snapshot: { ...availability, materializations,
+            snapshots: [{ serverIdentityId: origin.serverIdentityId, machineId, materializations }],
+        } });
+        await publishMachineInventoryForTest(lifetime.scope, storageState.machines);
+        const snapshot = buildDeferredDaemonProjectionSections({
+            protocolVersion: 1, projectionDigest: 'a'.repeat(64),
+            projection: PluginProjectionV2Schema.parse({ v: 2, generation: 1,
+                installedPackagesById: Object.fromEntries([paletteId, sessionId].map(id => [id, {
+                    id, displayName: id, version: '1.0.0', enabled: true, source: { kind: 'localPath', locator: '/plugins/' + id },
+                }])),
+                actionsById: {
+                    ...Object.fromEntries(Array.from({ length: 16 }, (_, index) => {
+                        const id = 'session-task-' + index;
+                        return [sessionId + '/' + id, { ...sessionAction, id, pluginId: sessionId,
+                            occurrenceId: 'session-cost-install', available: true }];
+                    })),
+                    [paletteId + '/open']: { ...action, pluginId: paletteId,
+                        occurrenceId: materialization.materializationId, executionOrigin: origin, available: true },
+                },
+                resourcesById: Object.fromEntries(Array.from({ length: 512 }, (_, index) => {
+                    const id = 'unused-session-resource-' + index;
+                    return [sessionId + '/' + id, { id, pluginId: sessionId, resourceKind: 'config', scope: 'global',
+                        contentType: 'application/json' }];
+                })),
+            }),
+        });
+        const replies: string[] = [];
+        deferredProjectionDescribe.mockImplementation(params => {
+            const request = DaemonContributionRegistryProjectionDescribeRequestSchema.parse(params.payload);
+            const reply = request.selection !== undefined ? snapshot.manifest : request.sectionRead
+                ? snapshot.read(request.sectionRead.digest, request.sectionRead.offset, request.sectionRead.includeDigests)
+                : snapshot.describe(request.sectionDemand);
+            replies.push(JSON.stringify(reply));
+            return reply;
+        });
+        const view = (shown: boolean) => <AppShellPluginUiProjectionProvider>
+            {shown ? <CommandPalettePluginActionProjectionDemand /> : null}
+        </AppShellPluginUiProjectionProvider>;
+        const screen = await renderScreen(view(false));
+        onTestFinished(() => screen.unmount());
+        expect(replies).toHaveLength(0);
+        await screen.update(view(true));
+        await vi.waitFor(() => expect(replies.some(reply => reply.includes('Find this catalogue'))).toBe(true));
+        await flushHookEffects();
+        expect(replies.filter(reply => reply.includes('Other Session Action') || reply.includes('unused-session-resource-'))).toHaveLength(0);
+        await screen.update(view(false));
+        const count = replies.length;
+        await act(async () => projectionRefreshState.publish());
+        await flushHookEffects();
+        expect(replies).toHaveLength(count);
     });
 
     it.each(['Account switch', 'unmount/remount'] as const)(
