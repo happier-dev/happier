@@ -12,6 +12,17 @@ export type BrowserSandboxAllowance =
     | Readonly<{ kind: 'working' }>
     | Readonly<{ kind: 'settled'; outcome: BrowserSandboxInstallOutcome }>;
 
+export async function resolveBrowserSandboxAllowance(
+    onAllow: () => Promise<BrowserSandboxInstallOutcome | null>,
+): Promise<BrowserSandboxInstallOutcome | null> {
+    try {
+        return await onAllow();
+    } catch (error) {
+        const failure = readActionFailureEnvelope(error);
+        return failure ? readBrowserSandboxInstallOutcome(failure) : { status: 'failed', code: 'request_failed' };
+    }
+}
+
 /**
  * Pressing "Allow the browser sandbox": idle, then working, then settled with the typed outcome.
  * A declined approval leaves the control as it was. The Session Browser's prerequisite card and an
@@ -29,14 +40,7 @@ export function useBrowserSandboxAllowance(
     const allow = React.useCallback(async () => {
         if (!onAllow) return;
         setAllowance({ kind: 'working' });
-        let outcome: BrowserSandboxInstallOutcome | null;
-        try {
-            outcome = await onAllow();
-        } catch (error) {
-            const failure = readActionFailureEnvelope(error);
-            outcome = failure ? readBrowserSandboxInstallOutcome(failure)
-                : { status: 'failed', code: 'request_failed' };
-        }
+        const outcome = await resolveBrowserSandboxAllowance(onAllow);
         if (mountedRef.current) setAllowance(outcome ? { kind: 'settled', outcome } : { kind: 'idle' });
     }, [onAllow]);
     return { allowance, allow: onAllow ? allow : undefined };

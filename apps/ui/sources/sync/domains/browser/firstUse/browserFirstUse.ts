@@ -55,7 +55,8 @@ export function projectBrowserOpenOperation(snapshot: ActionOperationSnapshotV1)
         const code = snapshot.error?.errorCode;
         const result = snapshot.error ? readActionOperationTerminalResultV1(snapshot) : null;
         return {
-            kind: code === PROVISIONING_FAILED_CODE ? 'installFailed' : 'failed',
+            kind: code === PROVISIONING_FAILED_CODE ? 'installFailed'
+                : code === 'sandbox_unavailable' ? 'sandboxUnavailable' : 'failed',
             ...(code ? { code } : {}),
             ...(result && !result.ok ? { actionFailure: result } : {}),
         };
@@ -118,7 +119,8 @@ export function readBrowserOpenFirstUse(
         case 'connecting': return CONNECTING;
         case 'opened': return DISPATCHED;
         case 'installFailed': return projected.actionFailure ? { ...INSTALL_FAILED, actionFailure: projected.actionFailure } : INSTALL_FAILED;
-        case 'sandboxUnavailable': return SANDBOX_UNAVAILABLE;
+        case 'sandboxUnavailable': return projected.actionFailure
+            ? { ...SANDBOX_UNAVAILABLE, actionFailure: projected.actionFailure } : SANDBOX_UNAVAILABLE;
         default: return null;
     }
 }

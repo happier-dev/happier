@@ -112,6 +112,10 @@ there is no automatic retry. Session-local control requests without an operation
 for the same provisioner and dispatch. These are development-source contracts; loaded-runtime
 first-frame validation remains a QA responsibility.
 
+A managed engine switch that returns `sandbox_unavailable` leaves the embedded page open.
+The Browser shows its sandbox recovery action and the typed cause in Technical details.
+Allowing the sandbox requires a separate, person-approved Machine Action.
+
 The operation scope comes from the installed requester's verified Machine admission, not the
 daemon custodian or a caller-supplied Account id. Approval acceptance retains that private
 requester custody until the original open settles. The requester can observe its operation;

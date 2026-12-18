@@ -48,6 +48,7 @@ import { useSession } from '@/sync/domains/state/storage';
 import { useMachineDisplayNamesById } from '@/sync/store/hooks';
 import { allowBrowserSandbox } from '@/sync/domains/browser/firstUse/browserFirstUse';
 import { useBrowserOpenFirstUse } from '@/components/browser/streamed/useBrowserOpenFirstUse';
+import { describeBrowserSandboxAllowance, resolveBrowserSandboxAllowance } from '@/components/browser/streamed/useBrowserSandboxAllowance';
 import type { DesktopWebViewNativeAvailability } from '@/sync/domains/browser/adapters/desktopWebView';
 import type { BrowserOpenEngineOverride } from '@/sync/domains/browser/adapters/selection';
 import { useDesktopWebViewNativeAvailability } from '@/sync/domains/browser/adapters/useDesktopWebViewNativeAvailability';
@@ -97,7 +98,8 @@ import { useOptionalCurrentUiContextReader } from '@/components/appShell/current
 import { t } from '@/text';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { isBrowserCloseUnanswered } from '@/sync/domains/browser/control/closeOutcome';
-import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { alertActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { Modal } from '@/modal';
 import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
 
@@ -927,13 +929,28 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
     // launchpad/new-tab URL entry uses; it NEVER spawns a sibling workspace tab. Only EXTERNAL
     // surfaces (Services rows, session-header button) create a new tab via `props.onOpenTarget`.
     const [targetChoice, setTargetChoice] = React.useState<BrowserTargetChoice>();
-    const navigateCurrentTabInPlace = React.useCallback((target: BrowserViewTargetV1, options?: Partial<BrowserLaunchpadOpenTargetOptions>) => {
+    const recoverBrowserSandbox = React.useCallback(async () => {
+        if (!onAllowBrowserSandbox || !isBrowserActionCurrent()) return;
+        const outcome = await resolveBrowserSandboxAllowance(onAllowBrowserSandbox);
+        if (!outcome || !isBrowserActionCurrent()) return;
+        const presentation = describeBrowserSandboxAllowance(outcome);
+        if (outcome.status === 'installed') {
+            Modal.alert(presentation.title);
+        } else {
+            if (outcome.actionFailure) {
+                alertActionExecutionFailure(outcome.actionFailure, { fallbackMessage: presentation.reason, closedCodesOnly: true });
+            } else {
+                alertActionFailure({ title: presentation.title, reason: presentation.reason, code: presentation.code });
+            }
+        }
+    }, [onAllowBrowserSandbox, isBrowserActionCurrent]);
+    const navigateCurrentTabInPlace = React.useCallback(async (target: BrowserViewTargetV1, options?: Partial<BrowserLaunchpadOpenTargetOptions>) => {
         const engineOverride = options?.engineOverride ?? (target.kind === 'externalUrl' ? targetChoice : undefined);
         // Changing the engine keeps the tab: the same view, in the Browser session that owns it.
         const identity = resolveBrowserViewIdentityForTarget(target, options?.engineOverride && focusedView
             ? { browserSessionId: focusedView.browserSessionId, viewId: focusedView.viewId }
             : { browserSessionId: props.browserSessionId });
-        return onCommand({
+        const result = await onCommand({
             kind: 'openView',
             commandId: `browser_command:${identity.viewId}:open:${Date.now()}`,
             ...identity,
@@ -944,8 +961,23 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
             focus: true,
             ...(engineOverride ? { engineOverride } : {}),
         });
+        if (options?.engineOverride && identity.viewId === focusedView?.viewId && isBrowserActionCurrent()) {
+            const dispatch = result.ok ? BrowserCommandDispatchResultV1Schema.safeParse(result.result) : null;
+            const failure = !result.ok ? result : dispatch?.success && dispatch.data.status === 'failed'
+                ? { ok: false as const, errorCode: dispatch.data.error.code, error: dispatch.data.error.message } : null;
+            if (failure) alertActionExecutionFailure(failure, {
+                fallbackMessage: t('browserPresence.chromeEnd.openFailed'), closedCodesOnly: true,
+                ...(failure.errorCode === 'sandbox_unavailable' && onAllowBrowserSandbox ? {
+                    recovery: { label: t('browserPresence.stream.sandboxAllow'), onPress: () => { void recoverBrowserSandbox(); } },
+                } : {}),
+            });
+        }
+        return result;
     }, [
         onCommand,
+        isBrowserActionCurrent,
+        onAllowBrowserSandbox,
+        recoverBrowserSandbox,
         props.browserSessionId,
         props.platform,
         focusedView?.browserSessionId,
@@ -960,14 +992,7 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
             if (!page) return;
             const result = await navigateCurrentTabInPlace(page, { engineOverride: choice });
             const dispatch = result.ok ? BrowserCommandDispatchResultV1Schema.safeParse(result.result) : null;
-            if (!dispatch?.success || dispatch.data.status !== 'dispatched') {
-                const failure = !result.ok ? result : { ok: false as const, errorCode: dispatch?.success && dispatch.data.status === 'failed'
-                    ? dispatch.data.error.code : 'browser_open_failed', error: 'browser_open_failed' };
-                const presentation = presentActionExecutionFailure(failure, t('browserPresence.chromeEnd.openFailed'), { closedCodesOnly: true });
-                alertActionFailure({ reason: presentation.reason, code: failure.errorCode, context: Object.fromEntries(presentation.technicalDetails
-                    .filter(line => line.key !== 'code').map(line => [line.key, line.value])) });
-                return;
-            }
+            if (!dispatch?.success || dispatch.data.status !== 'dispatched') return;
         }
         setTargetChoice(choice);
     }, [focusedView, navigateCurrentTabInPlace]);

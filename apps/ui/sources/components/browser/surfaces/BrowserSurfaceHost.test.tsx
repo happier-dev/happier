@@ -766,12 +766,12 @@ describe('BrowserSurfaceHost', () => {
         } finally { await screen.unmount(); }
     });
 
-    it.each(['ios', 'web', 'fallback'] as const)('switches the shown embedded page through the real open Action on %s', async scenario => {
-        const platform = scenario === 'fallback' ? 'web' : scenario;
+    it.each(['ios', 'web', 'fallback', 'sandbox refusal'] as const)('switches the shown embedded page through the real open Action on %s', async scenario => {
+        const platform = scenario === 'fallback' || scenario === 'sandbox refusal' ? 'web' : scenario;
         const { BrowserShell } = await import('../BrowserShell');
         const scope = getActiveServerAccountScope();
         if (!scope) throw new Error('Expected Browser Account');
-        const currentUrl = scenario === 'fallback' ? 'http://127.0.0.1:36227/login' : 'https://docs.happier.test/guide?section=browser';
+        const currentUrl = scenario === 'fallback' || scenario === 'sandbox refusal' ? 'http://127.0.0.1:36227/login' : 'https://docs.happier.test/guide?section=browser';
         browserFeatures = createRootLayoutFeaturesResponse({ features: { browser: {
             enabled: true, internal: { enabled: true }, viewTargets: { enabled: true },
         } } });
@@ -781,21 +781,27 @@ describe('BrowserSurfaceHost', () => {
         storage.getState().applySessions([createSessionFixture({ id: 'session_1', metadata: {
             path: '/work/docs', host: 'studio.local', homeDir: '/work', machineId: 'machine_1' } })]);
         const opens: unknown[] = [];
+        const sandboxRequests: string[] = [];
         browserActionHttp = async (input, init) => {
             const path = new URL(String(input)).pathname;
             const machineResponse = createPlainMachineReadHttpResponseFixture(path, init, 'account-1');
             if (machineResponse) return machineResponse;
+            if (path === '/v1/actions/browser.sandbox.install') sandboxRequests.push(path);
             if (path !== '/v1/actions/browser.view.open') return null;
             const envelope = ExternalActionRequestEnvelopeV1Schema.parse(JSON.parse(String(init?.body)));
             const command = BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS['browser.view.open'].parse(envelope.input);
             opens.push(command);
+            if (scenario === 'sandbox refusal') {
+                return Response.json({ v: 1, actionId: 'browser.view.open', requestId: envelope.requestId,
+                    execution: { ok: false, errorCode: 'sandbox_unavailable', error: 'Managed Chromium sandbox is unavailable.' } });
+            }
             return Response.json({ v: 1, actionId: 'browser.view.open', requestId: envelope.requestId,
                 execution: { ok: true, result: { v: 1, commandId: command.commandId, status: 'dispatched',
                     adapterKind: 'chromiumSidecar', events: [{ ...managedDiscoveryOpening({ browserSessionId: command.browserSessionId, viewId: command.viewId }, platform),
                         target: command.target, currentUrl }] } } });
         };
         const { resolveExternalUrlTargetFromInput } = await import('@/sync/domains/browser/shell');
-        const target = scenario === 'fallback' ? resolveExternalUrlTargetFromInput(currentUrl)! : externalTarget;
+        const target = scenario === 'fallback' || scenario === 'sandbox refusal' ? resolveExternalUrlTargetFromInput(currentUrl)! : externalTarget;
         const initialBrowserState = openBrowserTarget(createBrowserViewState(), target, {
             platform, currentUrl, targetPolicyDecision: allowedExternalPolicy,
         });
@@ -808,11 +814,26 @@ describe('BrowserSurfaceHost', () => {
             await act(async () => screen.findByType('iframe').props.onError());
             expect(screen.getTextContent()).toContain('browserShell.nonFramable.title');
         }
-        await screen.pressByTestIdAsync('engine-switch-overflow');
-        expect(screen.getTextContent()).toContain('browserShell.engineSwitch.signInAgain');
-        await screen.pressByTestIdAsync('engine-switch-overflow-item-open-in-managed-browser');
-        await vi.waitFor(() => expect(opens).toMatchObject([{ browserSessionId: 'session_1',
-            target: { kind: 'externalUrl', url: currentUrl }, currentUrl }]));
+        const { Modal } = await import('@/modal');
+        const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+        try {
+            await screen.pressByTestIdAsync('engine-switch-overflow');
+            expect(screen.getTextContent()).toContain('browserShell.engineSwitch.signInAgain');
+            await screen.pressByTestIdAsync('engine-switch-overflow-item-open-in-managed-browser');
+            await vi.waitFor(() => expect(opens).toMatchObject([{ browserSessionId: 'session_1',
+                target: { kind: 'externalUrl', url: currentUrl }, currentUrl }]), { timeout: 2_000 });
+            if (scenario === 'sandbox refusal') {
+                const shell = screen.findByType(BrowserShell);
+                expect(shell.props.state.viewsById[shell.props.viewId]).toMatchObject({ engineKind: 'webIframe', currentUrl });
+                await vi.waitFor(() => expect(alert).toHaveBeenCalledOnce(), { timeout: 2_000 });
+                const buttons = alert.mock.calls[0]?.[2];
+                expect(buttons?.some(button => button.text === 'browserPresence.stream.sandboxAllow' && !!button.onPress)).toBe(true);
+                buttons?.find(button => button.text === 'approvals.technicalDetails')?.onPress?.();
+                expect(alert.mock.calls.at(-1)?.[1]).toContain('sandbox_unavailable');
+                expect(sandboxRequests).toEqual([]);
+                return;
+            }
+        } finally { alert.mockRestore(); }
         await vi.waitFor(() => expect(Object.values(screen.findByType(BrowserShell).props.state.viewsById))
             .toEqual(expect.arrayContaining([expect.objectContaining({ engineKind: 'streamedSurface', currentUrl })])));
         await vi.waitFor(() => {

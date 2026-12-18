@@ -73,6 +73,15 @@ describe('readBrowserOpenFirstUse', () => {
         expect(read()).toEqual({ kind: 'sandboxUnavailable' });
     });
 
+    it('offers sandbox recovery for a failed managed open operation', () => {
+        actionOperationStore.mergeSnapshots({ serverId: scope.serverId, snapshots: [open({ revision: 2,
+            state: 'failed', settledAt: 3,
+            error: { errorCode: 'sandbox_unavailable', error: 'Managed Chromium sandbox is unavailable.' },
+        })] });
+        expect(read()).toMatchObject({ kind: 'sandboxUnavailable',
+            actionFailure: { ok: false, errorCode: 'sandbox_unavailable' } });
+    });
+
     it('ignores other Homes, Accounts, Machines, Sessions, Actions and unrelated failures', () => {
         const preparing = open({ revision: 2, progress: { kind: 'phase', phase: 'browser_runtime_provisioning', label: 'Preparing' } });
         actionOperationStore.mergeSnapshots({ serverId: 'other-home', snapshots: [preparing] });
