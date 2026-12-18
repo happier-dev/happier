@@ -5,7 +5,7 @@ import { db } from '@/storage/db';
 import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { inTx } from '@/storage/inTx';
-import { anonymizeAccountDailyCostsInTx, materializeDailyAccountCosts, measuredVoice, seedOperatorCostRateV1 } from './operatorCosts';
+import { anonymizeAccountDailyCostsInTx, materializeDailyAccountCosts, measuredVoice, refreshPriorDayVoiceCosts, seedOperatorCostRateV1 } from './operatorCosts';
 import { readOperatorEconomicsOverview, readOperatorEconomicsPeriod } from './operatorEconomicsRead';
 import { buildOperatorEconomicsCsv } from './operatorEconomicsCsv';
 import { startRetentionWorker } from '@/app/retention/runtime/startRetentionWorker';
@@ -105,6 +105,35 @@ describe('operator cost sources on SQLite', () => {
         expect((await readOperatorEconomicsPeriod(dayKey, '2026-02-06', account.id)).costs).toEqual([]);
     });
 
+    it('does not re-read settled prior-day Voice payloads or re-seed persisted rates at idle', async () => {
+        const priorDay = '2026-03-04';
+        const account = await db.account.create({ data: { publicKey: randomUUID() } });
+        const settleVoice = () => db.voiceConversation.create({ data: {
+            accountId: account.id, providerId: 'fixture', providerConversationId: randomUUID(), durationSeconds: 60,
+            createdAt: new Date(`${priorDay}T12:00:00.000Z`), providerUsage: {
+                inputTokens: 1_000_000, cachedInputTokens: 0, outputTokens: 0,
+                sttAudioBytes: 0, ttsCharacters: 0, llmUsageIncomplete: false,
+            },
+        } });
+        await settleVoice();
+        expect(await refreshPriorDayVoiceCosts(cloudEnv, priorDay)).toBe(1);
+        const requests: string[] = [];
+        const stop = observeSqliteRequests({ before: ({ model, action, rawSql }) => {
+            if (model === 'VoiceConversation' || rawSql?.includes('"providerUsage"')) requests.push('voicePayload');
+            if (model === 'OperatorCostRateVersion' && action === 'findUnique') requests.push('seedRate');
+        } });
+        try {
+            expect(await refreshPriorDayVoiceCosts(cloudEnv, priorDay)).toBe(0);
+        } finally { stop(); }
+        await settleVoice();
+        expect(await refreshPriorDayVoiceCosts(cloudEnv, priorDay)).toBe(1);
+        const rollup = await db.accountDailyCostRollup.findUniqueOrThrow({
+            where: { accountId_dayKey: { accountId: account.id, dayKey: priorDay } },
+        });
+        expect(rollup).toMatchObject({ voiceCents: 400, voiceConversationCount: 2 });
+        expect(requests).toEqual([]);
+    });
+
     it('does no rate or rollup work without the plans feature', async () => {
         expect(await seedOperatorCostRateV1({ HAPPIER_COST_RATES__CONFIG: cloudEnv.HAPPIER_COST_RATES__CONFIG })).toBe(false);
         expect(await materializeDailyAccountCosts({}, dayKey)).toBe(0);
@@ -121,7 +150,8 @@ describe('operator cost sources on SQLite', () => {
             v: 1, endpoint: 'https://api.backblazeb2.com', region: 'us-west-004', bucket: 'fixture',
             bucketId: 'fixture-bucket', applicationKeyId: 'fixture-key-id', applicationKey: 'fixture-key',
         }) };
-        const fetchImpl: typeof fetch = async input => {
+        let bytes = 2 ** 30;
+        const fetchImpl = vi.fn<typeof fetch>(async input => {
             const url = new URL(String(input));
             if (url.pathname.endsWith('/b2_authorize_account')) return Response.json({
                 accountId: 'fixture-account', authorizationToken: 'fixture-token',
@@ -129,10 +159,10 @@ describe('operator cost sources on SQLite', () => {
             });
             if (url.pathname.endsWith('/b2_list_file_versions')) return Response.json({
                 files: [{ fileName: `accounts/${account.id}/vault/one`, fileId: 'fixture-file',
-                    action: 'upload', contentLength: 2 ** 30 }], nextFileName: null, nextFileId: null,
+                    action: 'upload', contentLength: bytes }], nextFileName: null, nextFileId: null,
             });
             throw new Error(`unexpected B2 operation: ${url.pathname}`);
-        };
+        });
         expect(await materializeDailyAccountCosts(env, dayKey, fetchImpl)).toBe(1);
         const row = await db.accountDailyCostRollup.findUniqueOrThrow({
             where: { accountId_dayKey: { accountId: account.id, dayKey } },
@@ -141,6 +171,23 @@ describe('operator cost sources on SQLite', () => {
         expect(row.vaultBytes).toBe(BigInt(2 ** 30));
         expect(row.storageCents).toBe(3);
         expect(row.measuredMask & 6).toBe(6);
+
+        // The next hourly pass on the same UTC day prices the bytes currently in this Vault.
+        expect(fetchImpl).toHaveBeenCalledTimes(2);
+        fetchImpl.mockClear();
+        bytes *= 2;
+        const rateReads: string[] = [];
+        const stop = observeSqliteRequests({ before: ({ model, action }) => {
+            if (model === 'OperatorCostRateVersion' && (action === 'findUnique' || action === 'findMany')) {
+                rateReads.push(action);
+            }
+        } });
+        await materializeDailyAccountCosts(env, dayKey, fetchImpl).finally(stop);
+        expect(fetchImpl).toHaveBeenCalledTimes(2);
+        expect(await db.accountDailyCostRollup.findUniqueOrThrow({
+            where: { accountId_dayKey: { accountId: account.id, dayKey } },
+        })).toMatchObject({ vaultBytes: BigInt(bytes), storageCents: 7 });
+        expect(rateReads).toEqual(['findMany']);
 
         const historyDay = '2026-02-04';
         const erasedId = `erased:${randomUUID()}`;

@@ -16,6 +16,8 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { storageSql } from '@/storage/storageSql';
 import { log } from '@/utils/logging/log';
 
+import { readUncoveredVoiceDays } from './operatorVoiceSettlementCoverage';
+
 function parseOperatorCostRateCard(value: unknown): HomeEconomicsRateCardV1 | null {
     const parsed = HomeEconomicsRateCardV1Schema.safeParse(value);
     return parsed.success ? parsed.data : null;
@@ -30,16 +32,7 @@ function parseRateCard(raw: string | undefined): HomeEconomicsRateCardV1 | null 
 /** Environment seeds the first version only; subsequent reads use the persisted rate. */
 export async function seedOperatorCostRateV1(env: NodeJS.ProcessEnv): Promise<boolean> {
     if (!isServerFeatureEnabledForRequest('plans', env)) return false;
-    const rates = parseRateCard(env.HAPPIER_COST_RATES__CONFIG);
-    if (!rates) return false;
-    if (await db.operatorCostRateVersion.findUnique({ where: { version: 1 }, select: { version: true } })) return false;
-    try {
-        await db.operatorCostRateVersion.create({ data: { version: 1, rates } });
-        return true;
-    } catch (error) {
-        if (isPrismaErrorCode(error, 'P2002')) return false;
-        throw error;
-    }
+    return (await readOrSeedOperatorCostRateVersions(env)).seeded;
 }
 
 export type CostRateVersion = Readonly<{ version: number; effectiveAt: Date; rates: HomeEconomicsRateCardV1 }>;
@@ -54,6 +47,26 @@ export async function readOperatorCostRateVersions(tx: Tx = db): Promise<CostRat
         if (!rates) throw new Error('invalid_operator_cost_rate_version');
         return { version: version.version, effectiveAt: version.createdAt, rates };
     });
+}
+
+async function readOrSeedOperatorCostRateVersions(env: NodeJS.ProcessEnv): Promise<{
+    versions: CostRateVersion[];
+    seeded: boolean;
+}> {
+    const versions = await readOperatorCostRateVersions();
+    if (versions.length > 0) return { versions, seeded: false };
+    const rates = parseRateCard(env.HAPPIER_COST_RATES__CONFIG);
+    if (!rates) return { versions, seeded: false };
+    try {
+        const { createdAt } = await db.operatorCostRateVersion.create({
+            data: { version: 1, rates }, select: { createdAt: true },
+        });
+        return { versions: [{ version: 1, effectiveAt: createdAt, rates }], seeded: true };
+    } catch (error) {
+        // A concurrent seed or owner write may establish the first effective rate.
+        if (isPrismaErrorCode(error, 'P2002')) return { versions: await readOperatorCostRateVersions(), seeded: false };
+        throw error;
+    }
 }
 
 export async function readOperatorCostRateHistory(): Promise<HomeEconomicsRatesV1> {
@@ -141,9 +154,9 @@ async function materializeAccountCosts(
     env: NodeJS.ProcessEnv, dayKey: string, storageFetch?: typeof fetch,
 ): Promise<number> {
     if (!isServerFeatureEnabledForRequest('plans', env)) return 0;
-    await seedOperatorCostRateV1(env);
     const { start, end } = dayBounds(dayKey);
-    const versions = await readOperatorCostRateVersions();
+    if (!storageFetch && (await readUncoveredVoiceDays(db, start, end)).length === 0) return 0;
+    const { versions } = await readOrSeedOperatorCostRateVersions(env);
     const storageRates = rateCardEffectiveAt(versions, new Date(end.getTime() - 1));
     if (!storageRates) return 0;
     const b2Config = storageFetch ? readBackupVaultB2Config(env) : null;
