@@ -1113,6 +1113,8 @@ export function HappierCollectionListGroupLabel(props: Readonly<{
   disclosure?: Readonly<{
     expanded: boolean;
     onToggle: () => void;
+    /** Keeps the fold glyph visible at rest for a row that represents a folder. */
+    alwaysShowChevron?: boolean;
     roving?: HappierRovingCollectionItem;
     /**
      * Opens what the group stands for (Needs you → the Inbox) instead of folding it; the chevron becomes the
@@ -1188,7 +1190,8 @@ export function HappierCollectionListGroupLabel(props: Readonly<{
   const disclosure = pageSection || props.presentation === 'menu' ? undefined : props.disclosure;
   if (disclosure) {
     const chevron = glyphColor === undefined ? null : (
-      <View style={revealStyle} {...(props.testID === undefined ? {} : { testID: `${props.testID}:chevron` })}>
+      <View style={disclosure.alwaysShowChevron ? undefined : revealStyle}
+        {...(props.testID === undefined ? {} : { testID: `${props.testID}:chevron` })}>
         <HappierDisclosureChevron expanded={disclosure.expanded} color={glyphColor} size={12}
           {...(disclosure.reducedMotion === undefined ? {} : { reducedMotion: disclosure.reducedMotion })} />
       </View>

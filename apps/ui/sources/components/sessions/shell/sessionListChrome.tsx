@@ -738,11 +738,14 @@ export const SessionSectionHeader = React.memo(function SessionSectionHeader(pro
                 // A folder is one block with its rows; a person's section heads its rows like every section label.
                 {...(treeIndentPx > 0 ? { level: 'subgroup' as const } : {})}
                 first={props.first}
-                rollup={<WorkStatusRollup rollup={props.item.rollup} testID={`${headerTestId}:rollup`} />}
+                rollup={isFolder && props.item.rollup?.status?.bucket === 'offline' ? undefined : (
+                    <WorkStatusRollup rollup={props.item.rollup} testID={`${headerTestId}:rollup`} />
+                )}
                 mark={<Icon name={sectionIcon} size={HAPPIER_COLLECTION_LIST_METRICS.groupLabelMarkGlyph} color={theme.colors.text.tertiary} />}
                 disclosure={{
                     expanded: !props.collapsed,
                     onToggle: props.onToggleCollapse,
+                    alwaysShowChevron: isFolder,
                     toggleAccessibilityLabel: props.collapsed ? t('common.expand') : t('common.collapse'),
                     accessibilityActions: sectionAccessibilityActions,
                     onAccessibilityAction: sectionAccessibilityActions.length > 0 ? handleSectionAccessibilityAction : undefined,

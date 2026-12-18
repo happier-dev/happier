@@ -426,6 +426,11 @@ describe('HappierCollectionList (list presentation)', () => {
       act(() => { press.blur(); });
       expect(hiddenFrom('text-groupCount')).toBe(true);
 
+      await mount.render(<HappierCollectionListGroupLabel host={glyphHost} testID="folder" title="geometry" count={3}
+        disclosure={{ expanded: false, onToggle: () => {}, alwaysShowChevron: true }} />);
+      expect(hiddenFrom('text-groupCount')).toBe(true);
+      expect(hiddenFrom('folder:chevron')).toBe(false);
+
       // A plain label says its count the same way.
       await mount.render(<HappierCollectionListGroupLabel host={glyphHost} testID="group" title="Library" count={343} countTestID="count" />);
       expect(hiddenFrom('text-groupCount')).toBe(true);

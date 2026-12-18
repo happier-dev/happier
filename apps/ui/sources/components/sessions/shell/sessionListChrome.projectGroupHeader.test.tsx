@@ -134,7 +134,7 @@ installSessionShellCommonModuleMocks({
 // The real presentation layer reads the platform mocks while its module graph
 // loads. Configure those first and finish loading before any renderer/test starts.
 const { renderScreen, standardCleanup } = await import('@/dev/testkit');
-const { HappierPressable } = await import('@happier-dev/plugin-ui/presentation');
+const { HappierDisclosureChevron, HappierPressable } = await import('@happier-dev/plugin-ui/presentation');
 const { ProjectGroupHeader, CollapsibleSectionHeader, SessionSectionHeader } = await import('./sessionListChrome');
 const { clearWorkspaceFaviconCacheForTests } = await import('@/sync/ops/workspaceFavicon');
 const { layoutHitArea, hitAreaOverlap } = await import('@/dev/testkit/harness/hitFrameReach');
@@ -752,6 +752,56 @@ describe('ProjectGroupHeader menu items', () => {
         });
 
         expect(flattenStyle(row.props.style).borderWidth).toBeUndefined();
+    });
+
+    it('keeps the folder disclosure visible at rest without an unlabeled offline rollup', async () => {
+        platformOs = 'web';
+        vi.stubGlobal('matchMedia', (query: string) => ({
+            matches: query === '(pointer: fine)' || query === '(hover: hover)',
+            addEventListener() {},
+            removeEventListener() {},
+        }));
+        const headerId = 'session-folder-header-folder_geometry';
+        function Folder() {
+            const [collapsed, setCollapsed] = React.useState(true);
+            return (
+                <SessionSectionHeader
+                    title="geometry"
+                    icon={null}
+                    item={{
+                        type: 'header',
+                        title: 'geometry',
+                        headerKind: 'folder',
+                        folderId: 'folder_geometry',
+                        serverId: 'server_a',
+                        workspace: { t: 'workspaceRef', serverId: 'server_a', workspaceRefId: 'workspace_a' },
+                        rollup: {
+                            coverage: 'complete',
+                            needsYouCount: 0,
+                            status: { state: 'disconnected', bucket: 'offline', tone: 'neutral', word: 'Offline', glyph: 'unavailable', attentionType: null },
+                        },
+                    }}
+                    collapsed={collapsed}
+                    onToggleCollapse={() => setCollapsed((value) => !value)}
+                    onRename={() => {}}
+                    onChangeIcon={() => {}}
+                    onRemove={() => {}}
+                />
+            );
+        }
+        try {
+            const screen = await renderScreen(<Folder />);
+            const chevronOpacity = () => flattenStyle(screen.findByProps({ testID: `${headerId}:chevron` }).props.style).opacity;
+            expect(screen.findByType(HappierDisclosureChevron).props.expanded).toBe(false);
+            expect.soft(chevronOpacity()).not.toBe(0);
+            expect.soft(screen.findHostByTestId(`${headerId}:rollup`) === null).toBe(true);
+            await act(async () => screen.findByProps({ testID: `${headerId}:open` }).props.onPress());
+            expect(screen.findByType(HappierDisclosureChevron).props.expanded).toBe(true);
+            expect(chevronOpacity()).not.toBe(0);
+        } finally {
+            await standardCleanup();
+            vi.unstubAllGlobals();
+        }
     });
 
     it('does not nest folder header pressable controls inside another pressable on web', async () => {
