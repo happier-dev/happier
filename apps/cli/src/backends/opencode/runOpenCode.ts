@@ -52,8 +52,59 @@ export function createOpenCodeProviderConfig(opts: OpenCodeRunOptions): Standard
   let currentRuntime: Parameters<NonNullable<StandardAcpProviderConfig['onAfterStart']>>[0]['runtime'] | null = null;
   let prepareLocalAttachment: (() => Promise<boolean>) | null = null;
   let unregisterAttachPreparation: (() => void) | null = null;
+  let steerCapabilityRecoveryAbort: AbortController | null = null;
   let mountRemoteUi = (): void => undefined;
   let unmountRemoteUi = async (): Promise<void> => undefined;
+
+  const cancelSteerCapabilityRecovery = (): void => {
+    const controller = steerCapabilityRecoveryAbort;
+    if (!controller) return;
+    steerCapabilityRecoveryAbort = null;
+    try {
+      controller.abort();
+    } catch {
+      // ignore
+    }
+  };
+
+  const publishOpenCodeSteerCapabilityWithRecovery = (
+    targetSession: NonNullable<typeof currentSession>,
+    runtime: NonNullable<typeof serverRuntime>,
+  ): void => {
+    cancelSteerCapabilityRecovery();
+    void publishInFlightSteerCapability({
+      session: targetSession,
+      runtime,
+      logPrefix: '[opencode]',
+    }).then((published) => {
+      if (published || (currentRuntime && currentRuntime !== runtime) || (currentSession && currentSession !== targetSession)) {
+        return;
+      }
+      runtime.invalidatePublishedInFlightSteerState?.();
+      if (typeof targetSession.waitForMetadataUpdate !== 'function' || steerCapabilityRecoveryAbort) {
+        return;
+      }
+      const controller = new AbortController();
+      steerCapabilityRecoveryAbort = controller;
+      void targetSession.waitForMetadataUpdate(controller.signal).then(
+        (recovered) => {
+          if (steerCapabilityRecoveryAbort === controller) {
+            steerCapabilityRecoveryAbort = null;
+          }
+          if (!recovered || controller.signal.aborted) return;
+          if ((currentRuntime && currentRuntime !== runtime) || (currentSession && currentSession !== targetSession)) {
+            return;
+          }
+          publishOpenCodeSteerCapabilityWithRecovery(targetSession, runtime);
+        },
+        () => {
+          if (steerCapabilityRecoveryAbort === controller) {
+            steerCapabilityRecoveryAbort = null;
+          }
+        },
+      );
+    });
+  };
   const localControl = createOpenCodeSharedLocalControl({
     support: resolveOpenCodeLocalControlSupport({
       backendMode,
@@ -144,18 +195,19 @@ export function createOpenCodeProviderConfig(opts: OpenCodeRunOptions): Standard
           const runtime = serverRuntime;
           const targetSession = currentSession ?? session;
           if (!runtime || !targetSession || (currentRuntime && currentRuntime !== runtime)) return;
-          publishInFlightSteerCapability({
-            session: targetSession,
-            runtime,
-            logPrefix: '[opencode]',
-          });
+          publishOpenCodeSteerCapabilityWithRecovery(targetSession, runtime);
         },
       });
       return serverRuntime;
     },
     onSessionSwap: async ({ session }) => {
+      cancelSteerCapabilityRecovery();
       currentSession = session;
       registerAttachPreparation(session);
+      if (serverRuntime && currentRuntime === serverRuntime) {
+        serverRuntime.invalidatePublishedInFlightSteerState?.();
+        publishOpenCodeSteerCapabilityWithRecovery(session, serverRuntime);
+      }
       await localControl.onSessionSwap(session);
     },
     onAttachMetadataSnapshotError: (error) => {
@@ -239,6 +291,7 @@ export function createOpenCodeProviderConfig(opts: OpenCodeRunOptions): Standard
       });
     },
     onAfterReset: () => {
+      cancelSteerCapabilityRecovery();
       currentRuntime = null;
       // The runner restarts this same runtime; reset already releases its selected client.
       prepareLocalAttachment = null;
@@ -249,6 +302,7 @@ export function createOpenCodeProviderConfig(opts: OpenCodeRunOptions): Standard
       lastPublishedOpenCodeSessionMetadata.managedServerLaunchFingerprint = null;
     },
     onDispose: async () => {
+      cancelSteerCapabilityRecovery();
       unregisterAttachPreparation?.();
       unregisterAttachPreparation = null;
       await localControl.dispose();

@@ -35,21 +35,38 @@ export function publishInFlightSteerCapability(opts: {
   runtime: InFlightSteerCapabilityRuntime;
   logPrefix?: string;
   nowMs?: () => number;
-}): void {
+}): Promise<boolean> {
   const capabilityFields = buildInFlightSteerCapabilityFields({
     runtime: opts.runtime,
     nowMs: opts.nowMs,
   });
-  updateAgentStateBestEffort(
-    opts.session,
-    (currentState) => ({
+  try {
+    const result = opts.session.updateAgentState((currentState) => ({
       ...currentState,
       capabilities: {
         ...(currentState.capabilities && typeof currentState.capabilities === 'object' ? currentState.capabilities : {}),
         ...capabilityFields,
       },
-    }),
-    opts.logPrefix ?? '[runtime]',
-    'publish_in_flight_steer_capability',
-  );
+    }));
+    return Promise.resolve(result).then(
+      () => true,
+      (error) => {
+        void updateAgentStateBestEffort(
+          { updateAgentState: () => Promise.reject(error) },
+          (currentState) => currentState,
+          opts.logPrefix ?? '[runtime]',
+          'publish_in_flight_steer_capability',
+        );
+        return false;
+      },
+    );
+  } catch (error) {
+    void updateAgentStateBestEffort(
+      { updateAgentState: () => { throw error; } },
+      (currentState) => currentState,
+      opts.logPrefix ?? '[runtime]',
+      'publish_in_flight_steer_capability',
+    );
+    return Promise.resolve(false);
+  }
 }

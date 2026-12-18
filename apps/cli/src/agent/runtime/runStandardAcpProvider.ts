@@ -58,7 +58,11 @@ import {
   prepareAgentNativeReturnStrictResume,
 } from '@/session/agentTransition/agentNativeReturn';
 import { withCurrentHappierSessionId } from '@/agent/runtime/session/currentSessionIdEnv';
-import type { ProviderPromptTurnOwner, ProviderTurnCompletionResult } from './providerPromptSubmission';
+import {
+  ProviderPromptSubmissionUnconfirmedError,
+  type ProviderPromptTurnOwner,
+  type ProviderTurnCompletionResult,
+} from './providerPromptSubmission';
 
 type RuntimeForLoop = {
   promptTurnOwner?: ProviderPromptTurnOwner;
@@ -429,11 +433,21 @@ export async function runStandardAcpProvider(
               });
             }
           };
-          await runtime.steerPrompt!(text, {
-            ...(identity ?? {}),
-            onProviderPromptAccepted,
-            onProviderPromptRejected,
-          });
+          try {
+            await runtime.steerPrompt!(text, {
+              ...(identity ?? {}),
+              onProviderPromptAccepted,
+              onProviderPromptRejected,
+            });
+          } catch (error) {
+            if (error instanceof ProviderPromptSubmissionUnconfirmedError && localIds.length === 1) {
+              providerInputOutcomeObserver?.({
+                kind: 'effect_may_have_occurred',
+                localId: localIds[0],
+              });
+            }
+            throw error;
+          }
         },
       });
       if (outcome.status === 'cancelled') {

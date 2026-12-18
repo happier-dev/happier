@@ -2720,9 +2720,15 @@ export function createOpenCodeServerRuntime(params: {
       const parentTerminalCandidates = parentCandidates.filter(([, candidate]) => candidate.providerError === null);
       if (parentTerminalCandidates.length > 1) return false;
     }
+    if (turnSteerAwaitingResponse && latestSteeredUserMessageId && latestSteeredUserIndex < 0) {
+      return false;
+    }
     const relevantCandidates = turnSteerAwaitingResponse
       ? orderedCandidates.filter(([candidateMessageId, candidate]) => {
           if (turnTerminalAssistantIdsBeforeLatestSteer.has(candidateMessageId)) return false;
+          if (candidate.parentId !== latestSteeredUserMessageId && turnPreSteerUserMessageIds.has(candidate.parentId)) {
+            return false;
+          }
           if (
             latestSteeredUserIndex >= 0
             && latestSteeredUserMessageId
@@ -2778,7 +2784,7 @@ export function createOpenCodeServerRuntime(params: {
       rejectTurn(failureError);
       return false;
     }
-    for (const [earlierMessageId, earlierCandidate] of relevantCandidates) {
+    for (const [earlierMessageId, earlierCandidate] of orderedCandidates) {
       if (earlierMessageId === messageId) continue;
       if (earlierCandidate.providerError !== null) continue;
       if (earlierCandidate.text && !observedRemoteTextMessageIds.has(earlierMessageId)) {
@@ -4567,6 +4573,9 @@ export function createOpenCodeServerRuntime(params: {
     shouldResumeAfterPermissionModeChange: () => true,
     supportsInFlightSteer,
     canSteerPrompt,
+    invalidatePublishedInFlightSteerState: () => {
+      lastPublishedInFlightSteerState = null;
+    },
     isProviderNativeCommand: async (prompt: string) => (await resolveNativeCommand(prompt)) !== null,
     isTurnInFlight: () => turnInFlight || providerObservedBusy,
     probeTurnLiveness: probeFinalTurnLivenessBeforeDeadlockAbort,
@@ -4723,7 +4732,10 @@ export function createOpenCodeServerRuntime(params: {
     ): Promise<void> {
       const rejectBeforeEffect = (message: string): never => {
         identity?.onProviderPromptRejected?.();
-        throw new Error(message);
+        throw new ProviderPromptSubmissionRejectedBeforeEffectError(
+          'provider_unavailable_before_acceptance',
+          new Error(message),
+        );
       };
       const promptSessionId = sessionId;
       const activeTurn = turnDeferred;
@@ -4809,6 +4821,7 @@ export function createOpenCodeServerRuntime(params: {
           });
         }
       } catch (error) {
+        lastPublishedInFlightSteerState = null;
         if (isOpenCodePreAcceptanceSteerRejection(error)) {
           if (messageId) {
             if (!hadObservedMessageId) observedRemoteTextMessageIds.delete(messageId);
@@ -4826,7 +4839,7 @@ export function createOpenCodeServerRuntime(params: {
             idleSignalSeenViaControlPlane = idleSignalSeenViaControlPlane || previousSteerSnapshot.idleSignalSeenViaControlPlane;
             turnTerminalAssistantEvidenceSeen = turnTerminalAssistantEvidenceSeen || previousSteerSnapshot.turnTerminalAssistantEvidenceSeen;
             turnRequiresPostToolAssistantCompletion = turnRequiresPostToolAssistantCompletion || previousSteerSnapshot.turnRequiresPostToolAssistantCompletion;
-            const deferredPreSteerInfo = !turnSteerAwaitingResponse ? deferredPreSteerTerminalAssistantInfo : null;
+            const deferredPreSteerInfo = deferredPreSteerTerminalAssistantInfo;
             deferredPreSteerTerminalAssistantInfo = null;
             if (deferredPreSteerInfo) {
               observeAssistantCompletionInfoForActiveTurn(deferredPreSteerInfo);
@@ -4837,8 +4850,9 @@ export function createOpenCodeServerRuntime(params: {
             }
           }
           identity?.onProviderPromptRejected?.();
+          throw new ProviderPromptSubmissionRejectedBeforeEffectError('provider_rejected_before_acceptance', error);
         }
-        throw error;
+        throw new ProviderPromptSubmissionUnconfirmedError(error);
       }
       identity?.onProviderPromptAccepted?.();
     },

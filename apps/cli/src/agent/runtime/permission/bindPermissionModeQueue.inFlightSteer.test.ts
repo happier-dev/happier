@@ -1501,4 +1501,42 @@ describe('registerPermissionModeMessageQueueBinding (steer-bounce corrective pub
     expect(steerText).not.toHaveBeenCalled();
     expect(spyPush).toHaveBeenCalledTimes(1);
   });
+
+  it('blocks claimed steers as delivery_outcome_uncertain without bounce unavailable when steerText throws ProviderPromptSubmissionUnconfirmedError', async () => {
+    const { queue } = createQueue();
+    const { session, emitUserMessage } = createSessionHarness();
+    let agentState: any = {};
+    (session as any).updateAgentState = vi.fn((updater: (s: any) => any) => {
+      agentState = updater(agentState);
+    });
+    const { ProviderPromptSubmissionUnconfirmedError } = await import('@/agent/runtime/providerPromptSubmission');
+    const steerText = vi.fn(async () => {
+      throw new ProviderPromptSubmissionUnconfirmedError(new Error('500 internal error'));
+    });
+
+    registerPermissionModeMessageQueueBinding({
+      session: session as any,
+      queue,
+      getCurrentPermissionMode: () => 'default',
+      setCurrentPermissionMode: () => {},
+      inFlightSteer: {
+        isTurnInFlight: () => true,
+        supportsInFlightSteer: () => true,
+        canSteerPrompt: () => true,
+        steerText,
+      },
+    } as any);
+
+    emitUserMessage(
+      { content: { text: 'steer with 500 timeout' }, localId: 'local-uncertain-claimed', meta: {} },
+      { pendingProviderAction: 'steer', pendingRequestedAction: { v: 1, kind: 'steer_if_active' } },
+    );
+    await waitForSteerWork();
+
+    expect(session.blockPendingMessageDelivery).toHaveBeenCalledWith({
+      localIds: ['local-uncertain-claimed'],
+      reason: 'delivery_outcome_uncertain',
+    });
+    expect(agentState.capabilities?.inFlightSteerUnavailableReason).toBeUndefined();
+  });
 });

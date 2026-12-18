@@ -975,6 +975,49 @@ describe('runStandardAcpProvider', () => {
     });
   });
 
+  it('reports effect_may_have_occurred when steerPrompt throws ProviderPromptSubmissionUnconfirmedError', async () => {
+    const harness = createHarness();
+    const { ProviderPromptSubmissionUnconfirmedError } = await import('@/agent/runtime/providerPromptSubmission');
+    const runtime = {
+      ...harness.runtime,
+      steerPrompt: vi.fn(async () => {
+        throw new ProviderPromptSubmissionUnconfirmedError(new Error('network timeout'));
+      }),
+    };
+    harness.config.createRuntime = () => runtime as any;
+
+    let inFlightSteer: any = null;
+    harness.deps.createPermissionModeQueueStateFn = (params: any) => {
+      inFlightSteer = params.inFlightSteer;
+      return {
+        messageQueue: { reset: () => undefined, size: () => 0 },
+        getCurrentPermissionMode: () => 'default',
+        setCurrentPermissionMode: () => undefined,
+        getCurrentPermissionModeUpdatedAt: () => 0,
+        setCurrentPermissionModeUpdatedAt: () => undefined,
+      };
+    };
+
+    let caughtError: unknown = null;
+    harness.deps.runPermissionModePromptLoopFn = async (params: any) => {
+      try {
+        await inFlightSteer.steerText('hello', { localId: 'local-uncertain-1', localIds: ['local-uncertain-1'] });
+      } catch (err) {
+        caughtError = err;
+      }
+      params.sendReady();
+    };
+
+    await runStandardAcpProvider(harness.opts, harness.config, harness.deps);
+
+    expect(caughtError).toBeInstanceOf(ProviderPromptSubmissionUnconfirmedError);
+    const observeOutcome = harness.session.bindProviderInputOutcomeProducer.mock.results[0]?.value;
+    expect(observeOutcome).toHaveBeenCalledWith({
+      kind: 'effect_may_have_occurred',
+      localId: 'local-uncertain-1',
+    });
+  });
+
   it('uses custom ready sender when provided', async () => {
     const harness = createHarness();
     harness.config.createSendReady = () => () => {
