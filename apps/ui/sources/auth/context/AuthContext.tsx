@@ -248,6 +248,12 @@ export function AuthProvider({ children, initialCredentials }: { children: React
                 retirePendingArchives = true;
             }
         }
+        // Only an explicit sign-in (it names its method) can accept the Home's Plain mode for keys this
+        // device holds as active; background refreshes never reach this read.
+        const verifiedPlainAccount = options?.signInMethodId && !options.expectedCredentials
+            ? await (await import('@/sync/ops/account/accountE2eeMaterialCustody')).verifyPlainAccountForExplicitSignIn({
+                previous: previousCredentials, credentials: newCredentials, target,
+            }) : false;
         // Bind persistence to the initiating Home before any guard/storage await.
         // The scoped setter fails closed if its identity no longer owns this URL.
         const success = await TokenStorage.setCredentialsForServerUrl(
@@ -255,6 +261,7 @@ export function AuthProvider({ children, initialCredentials }: { children: React
             {
                 ...(target.serverId ? { serverId: target.serverId } : {}),
                 ...(options?.expectedCredentials ? { expectedCredentials: options.expectedCredentials } : {}),
+                ...(verifiedPlainAccount ? { verifiedPlainAccount: true } : {}),
                 preserveHistoricalEncryption: options?.discardHistoricalEncryption !== true,
             },
             newCredentials,

@@ -1,4 +1,8 @@
 import type { AuthContextType } from '@/auth/context/AuthContext';
+import { resolveHomeAuthenticationTarget } from '@/auth/flows/resolveHomeAuthenticationTarget';
+import { fetchAccountEncryptionMode } from '@/sync/api/account/apiAccountEncryptionMode';
+import { createServerFetchAtEndpoint } from '@/sync/http/client';
+import { parseToken } from '@/utils/auth/parseToken';
 import {
     holdsAccountE2eeMaterial,
     readAccountE2eeCustody,
@@ -27,4 +31,32 @@ export async function persistAccountE2eeMaterialCustody(params: Readonly<{
         expectedCredentials: credentials,
     });
     return result.kind === 'completed';
+}
+
+/**
+ * The one decision point for an explicit sign-in on a device that still holds this Account's keys as
+ * active: true when the Home itself reports the Account as Plain. Only that case reads the Home, once.
+ * An unreadable Home leaves the keys active, so the device keeps refusing instead of guessing.
+ */
+export async function verifyPlainAccountForExplicitSignIn(params: Readonly<{
+    previous: AuthCredentials | null;
+    credentials: AuthCredentials;
+    target: Readonly<{ serverUrl: string; serverId?: string }>;
+}>): Promise<boolean> {
+    const { previous, credentials, target } = params;
+    if (!previous || !holdsAccountE2eeMaterial(previous) || readAccountE2eeCustody(previous) !== 'active') return false;
+    try {
+        if (parseToken(previous.token) !== parseToken(credentials.token)) return false;
+        const home = target.serverId ? resolveHomeAuthenticationTarget({ kind: 'saved_profile', profileRef: target.serverId }) : null;
+        if (!home) return false;
+        const request = createServerFetchAtEndpoint({ endpointUrl: home.endpointUrl, serverId: home.serverId, credentials });
+        const { mode } = await fetchAccountEncryptionMode(credentials, {
+            request: (path, init) => request(path, init, { includeAuth: false, retry: 'none' }),
+            usage: 'fresh-authority',
+            retry: 'none',
+        });
+        return mode === 'plain';
+    } catch {
+        return false;
+    }
 }

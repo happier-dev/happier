@@ -94,6 +94,11 @@ export type ServerCredentialLookupOptions = Readonly<{
     expectedCredentials?: AuthCredentials;
     /** Ordinary authentication refresh retains genuine keys for the same Account. Exact replacement remains the default. */
     preserveHistoricalEncryption?: boolean;
+    /**
+     * An explicit sign-in verified that the Home reports this Account as Plain. Genuine same-Account
+     * keys this device holds as active then become history; an implicit refresh never sets this.
+     */
+    verifiedPlainAccount?: boolean;
 }>;
 
 type ServerCredentialRemovalOptions = ServerCredentialLookupOptions & Readonly<{
@@ -3105,7 +3110,11 @@ type HomeCredentialWriteOutcome = Readonly<{
 }>;
 
 /** Select custody during refresh without giving credential shape authority over Account mode. */
-function credentialsForAuthenticationRefresh(previous: AuthCredentials | null, incoming: AuthCredentials): AuthCredentials | null {
+function credentialsForAuthenticationRefresh(
+    previous: AuthCredentials | null,
+    incoming: AuthCredentials,
+    verifiedPlainAccount = false,
+): AuthCredentials | null {
     if (!previous) return incoming;
     const incomingCustody = readAccountE2eeCustody(incoming);
     const retainPrevious = incomingCustody === 'absent'
@@ -3141,7 +3150,9 @@ function credentialsForAuthenticationRefresh(previous: AuthCredentials | null, i
     if (!retainPrevious && retainedRoot && isDataKeyAuthCredentials(incoming)) {
         return { ...incoming, encryption: { ...incoming.encryption, contentRoot: retainedRoot } };
     }
-    return { ...previous, token: incoming.token };
+    const retained = { ...previous, token: incoming.token };
+    return verifiedPlainAccount && retainPrevious && holdsAccountE2eeMaterial(retained)
+        ? withAccountE2eeCustody(retained, 'historical') : retained;
 }
 
 /**
@@ -3188,7 +3199,7 @@ async function writeHomeCredentialsForServerScope(
     }
 
     const effectiveCredentials = options.preserveHistoricalEncryption && !options.expectedCredentials
-        ? credentialsForAuthenticationRefresh(currentCredentials, credentials) : credentials;
+        ? credentialsForAuthenticationRefresh(currentCredentials, credentials, options.verifiedPlainAccount === true) : credentials;
     if (!effectiveCredentials) return { stored: false, serverId: identity.serverId, rollback: null };
     const previousPreviewScope = Platform.OS === 'android'
         ? homeAccountCredentialScope(identity.serverId, currentCredentials?.token) : null;

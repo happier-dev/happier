@@ -11,7 +11,7 @@ import { useAuth } from '@/auth/context/AuthContext';
 import { authGetTokenAtEndpoint, type AuthGetTokenAtEndpointParams } from '@/auth/flows/getToken';
 import { scheduleCreatedAccountPqEnrollment } from '@/auth/flows/scheduleCreatedAccountPqEnrollment';
 import { resolveHomeAuthenticationTarget } from '@/auth/flows/resolveHomeAuthenticationTarget';
-import { holdsAccountE2eeMaterial, readAccountE2eeCustody, TokenStorage, withAccountE2eeCustody, type AuthCredentials } from '@/auth/storage/tokenStorage';
+import { withAccountE2eeCustody, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { fetchAccountEncryptionMode } from '@/sync/api/account/apiAccountEncryptionMode';
 import {
     resolveCurrentVerifiedServerFeaturesSnapshotForTarget,
@@ -205,25 +205,13 @@ const SecretKeyLoginFormBody = React.memo(function SecretKeyLoginFormBody(props:
             );
             if (mode === 'e2ee') await createEncryptionFromAuthCredentials(credentials);
             if (!isCurrent()) return { kind: 'cancelled' };
-            // Entering the key is the person's explicit restore. A device that still holds this Account's keys as
-            // active (a sibling switched it to Plain) reclassifies that same material as history, bound to what it
-            // replaces; an implicit refresh would keep it active and keep refusing the Home's Plain mode.
-            const previous = mode === 'plain'
-                ? await TokenStorage.getCredentialsForServerUrl(persistenceTarget.serverUrl, { serverId: persistenceTarget.serverId })
-                : null;
-            const reclassified = previous && holdsAccountE2eeMaterial(previous) && readAccountE2eeCustody(previous) === 'active'
-                && parseToken(previous.token) === parseToken(authenticated.token)
-                ? withAccountE2eeCustody({ ...previous, token: authenticated.token }, 'historical') : null;
 
             let completed = false;
             await presentFirstKeyCredentialLifecycle({
                 run: async () => {
                     if (!isCurrent()) return { kind: 'recovery_failed' };
                     retireUnadmittedSignIn = undefined;
-                    return auth.loginWithCredentials(reclassified ?? credentials, {
-                        target: persistenceTarget, signInMethodId: 'key_challenge',
-                        ...(reclassified && previous ? { expectedCredentials: previous } : {}),
-                    });
+                    return auth.loginWithCredentials(credentials, { target: persistenceTarget, signInMethodId: 'key_challenge' });
                 },
                 onCompleted: () => {
                     completed = true;
@@ -244,7 +232,7 @@ const SecretKeyLoginFormBody = React.memo(function SecretKeyLoginFormBody(props:
             // never holds the sign-in's own return.
             fireAndForget(recordRecoveryKeyEntered(persistenceTarget), { tag: 'SecretKeyLoginForm.recoveryKeyEntered' });
             trackAccountRestored();
-            if (props.onAuthenticated) await props.onAuthenticated(reclassified ?? credentials);
+            if (props.onAuthenticated) await props.onAuthenticated(credentials);
             else handleSuccess();
             return { kind: 'completed' };
         } catch (error) {
