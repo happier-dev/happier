@@ -4694,8 +4694,6 @@ describe('daemon contribution registry projection rpc handler', () => {
         const raw = await handlers
             .get(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE)!({ machineId: 'm1' });
 
-        expect(projectAutomationEligibleEventsCatalogV1(raw.automationEligibleEvents ?? [])[0])
-            .toMatchObject({ webhookEndpointSetup: { kind: 'capabilityUrlV1' } });
         expect(raw).toMatchObject({
             protocolVersion: 1,
             automationEligibleEvents: [{
@@ -4717,6 +4715,12 @@ describe('daemon contribution registry projection rpc handler', () => {
                 },
             }],
         });
+        expect(projectAutomationEligibleEventsCatalogV1(raw.automationEligibleEvents ?? [])[0],
+            'the public setup and reset Action IDs must both use the invocation grammar').toMatchObject({
+                setupAction: { id: 'acme.events/actions/configure-source', occurrenceId: eventOccurrenceId },
+                historyGapResetAction: { id: 'acme.events/actions/baseline-history-gap', occurrenceId: eventOccurrenceId },
+                webhookEndpointSetup: { kind: 'capabilityUrlV1' },
+            });
     });
 
     it.each(['materialization', 'source'] as const)('projects one exact ephemeral setup-surface mount and observer binding from %s custody', async (custodyKind) => {

@@ -2,6 +2,7 @@ import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { ActionInputHintsSchema } from '../actions/actionInputHints.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
+import { formatQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
 import { PluginContributionIdentityV1Schema as CanonicalPluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
 import { PluginUiRuntimeOccurrenceIdV1Schema as CanonicalPluginUiRuntimeOccurrenceIdV1Schema } from '../plugins/ui/targetedContributions.js';
 import { PluginSourceCustodyV1Schema, pluginSourceCustodyV1Equal } from '../plugins/runtime/sourceCustody.js';
@@ -84,12 +85,18 @@ export type AutomationEligibleEventCatalogEntryV1 = z.output<typeof AutomationEl
 
 export const AutomationEligibleEventsCatalogV1Schema = lazyZodSchema(() => z.array(AutomationEligibleEventCatalogEntryV1Schema));
 
-/** Physical setup renderers remain in the daemon's UI projection, outside the declaration catalog. */
+/** Projects the public Action result with invocable IDs and without daemon UI renderers. */
 export function projectAutomationEligibleEventsCatalogV1(
   events: readonly AutomationEligibleEventCatalogEntryV1[],
 ): AutomationEligibleEventCatalogEntryV1[] {
+  const projectAction = (action: DaemonContributionRegistryProjectionAutomationEligibleEventActionV1) => ({
+    ...action,
+    id: formatQualifiedPluginActionId(action.identity),
+  });
   return events.map(({ event, setupAction, historyGapResetAction, webhookEndpointSetup, observationBinding }) => ({
-    event, setupAction, ...(historyGapResetAction === undefined ? {} : { historyGapResetAction }),
+    event,
+    setupAction: projectAction(setupAction),
+    ...(historyGapResetAction === undefined ? {} : { historyGapResetAction: projectAction(historyGapResetAction) }),
     ...(webhookEndpointSetup === undefined ? {} : { webhookEndpointSetup }),
     ...(observationBinding === undefined ? {} : { observationBinding }),
   }));
