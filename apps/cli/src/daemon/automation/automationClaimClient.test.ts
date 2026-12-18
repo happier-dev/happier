@@ -323,6 +323,9 @@ describe('createAutomationClaimClient', () => {
     const client = createAutomationClaimClient({ token: 'scoped-token' });
     await client.fetchAssignments('machine-1');
     const claimed = await client.claimRun({ machineId: 'machine-1', leaseDurationMs: 30_000, scope: 'session_scoped' });
+    expect(readRequestOrigin(axiosPost.mock.calls[0][2].headers[REQUEST_ORIGIN_HEADER])).toMatchObject({
+      owner: 'automation-worker', purpose: 'claim-run', callSite: 'daemon/automation/automationClaimClient.ts#claimRun',
+    });
     expect(axiosPost).toHaveBeenCalledWith(expect.stringMatching(/\/v3\/automations\/runs\/claim$/), {
       machineId: 'machine-1', leaseDurationMs: 30_000, scope: 'session_scoped',
     }, expect.anything());
@@ -920,52 +923,16 @@ describe('createAutomationClaimClient', () => {
     ]);
   });
 
-  it('W3B-08: fetchAssignments issues /worker/assignments and /worker/run-lifecycle GETs in parallel', async () => {
-    let releaseAssignments!: (value: unknown) => void;
-    let releaseLifecycle!: (value: unknown) => void;
-    const assignmentsPending = new Promise((resolve) => {
-      releaseAssignments = resolve;
-    });
-    const lifecyclePending = new Promise((resolve) => {
-      releaseLifecycle = resolve;
-    });
-    let inFlight = 0;
-    let maxInFlight = 0;
+  it('reads the standalone lifecycle inventory when the assignments response omits it', async () => {
+    const source = { kind: 'execution_run', machineId: 'machine-1', runId: 'run-1' };
+    axiosGet.mockResolvedValueOnce({ data: { assignments: [], settings: DEFAULT_WORKER_SETTINGS } });
+    axiosLifecycleGet.mockResolvedValueOnce({ data: { sources: [source] } });
 
-    axiosGet.mockImplementationOnce(async () => {
-      inFlight += 1;
-      maxInFlight = Math.max(maxInFlight, inFlight);
-      try {
-        return await assignmentsPending;
-      } finally {
-        inFlight -= 1;
-      }
-    });
-    axiosLifecycleGet.mockImplementationOnce(async () => {
-      inFlight += 1;
-      maxInFlight = Math.max(maxInFlight, inFlight);
-      try {
-        return await lifecyclePending;
-      } finally {
-        inFlight -= 1;
-      }
-    });
+    const client = createAutomationClaimClient({ token: 'token-assignment-fallback' });
+    const response = await client.fetchAssignments('machine-1');
 
-    const client = createAutomationClaimClient({
-      token: 'token-parallel-assignments',
-      createPublisherHeader: async () => 'signed-proof',
-    });
-    const pending = client.fetchAssignments('machine-1');
-    await vi.waitFor(() => {
-      expect(axiosGet).toHaveBeenCalledTimes(1);
-      expect(axiosLifecycleGet).toHaveBeenCalledTimes(1);
-    });
-    expect(maxInFlight).toBe(2);
-
-    releaseAssignments({ data: { assignments: [], settings: DEFAULT_WORKER_SETTINGS } });
-    releaseLifecycle({ data: { sources: [] } });
-    const response = await pending;
-    expect(response.assignments).toEqual([]);
-    expect(response.runLifecycleSources).toEqual([]);
+    expect(response.runLifecycleSources).toEqual([source]);
+    expect(axiosGet).toHaveBeenCalledTimes(1);
+    expect(axiosLifecycleGet).toHaveBeenCalledTimes(1);
   });
 });

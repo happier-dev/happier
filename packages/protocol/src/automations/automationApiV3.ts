@@ -1082,6 +1082,8 @@ export const AutomationV3WorkerExactAssignmentsResponseSchema = lazyZodSchema(()
 
 export const AutomationV3WorkerAssignmentsResponseSchema = lazyZodSchema(() => z.strictObject({
   assignments: z.array(AutomationV3WorkerAssignmentSchema),
+  /** An explicit empty inventory withdraws prior Run lifecycle source demands. */
+  runLifecycleSources: z.optional(AutomationExecutionRunLifecycleSourcesResponseSchema.shape.sources),
   /** Installed assignment residency that does not expose a requester or definition. */
   hasAdditionalAssignmentResidency: z.optional(z.boolean()),
   /** Server-owned direct lease wake facts; older V3 omission means unknown, never a polling request. */

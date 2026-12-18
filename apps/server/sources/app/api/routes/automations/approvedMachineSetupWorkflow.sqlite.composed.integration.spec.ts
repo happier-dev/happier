@@ -113,6 +113,63 @@ it('refuses a Use grantee Workflow Software Apply step at daemon ingress for mis
     }, { authentication: 'real' });
 });
 
+it('reads populated and explicitly empty lifecycle inventories in one full assignment poll each', async () => {
+    const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const keys = tweetnacl.sign.keyPair();
+    const identity = {
+        version: 1 as const,
+        installationId: randomUUID(),
+        createdAt: Date.now(),
+        publicKey: encodeBase64(keys.publicKey, 'base64url'),
+        privateKey: encodeBase64(keys.secretKey, 'base64url'),
+    };
+    const machine = await db.machine.create({ data: {
+        id: randomUUID(), accountId: account.id, active: true, metadata: '{}',
+        installationId: identity.installationId, installationPublicKey: new Uint8Array(keys.publicKey),
+    } });
+    const token = await auth.createToken(account.id, undefined, {
+        signIn: { none: 'readiness' }, kind: 'terminal', authority: 'account_automation',
+    });
+    const automation = await db.automation.create({ data: {
+        accountId: account.id, name: 'Notify after Run', enabled: true, targetType: 'new_session',
+        templateVersion: 1, templateCiphertext: '{"kind":"happier_automation_template_plain_v1","payload":{"prompt":"Notify"}}',
+    } });
+    const source = { kind: 'execution_run' as const, machineId: machine.id, runId: randomUUID() };
+    const trigger = await db.automationTrigger.create({ data: {
+        automationId: automation.id, kind: 'runLifecycle', enabled: true, remainingOccurrences: 1,
+        sourceRunId: source.runId, sourceRunMachineId: machine.id,
+        runLifecycleConfigurationJson: JSON.stringify({ kind: 'runLifecycle', source, condition: 'terminal' }),
+    } });
+    const requests: string[] = [];
+    const assignmentsPath = '/v3/automations/worker/assignments';
+    const origin = 'http://worker-poll-home.test';
+    await withAuthenticatedTestApp(app => {
+        app.addHook('onRequest', async request => {
+            if (request.method === 'GET') requests.push(request.url.split('?')[0]);
+        });
+        registerAutomationV3Routes(app);
+    }, async app => {
+        const restore = installAxiosFastifyAdapter({ app, origin });
+        try {
+            const client = runWithServerHttpBaseUrl(origin, () => createAutomationClaimClient({
+                token,
+                createPublisherHeader: request => signPluginInstallationPublisherHeader({
+                    ...request, identity, machineId: machine.id,
+                }),
+            }));
+
+            expect((await client.fetchAssignments(machine.id)).runLifecycleSources).toEqual([source]);
+            expect.soft(requests.splice(0), 'populated inventory GETs').toEqual([assignmentsPath]);
+
+            await db.automationTrigger.update({ where: { id: trigger.id }, data: { enabled: false } });
+            expect((await client.fetchAssignments(machine.id)).runLifecycleSources).toEqual([]);
+            expect(requests, 'explicit empty inventory GETs').toEqual([assignmentsPath]);
+        } finally {
+            restore();
+        }
+    }, { authentication: 'real' });
+});
+
 it.each(['admission replay', 'stale Run key'] as const)('starts an encrypted Wait through HTTP (%s)', async variant => {
     const machineKey = randomBytes(32);
     const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',

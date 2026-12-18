@@ -10603,6 +10603,13 @@ Machine assignment socket hint may request the same exact reconciliation with
 settings hints use the full assignment projection. Home advances schedule
 cursors and wakes workers when it queues a successor.
 
+In current 0.3 development, the daemon requests
+`includeRunLifecycleSources=true` on the full assignment read. Home returns
+`runLifecycleSources` for that Machine in the same response. An empty list
+clears prior source demands. If Home omits the field, the daemon reads the
+standalone worker lifecycle inventory. Home only includes the field on opt-in
+full reads, so older daemons can continue to parse their response.
+
 Event stored-definition reads use one committed snapshot for the Account mode,
 catalog revision and definitions. An absent catalog row is revision zero for
 both reads and watcher catalog status reports. The first visible source change

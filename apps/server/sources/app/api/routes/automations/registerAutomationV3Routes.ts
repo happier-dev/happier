@@ -902,6 +902,15 @@ export function registerAutomationV3Routes(
         }
     });
 
+    async function listWorkerRunLifecycleSources(accountId: string, machineId: string) {
+        const rows = await db.automationTrigger.findMany({ where: { kind: "runLifecycle", enabled: true,
+            deletedAt: null, remainingOccurrences: 1, sourceRunMachineId: machineId,
+            automation: { accountId, enabled: true, deletedAt: null } },
+            select: { runLifecycleConfigurationJson: true } });
+        return rows.map(decodeAutomationRunLifecycleConfiguration).flatMap(definition =>
+            definition.source.kind === "execution_run" ? [definition.source] : []);
+    }
+
     app.get("/v3/automations/worker/assignments", {
         preHandler: app.authenticate,
         schema: {
@@ -909,6 +918,7 @@ export function registerAutomationV3Routes(
                 machineId: z.string().check(z.trim(), z.minLength(1)),
                 automationId: z.optional(z.string().check(z.trim(), z.minLength(1))),
                 includeLegacyBackfillPending: z.optional(z.enum(["true", "false"])),
+                includeRunLifecycleSources: z.optional(z.literal("true")),
                 includeAssignmentResidency: z.optional(z.literal("true")),
                 includeAdditionalAssignmentResidency: z.optional(z.literal("true")),
             }),
@@ -941,14 +951,18 @@ export function registerAutomationV3Routes(
         if (automationId !== undefined) {
             return { assignments: await readAssignments() } satisfies z.infer<typeof AutomationV3WorkerExactAssignmentsResponseSchema>;
         }
+        const runLifecycleSourcesRead = request.query.includeRunLifecycleSources === "true"
+            ? listWorkerRunLifecycleSources(request.userId, machineId)
+            : undefined;
         const residency = request.query.includeAdditionalAssignmentResidency === "true"
             ? inReadSnapshot(async tx => await hasActiveDeploymentControllerAssignment(tx, machineId)
                 || await hasAdmittedAdditionalAutomationAssignmentInTx(tx, {
                     machineId, machineInstallationId: publisher.machineInstallationId, installedAccountId: request.userId,
                 }))
             : undefined;
-        const [assignments, directRunClaimDeadlines, settings, legacyBackfillPending, hasAdditionalAssignmentResidency] = await Promise.all([
+        const [assignments, runLifecycleSources, directRunClaimDeadlines, settings, legacyBackfillPending, hasAdditionalAssignmentResidency] = await Promise.all([
             readAssignments(),
+            runLifecycleSourcesRead,
             listDirectRunClaimDeadlines({
                 accountId: request.userId,
                 machineId: request.query.machineId,
@@ -966,6 +980,7 @@ export function registerAutomationV3Routes(
             assignments,
             directRunClaimDeadlines,
             ...(hasAdditionalAssignmentResidency === undefined ? {} : { hasAdditionalAssignmentResidency }),
+            ...(runLifecycleSources === undefined ? {} : { runLifecycleSources }),
             settings: {
                 maxActiveRunsPerMachine: settings.maxActiveRunsPerMachine,
             },
@@ -980,12 +995,7 @@ export function registerAutomationV3Routes(
         if (!await resolveExactAutomationWorkerPublisher({ dependencies: workerPublisherDependencies,
             accountId: request.userId, request, path: "/v3/automations/worker/run-lifecycle",
             machineId: request.query.machineId })) return reply.code(401).send(null);
-        const rows = await db.automationTrigger.findMany({ where: { kind: "runLifecycle", enabled: true,
-            deletedAt: null, remainingOccurrences: 1, sourceRunMachineId: request.query.machineId,
-            automation: { accountId: request.userId, enabled: true, deletedAt: null } },
-            select: { runLifecycleConfigurationJson: true } });
-        const sources = rows.map(decodeAutomationRunLifecycleConfiguration).flatMap(definition =>
-            definition.source.kind === "execution_run" ? [definition.source] : []);
+        const sources = await listWorkerRunLifecycleSources(request.userId, request.query.machineId);
         return { sources } satisfies z.infer<typeof AutomationExecutionRunLifecycleSourcesResponseSchema>;
     });
 

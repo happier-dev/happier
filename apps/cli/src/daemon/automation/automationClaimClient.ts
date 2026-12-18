@@ -172,6 +172,7 @@ export function createAutomationClaimClient(params: {
     machineId: string;
     automationId?: string;
     includeLegacyBackfillPending?: boolean;
+    includeRunLifecycleSources?: true;
     includeAdditionalAssignmentResidency?: true;
   }>, signal?: AbortSignal) {
     signal?.throwIfAborted();
@@ -180,7 +181,7 @@ export function createAutomationClaimClient(params: {
     return axios.get<unknown>(`${readBaseUrl()}${assignmentsPath}`, {
       headers: { ...headers, ...requestOriginHeaders({ owner: 'automation-worker', purpose: 'read-assignments',
         callSite: 'daemon/automation/automationClaimClient.ts#readAssignments' }) },
-      params: { ...query, includeAssignmentResidency: true }, signal, timeout: 15_000,
+      params: { ...query, includeAssignmentResidency: true }, paramsSerializer: { indexes: null }, signal, timeout: 15_000,
     });
   }
 
@@ -217,12 +218,16 @@ export function createAutomationClaimClient(params: {
     ): Promise<AutomationWorkerAssignmentsResponse> {
       const { signal, includeLegacyBackfillPending } = options ?? {};
       signal?.throwIfAborted();
-      const [response, sources] = await Promise.all([
-        readAssignments({ machineId, includeAdditionalAssignmentResidency: true, ...(includeLegacyBackfillPending === undefined ? {} : { includeLegacyBackfillPending }) }, signal),
-        fetchRunLifecycleSources(machineId, signal),
-      ]);
+      const response = await readAssignments({
+        machineId,
+        includeRunLifecycleSources: true,
+        includeAdditionalAssignmentResidency: true,
+        ...(includeLegacyBackfillPending === undefined ? {} : { includeLegacyBackfillPending }),
+      }, signal);
+      const projection = AutomationV3WorkerAssignmentsResponseSchema.parse(response.data);
+      const runLifecycleSources = projection.runLifecycleSources ?? await fetchRunLifecycleSources(machineId, signal);
       signal?.throwIfAborted();
-      return { ...toWorkerAssignmentResponseFromV3(AutomationV3WorkerAssignmentsResponseSchema.parse(response.data)), runLifecycleSources: sources };
+      return { ...toWorkerAssignmentResponseFromV3(projection), runLifecycleSources };
     },
 
     async reportRunLifecycle(machineId: string, occurrence: AutomationRunLifecycleOccurrenceEvidenceV1, signal: AbortSignal): Promise<void> {
@@ -245,7 +250,8 @@ export function createAutomationClaimClient(params: {
         ...(paramsClaim.teamArmedRunId ? { teamArmedRunId: paramsClaim.teamArmedRunId } : {}),
       };
       const headers = await workerHeaders({ method: 'POST', path: '/v3/automations/runs/claim', body });
-      const request = { headers: { ...headers, [AUTOMATION_V3_WORKFLOW_CLAIM_SNAPSHOT_HEADER]: '1' }, timeout: 15_000 };
+      const request = { headers: { ...headers, ...requestOriginHeaders({ owner: 'automation-worker', purpose: 'claim-run',
+        callSite: 'daemon/automation/automationClaimClient.ts#claimRun' }), [AUTOMATION_V3_WORKFLOW_CLAIM_SNAPSHOT_HEADER]: '1' }, timeout: 15_000 };
       const postClaim = () => axios.post<AutomationV3WorkerClaimResponse>(
         `${baseUrl}/v3/automations/runs/claim`, body, request,
       );
