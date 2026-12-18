@@ -2349,6 +2349,63 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
       }
     });
 
+    it.each(['SessionStart', 'statusline'] as const)('proves a pathless %s identity from its later statusline transcript', async (ingress) => {
+      const directory = await mkdtemp(join(tmpdir(), 'claude-pathless-identity-'));
+      const transcriptPath = join(directory, 'provisional-native.jsonl');
+      const providerSessionId = 'provisional-native';
+      const terminalHost = createTerminalHostFixture();
+      const sessionHooks = createStatuslineSessionHooksFixture();
+      const ctx = createPluginContextFixture(terminalHost.service, createEventsFixture().service, {
+        sessionHooks: sessionHooks.service,
+        transcriptFileFollowAllowedPathRoots: [directory],
+      });
+      const follow = vi.mocked(ctx.agentRuntime.transcripts.fileFollow.follow);
+      const runtime = expectRuntimeEnvelope(createClaudeUnifiedTerminalTurnOperations({
+        ctx, directory: '/tmp/claude-project', happierSessionId: 'happy-pathless-native',
+        hostPreference: 'zellij', launchEnv: {}, permissionMode: 'default',
+      })).operations;
+      const events: ClaudeProviderEvent[] = [];
+      runtime.subscribeRuntimeEvents(event => events.push(event));
+      const publishes = () => events.filter(event => event.kind === 'session-id-publish');
+
+      try {
+        await runtime.startProviderSession();
+        const hooks = sessionHooks.startServerOptions[0] as {
+          onSessionHook?: (providerSessionId: string, data: Record<string, unknown>) => void | Promise<void>;
+          onStatuslineUpdate?: (data: Record<string, unknown>) => void | Promise<void>;
+        };
+        const statusline = { session_id: providerSessionId, model: { id: 'claude-fable-5' } };
+        if (ingress === 'SessionStart') {
+          await hooks.onSessionHook?.(providerSessionId, { hook_event_name: 'SessionStart', session_id: providerSessionId, source: 'startup' });
+        } else {
+          await hooks.onStatuslineUpdate?.(statusline);
+        }
+        expect(runtime.readSessionIdentity()).toEqual({ sessionId: providerSessionId });
+        expect(publishes()).toEqual([]);
+
+        await writeFile(transcriptPath, JSON.stringify({
+          type: 'user', uuid: 'first-prompt', sessionId: providerSessionId,
+          timestamp: new Date().toISOString(), message: { role: 'user', content: 'first prompt' },
+        }) + '\n', 'utf8');
+
+        await hooks.onStatuslineUpdate?.({ ...statusline, session_id: 'foreign-native', transcript_path: transcriptPath });
+        expect(runtime.readSessionIdentity()).toEqual({ sessionId: providerSessionId });
+        expect(publishes()).toEqual([]);
+
+        await hooks.onStatuslineUpdate?.({ ...statusline, transcript_path: transcriptPath });
+        const attachment = follow.mock.results[0];
+        if (attachment?.type === 'return') await (await attachment.value).drainNow();
+        expect(publishes()).toEqual([expect.objectContaining({
+          publishedSessionId: providerSessionId, nativeSessionLogPath: transcriptPath,
+        })]);
+        await hooks.onStatuslineUpdate?.({ ...statusline, transcript_path: transcriptPath });
+        expect(publishes()).toHaveLength(1);
+      } finally {
+        await runtime.resetOrDisposeRuntime().catch(() => undefined);
+        await rm(directory, { recursive: true, force: true });
+      }
+    });
+
     it('publishes a provisional id only for matching primary transcript evidence', async () => {
       const terminalHost = createTerminalHostFixture();
       const transcripts = createManualTranscriptFollowFixture();

@@ -2326,18 +2326,21 @@ export function createClaudeUnifiedTerminalTurnOperations(
           const statuslineProviderTranscriptPath = readNonEmptyString(parsed.transcript_path);
           const establishedRetainedIdentityNow = await observeRetainedProviderIdentity(statuslineProviderSessionId);
           if (explicitResumeIdentityFailure) return;
-          if (
+          const canCompleteStatuslineBinding = () => (
             !state.providerSessionId
-            && statuslineProviderSessionId
-            && explicitResumeIdentityEstablished
-          ) {
+            || (state.providerSessionId === statuslineProviderSessionId && !statuslineTranscriptPath)
+          );
+          if (statuslineProviderSessionId && explicitResumeIdentityEstablished && canCompleteStatuslineBinding()) {
             if (statuslineProviderTranscriptPath) {
               const bindResult = await providerTranscriptPublisher.bindKnownLiveTranscript({
                 providerSessionId: statuslineProviderSessionId,
                 transcriptPath: statuslineProviderTranscriptPath,
+                // A fresh session may write its first row before the first statusline with a path.
+                startAt: requestedResumeProviderSessionId || params.knownProviderSession || retainedHostAdopted
+                  ? 'end' : 'beginning',
               });
               if (
-                !state.providerSessionId
+                canCompleteStatuslineBinding()
                 && (
                   bindResult.status === 'bound'
                   || bindResult.status === 'unchanged'
@@ -2350,10 +2353,8 @@ export function createClaudeUnifiedTerminalTurnOperations(
                   reason: 'claude-unified-statusline-transcript',
                 });
               }
-            } else {
-              // The statusline forwarder is authenticated by the same session-scoped secret as
-              // hooks. Even if Claude omits its transcript path, retain its provider identity so a
-              // later Stop/Resume does not silently launch a fresh native session.
+            } else if (!state.providerSessionId) {
+              // Retain the authenticated id provisionally so a same-id statusline can supply its path.
               adoptProviderSessionId({
                 providerSessionId: statuslineProviderSessionId,
                 reason: 'claude-unified-statusline-session',

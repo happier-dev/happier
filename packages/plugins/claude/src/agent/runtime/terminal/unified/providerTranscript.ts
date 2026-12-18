@@ -42,6 +42,7 @@ export type ClaudeUnifiedProviderTranscriptPublisher = Readonly<{
   bindKnownLiveTranscript(input: Readonly<{
     providerSessionId: string;
     transcriptPath: string;
+    startAt?: TranscriptFileFollowStartAtV1;
   }>): Promise<ClaudeUnifiedProviderTranscriptBindResult>;
   observeSourceTranscript(input: Readonly<{ providerSessionId: string; sourceId: string; row: JsonValue; phase?: 'initial_replay' }>): Promise<void>;
   drainNow(): Promise<void>;
@@ -916,13 +917,14 @@ export function createClaudeUnifiedProviderTranscriptPublisher(
   async function bindKnownLiveTranscript(input: Readonly<{
     providerSessionId: string;
     transcriptPath: string;
+    startAt?: TranscriptFileFollowStartAtV1;
   }>): Promise<ClaudeUnifiedProviderTranscriptBindResult> {
     return await bindTranscript({
       providerSessionId: input.providerSessionId,
       transcriptPath: input.transcriptPath,
       initialResumeCatchUp: false,
       replaceExistingBinding: false,
-      startAt: 'end',
+      startAt: input.startAt ?? 'end',
     });
   }
 
