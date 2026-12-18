@@ -553,6 +553,41 @@ describe('useProviderAccountUsageSnapshots', () => {
         expect(hook.getCurrent().loadingByRecordId[snapshot.recordId]).toBe(true);
     });
 
+    it('publishes the new observation once without putting the retained usage reading back into loading', async () => {
+        const snapshot = makeUsageSnapshot('warm-refresh');
+        boundary.usageRead.mockImplementation(async () => Response.json(quotaTestProviderUsageResponse(snapshot)));
+        const hook = await renderHook(() => useProviderAccountUsageSnapshots([snapshot.recordId], { loading: true }), { wrapper: Wrapper });
+        await flushHookEffects({ cycles: 16, turns: 16 });
+        expect(hook.getCurrent().snapshotsByRecordId[snapshot.recordId]).toEqual(snapshot);
+        const pending = createDeferred<Response>();
+        boundary.usageRead.mockImplementation(() => pending.promise);
+        const changed = { ...snapshot, fetchedAtMs: snapshot.fetchedAtMs + 1_000,
+            observedAtMs: snapshot.observedAtMs + 1_000,
+            meters: snapshot.meters.map(meter => ({ ...meter, used: 51 })) };
+        const publications = vi.fn();
+        const unsubscribe = subscribeProviderAccountUsageCache(publications);
+        const respond = () => pending.resolve(Response.json(quotaTestProviderUsageResponse(changed)));
+        try {
+            await act(async () => publishHomeAccountChange(getActiveServerSnapshot().serverId,
+                [PROVIDER_ACCOUNT_USAGE_ACCOUNT_CHANGE_ENTITY_ID_V1], {
+                    changeKinds: ['account'], providerAccountUsageRecordIds: [snapshot.recordId],
+                }));
+            await flushHookEffects({ cycles: 8, turns: 8 });
+            expect(boundary.usageRead).toHaveBeenCalledTimes(2);
+            expect(hook.getCurrent().snapshotsByRecordId[snapshot.recordId]).toEqual(snapshot);
+            expect(hook.getCurrent().loadingByRecordId[snapshot.recordId]).toBe(false);
+            expect(publications).not.toHaveBeenCalled();
+            await act(async () => { respond(); });
+            await flushHookEffects({ cycles: 8, turns: 8 });
+            expect(hook.getCurrent().snapshotsByRecordId[snapshot.recordId]).toEqual(changed);
+            expect(publications).toHaveBeenCalledTimes(1);
+        } finally {
+            unsubscribe();
+            respond();
+            await hook.unmount();
+        }
+    });
+
     it('parks background readers and immediately refreshes retained data on foreground return', async () => {
         vi.useFakeTimers(); runtime.active = false;
         const snapshot = makeUsageSnapshot();

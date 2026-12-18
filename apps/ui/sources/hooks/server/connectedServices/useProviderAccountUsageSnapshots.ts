@@ -108,10 +108,12 @@ function createUsageRowObserver(input: Readonly<{
                 if (reading) return reading;
                 if (!current()) return Promise.resolve();
                 const previous = readEntry();
-                enqueue({ recordId, current, entry: { snapshot: previous?.snapshot ?? null,
+                if (!previous?.snapshot) {
+                    enqueue({ recordId, current, entry: { snapshot: null,
                         sources: previous?.sources,
                         nextFetchAtMs: 0,
                         loading: true, hadError: previous?.hadError ?? false, emptyRead: previous?.emptyRead } });
+                }
                 const requestController = new AbortController();
                 controller = requestController;
                 reading = (async () => {
@@ -163,8 +165,8 @@ export function useProviderAccountUsageSnapshots(
         /** Sessions with a connected binding select by the sources admitted with each reading. */
         includeSources?: boolean;
         /**
-         * Whether this reader presents in-flight revalidation (`loadingByRecordId`). Only such readers
-         * render for a loading flip; every other reader renders only for a usage, error or row change.
+         * Whether this reader presents an in-flight load before a snapshot is available (`loadingByRecordId`).
+         * Other readers render only for a usage, error or row change.
          */
         loading?: boolean;
     }> = {},
