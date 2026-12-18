@@ -16,7 +16,7 @@ const targetSchema = z.strictObject({ archive: z.string().check(z.url()), cmd: z
   env: z._default(z.record(z.string(), z.string()), {}), sha256: z.optional(z.string().check(z.regex(/^[a-fA-F0-9]{64}$/))) });
 const packageSchema = z.strictObject({ package: z.string().check(z.minLength(1)), args: z._default(z.array(z.string()), []),
   env: z._default(z.record(z.string(), z.string()), {}) });
-const distributionSchema = z.strictObject({ binary: z.optional(z.partialRecord(z.enum(Object.keys(targets) as [keyof typeof targets, ...(keyof typeof targets)[]]), targetSchema)),
+const distributionSchema = z.strictObject({ binary: z.optional(z.record(z.string(), z.unknown())),
   npx: z.optional(packageSchema), uvx: z.optional(packageSchema) });
 const entrySchema = z.extend(metadataSchema, { distribution: distributionSchema });
 const envelopeSchema = z.object({ version: z.string(), agents: z.array(z.unknown()) });
@@ -34,14 +34,25 @@ function normalizeAgent(raw: unknown): AcpRegistryAgentV1 | null {
   const npm = distribution.npx ? pinnedPackage(distribution.npx, 'npm') : null;
   const uv = distribution.uvx ? pinnedPackage(distribution.uvx, 'uv') : null;
   if (distribution.npx && !npm || distribution.uvx && !uv) return null;
-  const binary = distribution.binary ? Object.fromEntries(Object.entries(distribution.binary).map(([target, asset]) => [targets[target as keyof typeof targets], {
-    archiveUrl: asset.archive, command: asset.cmd, args: asset.args, env: asset.env,
-    ...(asset.sha256 ? { sha256: asset.sha256.toLowerCase() } : {}),
-  }])) : undefined;
-  if (!npm && !uv && (!binary || Object.keys(binary).length === 0)) return null;
+  const rawBinary = distribution.binary;
+  const binary: NonNullable<AcpRegistryAgentV1['distributions']['binary']> = {};
+  if (rawBinary) {
+    // Upstream may publish more target keys. Validate only the declarations this host can use.
+    for (const [sourceTarget, platform] of Object.entries(targets)) {
+      if (!Object.hasOwn(rawBinary, sourceTarget)) continue;
+      const parsedAsset = targetSchema.safeParse(rawBinary[sourceTarget]);
+      if (!parsedAsset.success) return null;
+      const asset = parsedAsset.data;
+      binary[platform] = {
+        archiveUrl: asset.archive, command: asset.cmd, args: asset.args, env: asset.env,
+        ...(asset.sha256 ? { sha256: asset.sha256.toLowerCase() } : {}),
+      };
+    }
+  }
+  if (!npm && !uv && (!rawBinary || Object.keys(rawBinary).length === 0)) return null;
   const normalized = AcpRegistryAgentV1Schema.safeParse({ ...metadata,
     ...(license_url ? { licenseUrl: license_url } : {}), ...(icon ? { iconUrl: icon } : {}),
-    distributions: { ...(binary ? { binary } : {}), ...(npm ? { npm } : {}), ...(uv ? { uv } : {}) } });
+    distributions: { ...(rawBinary ? { binary } : {}), ...(npm ? { npm } : {}), ...(uv ? { uv } : {}) } });
   return normalized.success ? normalized.data : null;
 }
 async function readIndex(ctx: RegistryFetchContextV1, source: RegistrySourceV1) {
@@ -61,13 +72,14 @@ async function readIndex(ctx: RegistryFetchContextV1, source: RegistrySourceV1) 
 }
 function summary(source: RegistrySourceV1, entry: Awaited<ReturnType<typeof readIndex>>['entries'][number]): RegistryItemSummaryV1 {
   const { metadata, agent } = entry;
+  const agentDistribution = agent && summarizeAcpRegistryDistributionV1(agent.distributions);
   return { sourceId: source.id, kind: 'agent', itemId: metadata.id, title: metadata.name, description: metadata.description,
     version: metadata.version, ...(metadata.icon ? { iconUrl: metadata.icon, iconMonochrome: ACP_REGISTRY_ICONS_MONOCHROME_V1 } : {}),
-    ...(agent ? { agentDistribution: summarizeAcpRegistryDistributionV1(agent.distributions) } : {}),
+    ...(agentDistribution ? { agentDistribution } : {}),
     ...(metadata.authors?.length ? { publisher: { name: metadata.authors.join(', ') } } : {}),
     ...(metadata.license ? { license: metadata.license } : {}),
     ...(metadata.repository || metadata.website ? { links: { ...(metadata.repository ? { repository: metadata.repository } : {}), ...(metadata.website ? { website: metadata.website } : {}) } } : {}),
-    ...(!agent ? { problem: { code: 'unsupported_entry', reason: 'distribution' } as const } : {}) };
+    ...(!agentDistribution ? { problem: { code: 'unsupported_entry', reason: 'distribution' } as const } : {}) };
 }
 export const acpRegistryAdapterV1: RegistryFormatAdapterV1 = {
   format: 'acp-registry', kinds: ['agent'], browserFetchable: () => true, supportsQuery: true,

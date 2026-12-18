@@ -3,7 +3,7 @@ import { createRegistryHostV1, detectRegistrySourceV1 } from '../registryHostV1.
 import { BUILT_IN_REGISTRY_SOURCES_V1 } from '../registrySourcesV1.js';
 import { RegistryItemV1Schema, RegistryItemSummaryV1Schema } from '../registryItemsV1.js';
 import type { RegistryHttpV1 } from './registryFormatAdapterV1.js';
-import { ACP_REGISTRY_V1_FIXTURE } from './fixtures/acpRegistryV1Fixture.js';
+import { ACP_REGISTRY_GOOSE_1_63_FIXTURE, ACP_REGISTRY_V1_FIXTURE } from './fixtures/acpRegistryV1Fixture.js';
 import { acpRegistryAdapterV1 } from './acpRegistry.js';
 import { resolveAcpPlatformFitV1 } from '../../acp/catalog/registry/acpPlatformFitV1.js';
 
@@ -37,6 +37,57 @@ describe('ACP Registry through the registered host reader', () => {
           .toEqual(resolveAcpPlatformFitV1(read.item.payload.agent.distributions, machine));
       }
     }
+  });
+  it('keeps the published Goose 1.63.0 builds in list and exact detail when upstream adds musl targets', async () => {
+    const { host } = context({ version: '1.0.0', agents: [ACP_REGISTRY_GOOSE_1_63_FIXTURE] });
+    const list = await host.execute('registries.items.list', { kind: 'agent', sourceIds: ['builtin:acp-registry'] });
+    const read = await host.fetchRequest({ op: 'read', kind: 'agent', sourceId: 'builtin:acp-registry',
+      itemId: 'goose', version: '1.63.0' });
+    expect(read).toMatchObject({ op: 'read', item: { summary: { itemId: 'goose', version: '1.63.0' } } });
+    if (!('pages' in list) || read.op !== 'read' || read.item.payload.kind !== 'agent') throw new Error('Missing Goose');
+    const [listed] = list.pages.flatMap(page => page.items);
+    if (!listed?.agentDistribution) throw new Error('Missing Goose platform facts');
+    const distribution = listed.agentDistribution;
+    expect(listed).toEqual(read.item.summary);
+    expect(listed.problem).toBeUndefined();
+    expect(distribution).toEqual({ kind: 'archive', platforms: {
+      'darwin-arm64': 'supported', 'darwin-x64': 'supported',
+      'linux-arm64': 'supported', 'linux-x64': 'supported', 'win32-x64': 'supported',
+    } });
+    const { distributions } = read.item.payload.agent;
+    expect(Object.keys(distributions.binary ?? {}).sort())
+      .toEqual(['darwin-arm64', 'darwin-x64', 'linux-arm64', 'linux-x64', 'win32-x64']);
+    const published = ACP_REGISTRY_GOOSE_1_63_FIXTURE.distribution.binary;
+    expect(distributions.binary?.['linux-arm64']).toMatchObject({
+      archiveUrl: published['linux-aarch64'].archive, sha256: published['linux-aarch64'].sha256,
+    });
+    expect(distributions.binary?.['linux-x64']).toMatchObject({
+      archiveUrl: published['linux-x86_64'].archive, sha256: published['linux-x86_64'].sha256,
+    });
+    for (const [platform, arch] of [['linux', 'x86_64'], ['linux', 'aarch64'], ['darwin', 'x86_64'],
+      ['darwin', 'aarch64'], ['windows', 'x86_64'], ['windows', 'aarch64']] as const) {
+      expect(resolveAcpPlatformFitV1(distribution, { platform, arch }))
+        .toEqual(resolveAcpPlatformFitV1(distributions, { platform, arch }));
+    }
+    expect(resolveAcpPlatformFitV1(distribution, { platform: 'linux', arch: 'x86_64' }))
+      .toEqual({ kind: 'can_run', via: 'archive', target: 'linux-x64' });
+    expect(resolveAcpPlatformFitV1(distribution, { platform: 'windows', arch: 'aarch64' }))
+      .toEqual({ kind: 'cant_run', reason: 'no_build_for_platform' });
+  });
+  it('opens exact detail with the same typed unsupported result when every upstream target is unknown', async () => {
+    const goose = ACP_REGISTRY_GOOSE_1_63_FIXTURE;
+    const { host } = context({ version: '1.0.0', agents: [{ ...goose, distribution: { binary: {
+      'linux-x86_64-musl': goose.distribution.binary['linux-x86_64-musl'],
+    } } }] });
+    const list = await host.execute('registries.items.list', { kind: 'agent', sourceIds: ['builtin:acp-registry'] });
+    const problem = { code: 'unsupported_entry', reason: 'distribution' };
+    expect(list).toMatchObject({ pages: [{ items: [{ itemId: 'goose', problem }] }] });
+    const read = await host.fetchRequest({ op: 'read', kind: 'agent', sourceId: 'builtin:acp-registry',
+      itemId: 'goose', version: '1.63.0' });
+    expect(read).toMatchObject({ op: 'read', item: { summary: { itemId: 'goose', problem } } });
+    if (read.op !== 'read' || read.item.payload.kind !== 'agent') throw new Error('Missing Goose');
+    expect(resolveAcpPlatformFitV1(read.item.payload.agent.distributions, { platform: 'linux', arch: 'x86_64' }))
+      .toEqual({ kind: 'cant_run', reason: 'no_build_for_platform' });
   });
   it('declares its icons monochrome, as the registry admits only currentColor icons', async () => {
     // agentclientprotocol/registry CONTRIBUTING "Icon Validation": fill/stroke only currentColor, none or inherit.

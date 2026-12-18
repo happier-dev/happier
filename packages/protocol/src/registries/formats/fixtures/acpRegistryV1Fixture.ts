@@ -233,3 +233,79 @@ export const ACP_REGISTRY_BINARY_ENV_FIXTURE = {
   },
   "icon": "https://cdn.agentclientprotocol.com/registry/v1/latest/vtcode.svg"
 };
+
+// Goose 1.63.0 from the same public index, captured 2026-12-17.
+export const ACP_REGISTRY_GOOSE_1_63_FIXTURE = {
+  "id": "goose",
+  "name": "goose",
+  "version": "1.63.0",
+  "description": "A local, extensible, open source AI agent that automates engineering tasks",
+  "repository": "https://github.com/block/goose",
+  "website": "https://block.github.io/goose/",
+  "authors": [
+    "Block"
+  ],
+  "license": "Apache-2.0",
+  "license_url": "https://github.com/block/goose/blob/main/LICENSE",
+  "distribution": {
+    "binary": {
+      "darwin-aarch64": {
+        "archive": "https://github.com/block/goose/releases/download/v1.63.0/goose-aarch64-apple-darwin.tar.bz2",
+        "cmd": "./goose",
+        "args": [
+          "acp"
+        ],
+        "sha256": "3214239bc516c2b4ce91b9362d3d9cc39368e61e0aafe841e8182244abf5761e"
+      },
+      "darwin-x86_64": {
+        "archive": "https://github.com/block/goose/releases/download/v1.63.0/goose-x86_64-apple-darwin.tar.bz2",
+        "cmd": "./goose",
+        "args": [
+          "acp"
+        ],
+        "sha256": "0d8f91cfcd2401536cecd824b6219c64c9ba580830bbfaa58418e838336eee8c"
+      },
+      "linux-aarch64": {
+        "archive": "https://github.com/block/goose/releases/download/v1.63.0/goose-aarch64-unknown-linux-gnu.tar.bz2",
+        "cmd": "./goose",
+        "args": [
+          "acp"
+        ],
+        "sha256": "d60d2370e79d35cc60232c83f35f30a6e80798a9ba19a9f9f64f4c231225464c"
+      },
+      "linux-x86_64": {
+        "archive": "https://github.com/block/goose/releases/download/v1.63.0/goose-x86_64-unknown-linux-gnu.tar.bz2",
+        "cmd": "./goose",
+        "args": [
+          "acp"
+        ],
+        "sha256": "0d05907fc27413e74c9b1cde6d53a3756aeffac6f2ceca17eb161e7030a4ea6e"
+      },
+      "linux-aarch64-musl": {
+        "archive": "https://github.com/block/goose/releases/download/v1.63.0/goose-aarch64-unknown-linux-musl.tar.bz2",
+        "cmd": "./goose",
+        "args": [
+          "acp"
+        ],
+        "sha256": "a4e35328b62deabc9032be8c70a260d50d9362645ab9c801b3435355059755aa"
+      },
+      "linux-x86_64-musl": {
+        "archive": "https://github.com/block/goose/releases/download/v1.63.0/goose-x86_64-unknown-linux-musl.tar.bz2",
+        "cmd": "./goose",
+        "args": [
+          "acp"
+        ],
+        "sha256": "b68d627e89228123047442e3ecb9ac05163f1e88c3428b844e9b77bc5fd8aac9"
+      },
+      "windows-x86_64": {
+        "archive": "https://github.com/block/goose/releases/download/v1.63.0/goose-x86_64-pc-windows-msvc.zip",
+        "cmd": "./goose-package\\goose.exe",
+        "args": [
+          "acp"
+        ],
+        "sha256": "240be9523efb0ff7464435117fe97d96858ef52731aa6b96e81c50bb61809a3f"
+      }
+    }
+  },
+  "icon": "https://cdn.agentclientprotocol.com/registry/v1/latest/goose.svg"
+};
