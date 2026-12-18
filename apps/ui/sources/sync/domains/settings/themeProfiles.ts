@@ -1,5 +1,5 @@
 import { DEFAULT_THEME_PROFILES_LOCAL_STATE, findThemeProfileById, mergeThemeProfileLibraries, resolveThemeProfileSelection } from '@/theme/profiles/themeProfilePersistence';
-import { applyThemeProfileMigrationEdits } from '@/theme/profiles/themeProfileMigrationEdits';
+import { applyThemeProfileMigrationEdits, isThemeProfileCleanupCheckpoint } from '@/theme/profiles/themeProfileMigrationEdits';
 import { isBuiltInThemeProfilePresetId } from '@/theme/profiles/builtInThemeProfiles';
 import type { ThemeProfileMigrationEdit, ThemeProfileMigrationIntent, ThemeProfileStoredSelectionByMode, ThemeProfilesLocalStateV1, ThemeProfileV1 } from '@/theme/profiles/themeProfileTypes';
 import { areAccountSettingsJsonValuesEqual } from './accountSettingsStructuralEquality';
@@ -80,7 +80,8 @@ export function resolveAccountThemeProfileView(input: Readonly<{
 }>): ThemeProfileView {
     const legacy = canUseLegacyThemeProfiles(input.legacyScope, input.scope)
         ? input.legacy : DEFAULT_THEME_PROFILES_LOCAL_STATE;
-    const accountProfiles = input.pendingProfiles ?? input.profiles;
+    const pendingProfiles = isThemeProfileCleanupCheckpoint(input.pendingIntent) ? undefined : input.pendingProfiles;
+    const accountProfiles = pendingProfiles ?? input.profiles;
     const merged = mergeThemeProfileLibraries(accountProfiles,
         input.pendingIntent?.acknowledged ? DEFAULT_THEME_PROFILES_LOCAL_STATE : legacy);
     const legacyProfileIds = new Map<string, string>();
@@ -101,7 +102,7 @@ export function resolveAccountThemeProfileView(input: Readonly<{
         : new Map<string, string>(input.scope ? acknowledgedLegacyIds.get(accountSettingsScopeKeySuffix(input.scope)) : undefined);
     const ids = new Map([...migratedLegacyProfileIds, ...representedLegacyProfileIds, ...legacyProfileIds]);
     const state = {
-        profiles: input.pendingIntent && input.pendingProfiles ? input.pendingProfiles : merged.profiles,
+        profiles: input.pendingIntent && pendingProfiles ? pendingProfiles : merged.profiles,
         activeProfileIds: { ...resolveThemeProfileSelection(input.selection, legacy, ids) },
     };
     for (const mode of ['light', 'dark'] as const) {

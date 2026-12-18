@@ -19,13 +19,12 @@ import { storage } from '@/sync/domains/state/storage';
 import { loadLocalSettings, loadPendingSettings, savePendingSettings } from '@/sync/domains/state/persistence';
 import {
     loadAccountSettings,
-    loadPendingAccountSettings,
     loadPendingAccountSettingsState,
-    replacePendingAccountThemeProfiles,
+    projectPendingAccountThemeProfiles,
     savePendingAccountSettings,
     savePendingAccountSettingsPreservingTheme,
 } from '@/sync/domains/state/accountSettingsPersistence';
-import { applyThemeProfileMigrationEdits, mergeThemeProfileMigrationEdits, rebaseThemeProfileMigrationEdits, removeCommittedThemeProfileMigrationEdits } from '@/theme/profiles/themeProfileMigrationEdits';
+import { applyThemeProfileMigrationEdits, isThemeProfileCleanupCheckpoint, mergeThemeProfileMigrationEdits, rebaseThemeProfileMigrationEdits, removeCommittedThemeProfileMigrationEdits } from '@/theme/profiles/themeProfileMigrationEdits';
 import type { ThemeProfileMigrationIntent, ThemeProfileV1 } from '@/theme/profiles/themeProfileTypes';
 import { areAccountSettingsJsonValuesEqual } from '@/sync/domains/settings/accountSettingsStructuralEquality';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
@@ -108,7 +107,7 @@ export async function syncSettings(params: SyncSettingsParams): Promise<void> {
     let lastVersionMismatch: { expectedVersion: number; currentVersion: number; pendingKeys: string[] } | null = null;
     const submittedAccountPending = settingsScope ? loadPendingAccountSettingsState(settingsScope) : null;
     const pendingForScope = submittedAccountPending
-        ? replacePendingAccountThemeProfiles(pendingSettings, submittedAccountPending.settings.themeProfiles)
+        ? projectPendingAccountThemeProfiles(pendingSettings, submittedAccountPending)
         : pendingSettings;
     const pendingServerSettings = stripMigratedSessionOrganizationSettings(
         stripLocalOnlyAccountSettings(pendingForScope) as Record<string, unknown>,
@@ -189,10 +188,10 @@ export async function syncSettings(params: SyncSettingsParams): Promise<void> {
     function loadPendingSettingsForCapturedScope(
         // Pre-auth/bootstrap calls may not have a captured account scope yet. Authenticated
         // sync paths always pass a scope and therefore use scoped pending settings.
-        persisted = settingsScope ? loadPendingAccountSettings(settingsScope) : loadPendingSettings(),
+        persisted = settingsScope ? loadPendingAccountSettingsState(settingsScope) : null,
     ): Partial<Settings> {
-        const merged = { ...persisted, ...params.getLatestPendingSettings?.() };
-        return settingsScope ? replacePendingAccountThemeProfiles(merged, persisted.themeProfiles) : merged;
+        const merged = { ...(persisted?.settings ?? loadPendingSettings()), ...params.getLatestPendingSettings?.() };
+        return persisted ? projectPendingAccountThemeProfiles(merged, persisted) : merged;
     }
 
     function applySettingsForCapturedScope(nextSettings: Settings, nextVersion: number): void {
@@ -530,7 +529,7 @@ export async function syncSettings(params: SyncSettingsParams): Promise<void> {
         profiles: readonly ThemeProfileV1[]; legacyProfileIds: ReadonlyMap<string, string>;
     }>): Partial<Settings> {
         const stored = settingsScope ? loadPendingAccountSettingsState(settingsScope) : null;
-        const currentPendingSettings = loadPendingSettingsForCapturedScope(stored?.settings);
+        const currentPendingSettings = loadPendingSettingsForCapturedScope(stored);
         let nextPendingSettings = stripMigratedSessionOrganizationSettings(
             removeCommittedPendingSettings(currentPendingSettings, submittedPendingSettings) as Record<string, unknown>,
         ) as Partial<Settings>;
@@ -561,8 +560,7 @@ export async function syncSettings(params: SyncSettingsParams): Promise<void> {
         await finishThemeProfileMigration(theme.legacyProfileIds);
 
         const current = loadPendingAccountSettingsState(settingsScope);
-        const intent = current.themeProfileMigration;
-        if (!intent?.acknowledged || intent.edits.length > 0) return;
+        if (!isThemeProfileCleanupCheckpoint(current.themeProfileMigration)) return;
         const local = loadLocalSettings();
         if (areAccountSettingsScopesEqual(local.themeProfileLegacyAccountScope, settingsScope)
             && local.themeProfiles.profiles.length > 0) return;

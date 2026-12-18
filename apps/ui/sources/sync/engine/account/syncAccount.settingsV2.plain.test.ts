@@ -95,7 +95,9 @@ describe('handleUpdateAccountSocketUpdate settingsV2 (plain)', () => {
                 themeProfiles: [theme('durable-tab')],
             }), 6);
 
-            savePendingAccountSettings(scope, {});
+            savePendingAccountSettings(scope, { themeProfiles: [theme('completed-migration')] }, {
+                edits: [], legacyProfileIds: {}, acknowledged: true,
+            });
             await update(7);
             expect(applySettings).toHaveBeenLastCalledWith(expect.objectContaining({
                 analyticsOptOut: true,

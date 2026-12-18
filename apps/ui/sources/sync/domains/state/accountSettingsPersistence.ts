@@ -17,7 +17,7 @@ import {
 } from '@/sync/domains/settings/scope/accountSettingsScope';
 
 import { getPersistenceStorage, loadPendingSettings, loadSettings, parsePendingSettings } from './persistence';
-import { mergeThemeProfileMigrationEdits, parseThemeProfileMigrationIntent } from '@/theme/profiles/themeProfileMigrationEdits';
+import { isThemeProfileCleanupCheckpoint, mergeThemeProfileMigrationEdits, parseThemeProfileMigrationIntent } from '@/theme/profiles/themeProfileMigrationEdits';
 import type { ThemeProfileMigrationIntent } from '@/theme/profiles/themeProfileTypes';
 
 const THEME_MIGRATION_EDITS_KEY = '__themeProfileMigrationEditsV1';
@@ -490,12 +490,21 @@ export function savePendingAccountSettings(scope: AccountSettingsScope, settings
 }
 
 /** Scoped theme edits become durable before any ordinary settings flush. */
-export function replacePendingAccountThemeProfiles(
+function replacePendingAccountThemeProfiles(
     settings: Partial<Settings>,
     themeProfiles: Settings['themeProfiles'] | undefined,
 ): Partial<Settings> {
     const { themeProfiles: _memoryTheme, ...ordinaryPending } = settings;
     return themeProfiles === undefined ? ordinaryPending : { ...ordinaryPending, themeProfiles };
+}
+
+export function projectPendingAccountThemeProfiles(
+    settings: Partial<Settings>,
+    persisted: ReturnType<typeof loadPendingAccountSettingsState>,
+): Partial<Settings> {
+    const profiles = isThemeProfileCleanupCheckpoint(persisted.themeProfileMigration)
+        ? undefined : persisted.settings.themeProfiles;
+    return replacePendingAccountThemeProfiles(settings, profiles);
 }
 
 export function savePendingAccountSettingsPreservingTheme(scope: AccountSettingsScope, settings: Partial<Settings>): void {

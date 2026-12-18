@@ -22,7 +22,7 @@ import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { serverFetch } from '@/sync/http/client';
 import { openAccountScopedBlobCiphertext } from '@happier-dev/protocol';
 import { deriveSettingsSecretsKey, sealSecretsDeep } from '@/sync/encryption/secretSettings';
-import { loadPendingAccountSettings, replacePendingAccountThemeProfiles } from '@/sync/domains/state/accountSettingsPersistence';
+import { loadPendingAccountSettingsState, projectPendingAccountThemeProfiles } from '@/sync/domains/state/accountSettingsPersistence';
 import { loadLastRegisteredExpoPushToken, saveLastRegisteredExpoPushToken } from '@/sync/domains/state/pushTokenRegistration';
 import { isExpoPushNotificationChannelEnabled } from '@happier-dev/protocol';
 import { readExpoPushToken, readPushPermission } from '@/activity/notifications/permission/pushNotificationAccess';
@@ -65,7 +65,7 @@ export async function handleUpdateAccountSocketUpdate(params: {
     const readPendingServerSettings = (): Partial<Settings> => {
         const pending = getPendingSettings?.() ?? {};
         return stripLocalOnlyAccountSettings(settingsScope
-            ? replacePendingAccountThemeProfiles(pending, loadPendingAccountSettings(settingsScope).themeProfiles)
+            ? projectPendingAccountThemeProfiles(pending, loadPendingAccountSettingsState(settingsScope))
             : pending);
     };
 
