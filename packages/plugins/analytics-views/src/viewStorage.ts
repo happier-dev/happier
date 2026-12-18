@@ -1,6 +1,7 @@
 import {
     bindSavedDatabaseQueryParametersV1, resolveAnalyticsViewHostedSourceV1, resolveHostedDatabaseViewDeliveryProjectionV1,
-    type DatabaseConnectionSavedSecretReadResultV1Schema, type SavedDatabaseQueryReadResultV1, type SavedDatabaseQueryRefV1,
+    type AnalyticsViewHostedDatabaseSourceV1Schema, type DatabaseConnectionSavedSecretReadResultV1Schema,
+    type SavedDatabaseQueryReadResultV1, type SavedDatabaseQueryRefV1,
 } from '@happier-dev/database-protocol/v1';
 import type { PluginContributionRef, PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { DatabaseValueV1 } from '@happier-dev/plugin-sdk/database';
@@ -18,7 +19,6 @@ import {
 } from './viewArtifact.js';
 import {
     ANALYTICS_VIEW_HOSTED_REQUIRES_VERIFIED_REVISION_V1,
-    type AnalyticsViewHostedConsentResultV1Schema,
     isDatabaseQueryAnalyticsViewV1,
     type AnalyticsViewHostedConsentInputV1, type AnalyticsViewHostedTrustRefusalV1,
     type AnalyticsViewUpdateInputV1, type AnalyticsViewUpdateResultV1,
@@ -122,23 +122,16 @@ export async function consentToHostedAnalyticsView(
     const viewRef = current.hostedDataViewId === undefined && isBoundPublication
         ? await writeAnalyticsView(context, artifactId, revision, { ...current, hostedDataViewId })
         : input.viewRef;
-    const result = await context.services.actions.execute('dataViews.hosted.publish', {
+    return { publication: {
         id: hostedDataViewId, viewArtifactId: artifactId, viewRevision: viewRef.revision.bodyVersion,
         consent: publication.consent,
         ...(termsAcceptance === undefined ? {} : { termsAcceptance }),
         ...(deliveryIntent === undefined ? {} : { deliveryIntent }),
         sourceJson: JSON.stringify(publication.source),
-    }, { signal: context.signal });
-    if (isPluginActionApprovalRequestCreated(result)) throw new PluginError({ code: 'approval_required', details: result });
-    if (!result.ok) throw new PluginError({ code: result.code });
-    if (brokerPublication && (result.id !== hostedDataViewId || result.revision !== viewRef.revision.bodyVersion)) {
-        throw new PluginError({ code: 'data_view_revision_conflict' });
-    }
-    return { id: result.id, revision: result.revision,
-        ...(brokerPublication && publication.source.kind === 'database_query' ? { brokerSource: publication.source } : {}) };
+    } };
 }
 
-type HostedDatabaseQuerySource = NonNullable<ProtocolSchemaOutput<typeof AnalyticsViewHostedConsentResultV1Schema>['brokerSource']>;
+type HostedDatabaseQuerySource = ProtocolSchemaOutput<typeof AnalyticsViewHostedDatabaseSourceV1Schema>;
 
 async function readHostedDatabaseQuerySource(
     context: ViewStorageContext,

@@ -12,7 +12,7 @@ import { HOSTED_DATA_VIEW_PUBLISH_PATH_V1, HostedDataViewPublishInputV1Schema,
     HostedDataViewReadResultFailureV1Schema } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
 import type { Fastify } from '../../types';
 import { AccountRouteAuthenticationForbiddenResponseSchema } from '@/app/api/utils/enableAuthentication';
-import { PresentUserRequiredResponseSchema, requirePresentUser } from '@/app/api/utils/requirePresentUser';
+import { PresentUserRequiredResponseSchema, requireNonMachinePresentUserSignIn } from '@/app/api/utils/requirePresentUser';
 import { HostedAnalyticsViewSourceSchema } from '@/app/dataViews/hostedAnalyticsViewDefinition';
 import { HostedDatabaseViewDefinitionSchema } from '@/app/dataViews/hostedDatabaseViewDefinition';
 import { publishHostedDataView, readHostedDataView } from '@/app/dataViews/hostedDataViewPublication';
@@ -88,11 +88,11 @@ async function relaySignedDataViewRequest(
 
 export function registerHostedDataViewRoutes(app: Fastify, env = process.env): void {
     app.post(PRIVATE_BROKER_DATA_VIEW_ARM_HTTP_PATH_V1, {
-        preHandler: [app.authenticate, requirePresentUser],
+        preHandler: [app.authenticate, requireNonMachinePresentUserSignIn],
         schema: { body: SignedPrivateBrokerDataViewArmV1Schema, response: signedBrokerResponse },
     }, (request, reply) => relaySignedDataViewRequest(request.body, request.userId, reply));
     app.post(PRIVATE_BROKER_DATA_VIEW_CANCEL_HTTP_PATH_V1, {
-        preHandler: [app.authenticate, requirePresentUser],
+        preHandler: [app.authenticate, requireNonMachinePresentUserSignIn],
         schema: { body: SignedPrivateBrokerDataViewCancelV1Schema, response: signedBrokerResponse },
     }, (request, reply) => relaySignedDataViewRequest(request.body, request.userId, reply));
     app.get(HOSTED_DATA_VIEW_RESULT_PATH_V1, {
@@ -116,7 +116,7 @@ export function registerHostedDataViewRoutes(app: Fastify, env = process.env): v
         return reply.code(result.ok ? 200 : result.code === 'data_view_result_not_found' ? 404 : 409).send(result);
     });
     app.post(HOSTED_DATA_VIEW_PREPARE_DELIVERY_PATH_V1, {
-        preHandler: [app.authenticate, requirePresentUser],
+        preHandler: [app.authenticate, requireNonMachinePresentUserSignIn],
         schema: { body: HostedDataViewPrepareDeliveryInputV1Schema, response: {
             200: HostedDataViewPrepareDeliverySuccessV1Schema, 403: PresentUserRequiredResponseSchema,
             409: HostedDataViewPrepareDeliveryFailureV1Schema,
@@ -128,7 +128,7 @@ export function registerHostedDataViewRoutes(app: Fastify, env = process.env): v
     });
     // Granting Cloud read of SQL and a database login is a person's decision, like its withdrawal.
     app.post(HOSTED_DATA_VIEW_PUBLISH_PATH_V1, {
-        preHandler: [app.authenticate, requirePresentUser],
+        preHandler: [app.authenticate, requireNonMachinePresentUserSignIn],
         schema: { body: HostedDataViewPublishInputV1Schema, response: {
             200: HostedDataViewPublishSuccessV1Schema, 400: FailureSchema,
             403: z.union([FailureSchema, PresentUserRequiredResponseSchema]), 404: FailureSchema, 409: FailureSchema,

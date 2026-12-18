@@ -30,9 +30,9 @@ import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/proto
 import { GITHUB_EVENT_SETUP_ACTIONS_V1 } from '@happier-dev/protocol/automations/event-setup-result';
 import { ACTION_INVOKE_ACTION_ID_V1, CURRENT_UI_CONTEXT_READ_ACTION_ID, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
-import { HOSTED_DATA_VIEW_PUBLISH_ACTION_ID_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionIdsV1';
+import { HOSTED_DATA_VIEW_INVALIDATE_ACTION_ID_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionIdsV1';
 import {
-    HOSTED_DATA_VIEW_PUBLISH_PATH_V1, HostedDataViewPublishInputV1Schema,
+    HOSTED_DATA_VIEW_INVALIDATE_PATH_V1, HostedDataViewInvalidateInputV1Schema,
 } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
 
 import { createBrowserDaemonRuntimeActionExecutor } from '@/daemon/browser/actions/runtimeActionExecutor';
@@ -209,7 +209,7 @@ describe('plugin invocation ActionsService', () => {
         }
     });
 
-    it('sends a reviewed Hosted Data View publication as the requester and carries the Home delivery refusal', async () => {
+    it('sends a reviewed Hosted Data View invalidation as the requester and carries the Home revision refusal', async () => {
         const app = fastify();
         const origin = 'http://hosted-view-home.test';
         const restoreHttp = installAxiosFastifyAdapter({ app, origin });
@@ -223,17 +223,15 @@ describe('plugin invocation ActionsService', () => {
         const parentAction = { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_ACTION_IDS.hostedConsent };
         const parentInput = { action: parentAction, input: { viewRef: { artifactId: 'view', revision: { headerVersion: 1, bodyVersion: 2 } },
             consent: { cloudMayReadSource: true, cloudMayReadDatabaseLogin: true }, deliveryIntent: 'digest' } };
-        const input = HostedDataViewPublishInputV1Schema.parse({ id: 'hosted-view', viewArtifactId: 'view', viewRevision: 2,
-            sourceJson: JSON.stringify({ kind: 'analytics_view', definition: { operation: 'trend', input: { metric: 'fixture' } } }),
-            consent: parentInput.input.consent, deliveryIntent: 'digest' });
+        const input = HostedDataViewInvalidateInputV1Schema.parse({ hostedDataViewId: 'hosted-view', viewRevision: 2 });
         const requests: unknown[] = [];
         try {
             registerAccountHomeHttp(app, { accountId, serverId: serverIdentityId });
-            app.post(HOSTED_DATA_VIEW_PUBLISH_PATH_V1, async (request, reply) => {
-                requests.push(HostedDataViewPublishInputV1Schema.parse(request.body));
+            app.post(HOSTED_DATA_VIEW_INVALIDATE_PATH_V1, async (request, reply) => {
+                requests.push(HostedDataViewInvalidateInputV1Schema.parse(request.body));
                 expect(request.headers.authorization).toBe(`Bearer ${token}`);
                 expect(request.headers[AUTHORITY_CEILING_HEADER_V1]).toBe('account_automation');
-                return reply.code(409).send({ ok: false, code: 'needs_machine_or_cloud_delivery_consent' });
+                return reply.code(409).send({ ok: false, code: 'data_view_revision_conflict' });
             });
             const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'view-relay-proof', binding: {
                 serverIdentityId, accountId, custodianAccountId: 'machine-owner', authentication: { kind: 'account', tokenEpoch: 0 },
@@ -261,8 +259,8 @@ describe('plugin invocation ActionsService', () => {
                     approvalContext: { ...context, runtimeAccountId }, reviewedParentByPress: true, reviewedParent,
                     signal: new AbortController().signal, isOccurrenceCurrent: () => true },
                 actionExecutor: executor, invokeContributedAction: async () => { throw new Error('Unexpected contributed dispatch'); },
-            }).execute(HOSTED_DATA_VIEW_PUBLISH_ACTION_ID_V1, input);
-            await expect(invoke(accountId)).rejects.toMatchObject({ code: 'needs_machine_or_cloud_delivery_consent' });
+            }).execute(HOSTED_DATA_VIEW_INVALIDATE_ACTION_ID_V1, input);
+            await expect(invoke(accountId)).rejects.toMatchObject({ code: 'data_view_revision_conflict' });
             await expect(invoke('another-account')).rejects.toMatchObject({ code: 'credential_scope_denied' });
             expect(requests).toEqual([input]);
         } finally {

@@ -20,7 +20,6 @@ import { HOSTED_ANALYTICS_QUERY_PATH_V1 } from '../deployments/hostedAnalyticsQu
 import {
   HOSTED_DATA_VIEW_INVALIDATE_ACTION_ID_V1,
   HOSTED_DATA_VIEW_PREPARE_DELIVERY_ACTION_ID_V1,
-  HOSTED_DATA_VIEW_PUBLISH_ACTION_ID_V1,
 } from '../dataViews/hostedDataViewActionIdsV1.js';
 import { describeApprovalActionFields } from './actionApprovalPresentation.js';
 import { serializeActionSpec } from './actionCatalog.js';
@@ -825,7 +824,7 @@ describe('Home and Teams Action family', () => {
 
   /**
    * Referral and delivery preparation require a person in the app. Hosted
-   * publication and invalidation are plugin operations. The internal invitation
+   * invalidation is a plugin operation. The internal invitation
    * preparation row is covered separately above.
    */
   it('preserves the declared UI, CLI and plugin exposure for Home Actions', () => {
@@ -834,7 +833,7 @@ describe('Home and Teams Action family', () => {
       HOSTED_DATA_VIEW_PREPARE_DELIVERY_ACTION_ID_V1,
     ]);
     const pluginOnly = new Set<string>([
-      HOSTED_DATA_VIEW_PUBLISH_ACTION_ID_V1, HOSTED_DATA_VIEW_INVALIDATE_ACTION_ID_V1,
+      HOSTED_DATA_VIEW_INVALIDATE_ACTION_ID_V1,
     ]);
     for (const actionId of HOME_DOMAIN_ACTION_IDS_V1) {
       if (actionId === 'teams.invitations.accept.prepareApproval') continue;

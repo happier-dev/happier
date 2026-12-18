@@ -2,8 +2,6 @@ import { randomUUID } from 'node:crypto';
 import * as privacyKit from 'privacy-kit';
 import { computeSavedDatabaseQueryContentDigestV1 } from '@happier-dev/database-protocol/v1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
-import Fastify, { type FastifyRequest } from 'fastify';
-import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { db } from '@/storage/db';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
@@ -15,8 +13,18 @@ import { updateArtifactTx, deleteArtifact } from '@/app/artifacts/artifactWriteS
 import { deleteAccountForErasure } from '@/app/plugins/data/accountDataErase';
 import { inTx } from '@/storage/inTx';
 import { PRESENT_USER_REQUIRED_ERROR } from '@/app/api/utils/requirePresentUser';
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { HOSTED_DATA_VIEW_PUBLISH_ACTION_ID_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionIdsV1';
+import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
+import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
+import {
+    HOSTED_DATA_VIEW_PREPARE_DELIVERY_ACTION_ID_V1,
+} from '@happier-dev/protocol/dataViews/hostedDataViewActionIdsV1';
+import {
+    HOSTED_DATA_VIEW_PUBLISH_PATH_V1, HostedDataViewPrepareDeliveryResultV1Schema,
+    HostedDataViewPublishInputV1Schema, HostedDataViewPublishResultV1Schema,
+} from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
+import { auth } from '@/app/auth/auth';
+import { createAuthenticatedTestApp, withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { injectJson } from '@/testkit/injectJson';
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { invalidateHostedDataView } from './hostedDataViewInvalidationService';
 import { publishHostedDataView, readHostedDataView, readHostedDataViewDeliveryBindingInTx } from './hostedDataViewPublication';
@@ -25,7 +33,8 @@ describe('hosted Data View publication', () => {
     let harness: LightSqliteHarness;
     let observeStatement: ((sql: string) => void) | undefined;
     beforeAll(async () => { harness = await createLightSqliteHarness({
-        tempDirPrefix: 'hosted-view-publication-', initEncrypt: true,
+        tempDirPrefix: 'hosted-view-publication-', initEncrypt: true, initAuth: true,
+        env: { AUTH_REQUIRED_LOGIN_PROVIDERS: '' },
         onSqliteStatementAttempt: sql => observeStatement?.(sql),
     }); });
     afterAll(async () => { await harness?.close(); });
@@ -36,17 +45,19 @@ describe('hosted Data View publication', () => {
             header: new Uint8Array(), body: new Uint8Array(), dataEncryptionKey: new Uint8Array() } });
     }
 
+    async function appSignInHeaders(accountId: string) {
+        const token = await auth.createToken(accountId, undefined, {
+            signIn: 'new', kind: 'account', authority: 'present_user',
+        });
+        return { authorization: `Bearer ${token}` };
+    }
+
     it.each(['alert', 'digest'])('passes through the Cloud delivery consent refusal for a %s without publishing the View', async deliveryIntent => {
         const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'e2ee' } });
         const artifact = await viewArtifact(owner.id);
         const id = randomUUID();
-        const app = Fastify().withTypeProvider<ZodTypeProvider>() as Parameters<typeof registerHostedDataViewRoutes>[0];
-        app.setValidatorCompiler(validatorCompiler);
-        app.setSerializerCompiler(serializerCompiler);
-        app.decorate('authenticate', async (request: FastifyRequest) => {
-            request.userId = owner.id;
-            request.authTokenKind = 'account';
-        });
+        const headers = await appSignInHeaders(owner.id);
+        const app = createAuthenticatedTestApp({ authentication: 'real' });
         registerHostedDataViewRoutes(app);
         const payload = {
             id, viewArtifactId: artifact.id, viewRevision: 1,
@@ -57,7 +68,7 @@ describe('hosted Data View publication', () => {
             }),
         };
         try {
-            const response = await app.inject({ method: 'POST', url: '/v3/data-views/hosted', payload });
+            const response = await app.inject({ method: 'POST', url: HOSTED_DATA_VIEW_PUBLISH_PATH_V1, headers, payload });
             expect(response.statusCode, response.body).toBe(403);
             expect(response.json()).toEqual({ ok: false, code: 'needs_machine_or_cloud_delivery_consent' });
             expect(await db.dataView.findUnique({ where: { id } })).toBeNull();
@@ -91,32 +102,30 @@ describe('hosted Data View publication', () => {
         expect(await publishHostedDataView({ ...input, viewRevision: 2 }))
             .toMatchObject({ ok: false, code: 'data_view_revision_conflict' });
         expect(await db.dataView.count()).toBe(0);
-        const app = Fastify().withTypeProvider<ZodTypeProvider>() as Parameters<typeof registerHostedDataViewRoutes>[0];
-        app.setValidatorCompiler(validatorCompiler);
-        app.setSerializerCompiler(serializerCompiler);
-        app.decorate('authenticate', async (request: FastifyRequest) => { request.userId = owner.id; request.authTokenKind = 'account'; });
+        const headers = await appSignInHeaders(owner.id);
+        const app = createAuthenticatedTestApp({ authentication: 'real' });
         registerHostedDataViewRoutes(app, { ...process.env, HAPPIER_CANONICAL_SERVER_URL: 'https://api.happier.dev' });
         try {
             const { actorAccountId: _actorAccountId, source, ...body } = input;
             const payload = { ...body, sourceJson: JSON.stringify(source) };
-            const malformed = await app.inject({ method: 'POST', url: '/v3/data-views/hosted',
+            const malformed = await app.inject({ method: 'POST', url: HOSTED_DATA_VIEW_PUBLISH_PATH_V1, headers,
                 payload: { ...payload, sourceJson: '{' } });
             expect(malformed.statusCode, malformed.body).toBe(400);
             expect(malformed.json()).toEqual({ ok: false, code: 'data_view_invalid_request' });
-            const refused = await app.inject({ method: 'POST', url: '/v3/data-views/hosted', payload });
+            const refused = await app.inject({ method: 'POST', url: HOSTED_DATA_VIEW_PUBLISH_PATH_V1, headers, payload });
             expect(refused.statusCode, refused.body).toBe(403);
             expect(refused.json()).toEqual({ ok: false, code: 'terms_acceptance_required' });
             expect(await db.dataView.findUnique({ where: { id: input.id } })).toBeNull();
             const termsAcceptance = { version: HAPPIER_CLOUD_TERMS_VERSION };
-            const stale = await app.inject({ method: 'POST', url: '/v3/data-views/hosted',
+            const stale = await app.inject({ method: 'POST', url: HOSTED_DATA_VIEW_PUBLISH_PATH_V1, headers,
                 payload: { ...payload, viewRevision: 2, termsAcceptance } });
             expect(stale.statusCode, stale.body).toBe(409);
             expect(await db.accountLegalAcceptance.count({ where: { accountId: owner.id } })).toBe(0);
-            const accepted = await app.inject({ method: 'POST', url: '/v3/data-views/hosted', payload: { ...payload, termsAcceptance } });
+            const accepted = await app.inject({ method: 'POST', url: HOSTED_DATA_VIEW_PUBLISH_PATH_V1, headers, payload: { ...payload, termsAcceptance } });
             expect(accepted.statusCode, accepted.body).toBe(200);
             expect(await db.accountLegalAcceptance.findFirst({ where: { accountId: owner.id } }))
                 .toMatchObject({ context: 'hosted_secret_delegation', termsVersion: HAPPIER_CLOUD_TERMS_VERSION });
-            const replay = await app.inject({ method: 'POST', url: '/v3/data-views/hosted', payload });
+            const replay = await app.inject({ method: 'POST', url: HOSTED_DATA_VIEW_PUBLISH_PATH_V1, headers, payload });
             expect(replay.statusCode, replay.body).toBe(200);
             expect(replay.json()).toMatchObject({ ok: true, id: input.id });
         } finally { await app.close(); }
@@ -203,49 +212,63 @@ describe('hosted Data View publication', () => {
         }
     });
 
-    it('grants Cloud consent only for a person credential, refusing API tokens and attributing agent calls', async () => {
-        // The Action executor reaches this route only through the plugin surface, after blocking approval.
-        expect(getActionSpec(HOSTED_DATA_VIEW_PUBLISH_ACTION_ID_V1)).toMatchObject({
-            approval: { result: 'required', flow: 'blocking' }, surfaces: { plugin: true, api: false, agent: false } });
-        const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
-        type Credential = Readonly<{ authTokenKind: string; authAuthority: string; externalActionExecutionAuthorized?: true }>;
-        const app = Fastify().withTypeProvider<ZodTypeProvider>() as Parameters<typeof registerHostedDataViewRoutes>[0];
-        app.setValidatorCompiler(validatorCompiler);
-        app.setSerializerCompiler(serializerCompiler);
-        // Authentication is the verification boundary: it stamps the verified credential exactly as
-        // enableAuthentication does after a signed external Action execution proof, so the route's
-        // own guards decide. A direct API token never gets here (isRestrictedAuthTokenDeniedForRoute).
-        app.decorate('authenticate', async (request: FastifyRequest) => {
-            const credential = JSON.parse(String(request.headers['x-test-credential'])) as Credential;
-            Object.assign(request, { userId: owner.id, ...credential });
-        });
-        registerHostedDataViewRoutes(app);
-        const publish = async (credential: Credential) => {
-            const artifact = await viewArtifact(owner.id);
-            const id = randomUUID();
-            const response = await app.inject({ method: 'POST', url: '/v3/data-views/hosted',
-                headers: { 'x-test-credential': JSON.stringify(credential) },
-                payload: { id, viewArtifactId: artifact.id, viewRevision: 1, consent: { cloudMayReadSource: true },
-                    sourceJson: JSON.stringify({ kind: 'analytics_view', definition: { operation: 'trend', input: { metric: 'checkout' } } }) } });
-            return { response, row: await db.dataView.findUnique({ where: { id } }) };
+    it('publishes the consented View for the app sign-in and refuses an automation invocation before writing', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const artifact = await viewArtifact(owner.id);
+        const headers = await appSignInHeaders(owner.id);
+        const input = {
+            viewRevision: 1,
+            consent: { cloudMayReadSource: true },
+            sourceJson: JSON.stringify({ kind: 'analytics_view', definition: { operation: 'trend', input: { metric: 'checkout' } } }),
         };
-        try {
-            // An API token or Session runner executing the consent Action is not a person.
-            for (const authTokenKind of ['api_token', 'ephemeral_session_runner']) {
-                const refused = await publish({ authTokenKind, authAuthority: 'account_automation', externalActionExecutionAuthorized: true });
-                expect(refused.response.statusCode, authTokenKind).toBe(403);
-                expect(refused.response.json()).toEqual({ error: PRESENT_USER_REQUIRED_ERROR });
-                expect(refused.row).toBeNull();
-            }
-            // A person, and an agent's Action executor call (account_automation ceiling, gated by the
-            // daemon's per-Action externalSideEffect approval), publish under the requester's Account.
-            for (const credential of [{ authTokenKind: 'account', authAuthority: 'present_user' },
-                { authTokenKind: 'terminal', authAuthority: 'account_automation', externalActionExecutionAuthorized: true as const }]) {
-                const admitted = await publish(credential);
-                expect(admitted.response.statusCode, admitted.response.body).toBe(200);
-                expect(admitted.row?.accountId).toBe(owner.id);
-            }
-        } finally { await app.close(); }
+        await withAuthenticatedTestApp(registerHostedDataViewRoutes, async app => {
+            const publish = (id: string, viewArtifactId: string, requestHeaders: Record<string, string>) => {
+                const payload = HostedDataViewPublishInputV1Schema.parse({ ...input, id, viewArtifactId });
+                return injectJson(app, { method: 'POST', url: HOSTED_DATA_VIEW_PUBLISH_PATH_V1, headers: requestHeaders, payload });
+            };
+
+            const id = randomUUID();
+            const admitted = await publish(id, artifact.id, headers);
+            expect(admitted.statusCode, admitted.body).toBe(200);
+            expect(HostedDataViewPublishResultV1Schema.parse(admitted.json())).toEqual({ ok: true, id, revision: 1 });
+
+            const automationHeaders = { ...headers, [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' };
+            const metadata = await app.inject({ method: 'GET', url: `${HOSTED_DATA_VIEW_PUBLISH_PATH_V1}/${id}`, headers: automationHeaders });
+            expect(metadata.statusCode, metadata.body).toBe(200);
+            expect(metadata.json()).toMatchObject({ ok: true, view: { id, status: 'active' } });
+
+            const refusedId = randomUUID();
+            const refusedArtifact = await viewArtifact(owner.id);
+            const refused = await publish(refusedId, refusedArtifact.id, automationHeaders);
+            expect(refused.statusCode, refused.body).toBe(403);
+            expect(refused.json()).toEqual({ error: PRESENT_USER_REQUIRED_ERROR });
+            expect(await db.dataView.findUnique({ where: { id: refusedId } })).toBeNull();
+        }, { authentication: 'real' });
+    });
+
+    it('preserves the delivery preparation result for the app sign-in and requires its consent authority', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const headers = await appSignInHeaders(owner.id);
+        const { method, path, body } = bindHomeDomainActionHttpRequestV1(HOSTED_DATA_VIEW_PREPARE_DELIVERY_ACTION_ID_V1, {
+            destination: { connectionId: randomUUID(), endpoint: { kind: 'direct', audience: 'direct', id: '12345' } },
+            credentialResourceId: randomUUID(),
+        });
+
+        await withAuthenticatedTestApp(registerHostedDataViewRoutes, async app => {
+            if (method !== 'POST') throw new Error('The delivery preparation Action must use POST');
+            const prepare = (requestHeaders: Record<string, string>) => injectJson(app, {
+                method, url: path, headers: requestHeaders, payload: body,
+            });
+            const person = await prepare(headers);
+            expect(person.statusCode, person.body).toBe(409);
+            expect(HostedDataViewPrepareDeliveryResultV1Schema.parse(person.json())).toEqual({
+                ok: false, code: 'offline_delivery_destination_mismatch',
+            });
+
+            const refused = await prepare({ ...headers, [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' });
+            expect(refused.statusCode, refused.body).toBe(403);
+            expect(refused.json()).toEqual({ error: PRESENT_USER_REQUIRED_ERROR });
+        }, { authentication: 'real' });
     });
 
     it('records only the exact Telegram destination consent for the present-person View revision', async () => {
@@ -256,16 +279,11 @@ describe('hosted Data View publication', () => {
             connectionId: 'telegram-connection', connectionRevision: 3,
             destinationDigest: 'a'.repeat(64), credentialResourceId: 'telegram-bot', credentialRevision: 2,
         };
-        const app = Fastify().withTypeProvider<ZodTypeProvider>() as Parameters<typeof registerHostedDataViewRoutes>[0];
-        app.setValidatorCompiler(validatorCompiler);
-        app.setSerializerCompiler(serializerCompiler);
-        app.decorate('authenticate', async (request: FastifyRequest) => {
-            request.userId = owner.id;
-            request.authTokenKind = 'account';
-        });
+        const headers = await appSignInHeaders(owner.id);
+        const app = createAuthenticatedTestApp({ authentication: 'real' });
         registerHostedDataViewRoutes(app);
         const publish = (binding: typeof deliveryBinding) => app.inject({
-            method: 'POST', url: '/v3/data-views/hosted',
+            method: 'POST', url: HOSTED_DATA_VIEW_PUBLISH_PATH_V1, headers,
             payload: { id, viewArtifactId: artifact.id, viewRevision: 1, deliveryIntent: 'alert',
                 consent: { cloudMayReadSource: true, deliveryBinding: binding },
                 sourceJson: JSON.stringify({ kind: 'analytics_view', definition: { operation: 'trend', input: { metric: 'checkout' } } }) },
@@ -325,20 +343,30 @@ describe('hosted Data View publication', () => {
         const body = { id: randomUUID(), viewArtifactId: artifact.id, viewRevision: 1, visibleTeamId: team.id,
             sourceJson: JSON.stringify({ kind: 'analytics_view', definition: { operation: 'trend', input: { metric: 'checkout' } } }),
             consent: { cloudMayReadSource: true } };
-        const publish = createRouteTestBuilder({ method: 'POST', path: '/v3/data-views/hosted',
-            registerRoutes(app) { registerHostedDataViewRoutes(app as never); } });
-        const created = await publish.invoke({ userId: owner.id, body });
-        expect(created.reply.statusCode).toBe(403);
-        expect(created.response).toEqual({ ok: false, code: 'data_view_access_denied' });
-        await db.artifactGrant.create({ data: { principalKind: 'team', artifactId: artifact.id, teamId: team.id,
-            accessLevel: 'view', createdByAccountId: owner.id } });
-        const missingId = await publish.invoke({ userId: owner.id, body: { ...body, id: undefined } });
-        expect(missingId.reply.statusCode).toBe(400);
-        expect(missingId.response).toEqual({ ok: false, code: 'data_view_invalid_request' });
-        const admitted = await publish.invoke({ userId: owner.id, body });
-        expect(admitted.reply.statusCode).toBe(200);
-        expect(admitted.response).toMatchObject({ ok: true, revision: 1 });
-        const id = (admitted.response as { id: string }).id;
+        const headers = await appSignInHeaders(owner.id);
+        const app = createAuthenticatedTestApp({ authentication: 'real' });
+        registerHostedDataViewRoutes(app);
+        const publish = (payload: unknown) => injectJson(app, {
+            method: 'POST', url: HOSTED_DATA_VIEW_PUBLISH_PATH_V1, headers, payload,
+        });
+        let id: string;
+        try {
+            const created = await publish(body);
+            expect(created.statusCode).toBe(403);
+            expect(created.json()).toEqual({ ok: false, code: 'data_view_access_denied' });
+            await db.artifactGrant.create({ data: { principalKind: 'team', artifactId: artifact.id, teamId: team.id,
+                accessLevel: 'view', createdByAccountId: owner.id } });
+            const missingId = await publish({ ...body, id: undefined });
+            expect(missingId.statusCode).toBe(400);
+            expect(missingId.json()).toEqual({ error: 'invalid-params' });
+            const malformedSource = await publish({ ...body, sourceJson: '{' });
+            expect(malformedSource.statusCode).toBe(400);
+            expect(malformedSource.json()).toEqual({ ok: false, code: 'data_view_invalid_request' });
+            const admitted = await publish(body);
+            expect(admitted.statusCode).toBe(200);
+            expect(admitted.json()).toMatchObject({ ok: true, revision: 1 });
+            id = (admitted.json() as { id: string }).id;
+        } finally { await app.close(); }
         const read = createRouteTestBuilder({ method: 'GET', path: '/v3/data-views/hosted/:id',
             registerRoutes(app) { registerHostedDataViewRoutes(app as never); } });
         const shared = await read.invoke({ userId: member.id, params: { id } });

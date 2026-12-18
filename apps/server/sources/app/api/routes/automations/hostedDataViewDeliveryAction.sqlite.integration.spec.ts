@@ -25,7 +25,7 @@ afterAll(async () => { await harness?.close(); });
 it('preserves the missing-destination refusal when schedule setup resolves the delivery Action', async () => {
     const account = await db.account.create({ data: { encryptionMode: 'plain' } });
     const token = await auth.createToken(account.id, undefined, {
-        signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user',
+        signIn: 'new', kind: 'account', authority: 'present_user',
     });
     const spec = await loadActionSpecAsync(HOSTED_DATA_VIEW_PREPARE_DELIVERY_ACTION_ID_V1);
     if (!spec?.serverTransport) throw new Error('The schedule editor cannot resolve the hosted delivery Action');

@@ -12,6 +12,7 @@ import { plugin as analyticsViewsPlugin } from '@happier-dev/plugins-analytics-v
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { evaluateWorkflowMetricSeries } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import { HOSTED_DATA_VIEW_INVALIDATE_ACTION_ID_V1, HOSTED_DATA_VIEW_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionIdsV1';
+import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import {
@@ -22,7 +23,7 @@ import {
 } from '@happier-dev/protocol/dataViews/privateBrokerDataViewV1';
 import {
     HOSTED_DATA_VIEW_PUBLISH_PATH_V1, HOSTED_DATA_VIEW_RESULT_PATH_V1,
-    HostedDataViewReadResultSuccessV1Schema,
+    HostedDataViewPublishInputV1Schema, HostedDataViewReadResultSuccessV1Schema,
 } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
 import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDomainActionRoute';
 import { automationRoutes } from '@/app/api/routes/automations/automationRoutes';
@@ -30,6 +31,8 @@ import { registerHostedAnalyticsRoutes } from '@/app/api/routes/deployments/host
 import { WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { HOSTED_ANALYTICS_QUERY_PATH_V1, HostedAnalyticsQueryResultV1Schema } from '@happier-dev/protocol/deployments/hostedAnalyticsQueryV1';
+import { auth } from '@/app/auth/auth';
+import { PRESENT_USER_REQUIRED_ERROR } from '@/app/api/utils/requirePresentUser';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { runAutomationScheduleWorkerPass } from '@/app/automations/automationScheduleWorker';
 import { startGrowthWorker } from '@/app/workers/growthWorker';
@@ -85,7 +88,10 @@ async function createSource(accountId: string, teamId?: string) {
 describe('hosted analytics Data View source', () => {
     let harness: LightSqliteHarness;
     beforeAll(async () => {
-        harness = await createLightSqliteHarness({ tempDirPrefix: 'hosted-analytics-view-', initEncrypt: true });
+        harness = await createLightSqliteHarness({
+            tempDirPrefix: 'hosted-analytics-view-', initEncrypt: true, initAuth: true,
+            env: { AUTH_REQUIRED_LOGIN_PROVIDERS: '' },
+        });
         harness.resetEnv(env);
     });
     afterAll(async () => { vi.unstubAllGlobals(); await harness?.close(); });
@@ -244,7 +250,10 @@ describe('hosted analytics Data View source', () => {
         }
         const id = randomUUID();
         const automationId = randomUUID();
-        const headers = { 'x-test-user-id': owner.id };
+        const signIn = { signIn: 'new', kind: 'account', authority: 'present_user' } as const;
+        const headers = { authorization: `Bearer ${await auth.createToken(owner.id, undefined, signIn)}` };
+        const otherHeaders = { authorization: `Bearer ${await auth.createToken(other.id, undefined, signIn)}` };
+        const automationHeaders = { ...headers, [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' };
         const scheduledAt = Date.now() - 1_000;
         const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
         const bucketMs = 60_000;
@@ -327,7 +336,7 @@ describe('hosted analytics Data View source', () => {
                 const signed = await account.signDataView(arm);
                 const brokerHeaders = { authorization: `Bearer ${submissionToken}` };
                 const foreign = await app.inject({ method: 'POST', url: PRIVATE_BROKER_DATA_VIEW_ARM_HTTP_PATH_V1,
-                    headers: { 'x-test-user-id': other.id }, payload: signed });
+                    headers: otherHeaders, payload: signed });
                 expect(foreign.statusCode, foreign.body).toBe(403);
                 expect(foreign.json()).toMatchObject({ ok: false, errorCode: 'broker_signer_unavailable' });
                 const steps = [{ event: 'checkout_started' }, { event: 'purchase' }];
@@ -344,6 +353,10 @@ describe('hosted analytics Data View source', () => {
                 const armed = await app.inject({ method: 'POST', url: PRIVATE_BROKER_DATA_VIEW_ARM_HTTP_PATH_V1,
                     headers, payload: signed });
                 expect(armed.statusCode, armed.body).toBe(200);
+                const deniedArm = await app.inject({ method: 'POST', url: PRIVATE_BROKER_DATA_VIEW_ARM_HTTP_PATH_V1,
+                    headers: automationHeaders, payload: signed });
+                expect.soft(deniedArm.statusCode, deniedArm.body).toBe(403);
+                expect.soft(deniedArm.json()).toEqual({ error: PRESENT_USER_REQUIRED_ERROR });
                 if (sourceOwner === 'Team') {
                     expect(await deleteAccountForErasure({ accountId: creator.id })).toEqual({ status: 'deleted' });
                     expect(await db.account.findUnique({ where: { id: creator.id } })).toBeNull();
@@ -420,7 +433,7 @@ describe('hosted analytics Data View source', () => {
                 } finally {
                     await worker.stop();
                 }
-                const result = await app.inject({ method: 'GET', headers,
+                const result = await app.inject({ method: 'GET', headers: automationHeaders,
                     url: HOSTED_DATA_VIEW_RESULT_PATH_V1.replace(':runId', run.id) });
                 expect(result.statusCode, result.body).toBe(200);
                 expect(HostedDataViewReadResultSuccessV1Schema.parse(result.json())).toMatchObject({
@@ -458,16 +471,20 @@ describe('hosted analytics Data View source', () => {
                 const withdraw = (userHeaders: typeof headers, payload: typeof cancellation) => app.inject({
                     method: 'POST', url: PRIVATE_BROKER_DATA_VIEW_CANCEL_HTTP_PATH_V1, headers: userHeaders, payload,
                 });
-                const foreignWithdrawal = await withdraw({ 'x-test-user-id': other.id }, cancellation);
+                const foreignWithdrawal = await withdraw(otherHeaders, cancellation);
                 expect(foreignWithdrawal.statusCode, foreignWithdrawal.body).toBe(403);
+                expect(foreignWithdrawal.json()).toMatchObject({ ok: false, errorCode: 'broker_signer_unavailable' });
                 const wrongRevision = await withdraw(headers, { ...cancellation,
                     request: { ...cancellation.request, triggerRevision: trigger.revision + 1 },
                 });
                 expect(wrongRevision.statusCode, wrongRevision.body).toBe(409);
+                const deniedWithdrawal = await withdraw(automationHeaders, cancellation);
                 for (let attempt = 0; attempt < 2; attempt++) {
                     const removal = await withdraw(headers, cancellation);
                     expect(removal.statusCode, removal.body).toBe(200);
                 }
+                expect.soft(deniedWithdrawal.statusCode, deniedWithdrawal.body).toBe(403);
+                expect.soft(deniedWithdrawal.json()).toEqual({ error: PRESENT_USER_REQUIRED_ERROR });
                 const afterWithdrawal = await workerBroker.app.inject({ method: 'POST',
                     url: PRIVATE_BROKER_DATA_VIEW_PRIVATE_RUN_HTTP_PATH_V1, headers: brokerHeaders, payload: privateRun });
                 expect(afterWithdrawal.statusCode, afterWithdrawal.body).toBe(409);
@@ -504,7 +521,7 @@ describe('hosted analytics Data View source', () => {
                 expect(queries).toBe(1);
                 expect(logSpies.some(spy => spy.mock.calls.some(args => JSON.stringify(args).includes(rawTransportCanary))))
                     .toBe(false);
-            });
+            }, { authentication: 'real' });
         } finally {
             for (const spy of logSpies) spy.mockRestore();
             vi.unstubAllGlobals();
@@ -517,6 +534,9 @@ describe('hosted analytics Data View source', () => {
     it.each(['trend', 'funnel'] as const)('evaluates a published %s alert and backtest using the saved measure', async operation => {
         const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain', plan: 'pro' } });
         const { environment } = await createSource(owner.id);
+        const headers = { authorization: 'Bearer ' + await auth.createToken(owner.id, undefined, {
+            signIn: 'new', kind: 'account', authority: 'present_user',
+        }) };
         const id = randomUUID();
         const bucketMs = 60_000;
         const scheduledFor = Math.floor(Date.now() / bucketMs) * bucketMs;
@@ -568,32 +588,40 @@ describe('hosted analytics Data View source', () => {
                         createdAt: artifact.createdAt.getTime(), updatedAt: artifact.updatedAt.getTime() } };
                     if (action === DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1) {
                         const response = await app.inject({ method: 'POST', url: HOSTED_ANALYTICS_QUERY_PATH_V1,
-                            headers: { 'x-test-user-id': owner.id }, payload: input as object });
+                            headers, payload: input as object });
                         expect(response.statusCode, response.body).toBe(200);
                         return HostedAnalyticsQueryResultV1Schema.parse(response.json());
                     }
-                    if (action !== 'dataViews.hosted.publish') return unavailable();
-                    const response = await app.inject({ method: 'POST', url: HOSTED_DATA_VIEW_PUBLISH_PATH_V1,
-                        headers: { 'x-test-user-id': owner.id }, payload: input as object });
-                    expect(response.statusCode, response.body).toBe(200);
-                    return response.json();
+                    return unavailable();
                 };
                 const invocation = { requesterAccount: { accountId: owner.id }, authority: 'present_user', surface: 'ui', services: { actions: {
                     execute: execute as ActionsService['execute'], observe: unavailable,
                     executeAdmittedTargetedOperation: unavailable, observeAdmittedTargetedOperation: unavailable,
                     executeWithExecutionOrigin: unavailable, executeAdmittedTargetedOperationWithExecutionOrigin: unavailable,
                 } } } as const;
-                await expect(kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.hostedConsent, {
+                const prepared = await kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.hostedConsent, {
                     viewRef: { artifactId: artifact.id, revision }, deliveryIntent: 'alert', consent: {
                         cloudMayReadSource: true, deliveryBinding: { connectionId: 'approved-telegram', connectionRevision: 1,
                             destinationDigest: 'a'.repeat(64), credentialResourceId: 'approved-login', credentialRevision: 1 },
                     },
-                }, invocation)).resolves.toEqual({ id, revision: artifact.bodyVersion });
+                    brokerPublication: { id },
+                }, invocation);
+                const publication = HostedDataViewPublishInputV1Schema.parse(
+                    typeof prepared === 'object' && prepared !== null ? Reflect.get(prepared, 'publication') : undefined,
+                );
+                expect(publication).toMatchObject({ id, viewArtifactId: artifact.id, viewRevision: artifact.bodyVersion,
+                    deliveryIntent: 'alert', consent: { cloudMayReadSource: true, deliveryBinding: {
+                        connectionId: 'approved-telegram', connectionRevision: 1, destinationDigest: 'a'.repeat(64),
+                        credentialResourceId: 'approved-login', credentialRevision: 1,
+                    } } });
+                const published = await app.inject({ method: 'POST', url: HOSTED_DATA_VIEW_PUBLISH_PATH_V1, headers, payload: publication });
+                expect(published.statusCode, published.body).toBe(200);
+                expect(published.json()).toEqual({ ok: true, id, revision: artifact.bodyVersion });
                 const series = await kit.invokeAction(WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1.localId, {
                     viewRef: { artifactId: artifact.id, revision }, range: { from, to: scheduledFor },
                 }, invocation);
                 expect(series).toMatchObject({ periods });
-            });
+            }, { authentication: 'real' });
             const view = await db.dataView.findUniqueOrThrow({ where: { id } });
             const source = PrivateBrokerAnalyticsViewDefinitionV1Schema.parse(JSON.parse(decryptString(
                 ['storage', 'dataViews', owner.id, view.id], new Uint8Array(view.hostedSourceCiphertext),

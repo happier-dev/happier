@@ -1,5 +1,6 @@
 import {
     AnalyticsViewHostedConsentResultV1Schema,
+    AnalyticsViewHostedDatabaseSourceV1Schema,
     AnalyticsViewUpdateResultV1Schema,
     SAVED_DATABASE_QUERY_READ_ACTION_V1,
     SavedDatabaseQueryReadResultV1Schema,
@@ -18,7 +19,8 @@ import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTe
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import type { AutomationCloudDataViewTarget } from '@happier-dev/protocol/automations/automationApiV3';
 import type { AutomationTriggerDefinitionInput } from '@happier-dev/protocol/automations/automationTriggerDefinition';
-import { HostedDataViewPrepareDeliveryResultV1Schema, type HostedDataViewDeliverySelectionV1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
+import { HOSTED_DATA_VIEW_PUBLISH_PATH_V1, HostedDataViewPrepareDeliveryResultV1Schema, HostedDataViewPublishFailureV1Schema,
+    HostedDataViewPublishSuccessV1Schema, type HostedDataViewDeliverySelectionV1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
 import { HOSTED_DATA_VIEW_PREPARE_DELIVERY_ACTION_ID_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionIdsV1';
 import type { HostedWorkerSecretPinV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { PrivateBrokerDataViewEnrollmentPackageV1Schema, type PrivateBrokerDataViewEnrollmentPackageV1,
@@ -37,9 +39,11 @@ import { log } from '@/log';
 import { Modal } from '@/modal';
 import { randomUUID } from '@/platform/randomUUID';
 import { previewAutomationSchedule } from '@/sync/api/automations/apiAutomations';
+import { homeDomainActionFailureFromDomainFailure } from '@/sync/api/home/homeDomainActions';
+import { requestHomeDomain } from '@/sync/api/home/homeServerActionTransport';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { resolveUiAccountActionFallbackMachineId } from '@/sync/ops/actions/accountActionDeps';
-import { captureActionAccountTransport } from '@/sync/ops/actions/actionAccountContext';
+import { captureActionAccountTransport, captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { t } from '@/text';
 import { setClipboardStringSafe } from '@/utils/ui/clipboard';
 
@@ -171,7 +175,8 @@ async function publishConsentedView(
     const dataViewId = view.hostedDataViewId ?? proposedViewId;
     const database = enrollment.target.kind === 'database_query';
     const nativeSource = database ? null : bindHostedDataViewBrokerSource(view, enrollment, { series });
-    const { id, revision, brokerSource } = await callWorkflowAction({
+    const termsAcceptance = { version: HAPPIER_CLOUD_TERMS_VERSION };
+    const { publication } = await callWorkflowAction({
         actionId: ACTION_INVOKE_ACTION_ID_V1, ...operation, confirmed: true, parseResult: AnalyticsViewHostedConsentResultV1Schema.parse,
         context,
         input: {
@@ -180,18 +185,51 @@ async function publishConsentedView(
                 viewRef,
                 consent,
                 ...(series === undefined ? {} : { deliveryIntent: series.kind }),
-                termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION },
+                termsAcceptance,
                 brokerPublication: { id: dataViewId, ...(database ? { credential: {
                     resourceId: enrollment.binding.resourceId, revision: enrollment.binding.resourceRevision,
                 } } : {}) },
             } satisfies AnalyticsViewHostedConsentInputV1,
         },
     });
-    if (id !== dataViewId || revision !== viewRef.revision.bodyVersion + (view.hostedDataViewId === undefined ? 1 : 0)) {
+    const revision = viewRef.revision.bodyVersion + (view.hostedDataViewId === undefined ? 1 : 0);
+    if (publication.id !== dataViewId || publication.viewArtifactId !== viewRef.artifactId || publication.viewRevision !== revision) {
         brokerRefusal('data_view_revision_conflict');
     }
-    return { target: { dataViewId, revision },
-        source: nativeSource ?? bindHostedDataViewBrokerSource(view, enrollment, { receipt: brokerSource, series }), series };
+    if (publication.expectedRevision !== undefined || publication.visibleTeamId !== undefined || publication.deliveryIntent !== series?.kind
+        || publication.termsAcceptance?.version !== termsAcceptance.version
+        || createCanonicalJsonSigningInput(publication.consent) !== createCanonicalJsonSigningInput(consent)) {
+        brokerRefusal('data_view_invalid_request');
+    }
+    let source = nativeSource;
+    if (source === null) {
+        let brokerSource: unknown;
+        try { brokerSource = JSON.parse(publication.sourceJson); }
+        catch { brokerRefusal('data_view_invalid_request'); }
+        const receipt = AnalyticsViewHostedDatabaseSourceV1Schema.safeParse(brokerSource);
+        if (!receipt.success) brokerRefusal('data_view_invalid_request');
+        source = bindHostedDataViewBrokerSource(view, enrollment, { receipt: receipt.data, series });
+    }
+
+    const { accountLifetime, signal } = operation;
+    const account = await captureLazyActionAccountContext(accountLifetime.scope.serverId, signal, undefined, accountLifetime.scope);
+    try {
+        const result = await requestHomeDomain({ scope: accountLifetime.scope, requestAuthority: {
+            ...account, requestWithResponse: account.requestHomeAction, isAccountCurrent: account.accountOnlyLifetime.isCurrent,
+        }, path: HOSTED_DATA_VIEW_PUBLISH_PATH_V1, method: 'POST', effect: 'write', signal,
+        schema: HostedDataViewPublishSuccessV1Schema, errorSchema: HostedDataViewPublishFailureV1Schema.shape.code, input: publication });
+        if (!result.ok) {
+            const failure = homeDomainActionFailureFromDomainFailure(HOSTED_DATA_VIEW_PUBLISH_PATH_V1, result.failure);
+            throw new WorkflowActionError({ rawCode: failure.errorCode, message: failure.error,
+                rawDetails: failure.details, actionFailure: failure });
+        }
+        signal.throwIfAborted();
+        account.assertCurrent();
+        if (result.value.id !== dataViewId || result.value.revision !== revision) brokerRefusal('data_view_revision_conflict');
+        return { target: { dataViewId, revision }, source, series };
+    } finally {
+        account.dispose();
+    }
 }
 
 export function newHostedDataViewAutomationDraft(artifactId: string, delivery?: HostedDataViewAutomationDelivery) {

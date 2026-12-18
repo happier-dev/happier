@@ -1,1 +1,1 @@
-export { HostedDataViewDeliveryBindingV1ProtocolSchema } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
+export { HostedDataViewDeliveryBindingV1ProtocolSchema, HostedDataViewPublishInputV1ProtocolSchema } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';

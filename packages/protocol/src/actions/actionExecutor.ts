@@ -878,7 +878,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     try {
       await deps.observeActionExecution({ actionId, input: projectActionObservationInput(actionId, input),
         context: projectActionObservationContext(actionId, context), caller,
-        result: projectActionExecutionObservation(actionId, result) });
+        result: projectActionExecutionObservation(actionId, result, input) });
     } catch {
       // Observers cannot replace an authoritative Action result.
     }
@@ -2807,20 +2807,21 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           if (actionId === SECRET_REQUEST_ACTION_ID_V1 && !secretTarget) {
             return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
           }
-          const privateResult = await deps.confidentialActionInputs({ continuation: args.privateActionInputContinuation,
+          return await deps.confidentialActionInputs({ continuation: args.privateActionInputContinuation,
             context: { ...executionContext, ...confidentialAccountContext },
             execute: async privateInput => {
               effectAttempted = true;
               if (secretTarget) {
                 const { delivery, value } = SecretRequestInputV1Schema.parse(privateInput);
-                return await secretTarget.deliver({ variable: delivery.variable, value, signal: executionContext.signal });
+                const result = await secretTarget.deliver({ variable: delivery.variable, value, signal: executionContext.signal });
+                return projectActionExecutionObservation(actionId, result, privateInput);
               }
-              return await executeCoreTerminal(actionId, privateInput,
+              const result = await executeCoreTerminal(actionId, privateInput,
                 { ...executionContext, bypassActionInterception: true }, true, undefined, undefined, true, undefined,
                 false, sameReplayHome);
+              return projectActionExecutionObservation(actionId, result, privateInput);
             },
           });
-          return projectActionExecutionObservation(actionId, privateResult);
         }
         effectAttempted = true;
         if (retainsHostOperation && retainedReadinessParent && readinessRole) {

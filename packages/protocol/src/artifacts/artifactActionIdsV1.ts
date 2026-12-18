@@ -48,6 +48,10 @@ export const ANALYTICS_VIEW_ACTION_IDS = {
   place: 'board-place',
 } as const;
 
+export function isAnalyticsViewHostedConsentActionV1(action: Readonly<{ pluginId: string; localId: string }>): boolean {
+  return action.pluginId === ANALYTICS_VIEWS_PLUGIN_ID && action.localId === ANALYTICS_VIEW_ACTION_IDS.hostedConsent;
+}
+
 /**
  * Machine role a signed invocation of each View Action declares. Use admits only the
  * carrier for a permitted reader of a shared View; the View owner and the database

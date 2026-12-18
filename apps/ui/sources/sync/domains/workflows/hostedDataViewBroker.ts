@@ -1,7 +1,7 @@
 import { Platform } from 'react-native';
 import { bindSavedDatabaseQueryParametersV1, computeSavedDatabaseQueryContentDigestV1, isDatabaseQueryAnalyticsViewV1,
     resolveHostedDatabaseViewDeliveryProjectionV1,
-    type AnalyticsViewHostedConsentResultV1Schema, type SavedAnalyticsViewV1,
+    type AnalyticsViewHostedDatabaseSourceV1Schema, type SavedAnalyticsViewV1,
     type SavedDatabaseQueryReadResultV1 } from '@happier-dev/database-protocol/v1';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65, verifyAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
@@ -37,7 +37,7 @@ import { WorkflowActionError } from './workflowActionError';
 type Operation = Readonly<{ accountLifetime: ServerAccountScopeLifetime; signal?: AbortSignal }>;
 type Enrollment = PrivateBrokerDataViewEnrollmentPackageV1;
 type BrokerSource = PrivateBrokerDataViewArmV1['source'];
-type DatabaseReceipt = NonNullable<ReturnType<typeof AnalyticsViewHostedConsentResultV1Schema.parse>['brokerSource']>;
+type DatabaseReceipt = ReturnType<typeof AnalyticsViewHostedDatabaseSourceV1Schema.parse>;
 type TriggerPin = Pick<PrivateBrokerDataViewArmV1, 'automationId' | 'triggerId' | 'triggerRevision'>;
 type AuthoredArm = Omit<PrivateBrokerDataViewArmV1, keyof Enrollment['binding'] | 'issuedAt' | 'expiresAt'>;
 

@@ -82,6 +82,7 @@ export const HostedDataViewPublishInputV1Schema = z.strictObject({
     deliveryBinding: z.optional(HostedDataViewDeliveryBindingV1Schema),
   }),
 });
+export const HostedDataViewPublishInputV1ProtocolSchema = projectZodProtocolSchema(HostedDataViewPublishInputV1Schema);
 export type HostedDataViewPublishInputV1 = z.infer<typeof HostedDataViewPublishInputV1Schema>;
 
 export const HostedDataViewPublishFailureV1Schema = z.strictObject({ ok: z.literal(false), code: z.enum([

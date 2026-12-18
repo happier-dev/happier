@@ -9,6 +9,8 @@ import { SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1, type ActionsService } from '@h
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/plugin-sdk/protocol';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { projectActionExecutionObservation, projectActionObservationInput } from '@happier-dev/protocol/actions/executor/approvalResults';
 import { ArtifactActionInputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { HostedDataViewPublishInputV1Schema, type HostedDataViewPublishInputV1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
 import { ANALYTICS_VIEW_ACTION_IDS } from './actionIds.js';
@@ -41,13 +43,11 @@ const nativeSource = {
 } as const satisfies DataViewRefV1;
 
 async function createConsentFixture(options: {
-    loseFirstReply?: boolean;
     conflict?: boolean;
     omitSql?: boolean;
     editor?: boolean;
     trustStatus?: SavedDatabaseQueryTrustStatusV1;
     noConsent?: boolean;
-    termsRequired?: boolean;
     loginUnavailable?: boolean;
     engine?: string;
     analyticsSource?: Extract<DataViewRefV1, { kind: 'product-analytics' }>;
@@ -116,16 +116,8 @@ async function createConsentFixture(options: {
             return { resources: [login] };
         }
         if (action === 'dataViews.hosted.publish') {
-            expect(requester).toBe(viewOwner);
-            const request = HostedDataViewPublishInputV1Schema.parse(input);
-            publishRequests.push(request);
-            effectOrder.push('publish');
-            if (request.deliveryIntent && !request.consent.deliveryBinding) {
-                return { ok: false, code: 'needs_machine_or_cloud_delivery_consent' };
-            }
-            if (options.termsRequired && !request.termsAcceptance) return { ok: false, code: 'terms_acceptance_required' };
-            if (options.loseFirstReply && publishRequests.length === 1) throw new PluginError({ code: 'transport_unavailable' });
-            return { ok: true, id: request.id, revision: request.viewRevision };
+            publishRequests.push(HostedDataViewPublishInputV1Schema.parse(input));
+            throw new PluginError({ code: 'present_user_required' });
         }
         throw new Error(`Unexpected fixture Action ${action}`);
     };
@@ -135,7 +127,7 @@ async function createConsentFixture(options: {
         countUnconsumedResultFieldReads: () => ({ queryLabel: queryLabelReads, teamReadSecretRef: teamReadSecretRefReads }),
         consent: (overrides: Partial<AnalyticsViewHostedConsentInputV1> = {}) => kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.hostedConsent, {
             viewRef: { artifactId, revision }, consent: { ...consent, cloudMayReadDatabaseLogin: !options.noConsent },
-            ...(!options.termsRequired && !options.analyticsSource ? { termsAcceptance } : {}), ...overrides,
+            ...(!options.analyticsSource ? { termsAcceptance } : {}), ...overrides,
         }, {
             requesterAccount: { accountId: requester },
             authority: 'present_user', surface: 'ui',
@@ -151,27 +143,49 @@ async function createConsentFixture(options: {
     };
 }
 
+function preparedPublication(result: unknown) {
+    return HostedDataViewPublishInputV1Schema.parse(
+        typeof result === 'object' && result !== null ? Reflect.get(result, 'publication') : undefined,
+    );
+}
+
 describe('hosted consent through the declared analytics view Action', () => {
-    it('receipts the exact published SQL operands for an independently enrolled Broker credential', async () => {
+    it('returns the exact reviewed SQL publication so its app parent can submit it', async () => {
         const fixture = await createConsentFixture({ loginUnavailable: true });
-        const brokerCredential = { resourceId: 'broker:orders-login', revision: 4 };
-        const brokerPublication = { id: '814a27d7-6557-4aeb-ae6f-fde6721d8600', credential: brokerCredential };
+        const credential = { resourceId: 'broker:orders-login', revision: 4 };
+        const id = '814a27d7-6557-4aeb-ae6f-fde6721d8600';
+        const deliveryBinding = { connectionId: 'selected-connection', connectionRevision: 3,
+            destinationDigest: 'a'.repeat(64), credentialResourceId: 'telegram-login', credentialRevision: 2 };
+        const reviewedConsent = { ...consent, deliveryBinding };
         try {
-            const result = await fixture.consent({ brokerPublication });
-            const publication = fixture.publishRequests[0]!;
-            expect(publication.id).toBe(brokerPublication.id);
-            const source = JSON.parse(publication.sourceJson);
-            expect(source).toMatchObject({ kind: 'database_query', savedQuery: sourceRef, engine: 'postgresql',
-                credentialResourceId: brokerCredential.resourceId, credentialRevision: brokerCredential.revision,
+            const input = {
+                brokerPublication: { id, credential }, deliveryIntent: 'digest', consent: reviewedConsent,
+            } as const;
+            const result = await fixture.consent(input);
+            const action = { pluginId: plugin.manifest.id, localId: ANALYTICS_VIEW_ACTION_IDS.hostedConsent };
+            const invocation = { action, input };
+            expect(projectActionObservationInput(ACTION_INVOKE_ACTION_ID_V1, invocation)).toEqual({ action });
+            expect(projectActionExecutionObservation(ACTION_INVOKE_ACTION_ID_V1, {
+                ok: true, result,
+            }, invocation)).toEqual({ ok: true, result: { redacted: true } });
+            expect(fixture.effectOrder).toEqual(['write']);
+            expect(fixture.publishRequests).toEqual([]);
+            const publication = preparedPublication(result);
+            expect(result).toEqual({ publication });
+            expect(publication).toMatchObject({ id, viewArtifactId: artifactId, viewRevision: 2,
+                consent: reviewedConsent, termsAcceptance, deliveryIntent: 'digest' });
+            expect(JSON.parse(publication.sourceJson)).toMatchObject({
+                kind: 'database_query', savedQuery: sourceRef, contentDigest, engine: 'postgresql',
+                credentialResourceId: credential.resourceId, credentialRevision: credential.revision,
                 definition: { connectionRef, statement: { sql, parameters: [{ type: 'text', value: 'paid' }] },
-                    parameters: parameterDefinitions } });
-            expect(result).toEqual({ id: publication.id, revision: publication.viewRevision, brokerSource: source });
+                    parameters: parameterDefinitions, reportTable: true },
+            });
         } finally {
             await fixture.dispose();
         }
     });
 
-    it('receipts the displayed SQL chart with a separate delivery binding and Broker credential', async () => {
+    it('prepares the displayed SQL chart with a separate delivery binding and Broker credential', async () => {
         const series = { periodColumn: 'period', measureColumn: 'orders', granularity: 'day' } as const;
         const fixture = await createConsentFixture({ loginUnavailable: true, chart: true, series });
         const edition = { id: '814a27d7-6557-4aeb-ae6f-fde6721d8600', credential: { resourceId: 'broker:orders-login', revision: 4 } };
@@ -180,9 +194,10 @@ describe('hosted consent through the declared analytics view Action', () => {
         try {
             const result = await fixture.consent({ deliveryIntent: 'digest', consent: { ...consent, deliveryBinding },
                 brokerPublication: edition });
-            const publication = fixture.publishRequests[0]!;
-            expect(result).toMatchObject({ id: edition.id, revision: 2,
-                brokerSource: { definition: { series }, credentialResourceId: edition.credential.resourceId } });
+            const publication = preparedPublication(result);
+            expect(JSON.parse(publication.sourceJson)).toMatchObject({
+                definition: { series }, credentialResourceId: edition.credential.resourceId,
+            });
             expect(publication).toMatchObject({ id: edition.id, viewRevision: 2, deliveryIntent: 'digest',
                 consent: { ...consent, deliveryBinding } });
         } finally {
@@ -191,17 +206,16 @@ describe('hosted consent through the declared analytics view Action', () => {
     });
 
     it.each(['alert', 'digest'] as const)('binds native %s publication to the selected Channels destination and reuses the View on retry', async deliveryIntent => {
-        const fixture = await createConsentFixture({ analyticsSource: nativeSource, loseFirstReply: true });
+        const fixture = await createConsentFixture({ analyticsSource: nativeSource });
         const deliveryBinding = { connectionId: 'selected-connection', connectionRevision: 3,
             destinationDigest: 'a'.repeat(64), credentialResourceId: 'telegram-login', credentialRevision: 2 };
         const input = { deliveryIntent, consent: { ...sourceConsent, deliveryBinding } } as const;
         try {
-            await expect(fixture.consent(input)).rejects.toMatchObject({ code: 'transport_unavailable' });
-            await expect(fixture.consent(input)).resolves.toMatchObject({ revision: 2 });
-            expect(fixture.effectOrder).toEqual(['write', 'publish', 'publish']);
-            expect(fixture.publishRequests[0]).toMatchObject({ viewArtifactId: artifactId,
-                viewRevision: 2, deliveryIntent, consent: { ...sourceConsent, deliveryBinding } });
-            expect(fixture.publishRequests[1]).toEqual(fixture.publishRequests[0]);
+            const first = preparedPublication(await fixture.consent(input));
+            expect(first).toMatchObject({ viewArtifactId: artifactId, viewRevision: 2,
+                deliveryIntent, consent: { ...sourceConsent, deliveryBinding } });
+            expect(preparedPublication(await fixture.consent(input))).toEqual(first);
+            expect(fixture.effectOrder).toEqual(['write']);
         } finally {
             await fixture.dispose();
         }
@@ -226,14 +240,13 @@ describe('hosted consent through the declared analytics view Action', () => {
     ])('enrolls native analytics with the login bit $label', async ({ input }) => {
         const fixture = await createConsentFixture({ analyticsSource: nativeSource });
         try {
-            await expect(fixture.consent({ consent: input })).resolves.toMatchObject({ revision: 2 });
+            const publication = preparedPublication(await fixture.consent({ consent: input }));
             const { hostedDataViewId } = fixture.readBody();
             expect(typeof hostedDataViewId).toBe('string');
             expect(fixture.readBody()).toEqual({ v: 1, source: nativeSource, hostedDataViewId,
                 presentation: { kind: 'chart', measure: 'events' } });
-            expect(fixture.effectOrder).toEqual(['write', 'publish']);
-            expect(fixture.publishRequests).toHaveLength(1);
-            const publication = fixture.publishRequests[0]!;
+            expect(fixture.effectOrder).toEqual(['write']);
+            expect(fixture.publishRequests).toEqual([]);
             expect(publication).toMatchObject({ id: hostedDataViewId, viewArtifactId: artifactId, viewRevision: 2 });
             expect(publication.consent).toEqual(sourceConsent);
             expect(JSON.parse(publication.sourceJson)).toEqual({ kind: 'analytics_view', definition: nativeSource.query });
@@ -264,34 +277,31 @@ describe('hosted consent through the declared analytics view Action', () => {
         }
     });
 
-    it('publishes the revision’s SQL period mapping in the private source definition', async () => {
+    it('prepares the revision’s SQL period mapping in the consented source definition', async () => {
         const series = { periodColumn: 'period', measureColumn: 'orders', granularity: 'day' } as const;
         const fixture = await createConsentFixture({ series });
         try {
-            await expect(fixture.consent({ deliveryIntent: 'alert' })).rejects.toMatchObject({
-                code: 'needs_machine_or_cloud_delivery_consent',
-            });
-            expect(JSON.parse(fixture.publishRequests[0]!.sourceJson)).toMatchObject({ definition: { series } });
+            const publication = preparedPublication(await fixture.consent({ deliveryIntent: 'alert' }));
+            expect(JSON.parse(publication.sourceJson)).toMatchObject({ definition: { series } });
         } finally {
             await fixture.dispose();
         }
     });
 
-    it('attaches the client id before publication and reuses it after a lost reply', async () => {
-        const fixture = await createConsentFixture({ loseFirstReply: true });
+    it('attaches the client id before publication and can prepare the same request again', async () => {
+        const fixture = await createConsentFixture();
         try {
-            await expect(fixture.consent()).rejects.toMatchObject({ code: 'transport_unavailable' });
+            const publication = preparedPublication(await fixture.consent());
             const { hostedDataViewId } = fixture.readBody();
             expect(typeof hostedDataViewId).toBe('string');
             expect(fixture.readBody()).toEqual({ ...JSON.parse(originalBody), hostedDataViewId });
-            await expect(fixture.consent()).resolves.toEqual({ id: hostedDataViewId, revision: 2 });
-            expect(fixture.effectOrder).toEqual(['write', 'publish', 'publish']);
-            expect(fixture.publishRequests).toHaveLength(2);
-            expect(fixture.publishRequests[0]).toEqual(fixture.publishRequests[1]);
-            expect(fixture.publishRequests[0]).toMatchObject({
+            expect(preparedPublication(await fixture.consent())).toEqual(publication);
+            expect(fixture.effectOrder).toEqual(['write']);
+            expect(fixture.publishRequests).toEqual([]);
+            expect(publication).toMatchObject({
                 id: hostedDataViewId, viewArtifactId: artifactId, viewRevision: 2, consent, termsAcceptance,
             });
-            expect(JSON.parse(fixture.publishRequests[0]!.sourceJson)).toEqual({
+            expect(JSON.parse(publication.sourceJson)).toEqual({
                 kind: 'database_query', savedQuery: sourceRef, contentDigest, engine: 'postgresql',
                 credentialResourceId: login.resourceId, credentialRevision: login.revision,
                 definition: { connectionRef, parameters: parameterDefinitions, statement: { sql, parameters: [{ type: 'text', value: 'paid' }] } },
@@ -335,23 +345,14 @@ describe('hosted consent through the declared analytics view Action', () => {
         }
     });
 
-    it.each(['alert', 'digest'] as const)('preserves the typed Home refusal for %s without linking the view', async deliveryIntent => {
+    it.each(['alert', 'digest'] as const)('leaves the View unlinked when %s delivery has no consent binding', async deliveryIntent => {
         const fixture = await createConsentFixture();
         try {
-            await expect(fixture.consent({ deliveryIntent })).rejects.toMatchObject({ code: 'needs_machine_or_cloud_delivery_consent' });
-            expect(fixture.effectOrder).toEqual(['publish']);
+            const publication = preparedPublication(await fixture.consent({ deliveryIntent }));
+            expect(publication.deliveryIntent).toBe(deliveryIntent);
+            expect(publication.consent.deliveryBinding).toBeUndefined();
+            expect(fixture.effectOrder).toEqual([]);
             expect(fixture.readBody()).toEqual(JSON.parse(originalBody));
-        } finally {
-            await fixture.dispose();
-        }
-    });
-
-    it('passes a Terms refusal through and retries with the current Terms acceptance', async () => {
-        const fixture = await createConsentFixture({ termsRequired: true });
-        try {
-            await expect(fixture.consent()).rejects.toMatchObject({ code: 'terms_acceptance_required' });
-            await expect(fixture.consent({ termsAcceptance })).resolves.toMatchObject({ revision: 2 });
-            expect(fixture.effectOrder).toEqual(['write', 'publish', 'publish']);
         } finally {
             await fixture.dispose();
         }

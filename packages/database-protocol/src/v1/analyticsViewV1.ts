@@ -2,7 +2,8 @@ import { DatabaseConnectionRefV1Schema, DatabaseStatementV1Schema, DatabaseValue
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import {
     defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion,
-    HAPPIER_CLOUD_TERMS_VERSION, HostedDataViewDeliveryBindingV1ProtocolSchema, type ProtocolComposableSchema, type ProtocolSchemaOutput,
+    HAPPIER_CLOUD_TERMS_VERSION, HostedDataViewDeliveryBindingV1ProtocolSchema, HostedDataViewPublishInputV1ProtocolSchema,
+    type ProtocolComposableSchema, type ProtocolSchemaOutput,
 } from '@happier-dev/plugin-sdk/protocol';
 import { ANALYTICS_VIEW_ARTIFACT_KIND_V1, type ArtifactDocumentV1Schema, type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
 
@@ -188,7 +189,7 @@ export type AnalyticsViewSeriesInputV1 = ProtocolSchemaOutput<typeof AnalyticsVi
 
 const consentFlag = defineProtocolUnion([defineProtocolLiteral(true), defineProtocolLiteral(false)]);
 const brokerCredential = defineProtocolObject({ resourceId: id, revision: artifactVersion }, closed);
-const brokerDatabaseSource = defineProtocolObject({
+export const AnalyticsViewHostedDatabaseSourceV1Schema = defineProtocolObject({
     kind: defineProtocolLiteral('database_query'),
     savedQuery: SavedDatabaseQueryRefV1Schema,
     contentDigest: id,
@@ -219,7 +220,7 @@ export const AnalyticsViewHostedConsentInputV1Schema = defineProtocolObject({
 export type AnalyticsViewHostedConsentInputV1 = ProtocolSchemaOutput<typeof AnalyticsViewHostedConsentInputV1Schema>;
 
 export const AnalyticsViewHostedConsentResultV1Schema = defineProtocolObject({
-    id, revision: artifactVersion, brokerSource: brokerDatabaseSource.optional(),
+    publication: HostedDataViewPublishInputV1ProtocolSchema,
 }, closed);
 
 export const ANALYTICS_VIEW_HOSTED_REQUIRES_VERIFIED_REVISION_V1 = 'hosted_requires_verified_revision';

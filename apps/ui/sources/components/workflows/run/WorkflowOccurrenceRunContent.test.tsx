@@ -310,10 +310,11 @@ async function seedHostedViewOccurrence(errorCode: string, viewKind: 'saved SQL'
     return { row, artifactId, hostedDataViewId, view };
 }
 
-async function connectAccount(accountId: string) {
+async function connectAccount(accountId: string,
+    configureSocket?: Parameters<typeof restoreServerAccountForTest>[0]['configureSocket']) {
     const restored = await restoreServerAccountForTest({ serverUrl: 'https://run-detail.test', accountId,
         serverIdentityId: RUN_HOME_IDENTITY, credentials: { token: createAccountTokenForTests(accountId, { currentAccount: true }) },
-        additionalRequestOrigins: ['https://run-detail-b.test'], request: harness.request });
+        additionalRequestOrigins: ['https://run-detail-b.test'], request: harness.request, configureSocket });
     connection = restored;
     const { storage } = await import('@/sync/domains/state/storage');
     await waitForHomeGovernance(() => expect(storage.getState().profileScope).toEqual({ serverId: restored.serverId, accountId }));
@@ -597,6 +598,261 @@ describe('canonical Run page occurrence target', () => {
             Object.defineProperty(Platform, 'OS', originalPlatform);
         }
     });
+
+    it.each(['AppShell projection', 'Machine fallback', 'declined review'] as const)(
+        'publishes the Analytics Views result from the reviewed app parent (%s)', async placement => {
+            const { Platform } = await import('react-native');
+            const { ModalProvider } = await import('@/modal');
+            const { HAPPIER_CLOUD_TERMS_VERSION } = await import('@happier-dev/protocol/auth/hostedTermsAcceptance');
+            const { AUTHORITY_CEILING_HEADER_V1 } = await import('@happier-dev/protocol/actions/invocationAuthority');
+            const { ACTION_INVOKE_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+            const { ActionInvokeInputSchema } = await import('@happier-dev/protocol/actions/actionInvokeInput');
+            const { projectActionExecutionObservation, projectActionObservationInput } =
+                await import('@happier-dev/protocol/actions/executor/approvalResults');
+            const { ActionExecuteResultSchema } = await import('@happier-dev/protocol/actions/actionExecutionResult');
+            const { ANALYTICS_VIEW_ACTION_IDS } = await import('@happier-dev/protocol/artifacts/artifactActionIdsV1');
+            const { AutomationDefinitionCreateRequestSchema, AutomationDefinitionDetailSchema } =
+                await import('@happier-dev/protocol/automations/automationApiV3');
+            const { HOSTED_DATA_VIEW_PUBLISH_PATH_V1, HostedDataViewPublishInputV1Schema } =
+                await import('@happier-dev/protocol/dataViews/hostedDataViewActionsV1');
+            const { PRIVATE_BROKER_DATA_VIEW_ARM_HTTP_PATH_V1, SignedPrivateBrokerDataViewArmV1Schema } =
+                await import('@happier-dev/protocol/dataViews/privateBrokerDataViewV1');
+            const { PluginProjectionV2Schema } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
+            const { PluginMachineExecutionOriginV1Schema } =
+                await import('@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1');
+            const { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityMaterializationsReadActionOutputV1Schema,
+                PluginAvailabilityIntentsListActionInputV1Schema, PluginAvailabilityIntentsListActionOutputV1Schema } =
+                await import('@happier-dev/protocol/plugins/availability');
+            const { encodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
+            const { createXWingDraft11Recipient } = await import('@happier-dev/protocol/crypto/xWingDraft11');
+            const { buildQualifiedPluginContributionKey } = await import('@happier-dev/protocol/plugins/contribution-identity');
+            const { formatQualifiedPluginActionId } = await import('@happier-dev/protocol/plugins/actions/qualifiedActionId');
+            const { ingestPluginManifestV2 } = await import('@happier-dev/protocol/plugins/manifest');
+            const { RPC_METHODS, RPC_ERROR_CODES } = await import('@happier-dev/protocol/rpc');
+            const { SOCKET_RPC_EVENTS } = await import('@happier-dev/protocol/socketRpc');
+            const { createPluginTestkit } = await import('@happier-dev/plugin-sdk/testing');
+            const { isPluginError, PluginError } = await import('@happier-dev/plugin-sdk/errors');
+            const { plugin } = await import('@happier-dev/plugins-analytics-views/manifest');
+            const { encodeAnalyticsViewArtifact } = await import('@happier-dev/database-protocol/v1');
+            const { publishCommittedAppShellPluginUiProjection } = await import('@/components/appShell/plugins/committedPluginUiProjection');
+            const { resolveCurrentContributedAction } = await import('@/components/appShell/currentUiContext/contributedActionInvocation');
+            const { normalizePluginUiProjection } = await import('@/sync/domains/plugins/ui/projection');
+            const { unionPluginUiProjections } = await import('@/sync/domains/plugins/ui/projectionUnion');
+            const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+            const { configureConnectedServerSocketBoundary } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+            const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+            const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+            const { createHydratedPlainMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+            const { createWorkflowAutomationTriggerDetailFixture } = await import('@/dev/testkit/harness/workflowAutomationHttpBoundary');
+            const { newHostedDataViewAutomationDraft, saveHostedDataViewAutomation } = await import('@/sync/domains/workflows/hostedDataViewAutomation');
+            const { resolvePlainHostedDataViewBrokerPublicKey } = await import('@/sync/domains/workflows/hostedDataViewBroker');
+            const { WorkflowActionError } = await import('@/sync/domains/workflows/workflowActionError');
+            const identity = { pluginId: plugin.manifest.id, localId: ANALYTICS_VIEW_ACTION_IDS.hostedConsent };
+            const key = buildQualifiedPluginContributionKey(identity);
+            const manifest = ingestPluginManifestV2(plugin.manifest);
+            if (!manifest.ok) throw new Error('Expected the actual Analytics Views declaration');
+            const declaration = manifest.manifest.contributes.actions.find(action => action.id === identity.localId)!;
+            const machineId = 'analytics-view-authoring';
+            const executionOrigin = PluginMachineExecutionOriginV1Schema.parse({ serverIdentityId: RUN_HOME_IDENTITY,
+                sourceRef: { machineId, pluginId: identity.pluginId,
+                    sourceCustody: { kind: 'development', registeredRootId: 'analytics-views-fixture' } },
+            });
+            const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1, actionsById: {
+                [key]: { id: identity.localId, pluginId: identity.pluginId, occurrenceId: 'views-current', available: true,
+                    title: declaration.title, scopes: declaration.scopes, surfaces: declaration.surfaces,
+                    execution: declaration.execution, dangerLevel: declaration.dangerLevel, personOnly: declaration.personOnly,
+                    confirmation: declaration.confirmation, executionOrigin },
+            }, installedPackagesById: { [identity.pluginId]: {
+                id: identity.pluginId, displayName: 'Analytics Views', version: plugin.manifest.version, enabled: true,
+                source: { kind: 'localPath', locator: identity.pluginId },
+            } } });
+            const committed = unionPluginUiProjections([{ machineId, serverId, serverIdentityId: RUN_HOME_IDENTITY,
+                phase: 'current', interactionEnabled: true, projection: normalizePluginUiProjection(projection, 'ios') }],
+                new Map([[identity.pluginId, executionOrigin]])).pluginUiProjection;
+            const readProjection = () => placement === 'Machine fallback' ? null : committed;
+            const resolution = resolveCurrentContributedAction(readProjection, identity);
+            if (placement === 'Machine fallback') expect(resolution).toBeNull();
+            else expect(resolution).toMatchObject({ kind: 'machine', origin: { machineId } });
+            const releaseProjection = publishCommittedAppShellPluginUiProjection(readProjection);
+            harness.answer(serverId, `POST ${PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']}`, {
+                body: PluginAvailabilityMaterializationsReadActionOutputV1Schema.parse({
+                    availabilityCursor: 0, inventoryComplete: true, snapshots: [], releases: [],
+                }),
+            });
+            harness.answer(serverId, `POST ${PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list']}`, {
+                select: raw => {
+                    const input = PluginAvailabilityIntentsListActionInputV1Schema.parse(raw);
+                    const pluginIds = input.pluginIds ?? input.knownPluginIds ?? [];
+                    return { body: PluginAvailabilityIntentsListActionOutputV1Schema.parse({
+                        availabilityCursor: 0, pluginIds, failedPluginIds: [],
+                        intentReads: pluginIds.map(pluginId => ({ pluginId, response: {
+                            availabilityCursor: 0, hostingCapability: { enabled: false }, intent: null,
+                            release: null, packageAssets: [], uiArtifacts: [],
+                        } })),
+                    }) };
+                },
+            });
+            // Install the responder before Home restoration so the retained SDK socket
+            // and the on-demand scoped RPC socket both see the addressed Machine.
+            await connection?.dispose();
+            const projectionRequests: string[] = [];
+            await connectAccount('account-a', socket => {
+                configureConnectedServerSocketBoundary(socket);
+                socket.emitWithAck = async (event, request) => {
+                    if (event === SOCKET_RPC_EVENTS.CALL && request?.method === machineId + ':' + RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+                        projectionRequests.push(request.method);
+                        return { ok: true, result: { protocolVersion: 1, projection } };
+                    }
+                    if (event === SOCKET_RPC_EVENTS.CALL && request?.method === machineId + ':' + RPC_METHODS.DAEMON_PLUGIN_ACTION_SCHEMAS_READ) {
+                        return { ok: true, result: { ok: true, inputSchema: declaration.inputSchema, outputSchema: declaration.resultSchema } };
+                    }
+                    return { ok: false, errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND };
+                };
+            });
+            const lifetime = captureActiveServerAccountScopeLifetime();
+            if (!lifetime) throw new Error('Expected the installed app sign-in');
+            const { accountId } = lifetime.scope;
+            const token = createAccountTokenForTests(accountId, { currentAccount: true });
+            const { artifactId, hostedDataViewId, view } = await seedHostedViewOccurrence('data_view_rearm_required', 'native Analytics');
+            const artifact = { ...encodeAnalyticsViewArtifact({ ...view, hostedDataViewId }), artifactId, ownerAccountId: accountId,
+                access: 'owner', publicAudience: 'none', revision: { headerVersion: 1, bodyVersion: 1 }, seq: 1, createdAt: 1, updatedAt: 1 };
+            const effects: string[] = [];
+            let preparedResult: unknown;
+            const originalPlatform = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
+            Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
+            const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin });
+            const screen = await renderScreen(<ModalProvider />);
+            try {
+                const boundary = await answerExternalActionAccountForHome(harness, serverId, {
+                    machineId, tokenEpoch: 0, actionId: ACTION_INVOKE_ACTION_ID_V1,
+                    execute: async (value, { invocation, target, authorization }) => {
+                        expect(target).toEqual({ kind: 'machine', machineId });
+                        expect(authorization.binding.accountId).toBe(accountId);
+                        expect(invocation).toMatchObject({ surface: 'ui', authority: 'present_user',
+                            caller: { kind: 'host' }, presentUserConfirmation: { actionId: ACTION_INVOKE_ACTION_ID_V1 } });
+                        const action = ActionInvokeInputSchema.parse(value);
+                        expect(action.action).toEqual(identity);
+                        effects.push('reviewed invocation');
+                        const unavailable = () => { throw new Error('Unexpected plugin Action boundary'); };
+                        const execute = async (id: string) => {
+                            if (id === 'artifact.get') return { artifact };
+                            if (id === 'dataViews.hosted.publish') {
+                                effects.push('plugin publication');
+                                throw new PluginError({ code: 'present_user_required' });
+                            }
+                            return unavailable();
+                        };
+                        try {
+                            preparedResult = await kit.invokeAction(identity.localId, action.input, {
+                                requesterAccount: { accountId }, authority: 'present_user', surface: 'ui',
+                                services: { actions: {
+                                    execute: execute as import('@happier-dev/plugin-sdk/actions').ActionsService['execute'],
+                                    observe: unavailable, executeAdmittedTargetedOperation: unavailable,
+                                    observeAdmittedTargetedOperation: unavailable, executeWithExecutionOrigin: unavailable,
+                                    executeAdmittedTargetedOperationWithExecutionOrigin: unavailable,
+                                } },
+                            });
+                            const publication = HostedDataViewPublishInputV1Schema.parse(
+                                typeof preparedResult === 'object' && preparedResult !== null
+                                    ? Reflect.get(preparedResult, 'publication') : undefined);
+                            expect(publication.sourceJson).toBeTruthy();
+                            expect(projectActionObservationInput(ACTION_INVOKE_ACTION_ID_V1, action)).toEqual({ action: identity });
+                            expect(projectActionExecutionObservation(ACTION_INVOKE_ACTION_ID_V1, {
+                                ok: true, result: preparedResult,
+                            }, action)).toEqual({ ok: true, result: { redacted: true } });
+                            return preparedResult;
+                        } catch (error) {
+                            if (!isPluginError(error)) throw error;
+                            return { ok: false, errorCode: error.code, error: error.code };
+                        }
+                    },
+                    failure: value => {
+                        const outcome = ActionExecuteResultSchema.safeParse(value);
+                        return outcome.success && !outcome.data.ok ? outcome.data : null;
+                    },
+                });
+                await publishMachineInventoryForTest(lifetime.scope, [createHydratedPlainMachineFixture({ id: machineId, accountId,
+                    machine: { activeAt: Date.now(), access: boundary.machine.access, installationId: boundary.machine.installationId,
+                        installationPublicKey: boundary.machine.installationPublicKey },
+                })]);
+                await harness.setActionPolicy(serverId, [
+                    'artifact.get', ACTION_INVOKE_ACTION_ID_V1, formatQualifiedPluginActionId(identity), 'workflow.trigger.add',
+                ], 'ui', 'allowed');
+                harness.answer(serverId, 'POST ' + HOSTED_DATA_VIEW_PUBLISH_PATH_V1, { select: (input, request) => {
+                    expect(new Headers(request.init?.headers).get('authorization')).toBe('Bearer ' + token);
+                    expect(new Headers(request.init?.headers).get(AUTHORITY_CEILING_HEADER_V1)).toBeNull();
+                    const publication = HostedDataViewPublishInputV1Schema.parse(input);
+                    expect(publication).toEqual(typeof preparedResult === 'object' && preparedResult !== null
+                        ? Reflect.get(preparedResult, 'publication') : undefined);
+                    expect(publication).toMatchObject({ id: hostedDataViewId, viewArtifactId: artifactId, viewRevision: 1,
+                        consent: { cloudMayReadSource: true }, termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } });
+                    expect(view.source.kind).toBe('product-analytics');
+                    if (view.source.kind !== 'product-analytics') throw new Error('Expected the fixture Analytics View');
+                    expect(JSON.parse(publication.sourceJson)).toEqual({ kind: 'analytics_view', definition: view.source.query });
+                    effects.push('app publication');
+                    return { body: { ok: true, id: publication.id, revision: publication.viewRevision } };
+                } });
+                harness.answer(serverId, 'POST /v3/automations', { select: raw => {
+                    expect(effects.at(-1)).toBe('app publication');
+                    const input = AutomationDefinitionCreateRequestSchema.parse(raw);
+                    expect(input.cloudDataView).toEqual({ dataViewId: hostedDataViewId, revision: 1 });
+                    const detail = AutomationDefinitionDetailSchema.parse({ id: input.automationId, name: input.name,
+                        description: null, enabled: true, templateVersion: 1, observationOnly: input.observationOnly,
+                        workflowDefinitionId: null, scopeSessionId: null, targetType: null, existingSessionId: null,
+                        lastRunAt: null, createdAt: 1, updatedAt: 1, assignments: [], hostedDataViewArtifactId: artifactId,
+                        triggers: input.triggers.map(trigger => createWorkflowAutomationTriggerDetailFixture(input.automationId, trigger, 0)),
+                    });
+                    effects.push('schedule saved');
+                    return { body: detail };
+                } });
+                harness.answer(serverId, 'POST ' + PRIVATE_BROKER_DATA_VIEW_ARM_HTTP_PATH_V1, { select: input => {
+                    expect(SignedPrivateBrokerDataViewArmV1Schema.parse(input).request).toMatchObject({
+                        operation: 'dataView.arm', accountId, dataViewId: hostedDataViewId, dataViewRevision: 1,
+                    });
+                    expect(effects.at(-1)).toBe('schedule saved');
+                    effects.push('broker armed');
+                    return { body: { ok: true } };
+                } });
+                const draft = newHostedDataViewAutomationDraft(artifactId);
+                const accountSigningPublicKey = await resolvePlainHostedDataViewBrokerPublicKey({ accountLifetime: lifetime });
+                if (!accountSigningPublicKey) throw new Error('Expected the fixture’s installed Plain signer');
+                const wrappingKey = await createXWingDraft11Recipient(new Uint8Array(32).fill(50));
+                draft.enrollment = { v: 1, binding: { homeId: RUN_HOME_IDENTITY, accountId, brokerId: 'private-broker',
+                    tenantId: 'tenant', projectId: 'team-project-source', resourceId: 'broker:analytics-environment', resourceRevision: 1 },
+                    target: { kind: 'analytics_view', environmentId: 'analytics-environment' }, accountSigningPublicKey,
+                    wrappingKey: { keyId: 'broker-key', publicKey: encodeBase64(wrappingKey.publicKey, 'base64url') }, proofLifetimeMs: 30_000 };
+                const saving = saveHostedDataViewAutomation(draft,
+                    { kind: 'schedule', enabled: true, schedule: { kind: 'once', scheduledAt: Date.now() + 60_000 } }, lifetime);
+                // Install rejection handling before interacting with the asynchronous Terms modal.
+                const settled = saving.then(value => ({ value }), error => ({ error }));
+                await waitForHomeGovernance(() => expect(screen.findByTestId('hosted-terms-continue')).toBeTruthy());
+                expect(effects).toEqual([]);
+                if (placement === 'declined review') {
+                    await screen.pressByTestIdAsync('hosted-terms-cancel');
+                    await expect(settled).resolves.toEqual({ value: false });
+                    expect(effects).toEqual([]);
+                } else {
+                    await screen.pressByTestIdAsync('hosted-terms-accept');
+                    await screen.pressByTestIdAsync('hosted-terms-continue');
+                    const outcome = await settled;
+                    if ('error' in outcome && !(outcome.error instanceof WorkflowActionError
+                        && outcome.error.rawCode === 'present_user_required' && effects[1] === 'plugin publication')) {
+                        throw outcome.error;
+                    }
+                    if (placement === 'Machine fallback') {
+                        expect(projectionRequests).toContain(machineId + ':' + RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE);
+                    }
+                    expect(effects).toEqual(['reviewed invocation', 'app publication', 'schedule saved', 'broker armed']);
+                    expect(outcome).toEqual({ value: true });
+                }
+            } finally {
+                await screen.unmount();
+                await kit.dispose();
+                releaseProjection();
+                Object.defineProperty(Platform, 'OS', originalPlatform);
+            }
+        },
+    );
 
     it('binds the incumbent SQL alert definition from the opened View and verified Saved Query', async () => {
         const { bindHostedDataViewBrokerSource } = await import('@/sync/domains/workflows/hostedDataViewBroker');

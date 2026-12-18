@@ -43,11 +43,12 @@ describe('hosted view edits through the Artifact transaction', () => {
             v: 1, source, presentation: { kind: 'table' }, hostedDataViewId,
         });
         let body = originalBody;
-        let publishes = 0;
+        const executedActions: string[] = [];
         const plugin = registeredPlugin;
         const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin });
         const unavailable = () => { throw new Error('Unexercised Actions service boundary'); };
         const execute = async (action: string, input: unknown): Promise<unknown> => {
+            executedActions.push(action);
             if (action === 'artifact.get') {
                 return { artifact: {
                     artifactId, revision, ownerAccountId: surface.accountId,
@@ -63,7 +64,6 @@ describe('hosted view edits through the Artifact transaction', () => {
                 body = update.body;
                 return { artifactId, revision: { headerVersion: 2, bodyVersion: 2 } };
             }
-            if (action === 'dataViews.hosted.publish') publishes += 1;
             throw new Error(`Unexpected fixture Action ${action}`);
         };
         const parameters = [{ type: 'text', value: 'paid' }];
@@ -90,7 +90,7 @@ describe('hosted view edits through the Artifact transaction', () => {
                 await expect(result).rejects.toMatchObject({ code: 'version_mismatch' });
                 expect(body).toBe(originalBody);
             }
-            expect(publishes).toBe(0);
+            expect(executedActions).toEqual(['artifact.get', 'artifact.update']);
         } finally {
             await kit.dispose();
         }
@@ -530,7 +530,7 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
                 await expect(kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.hostedConsent, {
                     viewRef: { artifactId, revision: savedRevision },
                     consent: { cloudMayReadSource: true, cloudMayReadDatabaseLogin: true },
-                }, { ...owner, authority: 'present_user' })).rejects.toMatchObject({
+                }, { ...owner, authority: 'present_user', surface: 'ui' })).rejects.toMatchObject({
                     code: ANALYTICS_VIEW_HOSTED_REQUIRES_VERIFIED_REVISION_V1, details: { status },
                 });
             };

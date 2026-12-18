@@ -453,7 +453,8 @@ it('retains qualified contributed identity when an approved automatic check sett
     },
   });
   expect(await executor.replayApprovedApprovalRequest({ artifactId: 'qualified-approval', callerAuthority: 'present_user' }))
-    .toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
+    .toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true, result: { written: true } } } });
+  expect(stored.execution).toMatchObject({ ok: true, result: { written: true } });
   expect(effects).toBe(1);
   expect(settlements).toEqual([qualifiedId]);
 });

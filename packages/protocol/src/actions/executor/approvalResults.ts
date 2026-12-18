@@ -1,7 +1,9 @@
 import { isRetryableProviderActionFailureV1 } from '../../providers/errors.js';
 import { buildApprovalOriginFailure } from '../../approvals/approvalStaleReason.js';
 import { buildApprovalAutomaticCheckRefusal } from '../../approvals/approvalAutomaticChecks.js';
-import { ActionIdSchema, type ActionId } from '../actionIds.js';
+import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, type ActionId } from '../actionIds.js';
+import { ActionInvokeInputSchema } from '../actionInvokeInput.js';
+import { isAnalyticsViewHostedConsentActionV1 } from '../../artifacts/artifactActionIdsV1.js';
 import type { ActionExecuteResult, ActionExecutorContext } from './types.js';
 import { getActionSpec } from '../actionSpecs.js';
 import type { AccountAuthorityRetirementReceipt } from '../accountAuthorityRetirement.js';
@@ -109,8 +111,9 @@ export function projectSettledApprovalExecution(args: Readonly<{
   const effectAttempted = !exec.ok && typeof exec.effectAttempted === 'boolean'
     ? exec.effectAttempted : args.dispatchEffectAttempted ? undefined : false;
   // Results with designated custody retain only their safe observation in the Artifact.
-  const persistedExec = actionId !== null && getActionSpec(actionId).approvalResultCustody
-    ? projectActionExecutionObservation(actionId, exec)
+  const persistedExec = actionId !== null && (getActionSpec(actionId).approvalResultCustody
+    || readHostedConsentObservationIdentity(actionId, request.actionArgs))
+    ? projectActionExecutionObservation(actionId, exec, request.actionArgs)
     : exec;
   // Deferred replay has already read the raw arguments. Terminal history keeps
   // the Action's own observation projection instead of write-only secrets.
@@ -141,7 +144,15 @@ export function readApprovalReplayResult(result: unknown): ActionExecuteResult {
   };
 }
 
-export function projectActionExecutionObservation(actionId: ActionId, result: ActionExecuteResult): ActionExecuteResult {
+function readHostedConsentObservationIdentity(actionId: ActionId, input: unknown) {
+  if (actionId !== ACTION_INVOKE_ACTION_ID_V1) return null;
+  const invocation = ActionInvokeInputSchema.safeParse(input);
+  return invocation.success && isAnalyticsViewHostedConsentActionV1(invocation.data.action) ? invocation.data.action : null;
+}
+
+export function projectActionExecutionObservation(actionId: ActionId, result: ActionExecuteResult, input: unknown): ActionExecuteResult {
+  // The reviewed publication is for the invoking App. An observation or retained receipt gets no operands.
+  if (result.ok && readHostedConsentObservationIdentity(actionId, input)) return { ...result, result: { redacted: true } };
   const project = getActionSpec(actionId).projectObservationOutput;
   return result.ok && project ? { ...result, result: project(result.result) } : result;
 }
@@ -158,6 +169,8 @@ export function projectApprovalInvocationResult(actionId: ActionId, result: Acti
 
 /** The input-side sibling: this Action's own observation-safe view of its input. */
 export function projectActionObservationInput(actionId: ActionId, input: unknown): unknown {
+  const hostedConsent = readHostedConsentObservationIdentity(actionId, input);
+  if (hostedConsent) return { action: hostedConsent };
   const project = getActionSpec(actionId).projectObservationInput;
   return project ? project(input) : input;
 }
@@ -236,8 +249,8 @@ export function buildActionExecuteResultFromRecordedApprovalExecution(request: A
     }
     const result: ActionExecuteResult = { ok: true, result: request.execution.result,
       ...(operationCredentialUses?.length ? { operationCredentialUses } : {}) };
-    return withNotices(custody === 'projected' && actionId.success
-      ? projectActionExecutionObservation(actionId.data, result) : result);
+    return withNotices(custody === 'projected' && actionId.success && 'actionArgs' in request
+      ? projectActionExecutionObservation(actionId.data, result, request.actionArgs) : result);
   }
   const failure = readApprovalExecutionFailure(request);
   return failure ? withNotices(operationCredentialUses?.length ? { ...failure, operationCredentialUses } : failure) : null;

@@ -21,6 +21,8 @@ import { createHostReviewedChildPortV1 } from '@happier-dev/protocol/actions/act
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { GITHUB_BROKER_WATCHER_V1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import { ANALYTICS_VIEW_ACTION_IDS } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
+import { plugin as analyticsViewsPlugin } from '@happier-dev/plugins-analytics-views/manifest';
 import { PLUGIN_MANIFEST as githubManifest } from '@happier-dev/plugins-scm-github/manifest';
 import { unexpectedProjectNativeAdapterResolution } from "@/plugins/testkit/unexpectedProjectNativeAdapterResolution";
 import { describe, expect, it, vi } from 'vitest';
@@ -3997,6 +3999,35 @@ describe('buildTargetActionInvocationRegistry', () => {
             },
         }));
         expect(actionHandler).toHaveBeenCalledOnce();
+    });
+
+    it.each(['cli', 'plugin'] as const)('refuses Analytics Views hosted consent at the %s target surface', async surface => {
+        const pluginManifest = normalizePluginManifestV2(analyticsViewsPlugin.manifest);
+        const pluginId = pluginManifest.id;
+        const localId = ANALYTICS_VIEW_ACTION_IDS.hostedConsent;
+        const activation = { family: 'actions', localId } as const;
+        const kit = await createPluginTestkit({ manifest: analyticsViewsPlugin.manifest, module: analyticsViewsPlugin });
+        let target: ReturnType<typeof buildRegistry> | undefined;
+        try {
+            const registration = kit.registration('actions', localId);
+            if (!registration) throw new Error('Expected the Analytics Views hosted-consent registration');
+            target = buildRegistry({
+                contributes: registry({ pluginManifest }),
+                targetRegistrations: [{ pluginId, occurrenceId: '7', registration: { ...activation, value: registration } }],
+                targetActivationFacts: [fact({ pluginId, pluginVersion: pluginManifest.version,
+                    required: [activation], bound: [activation] })],
+            });
+            // Exercise the declared surface after satisfying the independent Person gate.
+            const result = await target.invoke({ pluginId, localId, surface, invocationAuthority: 'present_user', input: {
+                viewRef: { artifactId: 'c0aecc53-6cca-4a2d-b103-f3d0947abedf', revision: { headerVersion: 1, bodyVersion: 1 } },
+                consent: { cloudMayReadSource: true },
+            } });
+            expect(result, result.status === 'executed' ? 'unexpected execution' : result.code)
+                .toMatchObject({ status: 'unavailable', code: 'plugin_action_surface_unavailable' });
+        } finally {
+            target?.dispose();
+            await kit.dispose();
+        }
     });
 
     it('does not execute a plugin-only target Action through direct UI dispatch', async () => {

@@ -127,7 +127,7 @@ export function createAnalyticsViewActions(queryReadAction: PluginContributionRe
             },
         },
         [ANALYTICS_VIEW_ACTION_IDS.hostedConsent]: {
-            ...common, surfaces: ['ui', 'cli', 'plugin'] as const, personOnly: true as const,
+            ...common, surfaces: ['ui'] as const, personOnly: true as const,
             dangerLevel: 'externalSideEffect' as const, title: 'Consent to host analytics view',
             confirmation: { title: 'Let Happier Cloud read this View’s source and any database login you approve?' },
             inputSchema: AnalyticsViewHostedConsentInputV1Schema,
