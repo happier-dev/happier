@@ -343,7 +343,7 @@ export async function readDeploymentReadAuthorizationInTx(tx: Tx, binding: Exter
                 for (const receipt of await tx.deployment.findMany({
                     where: { id: { in: [...ids] } },
                     select: { id: true, environmentId: true, contentArtifactId: true, contentHeaderVersion: true, contentBodyVersion: true },
-                })) servingReceiptsById.set(receipt.id, receipt);
+                })) if (hasDeploymentReceiptContentV1(receipt)) servingReceiptsById.set(receipt.id, receipt);
             }
         }
         const reads = admission.environments.flatMap(demand => {
@@ -541,7 +541,7 @@ export async function readAdmittedProjectReadinessScopeInTx(tx: Tx,
             for (const receiptIds of portableQueryChunks({ values: chunkServingIds, bindingsPerValue: 1 })) {
                 const receipts = await tx.deployment.findMany({ where: { id: { in: [...receiptIds] } },
                     select: { contentArtifactId: true, contentHeaderVersion: true, contentBodyVersion: true } });
-                artifactContents.push(...receipts);
+                artifactContents.push(...receipts.filter(hasDeploymentReceiptContentV1));
             }
         }
     }
