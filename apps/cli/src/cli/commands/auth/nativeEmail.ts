@@ -31,7 +31,7 @@ import { configuration } from '@/configuration';
 import { resolveRecoveryHomeSelection, type RecoveryHomeAddress } from '@/configuration/serverSelection';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
-import { hasStoredSessionCredentialProvenance, readStoredCredentialCustodyForServerId, readStoredCredentials, writeCredentialsDataKey, writeCredentialsLegacy, writeCredentialsTokenOnly } from '@/persistence';
+import { CliReloginRequiredError, hasStoredSessionCredentialProvenance, readStoredCredentialCustodyForServerId, readStoredCredentials, writeCredentialsDataKey, writeCredentialsLegacy, writeCredentialsTokenOnly } from '@/persistence';
 import { admitCliReportedAccountMode, CliAccountModeDowngradeUnverifiedError } from '@/api/client/accountModeAdmission';
 import {
   deriveNativeEmailPasswordKeys,
@@ -980,8 +980,8 @@ async function handleEmailChangeComplete(args: string[], signal?: AbortSignal): 
     if (wantsJson(args)) await printJsonEnvelope({ ok: true, kind, data });
     else await writeJsonStdout(data, { pretty: true });
   } catch (error) {
-    const code = error instanceof NativeEmailCommandError ? error.code : 'authentication_failed';
-    const message = error instanceof NativeEmailCommandError ? error.message : 'Email change failed.';
+    const { code, message } = error instanceof NativeEmailCommandError || error instanceof CliReloginRequiredError
+      ? error : { code: 'authentication_failed', message: 'Email change failed.' };
     if (jsonRequested || wantsJson(args)) await printJsonEnvelope({ ok: false, kind, error: { code, message } });
     else {
       console.error(message);

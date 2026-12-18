@@ -80,6 +80,37 @@ describe('trusted auth api-tokens commands', () => {
     await removeTempDir(home);
   });
 
+  it('reports the stored sign-in recovery before listing API tokens', async () => {
+    const app = fastify();
+    const obsoleteSignIn = `fixture.${Buffer.from(JSON.stringify({
+      sub: 'account-one', tokenEpoch: 0,
+      provenance: { v: 1, kind: 'account', authority: 'present_user' },
+    })).toString('base64url')}.signature`;
+    let requests = 0;
+    app.addHook('onRequest', async () => { requests += 1; });
+    const fetch = vi.fn(async () => new Response(null, { status: 500 }));
+    vi.stubGlobal('fetch', fetch);
+    const prompt = vi.spyOn(await import('@/terminal/prompts/promptConfirmYesNo'), 'promptConfirmYesNo').mockResolvedValue(false);
+    const restore = installAxiosFastifyAdapter({ app, origin: 'http://account.test' });
+    const output = captureConsoleText();
+    try {
+      await writeCredentialsTokenOnly({ token: obsoleteSignIn });
+      await handleAuthCommand(['api-tokens', 'list', '--json']);
+      expect(requests).toBe(0);
+      expect(fetch).not.toHaveBeenCalled();
+      expect(prompt).not.toHaveBeenCalled();
+      expect(JSON.parse(output.text())).toMatchObject({
+        ok: false,
+        kind: 'auth_api_tokens_list',
+        error: { code: 'cli_relogin_required', message: expect.stringContaining('happier auth login') },
+      });
+    } finally {
+      output.restore();
+      restore();
+      await app.close();
+    }
+  });
+
   it.each([
     { authorizeUnattendedTeamAccess: false, json: false },
     { authorizeUnattendedTeamAccess: false, json: true },

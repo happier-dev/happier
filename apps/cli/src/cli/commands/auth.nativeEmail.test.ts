@@ -693,4 +693,35 @@ describe('native email and recovery CLI commands', () => {
       await app.close();
     }
   });
+
+  it('reports the stored sign-in recovery before completing an email change', async () => {
+    const app = fastify();
+    const obsoleteSignIn = `fixture.${Buffer.from(JSON.stringify({
+      sub: 'account-1', tokenEpoch: 0,
+      provenance: { v: 1, kind: 'account', authority: 'present_user' },
+    })).toString('base64url')}.signature`;
+    const verificationToken = 'V'.repeat(43);
+    let changes = 0;
+    app.post('/v1/account/email/change', async () => {
+      changes += 1;
+      return { v: 1, status: 'updated' };
+    });
+    const restore = installNativeAuthTransport(app);
+    const output = captureConsoleText();
+    try {
+      await writeCredentialsTokenOnly({ token: obsoleteSignIn });
+      await handleAuthCommand(['email', 'change-complete', '--verification-token', verificationToken, '--json']);
+      expect(changes).toBe(0);
+      expect(output.text()).not.toContain(verificationToken);
+      expect(JSON.parse(output.text())).toMatchObject({
+        ok: false,
+        kind: 'auth_email_change_complete',
+        error: { code: 'cli_relogin_required', message: expect.stringContaining('happier auth login') },
+      });
+    } finally {
+      output.restore();
+      restore();
+      await app.close();
+    }
+  });
 });

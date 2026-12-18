@@ -534,16 +534,19 @@ export async function handleAuthApiTokens(args: string[], signal?: AbortSignal):
     else if (command === 'list') await printTokenList(openedListedTokens ?? []);
     else await writeJsonStdout(data, { pretty: true });
   } catch (error) {
-    const isAuthErr = !(error instanceof ApiTokenCommandError)
+    const { CliReloginRequiredError } = await import('@/persistence');
+    const commandError = error instanceof ApiTokenCommandError || error instanceof CliReloginRequiredError ? error : null;
+    const isAuthErr = !commandError
       && (await import('@/api/client/httpStatusError')).isAuthenticationError(error);
-    const code = outcomeUnknown ? 'api_token_creation_outcome_unknown' : error instanceof ApiTokenCommandError ? error.code : isAuthErr ? 'not_authenticated' : 'api_token_operation_failed';
+    const code = outcomeUnknown ? 'api_token_creation_outcome_unknown'
+      : commandError?.code ?? (isAuthErr ? 'not_authenticated' : 'api_token_operation_failed');
     const recoveryTokenId = requestedTokenId && (outcomeUnknown || code === 'api_token_response_mismatch')
       ? requestedTokenId
       : undefined;
     const message = outcomeUnknown ? requestedTokenId
       ? 'Creation may have committed. List tokens and revoke the requested token before deliberately creating a replacement.'
       : 'Creation may have committed. The one-time secret cannot be recovered. Review the token list before deliberately creating a replacement.'
-      : error instanceof ApiTokenCommandError ? error.message : 'The API-token operation failed.';
+      : commandError?.message ?? 'The API-token operation failed.';
     const reason = error instanceof ApiTokenCommandError ? error.reason : undefined;
     const failure = { code, message, ...(reason ? { reason } : {}), ...(recoveryTokenId ? { tokenId: recoveryTokenId } : {}) };
     if (wantsJson(args)) await printJsonEnvelope({ ok: false, kind, error: failure });
