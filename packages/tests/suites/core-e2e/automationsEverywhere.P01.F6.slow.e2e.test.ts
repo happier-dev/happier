@@ -1,4 +1,5 @@
-import { access, mkdir, mkdtemp, realpath, writeFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { access, mkdir, mkdtemp, readFile, realpath, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
@@ -10,8 +11,11 @@ import { WorkflowTriggerListResultV1Schema, WorkflowTriggerWriteResultV1Schema }
 import { WorkflowRunGetResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_PROMOTE_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { ScmWorktreesEnrichmentResponseSchema } from '@happier-dev/protocol/scm';
+import { buildWorktreeRelativePath } from '@happier-dev/protocol/scm/worktreeName';
 import { SCM_WORKTREE_REMOVE_AUTHORIZATION_TOKEN, ScmWorktreeCreateResponseSchema } from '@happier-dev/protocol/scm/worktrees';
-import { MachineStorageItemsListResultV1Schema, PileReviewV1Schema, PileApplyResultV1Schema } from '@happier-dev/protocol/storage/storageV1';
+import { MachineStorageItemsListResultV1Schema, PileReviewV1Schema, PileApplyResultV1Schema,
+  TrashRestoreResultV1Schema } from '@happier-dev/protocol/storage/storageV1';
 import { AutomationV3RunListResponseSchema, buildAccountStoredContentCompatibilityHttpHeadersV1,
   CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol';
 import { startTeamSetupFFixture, type TeamSetupFFixture } from '../../src/testkit/teamSetupF';
@@ -23,6 +27,7 @@ import { assertAcceptedTurnStartLifecycle } from '../../src/testkit/automationsE
 import { assertGuardStopLifecycle } from '../../src/testkit/automationsEverywhereGuardStop';
 import { assertCredentialAttentionLifecycle } from '../../src/testkit/automationsEverywhereCredentialAttention';
 import { assertSetupSettlement } from '../../src/testkit/automationsEverywhereSetupSettlement';
+import { createRunDirs } from '../../src/testkit/runDir';
 
 let fixture: TeamSetupFFixture | undefined;
 afterEach(async () => { await fixture?.stop(); fixture = undefined; }, 0);
@@ -268,4 +273,123 @@ it('P01.F6 settled producer fact survives notification fan-out', async () => {
   await assertCredentialAttentionLifecycle(fixture);
   await assertAcceptedTurnStartLifecycle(fixture, actor, machine);
   await assertSetupSettlement(fixture, actor, machine);
+}, 0);
+
+it('Storage reviews squash and rewritten worktrees as Safe and restores the exact retired checkout', async () => {
+  const testDir = createRunDirs({ runLabel: 'core' }).testDir('storage-worktree-patch-id');
+  fixture = await startTeamSetupFFixture({ testDir, dbProvider: 'sqlite', daemonAuthentication: 'existing-terminal' });
+  const actor = await fixture.createAccount('storage-owner');
+  const machine = await fixture.enrollDaemon(actor);
+  await fixture.assertKnownGoodMachineControl(actor, machine);
+  const { execute, executeReviewed } = await actor.actionsFromEnrolledCli(machine);
+  const cwd = await realpath(machine.workspaceDir);
+  const origin = join(testDir, 'origin.git');
+  const git = (path: string, ...args: string[]) => execFileSync('git', args, { cwd: path, encoding: 'utf8' }).trim();
+  const binary = Buffer.from([0, 0xff, 0xa5, 0x0a]);
+  const tracked = 'tracked.bin';
+  async function commitFile(path: string, name: string, contents: string | Buffer) {
+    await writeFile(join(path, name), contents);
+    execGit(path, ['add', '--', name]);
+    execGit(path, ['commit', '-m', name]);
+  }
+
+  // Two commits squash as a pair, and two are replayed onto an advanced main.
+  // The local bare origin makes default-branch discovery real without a forge.
+  await initGitRepo({ repoDir: cwd });
+  execGit(cwd, ['branch', '-M', 'main']);
+  execGit(cwd, ['config', 'commit.gpgsign', 'false']);
+  await commitFile(cwd, '.gitignore', '.dev/\n');
+  await commitFile(cwd, tracked, binary);
+  execGit(testDir, ['init', '--bare', '-b', 'main', origin]);
+  execGit(cwd, ['remote', 'add', 'origin', origin]);
+  const paths = { squash: join(cwd, buildWorktreeRelativePath('squash')),
+    rewritten: join(cwd, buildWorktreeRelativePath('rewritten')),
+    dirty: join(cwd, buildWorktreeRelativePath('dirty')),
+    unmatched: join(cwd, buildWorktreeRelativePath('unmatched')) };
+  for (const [branch, path] of Object.entries(paths)) execGit(cwd, ['worktree', 'add', '-b', branch, path, 'main']);
+  for (const branch of ['squash', 'rewritten'] as const) {
+    for (const part of [1, 2]) await commitFile(paths[branch], `${branch}-${part}`, `${branch} part ${part}\n`);
+  }
+  const edit = Buffer.from([0, 0x19, 0x94, 0xff]);
+  await writeFile(join(paths.dirty, tracked), edit);
+  await commitFile(paths.unmatched, 'unpublished', 'This commit never reaches main.\n');
+  await commitFile(cwd, 'main-only', 'Advance main before integrating both branches.\n');
+  execGit(cwd, ['merge', '--squash', 'squash']);
+  execGit(cwd, ['commit', '-m', 'Land both squash patches in one commit']);
+  execGit(cwd, ['cherry-pick', 'rewritten~2..rewritten']);
+  execGit(cwd, ['push', '-u', 'origin', 'main']);
+  execGit(cwd, ['remote', 'set-head', 'origin', 'main']);
+
+  const snapshot = () => Promise.all(Object.values(paths).map(async path => ({
+    branch: git(path, 'symbolic-ref', 'HEAD'), head: git(path, 'rev-parse', 'HEAD'),
+    status: git(path, 'status', '--porcelain', '--untracked-files=all'),
+    files: await Promise.all(git(path, 'ls-files', '-z').split('\0').filter(Boolean).map(async name => ({
+      name, bytes: await readFile(join(path, name)),
+    }))),
+  })));
+  const original = await snapshot();
+  const opened = await executeReviewed('projects.open', { ...machine.target,
+    source: { kind: 'folder', path: cwd }, materialization: { kind: 'attach' } });
+  if (!opened.ok) throw new Error(`Storage discovery Workspace refused (${opened.errorCode})`);
+  expect(OpenProjectResultV1Schema.parse(opened.result)).toMatchObject({ kind: 'opened', directory: cwd });
+
+  const enriched = await execute('scm.worktrees.enrichment', { cwd, worktreePaths: Object.values(paths) }, {
+    externalActionTarget: { kind: 'machine', machineId: machine.target.machineId,
+      project: { machineId: machine.target.machineId, directory: cwd } },
+  });
+  if (!enriched.ok) throw new Error(`SCM enrichment refused (${enriched.errorCode})`);
+  const patchMerged = { mergeStatus: 'merged_patch_id', mergedByPatchId: true, mergedIntoDefault: true, changeCount: 0 };
+  expect(ScmWorktreesEnrichmentResponseSchema.parse(enriched.result)).toMatchObject({ success: true,
+    worktrees: expect.arrayContaining([
+      expect.objectContaining({ path: paths.squash, ...patchMerged }),
+      expect.objectContaining({ path: paths.rewritten, ...patchMerged }),
+      expect.objectContaining({ path: paths.dirty, mergeStatus: 'merged_ancestry', changeCount: 1 }),
+      expect.objectContaining({ path: paths.unmatched, mergeStatus: 'unmerged', ahead: 1, changeCount: 0 }),
+    ]),
+  });
+
+  const listed = await execute('machines.storage.worktrees.list', machine.target);
+  if (!listed.ok) throw new Error(`Storage worktree list refused (${listed.errorCode})`);
+  const inventory = MachineStorageItemsListResultV1Schema.parse(listed.result).items;
+  const items = Object.values(paths).map(path => {
+    const item = inventory.find(row => row.path === path);
+    if (!item) throw new Error(`Storage inventory omitted ${relative(cwd, path)}`);
+    return item;
+  });
+  const checked = await execute('machines.storage.items.check', { ...machine.target,
+    refs: items.map(({ itemId, path }) => ({ itemId, path })) });
+  if (!checked.ok) throw new Error(`Storage worktree review refused (${checked.errorCode})`);
+  const review = PileReviewV1Schema.parse(checked.result);
+  const reviewed = (path: string) => review.items.find(item => item.ref.path === path);
+  for (const [path, code] of [[paths.dirty, 'changed_files'], [paths.unmatched, 'unpushed_commits']] as const) {
+    expect(inventory.find(item => item.path === path)).toMatchObject({ verdict: 'keep', reason: { code } });
+    const item = reviewed(path);
+    if (item) expect(item).toMatchObject({ verdict: 'keep', reason: { code } });
+    else expect(review.staying.find(item => item.item.path === path)).toMatchObject({ reason: { code } });
+  }
+  for (const path of [paths.squash, paths.rewritten]) {
+    const safe = { verdict: 'safe', reason: { code: 'merged_clean', detail: { mergedByPatchId: true } } };
+    expect({ listed: inventory.find(item => item.path === path), checked: reviewed(path) }, relative(cwd, path))
+      .toMatchObject({ listed: { ...safe, collectable: true }, checked: safe });
+  }
+
+  const candidate = reviewed(paths.squash);
+  if (!candidate) throw new Error('Review omitted the squash-merged checkout');
+  const moveAction = 'machines.storage.trash.move';
+  const moved = await executeReviewed(moveAction, { ...machine.target, items: [{ ref: candidate.ref,
+    expect: candidate.expect, claimedVerdict: candidate.verdict }] }, { presentUserConfirmation: { actionId: moveAction } });
+  if (!moved.ok) throw new Error(`Storage Trash move refused (${moved.errorCode})`);
+  const retired = PileApplyResultV1Schema.parse(moved.result);
+  expect(retired).toMatchObject({ mode: 'trash', outcomes: [{ itemId: candidate.ref.itemId, status: 'moved' }] });
+  expect(retired.trashEntryIds).toHaveLength(1);
+  const [entryId] = retired.trashEntryIds!;
+  const checkoutWhileRetired = await Promise.allSettled([access(paths.squash)]);
+  const undoAction = 'machines.storage.trash.restore';
+  const restored = await executeReviewed(undoAction, { ...machine.target, batchId: retired.batchId, entryIds: [entryId] },
+    { presentUserConfirmation: { actionId: undoAction } });
+  if (!restored.ok) throw new Error(`Storage Undo refused (${restored.errorCode})`);
+  expect(TrashRestoreResultV1Schema.parse(restored.result).outcomes)
+    .toEqual([{ entryId, status: 'restored', path: paths.squash }]);
+  expect(checkoutWhileRetired).toMatchObject([{ status: 'rejected', reason: { code: 'ENOENT' } }]);
+  expect(await snapshot()).toEqual(original);
 }, 0);
