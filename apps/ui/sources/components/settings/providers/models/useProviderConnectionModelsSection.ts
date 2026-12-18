@@ -170,6 +170,8 @@ export function useProviderConnectionModelsSection(input: Readonly<{
                 ...(model.descriptor?.capabilities ? { capabilities: model.descriptor.capabilities } : {}),
                 ...(model.descriptor?.modelOptions ? { modelOptions: model.descriptor.modelOptions } : {}),
                 ...(model.descriptor?.apiCapabilities ? { apiCapabilities: model.descriptor.apiCapabilities } : {}),
+                ...(model.descriptor?.maxOutputTokens === undefined ? {} : { maxOutputTokens: model.descriptor.maxOutputTokens }),
+                ...(model.descriptor?.requestProtocols ? { requestProtocols: model.descriptor.requestProtocols } : {}),
             },
             sources: {
                 manual: model.source === 'manual',

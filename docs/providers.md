@@ -599,7 +599,12 @@ tool capability. Other Agent/model combinations remain unmeasured, and the
 unknown capability facts keep consent experimental. The catalog reads all pages
 of `/client/v4/accounts/<account>/ai/catalog/models` using the connection's bound
 Workers AI bearer. It exposes text-generation models and keeps manual IDs
-available for aliases and routes. The shared Provider probe derives the catalog
+available for aliases and routes. The model descriptor retains the catalog’s
+`max_output_tokens` and recognized `request_formats` as `maxOutputTokens` and
+`requestProtocols`. The connection's **Models** rows show those reported
+formats. A row without an editable allowance also shows the regular reply
+ceiling when the catalog supplies it. Endpoint templates still own the Account
+and native URL, credential and protocol contracts. [Cloudflare catalog record](https://raw.githubusercontent.com/cloudflare/cloudflare-docs/production/src/content/catalog-models/openai-gpt-4.1.json) The shared Provider probe derives the catalog
 path from the admitted account URL and authorizes each page on that same URL.
 The [account REST contract](https://developers.cloudflare.com/ai-gateway/usage/rest-api/)
 bills third-party inference through Unified Billing; it does not promise the

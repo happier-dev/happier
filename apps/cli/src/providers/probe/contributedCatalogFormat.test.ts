@@ -114,19 +114,23 @@ describe('externally contributed Provider catalog format', () => {
           ] })) };
       },
     });
-    const { catalog } = await client.getCatalog({
-      endpointUrl: endpoint.baseUrl, path: probe.path, parser: probe.parser, publicHeaders: {},
-      credentialPolicy: 'required', authorizeDestination: async () => {},
-      resolveCredential: async () => ({
-        credential: { kind: 'httpHeader', name: 'authorization', value: `Bearer ${token}` },
-        containsSensitiveValue: value => value.includes(token), close: () => {},
-      }),
-    });
-    expect(destinations).toEqual([{ url: 'https://openrouter.ai/api/v1/models/user', authorization: `Bearer ${token}` }]);
-    expect(catalog.models).toEqual([
-      { id: 'openrouter/auto' }, { id: 'vendor/approved-model', contextWindowTokens: 128_000 },
-      { id: '@preset/review-fixture', name: 'Review fixture', contextWindowTokens: 128_000 },
-    ]);
+    const plugin = await createPluginTestkit({ manifest: openrouterManifest, module: { activate: activateOpenRouter } });
+    try {
+      const { catalog } = await client.getCatalog({
+        endpointUrl: endpoint.baseUrl, path: probe.path, parser: probe.parser, publicHeaders: {},
+        contributedCatalogParsers: plugin.registration('providers', provider.id)?.catalogParsers,
+        credentialPolicy: 'required', authorizeDestination: async () => {},
+        resolveCredential: async () => ({
+          credential: { kind: 'httpHeader', name: 'authorization', value: `Bearer ${token}` },
+          containsSensitiveValue: value => value.includes(token), close: () => {},
+        }),
+      });
+      expect(destinations).toEqual([{ url: 'https://openrouter.ai/api/v1/models/user', authorization: `Bearer ${token}` }]);
+      expect(catalog.models).toEqual([
+        { id: 'openrouter/auto' }, { id: 'vendor/approved-model', contextWindowTokens: 128_000 },
+        { id: '@preset/review-fixture', name: 'Review fixture', contextWindowTokens: 128_000 },
+      ]);
+    } finally { await plugin.dispose(); }
   });
 
   it.each(['empty', 'populated', 'denied'] as const)('refreshes OpenRouter models and the %s saved preset listing with the connection key', async mode => {
@@ -428,9 +432,11 @@ describe('externally contributed Provider catalog format', () => {
           requests.push(url.pathname + url.search);
           const page = Number(url.searchParams.get('page'));
           const result = page === 1
-            ? [{ model_id: 'openai/gpt-5.5', name: 'GPT-5.5', task: 'Text Generation', context_length: 1_000_000 },
+            ? [{ model_id: 'openai/gpt-4.1', name: 'GPT-4.1', task: 'Text Generation', context_length: 1_047_576,
+                max_output_tokens: 32_768, request_formats: ['responses', 'chat-completions', 'model-specific-future-format', 'responses', null] },
               { model_id: 'example/embed', name: 'Embed', task: 'Text Embeddings' }]
-            : [{ model_id: '@cf/example/text', name: 'Text', task: 'Text Generation', context_length: null }];
+            : [{ model_id: '@cf/example/text', name: 'Text', task: 'Text Generation', context_length: null,
+              max_output_tokens: '32768', request_formats: { responses: true } }];
           return { status: 200, headers: { 'content-type': 'application/json' }, body: Buffer.from(JSON.stringify({
             success: true, result, result_info: { page, count: result.length, total_count: 3, per_page: 100 },
           })) };
@@ -444,7 +450,8 @@ describe('externally contributed Provider catalog format', () => {
         '/client/v4/accounts/sample/ai/catalog/models?page=2&per_page=100',
       ]);
       expect(catalog.models).toEqual([
-        { id: 'openai/gpt-5.5', name: 'GPT-5.5', contextWindowTokens: 1_000_000 },
+        { id: 'openai/gpt-4.1', name: 'GPT-4.1', contextWindowTokens: 1_047_576,
+          maxOutputTokens: 32_768, requestProtocols: ['openai-responses', 'openai-chat'] },
         { id: '@cf/example/text', name: 'Text' },
       ]);
     } finally { await plugin.dispose(); }

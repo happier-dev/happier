@@ -49,7 +49,7 @@ import { presentProviderError } from '../../../../ui/sources/providers/connectio
 import { createAccountProviderActionExecuteV1 } from '@happier-dev/protocol/providers/connections/accountProviderActionV1';
 import { parseProviderActionRequestV1 } from '@happier-dev/protocol/providers/providerActionsV1';
 import { composeProviderSettingsV1, DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
-import { DaemonProviderProbeResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
+import { DaemonProviderModelsResponseV1Schema, DaemonProviderProbeResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
 import { loadInstalledPlugins } from '@/plugins/discovery/load/installed';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
@@ -63,6 +63,8 @@ import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { configuration } from '@/configuration';
 import { parseOllamaListTable, parseOllamaTags } from '../../../../../packages/plugins/ollama/src/provider/contribution';
 import { parseLmStudioModels } from '../../../../../packages/plugins/lmstudio/src/provider/contribution';
+import { parseDeepSeekModels } from '../../../../../packages/plugins/deepseek/src/provider/models';
+import { parseCloudflareAccountCatalog } from '../../../../../packages/plugins/cloudflare-ai-gateway/src/provider/catalog';
 
 const temporaryPaths: string[] = [];
 afterEach(async () => {
@@ -1532,6 +1534,65 @@ describe('runtime provider services', () => {
     releaseDemandRefresh();
     await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(2));
     await confirmation;
+  });
+
+  it.each([
+    {
+      name: 'DeepSeek', parserId: 'deepseek-models', parser: parseDeepSeekModels,
+      modelId: 'deepseek-flash', staticModelName: 'DeepSeek V4.1 Flash', source: 'static',
+      reported: { object: 'list', data: [{ id: 'deepseek-flash', object: 'model', max_output_tokens: 393216,
+        api_capabilities: { anthropic_messages: { system_prompt_update: 'in-history', tool_update: 'addition-only' } } }] },
+      missing: { object: 'list', data: [{ id: 'deepseek-flash', object: 'model' }] },
+      expected: { maxOutputTokens: 393216,
+        apiCapabilities: { anthropic: { systemPromptUpdate: 'in-history', toolUpdate: 'addition-only' } } },
+      optionalFields: ['maxOutputTokens', 'apiCapabilities'],
+    },
+    {
+      name: 'Cloudflare', parserId: 'cloudflare-ai-catalog', parser: parseCloudflareAccountCatalog,
+      modelId: 'openai/gpt-4.1', staticModelName: undefined, source: 'probe',
+      reported: { success: true, result: [{ model_id: 'openai/gpt-4.1', name: 'GPT-4.1', task: 'Text Generation',
+        max_output_tokens: 32768, request_formats: ['responses', 'chat-completions'] }],
+        result_info: { page: 1, total_count: 1 } },
+      missing: { success: true, result: [{ model_id: 'openai/gpt-4.1', name: 'GPT-4.1', task: 'Text Generation' }],
+        result_info: { page: 1, total_count: 1 } },
+      expected: { maxOutputTokens: 32768, requestProtocols: ['openai-responses', 'openai-chat'] },
+      optionalFields: ['maxOutputTokens', 'requestProtocols'],
+    },
+  ])('publishes the observed $name facts and their absence in the daemon Models response', async (fixture) => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-provider-model-facts-'));
+    temporaryPaths.push(happyHomeDir);
+    const modelDeclaration = fixture.staticModelName
+      ? { source: 'static+probe', staticModels: [{ id: fixture.modelId, name: fixture.staticModelName }] }
+      : { source: 'probe' };
+    const catalogDefinition = ProviderContributionV1Schema.parse({ ...definition, catalog: {
+      ...modelDeclaration, manualModelPolicy: 'allowed',
+      probes: [{ endpointTemplateId: 'chat', path: '/models', parser: fixture.parserId }],
+    } });
+    const modelRegistry = { providersByContributionKey: new Map([[contributionKey, { ...contribution, definition: catalogDefinition }]]) };
+    const snapshot = providerSnapshot(grantedSettings(modelRegistry));
+    const resolveAddresses = async () => ['1.1.1.1'];
+    let response: unknown = fixture.reported;
+    const services = createRuntimeProviderServices({
+      machineId: 'machine-a', happyHomeDir, registry: modelRegistry, resolveAddresses,
+      getAccountSettingsSnapshot: () => snapshot, featureGate: { isEnabled: () => true },
+      resolveContributedCatalogParsers: async () => ({ pluginId: contribution.pluginId,
+        parsersByFormat: { [fixture.parserId]: fixture.parser } }),
+      client: createProviderProbeHttpClient({ resolveAddresses, transport: async () => ({
+        status: 200, headers: { 'content-type': 'application/json' }, body: Buffer.from(JSON.stringify(response)),
+      }) }),
+    });
+    const identity = { connectionId, machineId: 'machine-a' };
+    const readModel = async () => {
+      const result = DaemonProviderModelsResponseV1Schema.parse(await services.models(identity, undefined, { forceRefresh: true }));
+      if (result.status !== 'success') throw new Error(JSON.stringify(result));
+      return result.models.find(model => model.id === fixture.modelId);
+    };
+    expect(await readModel()).toMatchObject({ source: fixture.source, descriptor: fixture.expected });
+
+    response = fixture.missing;
+    const refreshed = await readModel();
+    expect(refreshed).toMatchObject({ source: fixture.source, descriptor: { id: fixture.modelId } });
+    for (const field of fixture.optionalFields) expect(refreshed?.descriptor).not.toHaveProperty(field);
   });
 
   it('owns identity-only probe and canonical merged model handlers', async () => {

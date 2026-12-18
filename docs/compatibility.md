@@ -14911,6 +14911,12 @@ on intermediate 0.3 states, this direct cut has no dual read, migration or
 backfill for the earlier development shapes. Re-select an affected development
 model source if its old selection no longer resolves.
 
+Unreleased 0.3 Provider model descriptors can carry optional `requestProtocols`
+from the Cloudflare catalog. Endpoint admission continues to use the selected
+connection's deployed endpoint. Existing rows omit the list. Match the catalog
+producer and the strict Protocol, SDK, CLI and UI readers when loading a row or
+retained Session binding that carries the new field.
+
 Unreleased 0.3 Provider model descriptors can carry DeepSeek's optional response
 limit (`maxOutputTokens`) and Anthropic Messages update capabilities
 (`apiCapabilities`). These are catalog observations. Existing rows omit them.

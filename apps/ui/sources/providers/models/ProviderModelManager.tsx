@@ -36,7 +36,7 @@ import { providerModelConnectionTitle } from './providerModelConnectionTitle';
 
 type ProviderModelManagerRow = Readonly<{
     ref: Pick<DaemonProviderModelProjectionRowV1['ref'], 'modelId'>;
-    descriptor: Pick<DaemonProviderModelProjectionRowV1['descriptor'], 'id' | 'name' | 'description' | 'contextWindowTokens' | 'capabilities' | 'modelOptions' | 'apiCapabilities'>;
+    descriptor: Pick<DaemonProviderModelProjectionRowV1['descriptor'], 'id' | 'name' | 'description' | 'contextWindowTokens' | 'capabilities' | 'modelOptions' | 'apiCapabilities' | 'maxOutputTokens' | 'requestProtocols'>;
     sources: DaemonProviderModelProjectionRowV1['sources'];
     compatibility?: DaemonProviderModelProjectionRowV1['compatibility'];
     endpointHealth?: DaemonProviderModelProjectionRowV1['endpointHealth'];
@@ -490,12 +490,17 @@ export function buildProviderModelManagerSections(input: Readonly<{
                     providerConnectionId: connectionId, modelId: row.ref.modelId,
                 }
                 : { scope: 'allAgents', providerConnectionId: connectionId, modelId: row.ref.modelId };
+            const canEditGeneration = !input.readOnly && (row.sources.manual || row.sources.static)
+                && input.onEditGenerationSettings !== undefined;
             const presentation = presentProviderModelRow({
                 modelId: row.ref.modelId,
                 name: row.descriptor.name,
                 description: row.descriptor.description,
                 reasoningEffortLevels: reasoningEffortLevelsLabel(row.descriptor),
                 reportedMessagesUpdates: input.scope.kind === 'connection' ? row.descriptor.apiCapabilities?.anthropic : undefined,
+                reportedRequestProtocols: input.scope.kind === 'connection' ? row.descriptor.requestProtocols : undefined,
+                reportedOutputTokens: input.scope.kind === 'connection' && !canEditGeneration
+                    ? row.descriptor.maxOutputTokens : undefined,
                 // A connection's own list already names it; only the agent-wide list needs it per row,
                 // and a list grouped by source says it once, in the source's header.
                 contextLabel: input.scope.kind === 'agent' && !grouping ? providerModelConnectionTitle(group) : undefined,
@@ -586,7 +591,7 @@ export function buildProviderModelManagerSections(input: Readonly<{
                         onEditEffort={!input.readOnly && row.sources.manual && input.onEditManualModel
                             ? () => input.onEditManualModel?.(group.connectionId, row.ref.modelId)
                             : undefined}
-                        onEditGeneration={!input.readOnly && (row.sources.manual || row.sources.static) && input.onEditGenerationSettings
+                        onEditGeneration={canEditGeneration
                             ? () => input.onEditGenerationSettings?.(group.connectionId, row.ref.modelId)
                             : undefined}
                     />

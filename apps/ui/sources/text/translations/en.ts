@@ -7728,6 +7728,7 @@ const enSettingsProviders = {
     outputAllowanceSaved: ({ tokens }: { tokens: string }) => `Saved: ${tokens} tokens per reply.`,
     outputAllowanceUnsetForEditor: 'Not set. AI suggestions in the editor skip this model until it has one.',
     outputAllowanceReported: ({ tokens }: { tokens: string }) => `Provider reports up to ${tokens} tokens per reply.`,
+    reportedRequestFormats: ({ formats }: { formats: string }) => `Provider reports ${formats}`,
     reportedMessagesUpdates: ({ protocol, systemInHistory, toolAddition }: { protocol: string; systemInHistory: boolean; toolAddition: boolean }) => `${protocol} · ${systemInHistory ? 'System instructions can be added later' : 'System instructions at the start only'} · ${toolAddition ? 'Tools can be added later' : 'Tools at the start only'}`,
     outputAllowanceClear: 'Clear',
     outputAllowanceInvalid: 'Enter a whole number of tokens above zero.',

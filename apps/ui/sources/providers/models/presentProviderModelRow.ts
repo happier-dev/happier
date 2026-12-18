@@ -7,6 +7,7 @@ import type {
 import { t, type TranslationKeyNoParams } from '@/text';
 import { presentProviderError } from '@/providers/connection/errorPresentation';
 import { endpointProtocolLabel } from '@/providers/connection/endpointProtocolLabel';
+import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 export type ProviderModelRowPrimaryStatusKind =
     | 'authorization'
@@ -82,6 +83,8 @@ export function presentProviderModelRow(input: Readonly<{
     /** The reasoning-effort tiers the model declares, already named ("Low, High"). */
     reasoningEffortLevels?: string;
     reportedMessagesUpdates?: NonNullable<DaemonProviderModelProjectionRowV1['descriptor']['apiCapabilities']>['anthropic'];
+    reportedRequestProtocols?: DaemonProviderModelProjectionRowV1['descriptor']['requestProtocols'];
+    reportedOutputTokens?: number;
     contextLabel?: string;
     authorization?: ProviderModelProjectionAuthorization;
     compatibility?: ProviderModelProjectionCompatibility;
@@ -154,6 +157,16 @@ export function presentProviderModelRow(input: Readonly<{
         pushDetail(input.contextLabel);
         if (!input.compactPicker && label !== input.modelId) pushDetail(input.modelId);
         pushDetail(input.description);
+        if (input.reportedRequestProtocols?.length) {
+            pushDetail(t('settingsProviders.models.reportedRequestFormats', {
+                formats: input.reportedRequestProtocols.map(endpointProtocolLabel).join(', '),
+            }));
+        }
+        if (input.reportedOutputTokens !== undefined) {
+            pushDetail(t('settingsProviders.models.outputAllowanceReported', {
+                tokens: formatWithCachedNumberFormatter(input.reportedOutputTokens),
+            }));
+        }
         if (input.reportedMessagesUpdates) {
             pushDetail(t('settingsProviders.models.reportedMessagesUpdates', {
                 protocol: endpointProtocolLabel('anthropic'),

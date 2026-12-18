@@ -2,6 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createProviderErrorV1} from '@happier-dev/protocol/providers/errors';
+import { parseCloudflareAccountCatalog } from '../../../../../../../packages/plugins/cloudflare-ai-gateway/src/provider/catalog';
 import { mergeProviderCatalogV1 } from '@happier-dev/protocol/providers';
 import { projectProviderModelGenerationSettings } from '@happier-dev/protocol/models/descriptor';
 import { DEEPSEEK_PROVIDER_CONTRIBUTION } from '../../../../../../../packages/plugins/deepseek/src/provider/contribution';
@@ -821,6 +822,46 @@ describe('ProviderConnectionModelsSection', () => {
         await act(async () => { await vi.waitFor(() => expect(sectionState(screen).modelCount).toBe(3)); });
         expect(sectionState(screen).catalogCount).toEqual({ shown: 2, total: 3 });
         expect(screen.getTextContent()).toContain('settingsProvidersCollection.modelsShown(shown=2,total=3)');
+    });
+
+    it.each([
+        { maxOutputTokens: 32768, formats: ['responses', 'chat-completions'], reported: true },
+        { maxOutputTokens: null, formats: ['future-format'], reported: false },
+    ])('shows vendor request formats only when reported in a Cloudflare model row ($reported)', async ({ maxOutputTokens, formats, reported }) => {
+        const observation = parseCloudflareAccountCatalog({
+            success: true,
+            result: [{
+                model_id: 'openai/gpt-4.1', name: 'GPT-4.1', task: 'Text Generation',
+                context_length: 1047576, max_output_tokens: maxOutputTokens, request_formats: formats,
+            }],
+            result_info: { page: 1, count: 1, total_count: 1, per_page: 100 },
+        });
+        const { rows } = mergeProviderCatalogV1({
+            staticModels: [], manualModels: [],
+            probeState: { snapshot: { models: [...observation.models], observedAt: 20, stale: false }, staleProbeModels: [] },
+        });
+        state.models = rows.map(({ descriptor }) => DaemonProviderModelRowV1Schema.parse({
+            id: descriptor.id,
+            name: descriptor.name,
+            descriptor: projectProviderModelGenerationSettings(descriptor, undefined),
+            source: 'probe',
+            stale: false,
+            loadState: 'unknown',
+            visibility: 'visible',
+        }));
+        const screen = await renderScreen(<ModelsSectionHost connectionId="pc_a" />);
+        await act(async () => { await vi.waitFor(() => expect(renderedModelRowCount(screen)).toBe(1)); });
+        const text = screen.getTextContent();
+        expect(text).toContain('GPT-4.1');
+        if (reported) {
+            expect.soft(text).toContain('settingsProviders.models.reportedRequestFormats');
+            expect.soft(text).toContain('settingsProviders.authoring.protocol.openai-responses.title');
+            expect.soft(text).toContain('settingsProviders.authoring.protocol.openai-chat.title');
+            expect.soft(text).toContain('32,768');
+        } else {
+            expect(text).not.toContain('settingsProviders.models.reportedRequestFormats');
+            expect(text).not.toContain('settingsProviders.models.outputAllowanceReported');
+        }
     });
 
     it('names a model\'s declared levels on its row', async () => {

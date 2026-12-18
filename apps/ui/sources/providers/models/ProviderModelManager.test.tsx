@@ -143,6 +143,18 @@ describe('ProviderModelManager', () => {
         expect(sections[0]?.options.map(option => option.label)).toEqual(['Catalog model']);
     });
 
+    it('shows the reported ceiling on a static connection row in read-only mode', () => {
+        const projected = group(2);
+        const staticRow = projected.rows[1]!;
+        const [section] = buildProviderModelManagerSections({
+            scope: { kind: 'connection', connectionId: projected.connectionId },
+            nativeModels: [], showHidden: false, readOnly: true, onSetVisibility: () => {},
+            onEditGenerationSettings: () => {},
+            groups: [{ ...projected, rows: [{ ...staticRow, descriptor: { ...staticRow.descriptor, maxOutputTokens: 32768 } }] }],
+        });
+        expect(section?.options[0]?.subtitle).toContain('32,768');
+    });
+
     it('does not repeat the connection on every row of that connection\'s own list', () => {
         const [available] = buildProviderModelManagerSections({
             scope: { kind: 'connection', connectionId: 'pc_a' },

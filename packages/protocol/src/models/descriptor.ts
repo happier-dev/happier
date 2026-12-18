@@ -1,7 +1,7 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
-import { CapabilitySupportSchema } from '../providers/capabilities/v1.js';
+import { CapabilitySupportSchema, ProviderWireProtocolSchema, type ProviderWireProtocol } from '../providers/capabilities/v1.js';
 import { NonBlankOpaqueIdentifierSchema } from '../strings/opaqueIdentifier.js';
 import { ProviderModelIdSchema } from '../providers/ids.js';
 
@@ -117,6 +117,8 @@ export type ProviderModelDescriptorV1 = Readonly<{
   inlineCompletion?: ProviderModelInlineCompletionV1;
   nextEdit?: ProviderModelNextEditV1;
   extendedContextModelId?: string;
+  /** Request formats advertised by the model's catalog source. */
+  requestProtocols?: readonly ProviderWireProtocol[];
   modelOptions?: readonly AgentModelOption[];
   capabilities?: Readonly<{
     imageInput?: z.infer<typeof CapabilitySupportSchema>;
@@ -142,6 +144,7 @@ export const ProviderModelSourceDescriptorV1Schema = z.strictObject({
   inlineCompletion: z.optional(ProviderModelInlineCompletionV1Schema),
   nextEdit: z.optional(ProviderModelNextEditV1Schema),
   extendedContextModelId: z.optional(ProviderModelIdSchema),
+  requestProtocols: z.optional(z.array(ProviderWireProtocolSchema)),
   modelOptions: z.optional(z.array(AgentModelOptionSchema)),
   capabilities: z.optional(z.strictObject({
     imageInput: z.optional(CapabilitySupportSchema),
