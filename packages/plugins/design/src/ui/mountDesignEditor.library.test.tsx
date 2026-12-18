@@ -399,20 +399,26 @@ describe('Studio component library', () => {
       artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 2 },
       frameRevision: 2, insertedRootIds: [nodeId], inverse: [{ op: 'delete', nodeId }],
     }));
+    const catalog = Promise.withResolvers<{ items: typeof systems; nextCursor: null }>();
+    const readProjectLibrary = vi.fn(async () => 'acme');
     const { host } = await mount(work, async (id, value) => {
       if (id === 'discussion.list') return emptyDiscussions;
-      if (id === 'artifact.list') return { items: systems, nextCursor: null };
+      if (id === 'artifact.list') return catalog.promise;
       if (id === DESIGN_BLOCK_ACTION_IDS.list) return { revision, blocks: [{ id: 'cta', title: 'Hero CTA', revision: 3, category: 'Marketing' }] };
       if (id === DESIGN_BLOCK_ACTION_IDS.insert) return insert(value);
       throw new Error(id);
     }, {
-      readProjectLibrary: async () => 'acme',
+      readProjectLibrary,
       reopen: async () => ({
         artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 2 }, title: 'Pricing', work: placedWork,
       }),
     });
     const panel = await openInsertPanel(host, 'components');
-    expect([...panel.querySelectorAll('[role=radio]')].map(item => item.textContent)).toEqual(['Acme', 'Personal library']);
+    const projectReadsBeforeCatalog = readProjectLibrary.mock.calls.length;
+    await act(async () => catalog.resolve({ items: systems, nextCursor: null }));
+    expect(projectReadsBeforeCatalog).toBe(1);
+    expect([...panel.querySelectorAll('[role="radiogroup"][aria-label="Library"] [role="radio"]')]
+      .map(item => item.textContent)).toEqual(['Acme', 'Personal library']);
     expect(panel.querySelector('section[aria-label=Marketing]')?.textContent).toContain('Hero CTA');
     await act(async () => insertChoice(panel, 'Hero CTA').click());
     expect(insert).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({

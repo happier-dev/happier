@@ -1481,7 +1481,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
 
   /** Every page of readable Systems, ordered with the attached Project and personal library first. */
-  async function libraryCatalog(signal: AbortSignal) {
+  async function listLibrarySystems(signal: AbortSignal) {
     const rows: DesignCatalogRow[] = [];
     let cursor: string | undefined;
     do {
@@ -1490,7 +1490,14 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       rows.push(...page.rows);
       cursor = page.cursor;
     } while (cursor);
-    const projectSystemId = await input.readProjectLibrary?.(signal);
+    return rows;
+  }
+
+  async function libraryCatalog(signal: AbortSignal) {
+    const [rows, projectSystemId] = await Promise.all([
+      listLibrarySystems(signal),
+      input.readProjectLibrary?.(signal),
+    ]);
     const attached = rows.find(row => row.id === projectSystemId);
     const personal = rows.find(row => row.personalLibrary);
     const toEntry = (row: DesignCatalogRow) => ({
