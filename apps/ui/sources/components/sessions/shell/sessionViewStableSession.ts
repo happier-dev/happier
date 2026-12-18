@@ -4,7 +4,7 @@ import type { Session } from '@/sync/domains/state/storageTypes';
 import { useStorage } from '@/sync/domains/state/storage';
 import { buildSessionMetadataStabilitySignatureValue } from '@/sync/domains/session/metadata/sessionMetadataStability';
 import { resolveServerIdForSessionIdFromLocalState } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerIdForSessionIdFromLocalCache';
-import { areServerProfileIdentifiersEquivalent, getActiveServerId, listServerProfiles, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { areServerProfileIdentifiersEquivalent, getActiveServerId } from '@/sync/domains/server/serverProfiles';
 import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
 import type { StorageState } from '@/sync/store/types';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
@@ -361,24 +361,10 @@ const EMPTY_SCOPED_KEYS: readonly string[] = Object.freeze([]);
 export function useSessionOwnedByViewer(sessionId: string | null, serverId: string | null | undefined): boolean {
     const scope = React.useMemo(() => {
         if (sessionId === null) return { sessions: EMPTY_SCOPED_KEYS, sessionListRowsByServerId: EMPTY_SCOPED_KEYS };
-        const homeKeys = new Set<string>();
-        if (serverId) {
-            homeKeys.add(serverId);
-            const canonical = resolveServerProfileScopeIdForIdentifier(serverId);
-            if (canonical) homeKeys.add(canonical);
-            for (const profile of listServerProfiles()) {
-                if (areServerProfileIdentifiersEquivalent(profile.id, serverId)) {
-                    homeKeys.add(profile.id);
-                    if (profile.serverIdentityId) homeKeys.add(profile.serverIdentityId);
-                    for (const legacyId of profile.legacyServerIds ?? []) {
-                        if (legacyId) homeKeys.add(legacyId);
-                    }
-                }
-            }
-        }
+        const homeKeys = resolveSessionListHomeSubscriptionKeys(serverId);
         return {
             sessions: [normalizeSessionId(sessionId)],
-            ...(homeKeys.size > 0 ? { sessionListRowsByServerId: [...homeKeys] } : {}),
+            ...(homeKeys.length > 0 ? { sessionListRowsByServerId: homeKeys } : {}),
         };
     }, [sessionId, serverId]);
     return useStorage(state => sessionId !== null

@@ -264,6 +264,11 @@ describe('Board shared Run filter membership', () => {
         expect(hook.getCurrent()[0]).toMatchObject({ key, ref, availability: 'content_unavailable', unavailableReason: t('boards.card.readFailed') });
         act(() => { storage.getState().applyServerScopedSessionListRows(canonical, [changed], { source: 'rowOnly', mode: 'append' }); });
         expect(hook.getCurrent()[0]).toMatchObject({ key, ref, availability: 'ready', title: 'Updated legacy pick' });
+
+        act(() => storage.setState({ sessionListRowsByServerId: { [legacy.id]: { [row.id]: changed } } }));
+        const aliasUpdate = { ...changed, metadata: { ...changed.metadata, name: 'Updated through retained Home alias' } };
+        act(() => storage.setState({ sessionListRowsByServerId: { [legacy.id]: { [row.id]: aliasUpdate } } }));
+        expect(hook.getCurrent()[0]).toMatchObject({ key, ref, availability: 'ready', title: 'Updated through retained Home alias' });
         expect(membership.members[0]).toMatchObject({ key, ref });
     });
     it('reads a task-linked Session through its canonical Home when the source retains a profile alias', async () => {

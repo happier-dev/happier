@@ -14,8 +14,7 @@ import { WidgetFrame } from '@/components/widgets/frame/WidgetFrame';
 import { Typography } from '@/constants/Typography';
 import { shadowLevelStyle } from '@/shadowElevation';
 import { useStorage } from '@/sync/domains/state/storage';
-import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
-import { areServerProfileIdentifiersEquivalent, listServerProfiles, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { readSessionListRowForServerId, resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { normalizeSessionAddress, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
 import { getSessionName, getSessionWorkContext } from '@/utils/sessions/sessionUtils';
@@ -63,20 +62,8 @@ const NO_SESSION_ADDRESSES: readonly SessionAddress[] = Object.freeze([]);
 const EMPTY_STORAGE_SCOPE = Object.freeze({});
 
 function buildServerSessionListScope(serverId: string) {
-    if (!serverId) return EMPTY_STORAGE_SCOPE;
-    const keys = new Set<string>([serverId]);
-    const canonical = resolveServerProfileScopeIdForIdentifier(serverId);
-    if (canonical) keys.add(canonical);
-    for (const profile of listServerProfiles()) {
-        if (areServerProfileIdentifiersEquivalent(profile.id, serverId)) {
-            keys.add(profile.id);
-            if (profile.serverIdentityId) keys.add(profile.serverIdentityId);
-            for (const legacyId of profile.legacyServerIds ?? []) {
-                if (legacyId) keys.add(legacyId);
-            }
-        }
-    }
-    return { sessionListRowsByServerId: [...keys] };
+    const keys = resolveSessionListHomeSubscriptionKeys(serverId);
+    return keys.length > 0 ? { sessionListRowsByServerId: keys } : EMPTY_STORAGE_SCOPE;
 }
 
 /** The session's context line, read from its own row by this card only. */

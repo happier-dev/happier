@@ -1,4 +1,3 @@
-import { areServerProfileIdentifiersEquivalent, listServerProfiles, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import * as React from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { compareTranscriptMessagesOldestFirst } from '@happier-dev/session-core/messages';
@@ -6,7 +5,7 @@ import { compareTranscriptMessagesOldestFirst } from '@happier-dev/session-core/
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { getStorage, useStorage, useSetting } from '@/sync/domains/state/storage';
 import { readExternalSessionLink } from '@/sync/domains/session/external/readExternalSessionLink';
-import { resolveSessionListHomeKey } from '@/sync/domains/session/listing/sessionListRowStateLookup';
+import { resolveSessionListHomeKey, resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
@@ -141,19 +140,7 @@ function TranscriptNicknameProjection({ source, navigate, children }: Readonly<{
     const currentId = sessionKey(source.sessionId);
     const relationScope = React.useMemo(() => {
         if (!navigate || !serverId) return { sessionRelationsByServerId: NO_SCOPED_SESSION_IDS };
-        const keys = new Set<string>([serverId]);
-        const canonical = resolveServerProfileScopeIdForIdentifier(serverId);
-        if (canonical) keys.add(canonical);
-        for (const profile of listServerProfiles()) {
-            if (areServerProfileIdentifiersEquivalent(profile.id, serverId)) {
-                keys.add(profile.id);
-                if (profile.serverIdentityId) keys.add(profile.serverIdentityId);
-                for (const legacyId of profile.legacyServerIds ?? []) {
-                    if (legacyId) keys.add(legacyId);
-                }
-            }
-        }
-        return { sessionRelationsByServerId: [...keys] };
+        return { sessionRelationsByServerId: resolveSessionListHomeSubscriptionKeys(serverId) };
     }, [navigate, serverId]);
     const relations = useStorage(state => {
         const home = navigate ? resolveSessionListHomeKey(state.sessionRelationsByServerId, serverId) : null;

@@ -1,4 +1,3 @@
-import { areServerProfileIdentifiersEquivalent, listServerProfiles, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import * as React from 'react';
 import { sessionAddressKey, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { useServerCredentialAccountScopeDisplayBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
@@ -9,7 +8,7 @@ import { SessionAccessEditor } from './SessionAccessEditor';
 import { UnboundSessionHomeScopeCard } from './UnboundSessionHomeScopeCard';
 import { useLiveSessionAccessEditorController } from './useLiveSessionAccessEditorController';
 import { useStorage } from '@/sync/domains/state/storage';
-import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
+import { readSessionListRowForServerId, resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { readSessionMetadataLayoutVersion } from '@/sync/engine/sessions/parsePlainSessionPayload';
 import type { SessionAccessEditorPresentation } from './sessionAccessEditorTypes';
 import { useSessionViewShellSession } from '@/components/sessions/shell/sessionViewStableSession';
@@ -17,22 +16,9 @@ import { useSessionViewShellSession } from '@/components/sessions/shell/sessionV
 function ScopedEditor(props: Readonly<{scope:ServerAccountScope;sessionId:string;presentation:SessionAccessEditorPresentation;onRequestClose?:()=>void;onOpenFullSurface?:(handoff:SessionCollaborationHandoff)=>void;testID?:string}>) {
     // The composer host holds no exact snapshot; the canonical Home-scoped row is
     // its projection of this Session. A missing row leaves the layout unknown.
-    const rowScope = React.useMemo(() => {
-        const serverId = props.scope.serverId;
-        const keys = new Set<string>([serverId]);
-        const canonical = resolveServerProfileScopeIdForIdentifier(serverId);
-        if (canonical) keys.add(canonical);
-        for (const profile of listServerProfiles()) {
-            if (areServerProfileIdentifiersEquivalent(profile.id, serverId)) {
-                keys.add(profile.id);
-                if (profile.serverIdentityId) keys.add(profile.serverIdentityId);
-                for (const legacyId of profile.legacyServerIds ?? []) {
-                    if (legacyId) keys.add(legacyId);
-                }
-            }
-        }
-        return { sessionListRowsByServerId: [...keys] };
-    }, [props.scope.serverId]);
+    const rowScope = React.useMemo(() => ({
+        sessionListRowsByServerId: resolveSessionListHomeSubscriptionKeys(props.scope.serverId),
+    }), [props.scope.serverId]);
     const metadataLayoutVersion=useStorage((state)=>{
         const row=readSessionListRowForServerId(state.sessionListRowsByServerId,props.scope.serverId,props.sessionId);
         return row?readSessionMetadataLayoutVersion(row.metadataLayoutVersion):null;

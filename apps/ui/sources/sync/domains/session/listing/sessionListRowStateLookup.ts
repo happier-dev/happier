@@ -9,20 +9,26 @@ const EMPTY_HOME_SUBSCRIPTION_KEYS: readonly string[] = Object.freeze([]);
 
 /** All storage map keys (canonical, raw, identity, legacy aliases) that can address one Home. */
 export function resolveSessionListHomeSubscriptionKeys(
-    serverIdRaw: string | null | undefined,
+    serverIdRaw: string | null | undefined | readonly (string | null | undefined)[],
     resolveScopeId?: ProfileScopeResolver,
 ): readonly string[] {
-    const requested = normalizeTrimmedString(serverIdRaw);
-    if (!requested) return EMPTY_HOME_SUBSCRIPTION_KEYS;
-    const keys = new Set<string>([requested]);
-    const canonical = (resolveScopeId ?? resolveServerProfileScopeIdForIdentifier)(requested);
-    if (canonical) keys.add(canonical);
-    for (const profile of listServerProfiles()) {
-        if (areServerProfileIdentifiersEquivalent(profile.id, requested, resolveScopeId)) {
-            keys.add(profile.id);
-            if (profile.serverIdentityId) keys.add(profile.serverIdentityId);
-            for (const legacyId of profile.legacyServerIds ?? []) {
-                if (legacyId) keys.add(legacyId);
+    const ids = typeof serverIdRaw === 'string' || serverIdRaw == null ? [serverIdRaw] : serverIdRaw;
+    const requestedIds = new Set(ids.map(normalizeTrimmedString).filter(Boolean));
+    if (requestedIds.size === 0) return EMPTY_HOME_SUBSCRIPTION_KEYS;
+    const keys = new Set<string>();
+    const profiles = listServerProfiles();
+    const resolve = resolveScopeId ?? resolveServerProfileScopeIdForIdentifier;
+    for (const requested of requestedIds) {
+        keys.add(requested);
+        const canonical = resolve(requested);
+        if (canonical) keys.add(canonical);
+        for (const profile of profiles) {
+            if (areServerProfileIdentifiersEquivalent(profile.id, requested, resolveScopeId)) {
+                keys.add(profile.id);
+                if (profile.serverIdentityId) keys.add(profile.serverIdentityId);
+                for (const legacyId of profile.legacyServerIds ?? []) {
+                    if (legacyId) keys.add(legacyId);
+                }
             }
         }
     }

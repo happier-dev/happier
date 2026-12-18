@@ -1,4 +1,3 @@
-import { areServerProfileIdentifiersEquivalent, listServerProfiles, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
 import * as React from 'react';
 import { View } from 'react-native';
@@ -33,7 +32,7 @@ import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServe
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { isMachineReplaced } from '@/sync/domains/machines/identity/machineIdentityTypes';
 import { isMachineRevoked } from '@/sync/domains/machines/identity/resolveReplacementAwareMachineRpcTarget';
-import { readSessionListRowsForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
+import { readSessionListRowsForServerId, resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
 import { refreshAccountPlan, useAccountPlan, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
 import { readSessionRowPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
@@ -116,22 +115,6 @@ const stylesheet = StyleSheet.create((theme) => ({
         marginBottom: 12,
     },
 }));
-
-function resolveLeavingHomeKeys(serverId: string): readonly string[] {
-    const keys = new Set<string>([serverId]);
-    const canonical = resolveServerProfileScopeIdForIdentifier(serverId);
-    if (canonical) keys.add(canonical);
-    for (const profile of listServerProfiles()) {
-        if (areServerProfileIdentifiersEquivalent(profile.id, serverId)) {
-            keys.add(profile.id);
-            if (profile.serverIdentityId) keys.add(profile.serverIdentityId);
-            for (const legacyId of profile.legacyServerIds ?? []) {
-                if (legacyId) keys.add(legacyId);
-            }
-        }
-    }
-    return [...keys];
-}
 
 const EMPTY_LEAVING_SCOPE_KEYS: readonly string[] = Object.freeze([]);
 
@@ -350,7 +333,7 @@ function useLeavingItems(view: LeavingSessionsView | null): readonly KeepStackIt
                 machineListStatusByServerId: EMPTY_LEAVING_SCOPE_KEYS,
             };
         }
-        const homeKeys = resolveLeavingHomeKeys(view.serverId);
+        const homeKeys = resolveSessionListHomeSubscriptionKeys(view.serverId);
         return {
             profileScope: true as const,
             sessions: view.sessions.map(({ id }) => normalizeSessionId(id)),

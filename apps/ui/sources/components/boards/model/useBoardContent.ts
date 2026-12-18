@@ -19,8 +19,8 @@ import { useWorkflowDefinitionLibrary, useWorkflowRunWindow, type WorkflowLibrar
 import { buildWorkflowRunListFilter, exactWorkflowRunWindowId, filterValidWorkflowRunIds } from '@/sync/domains/workflows/workflowRunListActions';
 import { useWorkflowLibrarySummaries, type WorkflowLibraryRunSummary } from '@/components/workflows/library/useWorkflowLibrarySummaries';
 import { formatWorkflowDefinitionContentUnavailableReason, formatWorkflowDefinitionLibraryTitle } from '@/components/workflows/presentation/workflowProblemPresentation';
-import { areServerProfileIdentifiersEquivalent, captureServerProfileScopeResolver, listServerProfiles, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
-import { readSessionListRowForServerId, readSessionListRowsForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
+import { areServerProfileIdentifiersEquivalent, captureServerProfileScopeResolver, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { readSessionListRowForServerId, readSessionListRowsForServerId, resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import type { SessionListRenderableDelta } from '@/sync/store/domains/sessionListIndexFinalization';
 import { useSessionListQueryHomeStates } from '@/sync/domains/session/listing/useSessionListQuerySourceState';
@@ -74,28 +74,6 @@ const NO_IDS: readonly string[] = Object.freeze([]);
 const NO_MACHINES: Readonly<Record<string, Machine[] | null>> = Object.freeze({});
 const EMPTY_STORAGE_SCOPE = Object.freeze({});
 
-function resolveBoardHomeSubscriptionKeys(serverIds: readonly string[]): readonly string[] {
-    if (serverIds.length === 0) return NO_IDS;
-    const serverKeys = new Set<string>();
-    const profiles = listServerProfiles();
-    for (const raw of serverIds) {
-        if (!raw) continue;
-        serverKeys.add(raw);
-        const canonical = resolveServerProfileScopeIdForIdentifier(raw);
-        if (canonical) serverKeys.add(canonical);
-        for (const profile of profiles) {
-            if (areServerProfileIdentifiersEquivalent(profile.id, raw)) {
-                serverKeys.add(profile.id);
-                if (profile.serverIdentityId) serverKeys.add(profile.serverIdentityId);
-                for (const legacyId of profile.legacyServerIds ?? []) {
-                    if (legacyId) serverKeys.add(legacyId);
-                }
-            }
-        }
-    }
-    return serverKeys.size > 0 ? [...serverKeys] : NO_IDS;
-}
-
 function areBoardUndeterminedEqual(left: BoardUndeterminedMembership, right: BoardUndeterminedMembership): boolean {
     if (left === right) return true;
     if (left.count !== right.count || left.reasons.length !== right.reasons.length) return false;
@@ -119,7 +97,7 @@ export function useBoardAddSources(homes: BoardHomes): {
     const machineLists = useMachineListByServerId();
     const library = useWorkflowDefinitionLibrary();
     const runs = useWorkflowRunWindow('all');
-    const homeKeys = React.useMemo(() => resolveBoardHomeSubscriptionKeys(homes.mountedServerIds), [homes.mountedServerIds]);
+    const homeKeys = React.useMemo(() => resolveSessionListHomeSubscriptionKeys(homes.mountedServerIds), [homes.mountedServerIds]);
     const openingScope = React.useMemo(() => ({ concurrentSessionListCacheByServerId: homeKeys }), [homeKeys]);
     const machinesLoadingScope = React.useMemo(() => ({ machineListByServerId: homeKeys, machineListStatusByServerId: homeKeys }), [homeKeys]);
     const sessionsOpening = useStorage(state => homes.mountedServerIds.some(serverId => isSessionListHomeOpening(state, serverId)), openingScope);
@@ -138,7 +116,7 @@ export function useBoardAddSources(homes: BoardHomes): {
 
 function useBoardMachineLists(enabled: boolean, mountedServerIds: readonly string[]) {
     const scope = React.useMemo(
-        () => ({ machineListByServerId: enabled ? resolveBoardHomeSubscriptionKeys(mountedServerIds) : NO_IDS }),
+        () => ({ machineListByServerId: enabled ? resolveSessionListHomeSubscriptionKeys(mountedServerIds) : NO_IDS }),
         [enabled, mountedServerIds],
     );
     return useStorage((state) => enabled ? state.machineListByServerId : NO_MACHINES, scope);
@@ -258,7 +236,7 @@ function useRunningRefs(enabled: boolean, activeServerId: string | null, needsYo
 
 function useMachineRefs(enabled: boolean, homes: BoardHomes, machineLists: Readonly<Record<string, Machine[] | null>>) {
     const statusScope = React.useMemo(
-        () => ({ machineListStatusByServerId: enabled ? resolveBoardHomeSubscriptionKeys(homes.mountedServerIds) : NO_IDS }),
+        () => ({ machineListStatusByServerId: enabled ? resolveSessionListHomeSubscriptionKeys(homes.mountedServerIds) : NO_IDS }),
         [enabled, homes.mountedServerIds],
     );
     const statuses = useStorage(state => enabled ? state.machineListStatusByServerId : null, statusScope);
@@ -667,7 +645,7 @@ function useBoardFacts(membership: BoardMembership, homes: BoardHomes, enabled =
                 machineListStatusByServerId: NO_IDS,
             };
         }
-        const keys = resolveBoardHomeSubscriptionKeys(sessionRefs.map(ref => ref.qualifiedId.serverId));
+        const keys = resolveSessionListHomeSubscriptionKeys(sessionRefs.map(ref => ref.qualifiedId.serverId));
         return {
             sessionListRowsByServerId: keys,
             concurrentSessionListCacheByServerId: keys,
@@ -712,26 +690,8 @@ function useBoardFacts(membership: BoardMembership, homes: BoardHomes, enabled =
     }, [machineMembers]);
     const machineStorageScope = React.useMemo(() => {
         if (machineMembers.length === 0) return EMPTY_STORAGE_SCOPE;
-        const serverKeys = new Set<string>();
-        const profiles = listServerProfiles();
-        for (const member of machineMembers) {
-            const raw = member.ref.qualifiedId.serverId;
-            if (raw) serverKeys.add(raw);
-            const canonical = resolveServerProfileScopeIdForIdentifier(raw);
-            if (canonical) serverKeys.add(canonical);
-            for (const profile of profiles) {
-                if (areServerProfileIdentifiersEquivalent(profile.id, raw)) {
-                    serverKeys.add(profile.id);
-                    if (profile.serverIdentityId) serverKeys.add(profile.serverIdentityId);
-                    for (const legacyId of profile.legacyServerIds ?? []) {
-                        if (legacyId) serverKeys.add(legacyId);
-                    }
-                }
-            }
-        }
-        if (serverKeys.size === 0) return EMPTY_STORAGE_SCOPE;
-        const keys = [...serverKeys];
-        return { machineListByServerId: keys, machineListStatusByServerId: keys };
+        const keys = resolveSessionListHomeSubscriptionKeys(machineMembers.map(member => member.ref.qualifiedId.serverId));
+        return keys.length > 0 ? { machineListByServerId: keys, machineListStatusByServerId: keys } : EMPTY_STORAGE_SCOPE;
     }, [machineMembers]);
     const machines = useStorage(useShallow(state => {
         const rows: Array<Machine | null> = Array(machineMembers.length).fill(null);
