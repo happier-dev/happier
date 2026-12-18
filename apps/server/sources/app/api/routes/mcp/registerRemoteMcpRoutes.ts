@@ -25,7 +25,6 @@ import {
 import { isHomeDomainActionIdV1 } from "@happier-dev/protocol/actions/homeDomainActionFamily";
 import { isSignedRootActionSpec } from "@happier-dev/protocol/actions/actionSpecNormalization";
 import { isActionExecutableFromStandaloneMcp } from "@happier-dev/protocol/actions/actionToolExposure";
-import { readActionSchemaTopLevelFieldNames } from "@happier-dev/protocol/actions/actionCliProjection";
 import { zodSchemaToJsonSchemaObject } from "@happier-dev/protocol/actions/actionInputJsonSchema";
 import type { ActionExecuteFailure } from "@happier-dev/protocol/actions/actionExecutionResult";
 import { actionInputValidationFailure } from "@happier-dev/protocol/actions/executor/actionInputValidation";
@@ -122,17 +121,22 @@ function readRemoteMcpToolInputSchema(spec: ReturnType<typeof getActionSpec>) {
     return mcpBinding && "inputSchema" in mcpBinding && mcpBinding.inputSchema ? mcpBinding.inputSchema : spec.inputSchema;
 }
 
+function inputAcceptsRemoteMcpMachineSelector(schema: z.core.$ZodType): boolean {
+    const definition = (schema as z.core.$ZodTypes)._zod.def;
+    if (definition.type === "object") return !Object.hasOwn(definition.shape, "machineId");
+    return definition.type === "union" && definition.options.every(inputAcceptsRemoteMcpMachineSelector);
+}
+
 /**
  * Account-placed Actions that Home can't serve for an encrypted Account run on a Machine.
  * Their named tools take action_execute's optional machineId, so both reach one admission.
- * Only a plain-object input without its own machineId can carry the selector beside it.
+ * Every input branch must be an object without a machineId of its own.
  */
 function acceptsRemoteMcpMachineSelector(spec: ReturnType<typeof getActionSpec>): boolean {
     if (spec.executionPlacement !== "account"
         || resolveHomeAccountRead(spec.id)?.content === "catalog"
         || (spec.serverTransport !== undefined && isHomeDomainActionIdV1(spec.id))) return false;
-    const fields = readActionSchemaTopLevelFieldNames(readRemoteMcpToolInputSchema(spec));
-    return fields !== null && !fields.has("machineId");
+    return inputAcceptsRemoteMcpMachineSelector(readRemoteMcpToolInputSchema(spec));
 }
 
 function buildActionExecuteInputJsonSchema(): Readonly<Record<string, unknown>> {
@@ -150,7 +154,17 @@ function withRemoteMcpMachineSelector(
     ));
     const properties = schema.properties && typeof schema.properties === "object"
         ? schema.properties as Readonly<Record<string, unknown>> : {};
-    return Object.freeze({ ...schema, properties: { ...properties, machineId: cachedMachineSelector } });
+    const selected: Record<string, unknown> = { ...schema, properties: { ...properties, machineId: cachedMachineSelector } };
+    // Strict union branches also need the selector among their accepted properties.
+    for (const keyword of ["anyOf", "oneOf"] as const) {
+        const branches = schema[keyword];
+        if (Array.isArray(branches)) {
+            selected[keyword] = branches.map((branch: unknown) =>
+                branch && typeof branch === "object" && !Array.isArray(branch)
+                    ? withRemoteMcpMachineSelector(branch as Readonly<Record<string, unknown>>) : branch);
+        }
+    }
+    return Object.freeze(selected);
 }
 
 /** Splits a selector-accepting named tool's machineId from its Action input. */

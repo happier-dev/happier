@@ -2,6 +2,7 @@ import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountSco
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { createHash, randomUUID } from 'node:crypto';
 import { Server } from 'socket.io';
+import { z } from 'zod/mini';
 import { decodeBase64, encodeBase64 } from 'privacy-kit';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/protocol';
@@ -15,7 +16,8 @@ import { signMachineInstallationProof } from '@happier-dev/protocol/machines/ide
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { bindDiscussionActionHttpRequestV1, discussionActionHttpWireInputSchemaV1, type DiscussionActionIdV1 } from '@happier-dev/protocol/actions/discussionActionFamily';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { buildDiscussionMutationRequestBodyV1, DISCUSSION_HTTP_PATHS_V1, DiscussionCreateRequestV1Schema, type DiscussionCreateRequestV1 } from '@happier-dev/protocol/discussions/api';
+import { buildDiscussionMutationRequestBodyV1, DISCUSSION_HTTP_PATHS_V1, DiscussionCreateRequestV1Schema,
+    DiscussionCreateResponseV1Schema, DiscussionDetailsResponseV1Schema, type DiscussionCreateRequestV1 } from '@happier-dev/protocol/discussions/api';
 import { SESSION_DATA_KEY_ENVELOPE_BYTES_V1 } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes';
 import { DOC_EDIT_PROPOSAL_HTTP_PATHS_V1, DocEditAcceptTransportInputV1Schema, DocEditDeclineTransportInputV1Schema } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import { DiscussionMessageRefV1Schema } from '@happier-dev/protocol/discussions/messageRefs';
@@ -26,6 +28,8 @@ import { SessionActionRpcOriginV1Schema } from '@happier-dev/protocol/socketRpc'
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 
 import { auth } from '@/app/auth/auth';
+import { resolveFeaturesFromEnvReadOnly } from '@/app/features/registry';
+import type { FeaturesResponse } from '@/app/features/types';
 import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createDiscussion, postDiscussionMessage } from '@/app/discussions/mutations';
@@ -38,7 +42,11 @@ import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { createExternalActionDaemonDispatcher } from '@/app/api/socket/externalActionDispatcher';
 import { registerExternalActionRoutes } from './registerExternalActionRoutes';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
-import { DiscussionListInputV1Schema } from '@happier-dev/protocol/discussions/actions';
+import { DiscussionListInputV1Schema, DiscussionReadResultV1Schema } from '@happier-dev/protocol/discussions/actions';
+import { COMPOSER_EXPRESSION_ATTACHMENT_V1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
+import { MCP_PROTOCOL_VERSION_2025_11_25 } from '@happier-dev/protocol/mcp/protocol2026V1';
+import { registerRemoteMcpRoutes, REMOTE_MCP_HTTP_PATH } from '../mcp/registerRemoteMcpRoutes';
+import { readRemoteMcpTestResponse, remoteMcpTestRequest } from '../mcp/remoteMcpTestWire';
 import { createSignedDiscussionHttpFixture as fixture, createSignedDiscussionModelBirthFixture } from './discussionExecutionAuthorization.testkit';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
@@ -82,6 +90,7 @@ const { createDiscussionActionDeps } = await vi.importActual<{
     createDiscussionActionDeps(options: Readonly<{
         credentials: { token: string; encryption: null }; serverId: string; serverHttpBaseUrl: string;
         serverIdentityId: string; externalActionMachineInstallationId: string;
+        resolveServerFeaturesSnapshot?: () => Readonly<{ status: 'ready'; features: FeaturesResponse }>;
         externalActionMachineRequestPrivateKey: Uint8Array;
     }>): Pick<ActionExecutorDeps, 'discussionAction'>;
 }>('../../../../../../cli/src/discussions/discussionActionDeps');
@@ -245,6 +254,115 @@ describe('signed Account Discussion HTTP admission', () => {
             expect(execution).toMatchObject({ ok: true, result: blobId === undefined
                 ? { messages: [{ id: messageId, content }], incomplete: false }
                 : { blobId, bytesBase64: encodeBase64(bytes), mime: 'application/octet-stream', sizeBytes: bytes.length, sha256 } });
+        } finally { await rootApp.close(); await f.app.close(); }
+    });
+
+    it('opens the exact archived Plain Discussion message through the named HTTPS MCP tool', async () => {
+        const f = await fixture();
+        const rootApp = createAuthenticatedTestApp({ authentication: 'real' });
+        try {
+            const actionId = 'discussion.read';
+            const namedTool = 'discussion_read';
+            const machineId = f.machine.id;
+            const ownerToken = await auth.createToken(f.account.id, undefined, {
+                signIn: 'new', kind: 'account', authority: 'present_user',
+            });
+            const headers = { authorization: `Bearer ${ownerToken}` };
+            await db.machine.update({ where: { id: machineId }, data: { active: true,
+                operationProtocolCapabilitiesRevision: 1,
+                operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } } } });
+            const pinnedExpression = { kind: 'pack_asset', packId: randomUUID(), assetId: 'sticker', version: '1', label: 'Sticker' };
+            const authoredContent = DiscussionMessageContentV1Schema.parse({ v: 1, parts: [{ t: 'expression', attachment: {
+                v: 1, instanceId: randomUUID(), attachment: COMPOSER_EXPRESSION_ATTACHMENT_V1, key: 'expression:sticker',
+                value: pinnedExpression, presentation: { label: 'Sticker', typeLabel: 'Sticker' },
+            } }] });
+            const created = await f.app.inject({ method: 'POST', url: DISCUSSION_HTTP_PATHS_V1.collection, headers,
+                payload: buildDiscussionMutationRequestBodyV1({ kind: 'create', creationLocalId: randomUUID(),
+                    titleContent: { t: 'plain', v: { v: 1, title: 'Archived sticker' } },
+                    firstMessage: { localId: randomUUID(), content: { t: 'plain', v: authoredContent },
+                        authoredContent, mentionedAccountIds: [] },
+                }) });
+            expect(created.statusCode, created.body).toBe(200);
+            const { discussion, firstMessage } = DiscussionCreateResponseV1Schema.parse(created.json());
+            const input = { discussionId: discussion.id, messageId: firstMessage.id, throughSeq: firstMessage.seq };
+            const archived = await f.app.inject({ method: 'POST', headers,
+                url: DISCUSSION_HTTP_PATHS_V1.archive.replace(':discussionId', discussion.id) });
+            expect(archived.statusCode, archived.body).toBe(200);
+            expect(DiscussionDetailsResponseV1Schema.parse(archived.json()).discussion.archivedAt).toEqual(expect.any(Number));
+
+            // Substitute feature discovery transport with the fixture Home's real feature projection.
+            const features = resolveFeaturesFromEnvReadOnly(process.env);
+            const serverId = await getOrCreateServerIdentityId();
+            const deps = createDiscussionActionDeps({ credentials: { token: ownerToken, encryption: null }, serverId,
+                serverHttpBaseUrl: await f.app.listen({ port: 0, host: '127.0.0.1' }), serverIdentityId: serverId,
+                resolveServerFeaturesSnapshot: () => ({ status: 'ready', features }),
+                externalActionMachineInstallationId: f.machine.installationId!, externalActionMachineRequestPrivateKey: f.keyPair.secretKey });
+            const dispatch = createExternalActionDaemonDispatcher({ io: new Server(),
+                // Substitute the RPC network. The selected receiver opens the
+                // actual signed HTTP read against the same SQLite Discussion.
+                forwardRpc: async call => {
+                    const packet = ExternalActionDaemonDispatchRequestSchema.parse(call.callParams);
+                    if (packet.actionId !== actionId || packet.envelope.v !== 1) {
+                        throw new Error('Expected the Plain Discussion read request');
+                    }
+                    const value = await deps.discussionAction!({ actionId, input: packet.envelope.input, context: {
+                        serverId, surface: 'mcp', authority: packet.principal.authority,
+                        externalActionExecutionAuthorization: packet.executionAuthorization, externalActionTarget: packet.placement.target,
+                    } });
+                    const failure = ActionExecuteFailureSchema.safeParse(value);
+                    const execution = failure.success ? failure.data : { ok: true, result: value };
+                    return { ok: true, result: createExternalActionDaemonDispatchResponse(prepareExternalActionResponseEnvelopeV1({
+                        v: 1, actionId: packet.actionId, requestId: packet.envelope.requestId, execution,
+                    })) };
+                } });
+            registerRemoteMcpRoutes(rootApp, { dispatch });
+            const rpc = (method: string, params: Record<string, unknown> = {}, token = ownerToken) => rootApp.inject(remoteMcpTestRequest({
+                method: 'POST', url: REMOTE_MCP_HTTP_PATH, headers: { authorization: `Bearer ${token}`,
+                    'mcp-protocol-version': MCP_PROTOCOL_VERSION_2025_11_25 },
+                payload: { jsonrpc: '2.0', id: method, method, params },
+            }));
+            const call = async (name: string, args: Record<string, unknown>, token?: string) => {
+                const response = await rpc('tools/call', { name, arguments: args }, token);
+                expect(response.statusCode).toBe(200);
+                const { result } = z.object({ result: z.object({ isError: z.optional(z.boolean()),
+                    content: z.array(z.object({ type: z.literal('text'), text: z.string() })) }) }).parse(readRemoteMcpTestResponse(response));
+                const block = result.content[0];
+                if (!block) throw new Error('Missing MCP Action result');
+                return { isError: result.isError ?? false, value: JSON.parse(block.text) as unknown };
+            };
+            const generic = await call('action_execute', { actionId, input, machineId });
+            expect(generic, JSON.stringify(generic.value)).toMatchObject({ isError: false });
+            expect(DiscussionReadResultV1Schema.parse(generic.value)).toMatchObject({
+                discussionId: input.discussionId, incomplete: false, messages: [{ id: input.messageId,
+                    discussionId: input.discussionId, authorAccountId: f.account.id, seq: 1, content: authoredContent }],
+            });
+            expect.soft(await call(namedTool, { ...input, machineId }),
+                'Named and generic tools open the same exact message on the selected Machine').toEqual(generic);
+            const targetless = await call('action_execute', { actionId, input });
+            expect(targetless).toMatchObject({ isError: true, value: { errorCode: 'target_required' } });
+            expect.soft(await call(namedTool, input)).toEqual(targetless);
+
+            const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
+            const outsiderToken = await auth.createToken(outsider.id, undefined, {
+                signIn: 'new', kind: 'account', authority: 'present_user',
+            });
+            const refused = await call(namedTool, { ...input, machineId }, outsiderToken);
+            expect.soft(refused).toMatchObject({ isError: true, value: { errorCode: 'target_not_local' } });
+            expect.soft(refused.value).not.toHaveProperty('messages');
+
+            const discovered = await rpc('tools/list');
+            expect(discovered.statusCode).toBe(200);
+            const catalog = z.object({ result: z.object({ tools: z.array(z.object({
+                name: z.string(), inputSchema: z.unknown(),
+            })) }) }).parse(readRemoteMcpTestResponse(discovered));
+            const namedSchema = catalog.result.tools.find(tool => tool.name === namedTool)?.inputSchema;
+            expect(namedSchema).toMatchObject({
+                properties: { machineId: { type: 'string' } },
+                anyOf: [
+                    { properties: { discussionId: expect.any(Object), machineId: { type: 'string' } } },
+                    { properties: { anchorTask: expect.any(Object), machineId: { type: 'string' } } },
+                ],
+            });
         } finally { await rootApp.close(); await f.app.close(); }
     });
 
