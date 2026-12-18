@@ -128,13 +128,6 @@ describe('Account Provider UI actions without a machine', () => {
             favorites: hook.getCurrent().favorites[0],
             backend: { backendTargetKey: agentTargetKey, builtInAgentId: 'codex' },
             modelRef: { agentTargetKey, providerConnectionId: accountConnectionId, modelId: 'gpt-6.2-sol' },
-            modelLabel: 'GPT 6.2 Sol',
-            providerDisplaySnapshot: {
-                providerName: 'CLIProxyAPI',
-                connectionName: 'Work',
-                connectionRole: 'named',
-                connectionDisplayNameMode: 'custom',
-            },
             reasoningEffort: 'high',
             addedAtMs: 5,
         });

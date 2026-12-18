@@ -1,8 +1,15 @@
 import { z } from 'zod/mini';
-import { ProviderConnectionDisplaySnapshotV1Schema, type ProviderConnectionDisplaySnapshotV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
+import type { ProviderConnectionDisplaySnapshotV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import type { ProviderBoundModelRef, SessionModelSelectionV1 } from '@happier-dev/protocol/providers/selection/v1';
-import { isSessionModelRefSourceBound } from '@happier-dev/protocol/providers/selection/v2';
-import { createFavoriteModelSelection, favoriteModelRefIdentityKey, FavoriteModelRefSchema, FavoriteModelSelectionV1Schema, isFavoriteModelRefSelectable, type FavoriteModelRef } from '@happier-dev/protocol/providers/modelFavoritesV1';
+import {
+    createFavoriteModelSelection,
+    favoriteModelRefIdentityKey,
+    FavoriteModelRefSchema,
+    FavoriteModelSelectionV1Schema,
+    isFavoriteModelRefSelectable,
+    type FavoriteModelPresentationV1,
+    type FavoriteModelRef,
+} from '@happier-dev/protocol/providers/modelFavoritesV1';
 
 import type { ModelOption, PreflightModelList } from '@/sync/domains/models/modelOptions';
 
@@ -145,6 +152,7 @@ export function resolveAvailableFavoriteModelsForBackend(params: Readonly<{
     availabilityById: ReadonlyMap<string, FavoriteModelAvailability>;
     providerAvailabilityByRefKey?: ReadonlyMap<string, FavoriteModelAvailability>;
     backendLabel?: string | null;
+    presentations?: Readonly<Record<string, FavoriteModelPresentationV1>>;
 }>): readonly AvailableFavoriteModel[] {
     const out: AvailableFavoriteModel[] = [];
     const seen = new Set<string>();
@@ -162,14 +170,15 @@ export function resolveAvailableFavoriteModelsForBackend(params: Readonly<{
             ? params.availabilityById.get(modelId)
             : params.providerAvailabilityByRefKey?.get(identityKey);
         if (!available) continue;
+        const presentation = params.presentations?.[identityKey];
         seen.add(identityKey);
         out.push({
             modelSelection: favorite.selection,
             ...(favorite.reasoningEffort === undefined ? {} : { reasoningEffort: favorite.reasoningEffort }),
             modelId,
-            modelLabel: available.modelLabel || favorite.modelLabel || modelId,
+            modelLabel: available.modelLabel || presentation?.modelLabel || favorite.modelLabel || modelId,
             modelDescription: available.modelDescription,
-            backendLabel: params.backendLabel ?? favorite.backendLabel,
+            backendLabel: params.backendLabel ?? presentation?.backendLabel ?? favorite.backendLabel,
         });
     }
 
@@ -191,9 +200,6 @@ export function toggleFavoriteModelSelection(params: Readonly<{
     favorites: readonly FavoriteModelSelectionV1[];
     backend: FavoriteModelBackendIdentity;
     modelRef: FavoriteModelRef;
-    modelLabel?: string | null;
-    backendLabel?: string | null;
-    providerDisplaySnapshot?: FavoriteProviderDisplaySnapshot | null;
     reasoningEffort?: FavoriteModelSelectionV1['reasoningEffort'];
     addedAtMs?: number;
 }>): FavoriteModelSelectionV1[] {
@@ -211,16 +217,7 @@ export function toggleFavoriteModelSelection(params: Readonly<{
         return withoutExisting;
     }
 
-    const catalogAgentId = normalizeOptionalString(params.backend.catalogAgentId);
-    const builtInAgentId = normalizeOptionalString(params.backend.builtInAgentId);
-    const configuredBackendId = normalizeOptionalString(params.backend.configuredBackendId);
-    const backendLabel = normalizeOptionalString(params.backendLabel);
-    const modelLabel = normalizeOptionalString(params.modelLabel);
     const reasoningEffort = normalizeOptionalString(params.reasoningEffort);
-    const providerDisplaySnapshot = isSessionModelRefSourceBound(modelRef)
-        && params.providerDisplaySnapshot
-        ? ProviderConnectionDisplaySnapshotV1Schema.parse(params.providerDisplaySnapshot)
-        : null;
 
     return [
         ...params.favorites,
@@ -229,16 +226,7 @@ export function toggleFavoriteModelSelection(params: Readonly<{
                 typeof params.addedAtMs === 'number' && Number.isFinite(params.addedAtMs)
                     ? Math.max(0, Math.trunc(params.addedAtMs))
                     : Date.now()),
-            ...(catalogAgentId ? { catalogAgentId } : {}),
-            ...(builtInAgentId ? { builtInAgentId } : {}),
-            ...(configuredBackendId ? { configuredBackendId } : {}),
-            ...(backendLabel ? { backendLabel } : {}),
-            ...(modelLabel ? { modelLabel } : {}),
             ...(reasoningEffort ? { reasoningEffort } : {}),
-            ...(providerDisplaySnapshot ? { providerDisplaySnapshot } : {}),
-            ...(typeof params.addedAtMs === 'number' && Number.isFinite(params.addedAtMs)
-                ? { addedAtMs: Math.trunc(params.addedAtMs) }
-                : {}),
         },
     ];
 }

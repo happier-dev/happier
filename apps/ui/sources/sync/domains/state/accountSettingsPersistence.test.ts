@@ -96,6 +96,37 @@ describe('accountSettingsPersistence', () => {
         store.clear();
     });
 
+    it('imports retained favorites while removing their observed presentation from Account Settings', async () => {
+        const mod = await loadAccountSettingsPersistenceModule();
+        if (!mod) throw new Error('Expected the Account Settings persistence owner');
+        const favorite = {
+            selection: { v: 1, updatedAt: 42, ref: {
+                agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'gpt-5.5',
+            } },
+            reasoningEffort: 'high',
+        };
+        writeLegacyAccountSettingsCache(scopeA, { favoriteModelSelectionsV1: [{
+            ...favorite, modelLabel: 'GPT-5.5', backendLabel: 'Codex', catalogAgentId: 'codex', addedAtMs: 42,
+        }] }, 7);
+        expect(mod.loadAccountSettings(scopeA)).toMatchObject({
+            settings: { favoriteModelSelectionsV1: [favorite] }, version: 7,
+        });
+        const envelope = JSON.parse(store.get(accountSettingsStorageKey(scopeA))!);
+        expect(envelope.settings.favoriteModelSelectionsV1).toEqual([favorite]);
+        const favoritePresentations = await import('./favoriteModelPresentationUiState');
+        expect(favoritePresentations.readFavoriteModelPresentation(scopeA, favorite.selection.ref)).toEqual({
+            modelLabel: 'GPT-5.5', backendLabel: 'Codex', catalogAgentId: 'codex', addedAtMs: 42,
+        });
+        vi.resetModules();
+        const reopenedFavoritePresentations = await import('./favoriteModelPresentationUiState');
+        expect(reopenedFavoritePresentations.readFavoriteModelPresentation(scopeA, favorite.selection.ref)).toEqual({
+            modelLabel: 'GPT-5.5', backendLabel: 'Codex', catalogAgentId: 'codex', addedAtMs: 42,
+        });
+        expect(reopenedFavoritePresentations.readFavoriteModelPresentation(sameAccountDifferentServer, favorite.selection.ref)).toBeNull();
+        expect(reopenedFavoritePresentations.readFavoriteModelPresentation(sameServerDifferentAccount, favorite.selection.ref)).toBeNull();
+        expect(mod.loadAccountSettings(sameServerDifferentAccount)).toEqual({ settings: {}, version: null });
+    });
+
     it('moves separate scoped-cache, global alias, and scoped legacy-alias Administration targets into device state', async () => {
         const mod = await loadAccountSettingsPersistenceModule();
         expect(mod, 'account settings persistence module should exist').not.toBeNull();

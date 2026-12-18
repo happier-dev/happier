@@ -26,6 +26,8 @@ import { computeAcpConfigOptionControlsForProvider } from '@/sync/domains/sessio
 import { getV1FavoriteModelRefs, type FavoriteModelSelectionV1 } from '@/sync/domains/models/favoriteModelSelections';
 import { projectFavoriteModelEntries } from '@/components/sessions/modelPicker/favoriteModelEntries';
 import { buildFavoriteBackendIdentity } from '@/sync/domains/models/favoriteModelBackendIdentity';
+import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
+import { useFavoriteModelPresentations } from '@/sync/domains/state/favoriteModelPresentationUiState';
 import {
     findModelOptionForEffectiveModelId,
     resolveCanonicalModelOptionId,
@@ -161,6 +163,8 @@ function EngineFavoriteToggle(props: Readonly<{
 
 export function NewSessionEngineOptionDetail(props: NewSessionEngineOptionDetailProps) {
     const providerSettings = useProviderSettingsForServer(props.capabilityServerId);
+    const settingsScope = useAccountSettingsScope();
+    const favoritePresentations = useFavoriteModelPresentations(settingsScope);
     const [selectedConfigOverrides, setSelectedConfigOverrides] = React.useState<Readonly<Record<string, string>>>(() => props.selectedConfigOverrides ?? {});
     const capabilityProbeContext = withNewSessionConfigOptionOverrides(props.capabilityProbeContext, selectedConfigOverrides);
     const operationalBackendTarget = React.useMemo(() => resolveNewSessionOperationalBackendTarget({
@@ -455,8 +459,12 @@ export function NewSessionEngineOptionDetail(props: NewSessionEngineOptionDetail
     ]);
 
     const favoriteEntries = React.useMemo(
-        () => projectFavoriteModelEntries(props.favoriteModelSelections ?? [], favoriteBackendIdentity),
-        [favoriteBackendIdentity, props.favoriteModelSelections],
+        () => projectFavoriteModelEntries(
+            props.favoriteModelSelections ?? [],
+            favoriteBackendIdentity,
+            favoritePresentations,
+        ),
+        [favoriteBackendIdentity, favoritePresentations, props.favoriteModelSelections],
     );
     const providerGroups = providersFeatureEnabled ? (providerProjection.data?.groups ?? []) : [];
     const providerSourceBrowse = React.useMemo(() => ({

@@ -357,6 +357,7 @@ import { SessionModelNativeSourceLabelContext } from "@/components/sessions/mode
 import { hiddenModelVisibilityKeys, type SessionModelProjectionGroup } from "@/components/sessions/modelPicker/buildSessionModelPickerSections";
 import { isTeamCredentialProviderModelPickerValue, sessionModelPickerValueFromRef, sessionModelSelectionKey, type SessionModelPickerOptionValue } from "@/components/sessions/modelPicker/sessionModelSelectionKey";
 import { favoriteModelPickerKey, projectFavoriteModelEntries } from "@/components/sessions/modelPicker/favoriteModelEntries";
+import { readFavoriteModelPresentations } from '@/sync/domains/state/favoriteModelPresentationUiState';
 import { hapticsLight } from "@/components/ui/theme/haptics";
 import { useSessionViewBootstrap } from "@/components/sessions/shell/view/useSessionViewBootstrap";
 import { type SessionPresentationIntentApplier } from "@/components/sessions/companion/presentation/SessionCompanionPresentationBridge";
@@ -5130,7 +5131,8 @@ export function useSessionComposerController({
         const applied = sessionModelPickerValueFromRef(appliedRoute);
         const selectedKey = readFavoriteModelKey();
         const entries = projectFavoriteModelEntries(settings.currentFavoriteModelSelectionsV1 ?? [],
-            { backendTargetKey: modelPickerAgentTargetKey });
+            { backendTargetKey: modelPickerAgentTargetKey },
+            readFavoriteModelPresentations(settingsScope));
         let readTeamFavorite: ReturnType<typeof readTeamFavoriteRows> | undefined;
         return entries.map((entry): SessionComposerModelFavorite => {
             const savedRef = entry.ref;

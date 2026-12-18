@@ -8,6 +8,7 @@ import { rememberFavoriteModelReasoningEffort, toggleFavoriteModelSelection } fr
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useCurrentFavoriteModelSelectionsV1Mutable } from '@/sync/store/hooks';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
+import { rememberFavoriteModelPresentation, useFavoriteModelPresentations } from '@/sync/domains/state/favoriteModelPresentationUiState';
 import { projectFavoriteModelEntries } from './favoriteModelEntries';
 import { SessionModelPicker, type SessionModelPickerProps } from './SessionModelPicker';
 
@@ -21,13 +22,14 @@ export function ExistingSessionModelPicker(props: SessionModelPickerProps & Read
     const { agentTargetKey, nativeModels, providerGroups } = picker;
     const [favorites, setFavorites] = useCurrentFavoriteModelSelectionsV1Mutable();
     const settingsScope = useAccountSettingsScope();
+    const favoritePresentations = useFavoriteModelPresentations(settingsScope);
     const enabled = canEditFavorites && areServerAccountScopesEqual(settingsScope, sessionAccountScope);
     const backendIdentity = React.useMemo(() => backend?.backendTargetKey === agentTargetKey
         ? buildFavoriteBackendIdentity(backend)
         : { backendTargetKey: agentTargetKey }, [agentTargetKey, backend]);
     const entries = React.useMemo(() => enabled
-        ? projectFavoriteModelEntries(favorites, backendIdentity)
-        : undefined, [backendIdentity, enabled, favorites]);
+        ? projectFavoriteModelEntries(favorites, backendIdentity, favoritePresentations)
+        : undefined, [backendIdentity, enabled, favoritePresentations, favorites]);
     const toggleFavorite = React.useCallback((ref: FavoriteModelRef, reasoningEffort?: string, savedModelLabel?: string) => {
         const key = sessionModelSelectionKey(sessionModelPickerValueFromRef(ref));
         const group = providerGroups.find(candidate => candidate.rows.some(row => sessionModelSelectionKey(row.ref) === key));
@@ -35,22 +37,30 @@ export function ExistingSessionModelPicker(props: SessionModelPickerProps & Read
             ?? (!isSessionModelRefSourceBound(ref)
                 ? nativeModels.find(model => model.value === ref.modelId)?.label
                 : undefined);
-        setFavorites(toggleFavoriteModelSelection({
-            favorites,
-            backend: backendIdentity,
-            modelRef: ref,
+        const addedAtMs = Date.now();
+        rememberFavoriteModelPresentation(settingsScope, {
+            ref,
+            catalogAgentId: backendIdentity.catalogAgentId,
+            builtInAgentId: backendIdentity.builtInAgentId,
+            configuredBackendId: backendIdentity.configuredBackendId,
             modelLabel,
             backendLabel: backend?.title,
-            providerDisplaySnapshot: group ? {
+            ...(group ? { providerDisplaySnapshot: {
                 providerName: group.providerName,
                 connectionName: group.connectionName,
                 connectionRole: group.connectionRole,
                 connectionDisplayNameMode: group.connectionDisplayNameMode,
-            } : null,
+            } } : {}),
+            addedAtMs,
+        });
+        setFavorites(toggleFavoriteModelSelection({
+            favorites,
+            backend: backendIdentity,
+            modelRef: ref,
             reasoningEffort,
-            addedAtMs: Date.now(),
+            addedAtMs,
         }));
-    }, [backend?.title, backendIdentity, favorites, nativeModels, providerGroups, setFavorites]);
+    }, [backend?.title, backendIdentity, favorites, nativeModels, providerGroups, setFavorites, settingsScope]);
     const rememberEffort = React.useCallback((ref: PersonalSessionModelRef, effort: string) => {
         const next = rememberFavoriteModelReasoningEffort(favorites, ref, effort);
         if (next) setFavorites(next);

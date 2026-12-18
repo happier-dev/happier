@@ -1,4 +1,8 @@
-import { favoriteModelRefIdentityKey, type FavoriteModelRef } from '@happier-dev/protocol/providers/modelFavoritesV1';
+import {
+  favoriteModelRefIdentityKey,
+  type FavoriteModelPresentationV1,
+  type FavoriteModelRef,
+} from '@happier-dev/protocol/providers/modelFavoritesV1';
 
 import { t } from '@/text';
 import {
@@ -58,6 +62,7 @@ export function assignFavoriteModelSlots(keys: Iterable<string>) {
 export function projectFavoriteModelEntries(
   favorites: readonly FavoriteModelSelectionV1[],
   backend: FavoriteModelBackendIdentity,
+  presentations?: Readonly<Record<string, FavoriteModelPresentationV1>>,
 ): readonly FavoriteModelEntry[] {
   const seen = new Set<string>();
   return favorites.flatMap((favorite) => {
@@ -66,15 +71,16 @@ export function projectFavoriteModelEntries(
     const key = favoriteModelPickerKey(sessionModelPickerValueFromRef(ref));
     if (!isFavoriteModelRefSelectable(ref) || seen.has(key)) return [];
     seen.add(key);
-    const provider = favorite.providerDisplaySnapshot;
-    const label = favorite.modelLabel || ref.modelId;
+    const presentation = presentations?.[favoriteModelRefIdentityKey(ref)];
+    const provider = presentation?.providerDisplaySnapshot ?? favorite.providerDisplaySnapshot;
+    const label = presentation?.modelLabel || favorite.modelLabel || ref.modelId;
     return [
       {
         key,
         ref,
         label,
         description:
-          favorite.backendLabel || t('agentInput.model.configureInCli'),
+          presentation?.backendLabel || favorite.backendLabel || t('agentInput.model.configureInCli'),
         accessibilityLabel:
           [provider?.providerName, provider?.connectionName, label]
             .filter(Boolean)

@@ -15,7 +15,7 @@ describe('Account favorite model effort', () => {
         expect(setModelFavoriteV1(both, { favorite: false, selection: connected }).favoriteModelSelectionsV1).toEqual([native]);
     });
 
-    it('updates only the exact favorite in place and retains its effort on membership-only writes', () => {
+    it('keeps the existing row and its retained metadata during a deliberate effort change', () => {
         const favorite = { selection: { v: 1 as const, updatedAt: 5,
             ref: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: 'pc_one', modelId: 'same-model' } },
             modelLabel: 'Original label' };
@@ -23,15 +23,38 @@ describe('Account favorite model effort', () => {
             ref: { ...favorite.selection.ref, providerConnectionId: 'pc_two' } } };
         const opaque = { selection: { v: 99, ref: { future: true } } };
         const retainedFavorite = { ...favorite, futurePresentationMetadata: { revision: 2 } };
-        const raw = { favoriteModelSelectionsV1: [retainedFavorite, opaque, other] };
+        const raw = { favoriteModelSelectionsV1: [favorite, opaque, other] };
         const updated = setModelFavoriteV1(raw, {
             favorite: true,
             selection: { selection: favorite.selection, reasoningEffort: 'high' },
         });
 
         expect(updated.favoriteModelSelectionsV1).toEqual([
-            { ...retainedFavorite, reasoningEffort: 'high' }, opaque, other,
+            { ...favorite, reasoningEffort: 'high' }, opaque, other,
         ]);
         expect(setModelFavoriteV1(updated, { favorite: true, selection: favorite })).toEqual(updated);
+        expect(setModelFavoriteV1(
+            { favoriteModelSelectionsV1: [retainedFavorite] },
+            { favorite: true, selection: { selection: favorite.selection, reasoningEffort: 'high' } },
+        )).toEqual({ favoriteModelSelectionsV1: [{ ...retainedFavorite, reasoningEffort: 'high' }] });
+        expect(setModelFavoriteV1(
+            { favoriteModelSelectionsV1: [retainedFavorite] },
+            { favorite: false, selection: favorite },
+        )).toEqual({ favoriteModelSelectionsV1: [] });
+    });
+
+    it('keeps the chosen effort but does not write observed presentation from an Action intent', () => {
+        const selection = {
+            selection: { v: 1 as const, updatedAt: 5,
+                ref: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'gpt-5.5' } },
+            catalogAgentId: 'codex', builtInAgentId: 'codex', configuredBackendId: 'codex', backendLabel: 'Codex',
+            modelLabel: 'GPT-5.5', providerDisplaySnapshot: { providerName: 'OpenAI', connectionName: 'Work',
+                connectionRole: 'named' as const, connectionDisplayNameMode: 'custom' as const },
+            addedAtMs: 5, reasoningEffort: 'high',
+        };
+
+        expect(setModelFavoriteV1({}, { favorite: true, selection })).toEqual({
+            favoriteModelSelectionsV1: [{ selection: selection.selection, reasoningEffort: 'high' }],
+        });
     });
 });

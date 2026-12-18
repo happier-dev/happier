@@ -1119,7 +1119,6 @@ describe('settings', () => {
                             modelId: 'gpt-5.4',
                         },
                     },
-                    addedAtMs: 123,
                 },
             ]);
             expect(Object.keys(parsed)).not.toContain('currentRememberedEngineSelectionsByScopeV1');

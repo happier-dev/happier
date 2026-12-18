@@ -182,7 +182,7 @@ describe('SessionModelPicker', () => {
                 teamCredentialResources={resources} selected={selected}
                 favoriteEntries={projectFavoriteModelEntries(favorites, backend)}
                 onToggleFavorite={(modelRef) => {
-                    favorites = toggleFavoriteModelSelection({ favorites, backend, modelRef, modelLabel: 'Luna' });
+                    favorites = toggleFavoriteModelSelection({ favorites, backend, modelRef });
                 }}
                 onSelectTeamCredentialModel={onSelectFavorite} onSelect={() => {}} />
         );

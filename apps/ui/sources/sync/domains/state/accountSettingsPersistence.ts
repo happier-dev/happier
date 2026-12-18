@@ -29,6 +29,7 @@ import { loadHomeViewState, migrateHomeViewStateFromSettings } from '@/sync/doma
 import { stripServerSelectionSettingsProjection } from '@/sync/domains/server/selection/serverSelectionSettingsAdapter';
 import { migrateNewSessionUiState, migrateNewSessionUiStateScope } from './newSessionTargetUiState';
 import { migrateMachineAdministrationTargetPreferenceScope, migrateMachineAdministrationTargetPreferences } from './machineAdministrationUiState';
+import { migrateFavoriteModelPresentationsFromSettings } from './favoriteModelPresentationUiState';
 
 import { publishAccountSettingsPersistenceMutation } from './accountSettingsPersistenceSubscriptions';
 import { loadPendingAccountSettings, loadPendingAccountSettingsState, savePendingAccountSettings, pendingAccountSettingsKey, migratePendingThemeProfileInputToScope } from './pendingAccountSettingsPersistence';
@@ -222,6 +223,10 @@ function hasLegacyMachineAdministrationTargetKey(raw: string): boolean {
     return raw.includes('machineAdministrationTargetsLocalV1');
 }
 
+function hasLegacyFavoriteModelPresentationKey(raw: string): boolean {
+    return raw.includes('favoriteModelSelectionsV1');
+}
+
 function saveAccountSettingsEnvelope(
     scope: AccountSettingsScope,
     settings: Settings,
@@ -233,8 +238,10 @@ function saveAccountSettingsEnvelope(
     const previous = storage.getString(key);
     let previousEnvelope: unknown;
     let parsedPrevious = false;
-    let migratedLegacyMachineTargets = false;
-    if (previous && (hasLegacyNewSessionUiStateKey(previous) || hasLegacyMachineAdministrationTargetKey(previous))) {
+    let migratedLegacyDevicePreferences = false;
+    if (previous && (hasLegacyNewSessionUiStateKey(previous)
+        || hasLegacyMachineAdministrationTargetKey(previous)
+        || hasLegacyFavoriteModelPresentationKey(previous))) {
         parsedPrevious = true;
         try { previousEnvelope = JSON.parse(previous); } catch {
             // A malformed cache has no admitted history to import.
@@ -242,13 +249,15 @@ function saveAccountSettingsEnvelope(
         if (isPlainRecord(previousEnvelope)) {
             // A refused import must leave its source intact, including when an
             // unrelated preference save arrives before the next startup/read.
-            const migratedMachineTargets = migrateMachineAdministrationTargetPreferences(scope, previousEnvelope.settings);
-            migratedLegacyMachineTargets = migratedMachineTargets !== previousEnvelope.settings;
+            const migratedFavoritePresentations = migrateFavoriteModelPresentationsFromSettings(scope, previousEnvelope.settings);
+            const migratedMachineTargets = migrateMachineAdministrationTargetPreferences(scope, migratedFavoritePresentations);
+            migratedLegacyDevicePreferences = migratedMachineTargets !== previousEnvelope.settings;
             migrateNewSessionUiState(scope, migratedMachineTargets);
         }
     }
     const sanitizedSettings = stripMigratedSessionOrganizationSettings(
-        migrateNewSessionUiState(scope, migrateMachineAdministrationTargetPreferences(scope, settings)) as Record<string, unknown>,
+        migrateNewSessionUiState(scope, migrateMachineAdministrationTargetPreferences(scope,
+            migrateFavoriteModelPresentationsFromSettings(scope, settings))) as Record<string, unknown>,
     ) as Settings;
     const persistedSettings = loadHomeViewState()
         ? stripServerSelectionSettingsProjection(sanitizedSettings)
@@ -275,7 +284,7 @@ function saveAccountSettingsEnvelope(
                 // A malformed prior cache must be replaced by the current complete envelope.
             }
         }
-        if (!migratedLegacyMachineTargets && previousEnvelope !== undefined && areSnapshotProjectionsEquivalent(previousEnvelope, envelope)) return;
+        if (!migratedLegacyDevicePreferences && previousEnvelope !== undefined && areSnapshotProjectionsEquivalent(previousEnvelope, envelope)) return;
     }
     storage.set(key, serialized);
     // Exact-Home consumers also observe admission of synchronized policy, even
@@ -296,7 +305,8 @@ export function loadAccountSettings(scope: AccountSettingsScope): { settings: un
         return { settings: {}, version: null };
     }
     try {
-        const migrated = migrateNewSessionUiState(scope, migrateMachineAdministrationTargetPreferences(scope, parsed.settings));
+        const migrated = migrateNewSessionUiState(scope, migrateMachineAdministrationTargetPreferences(scope,
+            migrateFavoriteModelPresentationsFromSettings(scope, parsed.settings)));
         if (migrated !== parsed.settings) {
             getPersistenceStorage().set(accountSettingsKey(scope), JSON.stringify({ ...parsed, settings: migrated }));
             parsed.settings = migrated;
@@ -350,11 +360,13 @@ export async function prepareAccountSettingsScopeForActivation(
     // an explicit Machine choice. Import that device value before retiring the
     // global alias; otherwise the later deletion would silently lose it.
     if (legacySettingsExists) {
-        migrateMachineAdministrationTargetPreferences(scope, loadSettings().settings);
+        migrateMachineAdministrationTargetPreferences(scope,
+            migrateFavoriteModelPresentationsFromSettings(scope, loadSettings().settings));
     }
     if (!scopedSettingsExists && legacySettingsExists) {
         const legacySettings = settingsParse(migrateNewSessionUiState(scope,
-            migrateMachineAdministrationTargetPreferences(scope, loadSettings().settings)));
+            migrateMachineAdministrationTargetPreferences(scope,
+                migrateFavoriteModelPresentationsFromSettings(scope, loadSettings().settings))));
         migrateNewSessionUiStateScope(null, scope);
         const migratedSettings = applySettings(
             settingsDefaults,

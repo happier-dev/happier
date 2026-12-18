@@ -36,6 +36,7 @@ import {
 import { storage } from '@/sync/domains/state/storageStore';
 import { loadPendingSettings } from '@/sync/domains/state/persistence';
 import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
+import { migrateFavoriteModelPresentationsFromSettings } from '@/sync/domains/state/favoriteModelPresentationUiState';
 import { getStorage as getSessionOrganizationStorage } from '@/sync/domains/state/storageStore';
 import {
     loadAccountSettings,
@@ -568,13 +569,18 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
         };
     }
 
+    function migrateFavoritePresentationsForCapturedScope(raw: Record<string, unknown>): Record<string, unknown> {
+        if (!settingsScope) return raw;
+        return migrateFavoriteModelPresentationsFromSettings(settingsScope, raw) as Record<string, unknown>;
+    }
+
     function normalizeSettingsForLocalStorage(params: {
         raw: Record<string, unknown> | null;
         mode: 'plain' | 'e2ee';
     }): Settings {
         const localSettings = loadSettingsForCapturedScope().settings;
         return normalizeAccountSettingsForLocalStorage({
-            raw: params.raw,
+            raw: params.raw && migrateFavoritePresentationsForCapturedScope(params.raw),
             mode: params.mode,
             settingsSecretsKey,
             settingsSecretsReadKeys,
@@ -590,9 +596,10 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
     }): { value: Record<string, unknown>; changed: boolean } {
         writeMaterial.assertCurrent();
         const strippedLocalOnly = stripLocalOnlyAccountSettings(params.raw) as Record<string, unknown>;
-        const stripped = stripMigratedSessionOrganizationSettingsForImportedScope(strippedLocalOnly);
+        const favoritesMigrated = migrateFavoritePresentationsForCapturedScope(strippedLocalOnly);
+        const stripped = stripMigratedSessionOrganizationSettingsForImportedScope(favoritesMigrated);
         const migratedOrganizationStripped = !areAccountSettingsRawObjectsEqual(
-            strippedLocalOnly,
+            favoritesMigrated,
             stripped,
         );
         // Enforce Voice persistence compatibility at the final write boundary.
@@ -605,7 +612,7 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
             voiceNormalized as Record<string, unknown>,
         );
         const normalized = normalizeAccountSettingsForServerStorage({
-            raw: strippedLocalOnly,
+            raw: favoritesMigrated,
             mode: params.mode,
             settingsSecretsKey,
             settingsSecretsReadKeys,
@@ -618,7 +625,7 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
         });
         return {
             value: normalized.value,
-            changed: migratedOrganizationStripped || voiceChanged || normalized.secretsChanged,
+            changed: favoritesMigrated !== strippedLocalOnly || migratedOrganizationStripped || voiceChanged || normalized.secretsChanged,
         };
     }
 

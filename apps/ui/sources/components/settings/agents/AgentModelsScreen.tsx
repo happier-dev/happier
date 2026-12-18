@@ -49,7 +49,12 @@ import { happierPageTextMetrics, resolveHappierIconSize } from '@happier-dev/plu
 import { AgentIcon } from '@/agents/registry/AgentIcon';
 import { ProviderIcon } from '@/providers/connection/ProviderIcon';
 import { useCurrentFavoriteModelSelectionsV1Mutable } from '@/sync/store/hooks';
-import { getV1FavoriteModelRefs, toggleFavoriteModelSelection } from '@/sync/domains/models/favoriteModelSelections';
+import {
+    getV1FavoriteModelRefs,
+    toggleFavoriteModelSelection,
+    type FavoriteProviderDisplaySnapshot,
+} from '@/sync/domains/models/favoriteModelSelections';
+import { rememberFavoriteModelPresentation } from '@/sync/domains/state/favoriteModelPresentationUiState';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { isMachineAdministrationExecutionTargetCurrent } from '@/sync/domains/machines/administration/operationCurrentness';
 import { t } from '@/text';
@@ -170,19 +175,27 @@ function AgentModelsContent(props: AgentModelsScreenProps & Readonly<{
     const toggleFavorite = React.useCallback((input: Readonly<{
         ref: ProviderBoundModelRef;
         modelLabel: string;
-        providerDisplaySnapshot: Parameters<typeof toggleFavoriteModelSelection>[0]['providerDisplaySnapshot'];
+        providerDisplaySnapshot: FavoriteProviderDisplaySnapshot | null | undefined;
     }>) => {
         if (!agentEntry || !favoritesInScope) return;
+        const addedAtMs = Date.now();
+        rememberFavoriteModelPresentation(accountScope, {
+            ref: input.ref,
+            catalogAgentId: agentEntry.catalogAgentId,
+            builtInAgentId: agentEntry.builtInAgentId,
+            configuredBackendId: agentEntry.kind === 'configuredBackend' ? agentEntry.backendId : null,
+            modelLabel: input.modelLabel,
+            backendLabel: agentEntry.title,
+            providerDisplaySnapshot: input.providerDisplaySnapshot,
+            addedAtMs,
+        });
         setFavorites(toggleFavoriteModelSelection({
             favorites,
             backend: { backendTargetKey: props.agentTargetKey, catalogAgentId: agentEntry.catalogAgentId },
             modelRef: input.ref,
-            modelLabel: input.modelLabel,
-            backendLabel: agentEntry.title,
-            providerDisplaySnapshot: input.providerDisplaySnapshot,
-            addedAtMs: Date.now(),
+            addedAtMs,
         }));
-    }, [agentEntry, favorites, favoritesInScope, props.agentTargetKey, setFavorites]);
+    }, [accountScope, agentEntry, favorites, favoritesInScope, props.agentTargetKey, setFavorites]);
     const [operationError, setOperationError] = React.useState<Readonly<{
         error: ProviderErrorV1;
         retry?: () => Promise<void>;
