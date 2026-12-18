@@ -564,6 +564,8 @@
 | `./actions` | `ContributedActionExecutionWithOriginOptions` | type | daemon |
 | `./actions` | `ContributedActionExecutionWithOriginResult` | type | daemon |
 | `./actions` | `ContributedActionReadObservationOptions` | type | any |
+| `./actions` | `CopiedStockMediaActionInputById` | type | any |
+| `./actions` | `CopiedStockMediaActionResultById` | type | any |
 | `./actions` | `DaemonAdminActionInputById` | type | any |
 | `./actions` | `DaemonAdminActionResultById` | type | any |
 | `./actions` | `DeploymentSuggestionsActionInputById` | type | any |
