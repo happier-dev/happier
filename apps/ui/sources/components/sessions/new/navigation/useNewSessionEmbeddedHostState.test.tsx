@@ -20,10 +20,12 @@ vi.mock('expo-router/build/react-navigation/native/index', async () => {
     };
 });
 
-it('keeps authored input during late context hydration and starts the next draft in that context after handoff', async () => {
-    const seed: NewSessionHostParams = { spawnServerId: 'page-home', machineId: 'page-machine' };
+it('opens the supplied draft, keeps edits through context hydration, and starts a fresh draft after handoff', async () => {
+    const firstDraftId = '00000000-0000-4000-8000-000000000042';
+    const context: NewSessionHostParams = { spawnServerId: 'page-home', machineId: 'page-machine' };
+    const seed = { ...context, draftId: firstDraftId };
     const hook = await renderHook((params: NewSessionHostParams) => useNewSessionEmbeddedHostState(params), { initialProps: seed });
-    const firstDraftId = hook.getCurrent().host.params.draftId;
+    expect(hook.getCurrent().host.params.draftId).toBe(firstDraftId);
     await act(async () => hook.getCurrent().host.setParams({ directory: '/authored', prompt: 'my prompt' }));
     await hook.rerender({ ...seed, directory: '/home/page' });
     expect(hook.getCurrent().host.params.directory).toBe('/authored');
@@ -32,7 +34,7 @@ it('keeps authored input during late context hydration and starts the next draft
         hook.getCurrent().host.onHandedOff('/session/created');
         for (const effect of focusBoundary.effects) effect();
     });
-    expect(hook.getCurrent().host.params).toMatchObject({ ...seed, directory: '/home/page' });
+    expect(hook.getCurrent().host.params).toMatchObject({ ...context, directory: '/home/page' });
     expect(hook.getCurrent().host.params.draftId).not.toBe(firstDraftId);
     expect(hook.getCurrent().host.params.prompt).toBeUndefined();
     expect(hook.getCurrent().host.targetServerId).toBe('page-home');

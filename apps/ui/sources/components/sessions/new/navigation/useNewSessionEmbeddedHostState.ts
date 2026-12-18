@@ -52,7 +52,7 @@ export function useNewSessionEmbeddedHostState(initialParams?: NewSessionHostPar
         promptLink: null,
     }));
     function startingParams(): NewSessionHostParams {
-        if (initialParams) return freshParams();
+        if (initialParams) return initialParams.draftId ? initialParams : freshParams();
         const pickerOrigin = ordinaryPage ? readOrdinaryNewSessionPickerOrigin() : null;
         return pickerOrigin ? { draftId: pickerOrigin, draftOrigin: 'ordinary' } : paramsForDraft(resolveOrdinaryEntry());
     }
