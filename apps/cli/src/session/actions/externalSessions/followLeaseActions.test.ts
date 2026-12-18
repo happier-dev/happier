@@ -38,7 +38,8 @@ vi.mock('@/api/session/external/security/validateExternalMachineSource', () => (
         (...args: unknown[]) => validateExternalMachineSourceMock(...args),
 }));
 
-vi.mock('@/api/session/external/takeover/loadLinkedExternalSession', () => ({
+vi.mock('@/api/session/external/takeover/loadLinkedExternalSession', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/api/session/external/takeover/loadLinkedExternalSession')>(),
     loadLinkedExternalSession:
         (...args: unknown[]) => loadLinkedExternalSessionMock(...args),
     loadLinkedExternalSessionFromRaw:
@@ -162,7 +163,7 @@ describe('external-session follow lease actions', () => {
             source: { kind: 'opencodeServer', directory: '/tmp/workspace' },
             leaseId: 'viewer-stale',
         }, {
-            followLeaseManager: { attach },
+            followLeaseManager: { attach, renewViewer: async () => null },
             observationProjection: { reconcileTranscriptDemand },
         } as never)).resolves.toEqual({
             ok: false,
@@ -1124,7 +1125,7 @@ describe('external-session follow lease actions', () => {
             source: { kind: 'opencodeServer', directory: '/tmp/workspace' },
             leaseId: 'viewer-agent-unavailable',
         }, {
-            followLeaseManager: { attach },
+            followLeaseManager: { attach, renewViewer: async () => null },
             observationProjection: { reconcileTranscriptDemand: vi.fn() },
         } as never)).resolves.toEqual({
             ok: false,
@@ -1159,7 +1160,7 @@ describe('external-session follow lease actions', () => {
             source: { kind: 'opencodeServer', directory: '/tmp/workspace' },
             leaseId: 'viewer-source-changed',
         }, {
-            followLeaseManager: { attach },
+            followLeaseManager: { attach, renewViewer: async () => null },
             observationProjection: { reconcileTranscriptDemand: vi.fn() },
         } as never)).resolves.toEqual({
             ok: false,
@@ -1193,7 +1194,7 @@ describe('external-session follow lease actions', () => {
             source: { kind: 'opencodeServer', directory: '/tmp/workspace' },
             leaseId: 'viewer-follow-unavailable',
         }, {
-            followLeaseManager: { attach },
+            followLeaseManager: { attach, renewViewer: async () => null },
             observationProjection: { reconcileTranscriptDemand: vi.fn() },
         } as never)).resolves.toEqual({
             ok: false,
@@ -1252,7 +1253,7 @@ describe('external-session follow lease actions', () => {
             source: { kind: 'opencodeServer', directory: '/tmp/workspace' },
             leaseId: 'viewer-validate-source',
         }, {
-            followLeaseManager: { attach },
+            followLeaseManager: { attach, renewViewer: async () => null },
             observationProjection: { reconcileTranscriptDemand: vi.fn() },
         } as never)).resolves.toEqual({
             ok: false,
@@ -1278,7 +1279,7 @@ describe('external-session follow lease actions', () => {
             source: { kind: 'opencodeServer', directory: '/tmp/workspace' },
             leaseId: 'viewer-unexpected',
         }, {
-            followLeaseManager: { attach },
+            followLeaseManager: { attach, renewViewer: async () => null },
             observationProjection: { reconcileTranscriptDemand: vi.fn() },
         } as never)).resolves.toEqual({
             ok: false,

@@ -11,6 +11,7 @@ import type { StoredCredentials } from '@/persistence';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol';
 import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { withCliReadRecoveryHistory } from '@/api/client/accountKvJsonTransport';
+import { readHttpStatus } from '@/api/client/httpStatusError';
 import { fetchSessionById, type RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import {
   openSessionForRead,
@@ -117,29 +118,27 @@ async function resolveExpectedCurrentLinkSourceKey(params: Readonly<{
     'agentId' | 'machineId' | 'remoteSessionId' | 'source'
   >;
   expected: ExpectedCurrentExternalSessionLinkIdentity;
-}>, deps: LoadLinkedExternalSessionDeps = {}): Promise<string | null> {
+}>, deps: LoadLinkedExternalSessionDeps = {}): Promise<{ sourceKey: string } | 'mismatch' | 'unavailable'> {
   if (
-    params.session.agentId !== params.expected.agentId
+    !areSameAgentRoutingIdentity(params.session.agentId, params.expected.agentId)
     || params.session.machineId !== params.expected.machineId
     || params.session.remoteSessionId !== params.expected.remoteSessionId
   ) {
-    return null;
+    return 'mismatch';
   }
 
   const resolveSourceKeyOwner = deps.resolveExternalSessionSourceKeyOwner
     ?? resolveExternalSessionSourceKeyOwner;
-  const sourceKeyOwner = await resolveSourceKeyOwner(
-    params.expected.agentId,
-    params.expected.source,
-  ).catch(() => null);
-  if (!sourceKeyOwner) return null;
   try {
-    return sourceKeyOwner.resolveSourceKey(params.session.source)
-      === sourceKeyOwner.sourceKey
-      ? sourceKeyOwner.sourceKey
-      : null;
+    const sourceKeyOwner = await resolveSourceKeyOwner(params.expected.agentId, params.expected.source);
+    if (!sourceKeyOwner) return 'unavailable';
+    const currentSourceKey = sourceKeyOwner.resolveSourceKey(params.session.source);
+    if (currentSourceKey === null) return 'unavailable';
+    return currentSourceKey === sourceKeyOwner.sourceKey
+      ? { sourceKey: sourceKeyOwner.sourceKey }
+      : 'mismatch';
   } catch {
-    return null;
+    return 'unavailable';
   }
 }
 
@@ -292,6 +291,7 @@ async function fetchSessionRecordWithEncryptionMode(params: Readonly<{
   accountEncryptionCurrentness?: AccountEncryptionCurrentnessResponse;
   signal?: AbortSignal;
   deadlineAtMs?: number;
+  treatAccessRefusalAsMissing?: true;
 }>): Promise<
   | Readonly<{
       ok: true;
@@ -313,6 +313,10 @@ async function fetchSessionRecordWithEncryptionMode(params: Readonly<{
         ...(params.deadlineAtMs === undefined
           ? {}
           : { deadlineAtMs: params.deadlineAtMs }),
+      }).catch(error => {
+        const status = params.treatAccessRefusalAsMissing ? readHttpStatus(error) : null;
+        if (status === 401 || status === 403) return null;
+        throw error;
       }),
       params.accountEncryptionCurrentness ?? readAccountEncryptionCurrentnessForRead({
         credentials: params.credentials, token: params.credentials.token,
@@ -339,6 +343,50 @@ async function fetchSessionRecordWithEncryptionMode(params: Readonly<{
     accountEncryptionMode: accountEncryptionCurrentness.mode,
     accountEncryptionCurrentness,
   };
+}
+
+type ExternalSessionViewerLink = Readonly<{
+  linkedAtMs: number;
+  identity: ExpectedCurrentExternalSessionLinkIdentity;
+}> | null;
+
+export function admitExternalSessionViewerLink(loaded: LoadedLinkedExternalSession): ExternalSessionViewerLink {
+  const direct = readNonAuthoritativeLinkedExternalSessionV1FromMetadata(loaded.metadata);
+  if (direct?.linkedAtMs === undefined) return null;
+  const { linkedAtMs, agentId, machineId, remoteSessionId, source } = direct;
+  return { linkedAtMs, identity: { agentId, machineId, remoteSessionId, source } };
+}
+
+/** Checks the admitted link at renewal without reopening its native source. */
+export async function readExternalSessionViewerLinkCurrentness(params: Readonly<{
+  credentials: StoredCredentials;
+  sessionId: string;
+  admitted: ExternalSessionViewerLink;
+  expectedIdentity: ExpectedCurrentExternalSessionLinkIdentity;
+}>): Promise<'current' | 'retired' | 'unavailable'> {
+  const { admitted, expectedIdentity, credentials } = params;
+  const owned = await authenticateOwnedExternalSessionRecord({
+    credentials, sessionId: params.sessionId, treatAccessRefusalAsMissing: true,
+  });
+  if (!owned.ok) return owned.error === 'session_not_found' ? 'retired' : 'unavailable';
+  const inspected = inspectPersistedLinkedExternalSessionMetadata(owned.ownerMetadata);
+  if (!inspected.ok) return 'unavailable';
+
+  if (admitted) {
+    const current = inspected.direct;
+    if (!current || current.linkedAtMs !== admitted.linkedAtMs) return 'retired';
+    const source = await resolveExpectedCurrentLinkSourceKey({ session: current, expected: admitted.identity });
+    if (source === 'unavailable') return 'unavailable';
+    return source === 'mismatch' ? 'retired' : 'current';
+  }
+
+  const { rawSession } = owned;
+  return metadataProvesHostedExternalSessionIdentity({
+    metadata: inspected.metadata,
+    currentStorageState: rawSession.currentStorageState,
+    currentStorageStateWasOmitted: !Object.hasOwn(rawSession, 'currentStorageState'),
+    expected: expectedIdentity,
+  }) ? 'current' : 'retired';
 }
 
 export type RetainedNativeExternalSession = Readonly<{
@@ -409,6 +457,7 @@ export async function authenticateOwnedExternalSessionRecord(params: Readonly<{
   accountEncryptionCurrentness?: AccountEncryptionCurrentnessResponse;
   signal?: AbortSignal;
   deadlineAtMs?: number;
+  treatAccessRefusalAsMissing?: true;
 }>): Promise<
   | (Readonly<{ ok: true }> & OwnedExternalSessionRecord)
   | Readonly<{ ok: false; errorCode: 'invalid_request' | 'agent_unavailable'; error: string }>
@@ -454,10 +503,10 @@ export async function loadPersistedLinkedExternalSession(params: Readonly<{
   if (
     !loaded.ok
     || !params.expectedIdentity
-    || await resolveExpectedCurrentLinkSourceKey({
+    || typeof await resolveExpectedCurrentLinkSourceKey({
       session: loaded.session,
       expected: params.expectedIdentity,
-    })
+    }) === 'object'
   ) {
     return loaded;
   }
@@ -620,11 +669,11 @@ async function loadInspectedLinkedExternalSession(
           }
         : {}),
     };
-    const canonicalResolvedSourceKey = await resolveExpectedCurrentLinkSourceKey({
+    const source = await resolveExpectedCurrentLinkSourceKey({
       session: loadedSession,
       expected: hostedIdentity,
     }, deps);
-    if (!canonicalResolvedSourceKey) {
+    if (typeof source !== 'object') {
       return {
         ok: false,
         errorCode: 'invalid_request',
@@ -633,7 +682,7 @@ async function loadInspectedLinkedExternalSession(
     }
     return {
       ok: true,
-      session: { ...loadedSession, canonicalResolvedSourceKey },
+      session: { ...loadedSession, canonicalResolvedSourceKey: source.sourceKey },
     };
   }
   const normalizedMetadata = parsedMetadata;
@@ -686,20 +735,17 @@ async function loadInspectedLinkedExternalSession(
       ? {}
       : { linkData: direct.linkData }),
   };
-  const canonicalResolvedSourceKey = params.expectedIdentity
-    ? await resolveExpectedCurrentLinkSourceKey({
-        session: loadedSession,
-        expected: params.expectedIdentity,
-      }, deps)
-    : null;
-  if (params.expectedIdentity && !canonicalResolvedSourceKey) {
+  if (!params.expectedIdentity) return { ok: true, session: loadedSession };
+  const source = await resolveExpectedCurrentLinkSourceKey({
+    session: loadedSession,
+    expected: params.expectedIdentity,
+  }, deps);
+  if (typeof source !== 'object') {
     return {
       ok: false,
       errorCode: 'invalid_request',
       error: 'linked_session_identity_mismatch',
     };
   }
-  return canonicalResolvedSourceKey
-    ? { ok: true, session: { ...loadedSession, canonicalResolvedSourceKey } }
-    : { ok: true, session: loadedSession };
+  return { ok: true, session: { ...loadedSession, canonicalResolvedSourceKey: source.sourceKey } };
 }

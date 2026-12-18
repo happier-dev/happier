@@ -223,6 +223,10 @@ export async function writeExternalSessionFollowStatus(params: Readonly<{
     followStatusV1: ExternalSessionFollowStatusV1;
     lastFollowIssueV1?: ExternalSessionFollowIssueV1;
     expectedLinkGeneration?: string;
+    admittedSession?: Readonly<{
+        credentials: StoredCredentials;
+        rawSession: Parameters<typeof updateSessionMetadataWithExternalSessionFollowStatus>[0]['rawSession'];
+    }>;
 }>): Promise<void> {
     if (
         typeof params.expectedLinkGeneration !== 'string'
@@ -230,11 +234,11 @@ export async function writeExternalSessionFollowStatus(params: Readonly<{
     ) {
         throw new Error('linked_session_identity_mismatch');
     }
-    const credentials = await readStoredCredentials();
+    const credentials = params.admittedSession?.credentials ?? await readStoredCredentials();
     if (!credentials) {
         throw new Error('Authentication is unavailable while writing external-session follow status.');
     }
-    const rawSession = await fetchSessionById({
+    const rawSession = params.admittedSession?.rawSession ?? await fetchSessionById({
         reason: 'waitForMetadataUpdate',
         token: credentials.token,
         sessionId: params.sessionId,

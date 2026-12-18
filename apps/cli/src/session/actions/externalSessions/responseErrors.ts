@@ -188,6 +188,11 @@ const EXTERNAL_SESSION_FOLLOW_FAILURE_RESPONSES: Readonly<Record<
         error: 'external_session_source_changed',
         retryable: true,
     },
+    source_retired: {
+        errorCode: 'agent_unavailable',
+        error: 'external_session_source_changed',
+        retryable: false,
+    },
     follow_unavailable: {
         errorCode: 'agent_unavailable',
         error: 'external_session_follow_unavailable',

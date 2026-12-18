@@ -103,6 +103,7 @@ export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string
     publicFeatureReads: 0,
     historyStatus: 200,
     historyReads: 0,
+    exactSessionReads: [] as string[],
     currentnessReads: 0,
     signIns: 0,
     machines: new Map<string, Record<string, unknown>>(),
@@ -241,7 +242,9 @@ export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string
       dataEncryptionKey: row.dataEncryptionKey, callerDataEncryptionKey: row.dataEncryptionKey, recipients: [] } : reply.code(404).send({});
   });
   app.get('/v2/sessions/:sessionId', async (request, reply) => {
-    const session = state.sessions.get((request.params as { sessionId: string }).sessionId);
+    const { sessionId } = request.params as { sessionId: string };
+    state.exactSessionReads.push(sessionId);
+    const session = state.sessions.get(sessionId);
     return session ? { session } : reply.code(404).send({});
   });
   // Session lists serve compact rows and the read-batch their documents, both through the wire-schema fixtures the

@@ -9,6 +9,8 @@ import { isAgentExternalSessionsFailureCode } from '@happier-dev/plugin-sdk/sess
 
 import { readHttpStatus } from '@/api/client/httpStatusError';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import type { admitExternalSessionViewerLink, ExpectedCurrentExternalSessionLinkIdentity, LoadedLinkedExternalSession } from '@/api/session/external/takeover/loadLinkedExternalSession';
+import type { StoredCredentials } from '@/persistence';
 import { logger } from '@/utils/logger';
 import { isExternalSessionProviderFailureError } from '@/session/external/providerOps';
 import {
@@ -119,7 +121,16 @@ export type ExternalSessionFollowResource = Readonly<{
 
 type FollowLeaseAcquirer = (
     initialCursor?: string | null,
+    admittedForAttach?: true,
 ) => Promise<ExternalSessionFollowLease | null>;
+type ViewerFollowAdmission = Readonly<{
+    link: ReturnType<typeof admitExternalSessionViewerLink>;
+    expectedIdentity: ExpectedCurrentExternalSessionLinkIdentity;
+}>;
+type FollowStatusAdmission = Readonly<{
+    credentials: StoredCredentials;
+    rawSession: LoadedLinkedExternalSession['rawSession'];
+}>;
 type CursorRefreshRequester = (
     cursor: string,
     isCurrent: () => boolean,
@@ -128,6 +139,7 @@ type CursorRefreshRequester = (
 type FollowDemandRecord = {
     sessionId: string;
     leaseId: string;
+    sourceKey: string;
     acceptedTailCursor: string | null;
     requestTranscriptRefresh: CursorRefreshRequester | null;
     onSourceReplaced: (() => Promise<void>) | null;
@@ -136,6 +148,8 @@ type FollowDemandRecord = {
         refreshDelivery: 'session_invalidation';
         expiresAtMs: number;
         expiryTimer: ReturnType<typeof setTimeout> | null;
+        admission?: ViewerFollowAdmission;
+        retirementSignal?: AbortSignal;
     }
     | { refreshDelivery: 'scoped_listener' }
 );
@@ -192,6 +206,7 @@ type ExternalSessionFollowLeaseManagerParams = Readonly<{
         expectedLinkGeneration?: string;
         followStatusV1: ExternalSessionFollowStatusV1;
         lastFollowIssueV1?: ExternalSessionFollowIssueV1;
+        admittedSession?: FollowStatusAdmission;
     }>) => Promise<void>;
     publishSourceUnavailableOccurrence?: (input: Readonly<{
         sessionId: string;
@@ -199,7 +214,7 @@ type ExternalSessionFollowLeaseManagerParams = Readonly<{
     }>) => void | Promise<void>;
 }>;
 
-function resourceKey(resource: ExternalSessionFollowResource | undefined): string {
+function resourceKey(resource: ExternalSessionFollowResource | null | undefined): string {
     return resource
         ? JSON.stringify([resource.linkGeneration, resource.occurrenceId])
         : 'legacy';
@@ -279,6 +294,7 @@ export function createExternalSessionFollowLeaseManager(params?: ExternalSession
     const retryPendingFollowStatus = async (
         sessionId: string,
         state: SessionFollowState,
+        admittedSession?: FollowStatusAdmission,
     ): Promise<boolean> => {
         const pending = state.pendingFollowStatus;
         if (!pending) return false;
@@ -298,6 +314,7 @@ export function createExternalSessionFollowLeaseManager(params?: ExternalSession
                 ...(pending.lastFollowIssueV1 === undefined
                     ? {}
                     : { lastFollowIssueV1: pending.lastFollowIssueV1 }),
+                ...(admittedSession ? { admittedSession } : {}),
             });
             state.lastFollowStatusPublication = pending;
             if (state.pendingFollowStatus === pending) {
@@ -330,6 +347,7 @@ export function createExternalSessionFollowLeaseManager(params?: ExternalSession
         lastFollowIssueV1?: ExternalSessionFollowIssueV1,
         updatedAtMs = now(),
         sourceUnavailableOccurrenceAtMs?: number,
+        admittedSession?: FollowStatusAdmission,
     ): Promise<boolean> => {
         const state = stateFor(sessionId);
         const previous = state.pendingFollowStatus ?? state.lastFollowStatusPublication;
@@ -344,7 +362,7 @@ export function createExternalSessionFollowLeaseManager(params?: ExternalSession
             && previous.lastFollowIssueV1?.retryable === lastFollowIssueV1?.retryable
             && sourceUnavailableOccurrenceAtMs === undefined) {
             return state.pendingFollowStatus
-                ? await retryPendingFollowStatus(sessionId, state)
+                ? await retryPendingFollowStatus(sessionId, state, admittedSession)
                 : true;
         }
         const retainedOccurrenceAtMs = state.pendingFollowStatus?.followStatusV1.reason === reason
@@ -358,7 +376,7 @@ export function createExternalSessionFollowLeaseManager(params?: ExternalSession
                 ? { sourceUnavailableOccurrenceAtMs }
                 : retainedOccurrenceAtMs !== undefined ? { sourceUnavailableOccurrenceAtMs: retainedOccurrenceAtMs } : {}),
         };
-        return await retryPendingFollowStatus(sessionId, state);
+        return await retryPendingFollowStatus(sessionId, state, admittedSession);
     };
 
     const publishFollowFailure = async (
@@ -381,14 +399,14 @@ export function createExternalSessionFollowLeaseManager(params?: ExternalSession
     const releaseActual = async (
         sessionId: string,
         state: SessionFollowState,
-        transition: Readonly<{ status: 'disabled' | 'paused'; reason: string }>,
+        transition: Readonly<{ status: 'disabled' | 'paused'; reason: string }> | null,
         failureFence?:
             | Readonly<{ kind: 'manager_terminal' }>
             | Readonly<{ kind: 'source_retired'; key: string }>,
     ): Promise<ActualReleaseResult> => {
         const actual = state.actual;
         if (!actual) return 'none';
-        state.refreshPending = false;
+        if (!state.source || state.source.key === actual.key) state.refreshPending = false;
         if (actual.released) return 'retained';
         actual.released = true;
         try {
@@ -404,17 +422,39 @@ export function createExternalSessionFollowLeaseManager(params?: ExternalSession
             } else {
                 actual.released = false;
             }
-            await publishFollowFailure(sessionId, actual.resource, 'release');
+            if (transition) await publishFollowFailure(sessionId, actual.resource, 'release');
+            else logger.debug('[externalSessions.follow] Retired viewer source release failed', { sessionId });
             return fenced ? 'fenced' : 'retained';
         }
         if (state.actual === actual) state.actual = null;
-        await publishFollowStatus(
+        if (transition) await publishFollowStatus(
             sessionId,
             actual.resource,
             transition.status,
             transition.reason,
         );
         return 'released';
+    };
+
+    const retireFollowSource = async (
+        sessionId: string,
+        state: SessionFollowState,
+        sourceKey: string,
+        transition: Parameters<typeof releaseActual>[2],
+    ): Promise<void> => {
+        if (state.source?.key === sourceKey) {
+            state.source.removeRetirementListener?.();
+            state.source = null;
+            state.refreshPending = false;
+            state.reacquisitionCursor = null;
+        }
+        if (!transition && state.pendingFollowStatus && resourceKey(state.pendingFollowStatus.resource) === sourceKey) {
+            state.pendingFollowStatus = null;
+        }
+        // Plugin retirement also retries any retained custody under its generation fence.
+        if (transition || state.actual?.key === sourceKey) {
+            await releaseActual(sessionId, state, transition, { kind: 'source_retired', key: sourceKey });
+        }
     };
 
     const hasDemand = (sessionId: string): boolean =>
@@ -426,6 +466,8 @@ export function createExternalSessionFollowLeaseManager(params?: ExternalSession
         options: Readonly<{
             activeReason: 'viewer_attached' | 'background_follow';
             propagateAcquisitionError: boolean;
+            admittedAcquirer?: FollowLeaseAcquirer;
+            admittedSession?: FollowStatusAdmission;
         }>,
     ): Promise<Readonly<{ acquired: boolean; followLease?: ExternalSessionFollowLease }>> => {
         const state = stateFor(sessionId);
@@ -482,9 +524,10 @@ export function createExternalSessionFollowLeaseManager(params?: ExternalSession
         let followLease: ExternalSessionFollowLease | null;
         state.acquisitionKey = source.key;
         try {
-            followLease = state.reacquisitionCursor
-                ? await source.acquireFollowLease(state.reacquisitionCursor)
-                : await source.acquireFollowLease();
+            const cursor = state.reacquisitionCursor ?? undefined;
+            followLease = source.acquireFollowLease === options.admittedAcquirer
+                ? await source.acquireFollowLease(cursor, true)
+                : cursor ? await source.acquireFollowLease(cursor) : await source.acquireFollowLease();
         } catch (error) {
             logger.debug('[externalSessions.follow] Lease acquisition failed', {
                 sessionId,
@@ -558,6 +601,7 @@ export function createExternalSessionFollowLeaseManager(params?: ExternalSession
             actual.resource,
             'active',
             options.activeReason,
+            undefined, undefined, undefined, options.admittedSession,
         );
         if (state.refreshPending) {
             await startTranscriptRefresh(sessionId, state, 'inline');
@@ -603,21 +647,15 @@ export function createExternalSessionFollowLeaseManager(params?: ExternalSession
                 void runSessionExclusive(sessionId, async () => {
                     const current = statesBySessionId.get(sessionId);
                     if (!current || current.source !== source) return;
-                    current.source = null;
-                    current.refreshPending = false;
-                    current.reacquisitionCursor = null;
                     const sessionLeases = viewerLeasesBySessionId.get(sessionId);
                     if (sessionLeases) {
                         for (const record of sessionLeases.values()) {
                             record.acceptedTailCursor = null;
                         }
                     }
-                    await releaseActual(sessionId, current, {
+                    await retireFollowSource(sessionId, current, source.key, {
                         status: 'paused',
                         reason: 'plugin_generation_retired',
-                    }, {
-                        kind: 'source_retired',
-                        key: source.key,
                     });
                     await retryPendingFollowStatus(sessionId, current);
                 });
@@ -765,14 +803,15 @@ export function createExternalSessionFollowLeaseManager(params?: ExternalSession
         return hasCursorDemand || hasActualRefresh || isAcquiringCurrentSource;
     };
 
-    const settleScopedSourceReplacement = (
+    const removeReplacedViewerDemands = (
         sessionId: string,
+        matches: (record: FollowDemandRecord) => boolean,
     ): Array<() => Promise<void>> => {
         const settlements: Array<() => Promise<void>> = [];
         const sessionLeases = viewerLeasesBySessionId.get(sessionId);
         if (!sessionLeases) return settlements;
         for (const [recordKey, record] of sessionLeases) {
-            if (record.refreshDelivery !== 'scoped_listener') {
+            if (!matches(record)) {
                 continue;
             }
             forgetViewerLease(recordKey);
@@ -845,8 +884,8 @@ export function createExternalSessionFollowLeaseManager(params?: ExternalSession
                     observedAtMs,
                 );
                 if (refreshResult.outcome === 'source_replaced') {
-                    sourceReplacementSettlements = settleScopedSourceReplacement(
-                        input.sessionId,
+                    sourceReplacementSettlements = removeReplacedViewerDemands(
+                        input.sessionId, (record) => record.refreshDelivery === 'scoped_listener',
                     );
                 }
             });
@@ -1235,6 +1274,47 @@ export function createExternalSessionFollowLeaseManager(params?: ExternalSession
     };
 
     return {
+        async renewViewer(input: Readonly<{
+            sessionId: string;
+            leaseId: string;
+            ttlMs: number;
+            acceptedTailCursor: string | null;
+            matchesRequest: (expected: ExpectedCurrentExternalSessionLinkIdentity) => boolean;
+            readCurrent: (admission: ViewerFollowAdmission) => Promise<'current' | 'retired' | 'unavailable'>;
+        }>) {
+            const outcome = await runSessionExclusive(input.sessionId, async () => {
+                pruneExpiredViewerLeases(input.sessionId);
+                const recordKey = viewerLeaseKey(input.sessionId, input.leaseId);
+                const record = viewerLeasesById.get(recordKey);
+                if (record?.refreshDelivery !== 'session_invalidation' || !record.admission) return null;
+                if (!input.matchesRequest(record.admission.expectedIdentity)) return { kind: 'request_mismatch' } as const;
+                const occurrenceRetired = () => record.retirementSignal?.aborted === true;
+                const current = occurrenceRetired() ? 'retired' : await input.readCurrent(record.admission);
+                if (current === 'retired' || occurrenceRetired()) {
+                    const settlements = removeReplacedViewerDemands(input.sessionId, (viewer) => viewer.sourceKey === record.sourceKey);
+                    await retireFollowSource(input.sessionId, stateFor(input.sessionId), record.sourceKey, null);
+                    return { kind: 'retired', settlements } as const;
+                }
+                if (current === 'unavailable') {
+                    throw new ExternalSessionFollowFailureError('agent_unavailable', 'The admitted viewer link is temporarily unavailable');
+                }
+                clearViewerTimer(record);
+                record.expiresAtMs = now() + input.ttlMs;
+                record.acceptedTailCursor = record.requestTranscriptRefresh && input.acceptedTailCursor?.trim()
+                    ? input.acceptedTailCursor : null;
+                scheduleExpiry(record.leaseId, record.sessionId);
+                return {
+                    kind: 'renewed', leaseId: record.leaseId, expiresAtMs: record.expiresAtMs,
+                    acceptedTailCursor: record.acceptedTailCursor,
+                } as const;
+            });
+            if (outcome?.kind === 'retired') {
+                await Promise.allSettled(outcome.settlements.map(async (settle) => await settle()));
+                throw new ExternalSessionFollowFailureError('source_retired', 'The admitted viewer link was retired');
+            }
+            return outcome;
+        },
+
         async attach(input: Readonly<{
             sessionId: string;
             leaseId?: string | null;
@@ -1243,6 +1323,8 @@ export function createExternalSessionFollowLeaseManager(params?: ExternalSession
             resource?: ExternalSessionFollowResource;
             acquireFollowLease?: FollowLeaseAcquirer;
             requestTranscriptRefresh?: CursorRefreshRequester;
+            admission?: ViewerFollowAdmission;
+            admittedSession?: FollowStatusAdmission;
         }>) {
             return await runSessionExclusive(input.sessionId, async () => {
                 if (disposed) {
@@ -1268,6 +1350,7 @@ export function createExternalSessionFollowLeaseManager(params?: ExternalSession
                 setViewerLease(recordKey, {
                     sessionId: input.sessionId,
                     leaseId: attached.leaseId,
+                    sourceKey: resourceKey(input.resource ?? stateFor(input.sessionId).source?.resource),
                     expiresAtMs: attached.expiresAtMs,
                     acceptedTailCursor: input.requestTranscriptRefresh
                         && input.resource?.retirementSignal?.aborted !== true
@@ -1279,11 +1362,15 @@ export function createExternalSessionFollowLeaseManager(params?: ExternalSession
                     onSourceReplaced: null,
                     refreshDelivery: 'session_invalidation',
                     expiryTimer: null,
+                    ...(input.admission ? { admission: input.admission } : {}),
+                    ...(input.resource?.retirementSignal ? { retirementSignal: input.resource.retirementSignal } : {}),
                 });
                 try {
                     await reconcile(input.sessionId, {
                         activeReason: 'viewer_attached',
                         propagateAcquisitionError: true,
+                        ...(input.admission && input.acquireFollowLease ? { admittedAcquirer: input.acquireFollowLease } : {}),
+                        ...(input.admittedSession ? { admittedSession: input.admittedSession } : {}),
                     });
                 } catch (error) {
                     forgetViewerLease(recordKey);
@@ -1325,6 +1412,7 @@ export function createExternalSessionFollowLeaseManager(params?: ExternalSession
                 setViewerLease(recordKey, {
                     sessionId: input.sessionId,
                     leaseId,
+                    sourceKey: resourceKey(input.resource),
                     acceptedTailCursor: input.acceptedTailCursor,
                     requestTranscriptRefresh: input.requestTranscriptRefresh,
                     onSourceReplaced: input.onSourceReplaced ?? null,

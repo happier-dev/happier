@@ -4,11 +4,12 @@ import { dirname, join } from 'node:path';
 import axios from 'axios';
 
 import { buildLinkedExternalSessionQualifiedIdentityV1, createPlainSessionOwnerMetadataEnvelopeV1,
-    SessionOwnerMetadataV1Schema, type ExternalSessionsSource } from '@happier-dev/protocol';
+    SessionMetadataTuplePatchV1Schema, SessionOwnerMetadataV1Schema, type ExternalSessionsSource } from '@happier-dev/protocol';
 import { openSqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
 import { expect, it, vi } from 'vitest';
 
 import { getExternalSessionFollowInventory } from '@/api/session/external/backgroundFollow/externalSessionFollowInventory';
+import { writeExternalSessionFollowStatus } from '@/api/session/external/backgroundFollow/externalSessionBackgroundFollowMetadata';
 import { loadLinkedExternalSessionFromRaw } from '@/api/session/external/takeover/loadLinkedExternalSession';
 import { logger } from '@/ui/logger';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
@@ -17,8 +18,10 @@ import { createAccountEncryptionCurrentnessFixture, createSessionReadBatchRespon
     createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { executeExternalSessionAttachAction } from '@/session/actions/externalSessions/followLeaseActions';
 import { resolveOccurrenceBoundExternalSessionFollowSurface } from '@/session/actions/externalSessions/providerOpsResolution';
 import type { ExternalSessionFollowSource } from '@/session/external/admitProviderSessionFollowSource';
+import { createExternalSessionOperationExclusion } from '@/session/external/operationExclusion';
 import { withTempDir } from '@/testkit/fs/tempDir';
 
 import { cursorAppSampleBubbles, writeCursorAppStore } from '../../../../../../../packages/plugins/cursor/src/agent/externalSessions/__fixtures__/appStore.test-support';
@@ -245,7 +248,7 @@ it.each(vendors)('$name watches the linked vendor transcript after reopening', a
     });
 });
 
-it('uses one batch for opted-in passive restore before guarded lease acquisition', async () => {
+it('counts passive restore, Attach, renewal and physical refresh and retires a withdrawn viewer', async () => {
     await withConfiguredDaemonTestHome({
         prefix: 'passive-restore-count-',
         env: {
@@ -282,18 +285,19 @@ it('uses one batch for opted-in passive restore before guarded lease acquisition
             const qualifiedIdentity = buildLinkedExternalSessionQualifiedIdentityV1({
                 agent: { pluginId, localId: agentId }, sourceKind: source.kind,
             });
-            const row = createSessionRecordFixture({
+            const createRow = (linkedAtMs: number) => createSessionRecordFixture({
                 id: sessionId, encryptionMode: 'plain', metadataLayoutVersion: 1,
                 share: null,
                 metadata: JSON.stringify({ v: 1, agentPresentation: { agentId } }),
                 ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1(SessionOwnerMetadataV1Schema.parse({
                     v: 1, nativeSession: { externalSessionV1: {
-                        v: 1, agentId, machineId, remoteSessionId, source, qualifiedIdentity, linkedAtMs: 1000,
+                        v: 1, agentId, machineId, remoteSessionId, source, qualifiedIdentity, linkedAtMs,
                         linkData: resolved.externalSessionMetadata?.linkData ?? candidate.linkData,
                         followPolicyV1: { v: 1, policy: 'background_follow', updatedAtMs: 1500 },
                     } },
                 })),
             });
+            const row = createRow(1000);
             const loaded = await loadLinkedExternalSessionFromRaw({
                 credentials, rawSession: row, accountEncryptionMode: 'plain', machineId,
             });
@@ -309,6 +313,7 @@ it('uses one batch for opted-in passive restore before guarded lease acquisition
             }
             const batchRequests: unknown[] = [];
             const exactReads: string[] = [];
+            let viewerRow: typeof row | null = row;
             const restoreDiagnostics = vi.spyOn(logger, 'debug');
             const get = vi.spyOn(axios, 'get').mockImplementation(async (url, request) => {
                 const path = new URL(url).pathname;
@@ -319,7 +324,8 @@ it('uses one batch for opted-in passive restore before guarded lease acquisition
                 const session = sessions.find(candidate => path === '/v2/sessions/' + candidate.id);
                 if (!session) throw new Error('Unexpected Home GET ' + path);
                 exactReads.push(session.id);
-                return { status: 200, data: { session } };
+                const current = session.id === sessionId ? viewerRow : session;
+                return current ? { status: 200, data: { session: current } } : { status: 404, data: { error: 'session_not_found' } };
             });
             const post = vi.spyOn(axios, 'post').mockImplementation(async (url, request, config) => {
                 expect(new URL(url).pathname).toBe('/v2/sessions/read-batch');
@@ -354,7 +360,80 @@ it('uses one batch for opted-in passive restore before guarded lease acquisition
                 expect(exactReads).toEqual([sessionId]);
             } finally {
                 await lifecycle.dispose();
+            }
+
+            const projection = createExternalSessionObservationDaemonProjection({ publishField: async () => {} });
+            const viewerManager = createExternalSessionFollowLeaseManager({ writeFollowStatus: writeExternalSessionFollowStatus });
+            const patch = vi.spyOn(axios, 'patch').mockImplementation(async (url, input) => {
+                expect(new URL(url).pathname).toBe(`/v2/sessions/${sessionId}`);
+                if (!viewerRow) return { status: 404, data: { error: 'session_not_found' } };
+                const mutation = SessionMetadataTuplePatchV1Schema.parse(input);
+                if (mutation.mode !== 'owner') throw new Error('Expected an owner metadata tuple mutation');
+                expect(mutation).toMatchObject({ expectedOwnerMetadata: viewerRow.ownerMetadata,
+                    sharedMetadata: { expectedVersion: viewerRow.metadataVersion } });
+                viewerRow = { ...viewerRow, ownerMetadata: mutation.ownerMetadata, metadata: mutation.sharedMetadata.ciphertext,
+                    metadataVersion: viewerRow.metadataVersion + 1, agentState: mutation.agentState.ciphertext,
+                    agentStateVersion: viewerRow.agentStateVersion + 1 };
+                return { status: 200, data: { success: true, metadataLayoutVersion: 1,
+                    sharedMetadata: { version: viewerRow.metadataVersion }, agentState: { version: viewerRow.agentStateVersion } } };
+            });
+            const activeServerDir = join(homeDir, 'server');
+            const context = {
+                followLeaseManager: viewerManager, observationProjection: projection,
+                operationExclusion: createExternalSessionOperationExclusion({ activeServerDir, ownerId: 'viewer' }),
+                operationProgress: { activeServerDir, publish: async () => {} },
+            };
+            const attach = (leaseId: string, requestedRemoteSessionId = remoteSessionId) => executeExternalSessionAttachAction({
+                machineId, sessionId, agentId, remoteSessionId: requestedRemoteSessionId, source, leaseId,
+            }, context);
+            const readCount = async <T>(operation: () => Promise<T>) => {
+                const start = exactReads.length;
+                const result = await operation();
+                return { result, reads: exactReads.slice(start) };
+            };
+            try {
+                expect(await readCount(() => attach('relink-viewer'))).toMatchObject({
+                    result: { ok: true, renewed: false }, reads: [sessionId],
+                });
+                expect(patch).toHaveBeenCalledOnce();
+                expect.soft(await readCount(() => attach('relink-viewer', 'another-native-session'))).toMatchObject({
+                    result: { ok: false, errorCode: 'invalid_request', error: 'linked_session_identity_mismatch' }, reads: [],
+                });
+                expect.soft(await readCount(() => attach('relink-viewer'))).toMatchObject({
+                    result: { ok: true, renewed: true }, reads: [sessionId],
+                });
+                await viewerManager.setBackgroundFollowEnabled({ sessionId, resource, enabled: true });
+                await viewerManager.detach({ sessionId, leaseId: 'relink-viewer' });
+                expect(await readCount(() => viewerManager.requestTranscriptRefresh({ sessionId, resource }))).toMatchObject({
+                    result: { requested: true }, reads: [sessionId],
+                });
+                expect(await attach('relink-viewer')).toMatchObject({ ok: true });
+                expect(await attach('peer-viewer')).toMatchObject({ ok: true });
+                viewerRow = createRow(2000);
+                expect(await attach('successor-viewer')).toMatchObject({ ok: true, renewed: false });
+                expect(await readCount(() => attach('relink-viewer'))).toMatchObject({
+                    result: { ok: false, error: 'external_session_source_changed', retryable: false }, reads: [sessionId],
+                });
+                expect.soft(viewerManager.countActiveLeases(sessionId)).toBe(1);
+                expect(await readCount(() => attach('successor-viewer'))).toMatchObject({
+                    result: { ok: true, renewed: true }, reads: [sessionId],
+                });
+                expect(await attach('withdrawn-viewer')).toMatchObject({ ok: true, renewed: false });
+                viewerRow = null;
+                expect(await readCount(() => attach('withdrawn-viewer'))).toMatchObject({
+                    result: { ok: false, error: 'external_session_source_changed', retryable: false }, reads: [sessionId],
+                });
+                expect.soft(viewerManager.countActiveLeases(sessionId)).toBe(0);
+                expect.soft(viewerManager.hasBackgroundFollowLease(sessionId)).toBe(false);
+                expect(viewerManager.isBackgroundFollowEnabled(sessionId)).toBe(true);
+                expect.soft(await readCount(() => viewerManager.requestTranscriptRefresh({
+                    sessionId, resource: { ...resource, linkGeneration: '2000' },
+                }))).toMatchObject({ result: { requested: false, reason: 'not-demanded' }, reads: [] });
+            } finally {
+                await viewerManager.dispose();
+                await projection.dispose();
                 get.mockRestore();
+                patch.mockRestore();
                 post.mockRestore();
                 restoreDiagnostics.mockRestore();
             }

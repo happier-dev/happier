@@ -94,6 +94,7 @@ export async function acquireCanonicalExternalSessionFollowLease(params: Readonl
     sessionId: string;
     machineId: string;
     linked: CanonicalExternalSessionFollowLink;
+    admittedForAttach?: true;
     providerSessionTarget?: true;
     resource: ExternalSessionFollowResource;
     observation: ExternalSessionObservationLinkInput;
@@ -207,8 +208,8 @@ export async function acquireCanonicalExternalSessionFollowLease(params: Readonl
         });
         return attempt;
     };
-    const currentBeforeAdmission = await loadCurrentLink();
-    if (!currentBeforeAdmission) {
+    const admittedLink = params.admittedForAttach && isActive() ? params.linked : await loadCurrentLink();
+    if (!admittedLink) {
         throw new ExternalSessionFollowFailureError(
             'source_changed',
             'External Session link changed before follow acquisition',
@@ -231,8 +232,7 @@ export async function acquireCanonicalExternalSessionFollowLease(params: Readonl
         await release();
         throw error;
     }
-    const currentAfterAdmission = await loadCurrentLink();
-    if (!currentAfterAdmission) {
+    if (!isActive()) {
         await release();
         throw new ExternalSessionFollowFailureError(
             'source_changed',
@@ -244,8 +244,8 @@ export async function acquireCanonicalExternalSessionFollowLease(params: Readonl
     if (!cursor) {
         try {
             const baseline = await params.providerOps.pageTranscript({
-                source: currentAfterAdmission.source,
-                remoteSessionId: currentAfterAdmission.remoteSessionId,
+                source: admittedLink.source,
+                remoteSessionId: admittedLink.remoteSessionId,
                 direction: 'older',
                 maxBytes: params.maxBytes,
                 maxItems: params.maxItems,
@@ -259,7 +259,7 @@ export async function acquireCanonicalExternalSessionFollowLease(params: Readonl
             await release();
             throw error;
         }
-        if (!await loadCurrentLink()) {
+        if (!isActive()) {
             await release();
             throw new ExternalSessionFollowFailureError(
                 'source_changed',

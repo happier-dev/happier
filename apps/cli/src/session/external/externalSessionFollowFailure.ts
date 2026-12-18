@@ -13,6 +13,8 @@ export type ExternalSessionFollowFailureKind =
     | 'agent_unavailable'
     /** The linked source, link generation, or plugin generation changed. */
     | 'source_changed'
+    /** A later viewer renewal established that its admitted link was retired. */
+    | 'source_retired'
     /** Live follow is not available for this link (unsupported or unadmitted). */
     | 'follow_unavailable'
     /** The follow-lease owner is shutting down. */

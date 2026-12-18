@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+import { areSameAgentRoutingIdentity } from '@happier-dev/agents/runtime/identity/routing';
 import { ExternalSessionAttachRequestSchema, ExternalSessionDetachRequestSchema } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
 import type { ExternalSessionAttachResponse, ExternalSessionDetachResponse } from '@happier-dev/protocol';
 
@@ -14,7 +16,9 @@ import {
 } from '@/api/session/external/leases/resolveExternalSessionObservationLinkInput';
 import { validateExternalMachineSource } from '@/api/session/external/security/validateExternalMachineSource';
 import {
+    admitExternalSessionViewerLink,
     loadLinkedExternalSession,
+    readExternalSessionViewerLinkCurrentness,
 } from '@/api/session/external/takeover/loadLinkedExternalSession';
 import { readStoredCredentials } from '@/persistence';
 import { EXTERNAL_SESSIONS_INVOCATION_POLICY } from '@/session/external/agentExternalSessionsInvocation';
@@ -41,16 +45,33 @@ export async function executeExternalSessionAttachAction(
         return externalSessionsError('agent_unavailable', 'not_authenticated') satisfies ExternalSessionAttachResponse;
     }
     try {
+        const { sessionId, machineId, agentId, remoteSessionId, source, leaseId, acceptedTailCursor } = parsed.data;
+        const expectedIdentity = { agentId, machineId, remoteSessionId, source };
+        const ttlMs = resolveExternalSessionAttachLeaseTtlMs(parsed.data.ttlMs);
+        if (leaseId) {
+            const renewed = await context.followLeaseManager.renewViewer({
+                sessionId, leaseId, ttlMs, acceptedTailCursor: acceptedTailCursor ?? null,
+                matchesRequest: (expected) => areSameAgentRoutingIdentity(expected.agentId, agentId)
+                    && expected.machineId === machineId
+                    && expected.remoteSessionId === remoteSessionId
+                    && isDeepStrictEqual(expected.source, source),
+                readCurrent: (admission) => readExternalSessionViewerLinkCurrentness({
+                    credentials, sessionId, admitted: admission.link, expectedIdentity: admission.expectedIdentity,
+                }),
+            });
+            if (renewed?.kind === 'request_mismatch') {
+                return externalSessionsError('invalid_request', 'linked_session_identity_mismatch');
+            }
+            if (renewed) return {
+                ok: true, leaseId: renewed.leaseId, expiresAtMs: renewed.expiresAtMs, renewed: true,
+                ...(renewed.acceptedTailCursor ? { acceptedTailCursor: renewed.acceptedTailCursor } : {}),
+            };
+        }
         const loaded = await loadLinkedExternalSession({
             credentials,
-            sessionId: parsed.data.sessionId,
-            machineId: parsed.data.machineId,
-            expectedIdentity: {
-                agentId: parsed.data.agentId,
-                machineId: parsed.data.machineId,
-                remoteSessionId: parsed.data.remoteSessionId,
-                source: parsed.data.source,
-            },
+            sessionId,
+            machineId,
+            expectedIdentity,
         });
         if (!loaded.ok) {
             return externalSessionsError(loaded.errorCode, loaded.error) satisfies ExternalSessionAttachResponse;
@@ -88,11 +109,13 @@ export async function executeExternalSessionAttachAction(
         const attached = await context.followLeaseManager.attach({
             sessionId: parsed.data.sessionId,
             leaseId: parsed.data.leaseId,
-            ttlMs: resolveExternalSessionAttachLeaseTtlMs(parsed.data.ttlMs),
+            ttlMs,
             acceptedTailCursor: typeof parsed.data.acceptedTailCursor === 'string'
                 ? parsed.data.acceptedTailCursor
                 : null,
             resource,
+            admission: { link: admitExternalSessionViewerLink(loaded.session), expectedIdentity },
+            admittedSession: { credentials, rawSession: loaded.session.rawSession },
             requestTranscriptRefresh: context.emitExternalSessionTranscriptUpdate
                 ? async (cursor, isCurrent) => {
                     if (!isCurrent()) return;
@@ -125,10 +148,11 @@ export async function executeExternalSessionAttachAction(
                 }
                 : undefined,
             acquireFollowLease: canObserveTranscript
-                ? async (reacquisitionCursor) => await acquireCanonicalExternalSessionFollowLease({
+                ? async (reacquisitionCursor, admittedForAttach) => await acquireCanonicalExternalSessionFollowLease({
                     sessionId: parsed.data.sessionId,
                     machineId: parsed.data.machineId,
                     linked: loaded.session,
+                    ...(admittedForAttach ? { admittedForAttach } : {}),
                     resource,
                     observation: observation!,
                     providerOps,
