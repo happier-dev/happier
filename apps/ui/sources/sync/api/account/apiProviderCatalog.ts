@@ -7,7 +7,8 @@ import { PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, ProviderConnectionsRowReadResponseV
     type ProviderConnectionsCatalogV1, type ProviderConnectionsCatalogSnapshotV1, type ProviderConnectionsRowMutationV1,
     type ProviderConnectionsCatalogRowReadResultV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import type { AccountScopedContentCryptoMaterial, AdmittedAccountWritePolicy, ReadAccountScopedPredecessorHistory } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import type { ProviderCatalogCryptoAdmission } from '@/sync/store/settings/providerCatalogSnapshot';
+import { applyAcknowledgedProviderCatalog, beginProviderCatalogLoad, getProviderCatalogSnapshot,
+    type ProviderCatalogCryptoAdmission } from '@/sync/store/settings/providerCatalogSnapshot';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
@@ -20,7 +21,6 @@ import { importLegacySavedSecretsInContext } from '@/sync/ops/settings/savedSecr
 import { captureSavedSecretReferenceRevisionsInContext, SavedSecretReferenceCaptureError } from './apiSavedSecretCatalog';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { classifyHttpMutationRequestFailure } from '@/sync/http/mutationRequestOutcome';
-import { applyAcknowledgedProviderCatalog } from '@/sync/store/settings/providerCatalogSnapshot';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createProviderErrorV1, createSavedSecretProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { homeDomainActionFailureFromDomainFailure } from '@/sync/api/home/homeDomainActions';
@@ -99,8 +99,14 @@ async function readProviderCatalogSource(context: LazyActionAccountContext, mode
 export async function readProviderCatalogForMutationInContext(context: LazyActionAccountContext,
     signal?: AbortSignal, options?: Readonly<{ allowFirstEdit: true }>): Promise<ProviderConnectionsCatalogSnapshotV1> {
     try {
-        return await admit(context, 'identity', async (mode, material, _writePolicy, readPredecessorHistory) => projectCatalogForCurrentMode(context,
-            await loadProviderConnectionsCatalogV1({ mode, material, readPredecessorHistory, signal,
+        return await admit(context, 'identity', async (mode, material, _writePolicy, readPredecessorHistory) => {
+            const retained = options?.allowFirstEdit ? getProviderCatalogSnapshot(context.accountLifetime.scope) : null;
+            if (retained?.catalog.status === 'ready' && typeof retained.catalog.revision === 'number'
+                && (retained.cryptoAdmission !== null) === (mode === 'e2ee')) {
+                throwIfAborted(signal);
+                return retained.catalog;
+            }
+            return projectCatalogForCurrentMode(context, await loadProviderConnectionsCatalogV1({ mode, material, readPredecessorHistory, signal,
                 readRow: () => readProviderCatalogRowInContext(context, signal),
                 ...(options?.allowFirstEdit ? {
                     deferEmptyInitialization: true,
@@ -109,7 +115,8 @@ export async function readProviderCatalogForMutationInContext(context: LazyActio
                         readSourceSnapshot: () => readProviderCatalogSource(context, mode, signal, true),
                     },
                 } : {}),
-            }), mode));
+            }), mode);
+        });
     } catch (error) { return failure(error, signal); }
 }
 export function readProviderCatalogInContext(context: LazyActionAccountContext, signal: AbortSignal | undefined,
@@ -278,6 +285,12 @@ export async function writeProviderCatalogInContext(context: LazyActionAccountCo
             applyAcknowledgedProviderCatalog(context.accountLifetime.scope, input.catalog, result.data.revision,
                 context.accountLifetime.isCurrent(), cryptoAdmission);
         } catch { /* Display publication cannot retract the durable row receipt. */ }
+    } else if (result.data.status === 'conflict' && context.accountLifetime.isCurrent()) {
+        const scope = context.accountLifetime.scope;
+        if (getProviderCatalogSnapshot(scope)?.revision === input.expectedRevision) {
+            try { beginProviderCatalogLoad(scope, true); }
+            catch { /* Display invalidation cannot replace the Home's conflict. */ }
+        }
     }
     return result.data;
 }

@@ -448,11 +448,21 @@ describe('Account Provider UI actions without a machine', () => {
             expect(result?.status).toBe('success');
         });
         const created = catalog.connections[0]!;
+        const beforeEdit = account.home.requests.length;
         await act(async () => {
             const result = await hook.getCurrent().mutation.run({ action: 'update', connectionId: created.id,
                 expectedRevision: created.revision, displayName: 'Renamed source', displayNameMode: 'custom' });
             expect(result?.status).toBe('success');
         });
+        const catalogWriteTraffic = account.home.requests.slice(beforeEdit)
+            .filter(request => request.serverId === serverId && (request.path === PROVIDER_CONNECTIONS_ROWS_ROUTE_V1
+                || request.path === '/v1/account/encryption/currentness'))
+            .map(request => `${request.method} ${request.path}`);
+        expect(catalogWriteTraffic).toEqual([
+            'GET /v1/account/encryption/currentness',
+            `POST ${PROVIDER_CONNECTIONS_ROWS_ROUTE_V1}`,
+        ]);
+        expect(catalog.connections[0]?.displayName).toBe('Renamed source');
         await act(async () => {
             const result = await hook.getCurrent().actions.mutateProviderModelSettings({ serverId, request: {
                 action: 'manualAdd', connectionId: created.id, expectedConnectionRevision: catalog.connections[0]!.revision,
@@ -633,13 +643,21 @@ describe('Account Provider UI actions without a machine', () => {
         }));
         await waitForHomeGovernance(() => expect(hook.getCurrent().manualModelPolicy).toBe('allowed'));
         await act(async () => { hook.getCurrent().onManualModelTextChange('my-model'); });
-        // A second client updated this same connection while the local draft was open.
-        account.home.answer(serverId, `GET ${PROVIDER_CONNECTIONS_ROWS_ROUTE_V1}`, {
-            body: { status: 'present', revision: 2, content: { t: 'plain', v: {
-                ...catalog, connections: [{ ...catalog.connections[0], revision: 2 }],
-            } } },
+        // A second client updates this connection between admission and the POST.
+        let writeRevision: number | 'absent' | undefined;
+        account.home.answer(serverId, `POST ${PROVIDER_CONNECTIONS_ROWS_ROUTE_V1}`, {
+            select: input => {
+                writeRevision = ProviderConnectionsRowMutationV1Schema.parse(input).expectedRevision;
+                account.home.answer(serverId, `GET ${PROVIDER_CONNECTIONS_ROWS_ROUTE_V1}`, {
+                    body: { status: 'present', revision: 2, content: { t: 'plain', v: {
+                        ...catalog, connections: [{ ...catalog.connections[0], revision: 2 }],
+                    } } },
+                });
+                return { body: { status: 'conflict', revision: 2 } };
+            },
         });
         await act(async () => { expect(await hook.getCurrent().manualDraft.save()).toBe(false); });
+        expect(writeRevision).toBe(1);
         expect(hook.getCurrent().error?.code).toBe('provider_connection_changed');
         expect(hook.getCurrent().manualModelText).toBe('my-model');
         expect(hook.getCurrent().manualDraft.dirtyRef.current).toBe(true);
