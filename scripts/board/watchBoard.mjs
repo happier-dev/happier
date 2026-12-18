@@ -184,9 +184,7 @@ export async function watchBoard(args, { signal, onActions } = {}) {
         const actionAddressed = entries.some((entry) => entry.role === 'act' && addressed(entry));
         const firstAddressed = addressed(entries[0]);
         let wakesNow;
-        if (onActions && (!directlyAddressed || !entries.some(entry => addressed(entry) && entry.role !== 'info'))) {
-          continue;
-        }
+        if (onActions && !actionAddressed) continue;
         if (actionOnly) {
           wakesNow = actionAddressed
             || (['ASK', 'HOLD', 'LIFTED'].includes(kind) && !isRoleTagged && firstAddressed)

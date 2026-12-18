@@ -5,27 +5,62 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { defaultBoard, postBoardEntry } from './postBoardEntry.mjs';
+import { defaultBoard } from './postBoardEntry.mjs';
 import { watchBoard } from './watchBoard.mjs';
+
+async function invoke(cli, args, kind, signal) {
+  const child = spawn(cli, [...args, '--json'], { stdio: ['ignore', 'pipe', 'ignore'], signal });
+  let text = '';
+  child.stdout.setEncoding('utf8').on('data', chunk => { text += chunk; });
+  const code = await new Promise((resolve, reject) => {
+    child.once('error', reject);
+    child.once('close', resolve);
+  });
+  let response;
+  try { response = JSON.parse(text); } catch { /* Never log run contents. */ }
+  if (code !== 0 || !response?.ok || response.kind !== kind) {
+    const errorCode = /^[a-z0-9_]+$/.test(response?.error?.code) ? response.error.code : 'unknown';
+    throw Object.assign(new Error(`Happier ${kind} failed (${errorCode}, exit ${code})`), { code: errorCode });
+  }
+  return response.data;
+}
 
 export function happierRun(cli, host, signal) {
   return async (op, id, ...args) => {
-    const child = spawn(cli, ['session', 'run', op, host, id, ...args, '--json'],
-      { stdio: ['ignore', 'pipe', 'ignore'], signal });
-    let text = '';
-    child.stdout.setEncoding('utf8').on('data', chunk => { text += chunk; });
-    const code = await new Promise((resolve, reject) => {
-      child.once('error', reject);
-      child.once('close', resolve);
-    });
-    let response;
-    try { response = JSON.parse(text); } catch { /* Never log run contents. */ }
-    if (code !== 0 || !response?.ok || response.kind !== 'session_run_' + op
-        || response.data?.sessionId !== host || (response.data.runId ?? response.data.run?.runId) !== id) {
-      throw new Error(`Happier ${op} failed for ${id} (exit ${code})`);
+    const data = await invoke(cli, ['session', 'run', op, host, id, ...args], 'session_run_' + op, signal);
+    if (data?.sessionId !== host || (data.runId ?? data.run?.runId) !== id) {
+      throw new Error(`Unexpected Happier ${op} destination for ${id}`);
     }
-    return response.data;
+    return data;
   };
+}
+
+async function listRunning(cli, host, signal) {
+  const data = await invoke(cli, ['session', 'run', 'list', host, '--status', 'running', '--limit', '200'],
+    'session_run_list', signal);
+  if (data?.sessionId !== host || !Array.isArray(data.runs)) throw new Error('Invalid running Run inventory');
+  return data.runs.filter(run => run.status === 'running').map(run => run.runId);
+}
+
+async function deliverSessionWake({ cli, sessionId, pending, liveness, signal }) {
+  if (!pending.size && !liveness) return 'quiet';
+  const { session } = await invoke(cli, ['session', 'status', sessionId, '--live'], 'session_status', signal);
+  if (session?.id !== sessionId || !session.active || session.archivedAt) return 'unavailable';
+  try {
+    const idle = await invoke(cli, ['session', 'wait', sessionId, '--timeout', '1'], 'session_wait', signal);
+    if (idle?.sessionId !== sessionId || idle.idle !== true) return 'unavailable';
+  } catch (error) {
+    if (error.code === 'timeout') return 'busy';
+    throw error;
+  }
+  const sent = await invoke(cli, ['session', 'send', sessionId, wakeMessage(pending)],
+    'session_send', signal);
+  if (sent?.sessionId !== sessionId) throw new Error('Unexpected Happier Session send destination');
+  return 'sent';
+}
+
+function wakeMessage(pending) {
+  return pending.size ? [...pending].join('\n') : 'Liveness check. Verify handles, post status and end your turn.';
 }
 
 export async function deliverWake({ run, runId, pending, liveness = false }) {
@@ -40,50 +75,82 @@ export async function deliverWake({ run, runId, pending, liveness = false }) {
   const busy = await activity();
   if (busy === true) return 'busy';
   if (busy !== false) return 'unavailable';
-  const message = pending.size ? [...pending].join('\n') : 'Liveness check. Verify handles, post status and end your turn.';
-  for (let attempt = 0; attempt < 2; attempt++) {
-    await run('send', runId, message, '--resume');
-    const active = await activity();
-    if (active === true) return 'sent';
-    if (active !== false) return 'unavailable';
+  await run('send', runId, wakeMessage(pending));
+  // The acknowledgment settles delivery. A later observation can only confirm activity.
+  try {
+    return await activity() === true ? 'sent' : 'unconfirmed';
+  } catch {
+    return 'unconfirmed';
   }
-  return 'stalled';
 }
 
 const fullId = /^run_[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
+const shortId = /^run_[\da-f]{8}$/i;
+const sessionRow = /^- (.+?) — (?:existing )?Happier session `?(c[a-z0-9]{24})\b/i;
+const rosterHeading = /^## (Live lanes|Active lanes|[\w-]+-hosted runs)(?: \(.*\))?\s*$/i;
 
-export function parseRoster(text) {
-  // Free-form notes, historical entries and abbreviated IDs are never delivery targets.
-  let live = false;
+function readRosterRows(text) {
+  let section;
   const rows = [];
   for (const line of text.split(/\r?\n/)) {
     if (/^#{1,2} /.test(line)) {
-      live = /^## Live lanes\b/i.test(line);
+      section = rosterHeading.exec(line)?.[1].toLowerCase();
       continue;
     }
-    if (!live) continue;
-    const [lane, runId, status, handles = '', reports = ''] = line.trim()
+    if (!section || !/^\s*(?:-|\|)\s*/.test(line)) continue;
+    const session = section === 'live lanes' && sessionRow.exec(line);
+    if (session) {
+      rows.push({ lane: session[1], sessionId: session[2], wip: false, children: [], reports: '' });
+      continue;
+    }
+    const [lane, handle, state, details = '', reports = ''] = line.trim()
       .replace(/^(?:-\s+|\|)/, '').split('|').map(cell => cell.trim().replaceAll('`', ''));
-    if (!['wip', 'idle'].includes(status)) continue;
-    if (!fullId.test(runId)) {
-      if (runId?.startsWith('run_')) console.error('Skipping abbreviated run ID for', lane);
+    const status = /^(wip|idle)(?=$|[, ])/i.exec(state)?.[1].toLowerCase();
+    if (!handle || !lane) continue;
+    const runId = handle.replace(/\s+\([^)]*\)$/, '');
+    if (!fullId.test(runId) && !shortId.test(runId)) continue;
+    if (section !== 'live lanes') {
+      if (line.trimStart().startsWith('|')) {
+        rows.push({ lane, runId, requireRunning: true, wip: false, children: [], reports: '' });
+      }
       continue;
     }
-    const children = [...new Set((handles === '-' ? '' : handles).split(/[\s,]+/).filter(Boolean))];
-    if (!lane || children.some(id => !fullId.test(id) || id === runId)
-        || rows.some(row => row.lane === lane || row.runId === runId)) {
-      throw new Error('Invalid or duplicate wake row for ' + lane);
-    }
-    rows.push({ lane, runId, wip: status === 'wip', children, reports: reports === '-' ? '' : reports });
+    if (!status) continue;
+    // Prose scope is descriptive. Only a field made up of full handles subscribes to child Runs.
+    const handles = details.split(/[\s,]+/).filter(Boolean);
+    const children = handles.every(child => fullId.test(child)) ? [...new Set(handles)] : [];
+    rows.push({ lane, runId, requireRunning: shortId.test(runId), wip: status === 'wip', children,
+      reports: reports === '-' ? '' : reports });
   }
   return rows;
 }
 
-async function stall(orchestrator, row, stateDir, reason) {
-  const title = new Date().toISOString().slice(0, 16).replace('T', ' ');
-  const file = path.join(stateDir, row.runId + '.stall.md');
-  await fs.writeFile(file, `### ${title} UTC — WAKE SERVICE → ${orchestrator} (act) — URGENT — Wake stalled for ${row.lane}\n\n${reason} for ${row.runId}. Check the existing run before resuming.\n\nLane: WAKE SERVICE\n`);
-  await postBoardEntry(defaultBoard, file);
+function bindRosterRows(candidates, runningIds) {
+  const rows = [];
+  for (const { requireRunning, ...row } of candidates) {
+    if (requireRunning) {
+      const { runId } = row;
+      const matches = runningIds.filter(candidate => candidate === runId
+        || (shortId.test(runId) && fullId.test(candidate) && candidate.startsWith(runId + '-')));
+      if (matches.length !== 1) continue;
+      [row.runId] = matches;
+    }
+    if (row.children.includes(row.runId)) throw new Error('Invalid wake row for ' + row.lane);
+    rows.push(row);
+  }
+  const names = new Set();
+  const recipients = new Set();
+  for (const row of rows) {
+    const key = row.runId ?? row.sessionId;
+    if (names.has(row.lane) || recipients.has(key)) throw new Error('Duplicate wake row for ' + row.lane);
+    names.add(row.lane);
+    recipients.add(key);
+  }
+  return rows;
+}
+
+export function parseRoster(text, runningIds = []) {
+  return bindRosterRows(readRosterRows(text), runningIds);
 }
 
 // Each wake changes one lane's deadline. A fixed interval could leave a lane
@@ -109,6 +176,7 @@ export async function serve({ roster, stateDir, orchestrator, heartbeat, host, c
   const lanes = new Map();
   const arm = scheduleHeartbeat(lanes);
   function start(row) {
+    const recipient = row.runId ?? row.sessionId;
     const controller = new AbortController();
     const { signal } = controller;
     const run = happierRun(cli, host, signal);
@@ -127,18 +195,21 @@ export async function serve({ roster, stateDir, orchestrator, heartbeat, host, c
         do {
           dirty = false;
           const batch = new Set(pending);
-          const outcome = await deliverWake({ run, runId: row.runId, pending: batch,
-            liveness: wip && Date.now() - lastActivity >= heartbeat });
+          const liveness = wip && Date.now() - lastActivity >= heartbeat;
+          const outcome = row.runId
+            ? await deliverWake({ run, runId: row.runId, pending: batch, liveness })
+            : await deliverSessionWake({ cli, sessionId: row.sessionId, pending: batch, liveness, signal });
           if (signal.aborted || outcome === 'quiet') return;
           lastActivity = Date.now();
           if (outcome === 'busy') return;
-          if (outcome !== 'sent') {
+          if (outcome === 'unavailable') {
             stalled = true;
-            await stall(orchestrator, row, stateDir, outcome);
+            console.error('Wake target unavailable', row.lane, recipient);
             return;
           }
           for (const item of batch) pending.delete(item);
-          console.log('Woke', row.lane, batch.size || 'liveness');
+          if (outcome === 'unconfirmed') console.error('Wake accepted, activity unconfirmed', row.lane, recipient);
+          else console.log('Woke', row.lane, batch.size || 'liveness');
         } while (dirty);
       } catch (error) {
         if (!signal.aborted) {
@@ -170,9 +241,9 @@ export async function serve({ roster, stateDir, orchestrator, heartbeat, host, c
         const wait = happierRun(cli, host, waiter.signal);
         async function observe() {
           while (!waiter.signal.aborted) {
-            const { status } = await wait('wait', id, '--timeout', '3600');
+            const { status, disposition } = await wait('wait', id, '--timeout', '3600');
             if (waiter.signal.aborted) return;
-            if (status === 'running') continue;
+            if (status === 'running' || disposition === 'observation_timeout') continue;
             if (!['succeeded', 'failed', 'cancelled', 'timeout'].includes(status)) {
               throw new Error('Unknown run wait response for ' + id);
             }
@@ -189,7 +260,7 @@ export async function serve({ roster, stateDir, orchestrator, heartbeat, host, c
       }
     }
     const args = ['--board', board, '--name', row.lane, '--action-only', '--seen',
-      path.join(stateDir, row.runId + '.seen.jsonl')];
+      path.join(stateDir, recipient + '.seen.jsonl')];
     if (row.reports) args.push('--reports', row.reports);
     watchBoard(args, { signal, onActions: enqueue }).catch(error => {
       if (!signal.aborted) console.error(row.lane, 'watch failed', error.message);
@@ -202,17 +273,25 @@ export async function serve({ roster, stateDir, orchestrator, heartbeat, host, c
     } };
   }
   async function reload() {
-    const rows = parseRoster(await fs.readFile(roster, 'utf8'));
+    const contents = await fs.readFile(roster, 'utf8');
+    const candidates = readRosterRows(contents);
+    const runningIds = candidates.some(row => row.requireRunning) ? await listRunning(cli, host, signal) : [];
+    const rows = bindRosterRows(candidates, runningIds);
+    const recipients = new Map(rows.map(row => [row.runId ?? row.sessionId, row]));
     for (const [id, lane] of lanes) {
-      if (!rows.some(row => row.runId === id && row.lane === lane.row.lane && row.reports === lane.row.reports)) {
+      const row = recipients.get(id);
+      if (!row || row.lane !== lane.row.lane || row.reports !== lane.row.reports) {
         lane.stop();
         lanes.delete(id);
       }
     }
-    for (const row of rows) {
-      const current = lanes.get(row.runId);
+    for (const [id, row] of recipients) {
+      const current = lanes.get(id);
       if (current) current.update(row);
-      else lanes.set(row.runId, start(row));
+      else {
+        console.log('Enrolled', orchestrator, row.lane, id, row.wip ? 'with liveness' : 'for events');
+        lanes.set(id, start(row));
+      }
     }
     arm();
   }
@@ -221,7 +300,7 @@ export async function serve({ roster, stateDir, orchestrator, heartbeat, host, c
     try {
       const events = on(watcher, 'change', { signal });
       await reload();
-      if (!lanes.size) console.error('No enabled wake rows. Expected full run IDs under ## Live lanes.');
+      if (!lanes.size) console.error('No enabled wake rows in the live lanes sections.');
       for await (const [, file] of events) {
         if (!file || file === path.basename(roster)) await reload();
       }

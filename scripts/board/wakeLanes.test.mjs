@@ -10,8 +10,8 @@ import { tmpdir } from 'node:os';
 
 const eligible = { ioMode: 'request_response', runClass: 'long_lived', permissionMode: 'yolo' };
 
-test('busy lanes keep the whole batch until idle, resume once more only on failed verification', async () => {
-  const turns = [true, false, false, true];
+test('busy lanes keep the whole batch until idle and send an accepted wake only once', async () => {
+  const turns = [true, false, true];
   const sent = [];
   const run = async (op, id, ...args) => {
     assert.equal(id, 'run_parent');
@@ -25,11 +25,11 @@ test('busy lanes keep the whole batch until idle, resume once more only on faile
   assert.equal(await wake(), 'busy');
   assert.deepEqual(sent, []);
   assert.equal(await wake(), 'sent');
-  assert.deepEqual(sent, Array(2).fill([[...pending].join('\n'), '--resume']));
+  assert.deepEqual(sent, [[[...pending].join('\n')]]);
   assert.deepEqual(turns, []);
 });
 
-test('only idle work in progress gets a heartbeat and a failed second verification stalls', async () => {
+test('only idle work in progress gets a heartbeat and a missed activity observation does not resend', async () => {
   const calls = [];
   const run = async (op, runId, ...args) => {
     calls.push([op, ...args]);
@@ -38,8 +38,8 @@ test('only idle work in progress gets a heartbeat and a failed second verificati
   const input = { run, runId: 'run_parent', pending: new Set() };
   assert.equal(await deliverWake(input), 'quiet');
   assert.deepEqual(calls, []);
-  assert.equal(await deliverWake({ ...input, liveness: true }), 'stalled');
-  assert.deepEqual(calls.map(c => c[0]), ['get', 'send', 'get', 'send', 'get']);
+  assert.equal(await deliverWake({ ...input, liveness: true }), 'unconfirmed');
+  assert.deepEqual(calls.map(c => c[0]), ['get', 'send', 'get']);
   assert.match(calls[1][1], /liveness/i);
 });
 
@@ -53,6 +53,16 @@ test('missing activity or a terminal run cannot authorize a send', async () => {
   }
 });
 
+test('a failed activity check after acceptance cannot make the delivery retryable', async () => {
+  let reads = 0;
+  const run = async (op, runId) => {
+    if (op === 'send') return { sent: true };
+    if (reads++ > 0) throw new Error('transport disconnected after acceptance');
+    return { run: { ...eligible, runId, status: 'running', turnInFlight: false } };
+  };
+  assert.equal(await deliverWake({ run, runId: 'r', pending: new Set(['act']) }), 'unconfirmed');
+});
+
 const parent = 'run_11111111-2222-3333-4444-555555555555';
 const child = 'run_22222222-2222-3333-4444-555555555555';
 
@@ -61,10 +71,51 @@ test('only explicit live rows select targets and abbreviated IDs cannot route a 
   assert.deepEqual(parseRoster(`## Live lanes (owned)\n${row}\n- archived | ${child} | done | text\n## History\n${row}`),
     [{ lane: 'Lane A', runId: parent, wip: true, children: [child], reports: 'reports' }]);
   assert.deepEqual(parseRoster('## Live lanes\n- Lane A | run_11111111 | idle |'), []);
-  assert.throws(() => parseRoster(`## Live lanes\n${row}\n${row}`), /duplicate/);
+  assert.throws(() => parseRoster(`## Live lanes\n${row}\n${row}`), /duplicate/i);
 });
 
-test('one watcher batches only directed actions and observes a newly listed sub-run through timeout to failure',
+test('the existing P03 ledger binds prose sessions and unique living hosted runs', () => {
+  const ledger = [
+    '## Live lanes (P03-hosted, rebuilt 2026-12-15)',
+    '- PERF-ADJUDICATOR-1216 | run_11111111 (Sol high, replaces run_44444444) | wip, restarted | retained work',
+    '- DONE-LANE | run_22222222 | done, stopped | archived work',
+    '- AMBIGUOUS-LANE | run_33333333 | idle | retained work',
+    '## History',
+    '- RETIRED — Happier session cmxql78012qxlm2spsflhxcou',
+    '## Live lanes',
+    '- FIXER-3 CONTROLLER-OVERHEAD-1216 — Happier session cmxqeilcqeezvm23ymi5u14wd (Codex), started 17:25Z',
+    '- MTLS-0.3-1216 — existing Happier session cmxojg4l1gpb1m2oo3lg4czkt (Codex), assigned 17:52Z',
+    '- PQ-HANDOVER PARKED AGAIN | PQ-LEAD | stopped run_44444444',
+  ].join('\n');
+  const id = 'run_33333333-2222-3333-4444-555555555555';
+  const collision = 'run_33333333-2222-3333-4444-666666666666';
+  assert.deepEqual(parseRoster(ledger, [parent, child, id, collision]), [
+    { lane: 'PERF-ADJUDICATOR-1216', runId: parent, wip: true, children: [], reports: '' },
+    { lane: 'FIXER-3 CONTROLLER-OVERHEAD-1216', sessionId: 'cmxqeilcqeezvm23ymi5u14wd', wip: false, children: [], reports: '' },
+    { lane: 'MTLS-0.3-1216', sessionId: 'cmxojg4l1gpb1m2oo3lg4czkt', wip: false, children: [], reports: '' },
+  ]);
+});
+
+test('hosted run tables in an orchestrator roster require a current signed Run and infer no liveness', () => {
+  const active = 'run_33333333-2222-3333-4444-555555555555';
+  const ledger = [
+    '## ORCH-RUNTIME-hosted runs (started after handover)',
+    '| Lane | Run | Model | Brief |',
+    `| Own lane | ${parent} | Sol high | BRIEF.md |`,
+    '## Active lanes (launched by P03; ended ones replaced above)',
+    '| Lane | Run | Brief / report |',
+    `| Previous handle | ${child} | OLDER.md |`,
+    `| Shared lane | ${active} | OTHER.md |`,
+    '## Current frontier',
+    `| Work mentioned elsewhere | ${child} | OLDER.md |`,
+  ].join('\n');
+  assert.deepEqual(parseRoster(ledger, [parent, active]), [
+    { lane: 'Own lane', runId: parent, wip: false, children: [], reports: '' },
+    { lane: 'Shared lane', runId: active, wip: false, children: [], reports: '' },
+  ]);
+});
+
+test('one watcher batches only directed actions and waits for settled sub-run failure across both CLI timeout shapes',
   { skip: process.platform === 'win32', timeout: 30000 }, async t => {
     const root = await fs.mkdtemp(path.join(tmpdir(), 'wake-lanes-'));
     const file = name => path.join(root, name);
@@ -90,7 +141,7 @@ test('one watcher batches only directed actions and observes a newly listed sub-
     const first = header + 'Lane A (act) — ASK — first';
     const second = header + 'Other (info), Lane A (act) — CLAIM — second';
     await fs.writeFile(board, [first, second, header + 'Lane A (info) — URGENT — copy',
-      header + 'ALL leads — RULING — broadcast'].join('\n') + '\n');
+      header + 'Lane A — ASK — untagged', header + 'ALL leads — RULING — broadcast'].join('\n') + '\n');
     await fs.writeFile(file(parent + '.seen.jsonl'), '{"baseline":true}\n');
     await fs.writeFile(roster, `## Live lanes\n- Lane A | ${parent} | idle |\n`);
     await fs.writeFile(cli, `#!/usr/bin/env node
@@ -100,7 +151,7 @@ const [, , session, command, op, sessionId, runId, ...args] = process.argv;
 if (session !== 'session' || command !== 'run' || sessionId !== 'host' || args.pop() !== '--json') process.exit(1);
 let data = { sessionId, runId };
 if (op === 'send') {
-  if (args[1] !== '--resume' || runId !== '${parent}') process.exit(2);
+  if (args.length !== 1 || runId !== '${parent}') process.exit(2);
   fs.appendFileSync(file('sent'), JSON.stringify(args[0]) + '\\n');
   fs.writeFileSync(file('active'), '');
   data.sent = true;
@@ -113,8 +164,10 @@ if (op === 'send') {
   }
 } else if (op === 'wait') {
   if (runId !== '${child}' || args.join() !== '--timeout,3600') process.exit(3);
-  data.status = fs.existsSync(file('waited')) ? 'failed' : 'running';
-  fs.writeFileSync(file('waited'), '');
+  const observations = fs.existsSync(file('waited')) ? Number(fs.readFileSync(file('waited'), 'utf8')) : 0;
+  data.status = ['running', 'succeeded', 'failed'][observations];
+  if (observations === 1) data.disposition = 'observation_timeout';
+  fs.writeFileSync(file('waited'), String(observations + 1));
 }
 console.log(JSON.stringify({ok:true, kind:'session_run_' + op, data}));
 `, { mode: 0o700 });
