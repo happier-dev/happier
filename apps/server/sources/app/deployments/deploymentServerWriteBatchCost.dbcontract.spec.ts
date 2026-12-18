@@ -20,7 +20,7 @@ import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationH
 import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
 
 import { prepareDeploymentTeardownDomainsInTx } from './deploymentDomainService';
-import { loadDeploymentEnvironmentInTx } from './deploymentEnvironmentService';
+import { loadDeploymentEnvironmentInTx, mayManageDeploymentTargetLinkGrantsForArtifactsInTx } from './deploymentEnvironmentService';
 import { settleDeploymentsOnControllerOffline } from './deploymentService';
 import {
     readEnvironmentMachineSecretGrantsInTx,
@@ -106,6 +106,50 @@ async function createMachine(accountId: string) {
 }
 
 describe('Deployment server write batching query-cost contracts', () => {
+    it('admits a set of Link grants with bounded Source reads and refuses a mixed-owner set', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const other = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const makeLink = async (accountId: string) => {
+            const source = await inTx(tx => createProjectSourceInTx(tx, accountId, {
+                serverId, requestKey: randomUUID(), name: 'Link grant Source', audience: [],
+            }));
+            if (!source.ok) throw new Error(source.error);
+            const envArtifact = await createPlainArtifact(accountId, 'deployment-environment.v1', makeEnvContent('Link grant Env'));
+            const linkArtifact = await createPlainArtifact(accountId, 'deployment-target-link.v1');
+            const environment = await db.deploymentEnvironment.create({ data: {
+                projectSourceId: source.source.id, createdByAccountId: accountId, protection: 'nonProduction',
+                purpose: 'standard', deployerMode: 'managers', contentArtifactId: envArtifact.id,
+                contentHeaderVersion: 1, contentBodyVersion: 1,
+            } });
+            await db.deploymentTargetLink.create({ data: {
+                environmentId: environment.id, createdByAccountId: accountId, role: 'runtime', sourceKind: 'host',
+                hostTargetId: 'own-server', targetKind: 'ownServer', state: 'configured', contentArtifactId: linkArtifact.id,
+                contentHeaderVersion: 1, contentBodyVersion: 1,
+            } });
+            return linkArtifact.id;
+        };
+        const first = await makeLink(owner.id);
+        const second = await makeLink(owner.id);
+        const third = await makeLink(owner.id);
+        const foreign = await makeLink(other.id);
+        const admit = (artifactIds: readonly string[]) => inTx(tx => mayManageDeploymentTargetLinkGrantsForArtifactsInTx(tx, {
+            actorAccountId: owner.id, artifactIds,
+        }));
+        const measure = async (artifactIds: readonly string[]) => {
+            const obs = createQueryObserver();
+            try {
+                expect(await admit(artifactIds)).toBe(true);
+                return {
+                    environments: obs.countAction('DeploymentEnvironment', 'findUnique', 'findMany'),
+                    sources: obs.countAction('ProjectSource', 'findUnique', 'findMany'),
+                };
+            } finally { obs.stop(); }
+        };
+        const single = await measure([first]);
+        expect(await admit([first, foreign, third])).toBe(false);
+        expect(await measure([first, second, third, first])).toEqual(single);
+    });
+
     it('settleDeploymentsOnControllerOffline batches N receipt updates into 1 Deployment.updateMany (including mixed revisions)', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const source = await inTx(tx => createProjectSourceInTx(tx, owner.id, {

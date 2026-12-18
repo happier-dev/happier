@@ -41,13 +41,13 @@ import { publishAutomationAssignmentResidencyChangesInTx } from '@/app/automatio
 import type { Prisma } from '@prisma/client';
 import { resolveDeploymentEnvironmentAdmissionInTx, admitDeploymentMachineInTx, admitDeploymentMachinesInTx, deploymentFailure, canDeployDeploymentEnvironment, canEditDeploymentEnvironmentData,
     admitDeploymentDefinitionMachinesInTx, readDeploymentDefinitionMachinesInTx, admitDeploymentCopyRestoreRecipientInTx,
-    canAdmitHostedDeployment, type DeploymentAuthentication, type DeploymentSourceAdmission } from './deploymentAdmission';
+    canAdmitHostedDeployment, projectDeploymentSourceAdmissionRead, type DeploymentAuthentication, type DeploymentSourceAdmission } from './deploymentAdmission';
 import { createHostedDeploymentStoredContentInTx, deploymentContentReference, readPlainDeploymentContentsInTx, readPlainDeploymentEnvironmentContentInTx, readPlainDeploymentTargetLinkContentInTx, admitDeploymentStoredContentsInTx, updateDeploymentStoredContentInTx, type PlainDeploymentContentReadInput } from './deploymentStoredContent';
 import { clearedDeploymentTelemetryPendingAssignment, publishDeploymentChangesInTx, publishDeploymentTelemetryMachinesInTx, projectDeploymentTelemetryCapabilities, readDeploymentTelemetryMachineAudiencesInTx, readWorkersTelemetryCandidate, stampDeploymentTelemetryAssignmentInTx } from './deploymentPublication';
 import { syncEnvironmentSecretGrantsInTx, readEnvironmentMachineSecretGrantsInTx, readEnvironmentCopySourceRequiredUses,
     setEnvironmentCopyRestoreSealInTx } from './environmentSecretGrantRepository';
 import { readProjectSourceOwnerInTx, readProjectSourceCustodyInTx, createProjectSourceInTx,
-    resolveProjectSourceAudienceInTx } from '@/app/projects/sources/projectSourceService';
+    resolveProjectSourceAudienceInTx, resolveProjectSourcesAccessInTx } from '@/app/projects/sources/projectSourceService';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { hasCurrentManagedDataTargetLinkInTx, linkDeploymentTargetForAdmittedEnvironmentInTx, readCurrentManagedDataTargetLinksInTx, updateDeploymentEnvironmentForLinkedTargetsInTx,
     readDeploymentCurrentMachineInstallationsInTx, readDeploymentTargetRuntimeInstallations, type loadDeploymentTargetRowsInTx } from './deploymentTargetLinkService';
@@ -318,11 +318,21 @@ export async function mayManageDeploymentTargetLinkGrantsForArtifactsInTx(tx: Tx
         for (const link of links) environmentIds.add(link.environmentId);
     }
     if (environmentIds.size === 0) return true;
-    const serverId = await readCurrentServerIdentityId(process.env, tx);
-    if (!serverId) return false;
-    for (const environmentId of environmentIds) {
-        const loaded = await loadDeploymentEnvironmentInTx(tx, input.actorAccountId, serverId, environmentId, input.authentication);
-        if (!loaded.ok || !loaded.admission.canManage) return false;
+    if (!await readCurrentServerIdentityId(process.env, tx)) return false;
+    const projectSourceIds = new Set<string>();
+    for (const ids of portableQueryChunks({ values: [...environmentIds], bindingsPerValue: 1, fixedBindings: 0 })) {
+        const environments = await tx.deploymentEnvironment.findMany({
+            where: { id: { in: [...ids] } },
+            select: { projectSourceId: true },
+        });
+        if (environments.length !== ids.length) return false;
+        for (const environment of environments) projectSourceIds.add(environment.projectSourceId);
+    }
+    const sources = await resolveProjectSourcesAccessInTx(tx, input.actorAccountId, [...projectSourceIds],
+        input.authentication, { includeDeleted: true });
+    for (const id of projectSourceIds) {
+        const source = projectDeploymentSourceAdmissionRead(sources.get(id));
+        if (!source.ok || !source.admission.canManage) return false;
     }
     return true;
 }
