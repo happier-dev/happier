@@ -50,6 +50,24 @@ function previewCeiling(overrides: AttentionDeviceOverridesV1): DeviceRemoteAler
     return overrides.enabled === false ? 'account' : overrides.privacy.previewBehavior;
 }
 
+type DeviceRemoteAlertPreferences = Pick<DeviceRemoteAlertPolicyV1,
+    'enabled' | 'quietHoursOverride' | 'foregroundBehavior' | 'previewCeiling'> & { soundVolume: number | null };
+
+/** The device preferences that can change remote policy or its prepared native preview. */
+export function readDeviceRemoteAlertPreferences(
+    local: Pick<LocalSettings, 'deviceRemoteAlertsEnabled' | 'attentionDeviceOverridesV1'>,
+): DeviceRemoteAlertPreferences {
+    const overrides = local.attentionDeviceOverridesV1;
+    const inherits = !overrides.enabled;
+    return {
+        enabled: local.deviceRemoteAlertsEnabled === true,
+        quietHoursOverride: inherits ? { mode: 'account' } : projectQuietHoursOverride(overrides),
+        foregroundBehavior: inherits ? 'account' : overrides.foregroundBehavior,
+        previewCeiling: previewCeiling(overrides),
+        soundVolume: inherits ? null : overrides.sounds.volume,
+    };
+}
+
 /**
  * Derive the narrow device overlay this device may publish with its push-token
  * registration.
@@ -73,22 +91,13 @@ export function deriveDeviceRemoteAlertPolicyV1(params: Readonly<{
     const account = readAccountRemoteAlertSettings(params.accountSettings);
     if (account.sessionRemoteAlertsEnabled !== true && account.machineOfflineAlertsV1.machineIds.length === 0) return null;
 
-    const local = localSettingsParse(params.localSettings ?? {});
-    const overrides = AttentionDeviceOverridesV1Schema.parse(local.attentionDeviceOverridesV1);
-    // `overrides.enabled === false` means this device ignores its own overrides
-    // and inherits the Account policy. It is not a remote mute, so the inherited
-    // arm carries the canonical defaults rather than the retained override values.
-    const inherits = !overrides.enabled;
-    const accountSoundVolume = account.attentionDeliveryPolicyV1.sounds.volume;
+    const device = readDeviceRemoteAlertPreferences(localSettingsParse(params.localSettings ?? {}));
 
     const parsed = DeviceRemoteAlertPolicyV1Schema.safeParse({
+        ...device,
         v: 1,
-        enabled: local.deviceRemoteAlertsEnabled === true,
         nativeConsumer: resolveDeviceRemoteAlertNativeConsumer(params.nativeSupport),
-        quietHoursOverride: inherits ? { mode: 'account' } : projectQuietHoursOverride(overrides),
-        foregroundBehavior: inherits ? 'account' : overrides.foregroundBehavior,
-        previewCeiling: previewCeiling(overrides),
-        soundVolume: inherits ? accountSoundVolume : overrides.sounds.volume,
+        soundVolume: device.soundVolume ?? account.attentionDeliveryPolicyV1.sounds.volume,
     });
     return parsed.success ? parsed.data : null;
 }

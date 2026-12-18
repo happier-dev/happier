@@ -139,7 +139,6 @@ export const NotificationsSettingsView = React.memo(function NotificationsSettin
         enabled: followingEnabled,
         serverId: activeServer.serverId,
         deviceEnabled: deviceRemoteAlertsEnabled,
-        deviceOverrides: attentionDeviceOverrides,
     });
     const liveActivityRemoteUpdateDiagnostics =
         useFeatureDetails<LiveActivityRemoteUpdateCapabilityDiagnostics>({

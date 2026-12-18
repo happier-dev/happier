@@ -20,7 +20,6 @@ import { AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/acco
 import { markAccountSettingsHeadUnverified } from '@/sync/engine/settings/accountSettingsRawSnapshot';
 import { syncSettings } from '@/sync/engine/settings/syncSettings';
 import type { Socket } from 'socket.io-client';
-import { DEFAULT_ATTENTION_DEVICE_OVERRIDES_V1 } from '@/sync/domains/settings/attentionDeviceOverridesV1';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { useRemoteAlertRegistrationStatus } from './useRemoteAlertRegistrationStatus';
 
@@ -132,7 +131,7 @@ describe('remote alert registration status', () => {
         expect(settingsReads).toBeGreaterThan(0);
         posts.length = 0;
         const hook = await renderHook(() => useRemoteAlertRegistrationStatus({ enabled: true, serverId: home.id,
-            deviceEnabled: true, deviceOverrides: DEFAULT_ATTENTION_DEVICE_OVERRIDES_V1 }));
+            deviceEnabled: true }));
         try {
             await waitForHomeGovernance(() => expect(hook.getCurrent().registration).toMatchObject({ accountPolicy: 'current', refreshing: false }));
             pushReads = 0;
@@ -266,7 +265,6 @@ describe('remote alert registration status', () => {
             enabled: true,
             serverId: home.id,
             deviceEnabled: true,
-            deviceOverrides: DEFAULT_ATTENTION_DEVICE_OVERRIDES_V1,
         }));
         await waitForHomeGovernance(() => expect(hook.getCurrent().registration.accountPolicy).toBe('stale'));
         expect(hook.getCurrent().registration.accountPolicy).toBe('stale');
@@ -290,7 +288,6 @@ describe('remote alert registration status', () => {
             enabled: false,
             serverId: 'home-disabled',
             deviceEnabled: true,
-            deviceOverrides: DEFAULT_ATTENTION_DEVICE_OVERRIDES_V1,
         }));
         await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
         expect(hook.getCurrent().registration).toMatchObject({
@@ -325,7 +322,6 @@ describe('remote alert registration status', () => {
             enabled: true,
             serverId: home.id,
             deviceEnabled: true,
-            deviceOverrides: DEFAULT_ATTENTION_DEVICE_OVERRIDES_V1,
         }));
         await waitForHomeGovernance(() => expect(hook.getCurrent().registration).toMatchObject({
             accountPolicy: 'current', supported: true, refreshing: false,
@@ -377,7 +373,6 @@ describe('remote alert registration status', () => {
             enabled: true,
             serverId: home.id,
             deviceEnabled: true,
-            deviceOverrides: DEFAULT_ATTENTION_DEVICE_OVERRIDES_V1,
         }));
         await waitForHomeGovernance(() => expect(projectionRequested).toBe(true));
         expect(hook.getCurrent().registration.nativeAvailable).toBe(false);

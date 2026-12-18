@@ -9,7 +9,6 @@ import { fetchPushTokensRemoteAlertProjection } from '@/sync/api/session/apiPush
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import type { AttentionDeviceOverridesV1 } from '@/sync/domains/settings/attentionDeviceOverridesV1';
 import { useSettingsSelector, useStorage } from '@/sync/domains/state/storage';
 import { areSnapshotProjectionsEquivalent } from '@/sync/domains/state/structuralSharing';
 import { serverFetch } from '@/sync/http/client';
@@ -33,7 +32,6 @@ export function useRemoteAlertRegistrationStatus(input: Readonly<{
     enabled: boolean;
     serverId: string;
     deviceEnabled: boolean;
-    deviceOverrides: AttentionDeviceOverridesV1;
 }>): Readonly<{ registration: RemoteAlertRegistrationStatus; refresh: () => void }> {
     const scope = useAccountSettingsScope();
     const policyStatus = useStorage(state => state.settingsRemoteAlertPolicyStatus);
@@ -104,7 +102,7 @@ export function useRemoteAlertRegistrationStatus(input: Readonly<{
     React.useEffect(() => {
         refresh();
         return () => requestRef.current?.abort();
-    }, [refresh, unmarkedSettingsVersion, effectivePolicy, input.deviceEnabled, input.deviceOverrides]);
+    }, [refresh, unmarkedSettingsVersion, effectivePolicy, input.deviceEnabled]);
 
     const current = confirmed && areServerAccountScopesEqual(confirmed.scope, scope)
         && areServerProfileIdentifiersEquivalent(confirmed.scope.serverId, input.serverId) ? confirmed : null;

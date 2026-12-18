@@ -6,6 +6,7 @@ import { resolveAttentionDeliveryPolicyDecision } from '@happier-dev/protocol/ac
 import { prepareLegacyNotificationChannelCatalogV1 } from '@happier-dev/protocol/account/settings/notificationChannelCatalogV1';
 import { NotificationChannelCatalogRecordV1Schema, WebhookNotificationChannelRecordV1Schema } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
 import { BUILT_IN_EXPO_PUSH_NOTIFICATION_CHANNEL_ID } from '@happier-dev/protocol/account/settings/notificationChannels';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { renderSettingsView } from '@/dev/testkit/harness/settingsViewHarness';
@@ -74,7 +75,10 @@ const catalogApprovalSettings = ActionsSettingsV1Schema.parse({ v: 1, actions: {
     'notifications.webhooks.signingSecret.clear': { approvalRequiredSurfaces: ['ui'] },
 } });
 async function openCatalogScreen(membership: Membership, independentlyEnabledPreferences = false, actionsSettingsV1?: ActionsSettingsV1,
-    onRender?: React.ProfilerOnRenderCallback, localSettings?: Readonly<Record<string, unknown>>) {
+    onRender?: React.ProfilerOnRenderCallback, options?: Readonly<{
+        localSettings?: Readonly<Record<string, unknown>>;
+        followingEnabled?: true;
+    }>) {
     const accountId = `notification-controls-${membership}-${testScopeId}`;
     const legacyNotifications = {
         v: 1, pushEnabled: false, ready: false, permissionRequest: false, userActionRequest: false,
@@ -105,10 +109,13 @@ async function openCatalogScreen(membership: Membership, independentlyEnabledPre
     };
     const fixture = await restoreNotificationsSettingsCatalog({
         accountId, serverUrl: `https://${accountId}.example.test`, rawSettings: raw,
+        ...(options?.followingEnabled ? { features: createRootLayoutFeaturesResponse({
+            features: { sessions: { enabled: true, following: { enabled: true } } },
+        }) } : {}),
         catalog: membership === 'deleted' || membership === 'absent' ? { status: membership } : { status: 'present', record },
     });
     disposeHome = fixture.dispose;
-    if (localSettings) await storage.getState().applyLocalSettings(localSettings);
+    if (options?.localSettings) await storage.getState().applyLocalSettings(options.localSettings);
     const { NotificationsSettingsView } = await import('./NotificationsSettingsView');
     const content = <NotificationsSettingsView />;
     const screen = await renderSettingsView(onRender ? <React.Profiler id="notifications" onRender={onRender}>{content}</React.Profiler> : content,
@@ -242,28 +249,44 @@ describe('NotificationsSettingsView catalog control authority', () => {
         if (entry === 'troubleshooting') expect(accountPushStatus()).toBe('common.enabled');
     });
 
-    it('ignores unrelated device preferences while delivering a real device notification change', async () => {
+    it('updates the displayed local notifications switch without re-reading remote registration', async () => {
         let commits = 0;
         const fixture = await openCatalogScreen('builtin', false, undefined, () => { commits++; }, {
-            attentionDeviceOverridesV1: { enabled: true, localNotifications: { enabled: true } },
+            followingEnabled: true,
+            localSettings: { attentionDeviceOverridesV1: { enabled: true, localNotifications: { enabled: true } } },
         });
-        expect(fixture.screen.findRow('settings-notifications-local-enabled')?.props.rightElement.props.value).toBe(true);
-        const refresh = fixture.screen.findByTestId('settings-notifications-remote-refresh');
-        if (refresh) {
-            await vi.waitFor(() => expect(fixture.screen.findByTestId('settings-notifications-remote-refresh')?.props.disabled).toBe(false));
-        }
+        const registrationReads = () => fixture.requests.filter(request => request.path === '/v1/push-tokens' && request.method === 'GET').length;
+        const refresh = () => fixture.screen.findByTestId('settings-notifications-remote-refresh');
+        const localSwitch = () => fixture.screen.findRow('settings-notifications-local-enabled')?.props.rightElement;
+        await vi.waitFor(() => {
+            expect(registrationReads()).toBeGreaterThan(0);
+            expect(refresh()?.props.disabled).toBe(false);
+            expect(localSwitch()?.props.value).toBe(true);
+        });
+        const readsBeforeUnrelatedWrites = registrationReads();
         commits = 0;
         for (let index = 0; index < 5; index++) {
             await act(async () => { await storage.getState().applyLocalSettings({ widgetFrameStyleBoard: index % 2 ? 'card' : 'plain' }); });
         }
-        expect(commits).toBe(0);
-        await act(async () => {
-            const overrides = storage.getState().localSettings.attentionDeviceOverridesV1;
-            await storage.getState().applyLocalSettings({ attentionDeviceOverridesV1: { ...overrides,
-                localNotifications: { ...overrides.localNotifications, enabled: false } } });
+        const unrelatedCommits = commits;
+        const readsBeforeToggle = registrationReads();
+        commits = 0;
+        await act(async () => { localSwitch()?.props.onValueChange(false); });
+        await vi.waitFor(() => {
+            expect(storage.getState().localSettings.attentionDeviceOverridesV1.localNotifications.enabled).toBe(false);
+            expect(localSwitch()?.props.value).toBe(false);
         });
         expect(commits).toBeGreaterThan(0);
-        expect(fixture.screen.findRow('settings-notifications-local-enabled')?.props.rightElement.props.value).toBe(false);
+        const localToggleReads = registrationReads() - readsBeforeToggle;
+
+        const readsBeforeRefresh = registrationReads();
+        await act(async () => { refresh()?.props.onPress(); });
+        await vi.waitFor(() => {
+            expect(registrationReads()).toBe(readsBeforeRefresh + 1);
+            expect(refresh()?.props.disabled).toBe(false);
+        });
+        expect({ unrelatedCommits, unrelatedReads: readsBeforeToggle - readsBeforeUnrelatedWrites, localToggleReads })
+            .toEqual({ unrelatedCommits: 0, unrelatedReads: 0, localToggleReads: 0 });
     });
 
     it('offers Send test and manual Retry without changing channel settings when its executor is unreachable', async () => {

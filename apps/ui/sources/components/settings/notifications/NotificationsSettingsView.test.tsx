@@ -811,8 +811,19 @@ describe('NotificationsSettingsView', () => {
         const browserRow = requireRow(screen, 'settings-notifications-sounds-in-app');
         expect(browserRow.props.title).toBe('settingsNotifications.sounds.inAppBrowserTitle');
         expect(browserRow.props.rightElement.props.value).toBe(false);
-        await act(async () => { browserRow.props.rightElement.props.onValueChange(true); });
-        expect(storage.getState().localSettings.attentionDeviceOverridesV1.sounds.inApp).toBe(true);
+        const { loadLocalSettings } = await import('@/sync/domains/state/settingsPersistence');
+        for (const enabled of [true, false]) {
+            await act(async () => {
+                requireRow(screen, 'settings-notifications-sounds-in-app').props.rightElement.props.onValueChange(enabled);
+            });
+            // The Switch dispatches the asynchronous declared Setting Action without returning its promise.
+            await vi.waitFor(() => expect({
+                preference: storage.getState().localSettings.attentionDeviceOverridesV1.sounds.inApp,
+                refusal: modalAlertMock.mock.lastCall?.[1],
+            }).toEqual({ preference: enabled, refusal: undefined }));
+            expect(loadLocalSettings().attentionDeviceOverridesV1.sounds.inApp).toBe(enabled);
+            expect(requireRow(screen, 'settings-notifications-sounds-in-app').props.rightElement.props.value).toBe(enabled);
+        }
     });
 
     it('shows in-app sound controls on web and hides them on native hosts', async () => {

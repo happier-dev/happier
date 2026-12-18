@@ -7,6 +7,8 @@ import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { createServerAccountConnectionProbeHttpResponse } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { resolveLocalNotificationPreferenceDelta } from '@/components/settings/notifications/localNotificationPreferences';
+import { createAccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 
 const SECURE_STORE_DEV_FALLBACK_ENV = 'EXPO_PUBLIC_HAPPIER_NATIVE_SECURE_STORE_DEV_FALLBACK';
@@ -40,6 +42,11 @@ vi.mock('react-native', async () => {
     );
 });
 
+vi.mock('@/config', async importOriginal => {
+    const { config } = await importOriginal<typeof import('@/config')>();
+    return { config: { ...config, enableDevPushTokenRegistration: true } };
+});
+
 vi.mock('expo-constants', () => ({
     default: { expoConfig: { extra: { eas: { projectId: 'test-project' } } } },
 }));
@@ -59,7 +66,7 @@ vi.mock('expo-secure-store', () => {
 const Notifications = await import('expo-notifications');
 const serverProfiles = await import('@/sync/domains/server/serverProfiles');
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
-const { registerPushTokenIfAvailable } = await import('./syncAccount');
+const { registerPushTokenIfAvailable, startPushTokenReconciliation, stopPushTokenReconciliation } = await import('./syncAccount');
 // Resolve the shared state graph during module collection, not the first
 // cleanup hook (which otherwise pays the whole cold-import cost).
 const { storage } = await import('@/sync/domains/state/storageStore');
@@ -220,6 +227,92 @@ describe('registerPushTokenIfAvailable (multi-server)', () => {
             enabled: true, nativeConsumer: 'ios_service_extension_v1', quietHoursOverride: { mode: 'account' },
             foregroundBehavior: 'account', previewCeiling: 'account', soundVolume: 1,
         } });
+    });
+
+    it('keeps a local-only notifications toggle out of native registration reads', async () => {
+        activityNotificationCapabilities.mockReturnValue({ v: 1, platform: 'ios', events: ['ready'] });
+        const permissionReads = vi.mocked(Notifications.getPermissionsAsync);
+        permissionReads.mockResolvedValue({ status: PermissionStatus.GRANTED, expires: 'never', granted: true, canAskAgain: false });
+        const pushToken = 'ExponentPushToken[local-notifications]';
+        vi.mocked(Notifications.getExpoPushTokenAsync).mockResolvedValue({ type: 'expo', data: pushToken });
+        const home = await serverProfiles.upsertServerProfile({ serverUrl: 'https://local-notifications.example.test', name: 'Local' });
+        await serverProfiles.setActiveServerId(home.id, { scope: 'device' });
+        const accountId = 'local-notifications';
+        const scope = createAccountSettingsScope(home.id, accountId);
+        if (!scope) throw new Error('Expected the native enrollment Account scope');
+        const credentials = { token: tokenForAccount(accountId) };
+        await TokenStorage.setCredentials({ token: credentials.token });
+        await storage.getState().activateSettingsScope(scope);
+        storage.getState().applySettingsLocal({ sessionRemoteAlertsEnabled: true });
+
+        const registrationReads: string[] = [];
+        const publishedPolicies: unknown[] = [];
+        runtimeFetchMock.mockImplementation(async ({ url, init }: { url: string; init?: RequestInit }) => {
+            const request = new URL(url);
+            if (/^\/v1\/features(?:\/authenticated)?$/.test(request.pathname)) return Response.json({
+                features: { sessions: { enabled: true, following: { enabled: true } } }, capabilities: {},
+            });
+            if (request.pathname === '/v1/push-tokens' && (init?.method ?? 'GET') === 'GET') {
+                registrationReads.push(request.search);
+                return Response.json({
+                    v: 2, accountRemoteAlerts: { settingsVersion: 1, status: 'current' },
+                    tokens: [{ id: 'exact-row', token: pushToken, createdAt: 1, updatedAt: 1, clientServerUrl: null, remoteAlerts: null }],
+                });
+            }
+            if (request.pathname === '/v1/account/encryption/currentness') {
+                return Response.json(createAccountEncryptionCurrentnessFixtureForCredentials(credentials));
+            }
+            if (request.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+            if (request.pathname === '/v2/account/settings') return Response.json({
+                content: { t: 'plain', v: { sessionRemoteAlertsEnabled: true } }, version: 1,
+            });
+            if (request.pathname === '/v1/push-tokens' && typeof init?.body === 'string') {
+                const { remoteAlerts } = JSON.parse(init.body);
+                if (remoteAlerts) publishedPolicies.push(remoteAlerts);
+            }
+            return Response.json({ success: true });
+        });
+
+        const { localSettings: before, applyLocalSettings } = storage.getState();
+        try {
+            await applyLocalSettings({
+                deviceRemoteAlertsEnabled: false,
+                attentionDeviceOverridesV1: {
+                    ...before.attentionDeviceOverridesV1,
+                    enabled: true,
+                    localNotifications: { ...before.attentionDeviceOverridesV1.localNotifications, enabled: true },
+                },
+            });
+            await registerPushTokenIfAvailable({ credentials, log: { log: vi.fn() },
+                getLocalSettings: () => storage.getState().localSettings });
+            expect(registrationReads).toEqual(['?projectionVersion=2']);
+            expect(publishedPolicies).toEqual([expect.objectContaining({ policy: expect.objectContaining({ enabled: false }) })]);
+
+            startPushTokenReconciliation();
+            const initialPermissionReads = permissionReads.mock.calls.length;
+            vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+            try {
+                await applyLocalSettings(resolveLocalNotificationPreferenceDelta(storage.getState().localSettings, 'enabled', false));
+                await vi.advanceTimersByTimeAsync(0);
+            } finally {
+                vi.useRealTimers();
+            }
+            expect(storage.getState().localSettings.attentionDeviceOverridesV1.localNotifications.enabled).toBe(false);
+            expect(permissionReads).toHaveBeenCalledTimes(initialPermissionReads);
+            expect(registrationReads).toEqual(['?projectionVersion=2']);
+
+            await applyLocalSettings({ deviceRemoteAlertsEnabled: true });
+            await vi.waitFor(() => expect(publishedPolicies).toHaveLength(2));
+            expect(permissionReads).toHaveBeenCalledTimes(initialPermissionReads + 1);
+            expect(registrationReads).toEqual(['?projectionVersion=2', '?projectionVersion=2']);
+            expect(publishedPolicies[1]).toMatchObject({ registrationId: 'exact-row', policy: { enabled: true } });
+        } finally {
+            stopPushTokenReconciliation();
+            await applyLocalSettings({
+                deviceRemoteAlertsEnabled: before.deviceRemoteAlertsEnabled,
+                attentionDeviceOverridesV1: before.attentionDeviceOverridesV1,
+            });
+        }
     });
 
     it('never publishes a captured device policy after local privacy changes during enrollment', async () => {

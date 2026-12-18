@@ -1,4 +1,5 @@
 import { migratePaneGeometryFromSettings, retainedPaneGeometryKeys } from './paneGeometryUiState';
+import { readDeviceRemoteAlertPreferences } from '@/activity/delivery/deriveDeviceRemoteAlertPolicy';
 import { migrateThemeProfileLegacyScopeFromSettings } from '@/sync/domains/state/themeProfileMigrationUiState';
 import { applyLocalSettings, localSettingsDefaults, localSettingsParse, type LocalSettings } from '../settings/localSettings';
 import { areAccountSettingsJsonValuesEqual } from '../settings/accountSettingsStructuralEquality';
@@ -36,7 +37,7 @@ export function subscribeLocalAttentionSettingsMutations(listener: LocalAttentio
 }
 
 /**
- * In-process generation of this device's attention/preview/quiet-hours policy.
+ * In-process generation of this device's remote alert preferences.
  *
  * A reconciliation that captured the policy also captures this value, so a
  * later step can tell synchronously that the policy moved under it instead of
@@ -262,13 +263,9 @@ function persistLocalSettings(settings: LocalSettings, storedValue: unknown, pre
 }
 
 function publishLocalAttentionSettingsChange(previous: LocalSettings, settings: LocalSettings): void {
-    if (
-        previous.deviceRemoteAlertsEnabled !== settings.deviceRemoteAlertsEnabled
-        || JSON.stringify(previous.attentionDeviceOverridesV1) !== JSON.stringify(settings.attentionDeviceOverridesV1)
-    ) {
-        localAttentionSettingsMutationToken += 1;
-        for (const listener of [...localAttentionSettingsMutationListeners]) {
-            try { listener(); } catch { /* local settings persistence remains authoritative */ }
-        }
+    if (areAccountSettingsJsonValuesEqual(readDeviceRemoteAlertPreferences(previous), readDeviceRemoteAlertPreferences(settings))) return;
+    localAttentionSettingsMutationToken += 1;
+    for (const listener of [...localAttentionSettingsMutationListeners]) {
+        try { listener(); } catch { /* local settings persistence remains authoritative */ }
     }
 }
