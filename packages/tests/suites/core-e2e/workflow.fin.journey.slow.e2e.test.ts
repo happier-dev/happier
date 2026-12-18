@@ -208,6 +208,43 @@ describe('FIN saved Workflow journeys through UI Actions and a real daemon', () 
     }
   });
 
+  it('F07 runs only the error branch that matches a real failed command', async () => {
+    const handler = (id: string, errorCode: string) => ({
+      kind: 'action', id, actionId: 'machines.list', input: {},
+      onlyWhen: { kind: 'compare', operator: 'eq',
+        left: { kind: 'step_failure', field: 'errorCode' },
+        right: { kind: 'literal', value: errorCode } },
+    });
+    const failed = command('exit 7').blocks[0];
+    const { run: { id: runId } } = WorkflowRunStartResultV1Schema.parse(await act('workflow.run.start', {
+      runId: randomUUID(),
+      source: { kind: 'inline', definition: { version: 1, blocks: [
+        { ...failed, onFailure: { then: 'continue', steps: [
+          handler('matched-cause', 'command_failed'),
+          handler('unrelated-cause', 'workspace_unavailable'),
+        ] } },
+        { kind: 'action', id: 'continued', actionId: 'machines.list', input: {} },
+      ] } },
+    }));
+    expect(await act('workflow.run.wait', { runId, conditions: ['attention', 'terminal'] }))
+      .toMatchObject({ observation: 'terminal', run: { id: runId, state: 'succeeded' } });
+
+    const history = WorkflowInvocationListResultV1Schema.parse(await act('workflow.run.invocations.list', {
+      runId, includeContent: true,
+    }));
+    const step = (id: string) => history.invocationDetails?.find(row => row.progress.invocationPath.blockId === id);
+    expect(step('command')).toMatchObject({
+      index: { lifecycle: 'failed' },
+      progress: { reason: { code: 'command_failed' }, result: { exitCode: 7 } },
+    });
+    expect(step('matched-cause')).toMatchObject({ index: { lifecycle: 'completed' } });
+    expect(step('unrelated-cause')).toMatchObject({
+      index: { lifecycle: 'skipped' },
+      progress: { reason: { code: 'condition_false' } },
+    });
+    expect(step('continued')).toMatchObject({ index: { lifecycle: 'completed' } });
+  });
+
   it('FD1-1 saves the flaky-test Check first starter and opens a quiet Run without starting the Agent branch', async () => {
     const starter = WORKFLOW_STARTER_EXAMPLES_V1.find(({ key }) => key === 'check-first-flaky-test-evidence');
     if (!starter) throw new Error('The flaky-test starter is missing');
