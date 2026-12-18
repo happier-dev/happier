@@ -9,6 +9,7 @@ import {
   type WorkflowStepExecutionSelection,
   type WorkflowValidationIssue,
   type WorkflowValidationResult,
+  workflowChildLists,
   workflowDefinitionInvocationBlocksV1,
   workflowInputToFieldHint,
 } from '@happier-dev/protocol/workflows/workflowV1';
@@ -118,8 +119,9 @@ export function resolveWorkflowIssueBlockId(
 ): string | null {
   if (issue.blockId !== undefined) return issue.blockId;
   const segments = issue.path.split('/').filter((segment) => segment.length > 0);
-  if (segments[0] !== 'blocks') return null;
-  let list: readonly WorkflowBlock[] = draft.blocks;
+  const root = segments[0];
+  if (root !== 'blocks' && root !== 'onRunFailure' && root !== 'alwaysAtEnd') return null;
+  let list = draft[root] ?? [];
   let block: WorkflowBlock | null = null;
   let index = 1;
   while (index < segments.length) {
@@ -127,23 +129,18 @@ export function resolveWorkflowIssueBlockId(
     const candidate = Number.isInteger(position) ? list[position] : undefined;
     if (candidate === undefined) break;
     block = candidate;
-    const descent = segments[index + 1];
-    if (candidate.kind === 'parallel' && descent === 'branches') {
-      const branch = candidate.branches[Number(segments[index + 2])];
-      if (branch === undefined || segments[index + 3] !== 'blocks') break;
-      list = branch.blocks;
-      index += 4;
-    } else if (candidate.kind === 'loop' && descent === 'body') {
-      list = candidate.body;
+    index += 1;
+    if (candidate.kind === 'loop' && candidate.repetition.kind === 'evaluate'
+      && segments[index] === 'repetition' && segments[index + 1] === 'evaluator') {
+      block = candidate.repetition.evaluator;
       index += 2;
-    } else if (candidate.kind === 'loop' && descent === 'repetition' && segments[index + 2] === 'evaluator') {
-      return candidate.repetition.kind === 'evaluate' ? candidate.repetition.evaluator.id : candidate.id;
-    } else if (candidate.kind === 'if' && (descent === 'then' || descent === 'otherwise')) {
-      list = descent === 'then' ? candidate.then : candidate.otherwise;
-      index += 2;
-    } else {
-      break;
     }
+    const child = workflowChildLists(block).find(({ path }) => (
+      path.every((part, offset) => String(part) === segments[index + offset])
+    ));
+    if (child === undefined) break;
+    list = child.blocks;
+    index += child.path.length;
   }
   return block?.id ?? null;
 }

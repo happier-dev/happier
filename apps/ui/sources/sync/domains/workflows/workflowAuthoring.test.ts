@@ -137,6 +137,48 @@ describe('draft validation through the canonical validator', () => {
       .toContain('invalid_max_concurrent');
   });
 
+  const structuralRepairCases: readonly {
+    name: string;
+    draft: WorkflowEditorDraft;
+    path: string;
+  }[] = [
+    {
+      name: 'Group body',
+      draft: draftWith([{ kind: 'group', id: 'group', body: [step('repair', '')] }]),
+      path: '/blocks/0/body/0/document/text',
+    },
+    {
+      name: 'Group Always',
+      draft: draftWith([{ kind: 'group', id: 'group', body: [step('work')], always: [step('repair', '')] }]),
+      path: '/blocks/0/always/0/document/text',
+    },
+    {
+      name: 'step On Failure',
+      draft: draftWith([step('parent', 'Run the main work', {
+        onFailure: { then: 'stop', steps: [step('repair', '')] },
+      })]),
+      path: '/blocks/0/onFailure/steps/0/document/text',
+    },
+    {
+      name: 'Workflow On Failure',
+      draft: { ...draftWith([step('main')]), onRunFailure: [step('repair', '')] },
+      path: '/onRunFailure/0/document/text',
+    },
+    {
+      name: 'Workflow Always at end',
+      draft: { ...draftWith([step('main')]), alwaysAtEnd: [step('repair', '')] },
+      path: '/alwaysAtEnd/0/document/text',
+    },
+  ];
+
+  it.each(structuralRepairCases)('focuses an invalid prompt in $name', ({ draft, path }) => {
+    const validation = validateWorkflowEditorDraft(draft);
+    const issue = firstBlockingWorkflowIssue(validation);
+    expect(issue).toMatchObject({ code: 'invalid_input', path });
+    expect(resolveWorkflowIssueBlockId(draft, issue!)).toBe('repair');
+    expect(workflowIssuesForBlock(validation, 'repair', draft)).toContain(issue);
+  });
+
   it('attributes a reference issue to the consuming block so the editor can show it in place', () => {
     const draft = draftWith([step('analyze', 'a', {
       input: [{ kind: 'result', producer: { blockId: 'ghost', scope: { kind: 'current' } }, path: [] }],

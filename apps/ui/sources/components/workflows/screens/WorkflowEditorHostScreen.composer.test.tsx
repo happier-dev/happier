@@ -209,6 +209,12 @@ async function openWhenItRuns(screen: Awaited<ReturnType<typeof renderScreen>>) 
     if (screen.findByTestId('workflow-editor-when-body') === null) await screen.pressByTestIdAsync('workflow-editor-when-caret');
 }
 
+function readWhenItRunsTriggers(screen: Awaited<ReturnType<typeof renderScreen>>) {
+    const section = screen.root.findAllByType(WorkflowTriggerSection).find(node => node.props.presentation !== 'sentence');
+    if (!section) throw new Error('Missing workflow trigger card');
+    return section.props;
+}
+
 function expectEnabledAccessibleButton(screen: Awaited<ReturnType<typeof renderScreen>>, testID: string) {
     const control = screen.findHostByTestId(testID);
     if (!control) throw new Error(`Missing accessory control: ${testID}`);
@@ -1109,10 +1115,9 @@ describe('editor workflow composer', () => {
         const body = screen.root.findByType(WorkflowEditorBody);
         expect(body.props.projectTarget).toEqual({ machineId: 'machine-1', directory: '/Users/tester/project' });
         await openWhenItRuns(screen);
-        const readSection = () => body.props.triggersSection;
-        expect(readSection().props.draft.adds).toMatchObject([{ trigger: { sourceSessionId: session.id, events: ['userActionRequired'] } }]);
+        expect(readWhenItRunsTriggers(screen).draft.adds).toMatchObject([{ trigger: { sourceSessionId: session.id, events: ['userActionRequired'] } }]);
         await act(async () => screen.update(<AppPaneProvider><WorkflowEditorHostScreen source={{ ...source }} /></AppPaneProvider>));
-        expect(readSection().props.draft.adds).toHaveLength(1);
+        expect(readWhenItRunsTriggers(screen).draft.adds).toHaveLength(1);
         expectNoWorkflowWrites();
     });
 
@@ -1142,16 +1147,15 @@ describe('editor workflow composer', () => {
             sessionTarget: { sessionId: session.id, machineId: 'machine-1' } }));
         expect(body.props.projectTarget).toEqual({ machineId: 'machine-1', directory: '/Users/tester/project' });
         await openWhenItRuns(screen);
-        const readSection = () => body.props.triggersSection;
-        expect(readSection().props.draft.adds).toHaveLength(1);
+        expect(readWhenItRunsTriggers(screen).draft.adds).toHaveLength(1);
         await act(async () => readHistory().undo());
         expect(body.props.draftStore.get()).toEqual(before.draft);
         expect(body.props.projectTarget).toEqual(before.project);
-        expect(readSection().props.draft.adds).toHaveLength(0);
+        expect(readWhenItRunsTriggers(screen).draft.adds).toHaveLength(0);
         await act(async () => readHistory().redo());
         expect(body.props.draftStore.get().blocks).toMatchObject([{ kind: 'action', actionId: 'machines.command.run' }]);
         expect(body.props.projectTarget).toEqual({ machineId: 'machine-1', directory: '/Users/tester/project' });
-        expect(readSection().props.draft.adds).toHaveLength(1);
+        expect(readWhenItRunsTriggers(screen).draft.adds).toHaveLength(1);
         expectNoWorkflowWrites();
     });
 
@@ -1165,15 +1169,17 @@ describe('editor workflow composer', () => {
         await waitForHomeGovernance(() => {
             const body = screen.root.findByType(WorkflowEditorBody);
             expect(body.props.draftStore.get().name).toBe('Saved draft');
-            expect(body.props.triggersSection.props.status).toBe('ready');
+            expect(readWhenItRunsTriggers(screen).status).toBe('ready');
         });
         const draft = screen.root.findByType(WorkflowEditorBody).props.draftStore.get();
         const schedule = { kind: 'schedule' as const, enabled: false,
             schedule: { kind: 'once' as const, scheduledAt: 1800000000000 } };
         const onUseExample = screen.root.findByType(WorkflowEditorBody).props.onUseExample;
         if (onUseExample === undefined) throw new Error('Missing starter insertion handler');
-        await act(async () => onUseExample({ before: draft, draft, trigger: schedule }));
-        expect(screen.root.findByType(WorkflowEditorBody).props.triggersSection.props.draft.adds)
+        await act(async () => onUseExample({
+            before: draft, draft, rootIds: [], inputNames: [], replacedPlaceholder: false, trigger: schedule,
+        }));
+        expect(readWhenItRunsTriggers(screen).draft.adds)
             .toMatchObject([{ trigger: schedule }]);
         // Observe the actual device-storage handoff before reopening: a clean-baseline
         // deletion must fail here, rather than timing out waiting for absent recovery.
@@ -1189,9 +1195,9 @@ describe('editor workflow composer', () => {
         await waitForHomeGovernance(() => {
             const body = reopened.root.findByType(WorkflowEditorBody);
             expect(body.props.draftStore.get().name).toBe(draft.name);
-            expect(body.props.triggersSection.props.status).toBe('ready');
+            expect(readWhenItRunsTriggers(reopened).status).toBe('ready');
         });
-        expect(reopened.root.findByType(WorkflowEditorBody).props.triggersSection.props.draft.adds)
+        expect(readWhenItRunsTriggers(reopened).draft.adds)
             .toMatchObject([{ trigger: schedule }]);
         expect(reopened.root.findByType(WorkflowEditorBody).props.draftStore.get()).toMatchObject({ name: draft.name, blocks: draft.blocks });
         expectNoWorkflowWrites();
@@ -2412,8 +2418,8 @@ describe('editor workflow composer', () => {
         expect(screen.findByTestId('workflow-editor-when')).not.toBeNull();
         await openWhenItRuns(screen);
         // The read-only Canvas draws the same triggers on its Starts card, as a sentence; this is the card just opened.
-        const section = screen.root.findAllByType(WorkflowTriggerSection).find((node) => node.props.presentation !== 'sentence')!;
-        await act(async () => section.props.onChangeDraft(editWorkflowTriggerDraft(section.props.draft, {
+        const section = readWhenItRunsTriggers(screen);
+        await act(async () => section.onChangeDraft(editWorkflowTriggerDraft(section.draft, {
             kind: 'add', clientId: 'personal', trigger: { kind: 'schedule', enabled: true,
                 schedule: { kind: 'cron', scheduleExpr: '0 9 * * *', everyMs: null, timezone: null } },
         })));

@@ -286,23 +286,16 @@ const CLI_COPY = `happier workflow run start \\
 
 /* ── Ship & operate (#more) panels ────────────────────────────────────────────────────────────────────────────────────── */
 const REPO_CODE = {
-  title: '.happier/workflows/ci.json',
-  copy: 'happier workflow definition export <definition-id> .happier/workflows/ci.json',
-  html: `<span class="c-dim"># Export a saved Workflow into the repository</span>
+  title: '.happier/workflows/ci.yaml',
+  copy: `mkdir -p .happier/workflows
+happier workflow definition export "$HAPPIER_WORKFLOW_DEFINITION_ID" .happier/workflows/ci.yaml`,
+  html: `<span class="c-dim"># Run in the Project checkout with a saved Workflow ID</span>
+<span class="c-sun">$</span> mkdir -p .happier/workflows
 <span class="c-sun">$</span> happier workflow definition export \\
-    wf_ci .happier/workflows/ci.json
+    "$HAPPIER_WORKFLOW_DEFINITION_ID" .happier/workflows/ci.yaml
 
-<span class="c-dim"># One canonical JSON wrapper, reviewed in a pull request</span>
-{
-  <span class="c-sun">"kind"</span>: "happier.workflow",
-  <span class="c-sun">"version"</span>: 1,
-  <span class="c-sun">"definition"</span>: {
-    <span class="c-sun">"name"</span>: "Prepare a release",
-    <span class="c-sun">"steps"</span>: [ … ]
-  }
-}
-
-<span class="c-dim"># No YAML. Machine placement and credentials stay out.</span>`,
+<span class="c-dim"># The exported JSON document is valid YAML.</span>
+<span class="c-dim"># Commit the file and review changes in your pull request.</span>`,
 };
 const CI_CODE = {
   title: 'Terminal · CI job',
@@ -1031,16 +1024,16 @@ export default {
       lede: 'See how Workflows fit into your repo, CI pipelines, mobile approvals and failure recovery.',
       railLabel: 'Ship and operate',
       items: [
-        { id: 'repo-file', label: 'Version in Git', icon: 'file', title: 'Commit workflows as clean JSON files in your repository.', text: 'Review workflow changes in pull requests alongside your code, with no brittle YAML, and exports automatically omit machine placement and credentials.',
+        { id: 'repo-file', label: 'Version in Git', icon: 'file', title: 'Version Workflows alongside your code.', text: 'Keep portable Workflow definitions in your Project checkout and review changes in pull requests.',
           points: [
-            'Export any saved Workflow into one canonical JSON file with happier workflow definition export',
+            'Export a saved Workflow to a .yaml or .yml file under .happier/workflows/',
             'Browse .happier/workflows in the Library and edit definitions as steps or YAML',
-            'Leave machine placement and credentials out automatically; Runs freeze the committed HEAD',
+            'Approve new or changed file content once per Project; each Run freezes its accepted definition',
           ],
           pic: { code: REPO_CODE } },
         { id: 'ci', label: 'Run from CI', icon: 'terminal', title: 'Trigger and wait for workflows straight from CI or the CLI.', text: 'Validate workflows in CI, start runs with idempotency keys, and wait for structured JSON results from GitHub Actions or any script.',
           points: [
-            'Validate committed workflow JSON in CI with happier workflow validate --json',
+            'Validate a repository Workflow with happier workflow validate --workflow and its repo: reference',
             'Start runs with a scoped API token and rejoin safely on retries using the same run ID',
             'Wait for terminal, attention, or paused states with structured JSON output',
           ],
@@ -1097,7 +1090,7 @@ export default {
       type: 'ledger',
       id: 'specs',
       eyebrow: 'UNDER THE HOOD',
-      title: 'JSON workflows. Explicit consent. Full CLI &amp;&nbsp;SDK.',
+      title: 'Portable Workflows. Explicit consent. Full CLI &amp;&nbsp;SDK.',
       rows: [
         {
           title: 'happier CLI & SDK',
@@ -1196,7 +1189,7 @@ export default {
         ['Can I start from a template?', `Yes. Ten built-in multi-agent patterns, such as Keep going until done, Plan with a panel and Parallel implementations, start from <b>Run…</b> in any session or Discussion. ${WORKFLOW_STARTERS.length} starters, such as Investigate a failing PR check and Nightly backups, come with an editable trigger. <b>Save as pattern</b> turns a good Discussion exchange into your own Workflow.`],
         ['Can I come back to an unfinished Workflow?', 'In 0.3 development builds, reopen the editor on the same device to pick up your draft. Choose <b>Save</b> when you’re ready to update the Workflow and its triggers. When an Agent saves an edit, choose <b>Compare</b> beside the save status to inspect the two saved versions.'],
         ['Can a check stop a deploy?', 'Yes. A Workflow that runs before a deploy can wait for its result and, if it fails, refuse the deploy with the reason shown to you and the agent, or let a person approve. An agent can’t approve its own refused Action. A person can still approve, so checks are guardrails, not tamper-proof Team enforcement.'],
-        ['Can I version Workflows in Git and trigger them from CI?', 'Yes. <code>happier workflow definition export</code> writes a <code>{ "kind": "happier.workflow", "version": 1, "definition": … }</code> JSON file you commit at any path, such as <code>.happier/workflows/ci.json</code>. CI authenticates with a scoped API Token and runs <code>happier workflow run start</code> with a <code>repo_file</code> source, then <code>run wait</code> and <code>run get</code>. Happier reads the file from the Machine’s committed HEAD and freezes it for that Run.'],
+        ['Can I version Workflows in Git and trigger them from CI?', 'Yes. Commit a Workflow under <code>.happier/workflows/</code> with a <code>.yaml</code> or <code>.yml</code> extension. CI uses a scoped API Token and <code>happier workflow run start</code> with a <code>repo</code> source and a reference such as <code>repo:.happier/workflows/ci.yaml</code>. Happier reads the selected Machine’s Project checkout, asks a person to approve new or changed file content, and freezes the accepted definition for that Run.'],
         ['Can a Workflow continue an existing Session?', 'Yes. Each step can start a fresh session, continue the session that started the Run, write into another existing session with the context it already has, or run as a Background run outside your transcript. Your own messages in that session always take priority.'],
         ['Can I start a Workflow from Slack, Discord or email?', 'Yes, through a conversation binding. A message in Discord, Telegram, Slack, GitHub or Email starts the Run, and the final result comes back to that thread. Chat input is text only, and Slack needs an installed, working integration.'],
         ['What if my Machine is asleep or offline?', 'The Run waits in the queue until the Machine is back, then its daemon claims it. A schedule that couldn’t run shows as Missed in History and isn’t caught up later, so nothing runs twice by surprise. To keep triggers and schedules answered while every laptop sleeps, use <a href="/features/always-on">Always-On</a>: it wakes a cloud machine or starts a sandbox for the Run.'],
