@@ -36,16 +36,17 @@ function ProductDeploymentCheckoutDiff({ lifetime, range, workspace }: Props & {
     demand: { mounted: true, visible: active, focused: active } });
   const checkout = { machineId: workspace.machineId, basePath: workspace.rootPath };
   const capture = useCapturedScmComparison({ host: { machineId: workspace.machineId }, machine: checkout,
-    identity: checkout, serverId, comparison: range, active: active && history.comparison !== null,
+    identity: checkout, serverId, comparison: range, active,
     // The summary displays the index's total. The normal Changes view owns demand for the file pages.
     indexPageSize: 1 });
-  const unavailable = history.unavailable || Boolean(capture.error);
-  if (unavailable) {
+  const historyUnavailable = history.unavailable || (history.comparison !== null && !history.proven && !history.pending);
+  if (historyUnavailable || capture.error) {
     return <SurfaceStateCard kind="unavailable" size="line" title={t('projects.deployments.editors.comparisonUnavailable')}
-      detail={capture.error ?? undefined} diagnosticCode={capture.failure?.errorCode}
-      action={{ label: t('common.retry'), onPress: history.unavailable ? history.refresh : capture.retry }} />;
+      detail={historyUnavailable ? undefined : capture.error ?? undefined}
+      diagnosticCode={historyUnavailable ? history.unreadable?.code ?? undefined : capture.failure?.errorCode}
+      action={{ label: t('common.retry'), onPress: historyUnavailable ? history.refresh : capture.retry }} />;
   }
-  const comparison = capture.comparison && scmReviewComparisonOfCaptured(capture.comparison);
+  const comparison = history.proven && capture.comparison && scmReviewComparisonOfCaptured(capture.comparison);
   if (!comparison) return <SurfaceStateCard kind="loading" size="line" title={t('common.loading')} />;
   const files = capture.comparison?.inventory.state === 'complete'
     ? capture.page?.totalFiles ?? capture.comparison.inventory.files.length : null;

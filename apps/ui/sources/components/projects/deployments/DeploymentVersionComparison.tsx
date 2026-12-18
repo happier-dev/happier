@@ -6,6 +6,7 @@ import { CodeBlockView } from '@/components/ui/code/blocks/CodeBlockView';
 import { DiffViewer } from '@/components/ui/code/diff/DiffViewer';
 import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { Item } from '@/components/ui/lists/Item';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
@@ -129,11 +130,13 @@ export function DeploymentRepositoryComparisonView(props: DeploymentRepositoryCo
   return <ItemGroup testID="project-deployments.comparison" title={t('projects.deployments.review.version')}
     action={workspace ? <SectionActionButton testID="project-deployments.comparison.refresh" icon="arrows-clockwise" title={t('common.refresh')}
       disabled={pending} onPress={refresh} /> : undefined}>
-    <Item testID="project-deployments.comparison.status" title={props.source.sha.slice(0, 7)} subtitle={subtitle}
+    <Item testID="project-deployments.comparison.status" title={props.source.sha.slice(0, 7)} subtitle={unreadable?.code ? undefined : subtitle}
       detail={comparison?.range.headOid.slice(0, 7)} showChevron={comparison !== null}
       onPress={comparison && workspace ? () => router.push(buildProjectRouteHref({ workspaceRefId: workspace.id,
         serverId: props.serverId, segment: 'changes', activeRootPath: workspace.rootPath, defaultRootPath: workspace.rootPath,
         details: { kind: 'scmReview', comparison: comparison.range, view: 'files', explain: false } }) as never) : undefined} />
+    {unreadable?.code ? <SurfaceStateCard kind="unavailable" size="line" title={subtitle}
+      testID="project-deployments.comparison.failure" diagnosticCode={unreadable.code} /> : null}
     {!workspace || (unavailable && !unreadable) ? <DeploymentSourceCheckoutRow testID="project-deployments.comparison.checkout"
       projectSourceId={props.source.projectSourceId} serverId={props.serverId} checkout={workspace ? null : ownCheckout} /> : null}
   </ItemGroup>;

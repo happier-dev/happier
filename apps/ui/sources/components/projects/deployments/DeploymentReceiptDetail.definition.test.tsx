@@ -502,7 +502,7 @@ describe('retained stored deployment source', () => {
     });
   });
 
-  it('says an existing checkout could not be read, with Refresh, instead of asking for a checkout', async () => {
+  it('keeps the deployed SHA and Refresh when a checkout read is refused, with the original typed reason in Technical details', async () => {
     const serverId = await homes.addHome({ name: 'Unreadable checkout', serverUrl: 'https://unreadable-checkout.test',
       serverIdentityId: `srv_${'f'.repeat(32)}`, accountId: 'account-owner', currentAccount: true });
     const environment = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId }) });
@@ -513,8 +513,10 @@ describe('retained stored deployment source', () => {
       listHistory: async () => ({ ok: true, value: { ok: true, items: [], nextCursor: null } }),
       readReceipt: async () => ({ ok: true, value: receipt }),
     } });
-    // The checkout's Machine is not answering: its SCM read fails at the Machine RPC boundary.
-    rpc.mockImplementation(async () => ({ success: false, errorCode: 'MACHINE_UNREACHABLE', error: 'Machine is not answering' }));
+    // The Home's Manage refusal passes through the real SCM read normalizer.
+    rpc.mockImplementation(async () => {
+      throw Object.assign(new Error('Manage access to the named Machine is required'), { rpcErrorCode: 'machine_manage_required' });
+    });
     const screen = await renderAccountScreen(<DeploymentReceiptDetail controller={controller} environmentId={environment.environment.id}
       deploymentId={receipt.deployment.id} environmentName="Staging" demand={{ mounted: true, visible: true, focused: true }}
       workspaceRef={{ id: 'checkout-a', serverId, machineId: 'source-machine', rootPath: '/source', label: null,
@@ -532,6 +534,12 @@ describe('retained stored deployment source', () => {
     expect(screen.getTextContent()).not.toContain(t('projects.deployments.editors.comparisonNeedsCheckout'));
     expect(screen.findByTestId('project-deployments.comparison.checkout')).toBeNull();
     expect(screen.findByTestId('project-deployments.comparison.refresh')).not.toBeNull();
+    const builtSha = receipt.content.sourceIntent.kind === 'repository' ? receipt.content.sourceIntent.sha : undefined;
+    expect(builtSha).toBeDefined();
+    expect(screen.getTextContent()).toContain(builtSha?.slice(0, 7));
+    expect(screen.getTextContent()).not.toContain('machine_manage_required');
+    await screen.pressByTestIdAsync('project-deployments.comparison.failure-details-toggle');
+    expect(screen.findByTestId('project-deployments.comparison.failure-details-code')?.props.children).toBe('machine_manage_required');
   });
 
   it('deploys the displayed exact PR head through the existing deployment Action and refreshes only on request', async () => {

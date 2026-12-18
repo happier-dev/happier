@@ -2611,10 +2611,11 @@ describe('Environment Telemetry capability views', () => {
     scopeNetwork.setHttpResponder(async (input, init) => (await homes.request(input, init)) ?? null);
     const captureMethod = RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE;
     const comparisonId = 'c'.repeat(64);
-    scopeNetwork.respond(RPC_METHODS.SCM_LOG_LIST, {
+    const historyResult = {
       success: true, entries: [], revisionRange: { ...range, historyComplete: true, graphRelation: 'forward', totalCount: 3 },
-    });
-    scopeNetwork.respond(captureMethod, ScmComparisonCaptureOutputSchema.parse({
+    };
+    const historyResponse = createDeferred<typeof historyResult>();
+    const captureResponse = ScmComparisonCaptureOutputSchema.parse({
       success: true, comparison: { id: comparisonId, source: range, repository: { rootPath: checkout.rootPath },
         endpoints: { before: range.baseOid, after: range.headOid },
         inventory: { state: 'complete', reasons: [], files: [{
@@ -2622,7 +2623,12 @@ describe('Environment Telemetry capability views', () => {
           evidence: { state: 'deferred', reason: 'index' }, occurrences: [],
         }] } },
       page: { totalFiles: 2, nextCursor: 1 }, metadata: { source: range, sourceKey: comparisonId },
-    }));
+    });
+    scopeNetwork.setRpcAckResponder(async ({ method }) => {
+      if (method === RPC_METHODS.SCM_LOG_LIST) return { ok: true, result: await historyResponse.promise };
+      if (method === captureMethod) return { ok: true, result: captureResponse };
+      return { ok: false, error: 'RPC method not found', errorCode: 'METHOD_NOT_FOUND' };
+    });
     const scmReads = () => scopeNetwork.requests.filter(request =>
       request.method === RPC_METHODS.SCM_LOG_LIST || request.method === captureMethod);
     const screen = await renderScreen(
@@ -2720,6 +2726,11 @@ describe('Environment Telemetry capability views', () => {
       checkoutAvailable = true;
       await act(async () => applyProjectAccountRowsFixture(storage, { workspaceRefs: [checkout, managedCheckout] }));
       await waitForHomeGovernance(() => {
+        expect(scmReads().map(request => request.method).sort()).toEqual([captureMethod, RPC_METHODS.SCM_LOG_LIST].sort());
+      });
+      expect(screen.findByTestId('product-deployment-diff.files')).toBeNull();
+      await act(async () => historyResponse.resolve(historyResult));
+      await waitForHomeGovernance(() => {
         expect(screen.getTextContent()).toContain(t('deploymentTelemetry.product.impact.commits', { count: 3, files: 2 }));
       });
       expect(scmReads()).toEqual(expect.arrayContaining([
@@ -2771,6 +2782,7 @@ describe('Environment Telemetry capability views', () => {
         expect(liveReads()).toBe(2);
       });
     } finally {
+      historyResponse.resolve(historyResult);
       try { await screen.unmount(); }
       finally { await scopeNetwork.dispose(); }
       router.resetParams();

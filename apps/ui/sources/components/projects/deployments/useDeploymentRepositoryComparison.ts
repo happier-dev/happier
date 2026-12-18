@@ -2,6 +2,8 @@ import * as React from 'react';
 import type { DeploymentEnvironmentDefinitionV1, DeploymentSourceIntentV1 } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentReadDemandV1 } from '@happier-dev/deployments';
 import type { ScmLogListResponse, ScmRevisionRangeV1 } from '@happier-dev/protocol/scm';
+import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
+import { readUiScmActionFailure } from '@/sync/ops/scm/scmActionInvocation';
 import { machineScmLogList } from '@/sync/ops/scm/machineScm';
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
 
@@ -24,7 +26,7 @@ export type DeploymentRepositoryComparisonState = Readonly<{
   pending: boolean;
   unavailable: boolean;
   /** The checkout's Machine could not be read (it isn't answering, or the read failed), as distinct from history that doesn't match. */
-  unreadable: boolean;
+  unreadable: Readonly<{ code: string | null }> | null;
   newerCommitCount: number | null;
   newerCommitWaiting: boolean;
   refresh: () => void;
@@ -37,7 +39,7 @@ export function useDeploymentRepositoryComparison(props: DeploymentRepositoryCom
   const [response, setResponse] = React.useState<Readonly<{ requestIdentity: string; value: NonNullable<DeploymentRepositoryComparisonState['comparison']> }> | null>(null);
   const [pending, setPending] = React.useState(false);
   const [unavailable, setUnavailable] = React.useState(false);
-  const [unreadable, setUnreadable] = React.useState(false);
+  const [unreadable, setUnreadable] = React.useState<DeploymentRepositoryComparisonState['unreadable']>(null);
   const workspace = props.workspaceRef;
   const machineId = workspace?.machineId;
   const rootPath = workspace?.rootPath;
@@ -58,7 +60,7 @@ export function useDeploymentRepositoryComparison(props: DeploymentRepositoryCom
       setResponse(null);
       setPending(false);
       setUnavailable(false);
-      setUnreadable(false);
+      setUnreadable(null);
       return;
     }
     if (!props.demand.mounted || !props.demand.visible) return;
@@ -72,8 +74,14 @@ export function useDeploymentRepositoryComparison(props: DeploymentRepositoryCom
       try {
         const history = await machineScmLogList(machineId, { cwd: rootPath, ...selector }, options);
         if (abort.signal.aborted) return;
-        if (!history.success) { settledRef.current = null; setResponse(null); setUnavailable(true); setUnreadable(true); return; }
-        setUnreadable(false);
+        if (!history.success) {
+          settledRef.current = null;
+          setResponse(null);
+          setUnavailable(true);
+          setUnreadable({ code: readUiScmActionFailure(history)?.errorCode ?? history.errorCode ?? null });
+          return;
+        }
+        setUnreadable(null);
         const echoed = history.revisionRange;
         if (!echoed || echoed.baseOid !== baseOid || (headOid ? echoed.headOid !== headOid : echoed.headRef !== sourceRef)) {
           settledRef.current = null; setResponse(null); setUnavailable(true); return;
@@ -82,8 +90,12 @@ export function useDeploymentRepositoryComparison(props: DeploymentRepositoryCom
         settledRef.current = { requestIdentity, refresh };
         setResponse({ requestIdentity, value: { range, history } });
         setUnavailable(false);
-      } catch {
-        if (!abort.signal.aborted) { settledRef.current = null; setResponse(null); setUnavailable(true); setUnreadable(true); }
+      } catch (error) {
+        if (abort.signal.aborted) return;
+        settledRef.current = null;
+        setResponse(null);
+        setUnavailable(true);
+        setUnreadable({ code: readUiScmActionFailure(error)?.errorCode ?? readRpcErrorCode(error) ?? null });
       } finally {
         if (!abort.signal.aborted) setPending(false);
       }
