@@ -440,45 +440,51 @@ it.each([false, true])('protects staged changes through the host unsaved owner w
   }
 });
 
-it('attaches a one-time address only to its own one-time target, on the demand watch and on every operation', async () => {
-  const oneTime = { kind: 'connection', ownerAccountId: 'person', connectionId: mintOneTimeConnectionId() } as const;
-  const saved = { kind: 'connection', ownerAccountId: 'person', connectionId: 'saved' } as const;
-  const oneTimeConnection = { connectionString: 'postgresql://u:CANARY@h/d',
-    placement: { accountId: 'person', serverId: 'server', machineId: 'machine', installationId: 'installation' } };
+it('sends the one-time URI only on Connect and cannot reattach to a closed demand', async () => {
+  const target = { kind: 'connection', ownerAccountId: 'person', connectionId: mintOneTimeConnectionId() } as const;
+  const descriptor = { ...createDatabaseDescriptorV1Fixture(), target };
+  const credential = { connectionString: 'postgresql://u:CANARY@h/d', placement: descriptor.placement };
   const watched: unknown[] = [];
   const executed: unknown[] = [];
+  let connected = false;
+  const content = () => {
+    const payload = JSON.stringify(connected
+      ? { descriptor, ownWriteRevision: 0, relationRevisions: [] }
+      : { oneTimeConnectionPending: true });
+    return { digest: `sha256:${computeSha256HexDigest(payload)}`, contentType: 'application/json', bytes: new TextEncoder().encode(payload) };
+  };
   const fixture = await createHostFixture('one-time-operand', {
-    async executeAction({ input }) {
+    async readResource() { return content(); },
+    async watchResource() { return { digest: content().digest }; },
+    async executeAction({ input: operand }) {
+      const input = DatabaseOperationInputV1Schema.parse(operand);
       executed.push(input);
+      if (input.operation === 'describe') {
+        connected = true;
+        fixture.invalidateResource(DATABASE_CONNECTION_RESOURCE_ID_V1, content().digest);
+        return projectNativeJsonValueForTransport({ ok: true, operation: 'describe', descriptor });
+      }
       return { ok: true, operation: 'schemas.list', schemas: [], completeness: { complete: true } };
     },
   });
-  let held: typeof oneTimeConnection | undefined = oneTimeConnection;
-  const watchResource = vi.fn<PluginUiHostApi['watchResource']>(async (_resource, _listener, options) => {
+  const hostApi = fixture.context.hostApi;
+  const client = createHostWorkbenchClient({ ...hostApi, async watchResource(resource, listener, options) {
     watched.push(options?.input);
-    const target = (options?.input as { target: DatabaseDescriptorV1['target'] }).target;
-    const payload = JSON.stringify({ descriptor: { ...createDatabaseDescriptorV1Fixture(), target }, ownWriteRevision: 0, relationRevisions: [] });
-    const content = { digest: `sha256:${computeSha256HexDigest(payload)}`, contentType: 'application/json', bytes: new TextEncoder().encode(payload) };
-    return { subscriptionId: `watch-${watched.length}`, dispose() {}, admittedDigest: content.digest, initialSnapshot: content };
-  });
-  const client = createHostWorkbenchClient({ ...fixture.context.hostApi, watchResource },
-    { pageLocation: false, oneTimeConnection: () => held });
+    const handle = await hostApi.watchResource(resource, listener, options);
+    return { ...handle, initialSnapshot: content() };
+  } }, { pageLocation: false });
   const signal = new AbortController().signal;
-  const list = (target: DatabaseDescriptorV1['target']) => client.operation({ operation: 'schemas.list', target, page: { rows: 20 } }, signal);
+  const list = () => client.operation({ operation: 'schemas.list', target, page: { rows: 20 } }, signal);
   try {
-    await list(oneTime);
-    await list(saved);
-    // A closed page's hold is gone: nothing is attached and the daemon reports the connection ended.
-    held = undefined;
-    await list(oneTime);
-    expect(watched).toEqual([
-      { operation: 'describe', target: oneTime, oneTimeConnection },
-      { operation: 'describe', target: saved },
-    ]);
+    await expect(client.connectOnce(target, () => credential, signal)).resolves.toEqual(descriptor);
+    await expect(list()).resolves.toMatchObject({ ok: true });
+    client.releaseReadDemand?.(target);
+    connected = false;
+    await expect(list()).rejects.toMatchObject({ code: 'database_target_unavailable' });
+    expect(watched).toEqual([{ operation: 'describe', target }, { operation: 'describe', target }]);
     expect(executed).toEqual([
-      expect.objectContaining({ target: oneTime, oneTimeConnection, subscriptionId: 'watch-1' }),
-      expect.not.objectContaining({ oneTimeConnection: expect.anything() }),
-      expect.not.objectContaining({ oneTimeConnection: expect.anything() }),
+      { operation: 'describe', target, subscriptionId: expect.any(String), oneTimeConnection: credential },
+      { operation: 'schemas.list', target, page: { rows: 20 }, subscriptionId: (executed[0] as { subscriptionId: string }).subscriptionId },
     ]);
   } finally {
     client.dispose();

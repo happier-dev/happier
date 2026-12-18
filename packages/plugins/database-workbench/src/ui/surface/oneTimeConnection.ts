@@ -10,14 +10,13 @@ export type OneTimeConnection = NonNullable<
 >;
 type Holder = {
   connection?: OneTimeConnection;
-  taken: Promise<void>;
-  take(): void;
+  settled: Promise<{ error?: unknown }>;
+  settle(result: { error?: unknown }): void;
 };
 
 /**
- * A one-time address lives only in this client's memory, shared by the form that took it and the workbench page that
- * uses it. The form passes it on: its hold lasts until the page takes its own (`taken`), and the page's hold lasts for
- * the page's life. The last hold to go drops the address; nothing is stored or retained when idle.
+ * The Connect form makes one transient handoff to the destination's confidential Describe Action.
+ * Taking the address clears it from the handoff before the Action sends it to the daemon.
  */
 export function holdOneTimeConnection(
   scope: PluginEphemeralSharedScope | null | undefined,
@@ -27,12 +26,10 @@ export function holdOneTimeConnection(
   const lease = scope?.acquire<Holder>(
     `database.oneTimeConnection:${workbenchTargetKey(target)}`,
     () => {
-      let take!: () => void;
+      let settle!: Holder['settle'];
       const value: Holder = {
-        taken: new Promise<void>((resolve) => {
-          take = resolve;
-        }),
-        take: () => take(),
+        settled: new Promise(resolve => { settle = resolve; }),
+        settle: result => settle(result),
       };
       return {
         value,
@@ -44,10 +41,15 @@ export function holdOneTimeConnection(
   );
   if (!lease) return null;
   if (connection) lease.value.connection = connection;
-  else if (lease.value.connection) lease.value.take();
   return {
-    read: () => lease.value.connection,
-    taken: lease.value.taken,
+    hasCredential: () => lease.value.connection !== undefined,
+    take() {
+      const credential = lease.value.connection;
+      delete lease.value.connection;
+      return credential;
+    },
+    settled: lease.value.settled,
+    settle: lease.value.settle,
     release: () => lease.release(),
   };
 }

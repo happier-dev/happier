@@ -16,10 +16,11 @@ import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/plugin-sdk/e
 import { databaseActionOperationClass } from '@happier-dev/plugin-sdk/actions';
 import type { DatabaseActionProducers } from './actions.js';
 import type { DatabaseWorkbenchConnection } from './connection.js';
-import { DATABASE_CONNECTION_RESOURCE_ID_V1, type DatabaseOperationExecution, type DatabaseStatisticsEnabled } from './resources.js';
+import { DATABASE_CONNECTION_RESOURCE_ID_V1, type DatabaseOperationExecution, type DatabaseStatisticsEnabled, type DatabaseWriteDemand } from './resources.js';
 import { projectDatabaseFinding } from './insights/findings.js';
 import { emitDatabaseFindingObservation } from './insights/events.js';
 import { projectCommittedDatabaseWrite } from './writeAudit.js';
+import { isOneTimeConnectionTarget } from './targetIdentity.js';
 
 export type DatabaseOperationResolver = (request: Readonly<{
     input: DatabaseOperationInputV1;
@@ -62,15 +63,20 @@ export function createDatabaseRuntime(options: Readonly<{
         let result: DatabaseOperationResultV1;
         let sourceScope: DatabaseOperationExecution['sourceScope'];
         let writeAudit: Readonly<Record<string, JsonValue>> | undefined;
-        if (access === 'read' && input.subscriptionId) {
+        const oneTime = isOneTimeConnectionTarget(input.target);
+        if (input.oneTimeConnection && (!oneTime || input.operation !== 'describe' || !input.subscriptionId)) {
+            throw new PluginError({ code: 'database_target_unavailable' });
+        }
+        if (input.subscriptionId && (access === 'read' || oneTime)) {
             // The target owner decides whether this requester needs a separate admission.
             const admitted = await options.admit({ input, context, access });
             // A host-owned demand validates its captured target and keeps its existing connection.
             // The same plugin's producer returns the result and placement of the held connection.
             const execution = await context.services.resources.invokeDemand({
-                subscriptionId: input.subscriptionId, resourceId: DATABASE_CONNECTION_RESOURCE_ID_V1, input,
+                subscriptionId: input.subscriptionId, resourceId: DATABASE_CONNECTION_RESOURCE_ID_V1,
+                input: access === 'write' ? { write: input } satisfies DatabaseWriteDemand : input,
             }, { signal: context.signal }) as DatabaseOperationExecution;
-            ({ result, sourceScope } = execution);
+            ({ result, sourceScope, writeAudit } = execution);
             if (admitted && result.ok && result.operation === 'describe') {
                 result = { ...result, descriptor: { ...result.descriptor, access: admitted.access } };
             }

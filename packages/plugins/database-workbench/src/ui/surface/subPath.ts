@@ -68,13 +68,13 @@ export function encodeWorkbenchRootSubPath(target: DatabaseTargetV1, display?: W
 
 /** The App page names an installation. The Environment host resolves the database receiver. */
 export function encodeWorkbenchPageSubPath(
-  input: DatabaseDescriptorV1 | DatabaseWorktreeTargetV1,
+  input: Pick<DatabaseDescriptorV1, 'target' | 'placement'> | DatabaseDescriptorV1 | DatabaseWorktreeTargetV1,
   /** Omitted: the database's root. */
   location?: WorkbenchPlace,
   scope: 'app' | 'deploymentEnvironment' = 'app',
   savedQuery?: WorkbenchSavedQueryIntent,
 ): string {
-  const descriptor = 'placement' in input ? input : undefined;
+  const descriptor = 'engine' in input ? input : undefined;
   const target = 'placement' in input ? input.target : input;
   const placement = 'placement' in input ? input.placement : {
     serverId: input.workspace.serverId,

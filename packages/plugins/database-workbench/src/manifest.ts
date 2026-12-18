@@ -119,8 +119,7 @@ const runtime = createDatabaseRuntime({
     resolve({ input, context, access }) {
         if (isDeploymentTarget(input.target)) return deploymentTargets(context.services).resolve(input, access);
         if (input.target.kind === 'worktree') return worktreeTargets.resolve({ input, access, ...worktreeRequest(context) });
-        return resolveConnection(input.target, access, { ...connectionActionContext(context), secrets: context.services.secrets },
-            input.oneTimeConnection);
+        return resolveConnection(input.target, access, { ...connectionActionContext(context), secrets: context.services.secrets });
     },
     admit: admitDatabaseOperation,
     resolveSavedStatement: resolveSavedDatabaseQueryStatementForRequester,
@@ -305,7 +304,7 @@ export const plugin = definePlugin({
                     if (context.input.target.kind === 'worktree') return worktreeTargets.resolve({ input: context.input, access: 'read',
                         identity: context, storage: context.daemonStorage, requester: resolveDatabaseRequesterKindV1(context),
                         databaseEngines: context.databaseEngines, worktreeEnvironment: context.worktreeEnvironment, signal: context.signal });
-                    return resolveConnection(context.input.target, 'read', context, context.input.oneTimeConnection);
+                    return resolveConnection(context.input.target, context.access, context, context.input.oneTimeConnection);
                 },
             }),
         },

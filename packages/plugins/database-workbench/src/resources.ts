@@ -9,6 +9,7 @@ import {
     type DatabaseDescriptorV1,
     type DatabaseFindingObservationV1,
     type DatabaseOperationInputV1,
+    type DatabaseOperationClassV1,
     type DatabaseOperationResultV1,
     type DatabaseRelationV1,
     type DatabaseWorktreeTargetV1,
@@ -16,7 +17,9 @@ import {
 import type { DatabaseDemandSnapshotV1, DatabaseOwnWriteV1 } from '@happier-dev/database-protocol';
 import type { DatabaseWorkbenchConnection } from './connection.js';
 import { projectDatabaseDescriptor } from './descriptor.js';
-import { workbenchTargetKey } from './targetIdentity.js';
+import { isOneTimeConnectionTarget, workbenchTargetKey } from './targetIdentity.js';
+import { pendingOneTimeConnectionDemand } from './connectionDemand.js';
+import { projectCommittedDatabaseWrite } from './writeAudit.js';
 import { worktreeAccessKey } from './worktreeTargets.js';
 
 export type DatabaseWorktreeAccessChange = Readonly<{ target: DatabaseWorktreeTargetV1; agentAccess: DatabaseAgentAccessV1 }>;
@@ -25,18 +28,22 @@ export { DATABASE_CONNECTION_RESOURCE_ID_V1 } from '@happier-dev/database-protoc
 
 export type DatabaseDemandResolver = (input: Readonly<{
     input: DatabaseDescribeInputV1;
+    access: DatabaseOperationClassV1;
     requesterAccount: Readonly<{ accountId: string }>;
     secrets: Pick<SecretsService, 'readSavedSecret'>;
     signal: AbortSignal;
 }> & Pick<PluginDynamicResourceInvocationOptionsV1, 'chosenMachine' | 'daemonStorage' | 'accountStorage' | 'agentCaller' | 'authority' | 'deploymentDatabases' | 'databaseEngines' | 'worktreeEnvironment'>)
-    => Promise<Readonly<{ descriptor: DatabaseDescriptorV1; connection: Pick<DatabaseWorkbenchConnection, 'execute' | 'close'> }>>;
+    => Promise<Readonly<{ descriptor: DatabaseDescriptorV1; connection: Pick<DatabaseWorkbenchConnection, 'execute' | 'close' | 'normalizeStatementShape'> }>>;
 
 /** Private result of invoking the selected connection, including its admitted placement. */
 export type DatabaseOperationExecution = Readonly<{
     result: DatabaseOperationResultV1;
     sourceScope: DatabaseFindingObservationV1['sourceScope'];
     cleanupFailureCode?: string;
+    writeAudit?: Readonly<Record<string, JsonValue>>;
 }>;
+
+export type DatabaseWriteDemand = Readonly<{ write: DatabaseOperationInputV1 }>;
 
 export type DatabaseStatisticsEnabled = Readonly<{ target: DatabaseOperationInputV1['target']; statisticsEnabled: true }>;
 
@@ -57,10 +64,14 @@ export function createDatabaseConnectionResourceRuntime(options: Readonly<{
                 throw new PluginError({ code: 'plugin_resource_demand_unavailable' });
             }
             const input = DatabaseDescribeInputV1Schema.parse(context.context.launchInput);
+            if (input.oneTimeConnection) throw new PluginError({ code: 'database_target_unavailable' });
+            const oneTimeTarget = isOneTimeConnectionTarget(input.target);
+            let oneTimeConnection: DatabaseDescribeInputV1['oneTimeConnection'];
             const targetKey = workbenchTargetKey(input.target);
             const accessKey = input.target.kind === 'worktree' ? worktreeAccessKey(input.target) : undefined;
-            const open = () => options.resolve({
-                input, requesterAccount, secrets, signal: context.signal,
+            const open = (access: DatabaseOperationClassV1 = 'read', credential = oneTimeConnection, signal = context.signal) => options.resolve({
+                input: credential === undefined ? input : { ...input, oneTimeConnection: credential },
+                access, requesterAccount, secrets, signal,
                 ...(context.accountStorage ? { accountStorage: context.accountStorage } : {}),
                 ...(context.chosenMachine ? { chosenMachine: context.chosenMachine } : {}),
                 ...(context.daemonStorage ? { daemonStorage: context.daemonStorage } : {}),
@@ -70,7 +81,8 @@ export function createDatabaseConnectionResourceRuntime(options: Readonly<{
                 ...(context.agentCaller === undefined ? {} : { agentCaller: context.agentCaller }),
                 ...(context.authority ? { authority: context.authority } : {}),
             }).then(({ descriptor, connection }) => ({ descriptor: projectDatabaseDescriptor(descriptor), connection }));
-            const opening = open();
+            let opening = oneTimeTarget ? undefined : open();
+            let connecting: Promise<void> | undefined;
             // The driver ends a held session after a cancelled statement or a lost database, and
             // an ended session refuses before sending anything. A demand then runs on a fresh one.
             let session = opening;
@@ -85,7 +97,7 @@ export function createDatabaseConnectionResourceRuntime(options: Readonly<{
                 });
             }
             // Publish the producer before opening so notifications can match its target immediately.
-            void opening.catch(() => {});
+            void opening?.catch(() => {});
             let ownWriteRevision = 0;
             let statisticsRevision: number | undefined;
             let worktreeAgentAccess: DatabaseAgentAccessV1 | undefined;
@@ -95,6 +107,7 @@ export function createDatabaseConnectionResourceRuntime(options: Readonly<{
             let invalidate: (() => void) | undefined;
             return {
                 async read() {
+                    if (!opening) return JSON.stringify(pendingOneTimeConnectionDemand);
                     const { descriptor } = await opening;
                     const snapshot: DatabaseDemandSnapshotV1 = { descriptor, ownWriteRevision,
                         relationRevisions: lastRelationWrite ? [lastRelationWrite] : [],
@@ -109,13 +122,52 @@ export function createDatabaseConnectionResourceRuntime(options: Readonly<{
                 },
                 async invoke(operand: JsonValue, invocation: Readonly<{ signal: AbortSignal }>) {
                     // Same-plugin invokeDemand carries the input already admitted by the Action's inputSchema.
-                    const operation = operand as DatabaseOperationInputV1;
+                    const request = operand as DatabaseOperationInputV1 | DatabaseWriteDemand;
+                    const write = 'write' in request;
+                    const operation = write ? request.write : request;
                     if (workbenchTargetKey(operation.target) !== targetKey) {
                         throw new PluginError({ code: 'database_demand_target_mismatch' });
+                    }
+                    const credential = operation.oneTimeConnection;
+                    if (credential) {
+                        if (operation.operation !== 'describe' || !oneTimeTarget || disposed || opening || connecting) {
+                            throw new PluginError({ code: 'database_target_unavailable' });
+                        }
+                        connecting = (async () => {
+                            const connected = await open('read', credential, invocation.signal);
+                            if (disposed || invocation.signal.aborted) {
+                                await connected.connection.close().catch(() => {});
+                                throw new PluginError({ code: 'database_target_unavailable' });
+                            }
+                            oneTimeConnection = credential;
+                            opening = session = Promise.resolve(connected);
+                            invalidate?.();
+                        })();
+                        try { await connecting; }
+                        finally { connecting = undefined; }
+                    }
+                    if (!opening || !session || (oneTimeTarget && disposed)) {
+                        throw new PluginError({ code: 'database_target_unavailable' });
                     }
                     const { descriptor } = await opening;
                     const { serverId, machineId } = descriptor.placement;
                     const sourceScope = { serverId, machineId };
+                    if (write) {
+                        if (!oneTimeConnection) throw new PluginError({ code: 'database_target_unavailable' });
+                        const { connection } = await open('write', oneTimeConnection, invocation.signal);
+                        let result: DatabaseOperationResultV1;
+                        let writeAudit: DatabaseOperationExecution['writeAudit'];
+                        let cleanupFailureCode: string | undefined;
+                        try {
+                            result = await connection.execute(operation, invocation.signal);
+                            writeAudit = projectCommittedDatabaseWrite(operation, result, connection);
+                        } finally {
+                            try { await connection.close(); }
+                            catch (error) { cleanupFailureCode = readUnexpectedActionErrorDiagnosticV1(error).errorCode ?? 'action_failed'; }
+                        }
+                        return { result, sourceScope, ...(writeAudit ? { writeAudit } : {}),
+                            ...(cleanupFailureCode ? { cleanupFailureCode } : {}) } satisfies DatabaseOperationExecution;
+                    }
                     if (operation.operation === 'describe') {
                         return { result: { ok: true, operation: 'describe', descriptor }, sourceScope } satisfies DatabaseOperationExecution;
                     }
@@ -183,7 +235,9 @@ export function createDatabaseConnectionResourceRuntime(options: Readonly<{
                 },
                 async dispose() {
                     disposed = true;
+                    oneTimeConnection = undefined;
                     invalidate = undefined;
+                    await connecting?.catch(() => {});
                     lastRelationWrite = undefined;
                     await Promise.all([...new Set([opening, session, statisticsConnection])].map(async pending => {
                         const opened = await pending?.catch(() => undefined);

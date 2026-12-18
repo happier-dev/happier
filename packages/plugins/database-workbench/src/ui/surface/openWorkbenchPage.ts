@@ -1,4 +1,4 @@
-import type { DatabaseDescriptorV1, DatabaseWorktreeTargetV1 } from '@happier-dev/plugin-sdk/database';
+import type { DatabaseDescriptorV1 } from '@happier-dev/plugin-sdk/database';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { decodeWorkbenchSubPath, encodeWorkbenchPageSubPath, type WorkbenchPlace, type WorkbenchSavedQueryIntent } from './subPath.js';
 import { ENVIRONMENT_WORKBENCH_PAGE_VIEW_ID, WORKBENCH_PAGE_VIEW_ID } from './views.js';
@@ -64,7 +64,7 @@ export async function openEnvironmentWorkbenchPage(
 /** Send a location intent through the same surface navigation port on the panel and the Action. */
 export async function openWorkbenchPage(
     ui: Pick<PluginUiHostApi, 'openSurface'>,
-    target: DatabaseDescriptorV1 | DatabaseWorktreeTargetV1,
+    target: Parameters<typeof encodeWorkbenchPageSubPath>[0],
     place?: WorkbenchPlace,
     signal?: AbortSignal,
     savedQuery?: WorkbenchSavedQueryIntent,

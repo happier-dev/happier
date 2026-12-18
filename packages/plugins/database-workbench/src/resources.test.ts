@@ -15,6 +15,7 @@ import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage'
 import { openDatabaseConnection } from './connection.js';
 import { databaseConnections, resolveConnection } from './databaseConnections.js';
 import { createDatabaseConnectionResourceRuntime } from './resources.js';
+import { mintOneTimeConnectionId } from './targetIdentity.js';
 import { createWorktreeDatabaseTargets } from './worktreeTargets.js';
 
 const directories: string[] = [];
@@ -29,6 +30,42 @@ const descriptor: DatabaseDescriptorV1 = { target, label: 'Selected database', e
 const unavailable = () => { throw new Error('No Action or Resource port is used by the held connection'); };
 
 describe('database connection Resource', () => {
+    it('uses the URI only to open an exact one-time demand and forgets it on disposal', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'dbw-once-demand-')); directories.push(directory);
+        const path = join(directory, 'one-time.sqlite');
+        const db = openSqliteDatabaseSync(path);
+        db.exec("CREATE TABLE selected(label TEXT); INSERT INTO selected VALUES ('native');"); db.close();
+        const target = { kind: 'connection', ownerAccountId: 'alice', connectionId: mintOneTimeConnectionId() } as const;
+        const runtime = createDatabaseConnectionResourceRuntime({ resolve(request) {
+            return resolveConnection(request.input.target, 'read', request, request.input.oneTimeConnection);
+        } });
+        const controller = new AbortController();
+        const options: PluginDynamicResourceInvocationOptionsV1 = { signal: controller.signal,
+            context: { kind: 'surface', mountInstanceKey: 'one-time', launchInput: { operation: 'describe', target } },
+            requesterAccount: { accountId: 'alice' }, chosenMachine: { machineId: 'machine', installationId: 'installation' },
+            authority: 'present_user', agentCaller: false, secrets: { readSavedSecret: unavailable },
+            resources: { describe: unavailable, read: unavailable, watch: unavailable, invokeDemand: unavailable, notifyDemands: unavailable },
+            readAction: unavailable, observeAction: unavailable };
+        const connect = { operation: 'describe', target, oneTimeConnection: {
+            connectionString: pathToFileURL(path).toString(), placement: descriptor.placement,
+        } };
+        const read = { operation: 'statement.run', target, mode: 'read', statement: { sql: 'SELECT label FROM selected', parameters: [] } };
+        const producer = await runtime.createProducer!(options);
+        try {
+            await expect(producer.read(options)).resolves.toBe(JSON.stringify({ oneTimeConnectionPending: true }));
+            await expect(producer.invoke!(connect, { signal: controller.signal })).resolves.toMatchObject({
+                result: { ok: true, operation: 'describe', descriptor: { target, engine: 'sqlite' } },
+            });
+            await expect(producer.invoke!(read, { signal: controller.signal })).resolves.toMatchObject({
+                result: { ok: true, results: [{ rows: [{ cells: [{ type: 'text', value: 'native' }] }] }] },
+            });
+        } finally { controller.abort(); await producer.dispose(); }
+        const reopened = await runtime.createProducer!({ ...options, signal: new AbortController().signal });
+        try {
+            await expect(reopened.invoke!(read, { signal: new AbortController().signal })).rejects.toMatchObject({ code: 'database_target_unavailable' });
+        } finally { await reopened.dispose(); }
+    });
+
     it('publishes the admitted worktree database subject in the snapshot and held Describe', async () => {
         const worktree: DatabaseWorktreeTargetV1 = {
             kind: 'worktree', accountId: scope.accountId, installationId: scope.installationId,

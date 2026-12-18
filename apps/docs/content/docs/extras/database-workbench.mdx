@@ -49,11 +49,10 @@ Workbench uses the MySQL connection type and detects MariaDB when it connects.
 ### Connect once
 
 Choose **A database server, once** and paste a connection string to use a
-database without saving anything. Happier tests the address, then opens the
-database. The address stays only in this app's memory while that database page
-is open. It's never written to Saved Secrets, your Account, the Machine, history
-or logs. Close or reload the page and the address is gone; connect again to
-reopen it.
+database without saving anything. Happier opens the database page and checks the
+connection before running queries. The Machine that opens the database keeps
+the address in memory while the page is open. Close or reload the page to
+forget the address. Choose **Connect once** again to reopen it.
 
 One-time connect is a person flow. Agents use saved connections, and a
 one-time connection refuses agent requests. Saved queries, staged row edits and

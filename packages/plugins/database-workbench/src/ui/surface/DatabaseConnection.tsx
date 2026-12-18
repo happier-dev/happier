@@ -4,7 +4,7 @@ import {
   DATABASE_TARGETS_FORGET_ACTION_ID_V1, DatabaseTargetsForgetResultV1Schema, DatabaseTeamLoginRetirementV1Schema,
 } from '@happier-dev/database-protocol';
 import { databaseActionLocalIdV1, isPluginActionApprovalRequestCreated, PersonalSavedSecretListResultV1Schema } from '@happier-dev/plugin-sdk/actions';
-import { DatabaseDescriptorV1Schema, type DatabaseDescriptorV1, type DatabaseOperationResultV1 } from '@happier-dev/plugin-sdk/database';
+import { DatabaseDescriptorV1Schema, type DatabaseDescriptorV1 } from '@happier-dev/plugin-sdk/database';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { defineProtocolLiteral, defineProtocolObject, defineProtocolString, projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { Action, Button, ErrorState, Form, Row, SelectionTiles, Stack, Text, TextField, usePluginTranslation } from '@happier-dev/plugin-ui';
@@ -117,8 +117,8 @@ function SavedSecretConnection({ scope, onConnected, onCancel }: Readonly<{
 }
 
 /**
- * A one-time connection keeps its address only in this client's memory, handed to the database page it opens. Nothing is
- * saved; closing or reloading that page ends it. Agents use saved connections.
+ * The destination opens its daemon demand and sends the address to the confidential Connect Action once.
+ * Closing the destination drops the daemon's connection. Agents use saved connections.
  */
 function OneTimeConnectionForm({ scope, onOpened, onCancel }: Readonly<{ scope: WorktreeScope; onOpened(): void; onCancel(): void }>) {
   const t = usePluginTranslation();
@@ -147,20 +147,17 @@ function OneTimeConnectionForm({ scope, onOpened, onCancel }: Readonly<{ scope: 
     const release = () => {
       if (released) return;
       released = true;
+      held.take();
+      held.settle({});
       held.release();
     };
     handoff.current = { release };
     setExecution({ status: 'pending' });
     try {
-      const raw: unknown = await host.executeAction(describeAction,
-        projectNativeJsonValueForTransport({ operation: 'describe', target, oneTimeConnection }));
-      // The daemon validates the declared result in packages/protocol/src/plugins/actions/invocation.ts:916.
-      const result = raw as DatabaseOperationResultV1;
-      if (!result.ok) return setExecution(projectPluginActionRejectionV1(new WorkbenchOperationError(result), t));
-      if (result.operation !== 'describe' || released) return setExecution({ status: 'idle' });
-      await openWorkbenchPage(host, result.descriptor);
-      // The form keeps the address until the opened page takes its own hold; Cancel ends the wait and the address.
-      await held.taken;
+      await openWorkbenchPage(host, { target, placement: oneTimeConnection.placement });
+      const { error } = await held.settled;
+      if (released) return;
+      if (error !== undefined) throw error;
       setAddress('');
       onOpened();
     } catch (error) {

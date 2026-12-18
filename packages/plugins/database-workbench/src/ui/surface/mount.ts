@@ -3,7 +3,7 @@ import {
     type DatabaseDescriptorV1,
     type DatabaseTargetV1,
 } from '@happier-dev/plugin-sdk/database';
-import { computeSha256HexDigest } from '@happier-dev/plugin-sdk';
+import { computeSha256HexDigest, PluginError } from '@happier-dev/plugin-sdk';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
 import { databaseStatementRangesV1 } from '@happier-dev/databases/statements';
 import { useSurfaceContext } from '@happier-dev/plugin-ui';
@@ -117,22 +117,9 @@ export function useLinkedWorkbench(
   const targetKey = workbenchTargetKey(target);
   const { pending, ready, revision } = usePluginHostReadiness(target.kind === 'worktree');
   const sharedScope = usePluginUiEphemeralSharedScope();
-  // A one-time address stays in client memory for as long as this page holds it; closing or reloading the page ends it.
-  const oneTime = React.useRef<ReturnType<typeof holdOneTimeConnection>>(null);
   const oneTimeTarget = isOneTimeConnectionTarget(target);
-  React.useEffect(() => {
-    if (!oneTimeTarget) return;
-    const held = holdOneTimeConnection(sharedScope, target);
-    oneTime.current = held;
-    return () => {
-      held?.release();
-      if (oneTime.current === held) oneTime.current = null;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sharedScope, targetKey, oneTimeTarget]);
   // The target key keeps the same mounted reads when only the relation or host readiness changes.
-  const client = React.useMemo(() => createHostWorkbenchClient(hostApi, { pageLocation, pageTarget: target, pageDisplay: display,
-    ...(oneTimeTarget ? { oneTimeConnection: () => oneTime.current?.read() } : {}) }),
+  const client = React.useMemo(() => createHostWorkbenchClient(hostApi, { pageLocation, pageTarget: target, pageDisplay: display }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [hostApi, targetKey, pageLocation]);
   React.useEffect(() => () => client.dispose(), [client]);
@@ -163,14 +150,23 @@ export function useLinkedWorkbench(
     const settle = (result: LinkedWorkbenchFailure | LinkedWorkbenchReady) => {
       if (!request.signal.aborted) setSettled({ client, attempt, revision, result });
     };
-    void client.describe(target, request.signal).then(
-      ({ descriptor }) => settle({ status: 'ready', descriptor, client }),
-      error => settle({ status: 'unavailable', error }),
-    );
+    const handoff = oneTimeTarget ? holdOneTimeConnection(sharedScope, target) : null;
+    const describe = oneTimeTarget
+      ? handoff?.hasCredential()
+        ? client.connectOnce(target, handoff.take, request.signal)
+        : Promise.reject(new PluginError({ code: 'database_target_unavailable' }))
+      : client.describe(target, request.signal).then(result => result.descriptor);
+    void describe.then(descriptor => {
+      handoff?.settle({});
+      settle({ status: 'ready', descriptor, client });
+    }, error => {
+      if (!request.signal.aborted) handoff?.settle({ error });
+      settle({ status: 'unavailable', error });
+    }).finally(() => handoff?.release());
     return () => request.abort();
     // The client is already scoped to this target's canonical key.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [client, attempt, pending, revision, mounted]);
+  }, [client, attempt, pending, revision, mounted, oneTimeTarget, sharedScope]);
   if (current?.result.status === 'ready') return current.result;
   if (pending || current?.attempt !== attempt || current.revision !== revision) return { status: 'loading' };
   return { ...current.result, retry };
