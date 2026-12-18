@@ -9,7 +9,7 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { isDeploymentChildRootActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { projectAccountRowReadResponse } from '@/testkit/http/projectAccountRows';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
-import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import tweetnacl from 'tweetnacl';
 import axios from 'axios';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
@@ -3789,6 +3789,60 @@ describe('executeExternalAction', () => {
       expect(await run('session-never-existed')).toEqual(foreign);
       expect(execute).not.toHaveBeenCalled();
     });
+
+  it('refuses Run reads on a Session the requester cannot read, through the requester-bound target resolver', async () => {
+    const sessionId = 'c111111111111111111111111';
+    const owned = createSessionRecordFixture({ id: sessionId, seq: 1, createdAt: 1, updatedAt: 1, active: false, activeAt: 1,
+      encryptionMode: 'plain', metadata: JSON.stringify({ machineId: 'machine-1' }), share: null,
+      metadataVersion: 1, dataEncryptionKey: null, machineId: 'machine-1' });
+    const sessionReads: string[] = [];
+    // The Home is the boundary: it shows a Session only to an Account that can read it.
+    const network = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+      const path = new URL(String(url)).pathname;
+      const bearer = String(config?.headers?.Authorization ?? '');
+      if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture({
+        mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 }) };
+      if (path.startsWith('/v2/sessions/')) {
+        sessionReads.push(bearer);
+        return bearer === 'Bearer owner-token' && path === `/v2/sessions/${sessionId}`
+          ? { status: 200, data: { session: owned } } : { status: 404, data: { error: 'Session not found' } };
+      }
+      throw new Error(`Unexpected Home GET ${path}`);
+    });
+    onTestFinished(() => network.mockRestore());
+    // A reached executor would answer with Run content; the refusal must come first.
+    const execute = vi.fn(async () => ({ ok: true as const, result: { runs: [{ runId: 'run-1' }] } }));
+    // In the daemon, a signed requester's target resolver carries that requester's own admitted sign-in.
+    const read = async (actionId: 'execution.run.get' | 'execution.run.list', targetSessionId: string) => await executeExternalAction({
+      actionId,
+      envelope: { v: 1, target: { kind: 'session', sessionId: targetSessionId },
+        input: actionId === 'execution.run.get' ? { sessionId: targetSessionId, runId: 'run-1' } : { sessionId: targetSessionId } },
+      principal: { accountId: 'account-2', principalId: 'principal-2', credentialId: 'credential-2', authority: 'account_automation' },
+      currentMachineId: 'machine-1',
+      resolveTarget: createDaemonExternalActionTargetResolver({ credentials: { token: 'requester-token', encryption: null } }),
+      executor: { execute },
+    });
+
+    for (const actionId of ['execution.run.get', 'execution.run.list'] as const) {
+      const readsBefore = sessionReads.length;
+      const foreign = await read(actionId, sessionId);
+      expect(foreign, JSON.stringify(foreign)).toMatchObject({ kind: 'response', response: { execution: { ok: false } } });
+      // The refusal comes from the Home's Session read, not from earlier input handling.
+      expect(sessionReads.length, actionId).toBeGreaterThan(readsBefore);
+      // Another person's Session answers exactly like one that does not exist.
+      expect(await read(actionId, 'c222222222222222222222222')).toEqual(foreign);
+    }
+    expect(execute).not.toHaveBeenCalled();
+    expect(sessionReads.length).toBeGreaterThan(0);
+    expect(sessionReads.every(bearer => bearer === 'Bearer requester-token')).toBe(true);
+
+    // The same resolver admits the Session for an Account that can read it.
+    sessionReads.length = 0;
+    await expect(createDaemonExternalActionTargetResolver({ credentials: { token: 'owner-token', encryption: null } })({
+      actionId: 'execution.run.get', target: { kind: 'session', sessionId }, currentMachineId: 'machine-1',
+    })).resolves.toEqual({ kind: 'session', sessionId });
+    expect(sessionReads).toContain('Bearer owner-token');
+  });
 
   it('rejects an explicit session target that is no longer owned by this daemon', async () => {
     const execute = vi.fn();
