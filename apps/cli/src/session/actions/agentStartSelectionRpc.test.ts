@@ -90,3 +90,24 @@ it('publishes the live Session applied selection after its proposal turn complet
     expect(nativeReads).toBe(10);
   } finally { registration.dispose(); }
 });
+
+it('passes a parent model refusal cause unchanged to a caller in another Session', async () => {
+  const sessionId = 'refused-parent';
+  const session = createMutableApiSessionClientFixture({ sessionId });
+  const rpc = new RpcHandlerManager({ scopePrefix: sessionId, encryptionMode: 'plain' });
+  const refused = { status: 'unavailable' as const, failureCause: {
+    phase: 'session.model.readback', errorClass: 'Error', errorCode: 'provider_model_not_found', httpStatus: null,
+  } } satisfies ExecutionRunAppliedParentSelection;
+  const registration = registerExecutionRunHandlers(rpc, { sessionId, cwd: '/workspace', parentProvider: 'claude',
+    sendAcp: async () => {}, sessionInteractionHost: { session, machineId: 'machine',
+      permissionHandler: new ProviderEnforcedPermissionHandler(session, { logPrefix: 'selection-test' }),
+      readCurrentTurnId: () => 'selection-turn',
+      readAppliedChildSelection: async () => refused,
+    } });
+  try {
+    const response = await rpc.invokeLocal('session.agentStart.selection.read.v1', { turnId: 'selection-turn' });
+    expect(response).toEqual({ sessionId, turnId: 'selection-turn', selection: refused });
+    // The caller's reader parses the same response schema before it refuses the delegate start.
+    expect(SessionAgentStartSelectionResponseV1Schema.parse(response).selection).toEqual(refused);
+  } finally { registration.dispose(); }
+});

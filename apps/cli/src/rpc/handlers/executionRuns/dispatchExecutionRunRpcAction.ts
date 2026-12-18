@@ -4,7 +4,7 @@ import type { ExecutionRunReviewRoundCustody } from '@/agent/runtime/bridges/exe
 import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
 import { ACTION_ID_FAMILIES_V1, EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1, EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, isExecutionRunObservationActionIdV1, isReviewRunStartActionIdV1, REVIEW_NEW_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
-import { createActionExecuteFailureError, parseActionExecuteFailure, readUnexpectedActionErrorDiagnosticV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionFailureCauseV1Schema, createActionExecuteFailureError, parseActionExecuteFailure, readUnexpectedActionErrorDiagnosticV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { carryActionFailureDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { resolveExecutionRunScope } from '@happier-dev/protocol/actions/executor/sessionScope';
@@ -492,11 +492,12 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
     // Request-bound recovery belongs to the manager's identity lookup.
     let input = raw;
     if (sessionId !== null && isRecord(raw) && raw.intent === 'side_question' && raw.backendTarget === undefined) {
-      const backendTarget = await params.manager.readAppliedBackendTarget?.(sessionId);
-      if (!backendTarget) return beforeStart({
+      const parent = await params.manager.readAppliedBackendTarget?.(sessionId);
+      if (parent?.status !== 'applied') return beforeStart({
         ok: false, errorCode: 'execution_run_parent_selection_unavailable', error: 'The Session Agent is unavailable',
+        ...(parent?.failureCause ? { failureCause: parent.failureCause } : {}),
       });
-      input = { ...raw, backendTarget };
+      input = { ...raw, backendTarget: parent.backendTarget };
     }
     const parsed = ExecutionRunStartAdmissionRequestSchema.safeParse(input);
     if (!parsed.success) return beforeStart(invalidParams());
@@ -839,11 +840,15 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
           ...(rawDetails !== undefined ? { details: rawDetails } : {}),
         }, runCreation, error);
       }
+      // A producer's closed cause, such as the parent's model refusal, rides the refusal unchanged.
+      const failureCause = ActionFailureCauseV1Schema.safeParse(
+        error && typeof error === 'object' ? (error as { failureCause?: unknown }).failureCause : undefined);
       return classifyFailure({
         ok: false,
         error: error instanceof Error ? error.message : 'Execution failed',
         errorCode: transportCode.success ? transportCode.data : 'execution_run_failed',
         ...(rawDetails !== undefined ? { details: rawDetails } : {}),
+        ...(failureCause.success ? { failureCause: failureCause.data } : {}),
       }, runCreation, error);
     }
   }

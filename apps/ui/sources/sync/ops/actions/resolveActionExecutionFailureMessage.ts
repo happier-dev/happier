@@ -311,7 +311,7 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
         const causeMessage = readFailureFallbackMessage({ code: cause.errorCode, failureCause: cause }, options);
         if (causeMessage) return causeMessage;
     }
-    if (code === 'provider_account_grant_stale' || code === 'provider_account_scope_required') {
+    if (code === 'provider_account_grant_stale' || code === 'provider_account_scope_required' || code === 'provider_model_not_found') {
         return t(presentProviderError(code).descriptionKey);
     }
     if (code === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialScopeMissing) {

@@ -43,6 +43,7 @@ import type {
 } from '@happier-dev/protocol';
 import type {
   AgentSessionHostServices,
+  AgentSessionModelsSnapshot,
   AgentSessionModelsSource,
   AgentSessionModesSource,
   AgentSessionRuntime,
@@ -3818,13 +3819,16 @@ async function runHostedSessionRuntime(
       publishToDaemon: publishOwnerRuntimeFacts,
     });
   };
+  const readObservedModelId = (snapshot: AgentSessionModelsSnapshot | undefined): string | null =>
+    snapshot?.currentModelEvidence === 'request_ack'
+      ? null
+      : readNonBlankOpaqueIdentifier(snapshot?.currentModelId);
   modelTransitionCoordinator = createSessionModelTransitionCoordinator({
     runId: sessionTag,
     agentTargetKey: modelTargetKey,
     get ownerScope() { return modelMutationScope; },
     initialActiveTarget,
-    initialActiveTargetConfirmed:
-      hookRuntime.models?.read().currentModelId === initialActiveTarget.selection.modelId,
+    initialActiveTargetConfirmed: false,
     readModelSelectionIntent: () => {
       const metadata = currentLifecycleSession.getMetadataSnapshot();
       const typedIntent = readSessionModelSelectionV2FromMetadata(metadata);
@@ -3938,7 +3942,7 @@ async function runHostedSessionRuntime(
       }
     },
     revokeActiveSelectionProof: async (selection) => {
-      if (
+      const revokesPublishedSelection = Boolean(
         latestExactActiveSelectionFact
         && latestExactActiveSelectionFact.selection.agentTargetKey
           === selection.agentTargetKey
@@ -3946,7 +3950,8 @@ async function runHostedSessionRuntime(
           === selection.providerConnectionId
         && latestExactActiveSelectionFact.selection.modelId
           === selection.modelId
-      ) {
+      );
+      if (revokesPublishedSelection) {
         latestExactActiveSelectionFact = null;
       }
       if (runtimeModelsPublisher) {
@@ -3959,10 +3964,10 @@ async function runHostedSessionRuntime(
         modelTransitionCoordinator?.readActiveTarget()
         ?? initialActiveTarget;
       if (
-        activeTarget.selection.agentTargetKey !== selection.agentTargetKey
-        || activeTarget.selection.providerConnectionId
-          !== selection.providerConnectionId
-        || activeTarget.selection.modelId !== selection.modelId
+        !revokesPublishedSelection
+        && (activeTarget.selection.agentTargetKey !== selection.agentTargetKey
+          || activeTarget.selection.providerConnectionId !== selection.providerConnectionId
+          || activeTarget.selection.modelId !== selection.modelId)
       ) {
         return;
       }
@@ -4003,19 +4008,15 @@ async function runHostedSessionRuntime(
       modelTransitionAdmissionFenced = false;
       return result;
     },
-    readRuntimeModelId: () => {
-      const modelId =
-        hookRuntime.models?.read().currentModelId;
-      return readNonBlankOpaqueIdentifier(modelId);
-    },
+    readRuntimeModelId: () => readObservedModelId(hookRuntime.models?.read()),
     ...(hookRuntime.models
       ? {
           subscribeRuntimeModelChanges: (
-            handler: (currentModelId?: string | null) => void,
+            handler: (currentModelId?: string | null, committedNativeSelection?: boolean) => void,
           ) =>
             {
               const subscription = hookRuntime.models!.subscribe((snapshot) =>
-                handler(snapshot.currentModelId));
+                handler(readObservedModelId(snapshot), snapshot.currentModelEvidence === 'provider_selection_committed'));
               return () => subscription.dispose();
             },
         }
@@ -4074,23 +4075,12 @@ async function runHostedSessionRuntime(
         }
       }
 
+      await traceStartupAuthority('active_model_readback', claimedSession,
+        () => modelTransitionCoordinator!.reconcileRuntimeModel());
       if (claimedSession.canWriteOwnerMetadata()) {
         const activeTarget =
           modelTransitionCoordinator!.readActiveTarget();
-        const activeSelection =
-          latestExactActiveSelectionFact?.selection.agentTargetKey
-              === activeTarget.selection.agentTargetKey
-            && latestExactActiveSelectionFact.selection.providerConnectionId
-              === activeTarget.selection.providerConnectionId
-            && latestExactActiveSelectionFact.selection.modelId
-              === activeTarget.selection.modelId
-            && areConnectedAccountSessionModelRefsEqual(
-              'connectedAccountSelection' in latestExactActiveSelectionFact
-                ? latestExactActiveSelectionFact.connectedAccountSelection : null,
-              activeTarget.connectedAccountSelection,
-            )
-              ? latestExactActiveSelectionFact
-              : null;
+        const activeSelection = latestExactActiveSelectionFact;
         const initialModes = runtimeModesPublisher ? undefined : hookRuntime.modes?.read();
         const applyInitialMetadata = (metadata: Metadata): Metadata => initialModes
           ? applySessionRuntimeModes(metadata, config.policyAgentId, initialModes)
@@ -4101,19 +4091,15 @@ async function runHostedSessionRuntime(
             agentTargetKey: modelTargetKey,
             runnerProcessIdentity,
             initialActiveSelection: activeSelection,
-            initialActiveTarget: activeTarget,
+            ...(activeSelection ? {} : { initialActiveTarget: activeTarget }),
             applyInitialMetadata,
-            readAppliedConnectedAccountSelection: () => modelTransitionCoordinator!.readActiveTarget().connectedAccountSelection ?? null,
-            ...(hookRuntime.readAppliedTeamCredentialModel
-              ? { readAppliedTeamCredentialModel: hookRuntime.readAppliedTeamCredentialModel.bind(hookRuntime) }
-              : {}),
             session: currentLifecycleSession,
             source: hookRuntime.models,
           });
-        } else {
+        } else if (!activeSelection) {
           await traceStartupAuthority('active_model_facts', claimedSession,
             () => claimedSession.updateMetadataAsCurrentPublisher((current) =>
-              applyInitialMetadata(applyActiveModelFacts(current, activeTarget, policyAgentId, activeSelection))));
+              applyInitialMetadata(applyActiveModelFacts(current, activeTarget, policyAgentId, null))));
         }
         if (runtimeModelsPublisher) {
           const publisher = runtimeModelsPublisher;
@@ -4133,14 +4119,10 @@ async function runHostedSessionRuntime(
       } else if (publishOwnerRuntimeFacts && initialActiveTarget.sessionBindingMetadata
         && modelTransitionCoordinator!.readActiveTarget() === initialActiveTarget
         && latestExactActiveSelectionFact === null) {
-        // The protected runner's daemon owns this write. A saved binding
-        // attests admission, while the current model requires runtime readback.
-        const activeSelection = hookRuntime.models?.read().currentModelId === initialActiveTarget.selection.modelId
-          ? createActiveSelectionFact(initialActiveTarget, 'runtime_readback')
-          : null;
+        // The protected runner supplies an admitted binding even before the
+        // coordinator confirms an applied model.
         await traceStartupAuthority('active_model_facts', claimedSession, () =>
-          writeActiveModelFacts(initialActiveTarget, activeSelection));
-        latestExactActiveSelectionFact = activeSelection;
+          writeActiveModelFacts(initialActiveTarget, null));
       }
       return publisherAuthority;
     } finally {
@@ -4350,7 +4332,7 @@ async function runHostedSessionRuntime(
     const before = await modelTransitionCoordinator.readAppliedTarget();
     if (before.status !== 'applied') return unavailable('model_transition_unavailable', {
       phase: 'before_connected_services', reason: before.reason,
-    });
+    }, { status: 'unavailable', ...(before.failureCause ? { failureCause: before.failureCause } : {}) });
     const appliedTarget = before.target;
     if (teamCredentialModel === undefined) return unavailable('native_applied_selection_unavailable');
     if (teamCredentialModel && teamCredentialModel.modelId !== appliedTarget.selection.modelId) return unavailable('team_model_mismatch');
@@ -4365,7 +4347,7 @@ async function runHostedSessionRuntime(
     if (connected === null) return unavailable('connected_services_read_failed');
     if (after.status !== 'applied') return unavailable('model_transition_unavailable', {
       phase: 'after_connected_services', reason: after.reason,
-    });
+    }, { status: 'unavailable', ...(after.failureCause ? { failureCause: after.failureCause } : {}) });
     if (after.target !== appliedTarget) return unavailable('applied_target_changed');
     if (JSON.stringify(hookRuntime.readAppliedTeamCredentialModel?.()) !== JSON.stringify(teamCredentialModel)) {
       return unavailable('native_applied_selection_changed');

@@ -50,8 +50,9 @@ export function createCliAgentStartContext(
     }
     const scopeOnly = options?.purpose === 'session_scope' || options?.purpose === 'workflow_scope';
     const session = await measureActionStartPhaseV1(context, 'caller_session', () => resolveActionCallerSession(context, options?.readBotPause));
-    const refuse = (reason: import('@happier-dev/protocol/workflows/workflowProgressV1').WorkflowTargetUnavailableReasonV1) =>
-      actionStartTargetUnavailableV1(context, 'agent_start_context', reason);
+    const refuse = (reason: import('@happier-dev/protocol/workflows/workflowProgressV1').WorkflowTargetUnavailableReasonV1,
+      failureCause?: import('@happier-dev/protocol/actions/actionExecutionResult').ActionFailureCauseV1) =>
+      actionStartTargetUnavailableV1(context, 'agent_start_context', reason, failureCause);
     if (!session) return refuse('caller_session_unavailable');
     const runCaller = params.getAgentStartRunCaller?.();
     if (params.getAgentStartRunCaller && !runCaller) return refuse('caller_run_unavailable');
@@ -109,7 +110,10 @@ export function createCliAgentStartContext(
       const hasRoleBaseline = !scopeOnly && (appliedChildSelection?.status === 'applied'
         || Boolean(workflowStepRoleDefaultEngine) || useCallerAgentForRoles);
       if (!scopeOnly && !hasRoleBaseline && !directParentCustody && needsAppliedParent) {
-        return { refusalReason: 'engine_unavailable' } as const;
+        return {
+          refusalReason: 'engine_unavailable',
+          failureCause: appliedChildSelection?.status === 'unavailable' ? appliedChildSelection.failureCause : undefined,
+        } as const;
       }
       const [roleSourceResult, settingsResult, agentInventoryResult] = await Promise.allSettled([
         hasRoleBaseline ? (async () => {
@@ -155,7 +159,7 @@ export function createCliAgentStartContext(
       throw error;
     }
     context.signal?.throwIfAborted();
-    if (prepared.refusalReason) return refuse(prepared.refusalReason);
+    if (prepared.refusalReason) return refuse(prepared.refusalReason, prepared.failureCause);
     const { roles, roleSources, settings, appliedChildSelection, availableAgents, hasRoleBaseline, directParentCustody, useCallerAgentForRoles } = prepared;
     if (!scopeOnly && params.savedSecretOperationContext && !await params.savedSecretOperationContext.isCurrent()) {
       return refuse('caller_session_unavailable');

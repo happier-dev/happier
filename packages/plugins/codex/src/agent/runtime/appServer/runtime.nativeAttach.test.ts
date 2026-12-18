@@ -898,7 +898,9 @@ describe('native Codex attachment preparation', () => {
             threadId: providerSessionId, model: nextModel,
             modelProvider: binding.materialization.engineConfig.modelProvider,
           });
-          expect(publications.modelsSource.read().currentModelId).toBe(previousModel);
+          expect(publications.modelsSource.read()).toMatchObject({
+            currentModelId: previousModel, currentModelEvidence: 'provider_observed',
+          });
 
           await expect(session.send({ inputIds: ['retained-model-choice'], input: { text: 'Reply OK.' },
             delivery: { kind: 'newTurn', turnId: 'retained-model-turn' } })).resolves.toMatchObject({ status: 'admitted' });
@@ -906,7 +908,10 @@ describe('native Codex attachment preparation', () => {
           expect(turn?.params).toMatchObject({ threadId: providerSessionId, model: nextModel });
           emitNotification('turn/completed', { threadId: providerSessionId,
             turn: { id: 'provider-turn-1', status: 'completed' } });
-          expect(publications.modelsSource.read().currentModelId).toBe(nextModel);
+          expect(publications.modelsSource.read()).toMatchObject({
+            currentModelId: nextModel,
+            currentModelEvidence: acknowledgment === 'response' ? 'provider_observed' : 'request_ack',
+          });
         } finally {
           await session.dispose();
         }
@@ -915,6 +920,7 @@ describe('native Codex attachment preparation', () => {
         providerBinding: { ...binding, model: { ...binding.model, id: saved.selection.modelId } },
         threadStartModel: previousModel,
         threadResumeModel: previousModel,
+        turnStartModel: nextModel,
         ...(acknowledgment === 'notification' ? {
           dropSuccessfulTurnStartResponse: true,
           onTurnStart({ socket, params, turnId }) {

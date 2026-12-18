@@ -1593,6 +1593,24 @@ describe('daemon Account Action Session caller context', () => {
     } finally { cleanup(); }
   });
 
+  it('carries the parent model refusal unchanged on the delegate-start refusal', async () => {
+    const { params, sessionId, metadata, cleanup } = callerSessionFixture();
+    const failureCause = { phase: 'session.model.readback', errorClass: 'Error', errorCode: 'provider_model_not_found', httpStatus: null } as const;
+    try {
+      const deps = createCliActionDeps({ ...params, sessionId, getCurrentSessionMetadata: () => metadata,
+        rawSession: { path: metadata.path, machineId: metadata.machineId, workDepth: 2 },
+        getCurrentSessionBackendTarget: () => metadata.backendTarget,
+        getCurrentAppliedChildSelection: () => ({ status: 'unavailable', failureCause }),
+      }, () => ({}));
+      const refusal = await deps.resolveAgentStartContext?.({ surface: 'agent',
+        actionCaller: { kind: 'session', sessionId, starterDepth: 2, turnDepth: 3 }, defaultSessionId: sessionId,
+        callerPermissionMode: 'default' });
+      expect(refusal).toMatchObject({ ok: false, errorCode: 'target_unavailable',
+        details: { code: 'target_unavailable', reason: 'engine_unavailable' } });
+      expect(refusal && 'failureCause' in refusal ? refusal.failureCause : undefined).toEqual(failureCause);
+    } finally { cleanup(); }
+  });
+
   it('reads the requester policy while the Agent child Role inventory is still loading', async () => {
     const { params, sessionId, metadata, settings, cleanup } = callerSessionFixture();
     const roleReadStarted = Promise.withResolvers<void>();

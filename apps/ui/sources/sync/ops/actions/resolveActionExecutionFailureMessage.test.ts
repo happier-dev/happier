@@ -142,6 +142,13 @@ describe('Action failure presentation', () => {
         ]));
     });
 
+    it('presents a delegate-start refusal caused by a runtime model outside the Provider catalog', () => {
+        expect(resolveActionExecutionFailureMessage({ ok: false, errorCode: 'target_unavailable', error: 'target_unavailable',
+            details: { code: 'target_unavailable', reason: 'engine_unavailable' },
+            failureCause: { phase: 'session.model.readback', errorClass: 'Error', errorCode: 'provider_model_not_found', httpStatus: null },
+        }, 'fallback')).toBe(t('settingsProviders.errors.modelNotFoundDescription'));
+    });
+
     it('says what a typed refusal means and what the person can do, never its code', () => {
         const say = (failure: Record<string, unknown>) => resolveActionExecutionFailureMessage({ ok: false, ...failure }, 'fallback');
         expect(say({ errorCode: 'requester_credential_disclosure_required', error: 'requester_credential_disclosure_required' }))

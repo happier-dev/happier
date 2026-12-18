@@ -316,7 +316,7 @@ function createHarness(params?: Readonly<{
   const publishActive = vi.fn<Parameters<typeof createSessionModelTransitionCoordinator>[0]['publishActive']>(async (target) => {
     events.push(`active:${target.selection.modelId}`);
   });
-  const revokeActiveSelectionProof = vi.fn(async () => undefined);
+  const revokeActiveSelectionProof = vi.fn<Parameters<typeof createSessionModelTransitionCoordinator>[0]['revokeActiveSelectionProof']>(async () => undefined);
   const fence = vi.fn(async () => {
     events.push('fence');
   });
@@ -507,6 +507,79 @@ it.each([
     expect(runtimeModelId).toBe(phase === 'before' ? 'old' : 'next');
   } finally {
     await coordinator.dispose();
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it.each([
+  ['a reported model outside the Provider catalog', 'provider_model_not_found', false],
+  ['a matching model whose re-authorization is refused', 'provider_compatibility_unverified', false],
+  ['a confirmed model that later loses authorization', 'provider_compatibility_unverified', true],
+] as const)('reports the daemon\'s Provider refusal code on the unconfirmed applied target: %s', async (scenario, code, confirmed) => {
+  const root = await mkdtemp(join(tmpdir(), 'model-confirmation-refusal-'));
+  const authority = await createAgentRuntimeDaemonServiceAuthorityFixture({ happyHomeDir: root,
+    runner: { pid: 1234, processStartTimeMs: 1, processCommandHash: 'a'.repeat(64), snapshotIdentity: 'snapshot:fixture' } });
+  const admitted = authorized(provider('pc_work', 'old'));
+  const metadata = SessionProviderBindingMetadataV1Schema.parse(admitted.sessionBindingMetadata);
+  const initial = { ...admitted, sessionBindingMetadata: metadata,
+    runtimeBindingBasis: metadata.runtimeBindingBasis ?? null,
+    providerBinding: projectAgentSessionProviderBindingV1({ metadata, materialization: { v: 1, kind: 'spawnEnv' } }),
+  };
+  // Only the daemon HTTP boundary is replaced, with the reply the daemon control
+  // route sends for a Provider refusal: its code and no cause. The runner client,
+  // authorizer, proof binding and coordinator stay real.
+  const server = createServer((request, reply) => {
+    request.resume();
+    const response = { ok: false, error: { code, message: code } };
+    AgentRuntimeDaemonServiceResponseV1Schema.parse(response);
+    reply.setHeader('content-type', 'application/json');
+    reply.end(JSON.stringify(response));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Expected loopback daemon port');
+  await publishAgentRuntimeDaemonServiceAuthority({ ...authority, httpPort: address.port, capability: 'A'.repeat(43) });
+  let coordinator: ReturnType<typeof createSessionModelTransitionCoordinator> | undefined;
+  const authorize = createSessionModelTransitionAuthorizer({ sessionId: authority.sessionId, machineId: 'machine-1', agentId: 'claude',
+    agentTargetKey: initial.selection.agentTargetKey, nativeModelApplyPolicy: 'live',
+    readActiveTarget: () => coordinator?.readActiveTarget() ?? initial,
+    authorizeProviderTarget: (request, signal) => authorizeCurrentAgentRuntimeDaemonModelTransition({
+      authority, selection: request.selection, requestId: 'confirmation-refusal', signal, timeoutMs: null,
+    }),
+  });
+  let reported: string | null = scenario === 'a reported model outside the Provider catalog' ? 'old-20261201' : 'old';
+  let observe!: (modelId?: string | null) => void;
+  const fence = vi.fn(async () => undefined);
+  const unused = async (): Promise<never> => { throw new Error('Unexpected runtime effect'); };
+  const live = createSessionModelTransitionCoordinator({ runId: 'confirmation-refusal', agentTargetKey: initial.selection.agentTargetKey,
+    initialActiveTarget: authorize.bindCurrentAuthorizationProof(initial), initialActiveTargetConfirmed: confirmed,
+    readModelSelectionIntent: () => null, isCurrentRun: () => true, checkCurrentPublisherAuthority: async () => true, authorize,
+    publishIntent: unused, applyRuntime: unused, publishActive: async () => {}, revokeActiveSelectionProof: async () => {},
+    fencePromptAdmission: fence, clearPromptAdmission: async () => {}, transferPromptAdmission: unused,
+    readRuntimeModelId: () => reported,
+    subscribeRuntimeModelChanges: handler => { observe = handler; return () => undefined; },
+  });
+  coordinator = live;
+  try {
+    if (!confirmed) observe(reported);
+    await vi.waitFor(async () => expect(await live.readAppliedTarget()).toEqual({
+      status: 'unavailable', reason: 'runtime_model_unconfirmed',
+      failureCause: expect.objectContaining({ errorCode: code }),
+    }));
+    expect(fence).not.toHaveBeenCalled();
+    if (scenario === 'a reported model outside the Provider catalog') {
+      // A runtime that reports no model again no longer explains itself with the old refusal.
+      reported = null;
+      observe(null);
+      await vi.waitFor(async () => expect(await live.readAppliedTarget()).toEqual({
+        status: 'unavailable', reason: 'runtime_model_unconfirmed',
+      }));
+    }
+  } finally {
+    await live.dispose();
     server.closeAllConnections();
     await new Promise<void>(resolve => server.close(() => resolve()));
     await rm(root, { recursive: true, force: true });
@@ -1234,7 +1307,7 @@ describe('createSessionModelTransitionCoordinator', () => {
     { observedModel: 'reported', revokeDuringPublication: false, applied: true,
       events: ['validate:configured', 'validate:reported', 'publish:reported', 'validate:configured', 'validate:reported'] },
     { observedModel: 'configured', revokeDuringPublication: true, applied: false,
-      events: ['validate:configured', 'publish:configured', 'validate:configured'] },
+      events: ['validate:configured', 'publish:configured', 'validate:configured', 'revoke:configured'] },
   ])('validates each readback target once per phase (observed=$observedModel, revoke=$revokeDuringPublication)', async ({
     observedModel, revokeDuringPublication, applied, events,
   }) => {
@@ -1260,6 +1333,9 @@ describe('createSessionModelTransitionCoordinator', () => {
       expect(evidence).toBe('runtime_readback');
       observedEvents.push(`publish:${target.selection.modelId}`);
       if (revokeDuringPublication) authorizationCurrent = false;
+    });
+    harness.revokeActiveSelectionProof.mockImplementation(async selection => {
+      observedEvents.push(`revoke:${selection.modelId}`);
     });
     try {
       observe(observedModel);
@@ -1383,13 +1459,27 @@ describe('createSessionModelTransitionCoordinator', () => {
     let runtimeModelId: string | null = 'old';
     let observe!: (modelId?: string | null) => void;
     let authorizationCurrent = true;
+    const refusal = { phase: 'provider.model_projection', errorClass: 'Error',
+      errorCode: 'provider_model_not_found', httpStatus: null } as const;
     const initial = provider('pc_work', 'old');
     const target = (selection: ProviderBoundModelRef): AuthorizedSessionModelTransitionTarget => ({
       ...authorized(selection), revalidateBeforeEffect: async () => authorizationCurrent,
     });
     const harness = createHarness({ initialTarget: target(initial), ownerScope: modelMutationScope,
-      authorize: async selection => target(selection), readRuntimeModelId: () => runtimeModelId,
+      authorize: async selection => {
+        if (selection.modelId === 'refused') {
+          throw Object.assign(new Error('Model unavailable'), { failureCause: refusal });
+        }
+        return target(selection);
+      }, readRuntimeModelId: () => runtimeModelId,
       subscribeRuntimeModelChanges: handler => { observe = handler; return () => undefined; } });
+    let exactProof: ProviderBoundModelRef | null = null;
+    harness.publishActive.mockImplementation(async (authorized, evidence) => {
+      exactProof = evidence === null ? null : authorized.selection;
+    });
+    harness.revokeActiveSelectionProof.mockImplementation(async selection => {
+      if (exactProof?.modelId === selection.modelId) exactProof = null;
+    });
     harness.applyRuntime.mockResolvedValue({ status: 'deferred' });
     await harness.coordinator.submit(provider('pc_work', 'next'), { source: 'command' });
     await vi.waitFor(async () => expect(await harness.coordinator.readAppliedTarget()).toMatchObject({ status: 'applied', target: { selection: initial } }));
@@ -1399,6 +1489,22 @@ describe('createSessionModelTransitionCoordinator', () => {
     const after = await harness.coordinator.readAppliedTarget();
     if (before.status !== 'applied' || after.status !== 'applied') throw new Error('Actual model is unavailable');
     expect(after.target).toBe(before.target);
+    expect(exactProof).toEqual(initial);
+    runtimeModelId = 'refused';
+    observe(runtimeModelId);
+    await vi.waitFor(async () => expect(await harness.coordinator.runWithStableActiveTarget(async () => undefined))
+      .toMatchObject({ status: 'completed' }));
+    expect(exactProof).toBeNull();
+    expect(await harness.coordinator.readAppliedTarget()).toEqual({
+      status: 'unavailable', reason: 'runtime_model_unconfirmed', failureCause: refusal,
+    });
+    const available = provider('pc_work', 'available');
+    runtimeModelId = available.modelId;
+    observe(runtimeModelId);
+    await vi.waitFor(async () => expect(await harness.coordinator.runWithStableActiveTarget(async () => undefined))
+      .toMatchObject({ status: 'completed' }));
+    expect(exactProof).toEqual(available);
+    expect(await harness.coordinator.readAppliedTarget()).toMatchObject({ status: 'applied', target: { selection: available } });
     runtimeModelId = null;
     observe(null);
     expect(await harness.coordinator.readAppliedTarget()).toMatchObject({ status: 'unavailable' });
@@ -1407,9 +1513,56 @@ describe('createSessionModelTransitionCoordinator', () => {
     runtimeModelId = 'old';
     observe('old');
     await vi.waitFor(async () => expect(await harness.coordinator.readAppliedTarget()).toMatchObject({ status: 'applied' }));
+    expect(exactProof).toEqual(initial);
     authorizationCurrent = false;
     expect(await harness.coordinator.readAppliedTarget()).toMatchObject({ status: 'unavailable' });
+    expect(exactProof).toBeNull();
     await harness.coordinator.dispose();
+  });
+
+  it('keeps the successor proof when an earlier applied-target read is refused late', async () => {
+    const initial = provider('pc_work', 'old');
+    const next = provider('pc_work', 'next');
+    let runtimeModelId = initial.modelId;
+    let observe!: (modelId: string) => void;
+    const revalidationStarted = deferred<void>();
+    const releaseRevalidation = deferred<boolean>();
+    let delayRead = false;
+    const target = (selection: ProviderBoundModelRef): AuthorizedSessionModelTransitionTarget => ({
+      ...authorized(selection),
+      revalidateBeforeEffect: async () => {
+        if (selection.modelId !== initial.modelId || !delayRead) return true;
+        delayRead = false;
+        revalidationStarted.resolve();
+        return releaseRevalidation.promise;
+      },
+    });
+    const harness = createHarness({ initialTarget: target(initial), initialActiveTargetConfirmed: false,
+      authorize: async selection => target(selection), readRuntimeModelId: () => runtimeModelId,
+      subscribeRuntimeModelChanges: handler => { observe = handler; return () => undefined; } });
+    try {
+      observe(runtimeModelId);
+      await vi.waitFor(async () => expect(await harness.coordinator.readAppliedTarget()).toMatchObject({
+        status: 'applied', target: { selection: initial },
+      }));
+      expect(harness.publishActive).toHaveBeenLastCalledWith(expect.objectContaining({ selection: initial }), 'runtime_readback');
+      delayRead = true;
+      const earlierRead = harness.coordinator.readAppliedTarget();
+      await revalidationStarted.promise;
+      harness.applyRuntime.mockImplementation(async () => {
+        runtimeModelId = next.modelId;
+        observe(runtimeModelId);
+        return { status: 'applied' };
+      });
+      expect(await harness.coordinator.submit(next, { source: 'command' })).toMatchObject({ ok: true, status: 'applied' });
+      releaseRevalidation.resolve(false);
+      expect(await earlierRead).toEqual({ status: 'unavailable', reason: 'active_target_changed' });
+      expect(await harness.coordinator.readAppliedTarget()).toMatchObject({ status: 'applied', target: { selection: next } });
+      expect(harness.revokeActiveSelectionProof).not.toHaveBeenCalled();
+    } finally {
+      releaseRevalidation.resolve(false);
+      await harness.coordinator.dispose();
+    }
   });
 
   it('does not use a model-id-only observation to confirm deferred cross-provider materialization', async () => {
@@ -1855,6 +2008,64 @@ describe('createSessionModelTransitionCoordinator', () => {
     expect(harness.events).toEqual(['active:old']);
 
     await harness.coordinator.dispose();
+  });
+
+  it.each([
+    ['only its catalog model options change', 'applied'],
+    ['its binding security fingerprint changes', 'unavailable'],
+    ['its runtime binding basis changes', 'unavailable'],
+  ] as const)('confirms an unconfirmed Provider launch from a matching model id only when a same-selection refresh keeps its binding (%s)', async (change, expected) => {
+    // Blocker 34c: a fresh Provider-bound Claude launch is seeded unconfirmed.
+    // A same-binding refresh published the current catalog's effort options.
+    let observe!: (modelId?: string | null) => void;
+    const launched = authorized(provider('pc_work', 'old'));
+    const launchedMetadata = launched.sessionBindingMetadata!;
+    const effort = (values: readonly string[]) => [{ id: 'reasoning_effort', name: 'Effort', type: 'select',
+      currentValue: values[0]!, options: values.map(value => ({ value, name: value })) }];
+    const refreshedBasis = change === 'its runtime binding basis changes'
+      ? runtimeBindingBasis(ProviderConnectionIdSchema.parse('pc_work'), 'https://moved.example/v1')
+      : launchedMetadata.runtimeBindingBasis!;
+    const refreshedMetadata: SessionProviderBindingMetadataV1 = {
+      ...launchedMetadata,
+      model: { ...launchedMetadata.model, modelOptions: effort(['none', 'low', 'medium', 'high']) },
+      runtimeBindingBasis: refreshedBasis,
+      ...(change === 'its binding security fingerprint changes' ? { bindingSecurityFingerprint: 'security:changed' } : {}),
+    };
+    const launchedWithOptions: AuthorizedSessionModelTransitionTarget = (() => {
+      const metadata = { ...launchedMetadata, model: { ...launchedMetadata.model, modelOptions: effort(['low', 'medium', 'high']) } };
+      return { ...launched, sessionBindingMetadata: metadata,
+        providerBinding: projectAgentSessionProviderBindingV1({ metadata, materialization: { v: 1, kind: 'spawnEnv' } }) };
+    })();
+    const refreshed: AuthorizedSessionModelTransitionTarget = { ...launched, sessionBindingMetadata: refreshedMetadata,
+      runtimeBindingBasis: refreshedBasis,
+      providerBinding: projectAgentSessionProviderBindingV1({ metadata: refreshedMetadata, materialization: { v: 1, kind: 'spawnEnv' } }) };
+    // The runtime model reader is the system boundary; its calls show the readback ran.
+    const readRuntimeModelId = vi.fn(() => 'old');
+    const harness = createHarness({ initialTarget: launchedWithOptions, initialActiveTargetConfirmed: false,
+      ownerScope: modelMutationScope, readRuntimeModelId,
+      subscribeRuntimeModelChanges: handler => { observe = handler; return () => undefined; } });
+    try {
+      await vi.waitFor(async () => expect((await harness.coordinator.runWithStableActiveTarget(async () => undefined)).status).toBe('completed'));
+      await harness.coordinator.admitReplacementTarget(refreshed);
+      const readsBeforeObservation = readRuntimeModelId.mock.calls.length;
+      observe('old');
+      // Settle only after the readback for this observation ran and its pump is idle.
+      await vi.waitFor(() => expect(readRuntimeModelId.mock.calls.length).toBeGreaterThan(readsBeforeObservation));
+      await vi.waitFor(async () => expect((await harness.coordinator.runWithStableActiveTarget(async () => undefined)).status).toBe('completed'));
+      const applied = await harness.coordinator.readAppliedTarget();
+      const readbackPublications = harness.publishActive.mock.calls.filter(([, evidence]) => evidence === 'runtime_readback');
+      if (expected === 'applied') {
+        if (applied.status !== 'applied') throw new Error(`Expected the refreshed target to be confirmed, got ${JSON.stringify(applied)}`);
+        expect(applied.target).toBe(refreshed);
+        expect(applied.target.sessionBindingMetadata?.model.modelOptions?.[0]?.options).toHaveLength(4);
+        const [published, evidence] = harness.publishActive.mock.lastCall ?? [];
+        expect(published).toBe(refreshed);
+        expect(evidence).toBe('runtime_readback');
+      } else {
+        expect(applied).toMatchObject({ status: 'unavailable', reason: 'runtime_model_unconfirmed' });
+        expect(readbackPublications).toEqual([]);
+      }
+    } finally { await harness.coordinator.dispose(); }
   });
 
   it('rejects a replacement admission that changes the active selection', async () => {

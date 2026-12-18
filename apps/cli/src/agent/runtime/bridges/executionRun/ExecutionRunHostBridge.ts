@@ -2781,11 +2781,12 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     });
   }
 
-  async readAppliedBackendTarget(sessionId: string): Promise<ExecutionRunManagerStartParams['backendTarget'] | undefined> {
+  async readAppliedBackendTarget(sessionId: string): ReturnType<NonNullable<ExecutionRunHostBridgeContract['readAppliedBackendTarget']>> {
     const host = this.sessionInteractionHost;
-    if (host?.session.sessionId !== sessionId) return;
+    if (host?.session.sessionId !== sessionId) return { status: 'unavailable' };
     const applied = await host.readAppliedChildSelection?.({ waitForReady: true });
-    if (applied?.status === 'applied') return readBackendTargetRefV2(applied.backendTarget);
+    if (applied?.status === 'applied') return { status: 'applied', backendTarget: readBackendTargetRefV2(applied.backendTarget) };
+    return { status: 'unavailable', ...(applied?.failureCause ? { failureCause: applied.failureCause } : {}) };
   }
 
   async start(params: ExecutionRunIngressStartParams, taskCallerConstraints?: ExecutionRunTaskCallerConstraints): Promise<ExecutionRunStartResult> {

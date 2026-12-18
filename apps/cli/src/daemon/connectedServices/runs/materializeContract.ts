@@ -48,6 +48,8 @@ export type ConnectedServiceAppliedParentSelectionUnavailableReason =
 export const ConnectedServiceAppliedParentSelectionUnavailableSchema = z.strictObject({
     status: z.literal('unavailable'),
     reason: z.optional(ConnectedServiceAppliedParentSelectionUnavailableReasonSchema),
+    /** The owner's typed refusal, passed through unchanged to a caller in another Session. */
+    failureCause: z.optional(ActionFailureCauseV1Schema),
 });
 export const ConnectedServiceAppliedParentSelectionResultSchema = z.union([
     ConnectedServiceAppliedParentSelectionUnavailableSchema,

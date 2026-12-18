@@ -1812,6 +1812,27 @@ direct Team custody (`direct_custody`), no matching target (`not_registered`),
 or failed validation (`validation_failed`). The daemon and Session runner
 carry that reason without credential identifiers, credential material, or
 parser errors. A reasonless response remains a generic unavailable result.
+
+The Session model coordinator confirms the same applied selection for owner
+metadata and inherited Run and Workflow starts. An admitted binding can be
+published while model readback is pending. A Codex turn identity confirms
+turn acceptance. Exact model proof requires a model-bearing observation.
+
+When a Provider refused to confirm the parent's model, the unavailable result
+also carries an optional `failureCause`. This is the Provider's closed Action
+cause, for example `provider_model_not_found`, and has no message, key or
+connection id. The Session model coordinator records it when it refuses one of
+these:
+
+- a runtime readback of a different model id;
+- re-authorization of a matching model id;
+- re-authorization of a model that was already confirmed.
+
+The coordinator clears the cause when readback confirms the model or the
+runtime reports no model. The runner's daemon client keeps the Provider code of
+a daemon refusal that arrives without a cause. A Side Conversation start,
+a delegate start and an Agent's start refusal pass the cause through unchanged.
+The cause is diagnostic only: it never fences prompts.
 In 0.3 development source, an attached, Role-free Run that would inherit a
 known direct Team credential returns `execution_run_child_choice_required`
 with `noRunCreated`. Missing registrations and failed validation still return

@@ -1,5 +1,6 @@
 import type { ActionExecutorContext } from './types.js';
 import type { WorkflowTargetUnavailableReasonV1 } from '../../workflows/workflowProgressV1.js';
+import type { ActionFailureCauseV1 } from '../actionExecutionResult.js';
 
 /** Host-only phases of the existing Session Action invocation; no input/content is captured. */
 export type ActionStartPhaseV1 =
@@ -22,12 +23,14 @@ export async function measureActionStartPhaseV1<T>(context: ActionExecutorContex
   finally { context?.recordActionStartDiagnostic?.({ phase, elapsedMs: Math.max(0, Date.now() - startedAt) }); }
 }
 
+/** A producer's typed cause rides the refusal unchanged. */
 export function actionStartTargetUnavailableV1(context: ActionExecutorContext | undefined,
-  phase: ActionStartPhaseV1, reason: WorkflowTargetUnavailableReasonV1): Readonly<{
+  phase: ActionStartPhaseV1, reason: WorkflowTargetUnavailableReasonV1, failureCause?: ActionFailureCauseV1): Readonly<{
     ok: false; errorCode: 'target_unavailable'; error: 'target_unavailable';
     details: Readonly<{ code: 'target_unavailable'; reason: WorkflowTargetUnavailableReasonV1 }>;
+    failureCause?: ActionFailureCauseV1;
   }> {
   context?.recordActionStartDiagnostic?.({ phase, refusalReason: reason });
   return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable',
-    details: { code: 'target_unavailable', reason } };
+    details: { code: 'target_unavailable', reason }, ...(failureCause ? { failureCause } : {}) };
 }

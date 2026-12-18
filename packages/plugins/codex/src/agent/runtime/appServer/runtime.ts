@@ -1072,9 +1072,13 @@ export function createCodexAppServerRuntime(
       return { dispose: () => { modelListeners.delete(listener); } };
     },
   });
-  const publishCurrentModel = (modelId: string | null): void => {
-    if (!modelId || modelsSnapshot.currentModelId === modelId) return;
-    modelsSnapshot = { ...modelsSnapshot, currentModelId: modelId };
+  const publishCurrentModel = (observedModelId: string | null, requestedModelId: string | null = null): void => {
+    const modelId = observedModelId ?? requestedModelId;
+    if (!modelId) return;
+    const evidence = observedModelId ? 'provider_observed' : 'request_ack';
+    if (modelsSnapshot.currentModelId === modelId
+      && (modelsSnapshot.currentModelEvidence === evidence || evidence === 'request_ack')) return;
+    modelsSnapshot = { ...modelsSnapshot, currentModelId: modelId, currentModelEvidence: evidence };
     for (const listener of modelListeners) listener(modelsSnapshot);
   };
   let currentPermissionPolicyOverride: CodexAppServerPolicy | null = null;
@@ -3071,9 +3075,15 @@ export function createCodexAppServerRuntime(
       const controls = await readCodexAppServerSessionControls({ client: appServerClient,
         currentModelId: modelForControls, currentModeId: currentCollaborationModeId,
         currentReasoningEffort, currentServiceTier });
-      if (!disposed && client === appServerClient && controls.modelsObserved) {
-        modelsSnapshot = { ...modelsSnapshot, models: controls.availableModels, observedAt: Date.now(), currentModelId: modelForControls ?? controls.currentModelId };
-        for (const listener of modelListeners) listener(modelsSnapshot);
+      if (!disposed && client === appServerClient) {
+        if (controls.modelsObserved) {
+          modelsSnapshot = { ...modelsSnapshot, models: controls.availableModels, observedAt: Date.now(),
+            currentModelId: modelForControls ?? controls.currentModelId,
+            currentModelEvidence: observedModelId ? 'provider_observed' : 'request_ack' };
+          for (const listener of modelListeners) listener(modelsSnapshot);
+        } else {
+          publishCurrentModel(observedModelId);
+        }
       }
     }
     if (requestedThreadId) {
@@ -3313,7 +3323,7 @@ export function createCodexAppServerRuntime(
       };
       const started = await requestTurnStart(requestParams);
       const observedModel = 'value' in started ? readModelId(started.value) : null;
-      publishCurrentModel(observedModel ?? trimStringValue(requestParams.model));
+      publishCurrentModel(observedModel, trimStringValue(requestParams.model));
       const { agentTurnId } = started;
       nativeReadyThreadId = activeTurn.threadId;
       publishThreadIdentity(activeTurn.threadId);

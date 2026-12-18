@@ -107,7 +107,7 @@ function sessionRunnerRuntime(
 }
 
 describe('createSessionRuntimeModelsPublisher', () => {
-  it('publishes exact runtime readback independently of unverified catalog membership', async () => {
+  it('projects catalog telemetry independently of exact runtime proof', async () => {
     const source = createSource();
     const session = createSession(createTestMetadata());
     const publications = createNativeAgentSessionPublications({ agentId: 'opencode', session: null,
@@ -125,14 +125,14 @@ describe('createSessionRuntimeModelsPublisher', () => {
       await publisher.flush();
       expect(session.getMetadataSnapshot().sessionModelsV1).toMatchObject({
         currentModelId: selection.modelId, availableModels: [],
-        activeSelectionV1: { source: 'runtime_readback', selection, runner },
       });
+      expect(session.getMetadataSnapshot().sessionModelsV1?.activeSelectionV1).toBeUndefined();
       source.publish({ currentModelId: null, observedAt: 0, catalogConfidence: 'account_unverified', models: [] });
       await publisher.flush();
       expect(session.getMetadataSnapshot().sessionModelsV1?.activeSelectionV1).toBeUndefined();
     } finally { publisher.dispose(); binding.dispose(); publications.dispose(); }
   });
-  it.each([false, true])('requires actual readback before publishing current-runner proof or inventing a current model (prior observation: %s)', async (hasPriorObservation) => {
+  it.each([false, true])('keeps catalog readback separate from current-runner proof (prior observation: %s)', async (hasPriorObservation) => {
     const source = createSource();
     source.publish({ currentModelId: null, models: [{ id: 'configured', name: 'Configured' }] });
     const selection = { agentTargetKey: 'backend:generic-agent', providerConnectionId: null, modelId: 'prior' } as const;
@@ -149,60 +149,31 @@ describe('createSessionRuntimeModelsPublisher', () => {
       expect(session.getMetadataSnapshot().sessionModelsV1?.activeSelectionV1).toBeUndefined();
       source.publish({ currentModelId: 'actual', models: [{ id: 'configured', name: 'Configured' }, { id: 'actual', name: 'Actual' }] });
       await publisher.flush();
-      expect(session.getMetadataSnapshot().sessionModelsV1).toMatchObject({ currentModelId: 'actual',
-        activeSelectionV1: { source: 'runtime_readback', selection: { ...selection, modelId: 'actual' }, runner } });
+      expect(session.getMetadataSnapshot().sessionModelsV1?.currentModelId).toBe('actual');
+      expect(session.getMetadataSnapshot().sessionModelsV1?.activeSelectionV1).toBeUndefined();
       expect(session.getMetadataSnapshot().sessionModelsV1?.availableModels).toContainEqual({ id: 'configured', name: 'Configured' });
     } finally { publisher.dispose(); }
   });
-  it('publishes an admitted Connected Account endpoint only after the runtime confirms its model', async () => {
+  it('retains the coordinator’s Connected Account readback through catalog updates and revocation', async () => {
     const source = createSource();
     const session = createSession(createTestMetadata());
     const connectedAccountSelection = { source: 'connected_account' as const, agentTargetKey: 'backend:codex', modelId: 'shared-model',
       endpointTemplateId: 'responses', purpose: { consumer: { pluginId: 'acme.gateway', localId: 'gateway' }, purpose: 'inference' } };
     const runner = { pid: 42, processStartTimeMs: 1 };
+    const selection = { agentTargetKey: 'backend:codex', providerConnectionId: null, modelId: 'shared-model' };
+    const activeSelectionV1 = { v: 2, selection, source: 'runtime_readback', runner, connectedAccountSelection } as const;
     const publisher = createSessionRuntimeModelsPublisher({ agentId: 'codex', agentTargetKey: 'backend:codex',
-      runnerProcessIdentity: runner, session, source, readAppliedConnectedAccountSelection: () => connectedAccountSelection });
+      runnerProcessIdentity: runner, session, source });
     try {
       source.publish({ observedAt: 2, currentModelId: 'shared-model', models: [] });
       await publisher.flush();
-      expect(session.getMetadataSnapshot().sessionModelsV1?.activeSelectionV1).toEqual({
-        v: 2, selection: { agentTargetKey: 'backend:codex', providerConnectionId: null, modelId: 'shared-model' },
-        source: 'runtime_readback', runner, connectedAccountSelection,
-      });
+      expect(session.getMetadataSnapshot().sessionModelsV1?.activeSelectionV1).toBeUndefined();
+      await publisher.publishActiveSelection({ selection, activeSelectionV1, publishActive: async () => {} });
       source.publish({ observedAt: 3, currentModelId: 'other-model', models: [] });
       await publisher.flush();
+      expect(session.getMetadataSnapshot().sessionModelsV1?.activeSelectionV1).toEqual(activeSelectionV1);
+      await publisher.releaseActiveSelectionAuthority({ selection });
       expect(session.getMetadataSnapshot().sessionModelsV1?.activeSelectionV1).toBeUndefined();
-    } finally { publisher.dispose(); }
-  });
-
-  it('publishes the accepted Team route and withholds proof for an unknown or mismatched open', async () => {
-    const source = createSource();
-    const session = createSession(createTestMetadata());
-    const teamCredentialModel = { kind: 'team_credential_provider_model' as const,
-      teamId: 'team', resourceId: 'resource', expectedResourceRevision: 0, deliveryMode: 'brokered' as const,
-      agentTargetKey: 'backend:codex', modelId: 'shared-model' };
-    let applied: typeof teamCredentialModel | null | undefined = teamCredentialModel;
-    const publisher = createSessionRuntimeModelsPublisher({ agentId: 'codex', agentTargetKey: 'backend:codex',
-      runnerProcessIdentity: { pid: 42, processStartTimeMs: 1 }, session, source,
-      readAppliedTeamCredentialModel: () => applied });
-    try {
-      source.publish({ observedAt: 2, currentModelId: 'shared-model', models: [{ id: 'shared-model', name: 'Shared model' }] });
-      await publisher.flush();
-      expect(session.getMetadataSnapshot().sessionModelsV1?.activeSelectionV1)
-        .toMatchObject({ v: 2, teamCredentialModel, runner: { pid: 42, processStartTimeMs: 1 } });
-      applied = undefined;
-      source.publish({ observedAt: 3, currentModelId: 'shared-model', models: [{ id: 'shared-model', name: 'Shared model' }] });
-      await publisher.flush();
-      expect(session.getMetadataSnapshot().sessionModelsV1?.activeSelectionV1).toBeUndefined();
-      applied = teamCredentialModel;
-      source.publish({ observedAt: 4, currentModelId: 'other-model', models: [{ id: 'other-model', name: 'Other model' }] });
-      await publisher.flush();
-      expect(session.getMetadataSnapshot().sessionModelsV1?.activeSelectionV1).toBeUndefined();
-      applied = null;
-      source.publish({ observedAt: 5, currentModelId: 'other-model', models: [{ id: 'other-model', name: 'Other model' }] });
-      await publisher.flush();
-      expect(session.getMetadataSnapshot().sessionModelsV1?.activeSelectionV1)
-        .toMatchObject({ v: 1, selection: { modelId: 'other-model', providerConnectionId: null } });
     } finally { publisher.dispose(); }
   });
 
@@ -340,7 +311,7 @@ describe('createSessionRuntimeModelsPublisher', () => {
     publisher.dispose();
   });
 
-  it.each(['native', 'connected_account'] as const)('handles a committed provider change after a %s model apply', async (route) => {
+  it.each(['native', 'connected_account'] as const)('keeps %s model proof until the coordinator publishes a change', async (route) => {
     const source = createSource();
     const agentTargetKey = 'agent:happier.agent.opencode/opencode' as const;
     const runner = { pid: 123, processStartTimeMs: 1_000 };
@@ -358,18 +329,16 @@ describe('createSessionRuntimeModelsPublisher', () => {
         selection: { agentTargetKey, providerConnectionId: null, modelId: 'vendor/one' },
         source: 'runtime_apply', runner,
       },
-      readAppliedConnectedAccountSelection: () => route === 'connected_account' ? connectedAccountSelection : null,
     });
     try {
       await publisher.flush();
       source.publish({ currentModelId: 'vendor/two', currentModelEvidence: 'provider_selection_committed', models });
       await publisher.flush();
-      const expectedModelId = route === 'connected_account' ? 'vendor/one' : 'vendor/two';
       expect(session.getMetadataSnapshot().sessionModelsV1).toMatchObject({
-        currentModelId: expectedModelId,
+        currentModelId: 'vendor/one',
         activeSelectionV1: {
-          source: route === 'connected_account' ? 'runtime_apply' : 'runtime_readback',
-          selection: { providerConnectionId: null, modelId: expectedModelId },
+          source: 'runtime_apply',
+          selection: { providerConnectionId: null, modelId: 'vendor/one' },
           ...(route === 'connected_account' ? { connectedAccountSelection } : {}),
         },
       });
@@ -909,10 +878,7 @@ describe('createSessionRuntimeModelsPublisher', () => {
         await nativePublisher.flush();
         expect(nativeSession.updateCount()).toBe(1);
         expect(readSessionProviderBindingMetadataStateV1(nativeSession.getMetadataSnapshot())).toEqual({ kind: 'absent' });
-        expect(nativeSession.getMetadataSnapshot().sessionModelsV1?.activeSelectionV1).toMatchObject({
-          source: 'runtime_readback', selection: nativeTarget.selection,
-          runner: { pid: 124, processStartTimeMs: 2_000 },
-        });
+        expect(nativeSession.getMetadataSnapshot().sessionModelsV1?.activeSelectionV1).toBeUndefined();
       } finally { nativePublisher.dispose(); }
     }
   });

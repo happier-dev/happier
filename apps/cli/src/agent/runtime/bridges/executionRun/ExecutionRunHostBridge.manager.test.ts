@@ -4477,6 +4477,48 @@ describe('ExecutionRunManager (long-lived runs)', () => {
     }
   });
 
+  it.each(['side_question', 'agent'] as const)('passes the parent model refusal cause unchanged to a person\'s refused %s start', async intent => {
+    vi.stubEnv('HAPPIER_FEATURE_EXECUTION_RUNS__ENABLED', '1');
+    const sessionId = `refused-parent-${intent}`;
+    const failureCause = { phase: 'agent_runtime.daemon_result', errorClass: 'Error',
+      errorCode: 'provider_model_not_found', httpStatus: null } as const;
+    // Person Agent Start reaches daemon admission before inherited model selection.
+    const admission = vi.spyOn(daemonControlHttp, 'daemonPost').mockImplementation(async path => {
+      if (path !== '/execution-run/admission') throw new Error(`Unexpected daemon effect: ${path}`);
+      return { admitted: true };
+    });
+    const rpc = new RpcHandlerManager({ scopePrefix: sessionId, encryptionMode: 'plain' });
+    const captured: { manager?: ExecutionRunManager } = {};
+    try {
+      // The parent's model coordinator refused confirmation; RPC admission, the
+      // start dispatch and child selection stay real.
+      registerExecutionRunRpcHandlers(rpc, {
+        resolveRunReportPolicy: async () => ({ preset: 'important' }),
+        sessionId, cwd: defaultExecutionRunManagerTestCwd, parentProvider: 'codex',
+        serverId: configuration.activeServerId, serverUrl: configuration.apiServerUrl,
+        getServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({ features: {
+          execution: { enabled: true, runs: { enabled: true } },
+        } }) }),
+        sessionInteractionHost: createManagerParentHost(sessionId, { status: 'unavailable', failureCause }),
+        readPromptCredentials: async () => defaultVoiceAccountCredentials,
+        resolveAccountSettings: async () => accountSettingsParse({}), sendAcp: async () => {},
+        executionRunProfileCatalog: buildExecutionRunProfileCatalog(),
+        onManagerCreated: manager => { captured.manager = manager; },
+      });
+      const result = await rpc.handleRequest({ method: `${sessionId}:execution.run.start`, callerAuthority: 'present_user',
+        params: { intent, instructions: 'Why?',
+          ...(intent === 'agent' ? { backendTarget: { kind: 'builtInAgent', agentId: 'codex' } } : {}),
+          permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' } });
+      expect(result).toMatchObject({ ok: false, errorCode: 'execution_run_parent_selection_unavailable',
+        details: { executionRunStart: { runCreation: 'noRunCreated' } } });
+      expect(result).toHaveProperty('failureCause', failureCause);
+    } finally {
+      await captured.manager?.dispose();
+      admission.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('keeps an external configured Agent target across voice runtime creation and resume', async () => {
     const seen: Array<Record<string, unknown>> = [];
     const externalTarget = { kind: 'configuredAcpBackend', backendId: 'external-voice-agent' } as const;

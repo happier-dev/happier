@@ -5,6 +5,7 @@ import { qualifiedConnectedAccountPreferenceServiceKey } from '@happier-dev/prot
 import { resolveAgentStartBaselineSelectionV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { TeamCredentialProviderModelSelectionV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { parseBackendTargetKeyV2, resolveBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { AcpConfigOptionOverridesV1, BackendTargetRefV2Input, ConnectedServiceBindingsV2, ProviderBoundModelRef, TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol';
 import { AgentSessionConfigurationSnapshotV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
 import type {
@@ -23,7 +24,12 @@ import { projectExecutionRunChildChoiceV1 } from '@happier-dev/protocol/executio
 import { areExecutionRunBackendTargetsEqual, resolveExecutionRunRuntimeBackendId } from '../backendTargets';
 
 export type ExecutionRunAppliedParentSelection = Readonly<
-    | { status: 'unavailable'; reason?: ConnectedServiceAppliedParentSelectionUnavailableReason }
+    | {
+        status: 'unavailable';
+        reason?: ConnectedServiceAppliedParentSelectionUnavailableReason;
+        /** The parent's typed model refusal, carried unchanged to the start refusal. */
+        failureCause?: ActionFailureCauseV1;
+    }
     | {
         status: 'applied';
         backendTarget: BackendTargetRefV2Input;
@@ -73,8 +79,9 @@ export function readExecutionRunParentChoiceModel(
     return model && !('source' in model) ? model : null;
 }
 
-function childSelectionRefusal(code: 'execution_run_parent_selection_unavailable' | 'execution_run_child_choice_required', message: string) {
-    return Object.assign(createExecutionRunCodedError(code, message), { code });
+function childSelectionRefusal(code: 'execution_run_parent_selection_unavailable' | 'execution_run_child_choice_required', message: string,
+    failureCause?: ActionFailureCauseV1) {
+    return Object.assign(createExecutionRunCodedError(code, message), { code, ...(failureCause ? { failureCause } : {}) });
 }
 
 function projectInheritedConnectedServices(
@@ -210,7 +217,8 @@ function resolveExecutionRunChildSelectionInput(input: ExecutionRunChildSelectio
             }, { directParentCustody: true });
         }
         throw childSelectionRefusal('execution_run_parent_selection_unavailable',
-            'The parent applied model and route are unavailable. Choose an explicit child model and route.');
+            'The parent applied model and route are unavailable. Choose an explicit child model and route.',
+            parent?.failureCause);
     }
     const sameAgent = areExecutionRunBackendTargetsEqual(parent.backendTarget, input.backendTarget);
     // Explicit native/account choices replace the parent's credential route.

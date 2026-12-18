@@ -95,6 +95,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
   threadInjectFailure?: Readonly<{ code: number; message: string }>;
   threadStartModel?: string;
   threadResumeModel?: string;
+  turnStartModel?: string;
   clientStartFailure?: Error;
   goalFailure?: Readonly<{ code: number; message: string }>;
   goalRead?: () => Record<string, unknown> | null | undefined;
@@ -275,7 +276,8 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
           const turn = { id: turnId, status: 'inProgress' };
           turns.push(turn);
           materialized = true;
-          result = { turn: { ...turn, items: [] } };
+          result = { turn: { ...turn, items: [] },
+            ...(options.turnStartModel === undefined ? {} : { model: options.turnStartModel }) };
         }
       } else if (message.method === 'thread/name/set') {
         named = true;

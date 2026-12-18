@@ -3,11 +3,9 @@ import type {
   AgentSessionModelsSnapshot,
   AgentSessionModelsSource,
 } from '@happier-dev/plugin-sdk/agents/runtime';
-import { readExactSessionActiveModelSelection } from '@happier-dev/protocol/providers/active-model-selection';
-import { readSessionProviderBindingMetadataStateV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { projectSessionMetadataAgentVocabularyWriteCompatibilityV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
-import type { ProviderBoundModelRef, TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol';
-import { createSessionActiveModelSelection, type ConnectedAccountSessionModelRefV2, type SessionActiveModelSelection } from '@happier-dev/protocol/providers/selection/v2';
+import type { ProviderBoundModelRef } from '@happier-dev/protocol';
+import type { SessionActiveModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { isProviderSourceModelCatalogConfidenceUsable } from '@/providers/modelManagement/sourceCatalog';
 import { applyActiveModelFacts } from '@/providers/sessions/applyActiveModelFacts';
 import type { AuthorizedSessionModelTransitionTarget } from '@/providers/sessions/sessionModelTransitionCoordinator';
@@ -203,8 +201,6 @@ export function createSessionRuntimeModelsPublisher(params: Readonly<{
   initialActiveSelection?: SessionActiveModelSelection | null;
   initialActiveTarget?: AuthorizedSessionModelTransitionTarget;
   applyInitialMetadata?: (metadata: Metadata) => Metadata;
-  readAppliedTeamCredentialModel?: () => TeamCredentialProviderModelSelectionV1 | null | undefined;
-  readAppliedConnectedAccountSelection?: () => ConnectedAccountSessionModelRefV2 | null;
   session: ModelPublisherSession;
   source: AgentSessionModelsSource;
 }>): Readonly<{
@@ -267,7 +263,6 @@ export function createSessionRuntimeModelsPublisher(params: Readonly<{
   let terminalError: unknown = null;
   let authoritativeSelection =
     params.initialActiveSelection
-    && params.initialActiveSelection.source === 'runtime_apply'
     && params.runnerProcessIdentity
     && params.initialActiveSelection.runner.pid
       === params.runnerProcessIdentity.pid
@@ -278,9 +273,7 @@ export function createSessionRuntimeModelsPublisher(params: Readonly<{
       ? params.initialActiveSelection
       : null;
   let publicationSuppressed = false;
-  let providerBindingAwaitingRuntimeConfirmation = false;
   let publicationRequestedWhileSuppressed = false;
-  let pendingCommittedModelId: string | null = null;
 
   const stopAcceptingPublications = (): void => {
     if (stopped) return;
@@ -310,55 +303,6 @@ export function createSessionRuntimeModelsPublisher(params: Readonly<{
     });
   };
 
-  const createRuntimeReadbackFact = (
-    metadata: Metadata,
-    state: SessionModelsState,
-    runtimeCurrentModelId: string,
-  ): SessionActiveModelSelection | null => {
-    const runner = params.runnerProcessIdentity;
-    const agentTargetKey = params.agentTargetKey;
-    if (!runner || !agentTargetKey) return null;
-    const bindingState = readSessionProviderBindingMetadataStateV1(metadata);
-    // Configuring a different Provider does not prove its materialization from
-    // a shared model id. Native observations can still report their actual id.
-    if (providerBindingAwaitingRuntimeConfirmation && bindingState.kind !== 'absent') return null;
-    let providerConnectionId: ProviderBoundModelRef['providerConnectionId'];
-    if (bindingState.kind === 'absent') {
-      providerConnectionId = null;
-    } else if (
-      bindingState.kind === 'valid'
-      && bindingState.binding.model?.id === runtimeCurrentModelId
-    ) {
-      providerConnectionId = bindingState.binding.connectionId;
-    } else {
-      return null;
-    }
-    const fact = createSessionActiveModelSelection({
-      selection: {
-        agentTargetKey,
-        providerConnectionId,
-        modelId: runtimeCurrentModelId,
-      },
-      source: 'runtime_readback',
-      runner,
-      teamCredentialModel: params.readAppliedTeamCredentialModel ? params.readAppliedTeamCredentialModel() : null,
-      connectedAccountSelection: params.readAppliedConnectedAccountSelection?.(),
-    });
-    if (!fact) return null;
-    return readExactSessionActiveModelSelection({
-      metadata: {
-        ...metadata,
-        sessionModelsV1: {
-          ...state,
-          activeSelectionV1: fact,
-        },
-      },
-      agentId: params.agentId,
-      agentTargetKey,
-      currentRunnerProcessIdentity: runner,
-    });
-  };
-
   const publish = (): void => {
     if (publicationSuppressed) {
       publicationRequestedWhileSuppressed = true;
@@ -375,16 +319,6 @@ export function createSessionRuntimeModelsPublisher(params: Readonly<{
       const observedCurrent = observedMetadata?.sessionModelsV1 ?? null;
       const current = stateForAgent(metadata?.sessionModelsV1 ?? null, params.agentId);
       const base = mergeBaseState(canonicalBase, legacyAcpBase);
-      const runtimeCurrentModelId = runtime.currentModelId || null;
-      // Only a new committed selection can replace a local apply. Catalog reloads
-      // and historical turn models cannot retire proof of the local choice.
-      if (pendingCommittedModelId && pendingCommittedModelId === runtimeCurrentModelId
-        && metadata && readSessionProviderBindingMetadataStateV1(metadata).kind === 'absent'
-        && authoritativeSelection?.v === 1 && authoritativeSelection.selection.providerConnectionId === null
-        && authoritativeSelection.selection.modelId !== pendingCommittedModelId) {
-        authoritativeSelection = null;
-      }
-      pendingCommittedModelId = null;
       const merged = mergeState({
         agentId: params.agentId,
         base: runtime.observedAt === 0 ? mergeBaseState(current, base) : base,
@@ -394,25 +328,10 @@ export function createSessionRuntimeModelsPublisher(params: Readonly<{
         authoritativeCurrentModelId:
           authoritativeSelection?.selection.modelId ?? null,
       });
-      const activeSelectionV1 =
-        merged && metadata
-          ? authoritativeSelection
-            ?? (
-              runtimeCurrentModelId
-                ? createRuntimeReadbackFact(
-                    metadata,
-                    merged,
-                    runtimeCurrentModelId,
-                  )
-                : null
-            )
-          : null;
       const desired = merged
         ? {
             ...merged,
-            ...(activeSelectionV1
-              ? { activeSelectionV1 }
-              : { activeSelectionV1: undefined }),
+            activeSelectionV1: authoritativeSelection ?? undefined,
           }
         : null;
       if (!startupTarget && stateFingerprint(observedCurrent) === stateFingerprint(desired)) {
@@ -452,10 +371,6 @@ export function createSessionRuntimeModelsPublisher(params: Readonly<{
   params.session.on('metadata-updated', onMetadataUpdated);
   const unsubscribe = params.source.subscribe((snapshot) => {
     if (stopped) return;
-    if (snapshot.currentModelEvidence === 'provider_selection_committed' && snapshot.currentModelId
-      && (snapshot.currentModelId !== runtime.currentModelId || runtime.currentModelEvidence !== snapshot.currentModelEvidence)) {
-      pendingCommittedModelId = snapshot.currentModelId;
-    }
     const fingerprint = catalogFingerprint(snapshot);
     // The observation time dates the catalog, not each re-observation: a repeated identical
     // catalog keeps its time so an unchanged Turn publishes nothing. Zero (static/current-only
@@ -480,7 +395,6 @@ export function createSessionRuntimeModelsPublisher(params: Readonly<{
           );
         }
         const previousAuthority = authoritativeSelection;
-        const previousBindingConfirmation = providerBindingAwaitingRuntimeConfirmation;
         const ownRunner = params.runnerProcessIdentity;
         if (
           input.activeSelectionV1 && (!ownRunner
@@ -498,16 +412,13 @@ export function createSessionRuntimeModelsPublisher(params: Readonly<{
             'Active model publication requires the current host process witness and exact selection',
           );
         }
-        authoritativeSelection = input.activeSelectionV1?.source === 'runtime_apply'
-          ? input.activeSelectionV1 : null;
-        providerBindingAwaitingRuntimeConfirmation = input.activeSelectionV1 === null;
+        authoritativeSelection = input.activeSelectionV1;
         publicationSuppressed = true;
         publicationRequestedWhileSuppressed = false;
         try {
           await input.publishActive();
         } catch (error) {
           authoritativeSelection = previousAuthority;
-          providerBindingAwaitingRuntimeConfirmation = previousBindingConfirmation;
           throw error;
         } finally {
           publicationSuppressed = false;
@@ -515,9 +426,7 @@ export function createSessionRuntimeModelsPublisher(params: Readonly<{
       });
       ownOperation(operation);
       await operation;
-      const shouldPublish =
-        publicationRequestedWhileSuppressed || authoritativeSelection !== null
-        || providerBindingAwaitingRuntimeConfirmation;
+      const shouldPublish = publicationRequestedWhileSuppressed || authoritativeSelection !== null;
       publicationRequestedWhileSuppressed = false;
       if (shouldPublish) publish();
       await pending;
@@ -545,7 +454,6 @@ export function createSessionRuntimeModelsPublisher(params: Readonly<{
         return;
       }
       authoritativeSelection = null;
-      providerBindingAwaitingRuntimeConfirmation = false;
       publish();
       await pending;
       throwTerminalError();

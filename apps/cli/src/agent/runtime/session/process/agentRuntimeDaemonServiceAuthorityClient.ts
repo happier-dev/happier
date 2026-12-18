@@ -177,22 +177,27 @@ function responseCause(httpStatus: number): ActionFailureCauseV1 {
     httpStatus: httpStatus >= 100 && httpStatus <= 599 ? httpStatus : null };
 }
 
+type DaemonServiceRefusal = Extract<AgentRuntimeDaemonServiceResponseV1, { ok: false }>['error'];
+
+/** A settled daemon refusal's own cause, or its typed code when the daemon sent none. */
+function readDaemonServiceRefusalActionCause(error: DaemonServiceRefusal): ActionFailureCauseV1 {
+  return error.failureCause ?? {
+    phase: 'agent_runtime.daemon_result', errorClass: 'Error', errorCode: readActionErrorCodeV1(error), httpStatus: null,
+  };
+}
+
 /**
  * Project a daemon preparation refusal before the native effect starts. An
  * uncertain daemon request can block preparation without dispatching that effect.
  */
-export function projectDaemonServiceRefusalCause(
-  error: Extract<AgentRuntimeDaemonServiceResponseV1, { ok: false }>['error'],
-) {
+export function projectDaemonServiceRefusalCause(error: DaemonServiceRefusal) {
   if (error.failureCause !== undefined) {
     const code = error.code === NATIVE_AGENT_SESSION_EFFECT_OUTCOME_UNKNOWN_CODE
       ? NATIVE_AGENT_SESSION_EFFECT_AUTHORITY_UNAVAILABLE_CODE
       : error.code;
     return projectSessionRuntimeFailureCause({ code, failureCause: error.failureCause }, 'turn_start');
   }
-  return projectSessionRuntimeFailureCause({ failureCause: {
-    phase: 'agent_runtime.daemon_result', errorClass: 'Error', errorCode: readActionErrorCodeV1(error), httpStatus: null,
-  } }, 'turn_start');
+  return projectSessionRuntimeFailureCause({ failureCause: readDaemonServiceRefusalActionCause(error) }, 'turn_start');
 }
 
 async function didCurrentRunnerAuthorityRotate(
@@ -280,8 +285,10 @@ export function createCurrentRunnerManagedProviderRunServices(
     });
     if (response.ok) return response.result;
     const code = ProviderErrorCodeV1Schema.safeParse(response.error.code);
-    if (code.success) throw createProviderErrorV1(code.data,
-      'runtimeBindingBasis' in operation ? { connectionId: operation.runtimeBindingBasis.connectionId } : {}, response.error);
+    if (code.success) throw createProviderErrorV1(code.data, {
+      ...('runtimeBindingBasis' in operation ? { connectionId: operation.runtimeBindingBasis.connectionId } : {}),
+      failureCause: readDaemonServiceRefusalActionCause(response.error),
+    });
     throw Object.assign(createNativeAgentSessionEffectBoundaryError('authority_unavailable_before_effect'), {
       failureCause: projectDaemonServiceRefusalCause(response.error),
     });
@@ -306,7 +313,8 @@ export function createCurrentRunnerManagedProviderRunServices(
       if (result.ok && result.result.kind === 'provider_managed.binding') return result.result;
       if (!result.ok) {
         const code = ProviderErrorCodeV1Schema.safeParse(result.error.code);
-        if (code.success) throw createProviderErrorV1(code.data, { connectionId: proof.runtimeBindingBasis.connectionId }, result.error);
+        if (code.success) throw createProviderErrorV1(code.data, { connectionId: proof.runtimeBindingBasis.connectionId,
+          failureCause: readDaemonServiceRefusalActionCause(result.error) });
       }
       throw Object.assign(createNativeAgentSessionEffectBoundaryError('authority_unavailable_before_effect'), {
         ...(!result.ok ? { failureCause: projectDaemonServiceRefusalCause(result.error) } : {}),
@@ -360,7 +368,8 @@ export async function openCurrentRunnerTeamCredentialProviderBinding(
         : new Error(providerCode.data);
       throw Object.assign(error, createProviderErrorV1(providerCode.data, {
         connectionId: input.operation.resourceId,
-      }, response.error));
+        failureCause: readDaemonServiceRefusalActionCause(response.error),
+      }));
     }
     if (brokerCode.success) {
       throw new SessionTeamCredentialLaunchUnavailableError(brokerCode.data, 'binding', response.error);
@@ -601,7 +610,8 @@ export async function authorizeCurrentAgentRuntimeDaemonModelTransition(
     if (providerCode.success) {
       throw Object.assign(new Error(providerCode.data), createProviderErrorV1(providerCode.data, {
         connectionId: input.selection.providerConnectionId,
-      }, response.error));
+        failureCause: readDaemonServiceRefusalActionCause(response.error),
+      }));
     }
   }
   throw Object.assign(createNativeAgentSessionEffectBoundaryError('authority_unavailable_before_effect'), {

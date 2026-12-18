@@ -91,7 +91,11 @@ export interface ExecutionRunHostBridgeContract {
   ): readonly ExecutionRunPublicState[] | null;
   getDepthByRunId(runId: string): number | null;
   getDepthByCallId(callId: string, scopeSessionId?: string | null): number | null;
-  readAppliedBackendTarget?(sessionId: string): Promise<ExecutionRunManagerStartParams['backendTarget'] | undefined>;
+  /** The parent's applied Agent, or its typed refusal, for a Run that inherits it. */
+  readAppliedBackendTarget?(sessionId: string): Promise<Readonly<
+    | { status: 'applied'; backendTarget: NonNullable<ExecutionRunManagerStartParams['backendTarget']> }
+    | { status: 'unavailable'; failureCause?: ActionFailureCauseV1 }
+  >>;
   start(params: ExecutionRunIngressStartParams, taskCallerConstraints?: ExecutionRunTaskCallerConstraints): Promise<ExecutionRunStartResult>;
   send(
     runId: string,

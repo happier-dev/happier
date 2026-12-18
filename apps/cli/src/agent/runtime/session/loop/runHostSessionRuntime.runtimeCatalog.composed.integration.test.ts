@@ -119,6 +119,7 @@ import type {
   AgentSessionRealtimeHandle,
   AgentSessionRealtimeLifecycleEvent,
   AgentSessionRuntime,
+  AgentSessionModelsSnapshot,
   AgentSessionRuntimeContext,
   AgentSessionRuntimeEvent,
 } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -3958,6 +3959,95 @@ describe('runHostSessionRuntime', () => {
       await new Promise<void>(resolve => server.close(() => resolve()));
       await rm(home, { recursive: true, force: true });
     }
+  });
+
+  it('confirms an unconfirmed Provider-bound Claude launch for child inheritance when same-binding re-authorization only refreshes model options (34c: delegate start refused as runtime_model_unconfirmed)', async () => {
+    const harness = createHarness();
+    const backendTarget = { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' } as const;
+    const agentTargetKey = buildBackendTargetKeyV2(backendTarget);
+    const effort = (values: readonly string[]) => [{ id: 'reasoning_effort', name: 'Effort', type: 'select' as const,
+      currentValue: values[0]!, options: values.map(value => ({ value, name: value })) }];
+    const launched = lateExternalProviderBindingHandoff({ connectionId: 'pc_gateway', modelId: 'vendor/bound-model', agentTargetKey });
+    const handoff = { ...launched, sessionBindingMetadata: { ...launched.sessionBindingMetadata,
+      model: { ...launched.sessionBindingMetadata.model, modelOptions: effort(['low', 'medium', 'high']) } } };
+    const selection = { agentTargetKey, providerConnectionId: handoff.sessionBindingMetadata.connectionId,
+      modelId: handoff.sessionBindingMetadata.model.id };
+    harness.config.policyAgentId = 'claude';
+    harness.opts.backendTarget = backendTarget;
+    harness.opts.modelSelection = { v: 1, updatedAt: 1, ref: selection };
+    harness.config.providerBindingAdmission = 'runtime';
+    harness.config.createSessionRuntime = () => ({ operations: harness.runtime, nativeRuntime: harness.runtime,
+      admittedProviderBindingHandoff: handoff });
+    // Runner → daemon re-authorization boundary. The daemon re-projects the
+    // live catalog: same connection, basis and fingerprint, one more effort option.
+    const refreshedModel = { ...handoff.sessionBindingMetadata.model, modelOptions: effort(['none', 'low', 'medium', 'high']) };
+    const authorizeProviderTarget = vi.fn<SessionModelTransitionProviderTargetAuthorizer>(async input => ({
+      selection: input.selection, policy: 'live', model: refreshedModel,
+      sessionBindingMetadata: { ...handoff.sessionBindingMetadata, model: refreshedModel },
+      runtimeBindingBasis: handoff.sessionBindingMetadata.runtimeBindingBasis,
+    }));
+    harness.deps.daemonModelTransitionAuthorizer = authorizeProviderTarget;
+    // Like Claude, the runtime reports no model until its first assistant message,
+    // and a model update applies before the next prompt.
+    let modelSnapshot: { currentModelId: string | null; models: Array<{ id: string; name: string }> } = {
+      currentModelId: null, models: [{ id: selection.modelId, name: selection.modelId }] };
+    const modelListeners = new Set<(snapshot: typeof modelSnapshot) => void>();
+    harness.runtime.models = { read: () => modelSnapshot, subscribe: listener => {
+      modelListeners.add(listener); listener(modelSnapshot); return { dispose: () => modelListeners.delete(listener) };
+    } };
+    harness.runtime.updateSessionRuntimeConfig.mockResolvedValue({ status: 'applied', timing: 'before_next_prompt' });
+    harness.runtime.readAppliedTeamCredentialModel = () => null;
+    let controls: SessionRuntimeControls | null = null;
+    harness.session.setSessionRuntimeControls = (next: SessionRuntimeControls | null) => { controls = next; };
+    let confirmed = false;
+    // Admission, authorizer proof binding, coordinator readback, active-fact
+    // publication and the installed child-selection reader stay real.
+    harness.deps.runPermissionModePromptLoopFn = async () => {
+      const readAppliedChildSelection = controls?.readAppliedChildSelection;
+      if (!readAppliedChildSelection) throw new Error('Applied parent reader missing');
+      expect(await readAppliedChildSelection()).toMatchObject({ status: 'unavailable' });
+      await expect(harness.handlers.get(SESSION_RPC_METHODS.SESSION_MODEL_TRANSITION)?.({ v: 1, selection }))
+        .resolves.toMatchObject({ ok: true, status: 'armed', activeSelection: selection });
+      expect(authorizeProviderTarget).toHaveBeenCalled();
+      modelSnapshot = { ...modelSnapshot, currentModelId: selection.modelId };
+      for (const listener of modelListeners) listener(modelSnapshot);
+      await vi.waitFor(async () => expect(await readAppliedChildSelection()).toMatchObject({
+        status: 'applied', backendTarget, modelId: selection.modelId, modelSelection: selection,
+      }));
+      confirmed = true;
+    };
+    const server = createServer((request, response) => {
+      request.resume();
+      response.setHeader('content-type', 'application/json');
+      response.end(JSON.stringify(request.url === CONNECTED_SERVICE_APPLIED_PARENT_SELECTION_PATH
+        ? { status: 'applied', connectedServices: { v: 2, bindingsByServiceId: {} } }
+        : { success: true }));
+    });
+    const home = await mkdtemp(join(tmpdir(), 'provider-launch-readback-'));
+    const envScope = createEnvKeyScope(['HAPPIER_HOME_DIR']);
+    try {
+      await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Daemon boundary did not bind');
+      envScope.patch({ HAPPIER_HOME_DIR: home });
+      reloadConfiguration();
+      // The temporary Home changes the canonical Account cache scope too.
+      const snapshot = getActiveAccountSettingsSnapshot();
+      if (!snapshot) throw new Error('Account fixture snapshot missing');
+      const scopedSnapshot = { ...snapshot, scopeKey: resolveAccountSettingsScopeKey(harness.opts.credentials) };
+      setActiveAccountSettingsSnapshot(scopedSnapshot);
+      harness.opts.accountSettingsContext = { ...scopedSnapshot, whenRefreshed: null };
+      writeDaemonState({ pid: process.pid, httpPort: address.port, startedAt: Date.now(),
+        startedWithCliVersion: 'test', controlToken: 'test-token' });
+      await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
+    } finally {
+      await clearDaemonStateForTestTeardown();
+      envScope.restore();
+      reloadConfiguration();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+      await rm(home, { recursive: true, force: true });
+    }
+    expect(confirmed).toBe(true);
   });
 
   it('cancels an attached parent selection read when its Session retires', async () => {
@@ -11535,7 +11625,8 @@ describe('runHostSessionRuntime', () => {
     expect(publishOwnerRuntimeFacts).toHaveBeenCalled();
   });
 
-  it('hands a protected Session startup model and admitted binding to its daemon', async () => {
+  it.each(['provider_observed', 'request_ack', 'unobserved'] as const)(
+    'hands a protected Session startup model and admitted binding to its daemon (%s)', async (evidence) => {
     const harness = createHarness('protected-startup-model');
     const backendTarget = { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' } as const;
     const agentTargetKey = buildBackendTargetKeyV2(backendTarget);
@@ -11546,25 +11637,56 @@ describe('runHostSessionRuntime', () => {
     harness.opts.backendTarget = backendTarget;
     harness.opts.modelSelection = { v: 1, updatedAt: 1, ref: selection };
     harness.session.canWriteOwnerMetadata.mockReturnValue(false);
-    const snapshot = { currentModelId: selection.modelId, models: [handoff.sessionBindingMetadata.model] };
+    // The protected runner revalidates the materialized Provider binding at the daemon.
+    const authorizeProviderTarget: SessionModelTransitionProviderTargetAuthorizer = async input => {
+      expect(input.selection).toEqual(selection);
+      return {
+        selection: input.selection,
+        policy: 'live',
+        model: handoff.sessionBindingMetadata.model,
+        sessionBindingMetadata: handoff.sessionBindingMetadata,
+        runtimeBindingBasis: handoff.sessionBindingMetadata.runtimeBindingBasis,
+      };
+    };
+    harness.deps.daemonModelTransitionAuthorizer = authorizeProviderTarget;
+    let snapshot: AgentSessionModelsSnapshot = {
+      currentModelId: evidence === 'unobserved' ? null : selection.modelId,
+      ...(evidence === 'unobserved' ? {} : { currentModelEvidence: evidence }),
+      models: [handoff.sessionBindingMetadata.model],
+    };
+    const listeners = new Set<(snapshot: AgentSessionModelsSnapshot) => void>();
     harness.runtime.models = {
       read: () => snapshot,
       subscribe: listener => {
+        listeners.add(listener);
         listener(snapshot);
-        return { dispose() {} };
+        return { dispose: () => { listeners.delete(listener); } };
       },
     };
     const publishOwnerRuntimeFacts = vi.fn<PublishSessionOwnerRuntimeFacts>(async () => {});
     harness.config.createSessionRuntime = () => ({ operations: harness.runtime, nativeRuntime: harness.runtime,
       admittedProviderBindingHandoff: handoff, publishOwnerRuntimeFacts });
 
-    await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
-
-    expect(publishOwnerRuntimeFacts).toHaveBeenCalledWith({ activeModel: {
+    const activeModel = {
       modelId: selection.modelId,
       sessionBindingMetadata: handoff.sessionBindingMetadata,
-      activeSelectionV1: expect.objectContaining({ selection }),
-    } });
+    };
+    const confirmedModel = { ...activeModel, activeSelectionV1: expect.objectContaining({ selection }) };
+    harness.deps.runPermissionModePromptLoopFn = async () => {
+      expect(publishOwnerRuntimeFacts).toHaveBeenCalledWith({
+        activeModel: evidence === 'provider_observed' ? confirmedModel : { ...activeModel, activeSelectionV1: null },
+      });
+      if (evidence !== 'provider_observed') {
+        expect(publishOwnerRuntimeFacts).not.toHaveBeenCalledWith({ activeModel: confirmedModel });
+        snapshot = { ...snapshot, currentModelId: selection.modelId, currentModelEvidence: 'provider_observed' };
+        for (const listener of listeners) listener(snapshot);
+        await vi.waitFor(() => {
+          expect(publishOwnerRuntimeFacts).toHaveBeenCalledWith({ activeModel: confirmedModel });
+        });
+      }
+    };
+
+    await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
   });
 
   it('applies a protected Session model choice after the owner compare-and-set accepts it', async () => {
