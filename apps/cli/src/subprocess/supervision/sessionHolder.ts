@@ -17,6 +17,7 @@ import { SESSION_HOLDER_CHILD_TAG, SESSION_HOLDER_STREAM_PROCESS_TAG } from './s
 import { logger } from '@/ui/logger';
 import { measureSessionLaunchPhase, startSessionLaunchPhase } from '@/session/creation/sessionLaunchTiming';
 import { isOwnerOnlyPath, resolveOwnerOnlySocketRoot } from '@/utils/ipc/ownerOnlyLocalEndpoint';
+import type { ProcessEnvInput } from '@/utils/processEnv/buildScopedProcessEnv';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { safeBashSingleQuote } from '@happier-dev/cli-common/ssh';
@@ -298,8 +299,7 @@ export type SessionHolderTarget = Readonly<{
      * Awaits declared-file publication before launch; throws a typed refusal
      * for anything the launch step did not place there.
      */
-    prepareLaunch?(launch: Readonly<{ command: string; args: readonly string[]; cwd?: string; env?: NodeJS.ProcessEnv;
-        requiredFiles?: readonly string[]; providerEnvironmentKeys?: readonly string[]; signal?: AbortSignal }>): Readonly<{ command: string; args: readonly string[]; cwd?: string; env: Readonly<NodeJS.ProcessEnv> }>
+    prepareLaunch?(launch: Pick<SessionHolderLaunch, 'command' | 'args' | 'cwd' | 'env' | 'requiredFiles' | 'providerEnvironmentKeys' | 'signal'>): Readonly<{ command: string; args: readonly string[]; cwd?: string; env: Readonly<NodeJS.ProcessEnv> }>
         | Promise<Readonly<{ command: string; args: readonly string[]; cwd?: string; env: Readonly<NodeJS.ProcessEnv> }>>;
 }>;
 
@@ -314,7 +314,7 @@ export type SessionHolderLaunch = Readonly<{
     command: string;
     args: readonly string[];
     cwd?: string;
-    env?: NodeJS.ProcessEnv;
+    env?: ProcessEnvInput;
     requiredFiles?: readonly string[];
     /** Exact late Provider overlay names admitted for this native Agent launch. */
     providerEnvironmentKeys?: readonly string[];

@@ -24,7 +24,7 @@ import type { SpawnFailureLimitsReader } from '@/processes/spawnFailure/classify
 import type { OwnerRemainderPort } from '@/daemon/processes/endOwnerRemainder';
 import { parseProcessOwnerTag, PROCESS_OWNER_ENV_KEY, type ProcessOwnerRef } from '@/processes/ownerTag';
 import { observeProcessLaunch } from '@/processes/launchNotification';
-import { adoptSessionHolderChild, resolveSessionProcessHolderLaunch, SessionHolderChild, spawnSessionHolderChild, type AgentSessionHolderLaunch } from '@/subprocess/supervision/sessionHolder';
+import { adoptSessionHolderChild, resolveSessionProcessHolderLaunch, SessionHolderChild, spawnSessionHolderChild, type AgentSessionHolderLaunch, type SessionHolderLaunch } from '@/subprocess/supervision/sessionHolder';
 import { logger } from '@/ui/logger';
 import { PROCESS_TERMINATION_GRACE_MS } from '@/subprocess/supervision/terminationPolicy';
 import type { ProviderRedactionLease } from '@/providers/spawn/redaction';
@@ -135,7 +135,7 @@ type SpawnSupervisedPluginProcessInput = Readonly<{
     command: string;
     args: readonly string[];
     cwd?: string;
-    env?: NodeJS.ProcessEnv;
+    env?: SessionHolderLaunch['env'];
     stdin?: Uint8Array;
     requiredFiles?: readonly string[];
     /** Host-admitted late Provider environment for the placed native Agent. */

@@ -6,13 +6,14 @@ import { REMOTE_SHA256_FILE_FUNCTION, safeBashSingleQuote } from '@happier-dev/c
 import { selectRequiredAgentLaunchFiles } from '@/daemon/agentIsolation/requiredLaunchFiles';
 import { isRelativeMaterialPath } from '@/daemon/agentIsolation/agentLaunchFrame';
 import { writeManagedChannelFile } from '@/machines/managed/channelFileDelivery';
+import type { SessionHolderLaunch } from './sessionHolder';
 import type { SessionTargetLaunch } from './sessionTargetRelay';
 
 /** The target publisher consumes the same selected bytes/argv as Unix native
  * isolation. Its Session directory already owns disposal of delivered files. */
 export async function prepareSessionTargetLaunchFiles(input: Readonly<{
     launch: SessionTargetLaunch | undefined;
-    request: Readonly<{ args: readonly string[]; requiredFiles?: readonly string[]; env?: NodeJS.ProcessEnv; signal?: AbortSignal }>;
+    request: Pick<SessionHolderLaunch, 'args' | 'requiredFiles' | 'env' | 'signal'>;
     exec(command: string): Promise<Readonly<{ status: number }>>;
     openChannel(argv: readonly string[]): Duplex;
 }>): Promise<Readonly<{ args: readonly string[]; environment?: Readonly<Record<string, string>> }>> {
