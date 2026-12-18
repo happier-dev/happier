@@ -1139,6 +1139,8 @@ describe('workflow Session step executor', () => {
     { name: 'reviewed parent covers Agent install before Workflow birth', approvalProfileId: 'builtin:full-trust', review: 'approve', readiness: 'install' },
     { name: 'same selection', approvalProfileId: 'builtin:full-trust', review: 'none' },
     { name: 'omitted selection', approvalProfileId: undefined, review: 'none' },
+    { name: 'No folder Workflow birth uses a managed directory', approvalProfileId: undefined, review: 'none',
+      managedDirectory: true },
     { name: 'one-shot scheduled alternate profile pauses before Session startup', approvalProfileId: 'builtin:full-trust',
       review: 'approve', fromWebhook: true, startCause: 'schedule', freshOnly: true },
     { name: 'one-shot scheduled matching profile starts directly', approvalProfileId: 'builtin:apply-safe',
@@ -1863,6 +1865,7 @@ describe('workflow Session step executor', () => {
           workspace: { directory: '/repo' }, executionTarget: { kind: 'session' } } }),
       });
     })() : create({ creationKey: `workflow:profile:${testCase.name}`,
+      ...('managedDirectory' in testCase ? { directory: { kind: 'managed' as const } } : {}),
       startupAuthorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' },
       origin: { kind: 'direct', ...('newSessionApprovalProfileId' in testCase
         ? { newSessionApprovalProfileId: testCase.newSessionApprovalProfileId }
@@ -1985,6 +1988,10 @@ describe('workflow Session step executor', () => {
     }
     if (replaySource) return;
     expect(launches).toHaveLength('fromWebhook' in testCase ? 2 : 1);
+    if ('managedDirectory' in testCase) {
+      expect(launches[0]).toMatchObject({ directoryKind: 'managed',
+        directory: expect.stringMatching(/[/\\]session-directories[/\\][a-f0-9]{64}$/u) });
+    }
     expect(launches[0]?.approvalProfileId).toBe(approvalProfileId !== undefined ? approvalProfileId
       : 'fromWebhook' in testCase ? 'builtin:external_restricted' : 'builtin:full-trust');
     expect(artifacts.size).toBe('fromWebhook' in testCase ? 2 : review === 'approve' ? 1 : 0);

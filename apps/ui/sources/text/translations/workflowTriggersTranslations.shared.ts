@@ -38,7 +38,6 @@ export const en = {
         listNewSession: 'A new session each time · made when you send',
         addAnother: 'Add another',
         needsMachine: 'Choose a machine to run this automation on.',
-        needsFolder: 'Choose a project folder to run this automation in.',
         needsAgent: 'Choose an agent to create this automation.',
         editorCannotOpen: 'The workflow editor can’t open this draft yet.',
         summaryNew: ({ when }: { when: string }) => `Creates an automation: a new session starts with this prompt ${when}. Nothing starts now.`,

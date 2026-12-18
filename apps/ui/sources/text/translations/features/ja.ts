@@ -22457,7 +22457,6 @@ const ja: WorkflowTriggersCopy = {
         listNewSession: '毎回新しいセッション · 送信時に作成',
         addAnother: 'もう1つ追加',
         needsMachine: 'このオートメーションを実行するマシンを選んでください。',
-        needsFolder: 'このオートメーションを実行するプロジェクトフォルダを選んでください。',
         needsAgent: 'このオートメーションを作成するには、エージェントを選んでください。',
         editorCannotOpen: 'ワークフローエディターではまだこの下書きを開けません。',
         summaryNew: ({ when }: { when: string }) => `オートメーションを作成します：${when}、このプロンプトで新しいセッションが始まります。今は何も始まりません。`,

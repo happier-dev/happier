@@ -22417,7 +22417,6 @@ const zhHant: WorkflowTriggersCopy = {
         listNewSession: '每次一個新工作階段 · 傳送時建立',
         addAnother: '再新增一個',
         needsMachine: '請選擇執行此自動化的機器。',
-        needsFolder: '請選擇執行此自動化的專案資料夾。',
         needsAgent: '請選擇代理以建立此自動化。',
         editorCannotOpen: '工作流程編輯器暫時無法開啟此草稿。',
         summaryNew: ({ when }: { when: string }) => `建立一個自動化：${when}以此提示開始一個新工作階段。現在不會開始任何內容。`,

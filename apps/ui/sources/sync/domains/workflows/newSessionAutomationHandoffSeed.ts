@@ -107,7 +107,6 @@ function withCapturedDocument(
 }
 
 export type NewSessionAutomationPrerequisite = 'agent_required' | 'placement_required';
-export type NewSessionAutomationCreatePrerequisite = NewSessionAutomationPrerequisite | 'folder_required';
 
 /** What the draft still needs before any Workflow surface can take it, in the order the person chooses it. */
 export function readNewSessionAutomationPrerequisite(
@@ -116,14 +115,6 @@ export function readNewSessionAutomationPrerequisite(
     if (!authoring.agentTarget) return 'agent_required';
     if (authoring.executionTarget?.kind !== 'machine') return 'placement_required';
     return null;
-}
-
-/** Create automation also needs a project folder; the editor can open without one and ask there. */
-export function readNewSessionAutomationCreatePrerequisite(
-    authoring: Pick<SessionAuthoringDraft, 'agentTarget' | 'executionTarget' | 'directoryKind'>,
-): NewSessionAutomationCreatePrerequisite | null {
-    return readNewSessionAutomationPrerequisite(authoring)
-        ?? (authoring.directoryKind === 'managed' ? 'folder_required' : null);
 }
 
 export function buildNewSessionAutomationHandoffSeed(params: Readonly<{

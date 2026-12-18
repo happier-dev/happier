@@ -3,7 +3,7 @@ import { useRouter } from 'expo-router';
 
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import type { WorkflowDefinitionCreateResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
-import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
+import { WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1, type WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 
 import type { SessionAuthoringDraft } from '@/components/sessions/authoring/draft/sessionAuthoringDraft';
 import type { resolveAutomationAuthoringAvailability } from '@/components/sessions/new/modules/automationFeatureGate';
@@ -14,7 +14,7 @@ import { DEFAULT_NEW_SESSION_AUTOMATION_DRAFT, type NewSessionAutomationDraft, t
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import {
     buildNewSessionAutomationHandoffSeed,
-    readNewSessionAutomationCreatePrerequisite,
+    readNewSessionAutomationPrerequisite,
     storeNewSessionAutomationHandoffSeed,
     type NewSessionAutomationComposerCapture,
     type NewSessionAutomationHandoffResult,
@@ -107,7 +107,7 @@ export function useNewSessionAutomationCreation(params: Readonly<{
 
     // Read from the same draft Create builds, so the composer says what's missing before the press.
     const composerAutomation = draft.creationMode === 'composer' && draft.triggers.length > 0;
-    const missing = React.useMemo(() => composerAutomation ? readNewSessionAutomationCreatePrerequisite(buildAuthoringDraft(draft)) : null,
+    const missing = React.useMemo(() => composerAutomation ? readNewSessionAutomationPrerequisite(buildAuthoringDraft(draft)) : null,
         [buildAuthoringDraft, composerAutomation, draft]);
     const [created, setCreated] = React.useState<CreatedAutomation | null>(null);
     const [savedWithoutSchedule, setSavedWithoutSchedule] = React.useState<Readonly<{
@@ -134,10 +134,13 @@ export function useNewSessionAutomationCreation(params: Readonly<{
             return;
         }
         const seed = buildSeed(draft, snapshot);
-        if (seed.kind === 'incomplete' || seed.project === null || !isWorkflowProjectTarget(seed.project)) {
+        if (seed.kind === 'incomplete' || seed.project === null) {
             setFailure(t('workflows.triggers.composerSentence.editorCannotOpen'));
             return;
         }
+        // A managed birth chooses its own directory. The Run still needs its Machine routing anchor.
+        const project = isWorkflowProjectTarget(seed.project) ? seed.project
+            : { machineId: seed.project.machineId, directory: WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 };
         const validation = validateWorkflowEditorDraft(seed.draft);
         if (!validation.valid || !validation.normalizedDefinition) {
             setFailure(t('workflows.triggers.composerSentence.writePromptFirst'));
@@ -161,7 +164,7 @@ export function useNewSessionAutomationCreation(params: Readonly<{
                 definition: validation.normalizedDefinition,
                 metadata: { title: seed.name || snapshot.text.trim().split('\n')[0] || t('workflows.page.untitled'),
                     ...(seed.description === null ? {} : { description: seed.description }) },
-                schedule: { project: seed.project, triggers },
+                schedule: { project, triggers },
                 accountLifetime,
                 signal: scopeSignal,
             });
@@ -170,7 +173,7 @@ export function useNewSessionAutomationCreation(params: Readonly<{
             clearAcceptedSnapshot(snapshot);
             setDraft((current) => current.pendingAutomationId === definitionId ? DEFAULT_NEW_SESSION_AUTOMATION_DRAFT : current);
             setSavedWithoutSchedule(null);
-            setCreated({ receipt, lifetime: accountLifetime, project: seed.project, triggers: seed.triggers });
+            setCreated({ receipt, lifetime: accountLifetime, project, triggers: seed.triggers });
         } catch (error) {
             if (accountLifetime.isCurrent() && isComposerCurrent()) {
                 const recovery = error instanceof WorkflowActionError ? error.actionFailure?.workflowScheduleRecovery : undefined;

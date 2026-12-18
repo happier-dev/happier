@@ -4,6 +4,7 @@ import { AutomationActionPhaseV1Schema } from '../automations/automationActionId
 import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
+import { ManagedSessionDirectoryIntentV1Schema } from '../sessions/creation/sessionDirectoryIntentV1.js';
 
 import { StrictJsonValueSchema, type JsonValue } from '../json/strictJsonValue.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
@@ -339,7 +340,11 @@ export const WorkflowConditionSchema = defineStoredReadProjection(createWorkflow
  */
 export const WorkflowConversationSelectionSchema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('shared_run') }),
-  z.strictObject({ kind: z.literal('fresh') }),
+  z.strictObject({
+    kind: z.literal('fresh'),
+    /** Allocated by the target Session owner from this invocation's creation key. */
+    directory: z.optional(ManagedSessionDirectoryIntentV1Schema),
+  }),
   z.strictObject({ kind: z.literal('origin_session') }),
   z.strictObject({ kind: z.literal('input'), name: WorkflowInputNameSchema }),
   z.strictObject({ kind: z.literal('from_step'), producer: WorkflowAuthoredProducerRefSchema }),

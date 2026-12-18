@@ -69,8 +69,10 @@ describe('legacy Automation recipe → shared Workflow draft', () => {
             .toMatchObject({ machineId: 'machine-1', directory: '/repo', sessionPlacement });
     });
     it('retains a managed directory without fabricating a project path', () => {
-        expect(legacyDraft(spawnTarget({ directory: { kind: 'managed' } })).project)
-            .toEqual({ machineId: 'machine-1', directory: { kind: 'managed' } });
+        const projection = legacyDraft(spawnTarget({ directory: { kind: 'managed' } }));
+        expect(projection.project).toEqual({ machineId: 'machine-1', directory: { kind: 'managed' } });
+        expect(validateWorkflowEditorDraft(projection.draft).normalizedDefinition?.defaults.conversation)
+            .toEqual({ kind: 'fresh', directory: { kind: 'managed' } });
     });
     it('adapts a one-shot new-Session recipe into one valid canonical step', () => {
         const projection = legacyDraft(spawnTarget());

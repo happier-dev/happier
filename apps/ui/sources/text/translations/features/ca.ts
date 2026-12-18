@@ -22539,7 +22539,6 @@ const ca: WorkflowTriggersCopy = {
         listNewSession: 'Una sessió nova cada vegada · es crea quan envies',
         addAnother: 'Afegeix-ne una altra',
         needsMachine: 'Tria una màquina on executar aquesta automatització.',
-        needsFolder: 'Tria una carpeta de projecte on executar aquesta automatització.',
         needsAgent: 'Tria un agent per crear aquesta automatització.',
         editorCannotOpen: 'L’editor de fluxos encara no pot obrir aquest esborrany.',
         summaryNew: ({ when }: { when: string }) => `Crea una automatització: una sessió nova comença amb aquest prompt ${when}. Ara no comença res.`,

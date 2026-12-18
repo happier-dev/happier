@@ -130,6 +130,19 @@ it('admits content-free attention routing but refuses a Session content read wit
   expect(await materialize({ definition: draft, context: shared.context, effects })).toMatchObject({ ok: true });
 });
 
+it('admits a managed fresh Session without borrowing the Workflow Run directory', async () => {
+  const defaults = { ...definition.defaults, conversation: { kind: 'fresh', directory: { kind: 'managed' } } };
+  await expect(materialize({ definition: { ...definition, defaults } })).resolves.toMatchObject({
+    ok: true,
+    agentStartLeaves: [{ facts: { directory: { kind: 'managed' } } }],
+    snapshot: { materializedLeaves: [{ selection: { conversation: defaults.conversation } }] },
+  });
+  const detached = { ...definition.blocks[0], execution: { executionTarget: { kind: 'detached_run' } } };
+  await expect(materialize({ definition: { ...definition, defaults, blocks: [detached] } })).resolves.toMatchObject({
+    ok: false, error: { code: 'target_unavailable', blockId: detached.id },
+  });
+});
+
 it('refuses an effective detached step in a managed in-place Session Run', async () => {
   const mixedDefinition = { ...definition, blocks: [...definition.blocks,
     { ...definition.blocks[0], id: 'background', execution: { executionTarget: { kind: 'detached_run' } } }] };

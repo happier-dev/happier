@@ -254,8 +254,11 @@ export const WORKFLOW_DETACHED_RUN_UNSUPPORTED_SELECTION_FIELD_IDS = Object.free
 ] as const satisfies readonly (keyof WorkflowStepExecutionSelection)[]);
 
 /** Whether a resolved leaf selection carries a choice its execution target cannot honour. */
-export function findWorkflowUnsupportedSelectionFieldV1(selection: Readonly<Record<string, unknown>>,
+export function findWorkflowUnsupportedSelectionFieldV1(selection: Readonly<WorkflowStepExecutionSelection>,
   executionTarget: WorkflowLeafExecutionTargetV1): keyof WorkflowStepExecutionSelection | null {
+  const managedDirectory = selection.conversation?.kind === 'fresh' && selection.conversation.directory !== undefined;
+  if (managedDirectory && executionTarget.kind === 'detached_run') return 'conversation';
+  if (managedDirectory && selection.workspace?.kind === 'new_worktree') return 'workspace';
   if (executionTarget.kind !== 'detached_run') return null;
   return WORKFLOW_DETACHED_RUN_UNSUPPORTED_SELECTION_FIELD_IDS.find(field => selection[field] !== undefined) ?? null;
 }

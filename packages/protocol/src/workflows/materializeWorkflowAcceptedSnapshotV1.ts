@@ -260,7 +260,9 @@ function agentLeaf(snapshot: Pick<WorkflowAcceptedSnapshotV1, 'machineId' | 'wor
       : { kind: 'background_run', intent: leaf.role?.runsAs.kind === 'background_run' ? leaf.role.runsAs.intent : 'delegate' },
     workspaceWrites: leaf.role?.workspaceWrites ?? 'allow',
     facts: {
-      machineId: snapshot.machineId, directory: snapshot.workspaceTarget.project.directory,
+      machineId: snapshot.machineId,
+      directory: (selection.conversation?.kind === 'fresh' ? selection.conversation.directory : undefined)
+        ?? snapshot.workspaceTarget.project.directory,
       agentTarget: selection.agentTarget!, ...(modelSelection !== undefined ? { modelSelection } : {}),
       permissionMode: parseAgentPermissionIntentV1Alias(selection.permissionMode ?? 'default') ?? { kind: 'unresolved' },
       ...(selection.acpSessionModeId === undefined ? {} : { agentModeId: selection.acpSessionModeId }),

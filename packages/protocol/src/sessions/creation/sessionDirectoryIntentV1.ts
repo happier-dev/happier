@@ -7,10 +7,13 @@ export const SessionDirectoryPathIntentV1Schema = lazyZodSchema(() => z.string()
   z.minLength(1),
 ));
 
+export const ManagedSessionDirectoryIntentV1Schema = lazyZodSchema(() => z.strictObject({ kind: z.literal('managed') }));
+export type ManagedSessionDirectoryIntentV1 = z.infer<typeof ManagedSessionDirectoryIntentV1Schema>;
+
 /** Execution placement intent; only the target daemon resolves managed paths. */
 export const SessionDirectoryIntentV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('path'), path: SessionDirectoryPathIntentV1Schema }),
-  z.strictObject({ kind: z.literal('managed') }),
+  ManagedSessionDirectoryIntentV1Schema,
 ]));
 export type SessionDirectoryIntentV1 = z.infer<typeof SessionDirectoryIntentV1Schema>;
 

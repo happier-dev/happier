@@ -20,6 +20,7 @@ import { cancelSessionInput } from '@/session/services/cancelSessionInput';
 import { resolveSessionCreationAgentTarget } from '@/session/creation/resolveSessionCreationAgentTarget';
 import type { CreateSpawnedSessionParams } from '@/session/services/createSpawnedSession';
 import { buildSessionCreationCorrespondence } from '@/session/shared/sessionCreationCorrespondence';
+import type { ManagedSessionDirectoryIntentV1, SessionDirectoryIntentV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1';
 import { createSessionCreationSpawnNonce } from '@/session/shared/spawnNonce';
 import {
   createWorkflowStepAccountSettingsScope,
@@ -154,8 +155,12 @@ export type WorkflowSessionConversation = Readonly<{
   workDepth?: number;
 }>;
 
+/** A fresh managed birth reports its Session id without presenting the Run's directory as its own. */
+type MaterializedWorkflowSessionConversation = Omit<WorkflowSessionConversation, 'directory'> & Readonly<{ directory?: string }>;
+
 export type CreateFreshWorkflowSessionConversation = (params: Readonly<{
   selection: Omit<WorkflowStepExecutionSelection, 'conversation' | 'workspace'>;
+  directory?: ManagedSessionDirectoryIntentV1;
   launch?: SessionSpawnNewSelectionV2;
   workspace: WorkflowWorkspaceDescriptorV1;
   creationKey: string;
@@ -173,7 +178,7 @@ export type CreateFreshWorkflowSessionConversation = (params: Readonly<{
   /** Explicit empty tool list enforced for tool-free decisionMode steps. */
   tools?: readonly [];
   signal?: AbortSignal;
-}> & Pick<Parameters<WorkflowStepExecutor>[0], 'source' | 'automationCause' | 'workflowApprovalProfileSource'>) => Promise<WorkflowSessionConversation>;
+}> & Pick<Parameters<WorkflowStepExecutor>[0], 'source' | 'automationCause' | 'workflowApprovalProfileSource'>) => Promise<MaterializedWorkflowSessionConversation>;
 
 /** Installed original Session startup custody, never an alternate creator. */
 export type WorkflowSessionStartup = (input: Readonly<{
@@ -225,7 +230,7 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
   /** The Run's canonical Action policy and approval/replay owner. */
   action?: WorkflowActionExecutor;
 }>): CreateFreshWorkflowSessionConversation {
-  return async ({ selection: authoredSelection, launch, workspace, creationKey, initialTitle, frozenRole, observationOnly, retainedStartupOperation, retainedStartupOperationSnapshot, startupAuthorization, origin: acceptedOrigin, source, automationCause, workflowApprovalProfileSource, retainedInvitationApproval, onInvitationApproval, onStartupObservation, tools, signal }) => {
+  return async ({ selection: authoredSelection, directory: managedDirectory, launch, workspace, creationKey, initialTitle, frozenRole, observationOnly, retainedStartupOperation, retainedStartupOperationSnapshot, startupAuthorization, origin: acceptedOrigin, source, automationCause, workflowApprovalProfileSource, retainedInvitationApproval, onInvitationApproval, onStartupObservation, tools, signal }) => {
     signal?.throwIfAborted();
     if (workspace.machineId !== deps.machineId) {
       throw new WorkflowSessionCompositionError('target_unavailable');
@@ -497,6 +502,7 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
         ? resolveInheritedApprovalProfileIdV1(startupApprovalProfileId, acceptedOrigin?.actionPolicy?.approvalProfileId)
         : undefined;
     signal?.throwIfAborted();
+    const directory: SessionDirectoryIntentV1 = managedDirectory ?? { kind: 'path', path: workspace.directory };
     const request: CreateSpawnedSessionParams = {
       credentials: deps.credentials,
       serverId: deps.serverId,
@@ -577,7 +583,7 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
     } : null);
     const correspondence = buildSessionCreationCorrespondence({
       identity: { sessionCreationTag: deriveWorkflowSessionCreationTag(deps.serverId, deps.originRunId, creationKey) },
-      recipe: { execution: { machineId: deps.machineId, directory: { kind: 'path', path: workspace.directory } },
+      recipe: { execution: { machineId: deps.machineId, directory },
         organization: request.organizationPlacement ?? { folderId: null, tagIds: [] }, agentTarget: selection.agentTarget!,
         modelSelection: request.modelSelection ?? null, profileId: request.profileId ?? null,
         ...(request.approvalProfileId === undefined ? {} : { approvalProfileId: request.approvalProfileId }),
@@ -611,7 +617,7 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
         ...(request.unlistedTools !== undefined ? { unlistedTools: request.unlistedTools } : {}),
         ...(selection.projectContext ? { projectContext: selection.projectContext } : {}),
         executionTarget: { serverId: deps.serverId, machineId: deps.machineId },
-        directory: { kind: 'path', path: workspace.directory }, creationKey, agentTarget: selection.agentTarget,
+        directory, creationKey, agentTarget: selection.agentTarget,
         ...(approvalProfileId === undefined ? {} : { approvalProfileId }),
         ...(request.agentModeId ? { agentModeId: request.agentModeId } : {}),
         ...(configuration ? { configuration } : {}),
@@ -636,8 +642,8 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
       ));
     signal?.throwIfAborted();
     await confirmDiscussionBinding(created.sessionId);
-    return { sessionId: created.sessionId, machineId: deps.machineId, directory: workspace.directory,
-      origin, workDepth: deps.workDepth + 1 };
+    return { sessionId: created.sessionId, machineId: deps.machineId,
+      ...(directory.kind === 'path' ? { directory: directory.path } : {}), origin, workDepth: deps.workDepth + 1 };
   };
 }
 
@@ -1160,7 +1166,7 @@ export type ProductionWorkflowConversationOwner = Readonly<{
   materialize: (
     prepared: PreparedWorkflowSessionConversation,
     params: Parameters<WorkflowStepExecutor>[0],
-  ) => Promise<WorkflowSessionConversation>;
+  ) => Promise<MaterializedWorkflowSessionConversation>;
 }>;
 
 export function isPreparedWorkflowSessionConversation(
@@ -1394,12 +1400,14 @@ export function createProductionWorkflowConversationOwner(deps: Readonly<{
       };
     },
     materialize: async (prepared, params) => {
+      const { conversation: authoredConversation, workspace: _workspace, ...authoredSelection } = params.execution;
+      const directory = authoredConversation?.kind === 'fresh' ? authoredConversation.directory : undefined;
       if (prepared.existing) {
         if (prepared.existing.machineId !== params.workspace.machineId) {
           throw workflowConversationUnavailable('machine_mismatch', { kind: 'string', ids: [prepared.existing.machineId] },
             { kind: 'string', ids: [params.workspace.machineId] }, 'conversation_workspace_mismatch');
         }
-        if (!canonicalAbsolutePathsEqual(prepared.existing.directory, params.workspace.directory)) {
+        if (!directory && !canonicalAbsolutePathsEqual(prepared.existing.directory, params.workspace.directory)) {
           throw workflowConversationUnavailable('workspace_mismatch', { kind: 'object' }, { kind: 'object' }, 'conversation_workspace_mismatch');
         }
         if (params.step.inputMode === 'none' || (!params.observationOnly && (
@@ -1472,7 +1480,6 @@ export function createProductionWorkflowConversationOwner(deps: Readonly<{
       }
       params.signal?.throwIfAborted();
       if (!params.execution.agentTarget) throw new WorkflowSessionCompositionError('target_unavailable');
-      const { conversation: _conversation, workspace: _workspace, ...authoredSelection } = params.execution;
       const toolFree = params.tools !== undefined || params.step.decisionMode !== undefined;
       const selection = toolFree
         ? { ...authoredSelection, allowedTools: [...(params.tools ?? [])], unlistedTools: 'deny' as const }
@@ -1484,6 +1491,7 @@ export function createProductionWorkflowConversationOwner(deps: Readonly<{
       });
       const conversation = await deps.createFreshConversation({
         selection,
+        ...(directory ? { directory } : {}),
         ...(toolFree ? { tools: params.tools ?? ([] as const) } : {}),
         ...(params.participant?.kind === 'model' ? { launch: params.participant.launch } : {}),
         ...(frozenRole ? { frozenRole } : {}),
@@ -1522,7 +1530,7 @@ export function createProductionWorkflowConversationOwner(deps: Readonly<{
       });
       params.signal?.throwIfAborted();
       if (conversation.machineId !== deps.machineId
-        || !canonicalAbsolutePathsEqual(conversation.directory, params.workspace.directory)) {
+        || (!directory && (!conversation.directory || !canonicalAbsolutePathsEqual(conversation.directory, params.workspace.directory)))) {
         throw conversation.machineId !== deps.machineId
           ? workflowConversationUnavailable('machine_mismatch', { kind: 'string', ids: [deps.machineId] }, { kind: 'string', ids: [conversation.machineId] })
           : workflowConversationUnavailable('workspace_mismatch', { kind: 'object' }, { kind: 'object' });

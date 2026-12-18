@@ -43,7 +43,10 @@ function oneShotExecutionSelection(
     if (target.kind === 'existingSession') {
         return machineId === null ? {} : { conversation: { kind: 'existing_session', sessionId: target.sessionId, machineId } };
     }
-    return { ...buildWorkflowSelectionFromServerStartSpawnDraftV1(target.spawn), conversation: { kind: 'fresh' } };
+    return {
+        ...buildWorkflowSelectionFromServerStartSpawnDraftV1(target.spawn),
+        conversation: { kind: 'fresh', ...(target.spawn.directory.kind === 'managed' ? { directory: target.spawn.directory } : {}) },
+    };
 }
 
 /** Opens a current one-shot recipe as the canonical one-step Workflow draft. */

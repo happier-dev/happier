@@ -22397,7 +22397,6 @@ const zhHans: WorkflowTriggersCopy = {
         listNewSession: '每次一个新会话 · 发送时创建',
         addAnother: '再添加一个',
         needsMachine: '请选择运行此自动化的机器。',
-        needsFolder: '请选择运行此自动化的项目文件夹。',
         needsAgent: '请选择代理以创建此自动化。',
         editorCannotOpen: '工作流编辑器暂时无法打开此草稿。',
         summaryNew: ({ when }: { when: string }) => `创建一个自动化：${when}以此提示开始一个新会话。现在不会开始任何内容。`,

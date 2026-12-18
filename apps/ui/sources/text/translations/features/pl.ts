@@ -22549,7 +22549,6 @@ const pl: WorkflowTriggersCopy = {
         listNewSession: 'Za każdym razem nowa sesja · tworzona po wysłaniu',
         addAnother: 'Dodaj kolejną',
         needsMachine: 'Wybierz maszynę, na której ma działać ta automatyzacja.',
-        needsFolder: 'Wybierz folder projektu, w którym ma działać ta automatyzacja.',
         needsAgent: 'Wybierz agenta, aby utworzyć tę automatyzację.',
         editorCannotOpen: 'Edytor przepływów nie może jeszcze otworzyć tego szkicu.',
         summaryNew: ({ when }: { when: string }) => `Tworzy automatyzację: nowa sesja zaczyna się od tego promptu ${when}. Teraz nic się nie uruchamia.`,

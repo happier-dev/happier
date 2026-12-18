@@ -718,7 +718,8 @@ export async function runObservedWorkflowSessionStartup(
       const admission = new Promise<void>((resolve, reject) => { retained = resolve; refused = reject; });
       let rejoinedRetention: Promise<void> | undefined;
       launch = host.observeExecution({ actionId: 'session.spawn_new',
-        input: { creationKey: input.creationKey, directory: { kind: 'path', path: input.request.directory },
+        input: { creationKey: input.creationKey,
+          directory: input.actionAdmission?.input.directory ?? { kind: 'path', path: input.request.directory },
           executionTarget: { serverId: host.serverId, machineId: host.machineId },
           agentTarget: input.request.agentTarget, observeSessionCommit: true },
         actionRequestId: input.creationKey, rpcContext: { ...host.rpcContext, signal: observation.signal },

@@ -7,7 +7,7 @@ import { IconButton } from '@/components/ui/buttons/IconButton';
 import { RoundButton, RoundButtonSizeScope } from '@/components/ui/buttons/RoundButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
-import type { NewSessionAutomationCreatePrerequisite } from '@/sync/domains/workflows/newSessionAutomationHandoffSeed';
+import type { NewSessionAutomationPrerequisite } from '@/sync/domains/workflows/newSessionAutomationHandoffSeed';
 import { t } from '@/text';
 
 export type NewSessionAutomationStatus =
@@ -15,7 +15,7 @@ export type NewSessionAutomationStatus =
     | Readonly<{ kind: 'created'; when: string }>
     | Readonly<{ kind: 'failed'; message: string; savedDefinition?: boolean }>
     /** Create automation can't start yet: names the missing choice before the press. */
-    | Readonly<{ kind: 'needs'; missing: NewSessionAutomationCreatePrerequisite }>
+    | Readonly<{ kind: 'needs'; missing: NewSessionAutomationPrerequisite }>
     | Readonly<{ kind: 'offline' }>;
 
 export type NewSessionAutomationStatusLineProps = Readonly<{
@@ -26,7 +26,7 @@ export type NewSessionAutomationStatusLineProps = Readonly<{
     runNowRejoin?: boolean;
     onRetry?: () => void;
     /** Opens the composer's own picker for the missing choice. */
-    onChoosePlacement?: (picker: 'machine' | 'folder') => void;
+    onChoosePlacement?: (picker: 'machine') => void;
     onDismiss?: () => void;
 }>;
 
@@ -40,13 +40,11 @@ export const NewSessionAutomationStatusLine = React.memo(function NewSessionAuto
     const failed = status.kind === 'failed';
     const openLabel = status.kind === 'created' ? 'workflows.triggers.composerSentence.open'
         : failed && status.savedDefinition ? 'workflows.triggers.composerSentence.openToEditAndArm' : null;
-    const placementPicker = status.kind !== 'needs' || status.missing === 'agent_required' ? null
-        : status.missing === 'folder_required' ? 'folder' : 'machine';
+    const needsMachine = status.kind === 'needs' && status.missing === 'placement_required';
     const text = status.kind === 'created' ? t('workflows.triggers.composerSentence.created', { when: status.when })
         : status.kind === 'failed' ? status.message
             : status.kind === 'needs' ? t(status.missing === 'agent_required' ? 'workflows.triggers.composerSentence.needsAgent'
-                : status.missing === 'folder_required' ? 'workflows.triggers.composerSentence.needsFolder'
-                    : 'workflows.triggers.composerSentence.needsMachine')
+                : 'workflows.triggers.composerSentence.needsMachine')
                 : t('workflows.triggers.composerSentence.offline');
     const glyph = status.kind === 'created' ? 'check' : failed ? 'warning-circle' : status.kind === 'needs' ? 'info' : 'cloud-slash';
     return <ComposerAuxiliaryFrame>
@@ -62,10 +60,9 @@ export const NewSessionAutomationStatusLine = React.memo(function NewSessionAuto
                     loading={props.runNowPending === true} onPress={props.onRunNow} /> : null}
                 {failed && props.onRetry ? <RoundButton size="small" display="secondary" testID="new-session-automation-retry"
                     title={t('workflows.triggers.composerSentence.tryAgain')} onPress={props.onRetry} /> : null}
-                {placementPicker && props.onChoosePlacement ? <RoundButton size="small" display="secondary"
-                    testID={`new-session-automation-choose-${placementPicker}`}
-                    title={t(placementPicker === 'machine' ? 'agentInput.runOn' : 'newSession.folder.addFolder')}
-                    onPress={() => props.onChoosePlacement?.(placementPicker)} /> : null}
+                {needsMachine && props.onChoosePlacement ? <RoundButton size="small" display="secondary"
+                    testID="new-session-automation-choose-machine" title={t('agentInput.runOn')}
+                    onPress={() => props.onChoosePlacement?.('machine')} /> : null}
                 {status.kind === 'created' && props.onDismiss ? <IconButton testID="new-session-automation-dismiss" iconName="x"
                     variant="plain" accessibilityLabel={t('common.close')} onPress={props.onDismiss} /> : null}
             </View>

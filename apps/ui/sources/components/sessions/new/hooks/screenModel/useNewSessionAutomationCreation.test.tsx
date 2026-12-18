@@ -48,7 +48,6 @@ describe('New session automation creation', () => {
 
     it.each([
         ['a machine', { executionTarget: null }, 'placement_required'],
-        ['a project folder', { executionTarget: machine, directoryKind: 'managed' as const }, 'folder_required'],
     ] as const)('names a draft without %s before Create and never reports it as a failure', async (_name, choice, missing) => {
         const hook = await renderCreation(authoring(choice));
         expect(hook.getCurrent().automationSubmit?.disabled).toBe(true);
@@ -58,8 +57,8 @@ describe('New session automation creation', () => {
         await hook.unmount();
     });
 
-    it('lets a complete draft create', async () => {
-        const hook = await renderCreation(authoring({ executionTarget: machine }));
+    it.each(['path', 'managed'] as const)('lets a complete %s draft create', async directoryKind => {
+        const hook = await renderCreation(authoring({ executionTarget: machine, directoryKind }));
         expect(hook.getCurrent().automationSubmit?.disabled).toBe(false);
         expect(hook.getCurrent().status).toBeNull();
         await hook.unmount();

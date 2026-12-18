@@ -22,15 +22,14 @@ describe('New session automation status', () => {
         await screen.unmount();
     });
 
-    it.each([['placement_required', 'machine'], ['folder_required', 'folder']] as const)(
-        'offers the missing choice before Create when %s', async (missing, picker) => {
-            const choose = vi.fn();
-            const screen = await renderScreen(<NewSessionAutomationStatusLine status={{ kind: 'needs', missing }}
-                onRetry={vi.fn()} onChoosePlacement={choose} />);
-            expect(screen.findByTestId('new-session-automation-status')!.props.accessibilityRole).not.toBe('alert');
-            expect(screen.findByTestId('new-session-automation-retry')).toBeNull();
-            await screen.pressByTestIdAsync(`new-session-automation-choose-${picker}`);
-            expect(choose).toHaveBeenCalledWith(picker);
-            await screen.unmount();
-        });
+    it('offers the Machine picker before Create when there is no Machine', async () => {
+        const choose = vi.fn();
+        const screen = await renderScreen(<NewSessionAutomationStatusLine status={{ kind: 'needs', missing: 'placement_required' }}
+            onRetry={vi.fn()} onChoosePlacement={choose} />);
+        expect(screen.findByTestId('new-session-automation-status')!.props.accessibilityRole).not.toBe('alert');
+        expect(screen.findByTestId('new-session-automation-retry')).toBeNull();
+        await screen.pressByTestIdAsync('new-session-automation-choose-machine');
+        expect(choose).toHaveBeenCalledWith('machine');
+        await screen.unmount();
+    });
 });

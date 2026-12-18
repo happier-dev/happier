@@ -22521,7 +22521,6 @@ const it: WorkflowTriggersCopy = {
         listNewSession: 'Una nuova sessione ogni volta · creata all’invio',
         addAnother: 'Aggiungi un’altra',
         needsMachine: 'Scegli una macchina su cui eseguire questa automazione.',
-        needsFolder: 'Scegli una cartella di progetto in cui eseguire questa automazione.',
         needsAgent: 'Scegli un agente per creare questa automazione.',
         editorCannotOpen: 'L’editor dei workflow non può ancora aprire questa bozza.',
         summaryNew: ({ when }: { when: string }) => `Crea un’automazione: una nuova sessione inizia con questo prompt ${when}. Ora non parte nulla.`,

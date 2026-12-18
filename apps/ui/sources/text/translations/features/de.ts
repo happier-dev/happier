@@ -22023,7 +22023,6 @@ const de: WorkflowTriggersCopy = {
         listNewSession: 'Jedes Mal eine neue Sitzung · erstellt beim Senden',
         addAnother: 'Weitere hinzufügen',
         needsMachine: 'Wähle eine Maschine, auf der diese Automatisierung läuft.',
-        needsFolder: 'Wähle einen Projektordner, in dem diese Automatisierung läuft.',
         needsAgent: 'Wähle einen Agent, um diese Automatisierung zu erstellen.',
         editorCannotOpen: 'Der Workflow-Editor kann diesen Entwurf noch nicht öffnen.',
         summaryNew: ({ when }: { when: string }) => `Erstellt eine Automatisierung: Eine neue Sitzung startet mit diesem Prompt ${when}. Jetzt startet nichts.`,
