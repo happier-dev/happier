@@ -1025,8 +1025,8 @@ function hostedReceiptSelection() {
 
 export async function readHostedProviderPendingPage(afterId: string, take: number, dueAtOrBefore: number) {
     const { sql, col, scope, due, target } = hostedReceiptSelection();
-    return await db.$queryRaw<{ id: string; environmentId: string; target: string | null }[]>(sql.sql`
-        SELECT ${col('id')}, ${col('environmentId')}, ${target} AS ${col('target')} ${scope}
+    return await db.$queryRaw<{ id: string; environmentId: string; startedAt: Date | null; target: string | null }[]>(sql.sql`
+        SELECT ${col('id')}, ${col('environmentId')}, ${col('startedAt')}, ${target} AS ${col('target')} ${scope}
         AND ${col('cancelRequestedAt')} IS NULL AND ${due} <= ${dueAtOrBefore} AND ${col('id')} > ${afterId}
         ORDER BY ${col('id')} LIMIT ${take}`);
 }

@@ -2032,6 +2032,12 @@ together. No released 0.2 format, database schema, timer or retry is added.
 Cadence evidence: [Vercel client polling delay](https://github.com/vercel/vercel/blob/main/packages/client/src/utils/get-polling-delay.ts)
 and [Wrangler Pages deployment status wait](https://github.com/cloudflare/workers-sdk/blob/main/packages/wrangler/src/pages/deploy.ts).
 
+The Home worker schedules the first pending observation using the admitted
+provider target, including Broker-backed deployments. Hosted Vercel follows the
+Vercel client's elapsed-time intervals of 1, 5, 15 and 30 seconds, using the
+receipt's start time and boundaries at 15 seconds, 1 minute and 5 minutes.
+The saved daemon period continues to control its observation-only trigger.
+
 The host platform adapter enriches generic committed receipt observations from
 the retained receipt details, provider identity and current Environment
 classification. It commits the failed/succeeded observation to the existing C1

@@ -16,6 +16,7 @@ import { startDeploymentWorker } from '@/app/workers/deploymentWorker';
 import { publishHomeWorkerWake } from '@/app/workers/homeWorkerWake';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
+import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 
 const activeCheckCounter = vi.hoisted(() => ({ count: 0 }));
@@ -68,7 +69,12 @@ describe('deploymentWorker concurrent Environments and keyed wake coalescing', (
         });
     });
 
-    afterEach(() => {
+    afterEach(async () => {
+        // The worker scans the whole fixture database, including receipts from earlier cases.
+        await db.deployment.updateMany({
+            where: { state: { in: ['queued', 'running'] } },
+            data: { state: 'cancelled', settledAt: new Date() },
+        });
         vi.restoreAllMocks();
         vi.unstubAllEnvs();
         vi.unstubAllGlobals();
@@ -424,6 +430,44 @@ describe('deploymentWorker concurrent Environments and keyed wake coalescing', (
         });
     });
 
+    it('makes two Vercel observations across a 15-second window after a minute pending', async () => {
+        await withHostedEnvironments(async ({ createHostedEnv }) => {
+            const env = await createHostedEnv('vercel-pending-cadence');
+            const startedAt = Date.now();
+            let now = startedAt;
+            vi.spyOn(Date, 'now').mockImplementation(() => now);
+            const observedAt: number[] = [];
+            vi.stubGlobal('fetch', vi.fn<typeof fetch>(async url => {
+                if (String(url) === `${privateOrigin}${DEPLOYMENT_BROKER_PRIVATE_OBSERVE_HTTP_PATH_V1}`) {
+                    observedAt.push(now - startedAt);
+                } else {
+                    expect(String(url)).toBe(`${privateOrigin}${DEPLOYMENT_BROKER_PRIVATE_EFFECT_HTTP_PATH_V1}`);
+                }
+                return Response.json({ ok: true, environmentId: env.environmentId, result: {
+                    v: 1, state: 'running', providerDeploymentId: 'dpl_vercel_pending', observedAtMs: now,
+                } });
+            }));
+
+            const worker = startDeploymentWorker();
+            try {
+                const deploymentId = await env.deploy();
+                await worker.settled();
+                await expect(db.deployment.findUniqueOrThrow({ where: { id: deploymentId } })).resolves.toMatchObject({
+                    state: 'running', acceptedHostedOperation: { pendingAtProvider: {
+                        providerDeploymentId: 'dpl_vercel_pending', nextObservationAtMs: startedAt + 1_000,
+                    } },
+                });
+
+                for (const elapsed of [75_000, 76_000, 89_999, 90_000]) {
+                    now = startedAt + elapsed;
+                    publishHomeWorkerWake('deployment');
+                    await worker.settled();
+                }
+                expect(observedAt).toEqual([75_000, 90_000]);
+            } finally { await worker.stop(); }
+        });
+    });
+
     it('coalesces 20 unrelated wakes during a blocked provider call without causing 20 active execution reads', async () => {
         await withHostedEnvironments(async ({ accountId, createHostedEnv }) => {
             const envA = await createHostedEnv('env-wakes');
@@ -644,6 +688,69 @@ describe('deploymentWorker concurrent Environments and keyed wake coalescing', (
                     .resolves.toMatchObject({ state: 'succeeded' });
             } finally {
                 releaseObserveA.resolve();
+                await worker.stop();
+            }
+        });
+    });
+
+    it.each([
+        { name: 'leaves an armed deadline alone', enqueue: false, concurrency: 2 },
+        { name: 'drains queued work as capacity returns', enqueue: true, concurrency: 1 },
+    ])('after a still-pending observation $name', async ({ enqueue, concurrency }) => {
+        await withHostedEnvironments(async ({ createHostedEnv }) => {
+            const env = await createHostedEnv('pending-observation-idle-drain');
+            const following = enqueue ? await createHostedEnv('pending-observation-following-deploy') : undefined;
+            let now = Date.now();
+            vi.spyOn(Date, 'now').mockImplementation(() => now);
+            const observeStarted = deferred();
+            const releaseObserve = deferred();
+            vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (url, init) => {
+                let environmentId = env.environmentId;
+                if (String(url) === `${privateOrigin}${DEPLOYMENT_BROKER_PRIVATE_OBSERVE_HTTP_PATH_V1}`) {
+                    observeStarted.resolve();
+                    await releaseObserve.promise;
+                } else {
+                    const { request } = JSON.parse(String(init?.body)) as { request: { environmentId: string } };
+                    environmentId = request.environmentId;
+                }
+                return Response.json({ ok: true, environmentId, result: {
+                    v: 1, state: environmentId === env.environmentId ? 'running' : 'succeeded',
+                    providerDeploymentId: `dpl_${environmentId}`, observedAtMs: now,
+                } });
+            }));
+
+            const worker = startDeploymentWorker({ concurrency });
+            try {
+                const deploymentId = await env.deploy();
+                await worker.settled();
+                const queued = await db.deployment.findUniqueOrThrow({ where: { id: deploymentId } });
+                const pending = readHostedDeploymentReceipt(queued.acceptedHostedOperation)?.pendingAtProvider;
+                if (!pending) throw new Error('Pending deployments must retain the next observation');
+                now = pending.nextObservationAtMs;
+                publishHomeWorkerWake('deployment');
+                await withTimeout(observeStarted.promise, 4_000, 'pending provider observation start');
+                const nextDeploymentId = await following?.deploy();
+                if (nextDeploymentId) {
+                    await expect(db.deployment.findUniqueOrThrow({ where: { id: nextDeploymentId } })).resolves.toMatchObject({ state: 'queued' });
+                }
+
+                let queueReads = 0;
+                const stop = observeSqliteRequests({ before: request => {
+                    if (request.model === 'Deployment' && request.action === 'findFirst'
+                        && (request.args as { where?: { state?: string } }).where?.state === 'queued') queueReads++;
+                } });
+                try {
+                    releaseObserve.resolve();
+                    await worker.settled();
+                } finally { stop(); }
+                if (nextDeploymentId) {
+                    await expect(db.deployment.findUniqueOrThrow({ where: { id: nextDeploymentId } })).resolves.toMatchObject({ state: 'succeeded' });
+                } else {
+                    expect(queueReads).toBe(0);
+                }
+                await expect(db.deployment.findUniqueOrThrow({ where: { id: deploymentId } })).resolves.toMatchObject({ state: 'running' });
+            } finally {
+                releaseObserve.resolve();
                 await worker.stop();
             }
         });

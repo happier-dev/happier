@@ -12,7 +12,7 @@ const targets = {
             run: module.runVercelHostedDeployment,
             readOptions: module.readVercelHostedTargetOptions,
             supportsRole: module.vercelHostedDeploymentSupportsRole,
-            statusIntervalMs: module.vercelDeploymentStatusIntervalMs,
+            readStatusIntervalMs: module.readVercelDeploymentStatusIntervalMs,
         })),
     },
     'happier.deploy.railway/railway': {
@@ -22,7 +22,7 @@ const targets = {
             run: module.runRailwayHostedDeployment,
             readOptions: module.readRailwayHostedTargetOptions,
             supportsRole: module.railwayHostedDeploymentSupportsRole,
-            statusIntervalMs: module.railwayDeploymentStatusIntervalMs,
+            readStatusIntervalMs: () => module.railwayDeploymentStatusIntervalMs,
         })),
     },
     'happier.deploy.cloudflare/cloudflare-pages': {
@@ -32,7 +32,7 @@ const targets = {
             run: module.runCloudflarePagesHostedDeployment,
             readOptions: module.readCloudflarePagesHostedTargetOptions,
             supportsRole: module.cloudflarePagesHostedDeploymentSupportsRole,
-            statusIntervalMs: module.cloudflareDeploymentStatusIntervalMs,
+            readStatusIntervalMs: () => module.cloudflareDeploymentStatusIntervalMs,
         })),
     },
     'happier.deploy.cloudflare/cloudflare-workers': {
@@ -42,7 +42,7 @@ const targets = {
             run: module.runCloudflareWorkersHostedDeployment,
             readOptions: module.readCloudflareWorkersHostedTargetOptions,
             supportsRole: module.cloudflareWorkersHostedDeploymentSupportsRole,
-            statusIntervalMs: module.cloudflareDeploymentStatusIntervalMs,
+            readStatusIntervalMs: () => module.cloudflareDeploymentStatusIntervalMs,
         })),
     },
 };
@@ -91,8 +91,8 @@ export async function platformTargetSupportsRole(key: PlatformDeploymentTargetKe
     return role === 'options' || (await targets[key].load()).supportsRole(role);
 }
 
-export async function readPlatformTargetStatusIntervalMs(key: PlatformDeploymentTargetKey): Promise<number> {
-    return (await targets[key].load()).statusIntervalMs;
+export async function readPlatformTargetStatusIntervalMs(key: PlatformDeploymentTargetKey, elapsedMs: number): Promise<number> {
+    return (await targets[key].load()).readStatusIntervalMs(elapsedMs);
 }
 
 export function runPlatformTargetRole(key: PlatformDeploymentTargetKey, role: 'options',

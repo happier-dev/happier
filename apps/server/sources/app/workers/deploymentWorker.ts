@@ -37,8 +37,11 @@ export const HOSTED_DEPLOYMENT_DEFAULT_CONCURRENCY = 8;
 
 const defaultProviderTarget: PlatformDeploymentTargetKey = `${VERCEL_DEPLOYMENT_PLUGIN_ID_V1}/vercel`;
 
-async function readProviderCadence(target: PlatformDeploymentTargetKey = defaultProviderTarget) {
-    return await readPlatformTargetStatusIntervalMs(target);
+async function acknowledgePendingHostedProvider(job: HostedDeploymentExecution, providerDeploymentId: string) {
+    const nextObservationAtMs = Date.now() + await readPlatformTargetStatusIntervalMs(job.receipt.target, 0);
+    await inTx(tx => acknowledgeHostedProviderInTx(tx, job, { providerDeploymentId, nextObservationAtMs }), {
+        ...queryScope, isolationLevel: deploymentWriteIsolationLevel(),
+    });
 }
 
 function hostedOperationScope() {
@@ -88,11 +91,7 @@ async function runClaimedDeployment(job: HostedDeploymentExecution, signal: Abor
                 const result = DeploymentTargetRoleResultV1Schema.parse(run.value);
                 if (isPrivateBrokerEffectPendingV1(result.state)) {
                     if (result.providerDeploymentId) {
-                        const pending = { providerDeploymentId: result.providerDeploymentId,
-                            nextObservationAtMs: Date.now() + await readProviderCadence(job.receipt.target) };
-                        await inTx(tx => acknowledgeHostedProviderInTx(tx, job, pending), {
-                            ...queryScope, isolationLevel: deploymentWriteIsolationLevel(),
-                        });
+                        await acknowledgePendingHostedProvider(job, result.providerDeploymentId);
                         return;
                     }
                     outcome = { error: 'provider_outcome_unknown' };
@@ -125,11 +124,7 @@ async function runClaimedDeployment(job: HostedDeploymentExecution, signal: Abor
         if (run.ok) {
             if (isPrivateBrokerEffectPendingV1(run.result.state)) {
                 if (run.result.providerDeploymentId) {
-                    const pending = { providerDeploymentId: run.result.providerDeploymentId,
-                        nextObservationAtMs: Date.now() + await readProviderCadence() };
-                    await inTx(tx => acknowledgeHostedProviderInTx(tx, job, pending), {
-                        ...queryScope, isolationLevel: deploymentWriteIsolationLevel(),
-                    });
+                    await acknowledgePendingHostedProvider(job, run.result.providerDeploymentId);
                     return;
                 }
                 outcome = { error: 'broker_operation_outcome_uncertain' };
@@ -156,7 +151,7 @@ async function runClaimedObservation(
     next: number,
     signal: AbortSignal,
     executionTimeoutMs: number,
-) {
+): Promise<'pending-at-existing-deadline' | void> {
     const observeSignal = AbortSignal.any([signal, AbortSignal.timeout(executionTimeoutMs)]);
     if (claimed.brokerRequest) {
         const observed = await submitPrivateBrokerRequest(DEPLOYMENT_BROKER_PRIVATE_OBSERVE_HTTP_PATH_V1,
@@ -165,7 +160,7 @@ async function runClaimedObservation(
             observeSignal);
         if (signal.aborted) return;
         if (observed.ok) {
-            if (isPrivateBrokerEffectPendingV1(observed.result.state)) return;
+            if (isPrivateBrokerEffectPendingV1(observed.result.state)) return 'pending-at-existing-deadline';
             await settleHostedDeployment(claimed.execution, { result: observed.result }, observed.result.state);
         } else {
             const code = observed.errorCode ?? observed.error;
@@ -182,8 +177,9 @@ async function runClaimedObservation(
                     await inTx(tx => deferHostedProviderObservationInTx(tx, claimed.execution, next, due), {
                         ...queryScope, isolationLevel: deploymentWriteIsolationLevel(),
                     });
+                    return;
                 }
-                return;
+                return 'pending-at-existing-deadline';
             }
             await settleHostedDeployment(claimed.execution, { error: code,
                 ...(observed.failureCause ? { failureCause: observed.failureCause } : {}) }, 'failed');
@@ -196,7 +192,7 @@ async function runClaimedObservation(
         if (signal.aborted) return;
         if (observed.ok) {
             const result = DeploymentTargetRoleResultV1Schema.parse(observed.value);
-            if (isPrivateBrokerEffectPendingV1(result.state)) return;
+            if (isPrivateBrokerEffectPendingV1(result.state)) return 'pending-at-existing-deadline';
             await settleHostedDeployment(claimed.execution, { result }, result.state);
         } else {
             await settleHostedDeployment(claimed.execution, { error: observed.error }, 'failed');
@@ -218,8 +214,9 @@ async function runClaimedObservation(
                     await inTx(tx => deferHostedProviderObservationInTx(tx, claimed.execution, next, due), {
                         ...queryScope, isolationLevel: deploymentWriteIsolationLevel(),
                     });
+                    return;
                 }
-                return;
+                return 'pending-at-existing-deadline';
             }
             await settleHostedDeployment(claimed.execution, { error: error.code, failureCause }, 'failed');
             return;
@@ -267,6 +264,7 @@ export function startDeploymentWorker(options: Readonly<{
         activeCheckScheduled: boolean;
         activeCheckInFlight: boolean;
         activeCheckPending: boolean;
+        drainWhenSettled: boolean;
     };
 
     let stopped = false;
@@ -275,7 +273,7 @@ export function startDeploymentWorker(options: Readonly<{
     let timer: ReturnType<typeof setTimeout> | undefined;
     let consecutiveFailures = 0;
     const inFlightByDeploymentId = new Map<string, ActiveExecution>();
-    const inFlightEnvironments = new Set<string>();
+    const inFlightByEnvironmentId = new Map<string, ActiveExecution>();
 
     function runActiveCheck(entry: ActiveExecution): void {
         entry.activeCheckInFlight = true;
@@ -310,7 +308,7 @@ export function startDeploymentWorker(options: Readonly<{
 
     function startInFlight(
         job: HostedDeploymentExecution,
-        run: (signal: AbortSignal) => Promise<void>,
+        run: (signal: AbortSignal) => Promise<'pending-at-existing-deadline' | void>,
         onError: () => void,
     ): void {
         const controller = new AbortController();
@@ -322,18 +320,23 @@ export function startDeploymentWorker(options: Readonly<{
             activeCheckScheduled: false,
             activeCheckInFlight: false,
             activeCheckPending: false,
+            drainWhenSettled: false,
         };
         inFlightByDeploymentId.set(job.deploymentId, entry);
-        inFlightEnvironments.add(job.environmentId);
-        entry.promise = run(controller.signal).catch(() => {
+        inFlightByEnvironmentId.set(job.environmentId, entry);
+        let pendingAtExistingDeadline = false;
+        entry.promise = run(controller.signal).then(result => {
+            pendingAtExistingDeadline = result === 'pending-at-existing-deadline';
+        }).catch(() => {
             if (stopped) return;
             onError();
         }).finally(() => {
+            const wasAtCapacity = inFlightByDeploymentId.size >= concurrency;
             if (inFlightByDeploymentId.get(job.deploymentId) === entry) {
                 inFlightByDeploymentId.delete(job.deploymentId);
             }
-            inFlightEnvironments.delete(job.environmentId);
-            if (!stopped) wakeDrain(false);
+            inFlightByEnvironmentId.delete(job.environmentId);
+            if (!stopped && (!pendingAtExistingDeadline || wasAtCapacity || entry.drainWhenSettled)) wakeDrain(false);
         });
     }
 
@@ -348,7 +351,7 @@ export function startDeploymentWorker(options: Readonly<{
     async function consume() {
         let afterId: string | undefined;
         while (!stopped && inFlightByDeploymentId.size < concurrency) {
-            const excludedEnvironments = inFlightEnvironments.size > 0 ? [...inFlightEnvironments] : undefined;
+            const excludedEnvironments = inFlightByEnvironmentId.size > 0 ? [...inFlightByEnvironmentId.keys()] : undefined;
             const queued = await db.deployment.findFirst({
                 where: {
                     state: 'queued',
@@ -361,7 +364,7 @@ export function startDeploymentWorker(options: Readonly<{
             });
             if (!queued || stopped) return;
             afterId = queued.id;
-            if (inFlightEnvironments.has(queued.environmentId)) continue;
+            if (inFlightByEnvironmentId.has(queued.environmentId)) continue;
             const job = await inTx(tx => claimHostedDeploymentInTx(tx, {
                 deploymentId: queued.id, environmentId: queued.environmentId,
             }), { ...queryScope, isolationLevel: deploymentWriteIsolationLevel() });
@@ -380,10 +383,15 @@ export function startDeploymentWorker(options: Readonly<{
                 if (stopped) return Infinity;
                 if (inFlightByDeploymentId.size >= concurrency) break;
                 afterId = row.id;
-                if (inFlightByDeploymentId.has(row.id) || inFlightEnvironments.has(row.environmentId)) continue;
+                const entry = inFlightByEnvironmentId.get(row.environmentId);
+                if (entry) {
+                    entry.drainWhenSettled = true;
+                    continue;
+                }
                 const now = Date.now();
                 const target = isPlatformDeploymentTargetKey(row.target) ? row.target : defaultProviderTarget;
-                const next = now + await readProviderCadence(target);
+                const elapsedMs = now - (row.startedAt?.getTime() ?? now);
+                const next = now + await readPlatformTargetStatusIntervalMs(target, elapsedMs);
                 try {
                     const claimed = await inTx(tx => claimHostedProviderObservationInTx(tx, {
                         deploymentId: row.id, environmentId: row.environmentId, dueAtOrBefore: now, nextObservationAtMs: next,
@@ -485,7 +493,12 @@ export function startDeploymentWorker(options: Readonly<{
             return;
         }
         if (hint.kind === 'enqueue') {
-            if (inFlightByDeploymentId.has(hint.deploymentId) || inFlightEnvironments.has(hint.environmentId)) return;
+            if (inFlightByDeploymentId.has(hint.deploymentId)) return;
+            const entry = inFlightByEnvironmentId.get(hint.environmentId);
+            if (entry) {
+                entry.drainWhenSettled = true;
+                return;
+            }
             wakeDrain(false);
             return;
         }
