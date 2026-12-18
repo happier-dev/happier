@@ -10,6 +10,7 @@ import {
     resolveServerProfileForPortableIdentity,
 } from '@/sync/domains/server/serverProfiles';
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
+import { connectHomeAtAddress } from '@/sync/ops/home/connectHomeAtAddress';
 
 /**
  * Which Home issued an invitation link.
@@ -234,6 +235,26 @@ export async function acquirePortableHomeLinkTarget(
     }
     const { transport } = resolution;
     try {
+        const destination = transport.authenticatedCredentialDestination;
+        if (destination?.kind === 'https') {
+            const result = await connectHomeAtAddress({
+                serverUrl: destination.applicationUrl,
+                source: 'url',
+                expectedServerIdentityId: request.homeServerIdentityId,
+                advisoryDescriptor: request.descriptor,
+                signal: options?.signal,
+                confirmInsecureHttp: async () => false,
+                confirmCanonicalUrl: async () => false,
+            });
+            if (result.kind !== 'connected') {
+                return { kind: 'rejected', reason: result.kind === 'identity_mismatch' ? 'identity_mismatch' : 'unreachable' };
+            }
+            return {
+                kind: 'acquired',
+                serverId: result.profile.id,
+                target: { kind: 'saved_profile', profileRef: result.profile.id },
+            };
+        }
         const observation = await probeServerFeaturesAtUrl({
             // The canonical URL stays the request's stable audience; the carrier
             // supplies the transport it is actually reachable over.
@@ -266,9 +287,6 @@ export async function acquirePortableHomeLinkTarget(
                 descriptor: request.descriptor,
                 source: 'url',
                 descriptorAuthority: 'advisory',
-                ...(transport.authenticatedCredentialDestination?.kind === 'https' ? {
-                    initialObservedConnectionUrl: transport.authenticatedCredentialDestination.applicationUrl,
-                } : {}),
             });
             return {
                 kind: 'acquired',

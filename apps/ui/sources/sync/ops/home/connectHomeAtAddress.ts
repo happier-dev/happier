@@ -1,3 +1,4 @@
+import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 
 import {
@@ -16,7 +17,7 @@ import {
     type ServerProfile,
 } from '@/sync/domains/server/serverProfiles';
 import { canonicalizeServerUrl, createServerUrlComparableKey } from '@/sync/domains/server/url/serverUrlCanonical';
-import { isInsecureRemoteHttpServerUrl } from '@/sync/domains/server/url/serverUrlClassification';
+import { isInsecureRemoteHttpServerUrl, isLoopbackServerUrl } from '@/sync/domains/server/url/serverUrlClassification';
 import { createEndpointReadinessProbe, isWebMixedContentBlocked, type EndpointReadinessProbeResult } from '@/sync/runtime/connectivity/createEndpointReadinessProbe';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
@@ -31,6 +32,8 @@ export type ConnectHomeAtAddressInput = Readonly<{
     source?: 'manual' | 'url' | 'notification';
     /** A supplied link's claimed Home: an address reporting another identity is refused before anything is saved. */
     expectedServerIdentityId?: string;
+    /** A link can introduce advisory transport facts, without choosing a different public address. */
+    advisoryDescriptor?: HomeConnectionDescriptorV1;
     signal?: AbortSignal;
     confirmInsecureHttp: () => Promise<boolean>;
     confirmCanonicalUrl: (addressChange?: HomeAddressChangeConfirmation, choice?: CanonicalAddressChoice) => Promise<boolean>;
@@ -116,7 +119,10 @@ export async function connectHomeAtAddress(input: ConnectHomeAtAddressInput): Pr
         return { kind: 'unreachable', remediation, cause: readiness };
     }
     if (snapshot?.status !== 'ready') return { kind: 'unreachable', remediation: null };
-    const advertisedUrl = canonicalizeServerUrl(snapshot.features.capabilities.server?.canonicalServerUrl ?? '');
+    const observedCanonicalUrl = canonicalizeServerUrl(snapshot.features.capabilities.server?.canonicalServerUrl ?? '');
+    const advisoryDescriptor = input.advisoryDescriptor;
+    const descriptorCanonicalUrl = advisoryDescriptor ? canonicalizeServerUrl(advisoryDescriptor.canonicalServerUrl) : '';
+    const advertisedUrl = descriptorCanonicalUrl || observedCanonicalUrl;
     const learnedIdentity = snapshot.serverIdentityId
         ?? snapshot.features.capabilities.serverIdentity?.serverIdentityId
         ?? undefined;
@@ -124,13 +130,19 @@ export async function connectHomeAtAddress(input: ConnectHomeAtAddressInput): Pr
     const resolution = learnedIdentity ? resolveServerProfileForPortableIdentity(learnedIdentity) : null;
     const existing = resolution?.kind === 'resolved' ? resolution.profile : null;
     const expectedIdentity = input.expectedServerIdentityId?.trim();
-    if (expectedIdentity && learnedIdentity?.trim() !== expectedIdentity) {
+    if ((expectedIdentity && learnedIdentity?.trim() !== expectedIdentity)
+        || (advisoryDescriptor && (learnedIdentity !== advisoryDescriptor.homeServerIdentityId
+            || (observedCanonicalUrl && observedCanonicalUrl !== descriptorCanonicalUrl)))) {
         return { kind: 'identity_mismatch', home: existing?.name ?? defaultHomeNameForAddress(enteredUrl) };
     }
     const previousSelection = existing ? readHomeAddressSelection(existing) : undefined;
     let useCanonical = true;
     if (advertisedUrl && advertisedUrl !== enteredUrl) {
-        if (isWebMixedContentBlocked(advertisedUrl)) {
+        if (advisoryDescriptor) {
+            // A cross-device link cannot use another device's loopback address.
+            // A different public origin in the link never makes the same address choice.
+            useCanonical = !isLoopbackServerUrl(advertisedUrl) || isLoopbackServerUrl(enteredUrl);
+        } else if (isWebMixedContentBlocked(advertisedUrl)) {
             if (!learnedIdentity) return { kind: 'mixed_content' };
             useCanonical = false;
         } else if (learnedIdentity) {
@@ -146,13 +158,14 @@ export async function connectHomeAtAddress(input: ConnectHomeAtAddressInput): Pr
     if (useCanonical && advertisedUrl && advertisedUrl !== enteredUrl && isInsecureRemoteHttpServerUrl(advertisedUrl)) {
         const accepted = await input.confirmInsecureHttp();
         throwIfAborted(input.signal);
-        if (!accepted && !learnedIdentity) return { kind: 'declined' };
+        if (!accepted && (advisoryDescriptor || !learnedIdentity)) return { kind: 'declined' };
         if (!accepted) useCanonical = false;
     }
 
     const canonicalServerUrl = advertisedUrl || existing?.canonicalServerUrl || existing?.serverUrl || enteredUrl;
     // The answer persists only as a selection against the Home's portable identity, so it is asked only then.
     const addressSelection: HomeAddressSelection | undefined = learnedIdentity && advertisedUrl && advertisedUrl !== enteredUrl
+        && (!advisoryDescriptor || !useCanonical)
         ? { serverIdentityId: learnedIdentity, enteredUrl, canonicalServerUrl: advertisedUrl, useCanonical }
         : undefined;
     throwIfAborted(input.signal);
@@ -229,7 +242,7 @@ export async function connectHomeAtAddress(input: ConnectHomeAtAddressInput): Pr
         }
     }
     const saved = await adoptHomeProfile({
-        descriptor: existing?.homeConnectionDescriptor ?? {
+        descriptor: existing?.homeConnectionDescriptor ?? advisoryDescriptor ?? {
             serverUrl: canonicalServerUrl,
             canonicalServerUrl,
             displayName: input.displayName?.trim() || defaultHomeNameForAddress(enteredUrl),
@@ -237,6 +250,7 @@ export async function connectHomeAtAddress(input: ConnectHomeAtAddressInput): Pr
         },
         source: existing?.source ?? input.source ?? 'manual',
         preserveUserLabel: true,
+        ...(advisoryDescriptor ? { descriptorAuthority: 'advisory' as const } : {}),
         ...(addressSelection ? { addressSelection } : {}),
     });
     // The admitted endpoint already returned a public feature snapshot. Share it with
