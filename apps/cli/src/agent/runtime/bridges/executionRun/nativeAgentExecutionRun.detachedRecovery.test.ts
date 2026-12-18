@@ -488,8 +488,11 @@ it.each([
                 enabled: true, createdAt: 1, updatedAt: 1 }] } } }], tombstones: [] } };
     const operationContext = createInvocationSavedSecretOperationContextV1({ credentials: requesterCredentials, snapshot,
         serverHttpBaseUrl: 'https://detached-run-requester.test', isCurrent: async () => true });
-    const resolveAccountSettingsSnapshot = Object.assign(async () => snapshot,
-        { readOperationContext: () => operationContext }) satisfies AccountSettingsSnapshotResolver;
+    let mcpDemands = 0;
+    const resolveAccountSettingsSnapshot = Object.assign(async (request: Parameters<AccountSettingsSnapshotResolver>[0]) => {
+        if (request?.mcpServerCatalog) mcpDemands++;
+        return snapshot;
+    }, { readOperationContext: () => operationContext }) satisfies AccountSettingsSnapshotResolver;
     // Artifact persistence is the actual selected-skill boundary. Its rejection
     // leaves the resolved item unavailable without substituting a Session owner.
     let skillReadable = false;
@@ -500,6 +503,7 @@ it.each([
             { path: 'SKILL.md', contentKind: 'utf8', contentBase64: Buffer.from(skillMd).toString('base64') },
         ] }) }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
     let artifactReads = 0;
+    const mcpDemandsWhenReadingSkill: number[] = [];
     const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
         const { pathname } = new URL(url);
         if (pathname === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) return { status: 200,
@@ -509,6 +513,7 @@ it.each([
         ], body);
         if (pathname !== '/v1/artifacts/read') throw new Error(`Unexpected Home post: ${pathname}`);
         artifactReads += 1;
+        mcpDemandsWhenReadingSkill.push(mcpDemands);
         if (withdrawRules) {
             await operationContext.commitPromptLibraryCatalog({ expectedSettingsVersion: 1, catalog: {
                 status: 'ready', diagnostics: [], tombstones: [],
@@ -575,6 +580,7 @@ it.each([
         else await expect(provision).resolves.toMatchObject({ runtimeId: runId });
         expect(opens).toHaveLength(expectedOpens);
         expect(artifactReads).toBe(1);
+        if (!withdrawRules) expect.soft(mcpDemandsWhenReadingSkill, 'MCP demand starts before the selected Skill read settles').toEqual([1]);
         if (!expectedCode || withdrawRules) return;
         const reopen = async (readable: boolean, resumeRuntimeId?: string) => {
             skillReadable = readable;

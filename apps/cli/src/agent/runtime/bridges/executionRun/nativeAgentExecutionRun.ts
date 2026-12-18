@@ -527,7 +527,7 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
                 });
             }
             const agentToolsDelivery = resolveAgentToolsDelivery(params.lease.agentId, params.agent?.catalogEntry ?? null);
-            runnerSkills = await resolveRunnerSkills({
+            const skillPreparation = resolveRunnerSkills({
                 ownerKey: `runs/${runId}`,
                 agentId: params.lease.agentId,
                 machineId: params.machineId,
@@ -548,25 +548,7 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
                     && operationContext !== null
                     && await operationContext.isCurrent(signal),
             });
-            if (runnerSkills.unavailableReason === 'requester_account_context_unavailable') {
-                throw createExecutionRunCodedError('requester_account_context_unavailable',
-                    'Requester account context is unavailable for detached Run skills.');
-            }
-            if (runnerSkills.unavailableReason === 'skill_rules_changed') {
-                throw createExecutionRunCodedError(runnerSkills.unavailableReason,
-                    'Skill rules changed while preparing the detached Run.');
-            }
-            const excludedSkills = new Set(params.capabilitySelection?.skills?.forceExcludeSkillIds ?? []);
-            const explicitlyIncludedSkills = (params.capabilitySelection?.skills?.forceIncludeSkillIds ?? [])
-                .filter(skillId => !excludedSkills.has(skillId));
-            const explicitSkillFailure = explicitlyIncludedSkills.length === 0 ? undefined
-                : runnerSkills.unavailableReason ?? runnerSkills.plan.items.find(item =>
-                    explicitlyIncludedSkills.includes(item.skillId) && item.state === 'unavailable')?.reason;
-            if (explicitSkillFailure) {
-                throw createExecutionRunCodedError(explicitSkillFailure,
-                    `An explicitly selected detached Run skill is unavailable: ${explicitSkillFailure}.`);
-            }
-            managedMcp = await prepareExecutionRunManagedMcp({
+            const mcpPreparation = prepareExecutionRunManagedMcp({
                 resolveAccountSettingsSnapshot: params.resolveAccountSettingsSnapshot,
                 capabilitySelection: params.capabilitySelection,
                 projectContext: params.projectContext,
@@ -590,6 +572,31 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
                         placement.nativeAdmission.read()?.enabled, signal);
                 },
             });
+            // Own every staged result before propagating a refusal so the
+            // existing Run teardown can retire resources from either branch.
+            const [selectedSkills, selectedMcp] = await Promise.allSettled([skillPreparation, mcpPreparation]);
+            if (selectedMcp.status === 'fulfilled') managedMcp = selectedMcp.value;
+            if (selectedSkills.status === 'rejected') throw selectedSkills.reason;
+            runnerSkills = selectedSkills.value;
+            if (runnerSkills.unavailableReason === 'requester_account_context_unavailable') {
+                throw createExecutionRunCodedError('requester_account_context_unavailable',
+                    'Requester account context is unavailable for detached Run skills.');
+            }
+            if (runnerSkills.unavailableReason === 'skill_rules_changed') {
+                throw createExecutionRunCodedError(runnerSkills.unavailableReason,
+                    'Skill rules changed while preparing the detached Run.');
+            }
+            const excludedSkills = new Set(params.capabilitySelection?.skills?.forceExcludeSkillIds ?? []);
+            const explicitlyIncludedSkills = (params.capabilitySelection?.skills?.forceIncludeSkillIds ?? [])
+                .filter(skillId => !excludedSkills.has(skillId));
+            const explicitSkillFailure = explicitlyIncludedSkills.length === 0 ? undefined
+                : runnerSkills.unavailableReason ?? runnerSkills.plan.items.find(item =>
+                    explicitlyIncludedSkills.includes(item.skillId) && item.state === 'unavailable')?.reason;
+            if (explicitSkillFailure) {
+                throw createExecutionRunCodedError(explicitSkillFailure,
+                    `An explicitly selected detached Run skill is unavailable: ${explicitSkillFailure}.`);
+            }
+            if (selectedMcp.status === 'rejected') throw selectedMcp.reason;
             if (managedMcp) {
                 const customServers = managedMcp.customServers;
                 const mcpServerIdentities = Object.fromEntries(Object.entries(managedMcp.mcpServerIdentities)
