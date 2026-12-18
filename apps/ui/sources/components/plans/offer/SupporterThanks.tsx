@@ -15,6 +15,7 @@ import { Modal, type CustomModalInjectedProps } from '@/modal';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
 import { useAccountPlanValue, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
 import { useAccountSupporterRingVisible } from '@/sync/domains/plans/useAccountSupporterRingVisible';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { t } from '@/text';
 import { SupporterPerkRows } from '@/components/settings/plans/SupporterPerkRows';
@@ -139,12 +140,16 @@ const selectIconPerks = (entry: AccountPlanEntry) => hasSupporterPerks(entry.dat
 /**
  * The thank-you for this account's own purchase, whichever it was: the Supporter pack from its
  * sheet, or a paid plan from the plans page. The number and the ring come from the account
- * plan read; the buyer's own flow turns the ring on once here, and only here, so a gift by someone
- * else never marks anyone (Decided 11).
+ * plan read. A first purchase can enable the ring. Later thank-yous keep the existing preference.
  */
-export function SupporterThanksForAccount(props: Readonly<{
+type SupporterThanksPurchase = Readonly<{
     editionLabel: string;
     profileName: string | null;
+    scope: ServerAccountScopeLifetime;
+    enableRingByDefault: boolean;
+}>;
+
+export function SupporterThanksForAccount(props: SupporterThanksPurchase & Readonly<{
     onClose: () => void;
     setChrome?: CustomModalInjectedProps['setChrome'];
 }>) {
@@ -152,7 +157,11 @@ export function SupporterThanksForAccount(props: Readonly<{
     const ring = useAccountSupporterRingVisible();
     const iconPerks = useAccountPlanValue(selectIconPerks);
     const router = useRouter();
-    const { onClose } = props;
+    const { onClose, scope, enableRingByDefault } = props;
+    React.useEffect(() => {
+        const retirement = scope.onRetire(onClose);
+        return () => retirement.dispose();
+    }, [onClose, scope]);
     const onOpenAppIcon = React.useCallback(() => {
         onClose();
         router.push(SETTINGS_ROUTES.appearanceAppIcon);
@@ -162,9 +171,12 @@ export function SupporterThanksForAccount(props: Readonly<{
     const actions = React.useMemo(createDefaultActionExecutor, []);
     const ringWritten = React.useRef(false);
     React.useEffect(() => {
-        if (ringWritten.current) return;
+        if (ringWritten.current || !enableRingByDefault || !scope.isCurrent()) return;
         ringWritten.current = true;
-        void actions.execute(SUPPORTER_RING_SET_ACTION_ID_V1, { visible: true, includePublicProfile: true }, { surface: 'ui' }).then((execution) => {
+        void actions.execute(SUPPORTER_RING_SET_ACTION_ID_V1, { visible: true, includePublicProfile: true }, {
+            surface: 'ui', serverId: scope.scope.serverId, expectedAccountId: scope.scope.accountId,
+        }).then((execution) => {
+            if (!scope.isCurrent()) return;
             if (!execution.ok) {
                 setError(t('planSurface.ringFailed'));
                 return;
@@ -173,8 +185,8 @@ export function SupporterThanksForAccount(props: Readonly<{
             if (typeof result === 'object' && result !== null && 'hasPublishedPublicProfile' in result) {
                 setHasPublishedPublicProfile(result.hasPublishedPublicProfile === true);
             }
-        }).catch(() => setError(t('planSurface.ringFailed')));
-    }, [actions]);
+        }).catch(() => { if (scope.isCurrent()) setError(t('planSurface.ringFailed')); });
+    }, [actions, enableRingByDefault, scope]);
 
     const number = supporter?.active ? supporter.number : null;
     const since = supporter?.since ?? null;
@@ -183,10 +195,13 @@ export function SupporterThanksForAccount(props: Readonly<{
         [number, props.profileName, since],
     );
     const onRingChange = React.useCallback(async (visible: boolean) => {
+        if (!scope.isCurrent()) return;
         setError(null);
-        const result = await actions.execute(SUPPORTER_RING_SET_ACTION_ID_V1, { visible }, { surface: 'ui' });
-        if (!result.ok) setError(t('planSurface.ringFailed'));
-    }, [actions]);
+        const result = await actions.execute(SUPPORTER_RING_SET_ACTION_ID_V1, { visible }, {
+            surface: 'ui', serverId: scope.scope.serverId, expectedAccountId: scope.scope.accountId,
+        });
+        if (scope.isCurrent() && !result.ok) setError(t('planSurface.ringFailed'));
+    }, [actions, scope]);
     return (
         <SupporterThanks
             editionLabel={props.editionLabel}
@@ -203,15 +218,15 @@ export function SupporterThanksForAccount(props: Readonly<{
     );
 }
 
-function SupporterThanksModal(props: CustomModalInjectedProps & Readonly<{ editionLabel: string; profileName: string | null }>) {
-    return <SupporterThanksForAccount editionLabel={props.editionLabel} profileName={props.profileName} onClose={props.onClose} setChrome={props.setChrome} />;
+function SupporterThanksModal(props: CustomModalInjectedProps & SupporterThanksPurchase) {
+    return <SupporterThanksForAccount {...props} />;
 }
 
 /**
  * Opens the thank-you as its own one-step sheet, after a purchase made outside the Supporter sheet
  * (a paid plan from the plans page). The Supporter sheet shows the same step in place instead.
  */
-export function showSupporterThanks(params: Readonly<{ editionLabel: string; profileName: string | null }>): void {
+export function showSupporterThanks(params: SupporterThanksPurchase): void {
     Modal.show({
         component: SupporterThanksModal,
         props: params,

@@ -1,6 +1,7 @@
 import type { SupporterOfferV1 } from '@happier-dev/protocol';
 
 import { Modal } from '@/modal';
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { storage } from '@/sync/domains/state/storage';
 import { canApplySupporterCode, loadSupporterStorePackages, supportsHostedCheckout, supportsStoreCheckout } from '@/sync/domains/purchases/purchaseFlow';
 
@@ -22,14 +23,16 @@ export function showSupporterOfferSheet(params: Readonly<{
     initialAmountMinor?: number;
     previewIconId?: string;
 }>): void {
+    const scope = captureActiveServerAccountScopeLifetime();
+    if (!scope?.isCurrent()) return;
     const { profile } = storage.getState();
-    const storePackages = supportsHostedCheckout() ? null : loadSupporterStorePackages(params.offer, profile.id).catch(() => []);
+    const storePackages = supportsHostedCheckout() ? null : loadSupporterStorePackages(params.offer, scope.scope.accountId).catch(() => []);
     Modal.show({
         component: OfferSheet,
         webPlacement: 'top',
         props: {
             offer: params.offer,
-            accountId: profile.id,
+            scope,
             storePackages,
             allowCodePaste: canApplySupporterCode(),
             prefilledCode: params.prefilledCode ?? null,

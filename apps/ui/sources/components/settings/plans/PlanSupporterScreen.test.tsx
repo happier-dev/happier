@@ -25,6 +25,7 @@ import { createServedHomeAccountToken } from '@/dev/testkit/harness/actionHomesH
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { storage } from '@/sync/domains/state/storage';
 import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { serverAccountScopedResourceKey } from '@/sync/domains/scope/serverAccountScope';
 import { publishAppliedActiveServerSnapshot, publishAppliedActiveServerRuntimeAvailability } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { installBrowserClipboardBoundary } from '@/dev/testkit/harness/browserClipboardBoundary';
@@ -50,7 +51,7 @@ vi.mock('@legendapp/list/react-native', async () => {
 });
 // The modal host and the system browser are the boundaries: the thank-you opens as a modal, and a
 // plan checkout opens in the browser.
-const modal = vi.hoisted(() => ({ alert: null as null | import('vitest').Mock, show: null as null | { mock: { calls: Array<[{ props?: Record<string, unknown> }]> } }, hide: null as null | import('vitest').Mock,
+const modal = vi.hoisted(() => ({ alert: null as null | import('vitest').Mock, show: null as null | { mock: { calls: Array<[{ component: React.ComponentType<Record<string, unknown>>; props?: Record<string, unknown> }]> } }, hide: null as null | import('vitest').Mock,
     confirm: null as null | import('vitest').Mock }));
 vi.mock('@/modal', async () => {
     const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
@@ -270,7 +271,9 @@ describe('PlanSupporterScreen', () => {
         } });
         try {
             await homes.setActionPolicy(serverId, SUPPORTER_RING_SET_ACTION_ID_V1, 'ui', policy);
-            const screen = await renderScreen(<SupporterThanksForAccount editionLabel="Supporter" profileName={null} onClose={() => {}} />);
+            const scope = captureActiveServerAccountScopeLifetime();
+            if (!scope) throw new Error('Expected the signed Supporter Home');
+            const screen = await renderScreen(<SupporterThanksForAccount editionLabel="Supporter" profileName={null} onClose={() => {}} scope={scope} enableRingByDefault />);
             try {
                 if (policy === 'off') {
                     await vi.waitFor(() => expect(
@@ -360,11 +363,13 @@ describe('PlanSupporterScreen', () => {
         try {
             await homes.setActionPolicy(serverId, SUPPORTER_RING_SET_ACTION_ID_V1, 'ui', 'allowed');
             storage.setState({ profile: { ...previousProfile, supporterRingVisible: false } });
+            const scope = captureActiveServerAccountScopeLifetime();
+            if (!scope) throw new Error('Expected the signed Supporter Home');
             const screen = await renderScreen(
                 <>
                     <AccountAvatar id={accountId} size={24} />
                     <PlanSupporterScreen plans supporter />
-                    <SupporterThanksForAccount editionLabel="Supporter" profileName={null} onClose={() => {}} />
+                    <SupporterThanksForAccount editionLabel="Supporter" profileName={null} onClose={() => {}} scope={scope} enableRingByDefault={false} />
                 </>,
             );
             try {
@@ -485,6 +490,14 @@ describe('PlanSupporterScreen', () => {
     });
 
     const platformOS = Platform.OS;
+    let offerAccountBinding: Awaited<ReturnType<typeof activateStorageAccountScope>> | undefined;
+
+    async function bindOfferAccount() {
+        offerAccountBinding = await activateStorageAccountScope({
+            serverId: getActiveServerSnapshot().serverId,
+            accountId: 'plans-offer-account',
+        });
+    }
 
     beforeEach(async () => {
         // Hosted checkout is the web and desktop path; that is where the plan buttons exist.
@@ -512,6 +525,8 @@ describe('PlanSupporterScreen', () => {
     });
 
     afterEach(() => {
+        offerAccountBinding?.dispose();
+        offerAccountBinding = undefined;
         Platform.OS = platformOS;
         resetRuntimeFetch();
     });
@@ -1069,6 +1084,7 @@ describe('PlanSupporterScreen', () => {
         const plus = { id: 'plus', name: 'Plus', limits: limits(365, 30, 500), prices: [price(699)] };
         const cloud = freeOnCloud([plus]);
         cloud.offers = { ...cloud.offers!, supporter: { ...cloud.offers!.supporter!, checkoutUrls: { monthly: 'https://buy.example.test/m', once: 'https://buy.example.test/o' } } };
+        await bindOfferAccount();
         respond = () => Response.json(cloud);
         const screen = await renderScreen(<PlanSupporterScreen plans supporter />);
         await flush();
@@ -1099,6 +1115,7 @@ describe('PlanSupporterScreen', () => {
         const shows = modal.show!.mock.calls;
         const before = shows.length;
         modal.alert!.mockClear();
+        await bindOfferAccount();
         const screen = await renderScreen(<PlanSupporterScreen plans={false} supporter prefilledSupporterCode={'ab12'.repeat(8)} />);
         await flush();
 
@@ -1113,6 +1130,7 @@ describe('PlanSupporterScreen', () => {
         await upsertAndActivateServer({ serverUrl: 'https://self-hosted.example.test' });
         const selfHosted = freeOnCloud([]);
         selfHosted.offers = { ...selfHosted.offers!, baseLimits: null, supporter: { ...selfHosted.offers!.supporter!, checkoutUrls: { monthly: 'https://buy.example.test/m', once: 'https://buy.example.test/o' } } };
+        await bindOfferAccount();
         respond = () => Response.json(selfHosted);
         const screen = await renderScreen(<PlanSupporterScreen plans={false} supporter />);
         await flush();
@@ -1134,7 +1152,7 @@ describe('PlanSupporterScreen', () => {
         checkoutId: string;
         refresh: (input: unknown) => object;
         status?: () => number;
-    }, checkoutRequests: unknown[] = [], onPlanRead?: () => void) {
+    }, checkoutRequests: unknown[] = [], options: { ringRequests?: unknown[]; onPlanRead?: () => void } = {}) {
         const accountId = 'plan-catalog-account';
         const homes = createHomeGovernanceHarness();
         installHomeGovernanceBoundaries(homes);
@@ -1147,13 +1165,18 @@ describe('PlanSupporterScreen', () => {
         homes.answer(serverId, '/v1/features', { body: features });
         homes.answer(serverId, '/v1/features/authenticated', { body: features });
         homes.answer(serverId, '/v1/account/plan', { select: () => {
-            onPlanRead?.();
+            options.onPlanRead?.();
             const data = read();
             return { body: { ...data, offers: { ...data.offers, billingReference: 'account' } } };
         } });
         homes.answer(serverId, 'POST /v1/billing/checkout', { select: input => {
             checkoutRequests.push(input);
             return { body: { url: 'https://buy.example.test/plus', ...(receipt && { checkoutId: receipt.checkoutId }) } };
+        } });
+        await homes.setActionPolicy(serverId, SUPPORTER_RING_SET_ACTION_ID_V1, 'ui', 'allowed');
+        homes.answer(serverId, 'PUT /v1/account/supporter/ring', { select: input => {
+            options.ringRequests?.push(input);
+            return { body: { visible: true, hasPublishedPublicProfile: true } };
         } });
         homes.answer(serverId, 'POST /v1/billing/plan-switch', { select: input => {
             changeRequests.push(input);
@@ -1193,14 +1216,17 @@ describe('PlanSupporterScreen', () => {
         }
     });
 
-    it('opens the comparison before sending a billed upgrade and does not open a browser for the change', async () => {
+    it('opens the comparison before sending a billed upgrade without reopening the browser or overriding the ring opt-out', async () => {
         const plus = { id: 'plus', name: 'Plus', limits: limits(365, 30, 500), prices: [price(699)] };
         const pro = { id: 'pro', name: 'Pro', limits: limits(365, 90, 1_000), prices: [price(1900)] };
         const changeRequests: unknown[] = [];
+        const ringRequests: unknown[] = [];
         const cleanup = await bindPlanCheckout(() => ({
             ...freeOnCloud([plus, pro]),
+            supporter: { active: true, since: 1, number: 7, recurringSince: null },
+            supporterRing: false,
             plan: { id: 'plus', name: 'Plus', via: 'account', source: 'polar', endsAt: null, renews: true, graceEndsAt: null, overdue: false },
-        }), changeRequests);
+        }), changeRequests, undefined, [], { ringRequests });
         openBrowser.mockClear();
         try {
             const screen = await renderScreen(<PlanSupporterScreen plans supporter={false} />);
@@ -1216,7 +1242,18 @@ describe('PlanSupporterScreen', () => {
             expect(result).toBe('changed');
             expect(changeRequests).toEqual([{ offerId: 'pro' }]);
             expect(openBrowser).not.toHaveBeenCalled();
-            await screen.unmount();
+            const thankYou = modal.show!.mock.calls.slice(before).map(([config]) => config)
+                .find(config => config.props?.editionLabel === 'Pro');
+            if (!thankYou) throw new Error('Expected the Pro thank-you from the confirmed change');
+            const ThankYou = thankYou.component;
+            const thanks = await renderScreen(<ThankYou {...thankYou.props} onClose={() => {}} />);
+            try {
+                await flush();
+                expect(ringRequests).toEqual([]);
+            } finally {
+                await thanks.unmount();
+                await screen.unmount();
+            }
         } finally {
             await cleanup();
         }
@@ -1403,7 +1440,7 @@ describe('PlanSupporterScreen', () => {
                 receiptRequests.push(input);
                 return { ok: true, checkoutReceipt: { status: settled ? 'settled' : 'pending' } };
             },
-        }, [], () => { planReads += 1; });
+        }, [], { onPlanRead: () => { planReads += 1; } });
         try {
             const screen = await renderScreen(<PlanSupporterScreen plans supporter />);
             try {
@@ -2055,6 +2092,7 @@ describe('PlanSupporterScreen', () => {
     });
 
     it('lets an existing supporter support again, opening the offer on a one-time amount', async () => {
+        await bindOfferAccount();
         respond = () => Response.json({ ...freeOnCloud([]), supporter: { active: true, since: 1, number: 7, recurringSince: null } });
         const screen = await renderScreen(<PlanSupporterScreen plans={false} supporter />);
         await flush();

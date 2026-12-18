@@ -4,6 +4,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AccountSupporterPutRequestV1Schema, SupporterCodeV1Schema, type SupporterRecordFactsV1 } from '@happier-dev/protocol/plans/supporterV1';
 
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { renderScreen } from '@/dev/testkit';
 import { ModalChromeHost } from '@/dev/testkit/harness/modalChromeHost';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -106,6 +107,38 @@ describe('OfferSheet', () => {
         return { checkouts, serverId, supporterOffer };
     }
 
+    it('closes a pending offer when a different Home Account becomes active', async () => {
+        const { checkouts, serverId } = await openCheckoutFixture(offer);
+        const originalScope = captureActiveServerAccountScopeLifetime();
+        const close = vi.fn();
+        const screen = await renderScreen(<ModalChromeHost>{setChrome => (
+            <OfferSheet setChrome={setChrome} offer={offer} scope={originalScope} initialInterval="once" onClose={close}
+                allowCodePaste={false} prefilledCode={null} />
+        )}</ModalChromeHost>);
+        try {
+            await act(async () => screen.root.find(node => node.props.testID === 'supporter-checkout-cta'
+                && typeof node.props.onPress === 'function').props.onPress());
+            await vi.waitFor(() => expect(screen.findByTestId('supporter-check-again')).toBeTruthy());
+            expect(checkouts).toHaveLength(1);
+            let replacement: Awaited<ReturnType<typeof activateStorageAccountScope>> | undefined;
+            try {
+                await act(async () => {
+                    const secondHome = await homes.addHome({ name: 'Other billing Home', serverUrl: 'https://other.example.test',
+                        accountId: 'other-account', accountEncryptionMode: 'plain', currentAccount: true, active: true });
+                    replacement = await activateStorageAccountScope({ accountId: 'other-account', serverId: secondHome });
+                    expect(captureActiveServerAccountScopeLifetime()?.scope).toEqual({ serverId: secondHome, accountId: 'other-account' });
+                    expect(secondHome).not.toBe(serverId);
+                });
+                expect(close).toHaveBeenCalledOnce();
+                expect(homes.requestsFor('/v1/account/supporter/ring')).toHaveLength(0);
+            } finally {
+                replacement?.dispose();
+            }
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('confirms the detached checkout only after Check again writes proof for the opened code', async () => {
         const facts = { number: 42, kind: 'supporter_once', grantedAt: 1000, recurringActive: false, revokedAt: null } as const;
         const pending = { number: null, kind: null, grantedAt: null, recurringActive: false, revokedAt: null };
@@ -130,7 +163,7 @@ describe('OfferSheet', () => {
         });
         const close = vi.fn();
         const screen = await renderScreen(<ModalChromeHost>{setChrome => (
-            <OfferSheet setChrome={setChrome} offer={offer} accountId="acct-1" initialInterval="once" onClose={close}
+            <OfferSheet setChrome={setChrome} offer={offer} scope={captureActiveServerAccountScopeLifetime()} initialInterval="once" onClose={close}
                 allowCodePaste={false} prefilledCode={null} />
         )}</ModalChromeHost>);
         const writeCount = () => homes.requestsFor('/v1/account/supporter').filter(request => request.method === 'PUT').length;
@@ -173,7 +206,7 @@ describe('OfferSheet', () => {
         }
         close.mockClear();
         const repeat = await renderScreen(<ModalChromeHost>{setChrome => (
-            <OfferSheet setChrome={setChrome} offer={offer} accountId="acct-1" initialInterval="once" onClose={close}
+            <OfferSheet setChrome={setChrome} offer={offer} scope={captureActiveServerAccountScopeLifetime()} initialInterval="once" onClose={close}
                 allowCodePaste={false} prefilledCode={null} />
         )}</ModalChromeHost>);
         try {
@@ -197,7 +230,7 @@ describe('OfferSheet', () => {
         const { checkouts, serverId } = await openCheckoutFixture(offer, existing ? supporter : undefined);
         const onClose = vi.fn();
         const screen = await renderScreen(
-            <ModalChromeHost>{(setChrome) => <OfferSheet setChrome={setChrome} onClose={onClose} offer={offer} accountId="acct-1" allowCodePaste={false} prefilledCode={null} />}</ModalChromeHost>,
+            <ModalChromeHost>{(setChrome) => <OfferSheet setChrome={setChrome} onClose={onClose} offer={offer} scope={captureActiveServerAccountScopeLifetime()} allowCodePaste={false} prefilledCode={null} />}</ModalChromeHost>,
         );
         const cta = screen.root.find((node) => node.props.testID === 'supporter-checkout-cta' && node.props.title !== undefined);
         await act(async () => cta.props.onPress());
@@ -243,7 +276,7 @@ describe('OfferSheet', () => {
     it('chooses amounts without a request, refuses one below the minimum, and opens checkout bound to the Account', async () => {
         const { checkouts } = await openCheckoutFixture(offer);
         const screen = await renderScreen(
-            <ModalChromeHost>{(setChrome) => <OfferSheet setChrome={setChrome} onClose={() => {}} offer={offer} accountId="acct-1" allowCodePaste={false} prefilledCode={null} />}</ModalChromeHost>,
+            <ModalChromeHost>{(setChrome) => <OfferSheet setChrome={setChrome} onClose={() => {}} offer={offer} scope={captureActiveServerAccountScopeLifetime()} allowCodePaste={false} prefilledCode={null} />}</ModalChromeHost>,
         );
         const pressTile = async (id: string) => {
             const tile = screen.root.find((node) => node.props.testID === `supporter-amount:${id}` && typeof node.props.onPress === 'function');
@@ -277,7 +310,7 @@ describe('OfferSheet', () => {
         expect(accountOffer?.checkoutUrls?.once).toBe(offer.checkoutUrls.once);
         if (!accountOffer) throw new Error('Missing signed Supporter offer');
         const screen = await renderScreen(<ModalChromeHost>{setChrome => (
-            <OfferSheet setChrome={setChrome} offer={accountOffer} accountId="acct-1" initialInterval="once" onClose={() => {}}
+            <OfferSheet setChrome={setChrome} offer={accountOffer} scope={captureActiveServerAccountScopeLifetime()} initialInterval="once" onClose={() => {}}
                 allowCodePaste={false} prefilledCode={null} />
         )}</ModalChromeHost>);
         try {
@@ -304,7 +337,7 @@ describe('OfferSheet', () => {
             homes.answer(serverId, 'POST /v1/billing/refresh', { status: 502, body: { error: 'provider_unavailable' } });
         }
         const screen = await renderScreen(<ModalChromeHost>{setChrome => (
-            <OfferSheet setChrome={setChrome} offer={accountOffer} accountId="acct-1" onClose={() => {}}
+            <OfferSheet setChrome={setChrome} offer={accountOffer} scope={captureActiveServerAccountScopeLifetime()} onClose={() => {}}
                 allowCodePaste={false} prefilledCode={null} />
         )}</ModalChromeHost>);
         try {
@@ -332,7 +365,7 @@ describe('OfferSheet', () => {
         const accountOffer = { ...offer, checkoutUrls: undefined, accountCheckoutAvailable: { monthly: false, once: true } };
         const { checkouts } = await openCheckoutFixture(accountOffer);
         const screen = await renderScreen(
-            <ModalChromeHost>{(setChrome) => <OfferSheet setChrome={setChrome} onClose={() => {}} offer={accountOffer} accountId="acct-1" allowCodePaste={false} prefilledCode={null} />}</ModalChromeHost>,
+            <ModalChromeHost>{(setChrome) => <OfferSheet setChrome={setChrome} onClose={() => {}} offer={accountOffer} scope={captureActiveServerAccountScopeLifetime()} allowCodePaste={false} prefilledCode={null} />}</ModalChromeHost>,
         );
         const cta = () => screen.root.find((node) => node.props.testID === 'supporter-checkout-cta' && node.props.title !== undefined);
         const monthly = screen.root.find((node) => node.props.testID === 'supporter-interval:monthly' && typeof node.props.onPress === 'function');
@@ -375,7 +408,7 @@ describe('OfferSheet', () => {
         } });
         const storePackages = loadSupporterStorePackages(accountOffer, 'acct-1');
         const screen = await renderScreen(
-            <ModalChromeHost>{(setChrome) => <OfferSheet setChrome={setChrome} onClose={close} offer={accountOffer} storePackages={storePackages} accountId="acct-1" allowCodePaste={false} prefilledCode={null} />}</ModalChromeHost>,
+            <ModalChromeHost>{(setChrome) => <OfferSheet setChrome={setChrome} onClose={close} offer={accountOffer} storePackages={storePackages} scope={captureActiveServerAccountScopeLifetime()} allowCodePaste={false} prefilledCode={null} />}</ModalChromeHost>,
         );
         const selectedTier = () => screen.root.find((node) =>
             node.props.title === t('planSurface.payOnce', { amount: '$25.00' }) && typeof node.props.onPress === 'function');
@@ -437,7 +470,7 @@ describe('OfferSheet', () => {
         const storePackages = loadSupporterStorePackages(storeOffer, 'acct-1');
         expect(await storePackages).toHaveLength(1);
         const screen = await renderScreen(
-            <ModalChromeHost>{(setChrome) => <OfferSheet setChrome={setChrome} onClose={() => {}} offer={storeOffer} storePackages={storePackages} accountId="acct-1" allowCodePaste={false} prefilledCode={null} />}</ModalChromeHost>,
+            <ModalChromeHost>{(setChrome) => <OfferSheet setChrome={setChrome} onClose={() => {}} offer={storeOffer} storePackages={storePackages} scope={captureActiveServerAccountScopeLifetime()} allowCodePaste={false} prefilledCode={null} />}</ModalChromeHost>,
         );
         try {
             const selectedTier = () => screen.root.find((node) =>
@@ -459,7 +492,7 @@ describe('OfferSheet', () => {
 
     it.each(['web', 'android', 'ios'] as const)('shows purchase fine print and opens its legal links on %s', async (os) => {
         Platform.OS = os;
-        const screen = await renderScreen(<ModalChromeHost>{(setChrome) => <OfferSheet setChrome={setChrome} onClose={() => {}} offer={offer} accountId="acct-1" allowCodePaste={false} prefilledCode={null} />}</ModalChromeHost>);
+        const screen = await renderScreen(<ModalChromeHost>{(setChrome) => <OfferSheet setChrome={setChrome} onClose={() => {}} offer={offer} scope={captureActiveServerAccountScopeLifetime()} allowCodePaste={false} prefilledCode={null} />}</ModalChromeHost>);
         const finePrint = () => {
             const node = screen.root.find((node) => node.props.testID === 'purchase-legal-fine-print' && String(node.type) === 'Text');
             return [node.props.children].flat(Infinity).filter((child) => typeof child === 'string').join('');
@@ -499,7 +532,7 @@ describe('OfferSheet', () => {
         });
         const screen = await renderScreen(
             <ModalChromeHost>{(setChrome) => <OfferSheet setChrome={setChrome} onClose={() => {}} offer={{ ...offer, checkoutUrls: { monthly: null, once: offer.checkoutUrls.once } }}
-                accountId="acct-1" allowCodePaste prefilledCode={null} />}</ModalChromeHost>,
+                scope={captureActiveServerAccountScopeLifetime()} allowCodePaste prefilledCode={null} />}</ModalChromeHost>,
         );
 
         const cta = screen.root.find((node) => node.props.testID === 'supporter-checkout-cta' && node.props.title !== undefined);
@@ -523,7 +556,7 @@ describe('OfferSheet', () => {
         });
 
         const screen = await renderScreen(
-            <ModalChromeHost>{(setChrome) => <OfferSheet setChrome={setChrome} onClose={() => {}} offer={offer} accountId="acct-1" allowCodePaste={false} prefilledCode={null} />}</ModalChromeHost>,
+            <ModalChromeHost>{(setChrome) => <OfferSheet setChrome={setChrome} onClose={() => {}} offer={offer} scope={captureActiveServerAccountScopeLifetime()} allowCodePaste={false} prefilledCode={null} />}</ModalChromeHost>,
         );
         await act(async () => refreshAccountPlan());
 

@@ -4,6 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import type { SupporterOfferV1 } from '@happier-dev/protocol';
 import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1, SUPPORTER_CODE_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
+
 import { BillingCheckoutOpenResultV1Schema } from '@happier-dev/protocol/plans/accountPlanV1';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -22,7 +23,8 @@ import { SUPPORTER_PASS_STYLE_IDS } from '@/sync/domains/settings/registry/local
 import { useAccountPlanValue, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
 import { supportsHostedCheckout } from '@/sync/domains/purchases/purchaseFlow';
 import type { Package } from '@/sync/domains/purchases/types';
-import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { shouldEnableSupporterRingForPurchase } from '@/sync/domains/plans/supporterPerks';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { openSupporterGitHubLink } from './openSupporterGitHubLink';
 import { t } from '@/text';
@@ -44,7 +46,7 @@ type Step = 'choose' | 'pending' | 'thanks';
 
 export type OfferSheetProps = CustomModalInjectedProps & Readonly<{
     offer: SupporterOfferV1;
-    accountId: string;
+    scope: ServerAccountScopeLifetime | null;
     storePackages?: Promise<Package[]> | null;
     /** Web and desktop on a server other than Happier Cloud: "Already a supporter? Paste your code". */
     allowCodePaste: boolean;
@@ -59,6 +61,7 @@ export type OfferSheetProps = CustomModalInjectedProps & Readonly<{
 }>;
 
 const selectSupporterIdentity = (entry: AccountPlanEntry) => entry.data?.supporter ?? null;
+const selectFirstRing = (entry: AccountPlanEntry) => shouldEnableSupporterRingForPurchase(entry.data);
 const selectNextSupporterNumber = (entry: AccountPlanEntry) => entry.data?.nextSupporterNumber ?? null;
 
 function hasHostedCheckout(offer: SupporterOfferV1, interval: Interval): boolean {
@@ -81,8 +84,13 @@ function initialChoice(offer: SupporterOfferV1, interval: Interval, amountMinor?
 export function OfferSheet(props: OfferSheetProps) {
     const { theme } = useUnistyles();
     const pluginTheme = usePluginUiTheme(theme);
-    const { offer, setChrome } = props;
+    const { offer, setChrome, scope, onClose, profileName } = props;
     const [step, setStep] = React.useState<Step>('choose');
+    React.useEffect(() => {
+        if (step === 'thanks') return;
+        const retirement = scope?.onRetire(onClose);
+        return () => retirement?.dispose();
+    }, [onClose, scope, step]);
     const [interval, setInterval] = React.useState<Interval>(() =>
         hasHostedCheckout(offer, 'once') && (props.initialInterval === 'once' || !hasHostedCheckout(offer, 'monthly')) ? 'once' : 'monthly',
     );
@@ -100,11 +108,11 @@ export function OfferSheet(props: OfferSheetProps) {
     const claimGitHub = React.useCallback(async () => {
         setGithubPending(true);
         try {
-            if (await openSupporterGitHubLink(actions) === 'unavailable') setError(t('planSurface.checkFailed'));
+            if (scope?.isCurrent() && await openSupporterGitHubLink(actions) === 'unavailable') setError(t('planSurface.checkFailed'));
         } finally {
             setGithubPending(false);
         }
-    }, [actions]);
+    }, [actions, scope]);
     const [storePackages, setStorePackages] = React.useState<Package[] | null>(() => props.storePackages ? null : []);
     React.useEffect(() => {
         if (!props.storePackages) return;
@@ -119,19 +127,20 @@ export function OfferSheet(props: OfferSheetProps) {
     // The preview pass carries the number this purchase would give, when the server can say.
     const nextNumber = useAccountPlanValue(selectNextSupporterNumber);
     const joined = supporter?.active === true && supporter.number !== null;
-    const [confirmedFirstSupport, setConfirmedFirstSupport] = React.useState(false);
+    const enableRingByDefault = useAccountPlanValue(selectFirstRing);
+    const [confirmedFirstSupport, setConfirmedFirstSupport] = React.useState<Readonly<{ enableRingByDefault: boolean }> | null>(null);
     const pendingCheckout = React.useRef<{
         checkoutId?: string;
         acceptsSupporterCode: boolean;
         joinedAtStart: boolean;
-        scope: NonNullable<ReturnType<typeof captureActiveServerAccountScopeLifetime>>;
+        scope: ServerAccountScopeLifetime;
+        enableRingByDefault: boolean;
     } | null>(null);
 
     // The purchase receipt confirms this flow. The Account fact supplies the pass number.
-    const { onClose, profileName } = props;
     React.useEffect(() => {
-        if (confirmedFirstSupport && joined) setStep('thanks');
-    }, [confirmedFirstSupport, joined]);
+        if (scope?.isCurrent() && confirmedFirstSupport && joined) setStep('thanks');
+    }, [confirmedFirstSupport, joined, scope]);
 
     const amountMinor = resolveAmountMinor(choice);
     const belowMinimum = amountMinor !== null && amountMinor < offer.minimumMinor;
@@ -144,8 +153,7 @@ export function OfferSheet(props: OfferSheetProps) {
 
     const pay = React.useCallback(async (storeProductId?: string) => {
         if (hosted && (amountMinor === null || belowMinimum || !checkoutAvailable)) return;
-        const scope = captureActiveServerAccountScopeLifetime();
-        if (!scope?.isCurrent() || scope.scope.accountId !== props.accountId) {
+        if (!scope?.isCurrent()) {
             setError(t('planSurface.checkoutUnavailable'));
             return;
         }
@@ -169,25 +177,25 @@ export function OfferSheet(props: OfferSheetProps) {
                 onClose();
                 return;
             }
-            if (opened.storePurchaseCompleted) setConfirmedFirstSupport(true);
-            else pendingCheckout.current = {
+            pendingCheckout.current = {
                 checkoutId: opened.checkoutId,
-                acceptsSupporterCode: opened.checkoutId === undefined && !joinedAtStart,
+                acceptsSupporterCode: !opened.storePurchaseCompleted && opened.checkoutId === undefined,
                 joinedAtStart,
+                enableRingByDefault,
                 scope,
             };
+            if (opened.storePurchaseCompleted) setConfirmedFirstSupport({ enableRingByDefault });
             setStep('pending');
         } catch {
             setError(t('planSurface.checkoutOpenFailed'));
         } finally {
             setBusy(false);
         }
-    }, [actions, amountMinor, belowMinimum, checkoutAvailable, hosted, interval, joined, onClose, props.accountId]);
+    }, [actions, amountMinor, belowMinimum, checkoutAvailable, enableRingByDefault, hosted, interval, joined, onClose, scope]);
 
     const checkAgain = React.useCallback(async () => {
-        if (step !== 'pending' || busy) return;
+        if (step !== 'pending' || busy || !scope?.isCurrent()) return;
         const checkout = pendingCheckout.current;
-        if (checkout && !checkout.scope.isCurrent()) return;
         setBusy(true);
         setError(null);
         try {
@@ -195,7 +203,7 @@ export function OfferSheet(props: OfferSheetProps) {
             if (checkout && result.status === 'settled') {
                 pendingCheckout.current = null;
                 if (checkout.joinedAtStart) setStep('choose');
-                else setConfirmedFirstSupport(true);
+                else setConfirmedFirstSupport({ enableRingByDefault: checkout.enableRingByDefault });
             } else if (result.status === 'refused') {
                 pendingCheckout.current = null;
                 setStep('choose');
@@ -206,20 +214,24 @@ export function OfferSheet(props: OfferSheetProps) {
         } finally {
             setBusy(false);
         }
-    }, [actions, busy, step]);
+    }, [actions, busy, scope, step]);
 
     const applyCode = React.useCallback(async () => {
+        if (!scope?.isCurrent()) return;
         setBusy(true);
         setError(null);
         const joinedAtStart = joined;
         try {
-            const result = await actions.execute(SUPPORTER_CODE_APPLY_ACTION_ID_V1, { code: code.trim().toLowerCase() }, { surface: 'ui' });
-            if (result.ok) setConfirmedFirstSupport(!joinedAtStart);
+            const result = await actions.execute(SUPPORTER_CODE_APPLY_ACTION_ID_V1, { code: code.trim().toLowerCase() }, {
+                surface: 'ui', serverId: scope.scope.serverId, expectedAccountId: scope.scope.accountId,
+            });
+            if (!scope.isCurrent()) return;
+            if (result.ok) setConfirmedFirstSupport(joinedAtStart ? null : { enableRingByDefault });
             else setError(supporterCodeApplyError(result.errorCode));
         } finally {
             setBusy(false);
         }
-    }, [actions, code, joined]);
+    }, [actions, code, enableRingByDefault, joined, scope]);
 
     const passStyles = SUPPORTER_PASS_STYLE_IDS.length;
     const perks = [
@@ -270,7 +282,7 @@ export function OfferSheet(props: OfferSheetProps) {
                         {step === 'pending' ? (
                             <RoundButton title={t('planSurface.cancel')} size="small" display="inverted" onPress={() => {
                                 pendingCheckout.current = null;
-                                setConfirmedFirstSupport(false);
+                                setConfirmedFirstSupport(null);
                                 setStep('choose');
                             }} />
                         ) : null}
@@ -293,9 +305,11 @@ export function OfferSheet(props: OfferSheetProps) {
         });
     }, [billingNote, busy, checkAgain, disabledReason, hosted, pass, pay, payTitle, phoneSheet, rail, setChrome, step]);
 
-    if (step === 'thanks') {
+    if (step === 'thanks' && scope && confirmedFirstSupport) {
         return (
             <SupporterThanksForAccount
+                scope={scope}
+                enableRingByDefault={confirmedFirstSupport.enableRingByDefault}
                 editionLabel={t('planSurface.passSupporterEdition')}
                 profileName={profileName ?? null}
                 onClose={onClose}

@@ -56,7 +56,7 @@ import { setClipboardStringSafe, writeResolvedClipboardTextFromUi } from '@/util
 import { useHostActivelyFocusedEffect } from '@/utils/runtime/useHostActivelyViewed';
 import { resolveLocalFeaturePolicyEnabled } from '@/sync/domains/features/featureLocalPolicy';
 import { refreshAccountPlan, useAccountPlan, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
-import { hasSupporterPerks } from '@/sync/domains/plans/supporterPerks';
+import { hasSupporterPerks, shouldEnableSupporterRingForPurchase } from '@/sync/domains/plans/supporterPerks';
 import { useAccountSupporterRingVisible } from '@/sync/domains/plans/useAccountSupporterRingVisible';
 import { type CheckoutOpenResult, canApplySupporterCode, completeSupporterGitHubClaim, supportsHostedCheckout, supportsStoreCheckout, usesAccountBilling } from '@/sync/domains/purchases/purchaseFlow';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
@@ -173,6 +173,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
         interval: PlanInterval;
         planAtOpen: AccountPlanResponseV1['plan'];
         editionLabel: string;
+        enableRingByDefault: boolean;
     } | {
         kind: 'restore';
         acceptsSupporterCode: true;
@@ -242,23 +243,26 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                 if (!scope.isCurrent()) return 'unavailable';
                 if (!result.ok) return planCheckoutActionFailure(result.errorCode);
                 // Paying the same plan by the other period is a setting, not a purchase to celebrate.
-                if (BillingPlanChangeResultV1Schema.parse(result.result).status === 'changed' && chosenId !== planId) showSupporterThanks({ editionLabel, profileName: firstName ?? null });
+                if (BillingPlanChangeResultV1Schema.parse(result.result).status === 'changed' && chosenId !== planId) {
+                    showSupporterThanks({ editionLabel, profileName: firstName ?? null, scope, enableRingByDefault: false });
+                }
                 return 'changed';
             }
+            const enableRingByDefault = shouldEnableSupporterRingForPurchase(data);
             const result = await actions.executeConfirmed(BILLING_CHECKOUT_OPEN_ACTION_ID_V1, { offerId: chosenId, interval }, context);
             if (!scope.isCurrent()) return 'unavailable';
             if (!result.ok) return planCheckoutActionFailure(result.errorCode);
             const opened = BillingCheckoutOpenResultV1Schema.parse(result.result);
             if (opened.storePurchaseCompleted) {
-                showSupporterThanks({ editionLabel, profileName: firstName ?? null });
+                showSupporterThanks({ editionLabel, profileName: firstName ?? null, scope, enableRingByDefault });
                 return 'changed';
             }
-            setPendingCheckout({ kind: 'plan', checkoutId: opened.checkoutId, planId: chosenId, interval, planAtOpen: projectedPlan, editionLabel, scope });
+            setPendingCheckout({ kind: 'plan', checkoutId: opened.checkoutId, planId: chosenId, interval, planAtOpen: projectedPlan, editionLabel, scope, enableRingByDefault });
             return 'opened';
         } finally {
             setBusyPlanId(null);
         }
-    }, [actions, data?.offers?.plans, firstName, planId, projectedPlan]);
+    }, [actions, data, firstName, planId, projectedPlan]);
 
     /** Resolves to what went wrong, for the sheet that asked; null while the checkout is still open or once it is done. */
     const checkCheckout = React.useCallback(async (refreshPlan: boolean): Promise<string | null> => {
@@ -276,7 +280,10 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
             }
             if (pendingCheckout && result.status === 'settled') {
                 clearPendingCheckout();
-                if (pendingCheckout.kind === 'plan') showSupporterThanks({ editionLabel: pendingCheckout.editionLabel, profileName: firstName ?? null });
+                if (pendingCheckout.kind === 'plan') showSupporterThanks({
+                    editionLabel: pendingCheckout.editionLabel, profileName: firstName ?? null,
+                    scope: pendingCheckout.scope, enableRingByDefault: pendingCheckout.enableRingByDefault,
+                });
             } else if (result.status === 'refused') {
                 clearPendingCheckout();
                 setInlineError(result.message);
