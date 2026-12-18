@@ -20,6 +20,7 @@ import {
 } from '@/sync/http/accountStoredContentCompatibility';
 import { captureServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import {
+    getPreparedCollectionOperationCurrentness,
     mergeLogicalRow,
     prepareCollectionOperation,
     requestCollectionOperation,
@@ -256,9 +257,12 @@ async function executePrivatePluginCollectionUiQuery(
                 },
                 operation: prepared.operation,
             });
+            const currentness = getPreparedCollectionOperationCurrentness(prepared.operation);
+            if (currentness) return { status: 'unavailable', reason: currentness };
             if (!logical) {
                 return { status: 'unavailable', reason: 'account-content-mismatch' };
             }
+            if ('status' in logical) return logical;
             const fields: Record<string, null | boolean | string | number> = {};
             for (const field of captured.input.descriptor.projectedFields) {
                 const value = logical.value[field.field];

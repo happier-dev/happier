@@ -8,7 +8,7 @@ import { compilePluginJsonSchema, createPluginJsonSchemaZodValueAdapter } from '
 import { admitAccountWritePolicy, resolveAccountContentSecretKey, type AccountScopedContentCryptoMaterial, type AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { decodeEncryptedDataKeyEnvelopeV1Base64, openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { decodePluginCollectionLogicalRowV1, encodePluginCollectionLogicalValueV1, preparePluginCollectionLogicalMutationRequestV1, type PluginCollectionLogicalMutationRequestOutcomeV1, type PluginCollectionLogicalMutationV1 } from '@happier-dev/protocol/plugins/data/collectionLogicalCodecV1';
+import { createPluginCollectionLogicalRowReaderV1, decodePluginCollectionLogicalRowV1, encodePluginCollectionLogicalValueV1, preparePluginCollectionLogicalMutationRequestV1, type PluginCollectionLogicalMutationRequestOutcomeV1, type PluginCollectionLogicalMutationV1 } from '@happier-dev/protocol/plugins/data/collectionLogicalCodecV1';
 import { isValidPluginJsonSchemaValue } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
 import { doesPluginCollectionContractMatchRefV1 as contractMatchesRef, type PluginCollectionContractRefV1 } from '@happier-dev/protocol/plugins/data/collectionContractRefV1';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
@@ -268,6 +268,7 @@ export type PreparedCollectionOperation = Readonly<{
     writePolicy: AdmittedAccountWritePolicy;
     material: AccountScopedContentCryptoMaterial | null;
     readPredecessorHistory?: (signal?: AbortSignal) => Promise<RecoverySelectedResealHistory | null>;
+    storedRowReader?: ReturnType<typeof createPluginCollectionLogicalRowReaderV1>;
     headers: Headers;
     signal: AbortSignal;
     /** Caller/invocation cancellation, distinct from Account retirement. */
@@ -504,6 +505,7 @@ export async function prepareCollectionOperation(
             await release();
             return unavailable('account-encryption-material-unavailable');
         }
+        const storedRowReader = crypto.readPredecessorHistory && createPluginCollectionLogicalRowReaderV1(crypto.readPredecessorHistory);
         return {
             status: 'ready',
             operation: {
@@ -514,10 +516,14 @@ export async function prepareCollectionOperation(
                 encryptionIdentity: currentness,
                 writePolicy,
                 ...crypto,
+                storedRowReader,
                 headers: compatibility.headers,
                 signal: controller.signal,
                 callerSignal,
-                release,
+                release: async () => {
+                    storedRowReader?.dispose();
+                    await release();
+                },
             },
         };
     } catch (error) {
@@ -673,10 +679,10 @@ export async function mergeLogicalRow<TValue extends PluginAccountCollectionValu
     storedReadSchema: ReturnType<typeof createPluginJsonSchemaZodValueAdapter>;
     row: PluginCollectionRowV1;
     operation: PreparedCollectionOperation;
-}>): Promise<ActivePluginCollectionLogicalRowV1<TValue> | null> {
-    const decoded = decodePluginCollectionLogicalRowV1<TValue>({
+}>): Promise<ActivePluginCollectionLogicalRowV1<TValue> | ActivePluginCollectionUnavailableV1 | null> {
+    const opening = {
         contract: input.contract,
-        parseStoredLogicalValue: (value) => {
+        parseStoredLogicalValue: (value: Readonly<Record<string, JsonValue>>) => {
             const parsed = input.storedReadSchema.safeParse(value);
             if (!parsed.success || parsed.data === null || typeof parsed.data !== 'object' || Array.isArray(parsed.data)) return null;
             // The canonical stored-read adapter already validates the projected logical object.
@@ -687,7 +693,15 @@ export async function mergeLogicalRow<TValue extends PluginAccountCollectionValu
         material: input.operation.material,
         resourceDataKey: input.row.encryptedDataKey
             ? (await openCollectionResourceKey(input.row.encryptedDataKey, input.operation)) ?? undefined : undefined,
-    });
+    };
+    const decoded = input.operation.storedRowReader
+        ? await input.operation.storedRowReader.decode<TValue>(opening).catch((error: unknown) => {
+            const reason = getPreparedCollectionOperationCurrentness(input.operation);
+            if (reason) return unavailable(reason);
+            throw error;
+        })
+        : decodePluginCollectionLogicalRowV1<TValue>(opening);
+    if (decoded.status === 'unavailable') return decoded;
     return decoded.status === 'decoded'
         ? Object.freeze({
             rowId: decoded.rowId,
@@ -939,6 +953,9 @@ export function createActivePluginCollectionClient<
                     row: result.data.row,
                     operation: prepared.operation,
                 });
+            const currentness = getPreparedCollectionOperationCurrentness(prepared.operation);
+            if (currentness) return unavailable(currentness);
+            if (row && 'status' in row) return row;
             return result.data.row !== null && !row
                 ? unavailable('account-content-mismatch')
                 : { status: 'ready', row, absenceEpoch: result.data.absenceEpoch };
@@ -985,7 +1002,10 @@ export function createActivePluginCollectionClient<
                     row,
                     operation: prepared.operation,
                 });
+                const currentness = getPreparedCollectionOperationCurrentness(prepared.operation);
+                if (currentness) return unavailable(currentness);
                 if (!materialized) return unavailable('account-content-mismatch');
+                if ('status' in materialized) return materialized;
                 rows.push(materialized);
             }
             return {
@@ -1296,7 +1316,8 @@ export function createActivePluginCollectionClient<
                             : response.reason === 'mutation-outcome-unknown' ? 'uncertain' : 'refused' } });
                     return { status: response.httpStatus, body: response.body };
                 },
-                crypto: { accountMaterial: operation.material, readWritePolicy: async () => operation.writePolicy, randomBytes: getRandomBytes,
+                crypto: { accountMaterial: operation.material, readPredecessorHistory: operation.readPredecessorHistory,
+                    readWritePolicy: async () => operation.writePolicy, randomBytes: getRandomBytes,
                     openKey: envelope => openCollectionResourceKey(envelope, operation) },
                 createError: (code, outcome, details) => new PluginError({ code, message: 'Collection sharing operation failed', details: { ...details, outcome } }),
                 isTypedError: isPluginError,

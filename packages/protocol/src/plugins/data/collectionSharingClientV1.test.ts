@@ -15,6 +15,10 @@ import { signAccountContentKeyBindingV1 } from '../../crypto/accountContentKeyBi
 import { openEncryptedDataKeyEnvelopeV1 } from '../../crypto/encryptedDataKeyEnvelopeV1.js';
 import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
 import { computeContentPublicKeyFingerprint } from '../../machines/identity/contentPublicKeyFingerprint.js';
+import { enrollAccountFromRecoverySecretV1, type AccountPqEnrollmentV1 } from '../../crypto/accountPqEnrollment.js';
+import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '../../crypto/keyDerivation.js';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '../../crypto/xWingDraft11.js';
+import { projectVerifiedOtherResourceRecipientV1 } from '../../teams/resourceRecipientKeyPreparationV1.js';
 
 const contract = normalizePluginAccountCollectionContractV1({ pluginId: 'example.documents', contribution: {
   id: 'documents', schemaVersion: 1, rowIdField: 'id', identityFields: [],
@@ -37,6 +41,26 @@ function recipient(accountId: string) {
       accountSigningSecretKey: new Uint8Array([...signingSecret, ...signingPublic]), contentPublicKey: publicKey })) },
     contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(publicKey), encryptedDataKey: null,
     recipientContentPublicKeyFingerprint: null } };
+}
+
+async function enrolledRecipient(homeId: string, accountId: string, recoverySecret: Uint8Array) {
+  const ed25519Pk = encodeBase64(ed25519.getPublicKey(recoverySecret), 'base64url');
+  const facts = { homeId, accountId, ed25519Pk, predecessorInstallations: [] };
+  const captured: { enrollment?: AccountPqEnrollmentV1 } = {};
+  await enrollAccountFromRecoverySecretV1({ ...facts, recoverySecret, randomBytes, credentialIsCurrent: async () => true,
+    mutate: async request => {
+      if (request.operation === 'prepare_pq_enrollment') return { status: 'ready', ...facts };
+      const { mlDsa65Pk, xWingDraft11Pk, incumbentSignature, possessionSignature } = request;
+      captured.enrollment = { binding: { v: 1, ...facts, mlDsa65Pk, xWingDraft11Pk }, incumbentSignature, possessionSignature };
+      return { status: 'enrolled', enrollment: captured.enrollment };
+    } });
+  if (!captured.enrollment) throw new Error('Missing enrolled Account recipient');
+  const current = projectVerifiedOtherResourceRecipientV1(captured.enrollment.binding);
+  return {
+    key: await createXWingDraft11Recipient(deriveAccountXWingSeedV1(deriveAccountContentRootV2(recoverySecret))),
+    row: { ...recipient(accountId).row, signedXWingRecipient: captured.enrollment, recipientEd25519Pk: ed25519Pk,
+      contentPublicKeyFingerprint: current.bindingFingerprint },
+  };
 }
 
 describe('Collection sharing client through authenticated transport', () => {
@@ -114,12 +138,20 @@ describe('Collection sharing client through authenticated transport', () => {
       .rejects.toMatchObject({ code: 'collection_content_unavailable' });
   });
 
-  it.each(['plain', 'e2ee'] as const)('preserves Team scope while sharing, listing, editing, and revoking %s content', async mode => {
-    const owner = recipient('owner'), peer = recipient('peer');
-    const material = { type: 'legacy' as const, secret: randomBytes(32) };
+  it.each(['plain', 'e2ee', 'retained-e2ee'] as const)('preserves Team scope while sharing, listing, editing, and revoking %s content', async source => {
+    const homeId = 'srv_12345678901234567890123456789012';
+    const mode = source === 'plain' ? 'plain' : 'e2ee';
+    const predecessor = source === 'retained-e2ee' ? randomBytes(32) : null;
+    const ownerSecret = randomBytes(32);
+    const material = { type: 'contentRoot' as const, contentRoot: deriveAccountContentRootV2(ownerSecret) };
+    const recipients = mode === 'e2ee' ? await Promise.all([
+      enrolledRecipient(homeId, 'owner', ownerSecret), enrolledRecipient(homeId, 'peer', randomBytes(32)),
+    ]) : [];
+    const writePolicy = admitAccountWritePolicy({ mode, accountScopedWriteV2At: 12 });
     const value = { id: 'document', title: 'Visible title', note: 'Private note' };
     const encoded = encodePluginCollectionLogicalValueV1({ contract, isValidLogicalValue: valid, value,
-      encryptionMode: mode, material: mode === 'e2ee' ? material : null, writePolicy: historicalWritePolicy, randomBytes });
+      encryptionMode: mode, material: predecessor ? { type: 'contentRoot', contentRoot: predecessor } : mode === 'e2ee' ? material : null,
+      writePolicy, randomBytes });
     if (encoded.status !== 'encoded') throw new Error(encoded.reason);
     let resource: PluginCollectionSharingResourceV1 = { ownerAccountId: 'owner', pluginId: contract.pluginId,
       collectionId: contract.collectionId, rowId: 'document', access: 'owner', encryptionMode: mode,
@@ -127,19 +159,32 @@ describe('Collection sharing client through authenticated transport', () => {
     let revoked = false;
     const wraps = new Map<string, string>();
     const bodies: unknown[] = [];
-    const options = (accountId: 'owner' | 'peer') => ({ accountId, contract, isValidLogicalValue: valid,
+    const historyReads: string[] = [];
+    const historyRefusal = Object.assign(new Error('Account sign-in expired'), { code: 'not_authenticated' });
+    let refuseHistory = false;
+    const options = (accountId: 'owner' | 'peer') => ({ accountId, readHomeId: () => homeId, contract, isValidLogicalValue: valid,
       parseStoredLogicalValue: (input: unknown) => valid(input) ? input : null,
       requireCurrent: () => {},
-      crypto: { accountMaterial: accountId === 'owner' && mode === 'e2ee' ? material : null, readWritePolicy: async () => historicalWritePolicy, randomBytes,
-        openKey: async (envelope: string) => openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(envelope),
-          recipientSecretKeyOrSeed: accountId === 'owner' ? owner.secret : peer.secret }) },
+      crypto: { accountMaterial: accountId === 'owner' && mode === 'e2ee' ? material : null, readWritePolicy: async () => writePolicy, randomBytes,
+        readPredecessorHistory: async () => {
+          historyReads.push(accountId);
+          if (refuseHistory) throw historyRefusal;
+          return accountId === 'owner' && predecessor
+            ? { predecessorContentRoots: [Uint8Array.from(predecessor)], legacyContentKey: randomBytes(32) }
+            : null;
+        },
+        openKey: async (envelope: string) => {
+          const recipient = recipients.find(({ row }) => row.recipientAccountId === accountId);
+          return recipient ? openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(envelope),
+            purpose: 'collection', recipient: recipient.key, kem: await loadXWingDraft11() }) : null;
+        } },
       request: async (path: string, body: unknown) => {
         if (accountId === 'peer' && revoked) return { status: 404, body: { error: 'collection_unavailable' } };
         if (path.endsWith('/census')) return { status: 200, body: {
           ownerAccountId: 'owner', pluginId: contract.pluginId, collectionId: contract.collectionId,
           rowId: 'document', access: 'owner', encryptionMode: mode,
           dataEncryptionKey: wraps.get('owner') ?? null, callerDataEncryptionKey: wraps.get(accountId) ?? null,
-          recipients: [owner.row, peer.row].map(row => ({ ...row, encryptedDataKey: wraps.get(row.recipientAccountId) ?? null,
+          recipients: recipients.map(({ row }) => ({ ...row, encryptedDataKey: wraps.get(row.recipientAccountId) ?? null,
             recipientContentPublicKeyFingerprint: wraps.has(row.recipientAccountId) ? row.contentPublicKeyFingerprint : null })),
         } };
         if (path.endsWith('/set-grant')) {
@@ -174,7 +219,16 @@ describe('Collection sharing client through authenticated transport', () => {
     });
     const ownerClient = createPluginCollectionSharingClientV1<Document>(options('owner'));
     const peerClient = createPluginCollectionSharingClientV1<Document>(options('peer'));
-    await expect(ownerClient.setGrant('document', { principal: { kind: 'account', accountId: 'peer' }, accessLevel: 'edit', expectedRevision: 1 })).resolves.toEqual({ changed: true });
+    const grant = { principal: { kind: 'account', accountId: 'peer' }, accessLevel: 'edit', expectedRevision: 1 } as const;
+    if (predecessor) {
+      await expect(ownerClient.get({ ownerAccountId: 'owner', rowId: 'document' })).resolves.toMatchObject({ value });
+      refuseHistory = true;
+      await expect(ownerClient.setGrant('document', grant)).rejects.toBe(historyRefusal);
+      expect(bodies).toEqual([]);
+      expect(wraps.size).toBe(0);
+      refuseHistory = false;
+    }
+    await expect(ownerClient.setGrant('document', grant)).resolves.toEqual({ changed: true });
     const shared = await peerClient.get({ ownerAccountId: 'owner', rowId: 'document' });
     expect(shared).toMatchObject({ ownerAccountId: 'owner', access: 'edit', value });
     const executor = createActionExecutor({ pluginCollectionSharingAction: createPluginCollectionSharingActionExecuteV1({
@@ -208,6 +262,7 @@ describe('Collection sharing client through authenticated transport', () => {
     await expect(peerClient.put({ ownerAccountId: 'owner', value, expectedRevision: shared.revision })).rejects.toMatchObject({ code: 'collection_revision_conflict' });
     await ownerClient.revokeGrant('document', { principal: { kind: 'account', accountId: 'peer' } });
     await expect(peerClient.get({ ownerAccountId: 'owner', rowId: 'document' })).rejects.toMatchObject({ code: 'collection_unavailable' });
+    expect(historyReads).toEqual(predecessor ? ['owner', 'owner', 'owner'] : []);
     if (mode === 'plain') expect(wraps.size).toBe(0);
     else {
       expect(wraps.size).toBe(2);

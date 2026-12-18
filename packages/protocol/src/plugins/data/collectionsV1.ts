@@ -42,6 +42,8 @@ import {
   derivePluginCollectionIdentityTagV1,
   isAccountScopedBlobCiphertextForKind,
   openAccountScopedBlobCiphertext,
+  createAccountScopedBlobHistoryReader,
+  type ReadAccountScopedPredecessorHistory,
   sealAccountScopedBlobCiphertext,
   sealCollectionResourceKeyCiphertext,
   type AccountScopedContentCryptoMaterial,
@@ -375,16 +377,31 @@ export function openPluginCollectionPrivatePayloadV1(params: Readonly<{
   material: AccountScopedContentCryptoMaterial;
   ciphertext: string;
 }>): PluginCollectionPrivatePayloadV1 | null {
-  const opened = openAccountScopedBlobCiphertext({
+  return parseOpenedPluginCollectionPrivatePayload(openAccountScopedBlobCiphertext({
     kind: PLUGIN_COLLECTION_PRIVATE_PAYLOAD_ACCOUNT_SCOPED_BLOB_KIND_V1,
     material: params.material,
     ciphertext: params.ciphertext,
-  });
+  }));
+}
+
+/** One Account-private read can open several retained rows with the same admitted history. */
+export function createPluginCollectionPrivatePayloadReaderV1(readPredecessorHistory: ReadAccountScopedPredecessorHistory) {
+  const reader = createAccountScopedBlobHistoryReader(readPredecessorHistory);
+  return {
+    async open(params: Parameters<typeof openPluginCollectionPrivatePayloadV1>[0]) {
+      return parseOpenedPluginCollectionPrivatePayload(await reader.open({
+        ...params, kind: PLUGIN_COLLECTION_PRIVATE_PAYLOAD_ACCOUNT_SCOPED_BLOB_KIND_V1,
+      }));
+    },
+    dispose: reader.dispose,
+  };
+}
+
+function parseOpenedPluginCollectionPrivatePayload(opened: ReturnType<typeof openAccountScopedBlobCiphertext>): PluginCollectionPrivatePayloadV1 | null {
   if (!opened) return null;
   const parsed = PluginCollectionPrivatePayloadV1Schema.safeParse(opened.value);
   return parsed.success ? parsed.data : null;
 }
-
 
 export class PluginCollectionContentEnvelopeModeMismatchError extends Error {
   constructor() {

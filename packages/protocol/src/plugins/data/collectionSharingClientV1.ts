@@ -1,10 +1,11 @@
 import { PluginCollectionSharingClientErrorV1 } from './collectionSharingClientErrorV1.js';
 export { PluginCollectionSharingClientErrorV1 } from './collectionSharingClientErrorV1.js';
 import type { AccountScopedContentCryptoMaterial, AdmittedAccountWritePolicy } from '../../crypto/accountScopedCipher.js';
+import type { RecoverySelectedResealHistory } from '../../auth/recoveryHistoryV1.js';
 import { ENCRYPTED_DATA_KEY_V1_BYTES } from '../../crypto/encryptedDataKeyEnvelopeV1.js';
 import type { PrincipalRefV1 } from '../../teams/principal.js';
 import { AccountRecipientKeyUnavailableError, sealResourceRecipientKeyEnvelopesV1, runResourceRecipientKeyPreparationV1 } from '../../teams/resourceRecipientKeyPreparationV1.js';
-import { decodePluginCollectionLogicalRowV1, encodePluginCollectionLogicalValueV1,
+import { createPluginCollectionLogicalRowReaderV1, decodePluginCollectionLogicalRowV1, encodePluginCollectionLogicalValueV1,
   type PluginCollectionLogicalValueV1 } from './collectionLogicalCodecV1.js';
 import { PluginCollectionRowIdV1Schema, type NormalizedPluginAccountCollectionContractV1 } from './collectionsV1.js';
 import {
@@ -40,6 +41,7 @@ export type PluginCollectionSharingClientOptionsV1<TValue extends PluginCollecti
   request: (path: string, body: unknown, options: Readonly<{ kind: OperationKind }>) => Promise<Readonly<{ status: number; body: unknown }>>;
   crypto: Readonly<{
     accountMaterial: AccountScopedContentCryptoMaterial | null;
+    readPredecessorHistory?: () => Promise<RecoverySelectedResealHistory | null>;
     readWritePolicy: () => Promise<AdmittedAccountWritePolicy>;
     randomBytes: (length: number) => Uint8Array;
     openKey: (envelope: string) => Promise<Uint8Array | null>;
@@ -110,13 +112,25 @@ export function createPluginCollectionSharingClientV1<TValue extends PluginColle
     } else if (resource.ownerAccountId !== options.accountId || resource.encryptedDataKey !== null) {
       throw error('collection_content_mode_mismatch');
     }
-    const decoded = decodePluginCollectionLogicalRowV1({ contract, row: resource.row,
+    const input = { contract, row: resource.row,
       encryptionMode: resource.encryptionMode, material: options.crypto.accountMaterial,
-      ...(dataKey ? { resourceDataKey: dataKey } : {}), parseStoredLogicalValue: options.parseStoredLogicalValue });
-    if (decoded.status !== 'decoded') throw error('collection_content_unavailable');
-    if (checkCurrent) await options.requireCurrent();
-    return { resource, dataKey, logical: { ownerAccountId: resource.ownerAccountId, access: resource.access,
-      rowId: decoded.rowId, revision: decoded.revision, value: decoded.value } };
+      ...(dataKey ? { resourceDataKey: dataKey } : {}), parseStoredLogicalValue: options.parseStoredLogicalValue };
+    const { readPredecessorHistory } = options.crypto;
+    const reader = checkCurrent && resource.encryptionMode === 'e2ee' && !dataKey && readPredecessorHistory
+      ? createPluginCollectionLogicalRowReaderV1(async () => {
+        try { return await readPredecessorHistory(); }
+        catch (cause) {
+          await options.requireCurrent();
+          throw cause;
+        }
+      }) : undefined;
+    try {
+      const decoded = reader ? await reader.decode(input) : decodePluginCollectionLogicalRowV1(input);
+      if (decoded.status !== 'decoded') throw error('collection_content_unavailable');
+      if (checkCurrent) await options.requireCurrent();
+      return { resource, dataKey, logical: { ownerAccountId: resource.ownerAccountId, access: resource.access,
+        rowId: decoded.rowId, revision: decoded.revision, value: decoded.value } };
+    } finally { reader?.dispose(); }
   };
   const prepareRecipientKeys = async (input: Pick<Parameters<typeof sealResourceRecipientKeyEnvelopesV1>[0],
     'dataKey' | 'recipients' | 'replaceExisting'>) => {

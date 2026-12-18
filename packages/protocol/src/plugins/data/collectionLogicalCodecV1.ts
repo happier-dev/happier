@@ -16,7 +16,7 @@
  * pulling a JSON Schema compiler into this module graph.
  */
 import type { JsonValue } from '../../json/strictJsonValue.js';
-import type { AccountScopedContentCryptoMaterial, AdmittedAccountWritePolicy } from '../../crypto/accountScopedCipher.js';
+import type { AccountScopedContentCryptoMaterial, AdmittedAccountWritePolicy, ReadAccountScopedPredecessorHistory } from '../../crypto/accountScopedCipher.js';
 import { ENCRYPTED_DATA_KEY_V1_BYTES } from '../../crypto/encryptedDataKeyEnvelopeV1.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 import {
@@ -27,6 +27,7 @@ import {
   PluginCollectionMutationOperationV1Schema,
   PluginCollectionMutationRequestV1Schema,
   assertPluginCollectionContentEnvelopeForModeV1,
+  createPluginCollectionPrivatePayloadReaderV1,
   measurePluginCollectionMutationRequestDecompositionV1,
   measurePluginCollectionMutationRequestEncodedBytesV1,
   openPluginCollectionPrivatePayloadV1,
@@ -348,6 +349,42 @@ export function preparePluginCollectionLogicalMutationRequestV1<
   });
 }
 
+type DecodePluginCollectionLogicalRowInputV1<TValue extends PluginCollectionLogicalValueV1> = Readonly<{
+  contract: NormalizedPluginAccountCollectionContractV1;
+  parseStoredLogicalValue: (value: PluginCollectionLogicalValueV1) => TValue | null;
+  row: PluginCollectionRowV1;
+  encryptionMode: 'plain' | 'e2ee';
+  material: AccountScopedContentCryptoMaterial | null;
+  resourceDataKey?: Uint8Array;
+}>;
+
+function readCollectionLogicalEnvelope(input: DecodePluginCollectionLogicalRowInputV1<PluginCollectionLogicalValueV1>): PluginCollectionContentEnvelopeV1 | null {
+  try {
+    return assertPluginCollectionContentEnvelopeForModeV1(
+      createStoredReadSchema(PluginCollectionContentEnvelopeV1Schema).parse(input.row.content),
+      input.encryptionMode,
+    );
+  } catch {
+    return null;
+  }
+}
+
+function readCurrentCollectionPrivatePayload(
+  input: DecodePluginCollectionLogicalRowInputV1<PluginCollectionLogicalValueV1>,
+  envelope: PluginCollectionContentEnvelopeV1 | null,
+): Readonly<Record<string, JsonValue>> | null {
+  if (!envelope) return null;
+  if (envelope.t === 'plain') return envelope.v;
+  const material = envelope.k === 'collection'
+    ? input.resourceDataKey?.length === ENCRYPTED_DATA_KEY_V1_BYTES ? { type: 'dataKey' as const, machineKey: input.resourceDataKey } : null
+    : input.material;
+  try {
+    return material ? openPluginCollectionPrivatePayloadV1({ material, ciphertext: envelope.c }) : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Reconstructs one logical value from a stored row's projection and content
  * envelope.
@@ -359,36 +396,32 @@ export function preparePluginCollectionLogicalMutationRequestV1<
  * as a literal `null` would fail the admitted schema for an ordinary optional
  * non-nullable field and reject a row the plugin legitimately wrote.
  */
-export function decodePluginCollectionLogicalRowV1<
-  TValue extends PluginCollectionLogicalValueV1 = PluginCollectionLogicalValueV1,
->(input: Readonly<{
-  contract: NormalizedPluginAccountCollectionContractV1;
-  parseStoredLogicalValue: (value: PluginCollectionLogicalValueV1) => TValue | null;
-  row: PluginCollectionRowV1;
-  encryptionMode: 'plain' | 'e2ee';
-  material: AccountScopedContentCryptoMaterial | null;
-  resourceDataKey?: Uint8Array;
-}>): PluginCollectionLogicalDecodeOutcomeV1<TValue> {
-  let privatePayload: Readonly<Record<string, JsonValue>>;
-  try {
-    const envelope = assertPluginCollectionContentEnvelopeForModeV1(
-      createStoredReadSchema(PluginCollectionContentEnvelopeV1Schema).parse(input.row.content),
-      input.encryptionMode,
-    );
-    const material = envelope.t === 'encrypted' && envelope.k === 'collection'
-      ? input.resourceDataKey?.length === ENCRYPTED_DATA_KEY_V1_BYTES ? { type: 'dataKey' as const, machineKey: input.resourceDataKey } : null
-      : input.material;
-    const opened = envelope.t === 'plain'
-      ? envelope.v
-      : material
-        ? openPluginCollectionPrivatePayloadV1({
-          material,
-          ciphertext: envelope.c,
-        })
-        : null;
-    if (!opened) return { status: 'failed', reason: 'content-mode-mismatch' };
-    privatePayload = opened;
-  } catch {
+export function decodePluginCollectionLogicalRowV1<TValue extends PluginCollectionLogicalValueV1 = PluginCollectionLogicalValueV1>(
+  input: DecodePluginCollectionLogicalRowInputV1<TValue>,
+): PluginCollectionLogicalDecodeOutcomeV1<TValue> {
+  return reconstructCollectionLogicalRow(input, readCurrentCollectionPrivatePayload(input, readCollectionLogicalEnvelope(input)));
+}
+
+export function createPluginCollectionLogicalRowReaderV1(readPredecessorHistory: ReadAccountScopedPredecessorHistory) {
+  const reader = createPluginCollectionPrivatePayloadReaderV1(readPredecessorHistory);
+  return {
+    async decode<TValue extends PluginCollectionLogicalValueV1 = PluginCollectionLogicalValueV1>(input: DecodePluginCollectionLogicalRowInputV1<TValue>) {
+      const envelope = readCollectionLogicalEnvelope(input);
+      // Resource-key ciphertext remains on the row's independent key contract.
+      const payload = envelope?.t === 'encrypted' && envelope.k !== 'collection' && input.material
+        ? await reader.open({ material: input.material, ciphertext: envelope.c })
+        : readCurrentCollectionPrivatePayload(input, envelope);
+      return reconstructCollectionLogicalRow(input, payload);
+    },
+    dispose: reader.dispose,
+  };
+}
+
+function reconstructCollectionLogicalRow<TValue extends PluginCollectionLogicalValueV1>(
+  input: DecodePluginCollectionLogicalRowInputV1<TValue>,
+  privatePayload: Readonly<Record<string, JsonValue>> | null,
+): PluginCollectionLogicalDecodeOutcomeV1<TValue> {
+  if (!privatePayload) {
     return { status: 'failed', reason: 'content-mode-mismatch' };
   }
 

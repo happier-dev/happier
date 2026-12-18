@@ -15,7 +15,9 @@ import {
 import { admitAccountWritePolicy,
     createAccountScopedCryptoMaterialSnapshotV1, openAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { ACCOUNT_RECOVERY_HISTORY_PATH_V1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1 } from '@happier-dev/protocol/plugins/data/collectionSharingV1';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import {
     computeAccountEncryptionMigrateKeyFingerprintV1,
@@ -29,6 +31,7 @@ import {
 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit';
+import { createRotatedRecoveryAccountFixture } from '@/dev/testkit/fixtures/rotatedRecoveryAccount';
 import { PLUGIN_COLLECTION_LIMITS_V1 } from '@happier-dev/protocol/plugins/data/collectionLimitsV1';
 
 const contract = normalizePluginAccountCollectionContractV1({
@@ -127,7 +130,7 @@ const e2eeCurrentness = {
 
 type ClientHarnessOptions = Readonly<{
     currentness?: AccountEncryptionCurrentnessResponse;
-    credentials?: typeof e2eeCredentials & { recoveryLocator?: string };
+    credentials?: typeof e2eeCredentials & { recoveryLocator?: string; legacyContentKey?: string };
     homeIdentityId?: string;
     responseForDataPath?: (path: string, init: RequestInit) => Response;
     retireDuringDataRequest?: boolean | string;
@@ -197,7 +200,8 @@ async function loadClient(options: ClientHarnessOptions = {}) {
     vi.doMock('@/sync/domains/scope/activeServerAccountScope', () => ({
         captureActiveServerAccountScopeLifetime: () => lifetime,
     }));
-    vi.doMock('@/sync/domains/server/serverRuntime', () => ({
+    vi.doMock('@/sync/domains/server/serverRuntime', async (importOriginal) => ({
+        ...await importOriginal<typeof import('@/sync/domains/server/serverRuntime')>(),
         getActiveServerSnapshot: () => ({
             serverId: lifetime.scope.serverId,
             serverUrl: 'https://server.example',
@@ -1094,6 +1098,111 @@ describe('active Account Collection direct client', () => {
             format: 'account_scoped_v2', value: { privateNote: 'rotated private value' },
         });
     });
+
+    it.for(['current', 'timeout', 'cancelled', 'retired', 'sharing-owner'] as const)(
+        'opens one private Collection page across two replacements or preserves its read failure (%s)', async (result, { onTestFinished }) => {
+            const homeId = 'srv_01jbr9mpvxt8a3h4nq6y7k5w2z';
+            const accountId = 'account-a';
+            const originalSecret = new Uint8Array(32).fill(44);
+            const intermediateRoot = deriveAccountContentRootV2(new Uint8Array(32).fill(45));
+            const currentSecret = new Uint8Array(32).fill(46);
+            const currentRoot = deriveAccountContentRootV2(currentSecret);
+            const rotated = await createRotatedRecoveryAccountFixture({
+                homeId, accountId, previousSecret: originalSecret, currentSecret,
+                additionalPredecessorRoots: [intermediateRoot],
+            });
+            const claims = Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url');
+            const credentials = {
+                token: `e30.${claims}.signature`,
+                secret: Buffer.from(currentSecret).toString('base64url'),
+                recoveryLocator: rotated.recoveryLocator,
+                legacyContentKey: rotated.legacyContentKey,
+            };
+            const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 13 });
+            const row = (rowId: string, contentRoot: Uint8Array) => ({
+                rowId, revision: 1, projection: { status: 'enabled', title: 'Private channel' },
+                content: {
+                    t: 'encrypted' as const,
+                    c: sealPluginCollectionPrivatePayloadV1({
+                        writePolicy,
+                        material: { type: 'contentRoot', contentRoot },
+                        payload: { privateNote: rowId },
+                        randomBytes: (length) => crypto.getRandomValues(new Uint8Array(length)),
+                    }),
+                },
+            });
+            const current = row('current', currentRoot);
+            const retained = row('original', deriveAccountContentRootV2(originalSecret));
+            const rows = [current, row('intermediate', intermediateRoot), retained];
+            const harness = await loadClient({
+                homeIdentityId: homeId,
+                credentials,
+                currentness: { ...rotated.currentness, accountScopedWriteV2At: 13 },
+                responseForDataPath: (path) => {
+                    if (path === '/v1/plugins/data/get') return Response.json({ row: current, absenceEpoch: 0 });
+                    if (path === '/v1/plugins/data/query') return Response.json({ rows, changeCursor: 13 });
+                    if (path === PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1.get) return Response.json({
+                        ownerAccountId: accountId, pluginId: contract.pluginId, collectionId: contract.collectionId,
+                        rowId: retained.rowId, access: 'owner', encryptionMode: 'e2ee', encryptedDataKey: null, row: retained,
+                    });
+                    throw new Error(`Unexpected Collection request ${path}`);
+                },
+            });
+            const { ServerFetchReadTimeoutError } = await import('@/sync/http/client');
+            const { resetRuntimeFetch, setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
+            const timeout = new ServerFetchReadTimeoutError();
+            const cancellation = new AbortController();
+            const fetchHistory = vi.fn(async (init?: RequestInit) => {
+                expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${credentials.token}`);
+                expect(JSON.parse(String(init?.body))).toEqual({ homeId, accountId, locator: rotated.recoveryLocator });
+                if (result === 'cancelled') cancellation.abort();
+                if (result === 'retired') harness.retireScope();
+                if (result !== 'current' && result !== 'sharing-owner') throw timeout;
+                return Response.json(rotated.historyResponse);
+            });
+            setRuntimeFetch(async (input, init) => {
+                const path = new URL(String(input)).pathname;
+                if (path === ACCOUNT_RECOVERY_HISTORY_PATH_V1) return fetchHistory(init);
+                if (path === '/v1/features/authenticated') {
+                    return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: homeId } } });
+                }
+                throw new Error(`Unexpected scoped Home request: ${path}`);
+            });
+            onTestFinished(resetRuntimeFetch);
+            const collection = harness.createActivePluginCollectionClient({ contract });
+            await expect(collection.get(current.rowId)).resolves.toMatchObject({
+                status: 'ready', row: { value: { privateNote: 'current' } },
+            });
+            expect(fetchHistory).not.toHaveBeenCalled();
+            if (result === 'sharing-owner') {
+                await expect(collection.sharing.get({ ownerAccountId: accountId, rowId: retained.rowId })).resolves.toEqual({
+                    ownerAccountId: accountId, access: 'owner', rowId: retained.rowId, revision: retained.revision,
+                    value: { id: retained.rowId, ...retained.projection, privateNote: retained.rowId },
+                });
+                expect(fetchHistory).toHaveBeenCalledTimes(1);
+                return;
+            }
+
+            const page = collection.query({ indexId: 'by-status', prefix: ['enabled'], limit: rows.length, order: 'asc' },
+                { signal: cancellation.signal });
+            if (result === 'current') {
+                await expect(page).resolves.toEqual({
+                    status: 'ready', changeCursor: 13,
+                    rows: rows.map(({ rowId, revision, projection }) => ({
+                        rowId, revision, value: { id: rowId, ...projection, privateNote: rowId },
+                    })),
+                });
+            } else if (result === 'timeout') {
+                await expect(page).rejects.toBe(timeout);
+            } else {
+                await expect(page).resolves.toEqual({
+                    status: 'unavailable', reason: result === 'cancelled' ? 'operation-cancelled' : 'account-scope-changed',
+                });
+            }
+            expect(harness.transport.mock.calls.filter(([path]) => path === '/v1/plugins/data/query')).toHaveLength(1);
+            expect(fetchHistory).toHaveBeenCalledTimes(1);
+        },
+    );
 
     it('refuses E2EE collection access when scoped credentials do not match current Account material', async () => {
         const otherMaterial = { type: 'legacy' as const, secret: new Uint8Array(32).fill(8) };

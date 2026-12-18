@@ -341,7 +341,10 @@ export function createActivePluginCollectionCandidatePreparation(input: Readonly
                         row,
                         operation,
                     });
+                    const afterRow = currentness(operation);
+                    if (afterRow) return unavailable(afterRow);
                     if (!source) return rejected('collection_candidate_preparation_source_invalid');
+                    if ('status' in source) return unavailable(source.reason);
                     let value: Readonly<Record<string, JsonValue>> = source.value;
                     try {
                         for (const migration of migrations) {

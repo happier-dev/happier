@@ -3,6 +3,9 @@ import '../../../../ui/sources/dev/vitestSetup';
 import axios, { AxiosHeaders } from 'axios';
 import { randomBytes } from 'node:crypto';
 import { AccountSettingsSchema } from '@happier-dev/protocol/account/settings/accountSettings';
+import { ACCOUNT_RECOVERY_HISTORY_PATH_V1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { normalizePluginAccountCollectionContractV1, PLUGIN_COLLECTION_CONTRACT_HTTP_PATH_V1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1, PluginCollectionSharingPutRequestV1Schema,
@@ -11,6 +14,7 @@ import { PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1, PluginCollectionSharingPutRequ
 import { PLUGIN_COLLECTION_SHARING_ACTION_IDS_BY_OPERATION_V1 as ids } from '@happier-dev/protocol/plugins/data/collectionSharingActionIdsV1';
 import { encodePluginCollectionLogicalValueV1 } from '@happier-dev/protocol/plugins/data/collectionLogicalCodecV1';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, createAccountTokenForTests } from '../../../../ui/sources/dev/testkit/harness/homeGovernanceHarness';
+import { createRotatedRecoveryAccountFixture } from '../../../../ui/sources/dev/testkit/fixtures/rotatedRecoveryAccount';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '../../../../ui/sources/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '../../../../ui/sources/dev/testkit/harness/syncSingletonLoader';
 import { standardCleanup } from '../../../../ui/sources/dev/testkit/cleanup/standardCleanup';
@@ -68,6 +72,50 @@ afterEach(async () => {
 });
 
 describe('logical Collection sharing Actions through UI and CLI HTTP adapters', () => {
+  it('opens the CLI Action owner’s retained private row under the admitted Home', async () => {
+    const homeId = 'srv_01jbr9mpvxt8a3h4nq6y7k5w2z';
+    const serverApiUrl = 'https://retained-collection-actions.test';
+    const previousSecret = randomBytes(32);
+    const currentSecret = randomBytes(32);
+    const rotated = await createRotatedRecoveryAccountFixture({ homeId, accountId, previousSecret, currentSecret });
+    const rotatedServerId = await homes.addHome({ name: 'Retained Collection Actions', serverUrl: serverApiUrl,
+      serverIdentityId: homeId, accountId, accountEncryptionMode: 'e2ee', currentAccount: true,
+      credentials: { token: credentials.token, secret: currentSecret.toString('base64'), recoveryLocator: rotated.recoveryLocator,
+        legacyContentKey: rotated.legacyContentKey } });
+    homes.answer(rotatedServerId, '/v1/account/encryption/currentness', {
+      body: { ...rotated.currentness, accountScopedWriteV2At: 13, recipientEnvelopeReadiness: { status: 'available' } },
+    });
+    // CLI authenticated feature discovery uses the process HTTP boundary.
+    vi.spyOn(globalThis, 'fetch').mockImplementation(homes.request);
+    homes.answer(rotatedServerId, PLUGIN_COLLECTION_CONTRACT_HTTP_PATH_V1, { body: { access: 'readOnly', contract } });
+    homes.answer(rotatedServerId, ACCOUNT_RECOVERY_HISTORY_PATH_V1, { select: raw => {
+      expect(raw).toEqual({ homeId, accountId, locator: rotated.recoveryLocator });
+      return { body: rotated.historyResponse };
+    } });
+    const value = { id: 'owned', note: 'Retained private note' };
+    const encoded = encodePluginCollectionLogicalValueV1({ contract, value,
+      isValidLogicalValue: (input): input is typeof value => typeof input.id === 'string' && typeof input.note === 'string',
+      encryptionMode: 'e2ee', material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(previousSecret) },
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 12 }), randomBytes });
+    if (encoded.status !== 'encoded') throw new Error(encoded.reason);
+    homes.answer(rotatedServerId, PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1.get, { body: {
+      ownerAccountId: accountId, pluginId: contract.pluginId, collectionId: contract.collectionId,
+      rowId: value.id, access: 'owner', encryptionMode: 'e2ee', encryptedDataKey: null,
+      row: { rowId: value.id, revision: 1, content: encoded.content, projection: encoded.projection },
+    } });
+    const executor = createCliActionExecutorFromCredentials({
+      credentials: { token: credentials.token, encryption: { type: 'rotatedContent',
+        contentRoot: deriveAccountContentRootV2(currentSecret), recoveryLocator: rotated.locator } },
+      serverId: rotatedServerId, serverApiUrl, pluginActionExecutionOwner: 'current_process',
+      actionsSettingsProvider: createActionSettingsProvider({ accountSettings: settings }),
+    });
+    await expect(executor.execute(ids.get, { collectionRef, ownerAccountId: accountId, rowId: value.id }, {
+      serverId: rotatedServerId, expectedAccountId: accountId, surface: 'agent', authority: 'account_automation',
+      actionCaller: { kind: 'host' },
+    })).resolves.toEqual({ ok: true, result: { ownerAccountId: accountId, access: 'owner', rowId: value.id, revision: 1, value } });
+    expect(homes.requestsFor(ACCOUNT_RECOVERY_HISTORY_PATH_V1)).toHaveLength(1);
+  });
+
   it.each(['ui', 'cli', 'ui-inactive'] as const)('reads, edits, manages grants and preserves refusal outcomes on %s', async host => {
     const encoded = encodePluginCollectionLogicalValueV1({ writePolicy: null, contract, value: { id: 'document', note: 'Private note' },
       isValidLogicalValue: (value): value is { id: string; note: string } => typeof value.id === 'string' && typeof value.note === 'string',

@@ -8,16 +8,22 @@ import {
 import tweetnacl from 'tweetnacl';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { admitAccountWritePolicy, openAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { ACCOUNT_RECOVERY_HISTORY_PATH_V1, computeAccountRecoveryHistoryDigestV1,
+    createAccountRecoveryRotationPossessionSigningInputV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
+import { sealAccountRecoveryHistoryV1 } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import * as collectionCodec from '@happier-dev/protocol/plugins/data/collectionLogicalCodecV1';
 import { PluginCollectionQueryRequestV1Schema } from '@happier-dev/protocol/plugins/data/collectionsV1';
+import { PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1 } from '@happier-dev/protocol/plugins/data/collectionSharingV1';
 import { buildPluginDomainAccountChangeEntityId } from '@happier-dev/protocol/changes';
 import { computePluginManifestDigestV2 } from '@happier-dev/protocol/plugins/manifest/digest';
 import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import {
     FeaturesResponseSchema,
     PLUGIN_COLLECTION_DEFAULT_DEPLOYMENT_LIMITS_V1,
+    PLUGIN_COLLECTION_MUTATION_HTTP_PATH_V1,
     PLUGIN_COLLECTION_QUERY_HTTP_PATH_V1,
     PLUGIN_COLLECTION_PRIVATE_PAYLOAD_ACCOUNT_SCOPED_BLOB_KIND_V1,
     PluginCollectionMutationRequestV1Schema,
@@ -1142,6 +1148,123 @@ describe('Account plugin Data storage host', () => {
             format: 'account_scoped_v2', value: { privateNote: 'rotated private value' },
         });
     });
+
+    it.for(['current', '401', '503', 'retired', 'sharing-owner'] as const)(
+        'opens a private Collection page after two replacements or preserves its read failure (%s)',
+        async (historyResult, { onTestFinished }) => {
+            let accountCurrent = true;
+            const accountId = 'retained-collection-account';
+            const homeId = 'srv_retained_collection_home';
+            const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.sig`;
+            const olderSecret = new Uint8Array(32).fill(73);
+            const olderRoot = deriveAccountContentRootV2(olderSecret);
+            const previousRoot = deriveAccountContentRootV2(new Uint8Array(32).fill(74));
+            const recoverySecret = new Uint8Array(32).fill(75);
+            const contentRoot = deriveAccountContentRootV2(recoverySecret);
+            const signingSeed = deriveAccountSigningSeedV2(recoverySecret);
+            const locator = tweetnacl.sign.keyPair.fromSeed(olderSecret).publicKey;
+            const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(contentRoot));
+            recipient.secretKey.fill(0);
+            const wire = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64url');
+            const capsule = sealAccountRecoveryHistoryV1({ scope: { homeId, accountId, locator }, recoverySecret,
+                legacyContentKey: encryptedMachineKey, legacySecretboxKey: olderSecret,
+                predecessorContentRoots: [olderRoot, previousRoot], randomBytes: tweetnacl.randomBytes });
+            const binding = { v: 2 as const, homeId, accountId, ed25519Pk: wire(locator),
+                xWingDraft11Pk: wire(recipient.publicKey), mlDsa65Pk: wire(await deriveAccountMlDsa65PublicKey(signingSeed)),
+                previousBindingDigest: computeAccountRecoveryHistoryDigestV1(previousRoot),
+                historyDigest: computeAccountRecoveryHistoryDigestV1(capsule), expectedPasswordRevision: null, passwordEnvelopeDigest: null };
+            const possessionSignature = wire(await signAccountMlDsa65(createAccountRecoveryRotationPossessionSigningInputV1(binding),
+                signingSeed, tweetnacl.randomBytes));
+            const history = vi.spyOn(axios, 'post').mockImplementation(async (url, body, options) => {
+                expect(new URL(url).pathname).toBe(ACCOUNT_RECOVERY_HISTORY_PATH_V1);
+                expect(options?.headers?.Authorization).toBe(`Bearer ${token}`);
+                expect(body).toEqual({ homeId, accountId, locator: wire(locator) });
+                if (historyResult === 'retired') accountCurrent = false;
+                if (historyResult === '401') return { status: 401, data: {} };
+                if (historyResult === '503' || historyResult === 'retired') return { status: 503, data: {} };
+                return { status: 200, data: { binding, possessionSignature, historyCapsule: wire(capsule) } };
+            });
+            const authenticatedHome = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, options) => {
+                expect(new URL(String(url)).pathname).toBe('/v1/features/authenticated');
+                expect(new Headers(options?.headers).get('authorization')).toBe(`Bearer ${token}`);
+                return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: homeId } } });
+            });
+            onTestFinished(() => { history.mockRestore(); authenticatedHome.mockRestore(); });
+            const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 13 });
+            const row = (rowId: string, root: Uint8Array) => ({
+                rowId,
+                revision: 1,
+                projection: { status: 'open' },
+                content: { t: 'encrypted' as const, c: sealPluginCollectionPrivatePayloadV1({
+                    writePolicy, material: { type: 'contentRoot', contentRoot: root },
+                    payload: { privateNote: rowId }, randomBytes: tweetnacl.randomBytes,
+                }) },
+            });
+            const current = row('current', contentRoot);
+            const retained = row('retained', olderRoot);
+            const previous = row('previous', previousRoot);
+            const page = [current, previous, retained];
+            const requests: string[] = [];
+            let updatedContent = retained.content.c;
+            const account = bindHost({
+                isCurrentAccount: () => accountCurrent,
+                credentials: { token, encryption: { type: 'rotatedContent', contentRoot, recoveryLocator: locator } },
+                currentness: () => ({ mode: 'e2ee', version: 3, updatedAt: 3, accountScopedWriteV2At: 13,
+                    signingKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(locator), contentKeyFingerprint: null,
+                    rotatedContentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(recipient.publicKey),
+                    recipientEnvelopeReadiness: { status: 'available' } }),
+                get: async () => ({ status: 200, data: { row: current, absenceEpoch: 0 } }),
+                post: async (url, body) => {
+                    const path = new URL(url).pathname;
+                    requests.push(path);
+                    if (path === PLUGIN_COLLECTION_QUERY_HTTP_PATH_V1) {
+                        return { status: 200, data: { rows: page, changeCursor: 3 } };
+                    }
+                    if (path === PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1.get) return { status: 200, data: {
+                        ownerAccountId: accountId, pluginId: PLUGIN_ID, collectionId: COLLECTION_ID, rowId: retained.rowId,
+                        access: 'owner', encryptionMode: 'e2ee', encryptedDataKey: null, row: retained,
+                    } };
+                    expect(path).toBe(PLUGIN_COLLECTION_MUTATION_HTTP_PATH_V1);
+                    const [operation] = PluginCollectionMutationRequestV1Schema.parse(JSON.parse(body)).operations;
+                    if (operation?.kind !== 'put' || operation.content.t !== 'encrypted') throw new Error('Expected the next encrypted edit');
+                    expect(operation.expectedRevision).toBe(retained.revision);
+                    updatedContent = operation.content.c;
+                    return { status: 200, data: { status: 'updated', changeCursor: 4,
+                        results: [{ rowId: retained.rowId, revision: 2, deleted: false }] } };
+                },
+            });
+            const collection = account.collection(collectionDefinition);
+            await expect(collection.get(current.rowId)).resolves.toMatchObject({ value: { privateNote: 'current' } });
+            expect(history).not.toHaveBeenCalled();
+            if (historyResult === 'sharing-owner') {
+                await expect(collection.sharing.get({ ownerAccountId: accountId, rowId: retained.rowId })).resolves.toEqual({
+                    ownerAccountId: accountId, access: 'owner', rowId: retained.rowId, revision: retained.revision,
+                    value: { id: retained.rowId, status: 'open', privateNote: retained.rowId },
+                });
+                expect(history).toHaveBeenCalledTimes(1);
+                expect(requests).toEqual([PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1.get]);
+                return;
+            }
+            const query = collection.query({ index: 'by-status', prefix: ['open'], order: 'asc' });
+            if (historyResult !== 'current') {
+                const expected = historyResult === '401' ? { code: 'not_authenticated', response: { status: 401 } }
+                    : { code: historyResult === 'retired' ? 'plugin_account_storage_unavailable' : 'account_kv_unavailable' };
+                await expect(query).rejects.toMatchObject(expected);
+                expect(history).toHaveBeenCalledTimes(1);
+                expect(requests).toEqual([PLUGIN_COLLECTION_QUERY_HTTP_PATH_V1]);
+                return;
+            }
+            await expect(query).resolves.toMatchObject({
+                rows: page.map(({ rowId, revision }) => ({ revision, value: { id: rowId, status: 'open', privateNote: rowId } })),
+            });
+            expect(history).toHaveBeenCalledTimes(1);
+            await collection.put({ id: retained.rowId, status: 'closed', privateNote: 'next edit' }, { expectedRevision: retained.revision });
+            expect(requests).toEqual([PLUGIN_COLLECTION_QUERY_HTTP_PATH_V1, PLUGIN_COLLECTION_MUTATION_HTTP_PATH_V1]);
+            expect(history).toHaveBeenCalledTimes(1);
+            expect(openPluginCollectionPrivatePayloadV1({ material: { type: 'contentRoot', contentRoot }, ciphertext: updatedContent }))
+                .toEqual({ privateNote: 'next edit' });
+        },
+    );
 
     it('does not seal or mutate a Collection with stale local E2EE material', async () => {
         const post = vi.fn(async () => ({

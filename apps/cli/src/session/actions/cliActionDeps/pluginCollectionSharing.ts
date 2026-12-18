@@ -82,6 +82,7 @@ export function createCliPluginCollectionSharingActionDeps(
             ? parsed.data as PluginCollectionLogicalValueV1 : null;
         },
         crypto: { accountMaterial: storage.material,
+          readPredecessorHistory: storage.readPredecessorHistory,
           readWritePolicy: async () => storage.admittedWritePolicy,
           randomBytes: getRandomBytes,
           openKey: async encryptedDataKey => {
