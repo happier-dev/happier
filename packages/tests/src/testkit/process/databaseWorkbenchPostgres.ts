@@ -1,6 +1,6 @@
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 
@@ -37,8 +37,12 @@ export async function prepareDatabaseWorkbenchPostgresService(root: string) {
   const databaseUrl = new URL(buildDatabaseUrlForContainer({ db: 'postgres', host: '127.0.0.1', port }));
   databaseUrl.pathname = `/${database}`;
   await mkdir(join(root, '.happier'), { recursive: true });
-  await writeFile(join(root, '.happier/dbw-u0-init.sql'),
+  const initSql = join(root, '.happier/dbw-u0-init.sql');
+  await writeFile(initSql,
     `CREATE EXTENSION pg_stat_statements;\nCREATE TABLE sentinel (id bigint PRIMARY KEY, target text NOT NULL); INSERT INTO sentinel VALUES (1, '${database}');\n`);
+  // The container's PostgreSQL user reads this seed via a read-only bind mount.
+  // Keep the synthetic SQL readable when the fixture runner uses umask 077.
+  await chmod(initSql, 0o644);
   await writeFile(join(root, '.env'), `DATABASE_URL=${databaseUrl.href}\n`, { mode: 0o600 });
   await writeFile(join(root, 'compose.yaml'), JSON.stringify({ services: { postgres: {
     image: plan.image, pull_policy: 'never', container_name: plan.name,
