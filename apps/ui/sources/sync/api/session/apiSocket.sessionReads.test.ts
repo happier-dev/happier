@@ -5,6 +5,7 @@ import { installLocalStorageMock, installWebLockManagerMock } from '@/auth/stora
 import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { ACCOUNT_TOKEN_FOR_TESTS_EXPIRES_AT_SECONDS, createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createDeferred } from '@/dev/testkit';
 import { storage as syncStorage } from '@/sync/domains/state/storage';
 import { fetchAndApplyMachines } from '@/sync/engine/machines/syncMachines';
@@ -33,8 +34,13 @@ vi.mock('socket.io-client', async () => {
     } };
 });
 
-const oldToken = `e30.${Buffer.from(JSON.stringify({ sub: 'session-account' })).toString('base64url')}.signature`;
-const newToken = oldToken.replace(/signature$/, 'renewed-signature');
+const accountId = 'session-account';
+const signIn = { currentAccount: true, signInId: 'session-read-sign-in' } as const;
+const oldToken = createAccountTokenForTests(accountId, signIn);
+const newToken = createAccountTokenForTests(accountId, {
+    ...signIn,
+    expiresAtSeconds: ACCOUNT_TOKEN_FOR_TESTS_EXPIRES_AT_SECONDS + 60,
+});
 const endpoint = 'https://session-recovery.example.test';
 let storage: ReturnType<typeof installLocalStorageMock>;
 let locks: ReturnType<typeof installWebLockManagerMock>;
@@ -61,17 +67,18 @@ afterEach(async () => {
     vi.restoreAllMocks();
 });
 
-function prepare() {
+function prepare(token = oldToken) {
     const snapshot = getActiveServerSnapshot();
     const target = { endpoint, serverId: snapshot.serverId, generation: snapshot.generation };
-    apiSocket.initialize({ ...target, token: oldToken, credentials: { token: oldToken } }, null);
+    apiSocket.initialize({ ...target, token, credentials: { token } }, null);
     const request = apiSocket.createRequestForPreparedTarget(target);
     const readTransport = apiSocket.createReadTransportForPreparedTarget(target);
     if (!readTransport) throw new Error('Expected an installed prepared read transport');
     return { target, request, readTransport };
 }
 
-it('shares one Account currentness read across prepared readers captured before the socket connects', async () => {
+it('shares the Home socket witness for prepared readers captured before connect and retained across a pause', async () => {
+    const { readAccountEncryptionObservationBinding } = await import('@/sync/http/accountEncryptionObservationBinding');
     const { fetchAccountEncryptionIdentity, fetchBorrowedAccountEncryptionCurrentness,
         invalidateAccountEncryptionModeCache } = await import('@/sync/api/account/apiAccountEncryptionMode');
     let reads = 0;
@@ -97,6 +104,28 @@ it('shares one Account currentness read across prepared readers captured before 
     invalidateAccountEncryptionModeCache({ serverId: target.serverId });
     expect((await readBoth()).map(fact => fact.updatedAt)).toEqual([2, 2]);
     expect(reads).toBe(2);
+
+    const previous = readAccountEncryptionObservationBinding(request, credentials);
+    if (!previous) throw new Error('The prepared request should borrow the connected Home witness');
+    apiSocket.disconnect({ visibilityPause: true });
+    socketBoundary.connect = undefined;
+    apiSocket.connect();
+    const reconnect = await vi.waitFor(() => {
+        if (!socketBoundary.connect) throw new Error('Waiting for the replacement Account socket');
+        return socketBoundary.connect;
+    });
+    reconnect();
+    const replacement = await vi.waitFor(() => {
+        const binding = apiSocket.getAccountEncryptionObservationBinding(credentials);
+        if (!binding) throw new Error('Waiting for the replacement Home witness');
+        return binding;
+    });
+    const witness = await replacement.read();
+    const settledReads = reads;
+
+    expect(previous.isCurrent()).toBe(false);
+    expect((await readBoth()).map(fact => fact.updatedAt)).toEqual([witness.updatedAt, witness.updatedAt]);
+    expect(reads).toBe(settledReads);
 });
 
 it('does not publish a retired Machine census as an unavailable Home and settles its replacement', async () => {
@@ -268,28 +297,37 @@ it('does not lend an incumbent pending Session read to an identical-fields reini
     await expect(next).resolves.toMatchObject({ ok: true, body: { session: { id: 'session' } } });
 });
 
-it('admits its own recovered response but refuses later dispatch from the old credential capture when no socket is installed', async () => {
-    let reads = 0;
-    setRuntimeFetch(async (input) => {
+it.each([
+    { sameSignIn: true, detail: 'retains a prepared Session read through renewal while its socket is stopped' },
+    { sameSignIn: false, detail: 'retires a released Plain credential capture when a new sign-in replaces it while its socket is stopped' },
+])('$detail', async ({ sameSignIn }) => {
+    const original = sameSignIn ? oldToken : createAccountTokenForTests(accountId);
+    if (!sameSignIn) await TokenStorage.setCredentials({ token: original });
+    const authorizations: string[] = [];
+    setRuntimeFetch(async (input, init) => {
         if (new URL(String(input)).pathname !== '/v2/sessions/session') return Response.json({});
-        reads += 1;
-        if (reads === 1) {
+        const bearer = new Headers(init?.headers).get('authorization');
+        authorizations.push(bearer === `Bearer ${original}` ? 'original' : bearer === `Bearer ${newToken}` ? 'renewed' : 'unexpected');
+        if (authorizations.length === 1) {
             await TokenStorage.setCredentials({ token: newToken });
             return Response.json({ error: 'unauthorized' }, { status: 401 });
         }
         return Response.json({ session: createPlainSessionCurrentProjectionRecordFixture({ id: 'session' }) });
     });
-    const binding = prepare();
-    const consume = async (response: Response): Promise<unknown> => await response.json();
-    await expect(binding.readTransport.read('/v2/sessions/session', { method: 'GET' }, { retry: 'none' }, consume))
-        .resolves.toMatchObject({ session: { id: 'session' } });
-    expect(reads).toBe(2);
-    await expect(binding.readTransport.read('/v2/sessions/session', { method: 'GET' }, { retry: 'none' }, consume))
-        .rejects.toMatchObject({ name: 'StaleServerGenerationError' });
-    expect(reads).toBe(2);
-    await expect(apiSocket.request('/v2/sessions/session', { method: 'GET' }, { retry: 'none' }, consume))
-        .resolves.toMatchObject({ session: { id: 'session' } });
-    expect(reads).toBe(3);
+    const binding = prepare(original);
+    apiSocket.disconnect({ preserveHttpRequests: true });
+    const read = () => binding.readTransport.read('/v2/sessions/session', { method: 'GET' }, { retry: 'none' },
+        async (response): Promise<unknown> => await response.json());
+    if (sameSignIn) {
+        await expect(read()).resolves.toMatchObject({ session: { id: 'session' } });
+        expect(authorizations).toEqual(['original', 'renewed']);
+        await expect(read()).resolves.toMatchObject({ session: { id: 'session' } });
+        expect(authorizations).toEqual(['original', 'renewed', 'renewed']);
+    } else {
+        await expect(read()).rejects.toMatchObject({ name: 'StaleServerGenerationError' });
+        await expect(read()).rejects.toMatchObject({ name: 'StaleServerGenerationError' });
+        expect(authorizations).toEqual(['original']);
+    }
 });
 
 it('uses the installed incumbent origin for a logical active read and refuses a mismatched basis before issuing HTTP', async () => {

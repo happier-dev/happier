@@ -25,6 +25,7 @@
  * bounded `read` at a time, so neither side is buffered whole in the tab.
  */
 
+import type { HomeCarrierBeforeIssue } from '../homeCarrier';
 import type { BrowserIrohStream } from './endpointClient';
 import { BROWSER_IROH_STREAM_CHUNK_BYTES } from './protocol';
 
@@ -123,6 +124,7 @@ export type BrowserIrohHomeHttpResult = Readonly<{
 export type BrowserIrohHomeHttpRequester = (
     input: RequestInfo | URL,
     init?: RequestInit,
+    beforeIssue?: HomeCarrierBeforeIssue,
 ) => Promise<BrowserIrohHomeHttpResult>;
 
 export type BrowserIrohHomeHttpRequesterOptions = Readonly<{
@@ -314,7 +316,7 @@ export function createBrowserIrohHttpConnectionRequester(options: Readonly<{
 export function createBrowserIrohHomeHttpRequester(
     options: BrowserIrohHomeHttpRequesterOptions,
 ): BrowserIrohHomeHttpRequester {
-    return async (input, init) => {
+    return async (input, init, beforeIssue) => {
         const request = canonicalizeRequest(input, init);
         const url = resolveRequestUrl(request);
         const signal = request.signal;
@@ -327,6 +329,7 @@ export function createBrowserIrohHomeHttpRequester(
             url,
             signal,
             expectedRemoteEndpointId: options.expectedRemoteEndpointId,
+            beforeIssue,
         });
     };
 }
@@ -366,9 +369,10 @@ async function carryRequest(
         url: URL;
         signal: AbortSignal;
         expectedRemoteEndpointId: string;
+        beforeIssue?: HomeCarrierBeforeIssue;
     }>,
 ): Promise<BrowserIrohHomeHttpResult> {
-    const { stream, request, url, signal, expectedRemoteEndpointId } = params;
+    const { stream, request, url, signal, expectedRemoteEndpointId, beforeIssue } = params;
 
     let disposed = false;
     let detachAbort: (() => void) | null = null;
@@ -431,6 +435,8 @@ async function carryRequest(
 
     try {
         const body = await resolveRequestBody(request);
+        if (signal.aborted) throw abortReason(signal);
+        beforeIssue?.(request.headers);
         await untilAborted(stream.write(buildRequestHead(request, url, body !== null, 'close')));
         if (body !== null) {
             await writeChunkedBody(body, async (bytes) => {

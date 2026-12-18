@@ -59,7 +59,12 @@ export type CurrentUiContextHostCommand = Readonly<{
         account: ServerAccountScopeLifetime;
         isCurrent(): boolean;
     }>;
-    invoke(input: Readonly<{ signal: AbortSignal; input?: PluginUiJsonValueV1; context: ActionExecutorContext }>): CurrentUiContextVoiceInvocationOutcome | Promise<CurrentUiContextVoiceInvocationOutcome>;
+    invoke(input: Readonly<{
+        signal: AbortSignal;
+        callerSignal?: AbortSignal;
+        input?: PluginUiJsonValueV1;
+        context: ActionExecutorContext;
+    }>): CurrentUiContextVoiceInvocationOutcome | Promise<CurrentUiContextVoiceInvocationOutcome>;
 }>;
 
 /** A mounted outward effect is executed only by its typed human-decided Action. */

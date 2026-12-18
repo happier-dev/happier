@@ -1,4 +1,4 @@
-import type { RuntimeFetch } from '@/utils/system/runtimeFetch';
+import type { RuntimeFetchAtIssue } from '@/utils/system/runtimeFetch';
 
 import { invokeDesktopHost, isDesktopHost } from '../desktopHost';
 
@@ -115,82 +115,57 @@ function normalizeFetchMethod(method: string | undefined): string {
     return NORMALIZED_HTTP_METHODS.has(upper) ? upper : method;
 }
 
-/**
- * The request as the browser would send it, as one host frame: init headers win, Request adds its own
- * defaults, and the body bytes follow the head unchanged.
- */
-async function encodeRequestFrame(requestId: number, input: RequestInfo | URL, init: RequestInit | undefined): Promise<Uint8Array> {
+type PreparedRequest = Readonly<{
+    method: string;
+    url: string;
+    body: Uint8Array | null;
+    defaultContentType?: string | null;
+    requestHeaders?: Headers;
+}>;
+
+async function prepareRequest(input: RequestInfo | URL, init?: RequestInit): Promise<PreparedRequest> {
     if (typeof input === 'string' || input instanceof URL) {
         const method = normalizeFetchMethod(init?.method);
-        const bodyInput = init?.body;
-        if (bodyInput == null) {
-            const headers = init?.headers ? Array.from(new Headers(init.headers).entries()) : [];
-            const url = input instanceof URL ? input.toString() : input;
-            const head = sharedTextEncoder.encode(JSON.stringify({
-                requestId,
-                method,
-                url,
-                headers,
-                // The host reads redirect control from here, not from RequestInit.redirect.
-                ...(init?.redirect === 'manual' ? { maxRedirections: 0 } : {}),
-            }));
-            const frame = new Uint8Array(4 + head.byteLength);
-            writeUint32Le(frame, head.byteLength);
-            frame.set(head, 4);
-            return frame;
-        }
+        const url = input instanceof URL ? input.toString() : input;
+        const body = init?.body;
+        if (body == null) return { method, url, body: null };
         if (method !== 'GET' && method !== 'HEAD') {
-            let bodyBytes: Uint8Array | null = null;
-            let defaultContentType: string | null = null;
-            if (typeof bodyInput === 'string') {
-                bodyBytes = sharedTextEncoder.encode(bodyInput);
-                defaultContentType = 'text/plain;charset=UTF-8';
-            } else if (bodyInput instanceof ArrayBuffer) {
-                bodyBytes = new Uint8Array(bodyInput);
-            } else if (ArrayBuffer.isView(bodyInput)) {
-                bodyBytes = new Uint8Array(bodyInput.buffer, bodyInput.byteOffset, bodyInput.byteLength);
+            if (typeof body === 'string') {
+                return { method, url, body: sharedTextEncoder.encode(body), defaultContentType: 'text/plain;charset=UTF-8' };
             }
-            if (bodyBytes !== null) {
-                const headersObj = init?.headers ? new Headers(init.headers) : new Headers();
-                if (defaultContentType !== null && !headersObj.has('content-type')) {
-                    headersObj.set('content-type', defaultContentType);
-                }
-                const url = input instanceof URL ? input.toString() : input;
-                const head = sharedTextEncoder.encode(JSON.stringify({
-                    requestId,
-                    method,
-                    url,
-                    headers: Array.from(headersObj.entries()),
-                    // The host reads redirect control from here, not from RequestInit.redirect.
-                    ...(init?.redirect === 'manual' ? { maxRedirections: 0 } : {}),
-                }));
-                const frame = new Uint8Array(4 + head.byteLength + bodyBytes.byteLength);
-                writeUint32Le(frame, head.byteLength);
-                frame.set(head, 4);
-                frame.set(bodyBytes, 4 + head.byteLength);
-                return frame;
+            if (body instanceof ArrayBuffer) return { method, url, body: new Uint8Array(body) };
+            if (ArrayBuffer.isView(body)) {
+                return { method, url, body: new Uint8Array(body.buffer, body.byteOffset, body.byteLength) };
             }
         }
     }
 
-    const headers = new Headers(init?.headers);
     const request = new Request(input, init);
-    const body = await request.arrayBuffer();
-    for (const [name, value] of request.headers) {
-        if (!headers.has(name)) headers.set(name, value);
-    }
-    const head = sharedTextEncoder.encode(JSON.stringify({
-        requestId,
+    return {
         method: request.method,
         url: request.url,
+        body: new Uint8Array(await request.arrayBuffer()),
+        requestHeaders: request.headers,
+        defaultContentType: request.headers.get('content-type'),
+    };
+}
+
+/** Compose the host frame from prepared body bytes and the headers supplied at issuance. */
+function encodeRequestFrame(requestId: number, prepared: PreparedRequest, init?: RequestInit): Uint8Array {
+    const headers = new Headers(init?.headers ?? prepared.requestHeaders);
+    if (prepared.defaultContentType && !headers.has('content-type')) headers.set('content-type', prepared.defaultContentType);
+    const head = sharedTextEncoder.encode(JSON.stringify({
+        requestId,
+        method: prepared.method,
+        url: prepared.url,
         headers: Array.from(headers.entries()),
         // The host reads redirect control from here, not from RequestInit.redirect.
         ...(init?.redirect === 'manual' ? { maxRedirections: 0 } : {}),
     }));
-    const frame = new Uint8Array(4 + head.byteLength + body.byteLength);
+    const frame = new Uint8Array(4 + head.byteLength + (prepared.body?.byteLength ?? 0));
     writeUint32Le(frame, head.byteLength);
     frame.set(head, 4);
-    frame.set(new Uint8Array(body), 4 + head.byteLength);
+    if (prepared.body) frame.set(prepared.body, 4 + head.byteLength);
     return frame;
 }
 
@@ -236,20 +211,25 @@ function streamHostBody(requestId: number, signal: AbortSignal | null | undefine
     });
 }
 
-async function desktopHttpFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+const desktopHttpFetch: RuntimeFetchAtIssue = async (input, init, onIssued) => {
     const signal = init?.signal;
     if (signal?.aborted) throw new Error(REQUEST_CANCELLED);
     const requestId = nextDesktopRequestId++;
-    const requestFrame = await encodeRequestFrame(requestId, input, init);
+    const prepared = await prepareRequest(input, init);
     if (signal?.aborted) throw new Error(REQUEST_CANCELLED);
 
     const cancelHost = () => {
         void invokeDesktopHost<null>(DESKTOP_HTTP_COMMANDS.cancel, { requestId }).catch(() => {});
     };
-    signal?.addEventListener('abort', cancelHost, { once: true });
     let decoded: ReturnType<typeof decodeFetchFrame>;
     try {
-        decoded = decodeFetchFrame(await invokeDesktopHost<unknown>(DESKTOP_HTTP_COMMANDS.fetch, requestFrame));
+        decoded = decodeFetchFrame(await invokeDesktopHost<unknown>(DESKTOP_HTTP_COMMANDS.fetch, () => {
+            if (signal?.aborted) throw new Error(REQUEST_CANCELLED);
+            onIssued?.();
+            const frame = encodeRequestFrame(requestId, prepared, init);
+            signal?.addEventListener('abort', cancelHost, { once: true });
+            return frame;
+        }));
     } catch (error) {
         if (signal?.aborted) throw new Error(REQUEST_CANCELLED);
         throw error;
@@ -271,8 +251,8 @@ async function desktopHttpFetch(input: RequestInfo | URL, init?: RequestInit): P
     Object.defineProperty(response, 'url', { value: head.url });
     Object.defineProperty(response, 'headers', { value: new Headers(head.headers) });
     return response;
-}
+};
 
-export async function resolveTauriRuntimeFetch(input: RequestInfo | URL): Promise<RuntimeFetch | null> {
+export async function resolveTauriRuntimeFetch(input: RequestInfo | URL): Promise<RuntimeFetchAtIssue | null> {
     return shouldUseTauriRuntimeFetch(input) && isDesktopHost() ? desktopHttpFetch : null;
 }

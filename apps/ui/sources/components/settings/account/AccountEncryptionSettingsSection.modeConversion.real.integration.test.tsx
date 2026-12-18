@@ -26,6 +26,8 @@ import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protoc
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { randomUUID } from 'node:crypto';
 import { createActionExecutor, RPC_METHODS } from '@happier-dev/protocol';
+import * as cryptoRandom from '@/platform/cryptoRandom';
+import { parseTokenPayload } from '@/utils/auth/parseToken';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { installPasswordKdfWorkerBoundary } from '@/dev/testkit/mocks/passwordKdfWorker';
@@ -163,13 +165,12 @@ async function withCurrentAccount(run: (fixture: Readonly<{
     credentials: AuthCredentials;
     request: ReturnType<typeof createServerFetchAtEndpoint>;
 }>) => Promise<void>, signIn: 'recovery' | 'rotated' | 'data-key' | 'linked-device' = 'recovery',
-    beforeRotation?: (fixture: CurrentAccount) => Promise<void>) {
+    beforeRotation?: (fixture: CurrentAccount) => Promise<void>, secret = nacl.randomBytes(32)) {
     browser.activate();
     setRuntimeFetch(homeFetch);
     migrations.length = 0;
     migrationRootExposure.length = 0;
     homeRequests.length = 0;
-    const secret = nacl.randomBytes(32);
     const { token } = await authGetTokenAtEndpoint({ endpointUrl: homeUrl, serverId: homeId,
         serverIdentityId: homeId, secret, requireKeyChallengeV2: true });
     const principal = await serverAuth.verifyToken(token);
@@ -229,6 +230,65 @@ async function withCurrentAccount(run: (fixture: Readonly<{
         await account.dispose();
     }
 }
+
+it.each(['common alphabet', 'URL-specific alphabet after replacement'] as const)(
+    'renews the same stored recovery sign-in with the %s',
+    async input => {
+        const originalSecret = new Uint8Array(32).fill(42);
+        const replacementSecret = originalSecret.slice();
+        replacementSecret[0] = 251;
+        const rotated = input === 'URL-specific alphabet after replacement';
+        const rotationRandom = vi.spyOn(cryptoRandom, 'getRandomBytes');
+        try {
+            await withCurrentAccount(async ({ scope }) => {
+                const target = { serverUrl: homeUrl, serverId: scope.serverId, serverIdentityId: homeId };
+                const stored = await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: scope.serverId });
+                if (!stored || !isLegacyAuthCredentials(stored)) throw new Error('Expected stored recovery credentials');
+                expect(/[-_]/.test(stored.secret)).toBe(rotated);
+                expect(Boolean(stored.recoveryLocator && /[-_]/.test(stored.recoveryLocator))).toBe(rotated);
+                const authRequests = () => homeRequests.filter(line =>
+                    line.startsWith('POST /v1/auth/challenge ') || line.startsWith('POST /v1/auth '));
+                const redeemed = ['POST /v1/auth/challenge 200', 'POST /v1/auth 200'];
+
+                homeRequests.length = 0;
+                const control = await authGetTokenAtEndpoint({
+                    endpointUrl: homeUrl, serverId: scope.serverId, serverIdentityId: homeId,
+                    secret: decodeBase64(stored.secret, 'base64url'),
+                    ...(stored.recoveryLocator ? { locator: decodeBase64(stored.recoveryLocator, 'base64url') } : {}),
+                    expectedAccountId: scope.accountId, requireExistingAccount: true, requireKeyChallengeV2: true,
+                    proofSuite: 'discover',
+                });
+                expect((await serverAuth.verifyToken(control.token))?.userId === scope.accountId).toBe(true);
+                expect(authRequests()).toEqual(redeemed);
+
+                homeRequests.length = 0;
+                const renewal = await refreshStoredCredentialsForServer({ ...target, credentials: stored, force: true })
+                    .then(credentials => ({ credentials, failure: undefined }), (error: unknown) => ({
+                        credentials: null, failure: error instanceof Error ? error.name : 'unknown',
+                    }));
+                expect({ changed: Boolean(renewal.credentials && renewal.credentials.token !== stored.token),
+                    failure: renewal.failure, requests: authRequests() }).toEqual({
+                    changed: true, failure: undefined, requests: redeemed,
+                });
+                const renewed = renewal.credentials;
+                if (!renewed) throw new Error('Expected a renewed sign-in');
+                const reopened = await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: scope.serverId });
+                expect(reopened?.token === renewed.token).toBe(true);
+                expect(Boolean(reopened && isLegacyAuthCredentials(reopened) && reopened.secret === stored.secret
+                    && reopened.recoveryLocator === stored.recoveryLocator)).toBe(true);
+                const signInId = parseTokenPayload(stored.token).sid;
+                expect(typeof signInId).toBe('string');
+                expect(parseTokenPayload(renewed.token).sid === signInId).toBe(true);
+                expect((await serverAuth.verifyToken(renewed.token))?.userId === scope.accountId).toBe(true);
+            }, rotated ? 'rotated' : 'recovery', rotated ? async () => {
+                rotationRandom.mockReturnValueOnce(replacementSecret);
+            } : undefined, rotated ? new Uint8Array(32).fill(43) : originalSecret);
+        } finally {
+            rotationRandom.mockRestore();
+            replacementSecret.fill(0);
+        }
+    },
+);
 
 it.each([false, true])('converts an enrolled Account with a purposes row present: %s', async present => {
     await withCurrentAccount(async ({ scope, credentials, request }) => {

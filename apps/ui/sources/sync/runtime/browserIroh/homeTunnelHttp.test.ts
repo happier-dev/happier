@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+
 import type { BrowserIrohStream } from './endpointClient';
 import { BROWSER_IROH_STREAM_CHUNK_BYTES } from './protocol';
 import {
@@ -467,10 +469,14 @@ describe('sync/runtime/browserIroh/homeTunnelHttp', () => {
         const abortController = new AbortController();
         const abortReason = new Error('body upload aborted');
         const abortedSourceCancel = vi.fn(async () => undefined);
+        const readStarted = createDeferred<void>();
         const pendingBody = new ReadableStream<Uint8Array>({
-            pull: async () => await new Promise<void>(() => {}),
+            pull() {
+                readStarted.resolve();
+                return new Promise<void>(() => {});
+            },
             cancel: abortedSourceCancel,
-        });
+        }, { highWaterMark: 0 });
         const requester = requesterFor(fake);
         const pending = requester('https://home.example.test/v1/upload', {
             method: 'POST',
@@ -478,10 +484,13 @@ describe('sync/runtime/browserIroh/homeTunnelHttp', () => {
             duplex: 'half',
             signal: abortController.signal,
         } as RequestInit & { duplex: 'half' });
+        // With prefetch disabled, pull only starts when the carrier reads the body.
+        await Promise.race([readStarted.promise, pending]);
         abortController.abort(abortReason);
 
         await expect(pending).rejects.toBe(abortReason);
-        await vi.waitFor(() => expect(abortedSourceCancel).toHaveBeenCalledWith(abortReason));
+        expect(abortedSourceCancel).toHaveBeenCalledExactlyOnceWith(abortReason);
+        expect(pendingBody.locked).toBe(false);
 
         const eofSourceCancel = vi.fn(async () => undefined);
         const eofBody = new ReadableStream<Uint8Array>({
@@ -498,6 +507,7 @@ describe('sync/runtime/browserIroh/homeTunnelHttp', () => {
         eofFake.push('HTTP/1.1 204 No Content\r\ncontent-length: 0\r\n\r\n');
         await expect(completed).resolves.toMatchObject({ response: { status: 204 } });
         expect(eofSourceCancel).not.toHaveBeenCalled();
+        expect(eofBody.locked).toBe(false);
     });
 
     it('delivers the response body incrementally and only reads when the consumer pulls', async () => {

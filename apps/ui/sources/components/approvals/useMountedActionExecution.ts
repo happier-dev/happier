@@ -9,7 +9,7 @@ import { resumeActionExecutionResult, type ActionApprovalContinuation } from './
 import { useActionApprovalContinuation } from './useActionApprovalContinuation';
 import { areServerAccountScopesEqual, readServerAccountScopeOwnerLifetime, serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { isActionEffectResult } from '@/sync/domains/scope/actionAccountScopeError';
-import { useServerCredentialAccountScopeBinding, type ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { normalizeCredentialScopeServerId, useServerCredentialAccountScopeBinding, type ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { createFrontDoorActionExecute, requireActionSuccess, type UiActionOperation } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { createAbortedSignal, mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import type { SystemTaskRunner } from '@/components/systemTasks/types';
@@ -25,43 +25,61 @@ type MountedOperation = UiActionOperation & Readonly<{ retainInvocation?: true; 
     retainEffectResult?: true;
     onApprovalPending?: () => void }>;
 
-function createMountedLifetime(binding: ServerCredentialAccountScopeBinding | null | undefined) {
+function createMountedLifetime(targetKey: string) {
     let active = true;
-    let controller: AbortController | undefined;
-    let retirement: { dispose: () => void } | undefined;
-    const cancel = () => {
-        active = false;
-        retirement?.dispose();
-        retirement = undefined;
-        controller?.abort();
-    };
+    let retirements: Set<() => void> | undefined;
     return {
-        binding,
+        targetKey,
         isActive: () => active,
-        cancel,
+        cancel: () => {
+            active = false;
+            for (const retire of retirements ?? []) retire();
+            retirements?.clear();
+        },
         /**
-         * An idle lifetime takes interest again and keeps its identity. One that issued a signal
-         * stays withdrawn with the work admitted under it, and reports `false`.
+         * An idle lifetime can take interest again after effect replay. Keep a
+         * lifetime that admitted work withdrawn, including its captured callers.
          */
         resume: () => {
-            if (controller) return false;
+            if (retirements) return false;
             active = true;
             return true;
         },
-        getSignal: () => {
-            if (!active || (binding && !binding.isCurrent())) return createAbortedSignal();
-            if (!controller) {
-                controller = new AbortController();
-                retirement = binding?.onRetire(cancel);
-                if (!active) {
-                    retirement?.dispose();
-                    retirement = undefined;
-                }
-            }
-            return controller.signal;
+        onRetire: (retire: () => void) => {
+            if (!active) retire();
+            else (retirements ??= new Set()).add(retire);
+            return { dispose: () => { retirements?.delete(retire); } };
         },
     };
 }
+
+function createProjectionSignal(
+    lifetime: ReturnType<typeof createMountedLifetime>,
+    binding: ServerCredentialAccountScopeBinding | null,
+): () => AbortSignal {
+    let controller: AbortController | undefined;
+    return () => {
+        if (!lifetime.isActive() || (binding && !binding.isCurrent())) return createAbortedSignal();
+        if (!controller) {
+            const projection = new AbortController();
+            controller = projection;
+            const abort = () => projection.abort();
+            const mounted = lifetime.onRetire(abort);
+            const credential = binding?.onRetire(abort);
+            const dispose = () => { mounted.dispose(); credential?.dispose(); };
+            if (projection.signal.aborted) dispose();
+            else projection.signal.addEventListener('abort', dispose, { once: true });
+        }
+        return controller.signal;
+    };
+}
+
+const keepResult = (result: () => ActionExecuteResult): ActionExecuteResult => result();
+const presentResult = (readResult: () => ActionExecuteResult, current: boolean): ActionExecuteResult | null => {
+    if (!current) return null;
+    const result = readResult();
+    return result.ok || result.errorCode !== 'cancelled' ? result : null;
+};
 
 /** Reconnect a mounted author's original public Action to its typed approval result. */
 export function useMountedActionExecution(scopeOrHome: ServerAccountScope | string | null | undefined,
@@ -71,10 +89,14 @@ export function useMountedActionExecution(scopeOrHome: ServerAccountScope | stri
         /** Existing local delivery ports; admission and approval presentation stay with this owner. */
         executorOptions?: MountedExecutorOptions;
     }>) {
-    const { binding, resolution } = useServerCredentialAccountScopeBinding(typeof scopeOrHome === 'string' ? scopeOrHome : scopeOrHome?.serverId ?? null);
+    const requestedHome = typeof scopeOrHome === 'string' ? scopeOrHome : scopeOrHome?.serverId;
+    const { binding, resolution } = useServerCredentialAccountScopeBinding(requestedHome);
     const scope = typeof scopeOrHome === 'string' ? binding?.scope : scopeOrHome;
-    const [storedLifetime, setLifetime] = React.useState(() => createMountedLifetime(binding));
-    const lifetime = storedLifetime.binding === binding ? storedLifetime : createMountedLifetime(binding);
+    const targetHome = normalizeCredentialScopeServerId(requestedHome);
+    const targetKey = scopeOrHome && typeof scopeOrHome !== 'string'
+        ? `account:${serverAccountScopeKeySuffix({ ...scopeOrHome, serverId: targetHome })}` : `home:${targetHome}`;
+    const [storedLifetime, setLifetime] = React.useState(() => createMountedLifetime(targetKey));
+    const lifetime = storedLifetime.targetKey === targetKey ? storedLifetime : createMountedLifetime(targetKey);
     if (storedLifetime !== lifetime) setLifetime(lifetime);
     // Whether the latest render drew this lifetime as withdrawn (a hidden retained surface rendered after cleanup).
     const drewWithdrawnRef = React.useRef(false);
@@ -84,43 +106,46 @@ export function useMountedActionExecution(scopeOrHome: ServerAccountScope | stri
         // Effect replay restores interest only while the binding is current. An idle control resumes
         // the lifetime it has, so a revealed surface that drew nothing from the withdrawal renders nothing.
         if (!lifetime.isActive()) {
-            if (binding && !binding.isCurrent()) return;
             if (!lifetime.resume()) {
-                setLifetime(createMountedLifetime(binding));
+                setLifetime(createMountedLifetime(targetKey));
                 return;
             }
             if (drewWithdrawnRef.current) redraw();
         }
         return lifetime.cancel;
-    }, [binding, lifetime]);
+    }, [lifetime, targetKey]);
     const isCurrent = React.useCallback(() => Boolean(binding?.isCurrent()
         && areServerAccountScopesEqual(binding.scope, scope) && lifetime.isActive()), [binding, lifetime, scope]);
-    const { cancel, getSignal } = lifetime;
-    const scopeKey = binding ? `${serverAccountScopeKeySuffix(binding.scope)}:${binding.revision}` : JSON.stringify(['unbound', scopeOrHome]);
-    const approval = useActionApprovalContinuation({ scopeKey, serverId: scope?.serverId ?? '', onExecuted });
-    const presentBlockingApproval = React.useCallback((capturedBinding: ServerCredentialAccountScopeBinding,
-        current: () => boolean, fallbackSignal: AbortSignal,
-        pending: Readonly<{ artifactId: string; signal?: AbortSignal }>) => {
-        if (!current()) return;
+    const { cancel } = lifetime;
+    const getSignal = React.useMemo(() => createProjectionSignal(lifetime, binding), [lifetime, binding]);
+    // Invocation signals own custody. The Artifact reader resolves the current
+    // exact credential independently of the awaiting invocation.
+    const approval = useActionApprovalContinuation({ scopeKey: targetKey, serverId: targetHome, onExecuted });
+    const presentBlockingApproval = React.useCallback((pending: Readonly<{
+        artifactId: string; scope: ServerAccountScope; signal: AbortSignal;
+    }>) => {
+        if (!lifetime.isActive() || pending.signal.aborted) return;
         const registration: ActionApprovalContinuation = {
-            artifactId: pending.artifactId, scope: capturedBinding.scope, refreshAfterExecution: false,
-            signal: pending.signal ?? fallbackSignal, onExecuted: async () => 'ignored',
+            artifactId: pending.artifactId, scope: pending.scope, signal: pending.signal,
+            refreshAfterExecution: false, onExecuted: async () => 'ignored',
         };
         approval.requestApproval(registration);
         options?.onApprovalPending?.(registration);
-    }, [approval.requestApproval, options?.onApprovalPending]);
+    }, [approval.requestApproval, lifetime, options?.onApprovalPending]);
     // Preserve the existing default port's lazy executor reuse for ordinary single-Home controls.
     const frontDoor = React.useMemo(() => createFrontDoorActionExecute(undefined, {
         ...options?.executorOptions,
         homeRuntimeRunner: options?.runner ?? options?.executorOptions?.homeRuntimeRunner,
         onBlockingApprovalPending: pending => {
-            if (binding && isCurrent()) presentBlockingApproval(binding, isCurrent, pending.signal ?? getSignal(), pending);
+            if (pending.signal) presentBlockingApproval({ ...pending, signal: pending.signal });
         },
-    }), [binding, getSignal, isCurrent, options?.executorOptions, options?.runner, presentBlockingApproval]);
+    }), [options?.executorOptions, options?.runner, presentBlockingApproval]);
     // Multi-Home collections bind this hook to null and provide the source's existing credential
     // lifetime. The same invocation engine owns admission, approval custody and retirement.
-    const executeCaptured = React.useCallback(async (capturedBinding: ServerCredentialAccountScopeBinding,
-        actionId: ActionId, input: unknown, operation?: MountedOperation, callerContext?: ActionExecutorContext): Promise<ActionExecuteResult> => {
+    const executeBound = React.useCallback(async <TResult>(
+        capturedBinding: ServerCredentialAccountScopeBinding, deliver: (result: () => ActionExecuteResult, current: boolean) => TResult,
+        actionId: ActionId, input: unknown, operation?: MountedOperation, callerContext?: ActionExecutorContext,
+    ): Promise<TResult> => {
         // Once admitted, every Settings mutation belongs to the executor's captured
         // Account/credential lifetime, not the author's view or projection binding.
         const accountWrite = actionId === 'settings.set' || actionId === 'settings.reset';
@@ -138,23 +163,32 @@ export function useMountedActionExecution(scopeOrHome: ServerAccountScope | stri
         const requestId = callerContext?.actionRequestId ?? operation?.actionRequestId ?? randomUUID();
         // Retained approval custody requires a concrete signal even without a caller signal.
         const retirement = new AbortController();
-        const subscription = accountWrite ? undefined : executionLifetime.onRetire(() => retirement.abort());
-        const cancellation = mergeAbortSignals([retirement.signal, retainEffect ? undefined : getSignal(),
-            operation?.signal ?? callerContext?.signal]);
-        const invocationCurrent = () => (accountWrite || capturedBinding.isCurrent()) && !cancellation.signal.aborted;
-        if (!capturedBinding.isCurrent() || cancellation.signal.aborted) { subscription?.dispose(); cancellation.dispose(); return retired(requestId); }
+        const abort = () => retirement.abort();
+        const view = retainEffect ? undefined : lifetime.onRetire(abort);
+        const followsInvocation = !retainEffect && Boolean(capturedBinding.onInvocationRetire);
+        const subscription = accountWrite ? undefined : followsInvocation
+            ? capturedBinding.onInvocationRetire?.(abort)
+            : executionLifetime.onRetire(abort);
+        const cancellation = mergeAbortSignals([retirement.signal, operation?.signal ?? callerContext?.signal]);
+        const invocationCurrent = () => (accountWrite || followsInvocation || capturedBinding.isCurrent())
+            && !cancellation.signal.aborted;
+        const isPresentable = () => lifetime.isActive() && invocationCurrent()
+            && (!retainEffect || capturedBinding.isCurrent());
+        const deliverToCaller = (result: ActionExecuteResult) => deliver(() => result, isPresentable());
         const frontDoorOptions = {
             ...options?.executorOptions,
             ...operation?.executorOptions,
             homeRuntimeRunner: operation?.executorOptions?.homeRuntimeRunner ?? options?.runner ?? options?.executorOptions?.homeRuntimeRunner,
-            onBlockingApprovalPending: ({ artifactId, signal }: Readonly<{
-                artifactId: string; signal?: AbortSignal }>) => {
+            onBlockingApprovalPending: (pending: Readonly<{
+                artifactId: string; scope: ServerAccountScope; signal?: AbortSignal;
+            }>) => {
                 if (!invocationCurrent()) return;
                 operation?.onApprovalPending?.();
-                presentBlockingApproval(capturedBinding, invocationCurrent, cancellation.signal, { artifactId, signal });
+                presentBlockingApproval({ ...pending, signal: pending.signal ?? cancellation.signal });
             },
         };
         try {
+        if (!capturedBinding.isCurrent() || cancellation.signal.aborted) return deliver(() => retired(requestId), false);
         // The admitted input includes the draft's original CAS. Never recapture it after approval.
         // Await the initial operation directly: later retirement cannot retract a durable ACK.
         // Per-invocation delivery ports cannot be reconstructed from a serialized approval input.
@@ -185,11 +219,11 @@ export function useMountedActionExecution(scopeOrHome: ServerAccountScope | stri
             ...(operation?.publicProfilePreviewAdmission ? { publicProfilePreviewAdmission: operation.publicProfilePreviewAdmission } : {}),
             ...(operation?.reviewNativeSignInLaunch ? { reviewNativeSignInLaunch: operation.reviewNativeSignInLaunch } : {}),
         });
-        if (!result.ok) return result;
+        if (!result.ok) return deliverToCaller(result);
         const pending = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
-        if (!pending.success) return result;
-        if (!invocationCurrent()) return retired(requestId);
-        return await resumeActionExecutionResult({ result, actionId, actionInput: capturedInput, scope: capturedScope,
+        if (!pending.success) return deliverToCaller(result);
+        if (!invocationCurrent()) return deliver(() => retired(requestId), false);
+        const settled = await resumeActionExecutionResult({ result, actionId, actionInput: capturedInput, scope: capturedScope,
             signal: cancellation.signal, ...(requestId ? { requestId } : {}),
             onApprovalPending: registration => {
                 operation?.onApprovalPending?.();
@@ -197,26 +231,29 @@ export function useMountedActionExecution(scopeOrHome: ServerAccountScope | stri
                 options?.onApprovalPending?.(registration);
             },
         });
+        return deliverToCaller(settled);
         } catch (error) {
-            if (!invocationCurrent()) return retired(requestId);
-            throw error;
-        } finally { subscription?.dispose(); cancellation.dispose(); }
-    }, [approval.requestApproval, binding, frontDoor, getSignal, options?.executorOptions, options?.onApprovalPending,
+            if (!invocationCurrent()) return deliver(() => retired(requestId), false);
+            return deliver(() => { throw error; }, isPresentable());
+        } finally {
+            view?.dispose();
+            subscription?.dispose();
+            cancellation.dispose();
+        }
+    }, [approval.requestApproval, binding, frontDoor, lifetime, options?.executorOptions, options?.onApprovalPending,
         options?.retainInvocation, options?.runner, presentBlockingApproval, scope]);
+    const executeCaptured = React.useCallback((capturedBinding: ServerCredentialAccountScopeBinding, actionId: ActionId,
+        input: unknown, operation?: MountedOperation, callerContext?: ActionExecutorContext): Promise<ActionExecuteResult> =>
+        executeBound(capturedBinding, keepResult, actionId, input, operation, callerContext), [executeBound]);
     const execute = React.useCallback(async (actionId: ActionId, input: unknown, operation?: MountedOperation): Promise<ActionExecuteResult> => {
         if (!binding || !scope || !isCurrent()) return retired(operation?.actionRequestId);
         return executeCaptured(binding, actionId, input, operation);
     }, [binding, executeCaptured, isCurrent, scope]);
-    /** Present terminal results only to the live view. Retained effects can finish after it closes. */
+    /** Present terminal results only to the live author of this admitted invocation. */
     const executeForPresentation = React.useCallback(async (...args: Parameters<typeof execute>): Promise<ActionExecuteResult | null> => {
-        try {
-            const result = await execute(...args);
-            return isCurrent() && (result.ok || result.errorCode !== 'cancelled') ? result : null;
-        } catch (error) {
-            if (isCurrent()) throw error;
-            return null;
-        }
-    }, [execute, isCurrent]);
+        if (!binding || !scope || !isCurrent()) return null;
+        return executeBound(binding, presentResult, ...args);
+    }, [binding, executeBound, isCurrent, scope]);
     /** The mounted command dispatcher binds an ordinary child to this same engine and its private ports. */
     const executeForCaller = React.useCallback(async (actionId: ActionId, input: unknown, caller: ActionExecutorContext,
         operation?: MountedOperation): Promise<ActionExecuteResult> => {

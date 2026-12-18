@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import nacl from 'tweetnacl';
 import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
-import { adoptHomeProfile, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
+import { adoptHomeProfile, resolveServerProfileScopeIdForIdentifier, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import { setRuntimeFetch, resetRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { createLegacyAccountEncryptionCurrentnessFixture, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createSocketAccountEncryptionObservation, invalidateAccountEncryptionModeCache, invalidateAccountEncryptionModeCacheForChanges } from '@/sync/api/account/apiAccountEncryptionMode';
@@ -143,7 +143,8 @@ describe('Home Account encryption material lifetime', () => {
             const currentRow = await createOwnerRow('current-owner', 'current');
             const retainedV1 = await createOwnerRow('retained-owner-v1', 'v1');
             const retainedV2 = await createOwnerRow('retained-owner-v2', 'previous-root');
-            const readRow = (id: string) => storage.getState().sessionListRowsByServerId[home.id]?.[id];
+            const homeScopeId = resolveServerProfileScopeIdForIdentifier(home.id);
+            const readRow = (id: string) => storage.getState().sessionListRowsByServerId[homeScopeId]?.[id];
             const readList = async (rows: readonly (typeof currentRow)[]) => {
                 await fetchAndApplySessions({ serverId: home.id, credentials, encryption, accountCurrentness,
                     sessionDataKeys: new Map(), contentDemand: 'list-display', sessionListBackgroundHydrationMaxRows: 0,

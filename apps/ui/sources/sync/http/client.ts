@@ -3,14 +3,21 @@ import { HOME_ORIGIN_PRIVATE_HEADERS, writeHomeRequestOrigin } from './requestOr
 import { mergeAbortSignals, throwIfAborted } from '@/utils/runtime/abortSignals';
 import { log } from '@/log';
 import { readServerReadInactivityTimeoutMs } from '@/sync/runtime/connectivity/serverReachabilityTuning';
+import { isSameAuthBearerSignIn } from '@/auth/storage/resolveAuthCredentialsScopeKey';
+import { createNotAuthenticatedError } from '@/sync/runtime/connectivity/authErrors';
 import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
+import {
+    admitHomeCredential,
+    captureHomeCredentialReadSuccessor,
+    captureHomeCredentialRecovery,
+} from '@/sync/runtime/orchestration/homeAccountChange';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import { toServerUrlDisplay } from '@/sync/domains/server/url/serverUrlDisplay';
 import { isLoopbackHostname } from '@happier-dev/protocol/server/urls/loopbackHostname';
 import { redactPublicShareCapabilityUrl } from '@happier-dev/protocol/crypto/publicShareCapabilityUrl';
-import { runtimeFetchManualResponse } from '@/utils/system/runtimeFetch';
+import { createHomeTransportFetch } from './createHomeTransportFetch';
 import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
 import { classifyEndpointResponse } from '@/sync/runtime/connectivity/classifyEndpointResponse';
 import { sanitizeEndpointErrorMessage } from '@/sync/runtime/connectivity/sanitizeEndpointErrorMessage';
@@ -152,10 +159,14 @@ type EndpointRequestContext = Readonly<{
      * with its replacement. This never selects the staged Home.
      */
     recoverStoredCredentials?: boolean;
+    /** The transport owner's publication for this already admitted sign-in. */
+    readCurrentCredentials?: () => AuthCredentials | null;
+    /** Exact inherited bearer still supplied by callers after a verified pre-marker exchange. */
+    inheritedCredentialToken?: string;
     /** Currentness belongs to a captured caller binding when this is not the staged active request. */
     isCurrent?: () => boolean;
     /** Lets the caller adopt a recovered target credential before the retry completes. */
-    onRecoveredCredentials?: (credentials: AuthCredentials) => boolean;
+    onRecoveredCredentials?: (credentials: AuthCredentials, issuedToken: string) => boolean;
     /** Report the exact 401 before credential withdrawal can supersede its read. */
     onAuthenticationRefusal?: (response: Response) => Promise<void>;
     /** Observes this write's successful conditional removal of its rejected stored token. */
@@ -596,20 +607,16 @@ async function requestAtEndpoint<T>(
             rejectedFirstKeyBearerKey,
         ) ?? null;
     let usedToken: string | null = null;
+    const readCurrentCredentials = !isCrossOrigin ? context.readCurrentCredentials : undefined;
+    // Resolve the vault against the captured Home even if a web tab has
+    // selected a different Home independently of the active runtime snapshot.
+    const vaultCredential = options.includeAuth !== false && !readCurrentCredentials
+        && context.credentials === undefined && context.useStoredCredentials
+        ? await TokenStorage.getCredentialsForServerUrl(context.endpointUrl, context.serverId ? { serverId: context.serverId } : {})
+        : null;
     if (options.includeAuth !== false) {
-        const credentials = context.credentials !== undefined
-            ? context.credentials
-            : context.useStoredCredentials
-                // The request context captures its Home before any await. Resolve the
-                // credential against that same identity/URL even for the active wrapper:
-                // a web tab selection can change independently of a stale device-scoped
-                // runtime snapshot, and the targetless accessor would then attach the new
-                // Home's bearer to the old Home's origin.
-                ? await TokenStorage.getCredentialsForServerUrl(
-                    context.endpointUrl,
-                    context.serverId ? { serverId: context.serverId } : {},
-                )
-                : null;
+        const credentials = readCurrentCredentials ? readCurrentCredentials()
+            : context.credentials !== undefined ? context.credentials : vaultCredential;
         if (!credentials?.token) {
             rejectedFirstKeyBearerByServer.delete(
                 rejectedFirstKeyBearerKey,
@@ -712,7 +719,21 @@ async function requestAtEndpoint<T>(
         headers.delete('Authorization');
         usedToken = null;
     }
-    const hasAuthorization = explicitAuthHeader.trim().length > 0;
+    const followsCredentialBinding = readCurrentCredentials && (options.includeAuth !== false
+        || usedToken && (usedToken === context.inheritedCredentialToken
+            || context.credentials && isSameAuthBearerSignIn(usedToken, context.credentials.token)));
+    const mayRecoverUsedCredential = recoversStoredCredentials && (!readCurrentCredentials || Boolean(followsCredentialBinding));
+    const useCurrentBearer = readCurrentCredentials && ((requestHeaders = headers) => {
+        const current = readCurrentCredentials();
+        if (!current) throw createNotAuthenticatedError();
+        if (followsCredentialBinding && current.token !== rejectedFirstKeyBearer
+            && (current.token !== usedToken || requestHeaders !== headers)) {
+            usedToken = current.token;
+            requestHeaders.set('Authorization', `Bearer ${usedToken}`);
+        }
+    });
+    useCurrentBearer?.();
+    const hasAuthorization = (headers.get('Authorization') ?? '').trim().length > 0;
     if (hasAuthorization) {
         const logSafeRequestUrl = redactUrlForLogs(requestUrl);
         const logSafeActiveServerUrl = redactUrlForLogs(context.endpointUrl);
@@ -737,6 +758,16 @@ async function requestAtEndpoint<T>(
         }
     }
 
+    const idempotentRead = isIdempotentServerRead(method, normalizedPath);
+    const vaultCredentialForRequest = vaultCredential?.token === usedToken ? vaultCredential : null;
+    let adoptRecovered = context.onRecoveredCredentials;
+    if (!adoptRecovered && mayRecoverUsedCredential && !isCrossOrigin && context.serverId && usedToken
+        && (vaultCredentialForRequest || idempotentRead)) {
+        if (vaultCredentialForRequest) admitHomeCredential(context.serverId, vaultCredentialForRequest, { onlyIfUnseen: true });
+        const credential = vaultCredentialForRequest ?? (context.credentials?.token === usedToken ? context.credentials : usedToken);
+        adoptRecovered = captureHomeCredentialRecovery(context.serverId, credential, true).onRecoveredCredentials;
+    }
+
     const requestController = new AbortController();
     if (context.active) inFlightControllers.set(requestController, { active: true, readOnly: false });
     if (context.active && localAbortSequence !== null && abortSequence !== localAbortSequence) {
@@ -759,7 +790,6 @@ async function requestAtEndpoint<T>(
         removeUpstreamListeners.push(() => upstreamSignal.removeEventListener('abort', onAbort));
     }
 
-    const idempotentRead = isIdempotentServerRead(method, normalizedPath);
     const effectiveTimeoutMs = resolveRequestTimeoutMs(options.timeoutMs);
     let didWriteTimeout = false;
     let writeTimeoutHandle: ReturnType<typeof setTimeout> | null = null;
@@ -789,6 +819,7 @@ async function requestAtEndpoint<T>(
     let response: Response | null = null;
     let issued = false;
     const markIssued = () => {
+        assertRequestContextCurrent(context);
         if (issued) return;
         options.onIssued?.();
         issued = true;
@@ -796,40 +827,44 @@ async function requestAtEndpoint<T>(
     try {
         // A write cannot be retried after a 401: the server may already have
         // acted on it. Renew a bearer nearing expiry before issuing that write.
-        if (usedToken && !idempotentRead && recoversStoredCredentials
-            && !isCrossOrigin && context.serverId) {
+        if (usedToken && !idempotentRead && mayRecoverUsedCredential
+            && (followsCredentialBinding || vaultCredentialForRequest) && !isCrossOrigin && context.serverId) {
             const { refreshStoredCredentialsForServer, tokenExpiresSoon } =
                 await import('@/auth/storage/refreshStoredCredentials');
             if (tokenExpiresSoon(usedToken)) {
+                assertRequestContextCurrent(context);
+                const readSuccessor = captureHomeCredentialReadSuccessor(context.serverId);
+                let renewed: AuthCredentials | null | undefined;
                 try {
-                    const renewed = await refreshStoredCredentialsForServer({
+                    renewed = await refreshStoredCredentialsForServer({
                         serverUrl: context.endpointUrl,
                         serverId: context.serverId,
                         credentials: { token: usedToken },
                         runtimeOrigin: context.runtimeOrigin,
                         ...(homeCarrier ? { homeCarrier } : {}),
                     });
-                    assertRequestContextCurrent(context);
-                    if (renewed?.token && renewed.token !== usedToken) {
-                        if (context.onRecoveredCredentials && !context.onRecoveredCredentials(renewed)) {
-                            throw new StaleServerGenerationError();
-                        }
-                        usedToken = renewed.token;
-                        headers.set('Authorization', `Bearer ${renewed.token}`);
-                    }
                 } catch (error) {
                     if (error instanceof StaleServerGenerationError) throw error;
-                    // Temporary renewal failure leaves the stored refresh
-                    // credential available for the next request.
+                    // A temporary read or renewal failure says nothing about whether the sign-in left.
+                }
+                assertRequestContextCurrent(context);
+                const successor = readSuccessor();
+                if (renewed === null || successor?.accountLeft) throw new StaleServerGenerationError();
+                const current = renewed ?? successor?.credentials;
+                if (current && current.token !== usedToken) {
+                    if (adoptRecovered && !adoptRecovered(current, usedToken)) throw new StaleServerGenerationError();
+                    usedToken = current.token;
+                    headers.set('Authorization', `Bearer ${current.token}`);
                 }
             }
         }
         for (let attempt = 0; attempt < 2; attempt += 1) {
             try {
+                // One applied Account keeps its readiness scope across bearer renewal.
+                const tokenForReachability = followsCredentialBinding && context.credentials
+                    ? context.credentials.token
+                    : usedToken;
                 if (isSupervisedOrigin && retryMode !== 'none') {
-                    const tokenForReachability =
-                        usedToken
-                        ?? null;
                     try {
                         const homeIdentityId = resolvePortableServerIdentityForRoutingId(context.serverId);
                         await waitForServerReachable({
@@ -861,32 +896,31 @@ async function requestAtEndpoint<T>(
                     }
                 }
 
-                // Request admission and evidence use the actual bearer, not the
-                // settings facade's potentially newer credential binding.
                 const probeReportScope = isSupervisedOrigin
-                    ? peekServerReachabilityScope(context.endpointUrl, usedToken)
+                    ? peekServerReachabilityScope(context.endpointUrl, tokenForReachability)
                     : null;
                 const request = { ...init, headers, signal: requestController.signal };
                 try {
-                    response = await fetchWithCredentialRedirectRefusal(requestUrl, request,
-                        homeCarrier ? (url, init) => {
-                            markIssued();
-                            return homeCarrier.request(String(url), init ?? {});
-                        } : (url, init) => runtimeFetchManualResponse(url, init, markIssued), HOME_ORIGIN_PRIVATE_HEADERS);
+                    const fetchAtIssue = createHomeTransportFetch(homeCarrier, markIssued, useCurrentBearer || undefined);
+                    response = await fetchWithCredentialRedirectRefusal(requestUrl, request, fetchAtIssue, HOME_ORIGIN_PRIVATE_HEADERS);
                 } catch (error) {
                     if (issued && probeReportScope && !requestController.signal.aborted
+                        && !(error instanceof StaleServerGenerationError)
                         && !(error instanceof CredentialRequestRedirectError)
                         && !(error instanceof Error && error.name === 'AbortError')) {
                         const errorMessage = sanitizeEndpointErrorMessage(error) ?? 'Network request failed';
                         reportServerReachabilityProbeResult(context.endpointUrl, {
                             status: 'server_unreachable', errorMessage,
-                        }, probeReportScope, usedToken);
+                        }, probeReportScope, tokenForReachability);
                     }
                     throw error;
                 }
                 if (probeReportScope && retryMode !== 'none') {
                     const probe = classifyEndpointResponse(response, Boolean(usedToken));
-                    if (probe) reportServerReachabilityProbeResult(context.endpointUrl, probe, probeReportScope, usedToken);
+                    if (probe && (probe.status !== 'auth_failed' || !followsCredentialBinding
+                        || readCurrentCredentials?.()?.token === usedToken)) {
+                        reportServerReachabilityProbeResult(context.endpointUrl, probe, probeReportScope, tokenForReachability);
+                    }
                 }
             } catch (error) {
                 maybeLogRuntimeFetchFailure({
@@ -917,7 +951,7 @@ async function requestAtEndpoint<T>(
 
             assertRequestContextCurrent(context);
 
-            if (!usedToken || response.status !== 401 || !recoversStoredCredentials || isCrossOrigin) {
+            if (!usedToken || response.status !== 401 || !mayRecoverUsedCredential || isCrossOrigin) {
                 break;
             }
 
@@ -942,7 +976,7 @@ async function requestAtEndpoint<T>(
                 }
                 assertRequestContextCurrent(context);
                 if (renewed?.token && renewed.token !== usedToken) {
-                    if (context.onRecoveredCredentials && !context.onRecoveredCredentials(renewed)) {
+                    if (adoptRecovered && !adoptRecovered(renewed, usedToken)) {
                         throw new StaleServerGenerationError();
                     }
                     usedToken = renewed.token;
@@ -1068,9 +1102,8 @@ async function requestAtEndpoint<T>(
                 break;
             }
 
-            // Re-read target-scoped credentials and retry once if we found a
-            // different token. Explicit caller credentials are immutable for the
-            // request and must not be replaced from storage.
+            // The focused or captured recovery policy may offer a different
+            // bearer. The original sign-in still owns this request.
             if (!recoversStoredCredentials) break;
             try {
                 const fresh = await TokenStorage.getCredentialsForServerUrl(
@@ -1080,7 +1113,7 @@ async function requestAtEndpoint<T>(
                 const freshToken = fresh?.token ?? null;
                 if (fresh && freshToken && freshToken !== usedToken) {
                     assertRequestContextCurrent(context);
-                    if (context.onRecoveredCredentials && !context.onRecoveredCredentials(fresh)) {
+                    if (adoptRecovered && !adoptRecovered(fresh, usedToken)) {
                         throw new StaleServerGenerationError();
                     }
                     usedToken = freshToken;
@@ -1163,6 +1196,8 @@ export function createServerFetchAtEndpoint(
         runtimeOrigin?: string;
         homeCarrier?: HomeCarrier;
         credentials?: AuthCredentials | null;
+        readCurrentCredentials?: () => AuthCredentials | null;
+        inheritedCredentialToken?: string;
         accountEncryptionObservation?: AccountEncryptionObservationBinding;
         serverId?: string;
         signal?: AbortSignal;
@@ -1173,7 +1208,7 @@ export function createServerFetchAtEndpoint(
         /** Reject recovery if the caller's captured binding was retired. */
         isCurrent?: () => boolean;
         /** Allows a caller to adopt the replacement target credential before retrying. */
-        onRecoveredCredentials?: (credentials: AuthCredentials) => boolean;
+        onRecoveredCredentials?: (credentials: AuthCredentials, issuedToken: string) => boolean;
         onAuthenticationRefusal?: (response: Response) => Promise<void>;
         /** Observes this write's successful conditional removal of its rejected stored token. */
         onRejectedStoredCredentials?: (rejectedToken: string) => void;
@@ -1189,6 +1224,10 @@ export function createServerFetchAtEndpoint(
         active: false,
         ...(params.superviseReachability === true ? { superviseReachability: true } : {}),
         ...(params.recoverStoredCredentials === true ? { recoverStoredCredentials: true } : {}),
+        ...(params.readCurrentCredentials ? {
+            readCurrentCredentials: params.readCurrentCredentials,
+            inheritedCredentialToken: params.inheritedCredentialToken,
+        } : {}),
         ...(params.isCurrent ? { isCurrent: params.isCurrent } : {}),
         ...(params.onRecoveredCredentials ? { onRecoveredCredentials: params.onRecoveredCredentials } : {}),
         ...(params.onAuthenticationRefusal ? { onAuthenticationRefusal: params.onAuthenticationRefusal } : {}),

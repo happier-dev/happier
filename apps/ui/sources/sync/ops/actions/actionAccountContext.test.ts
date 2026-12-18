@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
-import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { ACCOUNT_TOKEN_FOR_TESTS_EXPIRES_AT_SECONDS, createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createLegacyAccountEncryptionCurrentnessFixture, createPlainAccountEncryptionCurrentnessFixture,
     createSealingLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
@@ -16,7 +16,8 @@ import { openArtifactPrivateRevisionMetadata, sealArtifactPrivateRevisionMetadat
 import { createDeferred } from '@/dev/testkit';
 import { encodeBase64, decodeBase64 } from '@/encryption/base64';
 import { ed25519, x25519 } from '@noble/curves/ed25519';
-import { computeContentPublicKeyFingerprint} from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { makeSignedAccountResourceRecipient } from '@/dev/testkit/harness/accountResourceRecipient';
 import { openEncryptedDataKeyEnvelopeV1} from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
 import { ArtifactAccessActionOutputSchemasV1, ArtifactRecipientKeyEnvelopeCommitInputV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
@@ -201,7 +202,15 @@ it.each(['plain', 'e2ee'] as const)('persists Review start and settlement metada
 it.each(['plain', 'e2ee'] as const)('captures associated content callbacks for one Artifact and the Account lifetime (%s)', async mode => {
     const home = homes.homes[mode === 'plain' ? 'b' : 'e']!;
     const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: mode });
-    network.mockImplementation(async (url, init) => await artifacts.handle(url.pathname, init) ?? homes.fetch(url, init));
+    const currentness = mode === 'e2ee' ? await createSealingLegacyAccountEncryptionCurrentnessFixture({
+        secret: encryptedHomeSecret, homeId: encryptedReviewHomeId, accountId: 'account-a',
+    }) : null;
+    network.mockImplementation(async (url, init) => {
+        if (currentness && url.origin === home.serverUrl && `${url.pathname}${url.search}` === ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1) {
+            return Response.json(currentness);
+        }
+        return await artifacts.handle(url.pathname, init) ?? homes.fetch(url, init);
+    });
     const account = await captureLazyActionAccountContext(home.id);
     try {
         const firstId = await account.createArtifact({ title: 'First Review' }, 'first');
@@ -255,13 +264,25 @@ it('is a released reader only while no invocation holds its credential watch', a
     } finally { account.dispose(); }
 });
 
+const refreshableSignIn = { currentAccount: true, signInId: 'action-refresh-sign-in' };
+
+async function installRefreshableActionSignIn(home: typeof homes.homes[string]) {
+    const { serverUrl, id: serverId } = home;
+    const original = await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId });
+    if (!original) throw new Error('test Home lacked credentials');
+    expect(await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId }, {
+        ...original, token: createAccountTokenForTests('account-a', refreshableSignIn),
+    })).toBe(true);
+}
+
 it.each(['a', 'e'] as const)('retains captured Account authority through a same-Account bearer refresh (%s)', async homeKey => {
     const home = homes.homes[homeKey]!;
+    await installRefreshableActionSignIn(home);
     const account = await captureLazyActionAccountContext(home.id);
     const retired = vi.fn();
     account.accountLifetime.onRetire(retired);
-    const refreshed = { ...account.credentials, token: `e30.${Buffer.from(JSON.stringify({ sub: account.accountId,
-        jti: 'newer-account-bearer' })).toString('base64url')}.signature` };
+    const refreshed = { ...account.credentials, token: createAccountTokenForTests(account.accountId,
+        { ...refreshableSignIn, expiresAtSeconds: ACCOUNT_TOKEN_FOR_TESTS_EXPIRES_AT_SECONDS + 60 }) };
     const logged = vi.spyOn(console, 'log').mockImplementation(() => {});
     try {
         expect(await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: home.id }, account.credentials)).toBe(true);
@@ -273,7 +294,7 @@ it.each(['a', 'e'] as const)('retains captured Account authority through a same-
         account.dispose();
         expect(account.accountLifetime.isCurrent()).toBe(true);
         await expect(account.runPrepared(async () => (await account.request('/v1/account/encryption')).status)).resolves.toBe(200);
-        expect(account.credentials).not.toEqual(refreshed);
+        expect(account.credentials.token === refreshed.token).toBe(true);
     } finally { account.dispose(); logged.mockRestore(); }
 });
 
@@ -296,10 +317,12 @@ it.each(['removed', 'switched', 'switched-and-back'] as const)('a released reade
 
 it('a released reader stays current through a same-Account token refresh', async () => {
     const home = homes.homes.a!;
+    await installRefreshableActionSignIn(home);
     const account = await captureLazyActionAccountContext(home.id);
     try {
         account.dispose();
-        const refreshed = { ...account.credentials, token: account.credentials.token.replace(/\.[^.]*$/, '.refreshed-signature') };
+        const refreshed = { ...account.credentials, token: createAccountTokenForTests(account.accountId,
+            { ...refreshableSignIn, expiresAtSeconds: ACCOUNT_TOKEN_FOR_TESTS_EXPIRES_AT_SECONDS + 60 }) };
         expect(await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: home.id }, refreshed)).toBe(true);
         expect(account.accountLifetime.isCurrent()).toBe(true);
         expect(account.accountLifetime.isReleased?.()).toBe(true);
@@ -564,6 +587,14 @@ describe('captureLazyActionAccountContext encryption on demand', () => {
     });
 
     it.each([false, true])('prepares Team recipient keys for current and retained content without losing committed grants on preparation failure: %s', async preparationFails => {
+        const home = homes.homes.e!;
+        await installRefreshableActionSignIn(home);
+        const successorToken = createAccountTokenForTests('account-a', {
+            ...refreshableSignIn, expiresAtSeconds: ACCOUNT_TOKEN_FOR_TESTS_EXPIRES_AT_SECONDS + 60,
+        });
+        const postRenewalReads: boolean[] = [];
+        const grantWrites: boolean[] = [];
+        const envelopeWrites: boolean[] = [];
         const encryption = await Encryption.create(new Uint8Array(32).fill(7));
         const dataKey = new Uint8Array(32).fill(52);
         const codec = new ArtifactEncryption(dataKey);
@@ -584,12 +615,16 @@ describe('captureLazyActionAccountContext encryption on demand', () => {
         const signingPublic = ed25519.getPublicKey(signingSecret);
         const recipientSecret = new Uint8Array(32).fill(54);
         const recipientPublic = x25519.getPublicKey(recipientSecret);
-        const fingerprint = computeContentPublicKeyFingerprint(recipientPublic);
+        const { projection, verified, xWingSeed } = await makeSignedAccountResourceRecipient({
+            homeId: encryptedReviewHomeId, accountId: 'recipient', recoverySecret: recipientSecret, incumbentSigningSeed: signingSecret,
+        });
+        const xWing = await createXWingDraft11Recipient(xWingSeed);
+        const kem = await loadXWingDraft11();
         const signature = signAccountContentKeyBindingV1({ accountSigningSecretKey: new Uint8Array([...signingSecret, ...signingPublic]),
             contentPublicKey: recipientPublic });
         const recipient = { recipientAccountId: 'recipient', contentKey: { status: 'available',
             accountSigningPublicKey: Buffer.from(signingPublic).toString('hex'), contentPublicKey: encodeBase64(recipientPublic),
-            contentPublicKeySignature: encodeBase64(signature) }, contentPublicKeyFingerprint: fingerprint,
+            contentPublicKeySignature: encodeBase64(signature) }, ...projection, contentPublicKeyFingerprint: verified.bindingFingerprint,
             encryptedDataKey: null, encryptedProvenanceDataKey: null, recipientContentPublicKeyFingerprint: null };
         const oldReadStarted = createDeferred<void>();
         const releaseOldRead = createDeferred<void>();
@@ -604,6 +639,8 @@ describe('captureLazyActionAccountContext encryption on demand', () => {
                 currentProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION, declarationTransport: 'http-header-and-socket-auth-v1',
             } } });
             if (path === `/v1/artifacts/${artifactId}/access/grants` && init?.method === 'PUT') {
+                grantWrites.push(new Headers(init.headers).get('authorization') === 'Bearer ' + successorToken);
+                if (!grantWrites.at(-1)) return Response.json({ error: 'invalid_token' }, { status: 401 });
                 expect(JSON.parse(String(init.body))).toMatchObject({ principal: { kind: 'team', teamId: 'move-team' }, accessLevel: 'admin' });
                 granted = true;
                 return Response.json({ artifactId, ownerAccountId: 'account-a', access: 'owner', changed: true, grants: [{
@@ -618,18 +655,23 @@ describe('captureLazyActionAccountContext encryption on demand', () => {
                     provenanceDataEncryptionKey, callerProvenanceDataEncryptionKey: provenanceDataEncryptionKey,
                     recipients: granted ? [recipient] : [] };
                 if (reads === 1) { oldReadStarted.resolve(); await releaseOldRead.promise; }
+                else postRenewalReads.push(new Headers(init?.headers).get('authorization') === 'Bearer ' + successorToken);
                 return Response.json({ items: [{ artifactId, ok: true, artifact, recipientCensus: census }] });
             }
             if (path === `/v1/artifacts/${artifactId}/access/key-envelopes`) {
+                envelopeWrites.push(new Headers(init?.headers).get('authorization') === 'Bearer ' + successorToken);
+                if (!envelopeWrites.at(-1)) return Response.json({ error: 'invalid_token' }, { status: 401 });
                 if (failPreparation) return Response.json({ error: 'artifact_access_unavailable' }, { status: 503 });
                 const commit = ArtifactRecipientKeyEnvelopeCommitInputV1Schema.parse(JSON.parse(String(init?.body)));
                 expect(commit.recipientKeyEnvelopes.map(item => item.recipientAccountId)).toEqual(['recipient']);
-                const recipientKey = openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(commit.recipientKeyEnvelopes[0]!.encryptedDataKey),
-                    recipientSecretKeyOrSeed: recipientSecret });
+                const recipientKey = openEncryptedDataKeyEnvelopeV1({
+                    envelope: decodeBase64(commit.recipientKeyEnvelopes[0]!.encryptedDataKey), purpose: 'artifact', recipient: xWing, kem,
+                });
                 expect(recipientKey).toEqual(dataKey);
                 const recipientProvenanceKey = openEncryptedDataKeyEnvelopeV1({
                     envelope: decodeBase64(commit.recipientKeyEnvelopes[0]!.encryptedProvenanceDataKey!),
-                    recipientSecretKeyOrSeed: recipientSecret });
+                    purpose: 'artifact-provenance', recipient: xWing, kem,
+                });
                 expect(recipientProvenanceKey).toEqual(provenanceDataKey);
                 expect(await new ArtifactEncryption(recipientKey!).decryptBody(retainedBody)).toEqual({ body: 'Retained content' });
                 expect(await openArtifactPrivateRevisionMetadata({ mode: 'e2ee', artifactId, bodyVersion: 1,
@@ -639,18 +681,21 @@ describe('captureLazyActionAccountContext encryption on demand', () => {
             }
             return homes.fetch(url, init);
         });
-        const reader = await captureLazyActionAccountContext(homes.homes.e!.id);
-        const writer = await captureLazyActionAccountContext(homes.homes.e!.id);
+        const reader = await captureLazyActionAccountContext(home.id);
+        const writer = await captureLazyActionAccountContext(home.id);
         let oldRead: Promise<unknown> | undefined;
         let grant: Promise<unknown> | undefined;
         try {
             await Promise.all([reader.resolveAccountEncryption(), writer.resolveAccountEncryption()]);
             oldRead = reader.readArtifact(artifactId);
             await oldReadStarted.promise;
+            expect(await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: home.id },
+                { ...writer.credentials, token: successorToken })).toBe(true);
             grant = writer.artifactAccessGrants.set({ artifactId, principal: { kind: 'team', teamId: 'move-team' }, accessLevel: 'admin' });
             await expect(grant).resolves.toMatchObject({ changed: true,
                 ...(preparationFails ? { preparation: { status: 'pending' } } : {}) });
             expect(reads).toBe(2);
+            expect(grantWrites).toEqual([true]);
             const receipt = ArtifactAccessActionOutputSchemasV1['artifact.access.grants.set'].parse(await grant);
             expect(receipt.changed).toBe(true);
             expect(granted).toBe(true);
@@ -661,6 +706,10 @@ describe('captureLazyActionAccountContext encryption on demand', () => {
                 await expect(writer.readArtifact(artifactId, { fresh: true })).resolves.toMatchObject({ isDecrypted: true });
             }
             expect(prepared).toBe(1);
+            expect(envelopeWrites.length).toBeGreaterThan(0);
+            expect(envelopeWrites.every(Boolean)).toBe(true);
+            expect(postRenewalReads).toHaveLength(reads - 1);
+            expect(postRenewalReads.every(Boolean)).toBe(true);
         } finally {
             releaseOldRead.resolve();
             await Promise.allSettled([oldRead, grant]);
@@ -696,21 +745,32 @@ describe('captureLazyActionAccountContext encryption on demand', () => {
             expect(encryptionReads()).toHaveLength(1);
         } finally { context.dispose(); }
     });
-    it('uses the Action identity admission for the initial private Follow rule read', async () => {
+    it.each([false, true])('uses the Action identity admission for the initial private Follow rule read (disclosure denied: %s)', async (disclosureDenied) => {
         const { readSessionFollowRuleInputs } = await import('@/sync/api/session/sessionFollowRulesApi');
         const target = homes.homes.b!;
-        const path = '/v1/account/encryption/currentness';
+        const identityPath = '/v1/account/encryption/currentness';
+        const rulesPath = '/v2/account/session-follow-rules';
+        let rulesRead = false;
         network.mockImplementation(async (url, init) => {
             if (url.origin === target.serverUrl) {
-                if (url.pathname === path) return Response.json(createPlainAccountEncryptionCurrentnessFixture());
-                if (url.pathname === '/v2/account/session-follow-rules') return Response.json({ rules: [] });
+                if (url.pathname === identityPath) {
+                    if (disclosureDenied && rulesRead) return Response.json({ error: 'forbidden' }, { status: 403 });
+                    return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+                }
+                if (url.pathname === rulesPath) {
+                    rulesRead = true;
+                    return Response.json({ rules: [] });
+                }
             }
             return homes.fetch(url, init);
         });
-        await expect(readSessionFollowRuleInputs(target.id)).resolves.toMatchObject({ status: 'ready', rules: [] });
-        const reads = network.mock.calls.filter(([url]) => url.origin === target.serverUrl && url.pathname === path);
+        await expect(readSessionFollowRuleInputs(target.id)).resolves.toMatchObject(
+            disclosureDenied ? { status: 'unavailable', reason: 'forbidden' } : { status: 'ready', rules: [] },
+        );
+        const reads = network.mock.calls.flatMap(([url]) => url.origin === target.serverUrl
+            && (url.pathname === identityPath || url.pathname === rulesPath) ? [url.pathname] : []);
         // A Home without a live Account observation still re-admits at disclosure.
-        expect(reads).toHaveLength(2);
+        expect(reads).toEqual([identityPath, rulesPath, identityPath]);
     });
 
     it('waits for the Home to be reachable again instead of re-requesting the mode during an outage', async () => {

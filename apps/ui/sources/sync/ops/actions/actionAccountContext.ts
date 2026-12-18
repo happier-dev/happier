@@ -12,7 +12,7 @@ import { computeCanonicalDomainSeparatedDigest, computeCanonicalDomainSeparatedK
 import type { ArtifactIdScopeV1 } from '@happier-dev/protocol';
 import type { ProjectSourceArtifactReadOptionsV1 } from '@happier-dev/protocol/projects/sources/projectSourceAttachmentAdmissionV1';
 import { readCredentialAuthorityKind } from '@/auth/context/credentialAuthority';
-import { admitHomeCredential, readHomeAccountDepartures, retainsHomeAccountCredential, subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { admitHomeCredential, publishRecoveredHomeCredential, readHomeAccountDepartures, retainsHomeAccountCredential, retainsObservedHomeCredential, subscribeHomeCredentialChange, type HomeCredentialMutationEvent } from '@/sync/runtime/orchestration/homeAccountChange';
 import { ArtifactAccessRecipientCensusResponseV1Schema, type ArtifactAccessGrantMutationResponseV1, type ArtifactAccessGrantsListResponseV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { completeArtifactAccessMutationPreparationV1 } from '@happier-dev/protocol/artifacts/artifactRecipientKeyPreparationV1';
 import { readArtifactPublicLinksV1 } from '@happier-dev/protocol/actions/executor/artifactPublicLinkActions';
@@ -301,6 +301,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
     const controller = new AbortController();
     const abort = () => controller.abort();
     let admittedCredentials: AuthCredentials | null = null;
+    let observeRetainedCredential: ((event: HomeCredentialMutationEvent) => void) | undefined;
     let liveWatches = 0;
     const watch = () => {
         // Actions retain their explicit Home/Account, including while focused
@@ -309,7 +310,11 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
         // the admitted one does: admission itself may report the Home's previous Account leaving.
         const unsubscribe = subscribeHomeCredentialChange((event, { accountLeft }) => {
             if (!areServerProfileIdentifiersEquivalent(event.serverId, serverId)) return;
-            if (!admittedCredentials || (accountLeft && !retainsHomeAccountCredential(admittedCredentials, event.credentials))) abort();
+            if (!admittedCredentials || (accountLeft && !retainsHomeAccountCredential(admittedCredentials, event.credentials))) {
+                abort();
+            } else if (!accountLeft && !controller.signal.aborted) {
+                observeRetainedCredential?.(event);
+            }
         });
         liveWatches++;
         let stopped = false;
@@ -347,7 +352,9 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
     };
     try {
         throwIfAborted(signal);
-        const storedCredentials = await TokenStorage.getCredentialsForServerUrl(profile.serverUrl, { serverId });
+        const storedCredentials = await TokenStorage.getCredentialsForServerUrl(profile.serverUrl, {
+            serverId, storageReadFailure: 'surface',
+        });
         assertCurrent();
         throwIfAborted(signal);
         if (!storedCredentials) {
@@ -358,7 +365,8 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
         let currentCredentials = credentials;
         admittedCredentials = credentials;
         admitHomeCredential(serverId, credentials);
-        admittedDepartures = readHomeAccountDepartures(serverId);
+        const capturedDepartures = readHomeAccountDepartures(serverId);
+        admittedDepartures = capturedDepartures;
         const credentialAuthorityKind = readCredentialAuthorityKind(credentials.token);
         const accountId = parseToken(credentials.token);
         const scope = { serverId, accountId };
@@ -392,7 +400,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
         };
         const captureAccountEncryptionObservation = () => credentialAuthorityKind === 'api_token' ? undefined
             : captureAccountEncryptionObservationForHome({
-                serverId, endpointUrl: profile.canonicalServerUrl ?? profile.serverUrl, credentials,
+                serverId, endpointUrl: profile.canonicalServerUrl ?? profile.serverUrl, credentials: currentCredentials,
                 isCurrent: accountLifetime.isCurrent, signals: [controller.signal, signal],
             });
         // A context captured while the socket is down adopts the reconnect's observation as soon
@@ -410,7 +418,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
             currentObservation: AccountEncryptionObservationBinding | undefined,
         ) => {
             admittedRequestObservation = currentObservation
-                ? readAccountEncryptionObservationBinding(endpointRequest, credentials)
+                ? readAccountEncryptionObservationBinding(endpointRequest, currentCredentials)
                 : null;
         };
         // A direct-HTTPS Home context can borrow its already-admitted live socket observation
@@ -477,13 +485,41 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                 && current.canonicalServerUrl === requestProfile.canonicalServerUrl
                 && current.homeConnectionDescriptor?.revision === requestProfile.homeConnectionDescriptor?.revision;
         };
-        const adoptRecoveredCredentials = (recovered: AuthCredentials, requestProfile: typeof capturedProfile,
-            requestSignal?: AbortSignal): boolean => {
-            if (requestSignal?.aborted || !accountLifetime.isCurrent() || !isCurrentHomeTransport(requestProfile)
-                || !retainsHomeAccountCredential(currentCredentials, recovered)) return false;
-            currentCredentials = recovered;
+        const inheritedCredentialToken = credentials.token;
+        const credentialBinding = {
+            inheritedCredentialToken,
+            readCurrentCredentials: () => {
+                assertAccountCurrent();
+                return currentCredentials;
+            },
+        };
+        const bindReadTransport = () => kind === 'transport' || credentialAuthorityKind === 'api_token' ? undefined
+            : createCapturedServerReadTransport({ serverId, profile, credentials: currentCredentials, accountEncryptionObservation,
+                inheritedCredentialToken, ...(requestAuthorization ? { prepareRequest } : {}) });
+        let readTransport = bindReadTransport();
+        const updateCurrentCredentials = (next: AuthCredentials): void => {
+            if (areCredentialsEqual(currentCredentials, next)) return;
+            currentCredentials = next;
+            readTransport = bindReadTransport();
+        };
+        observeRetainedCredential = (event) => {
+            if (event.kind === 'credentials_set' && event.credentials && event.previousCredentials
+                && areCredentialsEqual(currentCredentials, event.previousCredentials)
+                && retainsObservedHomeCredential(currentCredentials, event)) {
+                updateCurrentCredentials(event.credentials);
+            }
+        };
+        const adoptCurrentCredentials = (recovered: AuthCredentials, previousToken: string): boolean => {
+            if (areCredentialsEqual(currentCredentials, recovered)) return true;
+            if (currentCredentials.token !== previousToken
+                || !publishRecoveredHomeCredential(serverId, currentCredentials, recovered, capturedDepartures)) return false;
+            updateCurrentCredentials(recovered);
             return true;
         };
+        const adoptRecoveredCredentials = (recovered: AuthCredentials, issuedToken: string, requestProfile: typeof capturedProfile,
+            requestSignal?: AbortSignal): boolean =>
+            !requestSignal?.aborted && accountLifetime.isCurrent() && isCurrentHomeTransport(requestProfile)
+            && adoptCurrentCredentials(recovered, issuedToken);
         type ActionAccountFetchOptions = ServerFetchOptions & Readonly<{ retainCapturedCredential?: true }>;
         function requestAtHome(path: string, init?: RequestInit, options?: ServerFetchOptions): Promise<Response>;
         function requestAtHome<T>(path: string, init: RequestInit | undefined, options: ActionAccountFetchOptions | undefined,
@@ -524,10 +560,11 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                         runtimeOrigin: transport.runtimeOrigin,
                         serverId,
                         credentials: requestCredentials,
+                        ...(!options?.retainCapturedCredential ? credentialBinding : {}),
                         accountEncryptionObservation: currentObservation,
                         recoverStoredCredentials: !options?.retainCapturedCredential,
                         onRecoveredCredentials: options?.retainCapturedCredential ? undefined
-                            : recovered => adoptRecoveredCredentials(recovered, requestProfile, cancellation.signal),
+                            : (recovered, issuedToken) => adoptRecoveredCredentials(recovered, issuedToken, requestProfile, cancellation.signal),
                         signal: issuedAnswer?.signal ?? (effectReceipt ? controller.signal : cancellation.signal),
                         isCurrent: isTransportCurrent,
                         ...(transport.homeCarrier ? { homeCarrier: transport.homeCarrier } : {}),
@@ -563,9 +600,6 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
         if (kind === 'transport') return { kind, context: {
             accountLifetime, serverIdentityId, get credentials() { return currentCredentials; }, request, dispose,
         } };
-        const readTransport = credentialAuthorityKind === 'api_token' ? undefined
-            : createCapturedServerReadTransport({ serverId, profile, credentials, accountEncryptionObservation,
-                ...(requestAuthorization ? { prepareRequest } : {}) });
         const requestEffectReceipt = <T>(path: string, init: RequestInit, options: ServerFetchOptions,
             consumeReceipt: (response: Response) => Promise<T>) => requestAtHome(path, init, options, consumeReceipt);
         const requestHomeAction = <T>(path: string, init: RequestInit, options: ServerFetchOptions,
@@ -587,9 +621,10 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                     runtimeOrigin: transport.runtimeOrigin,
                     serverId,
                     credentials: requestCredentials,
+                    ...credentialBinding,
                     accountEncryptionObservation: currentObservation,
                     recoverStoredCredentials: true,
-                    onRecoveredCredentials: recovered => adoptRecoveredCredentials(recovered, profile, cancellation.signal),
+                    onRecoveredCredentials: (recovered, issuedToken) => adoptRecoveredCredentials(recovered, issuedToken, profile, cancellation.signal),
                     // Mounted readiness retries this read until it succeeds. While the
                     // Home is unreachable it waits on the canonical reachability owner
                     // instead of re-requesting at the retry cadence.
@@ -618,14 +653,15 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
             withAccountEncryptionRequest(operationSignal, false, read);
         const loadAccountMode = (operationSignal?: AbortSignal) => withAccountEncryptionRequest(operationSignal, true,
             async (modeRequest, modeSignal, transport) => {
-                const readMode = () => fetchAccountEncryptionMode(credentials,
+                const readMode = () => fetchAccountEncryptionMode(currentCredentials,
                     { request: modeRequest, readTransport, signal: modeSignal, usage: 'identity', includeIdentity: true });
                 try { return await readMode(); }
                 catch (error) {
                     if (!readTransport || !readServerUnreachableFetchCode(error)) throw error;
                     // The shared currentness attempt settles before this Action waits for its Home.
-                    reportServerUnreachable(transport.canonicalServerUrl, error, credentials.token);
-                    await waitForServerReachable({ serverUrl: transport.canonicalServerUrl, token: credentials.token,
+                    const token = currentCredentials.token;
+                    reportServerUnreachable(transport.canonicalServerUrl, error, token);
+                    await waitForServerReachable({ serverUrl: transport.canonicalServerUrl, token,
                         ...(serverIdentityId ? { homeIdentityId: serverIdentityId } : {}), signal: modeSignal,
                         acceptAuthFailed: true, runtimeOrigin: transport.runtimeOrigin, homeCarrier: transport.homeCarrier });
                     return await readMode();
@@ -633,9 +669,10 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
             });
         const readBorrowedAccountEncryptionCurrentness = (operationSignal?: AbortSignal) =>
             requestAuthorization
-                ? fetchBorrowedAccountEncryptionCurrentness(credentials, { request, signal: operationSignal })
+                ? fetchBorrowedAccountEncryptionCurrentness(currentCredentials, { request, signal: operationSignal })
                 : withAccountEncryptionRequest(operationSignal, false, (projectionRequest, projectionSignal) =>
-                    fetchBorrowedAccountEncryptionCurrentness(credentials, { request: projectionRequest, readTransport, signal: projectionSignal }));
+                    fetchBorrowedAccountEncryptionCurrentness(currentCredentials,
+                        { request: projectionRequest, readTransport, signal: projectionSignal }));
         type CapturedAccountMode = Awaited<ReturnType<typeof loadAccountMode>>;
         let accountMode: CapturedAccountMode | null = null;
         const accountModeReads = createScopedResolutionSingleFlight<CapturedAccountMode>();
@@ -1130,7 +1167,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
         };
         const readRawSettingsSnapshot = async () => {
             const { accountMode, encryption } = await resolveAccountEncryption();
-            const baseline = await readAccountSettingsBaseline({ request, credentials, encryption, accountMode });
+            const baseline = await readAccountSettingsBaseline({ request, credentials: currentCredentials, encryption, accountMode });
             assertCurrent();
             if (baseline.raw === null && baseline.content !== null) throw artifactContentUnavailable();
             return { raw: baseline.raw ?? {}, version: baseline.version };
@@ -1138,7 +1175,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
         return { kind, context: {
             serverId, endpointUrl, serverIdentityId, accountId, credentialAuthorityKind, invocationSignal: signal,
             get credentials() { return currentCredentials; },
-            readTransport,
+            get readTransport() { return readTransport; },
             prepareRequest: requestAuthorization ? prepareRequest : undefined,
             resolveHomeTarget, shareableServerUrl,
             request, requestEffectReceipt, requestHomeAction, assertCurrent, assertAccountCurrent, assertResultCurrent, dispose, accountLifetime, accountOnlyLifetime,
@@ -1168,7 +1205,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                 const held = readHeldAccountSettings(scope);
                 if (held) return held;
                 const { accountMode, encryption } = await resolveAccountEncryption();
-                const baseline = await readAccountSettingsBaseline({ request, credentials, encryption, accountMode });
+                const baseline = await readAccountSettingsBaseline({ request, credentials: currentCredentials, encryption, accountMode });
                 assertCurrent();
                 return settingsParse(baseline.raw);
             },
@@ -1180,11 +1217,11 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                 const stopWatching = watch();
                 try {
                     assertCurrent();
-                    throwIfAborted(signal);
+                    const previousToken = currentCredentials.token;
                     const current = await TokenStorage.getCredentialsForServerUrl(profile.serverUrl, { serverId });
-                    if (!retainsHomeAccountCredential(credentials, current)) abort();
-                    assertCurrent();
                     throwIfAborted(signal);
+                    if (!current || !adoptCurrentCredentials(current, previousToken)) abort();
+                    assertAccountCurrent();
                     const result = await run();
                     assertResultCurrent(effectClass);
                     return result;

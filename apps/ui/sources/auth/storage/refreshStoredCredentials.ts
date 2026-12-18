@@ -1,6 +1,8 @@
 import type { AuthCredentials } from './authCredentials';
 import { TokenStorage } from './tokenStorage';
+import { admitHomeCredential, captureHomeCredentialReadSuccessor } from '@/sync/runtime/orchestration/homeAccountChange';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
+import { isLegacyHomeAccountToken } from '@/auth/context/credentialAuthority';
 import { parseToken, parseTokenPayload } from '@/utils/auth/parseToken';
 import { decodeBase64 } from '@/encryption/base64';
 import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
@@ -22,11 +24,25 @@ export function tokenExpiresSoon(token: string): boolean {
     }
 }
 
+// A sibling browser tab can write the vault without notifying this App. A
+// local mutation that arrived during this particular read still wins.
+export async function readRefreshVault(input: Readonly<{ serverUrl: string; serverId: string }>): Promise<AuthCredentials | null> {
+    const readSuccessor = captureHomeCredentialReadSuccessor(input.serverId);
+    const credentials = await TokenStorage.getCredentialsForServerUrl(input.serverUrl, {
+        serverId: input.serverId,
+        requireConfirmedAbsence: true,
+    });
+    const successor = readSuccessor();
+    if (successor) return successor.credentials;
+    if (!credentials) admitHomeCredential(input.serverId, null);
+    return credentials;
+}
+
 async function persistRenewedCredentials(input: Readonly<{ serverUrl: string; serverId: string }>,
     stored: AuthCredentials, next: AuthCredentials): Promise<AuthCredentials | null> {
     const persisted = await TokenStorage.setCredentialsForServerUrl(input.serverUrl,
         { serverId: input.serverId, expectedCredentials: stored }, next);
-    return persisted ? next : await TokenStorage.getCredentialsForServerUrl(input.serverUrl, { serverId: input.serverId });
+    return persisted ? next : await readRefreshVault(input);
 }
 
 export async function refreshStoredCredentialsForServer(input: Readonly<{
@@ -40,11 +56,13 @@ export async function refreshStoredCredentialsForServer(input: Readonly<{
     homeCarrier?: HomeCarrier;
     serverIdentityId?: string;
 }>): Promise<AuthCredentials | null> {
-    const stored = await TokenStorage.getCredentialsForServerUrl(input.serverUrl, { serverId: input.serverId });
+    const stored = await readRefreshVault(input);
     if (!stored || stored.token !== input.credentials.token
         || input.credentials.refreshCredential !== undefined
             && stored.refreshCredential !== input.credentials.refreshCredential) return stored;
     if ('secret' in stored) {
+        // Released bearers go through the focused Home's admitted exchange.
+        if (isLegacyHomeAccountToken(stored.token)) return stored;
         if (!input.force && !tokenExpiresSoon(stored.token)) return stored;
         const { authGetTokenAtEndpoint } = await import('@/auth/flows/getToken');
         const renewed = await authGetTokenAtEndpoint({
@@ -53,14 +71,16 @@ export async function refreshStoredCredentialsForServer(input: Readonly<{
             ...(input.serverIdentityId ? { serverIdentityId: input.serverIdentityId } : {}),
             ...(input.runtimeOrigin ? { runtimeOrigin: input.runtimeOrigin } : {}),
             ...(input.homeCarrier ? { homeCarrier: input.homeCarrier } : {}),
-            secret: decodeBase64(stored.secret),
-            ...(stored.recoveryLocator ? { locator: decodeBase64(stored.recoveryLocator) } : {}),
+            secret: decodeBase64(stored.secret, 'base64url'),
+            ...(stored.recoveryLocator ? { locator: decodeBase64(stored.recoveryLocator, 'base64url') } : {}),
             expectedAccountId: parseToken(stored.token),
             replacesBearer: stored.token,
             requireExistingAccount: true,
             requireKeyChallengeV2: true,
         });
-        return await persistRenewedCredentials(input, stored, { ...stored, token: renewed.token });
+        const persisted = await TokenStorage.commitHomeKeyChallengeRenewal(input.serverUrl, { serverId: input.serverId }, stored, renewed.token);
+        return persisted ? { ...stored, token: renewed.token }
+            : await readRefreshVault(input);
     }
     const refreshCredential = stored.refreshCredential;
     if (refreshCredential && !input.force && !tokenExpiresSoon(stored.token)) return stored;
@@ -95,7 +115,7 @@ export async function refreshStoredCredentialsForServer(input: Readonly<{
             ...(input.runtimeOrigin ? { runtimeOrigin: input.runtimeOrigin } : {}),
             ...(input.homeCarrier ? { homeCarrier: input.homeCarrier } : {}),
         })(path, init, { includeAuth: false, retry: 'none', timeoutMs: SERVER_PEER_LIVENESS_WINDOW_MS }, readResponse);
-    if (!result) return stored;
+    if (!result) return await readRefreshVault(input);
     const next = { ...stored, token: result.token, refreshCredential: result.refreshCredential };
     return await persistRenewedCredentials(input, stored, next);
 }

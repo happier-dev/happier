@@ -22,6 +22,7 @@ import { setTeamPolicyInTx } from "@/app/teams/policy";
 import { registerAuthEntryRoute } from "./registerAuthEntryRoute";
 import { ACCOUNT_PASSWORD_MUTATION_CHALLENGE_PATH_V1, NATIVE_AUTH_PASSWORD_RESET_SUBMIT_PATH_V1 } from "@happier-dev/protocol";
 import { deriveAccountMlDsa65PublicKey } from "@happier-dev/protocol/crypto/accountMlDsa65";
+import { AUTHORITY_CEILING_HEADER_V1 } from "@happier-dev/protocol/actions/invocationAuthority";
 import { prepareE2eeAccountApiTokenLabel, preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 
 describe("Account Security native password lifecycle", () => {
@@ -37,7 +38,7 @@ describe("Account Security native password lifecycle", () => {
                 HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
                 HAPPIER_PUBLIC_SERVER_URL: "https://home.example.test", HAPPIER_SERVER_IDENTITY_ID: "srv_security_home" } });
     }, 120_000);
-    afterAll(async () => { await harness.close(); });
+    afterAll(async () => { await harness?.close(); });
 
     it("shares the enrolled password mutation proof suite through authenticated preparation", async () => {
         const signing = tweetnacl.sign.keyPair();
@@ -751,10 +752,26 @@ describe("Account Security native password lifecycle", () => {
             const credential = parseAccountPasswordCredentialV1("plain", stored.credential);
             if (!credential.ok || credential.mode !== "plain") throw new Error("invalid credential");
             expect(await verifyPasswordMaterial(credential.credential.hash, new TextEncoder().encode(replacement))).toBe(true);
-            const remove = await app.inject({ method: "POST", url: "/v1/account/password/remove", headers,
-                payload: { v: 1, kind: "plain", expectedCredentialRevision: 2, currentPassword: replacement } });
-            expect(remove.statusCode, remove.body).toBe(409);
-            expect(remove.json()).toEqual({ error: "last_login_method" });
+            const remove = (requestHeaders: Readonly<Record<string, string>>) => app.inject({
+                method: "POST", url: "/v1/account/password/remove", headers: requestHeaders,
+                payload: { v: 1, kind: "plain", expectedCredentialRevision: 2, currentPassword: replacement },
+            });
+            const terminalToken = await auth.createToken(account.id, undefined, {
+                signIn: { none: "readiness" }, kind: "terminal", authority: "account_automation",
+            });
+            const deniedHeaders: ReadonlyArray<Readonly<Record<string, string>>> = [
+                { authorization: `Bearer ${terminalToken}` },
+                { ...headers, [AUTHORITY_CEILING_HEADER_V1]: "account_automation" },
+            ];
+            for (const requestHeaders of deniedHeaders) {
+                const refused = await remove(requestHeaders);
+                expect(refused.statusCode, refused.body).toBe(403);
+                expect(refused.json()).toEqual({ error: "present_user_required" });
+            }
+            await expect(db.accountPasswordCredential.findUniqueOrThrow({ where: { accountId: account.id } })).resolves.toEqual(stored);
+            const allowed = await remove(headers);
+            expect(allowed.statusCode, allowed.body).toBe(409);
+            expect(allowed.json()).toEqual({ error: "last_login_method" });
             expect(await db.accountPasswordCredential.count({ where: { accountId: account.id } })).toBe(1);
         } finally { await app.close(); }
     });

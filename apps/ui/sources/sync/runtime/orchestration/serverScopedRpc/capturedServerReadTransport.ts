@@ -1,12 +1,12 @@
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { createCanonicalJsonSigningInput } from '@happier-dev/plugin-sdk';
-import { createServerFetchAtEndpoint, type ServerFetchOptions, type ServerResponseRequest } from '@/sync/http/client';
+import { createServerFetchAtEndpoint, StaleServerGenerationError, type ServerFetchOptions, type ServerResponseRequest } from '@/sync/http/client';
 import type { AcquiredHomeCarrier } from '@/sync/runtime/homeCarrierPolicy';
 import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
 import { canonicalizeServerUrl } from '@/sync/domains/server/url/serverUrlCanonical';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
-import { readHomeAccountReadRevision } from '@/sync/runtime/orchestration/homeAccountChange';
+import { captureHomeCredentialRecovery, readHomeAccountReadRevision } from '@/sync/runtime/orchestration/homeAccountChange';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import type { AccountEncryptionObservationBinding } from '@/sync/http/accountEncryptionObservationBinding';
 import { bindHttpConditionalTransportScope } from '@/sync/api/httpConditionalCache';
@@ -48,6 +48,7 @@ type PreparedReadTransport = Readonly<{
 export function createCapturedServerReadTransport(params: Readonly<{
     serverId: string;
     credentials: AuthCredentials;
+    inheritedCredentialToken?: string;
     accountEncryptionObservation?: AccountEncryptionObservationBinding;
     superviseReachability?: boolean;
     isCurrent?: () => boolean;
@@ -102,6 +103,8 @@ export function createCapturedServerReadTransport(params: Readonly<{
         homeConnectionDescriptor: params.profile.homeConnectionDescriptor,
     };
     const canonicalEndpoint = canonicalizeServerUrl(profile.canonicalServerUrl ?? profile.serverUrl);
+    const { readCurrentCredentials, onRecoveredCredentials } = captureHomeCredentialRecovery(
+        serverId, params.credentials, params.inheritedCredentialToken !== undefined);
     const credScopeKey = resolveAuthCredentialsScopeKey(params.credentials);
     const bindingKey = createCanonicalJsonSigningInput([
         serverId,
@@ -127,7 +130,9 @@ export function createCapturedServerReadTransport(params: Readonly<{
         async read(path, init, options, consumeResponse) {
             throwIfAborted(init?.signal ?? undefined);
             const requestInit = params.prepareRequest ? await params.prepareRequest(path, init) : init;
-            const scoped = await resolveServerScopedTransport({ profile, credentials: params.credentials,
+            const credentials = readCurrentCredentials ? readCurrentCredentials() : params.credentials;
+            if (!credentials) throw new StaleServerGenerationError();
+            const scoped = await resolveServerScopedTransport({ profile, credentials,
                 isCurrent: params.isCurrent, onCarrier: params.onCarrier });
             try {
                 throwIfAborted(init?.signal ?? undefined);
@@ -135,9 +140,12 @@ export function createCapturedServerReadTransport(params: Readonly<{
                     endpointUrl: scoped.canonicalServerUrl,
                     runtimeOrigin: scoped.runtimeOrigin,
                     serverId: params.serverId,
-                    credentials: params.credentials,
+                    credentials,
+                    readCurrentCredentials,
+                    inheritedCredentialToken: params.inheritedCredentialToken,
                     accountEncryptionObservation: params.accountEncryptionObservation,
                     recoverStoredCredentials: true,
+                    onRecoveredCredentials,
                     ...(params.isCurrent ? { isCurrent: params.isCurrent } : {}),
                     ...(params.onAuthenticationRefusal ? { onAuthenticationRefusal: params.onAuthenticationRefusal } : {}),
                     superviseReachability: params.superviseReachability,

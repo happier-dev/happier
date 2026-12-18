@@ -1,6 +1,6 @@
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { retireLocalAccountPresentation } from '@/sync/domains/scope/activeServerAccountScope';
-import { TokenStorage, areCredentialsEqual, homeAccountCredentialScope, subscribeHomeCredentialMutations, type AuthCredentials, type HomeCredentialMutationEvent } from '@/auth/storage/tokenStorage';
+import { TokenStorage, areCredentialsEqual, homeAccountCredentialScope, type AuthCredentials, type HomeCredentialMutationEvent } from '@/auth/storage/tokenStorage';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { areServerProfileIdentifiersEquivalent, getServerProfileById, resolveHomeCarrierDescriptor } from '@/sync/domains/server/serverProfiles';
@@ -12,7 +12,16 @@ import {
     releaseActiveServerRuntimeOrigin,
 } from '@/sync/domains/server/serverRuntime';
 import { ServerScopedTransportUnavailableError } from './serverScopedRpc/resolveServerScopedTransport';
-import { sync, syncHydrateLocalState, syncRestore, syncSwitchServer, type SyncServerTarget } from '@/sync/sync';
+import {
+    admitHomeCredential,
+    captureHomeCredentialReadSuccessor,
+    readObservedHomeCredential,
+    registerAppliedActiveServerCredentialAuthorityRetirer,
+    retainsObservedHomeCredential,
+    subscribeHomeCredentialChange,
+    type HomeCredentialChange,
+} from './homeAccountChange';
+import { retireRefusedHomeRequests, sync, syncHydrateLocalState, syncRestore, syncSwitchServer, type SyncServerTarget } from '@/sync/sync';
 import { abortServerFetches } from '@/sync/http/client';
 import { refreshAuthenticatedServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { SERVER_PEER_LIVENESS_WINDOW_MS } from '@/sync/runtime/connectivity/serverReachabilityTuning';
@@ -46,7 +55,6 @@ import {
     publishAppliedActiveServerRuntimeAvailability,
     publishAppliedActiveServerSnapshot,
     publishApplyingActiveServerId,
-    registerAppliedActiveServerCredentialAuthorityRetirer,
 } from './appliedActiveServerRuntime';
 
 export {
@@ -175,14 +183,27 @@ function readCredentialScopeKey(credentials: AuthCredentials | null): string | n
 }
 
 /** Retire changed applied authority before the existing Auth owner starts its async refresh. */
-export function retireAppliedActiveServerCredentialAuthorityIfChanged(event: HomeCredentialMutationEvent): boolean {
-    if (!areServerProfileIdentifiersEquivalent(event.serverId, getAppliedActiveServerSnapshot().serverId)) return false;
+export function retireAppliedActiveServerCredentialAuthorityIfChanged(
+    event: HomeCredentialMutationEvent,
+    change?: HomeCredentialChange,
+): boolean {
+    // Events can arrive before anything applies. Do not initialize the lazy
+    // applied snapshot with an unrestored Home while observing those events.
+    const serverId = lastAppliedGeneration < 0 ? getActiveServerSnapshot().serverId : getAppliedActiveServerId();
+    if (!areServerProfileIdentifiersEquivalent(event.serverId, serverId)) return false;
     const credentials = event.kind === 'credentials_set' ? event.credentials : null;
     const scopeKey = credentials === undefined ? undefined : readCredentialScopeKey(credentials);
     if (scopeKey !== undefined && scopeKey === appliedCredentialScopeKey) return false;
     // During cold restore there may be no applied scope yet. The storage write still
     // names its predecessor, so same-sign-in renewal cannot abort the live apply.
-    if (scopeKey && event.previousCredentials && scopeKey === readCredentialScopeKey(event.previousCredentials)) return false;
+    if (scopeKey && event.previousCredentials) {
+        const previousScopeKey = readCredentialScopeKey(event.previousCredentials);
+        if (scopeKey === previousScopeKey) return false;
+        if (change?.accountLeft === false && event.keyChallengeRenewal === true) {
+            if (appliedCredentialScopeKey === previousScopeKey) appliedCredentialScopeKey = scopeKey;
+            return false;
+        }
+    }
     publishAppliedActiveServerRuntimeAvailability(false);
     abortServerFetches();
     return true;
@@ -239,45 +260,86 @@ function startActiveIrohRecoveryLifecycle(runtime: IrohHomeTunnelRuntime): void 
 export async function resolveCredentialsForActiveServer(
     snapshot: Readonly<ReturnType<typeof getActiveServerSnapshot>>,
 ): Promise<AuthCredentials | null> {
-    if (!snapshot.serverUrl || !snapshot.serverId) {
-        return await TokenStorage.getCredentials();
-    }
-    const stored = await TokenStorage.getCredentialsForServerUrl(snapshot.serverUrl, {
-        serverId: snapshot.serverId,
-    });
-    if (!stored || (!('secret' in stored) && !stored.refreshCredential)) return stored;
-    const profile = getServerProfileById(snapshot.serverId);
+    if (!snapshot.serverUrl) return null;
+    const { readRefreshVault, refreshStoredCredentialsForServer, tokenExpiresSoon } = await import('@/auth/storage/refreshStoredCredentials');
+    const target = { serverUrl: snapshot.serverUrl, serverId: snapshot.serverId };
+    let readSuccessor = target.serverId ? captureHomeCredentialReadSuccessor(target.serverId) : () => undefined;
+    let classified: Readonly<{ token: string; allowed: boolean }> | undefined;
+    let shouldRenew = false;
+    const currentCandidate = (candidate: AuthCredentials | null): AuthCredentials | null => {
+        if (!capturePublicationTargetForSnapshot(snapshot)) return null;
+        const successor = readSuccessor();
+        return successor ? successor.credentials : candidate;
+    };
+    const classifyCurrent = async (value: AuthCredentials | null, prepareRenewal = false): Promise<AuthCredentials | null> => {
+        let candidate = currentCandidate(value);
+        while (candidate) {
+            if (candidate.token !== classified?.token) {
+                const { kind } = await TokenStorage.classifyPendingExternalAuthFirstKeyRejectedCredential({
+                    ...target, token: candidate.token,
+                });
+                classified = { token: candidate.token, allowed: kind === 'allowed' };
+            }
+            const current = currentCandidate(value);
+            if (current?.token === candidate.token) {
+                if (!classified?.allowed) return null;
+                shouldRenew = prepareRenewal && Boolean(target.serverId)
+                    && ('secret' in current || Boolean(current.refreshCredential))
+                    && tokenExpiresSoon(current.token);
+                if (shouldRenew) readSuccessor = captureHomeCredentialReadSuccessor(target.serverId);
+                else if (target.serverId) admitHomeCredential(target.serverId, current);
+                return current;
+            }
+            candidate = current;
+        }
+        return null;
+    };
+
+    // A serving web Home may still have its legacy URL-scoped credential before
+    // this device has saved its profile. Keep that read pinned to the same URL.
+    const vaultCredential = target.serverId
+        ? await readRefreshVault(target)
+        : await TokenStorage.getCredentialsForServerUrl(target.serverUrl);
+    const stored = await classifyCurrent(vaultCredential, true);
+    if (!stored || !shouldRenew) return stored;
+    const profile = getServerProfileById(target.serverId);
     const descriptor = profile ? resolveHomeCarrierDescriptor(profile) : null;
+    const renew = (routing?: { homeCarrier?: HomeCarrier; runtimeOrigin?: string }) => {
+        const current = currentCandidate(stored);
+        if (!current || !areCredentialsEqual(stored, current)) return Promise.resolve(current);
+        return refreshStoredCredentialsForServer({ ...target, ...routing, credentials: stored });
+    };
     try {
-        const { refreshStoredCredentialsForServer, tokenExpiresSoon } = await import('@/auth/storage/refreshStoredCredentials');
-        if (!tokenExpiresSoon(stored.token)) return stored;
-        const renew = (routing?: { homeCarrier?: HomeCarrier; runtimeOrigin?: string }) =>
-            refreshStoredCredentialsForServer({
-                serverUrl: snapshot.serverUrl, serverId: snapshot.serverId, credentials: stored,
-                ...routing,
-            });
-        if (!descriptor) return await renew() ?? stored;
+        if (!descriptor) {
+            const renewed = await renew();
+            return classifyCurrent(renewed);
+        }
         const provisional = await acquireEligibleHomeCarrier({
             descriptor, verification: { kind: 'enrollment' }, acquireNative: acquireNativeHomeTunnel,
         });
+        let renewed: AuthCredentials | null;
         try {
             if (provisional.kind === 'browser_iroh') {
-                return await renew({ homeCarrier: provisional.carrier }) ?? stored;
+                renewed = await renew({ homeCarrier: provisional.carrier });
+            } else if (provisional.kind === 'native_iroh' || provisional.kind === 'https') {
+                renewed = await renew({ runtimeOrigin: provisional.kind === 'native_iroh'
+                    ? provisional.lease.runtimeOrigin : provisional.runtimeOrigin });
+            } else {
+                throw new ServerScopedTransportUnavailableError();
             }
-            if (provisional.kind === 'native_iroh' || provisional.kind === 'https') {
-                return await renew({ runtimeOrigin: provisional.kind === 'native_iroh'
-                    ? provisional.lease.runtimeOrigin : provisional.runtimeOrigin }) ?? stored;
-            }
-            throw new ServerScopedTransportUnavailableError();
         } finally {
             if (provisional.kind === 'browser_iroh' || provisional.kind === 'native_iroh') {
                 await provisional.release().catch(() => undefined);
             }
         }
+        return classifyCurrent(renewed);
     } catch {
-        // A temporary failure leaves the held credential available to Retry.
-        return stored;
+        // An outage leaves a usable bearer only if the addressed vault still holds it.
+        // If that read also fails, use the local observation or the original bearer.
+        const available = await readRefreshVault(target).catch(() => stored);
+        return classifyCurrent(available);
     }
+
 }
 
 function bootstrapAppliedCredentials(credentials: AuthCredentials | null, target: SyncServerTarget): void {
@@ -365,20 +427,19 @@ function isPublicationTargetCurrent(
  */
 type AcquiredBrowserHomeCarrier = Extract<AcquiredHomeCarrier, { kind: 'browser_iroh' }>['carrier'];
 
-const activeBrowserHomeCarriers = new Map<string, Readonly<{
+type HeldBrowserHomeCarrier = Readonly<{
     carrier: AcquiredBrowserHomeCarrier;
     release: () => Promise<void>;
     target: ReturnType<typeof captureActiveServerRuntimeTarget>;
-}>>();
+}>;
 
-/**
- * Unpublishes and releases every retained focused-Home carrier. It runs before
- * any acquisition, so a superseded lease is always released exactly once per
- * attempt. Unpublishing first means a failed release still leaves no transport
- * published for this Home.
- */
-async function releaseActiveBrowserHomeCarriers(): Promise<void> {
-    for (const [leaseId, published] of [...activeBrowserHomeCarriers]) {
+const activeBrowserHomeCarriers = new Map<string, HeldBrowserHomeCarrier>();
+
+/** Release only the leases this attempt held, even if another Home was applied while it waited. */
+async function releaseBrowserHomeCarriers(held: readonly HeldBrowserHomeCarrier[]): Promise<void> {
+    for (const published of held) {
+        const { leaseId } = published.carrier;
+        if (activeBrowserHomeCarriers.get(leaseId) !== published) continue;
         releaseActiveServerRuntimeOrigin({ target: published.target, leaseId });
         try {
             await published.release();
@@ -390,6 +451,19 @@ async function releaseActiveBrowserHomeCarriers(): Promise<void> {
             // exact lease again. A failed release must not block the switch.
         }
     }
+}
+
+function createReadinessLeaseHandoff() {
+    let current: ServerReachabilityLease | null = null;
+    const replace = (next: ServerReachabilityLease | null) => {
+        const previous = current;
+        current = next;
+        return previous?.release().catch(() => {});
+    };
+    return {
+        capture: (lease: ServerReachabilityLease) => { void replace(lease); },
+        release: () => replace(null),
+    };
 }
 
 /**
@@ -413,9 +487,16 @@ async function ensureIrohHomeTunnelForActiveSwitch(
     const token = credentials?.token?.trim() ?? '';
     const profile = getServerProfileById(snapshot.serverId);
     const descriptor = profile ? resolveHomeCarrierDescriptor(profile) : null;
-    // A prior focused-Home carrier never survives a switch or a credential loss:
-    // the publication below is the only thing that may reinstate one.
-    await releaseActiveBrowserHomeCarriers();
+    const heldBrowserCarriers = [...activeBrowserHomeCarriers.values()];
+    const applied = getAppliedActiveServerSnapshot();
+    const replacingAppliedBrowserCarrier = token && descriptor && credentials
+        && applied.serverId === snapshot.serverId && applied.generation === snapshot.generation
+        && isAppliedActiveServerCredentialAdmitted(snapshot.serverId, credentials);
+    const publishedBrowserCarrier = replacingAppliedBrowserCarrier ? getActiveServerHomeCarrier() : null;
+    const incumbent = heldBrowserCarriers.find(held => held.carrier === publishedBrowserCarrier);
+    // A same-Home retry can prepare the replacement without withdrawing the
+    // incumbent. A new Home or a different Account retires its custody first.
+    if (!incumbent) await releaseBrowserHomeCarriers(heldBrowserCarriers);
     if (!isPublicationTargetCurrent(publicationTarget)) {
         throw new ServerScopedTransportUnavailableError();
     }
@@ -425,59 +506,86 @@ async function ensureIrohHomeTunnelForActiveSwitch(
         return;
     }
 
-    if (readHomeApplicationCarrierEligibility() === 'standard_only') {
+    const initialEligibility = readHomeApplicationCarrierEligibility();
+    if (initialEligibility === 'standard_only') {
         await getIrohHomeTunnelRuntime().releaseActiveHomeTunnels();
     }
 
     const httpsLeaseId = `https-fallback:${publicationTarget.serverId}:${publicationTarget.generation}`;
-    const acquired = verifiedHttpsOrigin
-        ? { kind: 'https' as const, runtimeOrigin: verifiedHttpsOrigin }
-        : await acquireEligibleHomeCarrier({
-            descriptor,
-            verification: { kind: 'authenticated', token },
-            credentials,
-            ...(onReadyLease ? { onReadyLease } : {}),
-            // The focused lifecycle retains publication and recovery duties.
-            acquireNative: acquireNativeHomeTunnel,
-        });
-    onCarrierVerdict?.(acquired);
-    if (acquired.kind === 'fail_closed' || acquired.kind === 'unavailable') {
-        if (acquired.kind === 'unavailable') throw new ServerScopedTransportUnavailableError();
-        // A refused proof ends the address's earlier admission; an outage does not.
-        releaseActiveServerRuntimeOrigin({ target: publicationTarget, leaseId: httpsLeaseId });
-        if (acquired.fallbackAllowed) throw new ServerScopedTransportUnavailableError();
-        throw acquired.error;
-    }
-    if (acquired.kind === 'native_iroh') return;
-    if (acquired.kind === 'https') {
-        if (!publishActiveServerRuntimeOrigin({
-            target: publicationTarget,
-            leaseId: httpsLeaseId,
-            runtimeOrigin: acquired.runtimeOrigin,
-            carrier: 'https',
-        })) {
-            throw new ServerScopedTransportUnavailableError();
-        }
-        return;
-    }
-
-    const carrier = acquired.carrier;
-    activeBrowserHomeCarriers.set(carrier.leaseId, {
-        carrier,
-        release: acquired.release,
-        target: publicationTarget,
+    const acquire = (applicationCarrierEligibility?: LocalSettings['homeApplicationCarrierEligibility']) => acquireEligibleHomeCarrier({
+        descriptor,
+        verification: { kind: 'authenticated', token },
+        credentials,
+        ...(applicationCarrierEligibility ? { applicationCarrierEligibility } : {}),
+        ...(onReadyLease ? { onReadyLease } : {}),
+        // The focused lifecycle retains publication and recovery duties.
+        acquireNative: acquireNativeHomeTunnel,
     });
-    if (!publishActiveServerRuntimeOrigin({
-        target: publicationTarget,
-        leaseId: carrier.leaseId,
-        homeCarrier: carrier,
-        carrier: 'iroh',
-    })) {
-        // Focus moved while the carrier was being acquired. The caller keeps
-        // exact release custody and fails closed before Sync sees the target.
-        await releaseActiveBrowserHomeCarriers();
+    const isCurrent = () => isPublicationTargetCurrent(publicationTarget)
+        && (!incumbent || isAppliedActiveServerCredentialAdmitted(snapshot.serverId, credentials));
+    let acquired = verifiedHttpsOrigin ? { kind: 'https' as const, runtimeOrigin: verifiedHttpsOrigin } : await acquire();
+    let browser = acquired.kind === 'browser_iroh' ? {
+        carrier: acquired.carrier, release: acquired.release, target: publicationTarget,
+    } : undefined;
+    if (browser) activeBrowserHomeCarriers.set(browser.carrier.leaseId, browser);
+    if (!isCurrent()) {
+        if (browser) await releaseBrowserHomeCarriers([browser]);
         throw new ServerScopedTransportUnavailableError();
     }
+
+    let standardOnly = (browser !== undefined || (incumbent !== undefined && acquired.kind === 'unavailable'))
+        && readHomeApplicationCarrierEligibility() === 'standard_only';
+    if (standardOnly && (browser || initialEligibility !== 'standard_only')) {
+        // Retry joins the in-flight selection. Apply the new policy through the same proof owner before publishing.
+        const [standard] = await Promise.all([
+            acquire('standard_only'),
+            browser ? releaseBrowserHomeCarriers([browser]) : undefined,
+        ]);
+        acquired = standard;
+        browser = undefined;
+        if (!isCurrent()) throw new ServerScopedTransportUnavailableError();
+        standardOnly = acquired.kind === 'unavailable' && readHomeApplicationCarrierEligibility() === 'standard_only';
+    }
+    onCarrierVerdict?.(acquired);
+
+    if (acquired.kind === 'fail_closed' || acquired.kind === 'unavailable') {
+        const withdrawsAdmission = acquired.kind === 'fail_closed' || (incumbent && standardOnly);
+        if (withdrawsAdmission) {
+            // Retire the exact address that lost its proof or is no longer allowed by device policy.
+            const withdrew = releaseActiveServerRuntimeOrigin({
+                target: publicationTarget, leaseId: incumbent?.carrier.leaseId ?? httpsLeaseId,
+            });
+            const applied = getAppliedActiveServerSnapshot();
+            if (withdrew && applied.serverId === snapshot.serverId && applied.generation === snapshot.generation) {
+                publishAppliedActiveServerRuntimeAvailability(false);
+                retireRefusedHomeRequests();
+                abortServerFetches();
+            }
+        }
+        if (incumbent) {
+            const keepsIncumbent = !withdrawsAdmission && getActiveServerHomeCarrier() === incumbent.carrier;
+            await releaseBrowserHomeCarriers(keepsIncumbent
+                ? heldBrowserCarriers.filter(held => held !== incumbent)
+                : heldBrowserCarriers);
+        }
+        if (acquired.kind === 'unavailable' || acquired.fallbackAllowed) throw new ServerScopedTransportUnavailableError();
+        throw acquired.error;
+    }
+
+    if (acquired.kind !== 'native_iroh') {
+        const published = acquired.kind === 'https'
+            ? publishActiveServerRuntimeOrigin({
+                target: publicationTarget, leaseId: httpsLeaseId, runtimeOrigin: acquired.runtimeOrigin, carrier: 'https',
+            })
+            : publishActiveServerRuntimeOrigin({
+                target: publicationTarget, leaseId: acquired.carrier.leaseId, homeCarrier: acquired.carrier, carrier: 'iroh',
+            });
+        if (!published) {
+            if (browser) await releaseBrowserHomeCarriers([browser]);
+            throw new ServerScopedTransportUnavailableError();
+        }
+    }
+    if (incumbent) await releaseBrowserHomeCarriers(heldBrowserCarriers);
 }
 
 /**
@@ -516,7 +624,9 @@ export async function retryActiveServerConnection(): Promise<void> {
         const credentials = await resolveCredentialsForActiveServer(snapshot);
         const publicationTarget = capturePublicationTargetForSnapshot(snapshot);
         if (!publicationTarget) return;
-        await ensureIrohHomeTunnelForActiveSwitch(snapshot, credentials, publicationTarget);
+        const currentCredentials = credentials ? readObservedHomeCredential(snapshot.serverId, credentials) : null;
+        if (credentials && !currentCredentials) return;
+        await ensureIrohHomeTunnelForActiveSwitch(snapshot, currentCredentials, publicationTarget);
         if (!isPublicationTargetCurrent(publicationTarget)) return;
         sync.retryNow();
     })();
@@ -535,8 +645,10 @@ async function applyPendingServerSwitches(): Promise<AuthCredentials | null> {
         const snapshot = getActiveServerSnapshot();
         const targetGeneration = Math.max(requestedGeneration, snapshot.generation);
 
-        const credentials = await resolveCredentialsForActiveServer(snapshot);
+        const resolved = await resolveCredentialsForActiveServer(snapshot);
         if (!isActiveSwitchTargetCurrent(snapshot, targetGeneration)) continue;
+        const credentials = resolved ? readObservedHomeCredential(snapshot.serverId, resolved) : null;
+        if (resolved && !credentials) continue;
         const canReuseAppliedRuntime = (
             targetGeneration <= lastAppliedGeneration
             && isAppliedActiveServerRuntimeAvailable()
@@ -553,18 +665,13 @@ async function applyPendingServerSwitches(): Promise<AuthCredentials | null> {
         abortServerFetches();
         const publicationTarget = capturePublicationTargetForSnapshot(snapshot);
         if (!publicationTarget) continue;
-        const admission = credentials && hasPendingHomeAdmission() && !isAppliedActiveServerRuntimeAvailable()
-            ? observeRestoreAdmission(snapshot, credentials) : null;
-        switchAdmission = admission;
+        const publishesHomeAdmission = hasPendingHomeAdmission() && !isAppliedActiveServerRuntimeAvailable();
+        const admission = credentials ? observeRestoreAdmission(snapshot, credentials, publishesHomeAdmission) : null;
+        switchAdmission = publishesHomeAdmission ? admission : null;
         let syncTarget: NonNullable<ReturnType<typeof capturePreparedSyncTarget>>;
-        let handoffLease: ServerReachabilityLease | null = null;
-        const captureHandoffLease = (lease: ServerReachabilityLease) => {
-            const previous = handoffLease;
-            handoffLease = lease;
-            if (previous) void previous.release().catch(() => {});
-        };
+        const handoff = createReadinessLeaseHandoff();
         try {
-            await ensureIrohHomeTunnelForActiveSwitch(snapshot, credentials, publicationTarget, admission?.onCarrier, captureHandoffLease);
+            await ensureIrohHomeTunnelForActiveSwitch(snapshot, credentials, publicationTarget, admission?.onCarrier, handoff.capture);
             if (!isActiveSwitchTargetCurrent(snapshot, targetGeneration) || admission?.retired()) continue;
             const prepared = capturePreparedSyncTarget(snapshot);
             if (!prepared) continue;
@@ -572,7 +679,11 @@ async function applyPendingServerSwitches(): Promise<AuthCredentials | null> {
             // The applied snapshot still names the last successful Home, but it cannot
             // serve as the transport once this switch has started resetting Sync.
             publishApplyingActiveServerId(snapshot.serverId, targetGeneration);
-            await syncSwitchServer(credentials, { ...syncTarget, onHomeAdmission: admission?.read });
+            await syncSwitchServer(admission?.readCredentials() ?? credentials, {
+                ...syncTarget,
+                onHomeAdmission: publishesHomeAdmission ? admission?.read : undefined,
+                readPreparedCredentials: admission?.readPreparedCredentials,
+            });
         } catch (error) {
             // A person's Retry replaced this attempt and its held read.
             if (admission?.superseded()) continue;
@@ -587,20 +698,19 @@ async function applyPendingServerSwitches(): Promise<AuthCredentials | null> {
             admission?.fail(error);
             throw error;
         } finally {
-            const lease = handoffLease;
-            handoffLease = null;
-            if (lease) await lease.release().catch(() => {});
+            const releasing = handoff.release();
+            if (releasing) await releasing;
             admission?.dispose();
             if (switchAdmission === admission) switchAdmission = null;
         }
         lastAppliedGeneration = targetGeneration;
-        appliedCredentialScopeKey = readCredentialScopeKey(credentials);
+        appliedCredentialScopeKey = readCredentialScopeKey(admission?.readCredentials() ?? credentials);
         publishAppliedActiveServerSnapshot(syncTarget);
         // The running Account replaces the saved view a failed cold restore left on screen.
         retireLocalAccountPresentation(snapshot);
         if (credentials) clearHomeAdmission();
         stopFailedApplyRecovery?.();
-        bootstrapAppliedCredentials(credentials, syncTarget);
+        bootstrapAppliedCredentials(admission?.readCredentials() ?? credentials, syncTarget);
     }
 }
 
@@ -678,16 +788,18 @@ export async function disconnectActiveServerConnectionIfCurrent(target: Readonly
 function observeRestoreAdmission(
     target: ReturnType<typeof getActiveServerSnapshot>,
     credentials: AuthCredentials,
+    publishesHomeAdmission = true,
 ) {
+    if (target.serverId) admitHomeCredential(target.serverId, credentials, { onlyIfUnseen: true });
     let retired = false;
     let superseded = false;
     const controller = new AbortController();
-    const scopeKey = readCredentialScopeKey(credentials);
+    let currentCredentials = credentials;
     const accountId = homeAccountCredentialScope(target.serverId, credentials.token)?.accountId;
     const isCurrent = () => capturePublicationTargetForSnapshot(target) !== null;
     const attemptIsCurrent = () => !retired && isCurrent();
     const publish = (verdict: HomeAdmissionVerdict) => {
-        if (!attemptIsCurrent()) return;
+        if (!publishesHomeAdmission || !attemptIsCurrent()) return;
         const previous = readHomeAdmission(target)?.verdict;
         // Sustaining the same restore or selecting a carrier is progress only;
         // the next answer, not an in-flight notification, replaces a known outage.
@@ -697,16 +809,26 @@ function observeRestoreAdmission(
         publishHomeAdmission(target, verdict, accountId);
     };
     publish({ kind: 'connecting' });
-    const dispose = subscribeHomeCredentialMutations(event => {
-        if (!areServerProfileIdentifiersEquivalent(event.serverId, target.serverId)
-            || event.credentials && readCredentialScopeKey(event.credentials) === scopeKey) return;
+    const dispose = subscribeHomeCredentialChange((event, { accountLeft }) => {
+        if (!areServerProfileIdentifiersEquivalent(event.serverId, target.serverId)) return;
+        if (!accountLeft && event.credentials && retainsObservedHomeCredential(currentCredentials, event)) {
+            if (event.previousCredentials && areCredentialsEqual(currentCredentials, event.previousCredentials)) {
+                currentCredentials = event.credentials;
+            }
+            return;
+        }
         retired = true;
         controller.abort();
-        if (isCurrent() && readHomeAdmission(target)?.verdict.kind !== 'auth_failed') {
+        if (publishesHomeAdmission && isCurrent() && readHomeAdmission(target)?.verdict.kind !== 'auth_failed') {
             publishHomeAdmission(target, { kind: 'auth_failed', code: 'credential_scope_retired', retryable: false }, accountId);
         }
     });
     return { dispose, signal: controller.signal, retired: () => retired, superseded: () => superseded,
+        readCredentials: () => currentCredentials,
+        readPreparedCredentials: () => {
+            if (!attemptIsCurrent()) throw new ServerScopedTransportUnavailableError();
+            return currentCredentials;
+        },
         supersede: () => {
             superseded = true;
             retired = true;
@@ -728,8 +850,10 @@ function observeRestoreAdmission(
  * so an unreachable Home still paints its last-known list. The returned promise is
  * the transport phase: the verified carrier is prepared before Sync reads its origin.
  */
-export function restoreConnectionToActiveServer(credentials: AuthCredentials): Promise<void> {
+export function restoreConnectionToActiveServer(prepared: AuthCredentials): Promise<void> {
     const snapshot = getActiveServerSnapshot();
+    const credentials = readObservedHomeCredential(snapshot.serverId, prepared);
+    if (!credentials) return Promise.reject(new ServerScopedTransportUnavailableError());
     const carrierEligibility = readHomeApplicationCarrierEligibility();
     const pending = coldRestore;
     if (pending
@@ -753,7 +877,7 @@ export function restoreConnectionToActiveServer(credentials: AuthCredentials): P
     pending?.discovery.abort();
     const admission = observeRestoreAdmission(snapshot, credentials);
     const discovery = new AbortController();
-    const transport = restoreTransportToActiveServer(credentials, snapshot, publicationTarget, admission, discovery);
+    const transport = restoreTransportToActiveServer(snapshot, publicationTarget, admission, discovery);
     const attempt = { snapshot, credentials, carrierEligibility, admission, discovery, promise: transport };
     const clearColdRestore = (): boolean => {
         if (coldRestore !== attempt) return false;
@@ -766,27 +890,21 @@ export function restoreConnectionToActiveServer(credentials: AuthCredentials): P
     void transport.then(clearColdRestore, () => {
         if (!clearColdRestore()) return;
         const recoveryTarget = capturePreparedSyncTarget(attempt.snapshot);
-        if (recoveryTarget) recoverFailedApplyWhenHomeAnswers(recoveryTarget, credentials);
+        if (recoveryTarget) recoverFailedApplyWhenHomeAnswers(recoveryTarget, attempt.admission.readCredentials());
     });
     return transport;
 }
 
 async function restoreTransportToActiveServer(
-    credentials: AuthCredentials,
     snapshot: ReturnType<typeof getActiveServerSnapshot>,
     publicationTarget: ReturnType<typeof captureActiveServerRuntimeTarget>,
     admission: ReturnType<typeof observeRestoreAdmission>,
     discovery: AbortController,
 ): Promise<void> {
     let syncTarget: NonNullable<ReturnType<typeof capturePreparedSyncTarget>>;
-    let handoffLease: ServerReachabilityLease | null = null;
-    const captureHandoffLease = (lease: ServerReachabilityLease) => {
-        const previous = handoffLease;
-        handoffLease = lease;
-        if (previous) void previous.release().catch(() => {});
-    };
+    const handoff = createReadinessLeaseHandoff();
     try {
-        await ensureIrohHomeTunnelForActiveSwitch(snapshot, credentials, publicationTarget, admission.onCarrier, captureHandoffLease);
+        await ensureIrohHomeTunnelForActiveSwitch(snapshot, admission.readCredentials(), publicationTarget, admission.onCarrier, handoff.capture);
         const initialTarget = capturePreparedSyncTarget(snapshot);
         if (!initialTarget || admission.retired()) throw new ServerScopedTransportUnavailableError();
         const profile = getServerProfileById(snapshot.serverId);
@@ -809,7 +927,7 @@ async function restoreTransportToActiveServer(
             const admissionSignal = admission.signal;
             admissionSignal.addEventListener('abort', retire, { once: true });
             const features = await refreshAuthenticatedServerFeaturesSnapshot({
-                credentials, serverId: snapshot.serverId, signal: discovery.signal,
+                credentials: admission.readCredentials(), serverId: snapshot.serverId, signal: discovery.signal,
                 timeoutMs: SERVER_PEER_LIVENESS_WINDOW_MS,
                 scopedTransport: {
                     canonicalServerUrl: initialTarget.serverUrl,
@@ -836,15 +954,15 @@ async function restoreTransportToActiveServer(
                 publicationTarget = captureActiveServerRuntimeTarget();
                 admission.dispose();
                 snapshot = current;
-                admission = observeRestoreAdmission(snapshot, credentials);
+                admission = observeRestoreAdmission(snapshot, admission.readCredentials());
                 coldRestore.snapshot = snapshot;
                 coldRestore.admission = admission;
                 // A revision-only update can keep this attempt's already admitted
                 // HTTPS origin. Carrier leases and changed routing require fresh admission.
                 const sameDescriptor = descriptor && sameStrictJsonValue({ ...descriptor, revision: observed.revision }, selected, { omitUndefinedObjectMembers: true });
                 const verifiedHttpsOrigin = sameDescriptor ? initialTarget.runtimeOrigin : undefined;
-                await ensureIrohHomeTunnelForActiveSwitch(snapshot, credentials, publicationTarget,
-                    admission.onCarrier, captureHandoffLease, verifiedHttpsOrigin);
+                await ensureIrohHomeTunnelForActiveSwitch(snapshot, admission.readCredentials(), publicationTarget,
+                    admission.onCarrier, handoff.capture, verifiedHttpsOrigin);
             }
         }
         const prepared = capturePreparedSyncTarget(snapshot);
@@ -853,25 +971,26 @@ async function restoreTransportToActiveServer(
         }
         syncTarget = prepared;
         publishApplyingActiveServerId(prepared.serverId, prepared.generation);
-        await syncRestore(credentials, { ...prepared, onHomeAdmission: admission.read });
+        await syncRestore(admission.readCredentials(), {
+            ...prepared, onHomeAdmission: admission.read, readPreparedCredentials: admission.readPreparedCredentials,
+        });
     } catch (error) {
         // An aborted discovery was replaced by a newer attempt, which reports for itself.
         if (!discovery.signal.aborted) admission.fail(error);
         throw error;
     } finally {
-        const lease = handoffLease;
-        handoffLease = null;
-        if (lease) await lease.release().catch(() => {});
+        const releasing = handoff.release();
+        if (releasing) await releasing;
         admission.dispose();
     }
     if (!capturePreparedSyncTarget(snapshot) || admission.retired() || coldRestore?.admission !== admission) {
         throw new ServerScopedTransportUnavailableError();
     }
     lastAppliedGeneration = Math.max(lastAppliedGeneration, snapshot.generation);
-    appliedCredentialScopeKey = readCredentialScopeKey(credentials);
+    appliedCredentialScopeKey = readCredentialScopeKey(admission.readCredentials());
     publishAppliedActiveServerSnapshot(syncTarget);
     retireLocalAccountPresentation(snapshot);
     clearHomeAdmission();
     stopFailedApplyRecovery?.();
-    bootstrapAppliedCredentials(credentials, syncTarget);
+    bootstrapAppliedCredentials(admission.readCredentials(), syncTarget);
 }

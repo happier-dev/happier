@@ -1,25 +1,31 @@
 import * as React from 'react';
 import { BOT_TEMPLATE_ACTION_IDS_V1, BotTemplateActionOutputSchemasV1 } from '@happier-dev/protocol/bots/templates/botTemplateActionsV1';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
-import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { readUiBotTemplateAuthorDraft } from '@/sync/ops/actions/botTemplateActionDeps';
 import { createBotTemplateEditorBuffer, type BotTemplateEditorBuffer, type BotTemplateEditorSnapshot, type BotTemplateSave } from './botTemplateEditorBuffer';
 import { subscribeBotTemplateArtifactChanges } from './botTemplateArtifactChanges';
-import { readServerAccountScopeOwnerLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { readServerAccountScopeOwnerLifetime, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
 const buffers = new Map<string, Promise<BotTemplateEditorBuffer>>();
 
 export function useBotTemplateEditor(artifactId: string, serverId: string) {
-    const { binding } = useServerCredentialAccountScopeBinding(serverId);
-    const execution = useMountedActionExecution(binding?.scope ?? null);
+    const execution = useMountedActionExecution(serverId);
+    const { binding } = execution;
     const [attempt, retry] = React.useReducer(value => value + 1, 0);
     const key = binding ? JSON.stringify([binding.scope.serverId, binding.scope.accountId, artifactId]) : null;
-    const [read, setRead] = React.useState<Readonly<{ key: string; buffer: BotTemplateEditorBuffer | null; failed: boolean; errorCode?: string }> | null>(null);
+    const [read, setRead] = React.useState<Readonly<{
+        key: string;
+        accountLifetime: ServerAccountScopeLifetime;
+        buffer: BotTemplateEditorBuffer | null;
+        failed: boolean;
+        errorCode?: string;
+    }> | null>(null);
     React.useEffect(() => binding && execution.ready
         ? subscribeBotTemplateArtifactChanges(binding, retry, artifactId) : undefined, [binding, execution.ready, artifactId]);
     React.useEffect(() => {
         if (!key || !binding || !execution.ready) return;
         let mounted = true;
+        const accountLifetime = readServerAccountScopeOwnerLifetime(binding);
         let pending = buffers.get(key);
         const retained = Boolean(pending);
         if (!pending) {
@@ -28,7 +34,7 @@ export function useBotTemplateEditor(artifactId: string, serverId: string) {
                 return createBotTemplateEditorBuffer(opening);
             })();
             buffers.set(key, pending);
-            readServerAccountScopeOwnerLifetime(binding).onRetire(() => { if (buffers.get(key) === pending) buffers.delete(key); });
+            accountLifetime.onRetire(() => { if (buffers.get(key) === pending) buffers.delete(key); });
             void pending.catch(() => { if (buffers.get(key) === pending) buffers.delete(key); });
         }
         void pending.then(async buffer => {
@@ -36,10 +42,10 @@ export function useBotTemplateEditor(artifactId: string, serverId: string) {
                 const opening = await readUiBotTemplateAuthorDraft({ serverId, artifactId, expectedAccountId: binding.scope.accountId });
                 if (mounted && binding.isCurrent()) buffer.reconcile(opening);
             }
-            if (mounted && binding.isCurrent()) setRead({ key, buffer, failed: false });
+            if (mounted && binding.isCurrent()) setRead({ key, accountLifetime, buffer, failed: false });
         }).catch(error => {
             const code = error && typeof error === 'object' ? Reflect.get(error, 'code') : undefined;
-            if (mounted) setRead({ key, buffer: null, failed: true, errorCode: typeof code === 'string' ? code : undefined });
+            if (mounted && binding.isCurrent()) setRead({ key, accountLifetime, buffer: null, failed: true, errorCode: typeof code === 'string' ? code : undefined });
         });
         return () => { mounted = false; };
     }, [key, binding, execution.ready, artifactId, serverId, attempt]);
@@ -52,8 +58,9 @@ export function useBotTemplateEditor(artifactId: string, serverId: string) {
         const saved = BotTemplateActionOutputSchemasV1['template.draft'].safeParse(result.result);
         return saved.success ? { ok: true, revision: saved.data.revision } : { ok: false, code: 'invalid_action_output' };
     }, [artifactId, execution]);
-    return { buffer: read?.key === key ? read.buffer : null, failed: read?.key === key && read.failed,
-        errorCode: read?.key === key ? read.errorCode : undefined, retry, save, execute: execution.execute, scope: binding?.scope ?? null };
+    const currentRead = read?.key === key && read.accountLifetime.isCurrent() ? read : null;
+    return { buffer: currentRead?.buffer ?? null, failed: currentRead?.failed ?? false,
+        errorCode: currentRead?.errorCode, retry, save, execute: execution.execute, scope: binding?.scope ?? null };
 }
 
 /** Each field subscribes only to its own stable value; typing does not rerender the editor page. */

@@ -11,7 +11,6 @@ import { useSessionMachineReachability } from '@/components/sessions/model/useSe
 import { useMachinePresenceSummary } from '@/components/sessions/model/useMachinePresenceSummary';
 import { useSessionMachineTarget } from '@/components/sessions/model/useSessionMachineTarget';
 import { useSessionViewShellSession } from '@/components/sessions/shell/sessionViewStableSession';
-import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { resolveSessionActionDefaultBackend, resolveSessionActionDefaultTarget } from '@/sync/domains/session/resolveSessionActionDefaultBackend';
 import { storage } from '@/sync/domains/state/storage';
 import { usePersistedAccountSettingsValues, useSettingsValues } from '@/sync/store/settingsReadHooks';
@@ -46,9 +45,9 @@ export function useExecutionRunLaunchContext(sessionId: string | null, serverId:
     workspace?: Readonly<{ machineId: string; cwd: string }>, detachedProtocolRequired = sessionId === null) {
     const storedSession = useSessionViewShellSession(sessionId ?? '', serverId);
     const session = sessionId ? storedSession : null;
-    const requestedServerIds = React.useMemo(() => [serverId], [serverId]);
-    const accountBindings = useServerCredentialAccountScopeBindings(requestedServerIds);
-    const accountBinding = React.useMemo(() => [...accountBindings.values()][0] ?? null, [accountBindings]);
+    const executorOptions = React.useMemo(() => ({ resolveServerIdForSessionId: () => serverId }), [serverId]);
+    const executor = useMountedActionExecution(serverId, { executorOptions });
+    const accountBinding = executor.binding;
     const activeSettingsScope = useAccountSettingsScope();
     const settingsScope = accountBinding?.isCurrent() ? accountBinding.scope : null;
     const usesFocusedSettings = settingsScope !== null && activeSettingsScope !== null
@@ -147,8 +146,6 @@ export function useExecutionRunLaunchContext(sessionId: string | null, serverId:
         accountBinding?.scope ?? null,
     );
     const accountLifetime = accountBinding;
-    const executorOptions = React.useMemo(() => ({ resolveServerIdForSessionId: () => serverId }), [serverId]);
-    const executor = useMountedActionExecution(accountBinding?.scope, { executorOptions });
     const admitExactTarget = React.useCallback(async (requires: Readonly<{
         secretReferenceOverlay: boolean; teamCredentialModel: boolean; roleBinding?: boolean;
     }>, readinessOperationId: string, runBackendTargets?: readonly PersistedBackendTargetRefV2[]) => {

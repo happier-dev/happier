@@ -1,8 +1,9 @@
 import { isDemoRuntimeInstalled } from '@/sync/domains/state/demoRuntimeInstallation';
-import { TokenStorage, subscribeHomeCredentialMutations, type AuthCredentials } from '@/auth/storage/tokenStorage';
+import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
+import { admitHomeCredential, captureHomeCredentialReadSuccessor, subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import {
     getServerProfileById,
     areServerProfileIdentifiersEquivalent,
@@ -67,7 +68,16 @@ export function captureServerCredentialAccountScopeLifetime(
     resolution: Extract<ServerCredentialAccountScopeResolution, { kind: 'bound' }>,
 ): ServerAccountScopeLifetime {
     if (resolution.lifetime) return resolution.lifetime;
-    const { scope, credentialKey } = resolution;
+    const { scope } = resolution;
+    const credentials = readBoundServerCredentials(resolution);
+    if (!credentials && boundCredentialEvidence.has(resolution)) {
+        return {
+            scope,
+            isCurrent: () => false,
+            onRetire(cancel) { cancel(); return { dispose() {} }; },
+        };
+    }
+    const credentialKey = credentials ? resolveAuthCredentialsScopeKey(credentials) : resolution.credentialKey;
     const previous = accountLifetimes.get(scope.serverId);
     if (previous && previous.credentialKey === credentialKey && previous.lifetime.isCurrent()) return previous.lifetime;
     previous?.retire();
@@ -93,15 +103,20 @@ export function captureServerCredentialAccountScopeLifetime(
             return { dispose() { callbacks.delete(callback); } };
         },
     });
-    const stopCredentials = subscribeHomeCredentialMutations(event => {
+    const entry = { credentialKey, lifetime, retire };
+    const stopCredentials = subscribeHomeCredentialChange((event, { accountLeft }) => {
         if (!areServerProfileIdentifiersEquivalent(event.serverId, scope.serverId)) return;
-        if (event.kind === 'credentials_removed' || !event.credentials
-            || resolveAuthCredentialsScopeKey(event.credentials) !== credentialKey) retire();
+        if (accountLeft || !event.credentials) {
+            retire();
+            return;
+        }
+        // A proven key exchange keeps this Account but may give its sign-in a new scope key.
+        entry.credentialKey = resolveAuthCredentialsScopeKey(event.credentials);
     });
     const stopProfiles = subscribeServerProfiles(() => {
         if (getServerProfileById(scope.serverId)?.serverUrl !== serverUrl) retire();
     });
-    accountLifetimes.set(scope.serverId, { credentialKey, lifetime, retire });
+    accountLifetimes.set(scope.serverId, entry);
     return lifetime;
 }
 
@@ -114,7 +129,7 @@ export function retryServerCredentialAccountScope(serverId: string): void {
     const canonicalServerId = resolveServerProfileScopeIdForIdentifier(serverId);
     if (!canonicalServerId) return;
     // A retry exists to read storage again; it must not join the read it is retrying.
-    inFlightCredentialReads.clear();
+    inFlightCredentialReads.delete(canonicalServerId);
     for (const listener of [...retryListeners]) {
         try {
             listener(canonicalServerId);
@@ -202,24 +217,33 @@ type SettledServerCredentialAccountScopeResolution = Exclude<ServerCredentialAcc
 /**
  * Every reader of one Home waits on the same storage read while it is in flight. A settings screen
  * mounts one credential reader per setting; each paying its own read settled the screen's bindings
- * one per macrotask, so the whole screen rendered once per reader. Only an unsettled read is shared
- * (storage reads settle, so joining one cannot strand a later reader), and a credential change or a
- * retry forgets it, so a read begun before the change is never handed to a reader after it.
+ * one per macrotask, so the whole screen rendered once per reader. A reader joins only an unsettled
+ * read for this Home while its credential observation still holds. Retry starts a fresh vault read.
  */
-const inFlightCredentialReads = new Map<string, Promise<SettledServerCredentialAccountScopeResolution>>();
+const inFlightCredentialReads = new Map<string, Readonly<{
+    serverUrl: string;
+    result: Promise<SettledServerCredentialAccountScopeResolution>;
+    readSuccessor: ReturnType<typeof captureHomeCredentialReadSuccessor>;
+}>>();
 /** Per-resolution credential binding (no cross-open TTL cache; GC'd with the resolution). */
-const boundResolutionCredentials = new WeakMap<
+const boundCredentialEvidence = new WeakMap<
     Extract<ServerCredentialAccountScopeResolution, { kind: 'bound' }>,
-    AuthCredentials
+    Readonly<{
+        credentials: AuthCredentials;
+        serverUrl: string;
+        readSuccessor: ReturnType<typeof captureHomeCredentialReadSuccessor>;
+    }>
 >();
 
 export function readBoundServerCredentials(
     resolution: Extract<ServerCredentialAccountScopeResolution, { kind: 'bound' }>,
 ): AuthCredentials | undefined {
-    return boundResolutionCredentials.get(resolution);
+    const bound = boundCredentialEvidence.get(resolution);
+    if (!bound || getServerProfileById(resolution.scope.serverId)?.serverUrl !== bound.serverUrl) return;
+    const successor = bound.readSuccessor();
+    if (!successor) return bound.credentials;
+    if (!successor.accountLeft) return successor.credentials ?? undefined;
 }
-
-subscribeHomeCredentialMutations(() => inFlightCredentialReads.clear());
 
 export function resolveServerCredentialAccountScope(
     serverId: string,
@@ -232,50 +256,69 @@ export function resolveServerCredentialAccountScope(
     const canonicalServerId = resolveServerProfileScopeIdForIdentifier(serverId);
     const profile = getServerProfileById(canonicalServerId);
     if (!profile?.serverUrl?.trim()) return Promise.resolve({ kind: 'unknown_home' });
-    const readKey = JSON.stringify([canonicalServerId, profile.serverUrl]);
-    const inFlight = inFlightCredentialReads.get(readKey);
-    if (inFlight) return inFlight;
-    const read: Promise<SettledServerCredentialAccountScopeResolution> =
-        readServerCredentialAccountScope(canonicalServerId, profile.serverUrl).finally(() => {
-            if (inFlightCredentialReads.get(readKey) === read) inFlightCredentialReads.delete(readKey);
-        });
-    inFlightCredentialReads.set(readKey, read);
-    return read;
+    const { serverUrl } = profile;
+    const inFlight = inFlightCredentialReads.get(canonicalServerId);
+    if (inFlight?.serverUrl === serverUrl) {
+        // A newly arriving reader accepts the Home's current observation, including during its notification.
+        const successor = inFlight.readSuccessor();
+        return successor
+            ? Promise.resolve(projectServerCredentialAccountScope(canonicalServerId, serverUrl, successor.credentials))
+            : inFlight.result;
+    }
+    const readSuccessor = captureHomeCredentialReadSuccessor(canonicalServerId);
+    const result = readHomeVault(canonicalServerId, serverUrl).then<SettledServerCredentialAccountScopeResolution>(credentials => {
+        if (getServerProfileById(canonicalServerId)?.serverUrl !== serverUrl) return { kind: 'unknown_home' };
+        const successor = readSuccessor();
+        if (successor) {
+            if (successor.accountLeft && successor.credentials) return { kind: 'unavailable' };
+            return projectServerCredentialAccountScope(canonicalServerId, serverUrl, successor.credentials);
+        }
+        if (inFlightCredentialReads.get(canonicalServerId)?.result !== result || credentials === undefined) {
+            return { kind: 'unavailable' };
+        }
+        return projectServerCredentialAccountScope(canonicalServerId, serverUrl, credentials, true);
+    }).finally(() => {
+        if (inFlightCredentialReads.get(canonicalServerId)?.result === result) inFlightCredentialReads.delete(canonicalServerId);
+    });
+    inFlightCredentialReads.set(canonicalServerId, { serverUrl, result, readSuccessor });
+    return result;
 }
 
-async function readServerCredentialAccountScope(
-    canonicalServerId: string,
-    serverUrl: string,
-): Promise<SettledServerCredentialAccountScopeResolution> {
-    let credentials: Awaited<ReturnType<typeof TokenStorage.getCredentialsForServerUrl>>;
+async function readHomeVault(canonicalServerId: string, serverUrl: string): Promise<AuthCredentials | null | undefined> {
     try {
-        credentials = await TokenStorage.getCredentialsForServerUrl(serverUrl, {
+        const credentials = await TokenStorage.getCredentialsForServerUrl(serverUrl, {
             serverId: canonicalServerId,
             storageReadFailure: 'surface',
+            requireConfirmedAbsence: true,
         });
+        reportedReadFailures.delete(canonicalServerId);
+        return credentials;
     } catch (error) {
-        // A secure-storage failure says nothing about whether a credential is
-        // present. Keep it distinct from a confirmed absent credential so a
-        // caller never turns a device read failure into a sign-out claim.
+        // An unreadable credential says nothing about whether an Account left.
         reportReadFailureOnce(canonicalServerId, error);
-        return { kind: 'unavailable' };
+        return undefined;
     }
-    reportedReadFailures.delete(canonicalServerId);
-    try {
-        const scope = createServerAccountScope(
-            canonicalServerId,
-            credentials ? parseToken(credentials.token) : null,
-        );
-        if (scope && credentials) {
-            const bound: Extract<ServerCredentialAccountScopeResolution, { kind: 'bound' }> = {
-                kind: 'bound',
-                scope,
-                credentialKey: resolveAuthCredentialsScopeKey(credentials),
-            };
-            boundResolutionCredentials.set(bound, credentials);
-            return bound;
-        }
+}
+
+function projectServerCredentialAccountScope(
+    canonicalServerId: string,
+    serverUrl: string,
+    credentials: AuthCredentials | null,
+    observeVaultResult = false,
+): SettledServerCredentialAccountScopeResolution {
+    if (!credentials) {
+        if (observeVaultResult) admitHomeCredential(canonicalServerId, null);
         return { kind: 'signed_out' };
+    }
+    try {
+        const scope = createServerAccountScope(canonicalServerId, parseToken(credentials.token));
+        if (!scope) return { kind: 'signed_out' };
+        const bound = { kind: 'bound', scope, credentialKey: resolveAuthCredentialsScopeKey(credentials) } as const;
+        // Publish an unseen change while this read can still serve its rebinding readers.
+        if (observeVaultResult) admitHomeCredential(canonicalServerId, credentials);
+        // A caller can capture this result after the Account that produced it has left.
+        boundCredentialEvidence.set(bound, { credentials, serverUrl, readSuccessor: captureHomeCredentialReadSuccessor(canonicalServerId) });
+        return bound;
     } catch {
         // A malformed credential cannot establish an Account binding.
         return { kind: 'signed_out' };

@@ -3,6 +3,7 @@ import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { resolveTauriRuntimeFetch } from '@/utils/platform/tauri/transferFetch';
 
 export type RuntimeFetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+export type RuntimeFetchAtIssue = (input: RequestInfo | URL, init?: RequestInit, onIssued?: () => void) => Promise<Response>;
 
 type ExpoFetchPool = Readonly<{ retireConnections?(): Promise<void> }>;
 let nativeFetchRetirement: Promise<void> | null = null;
@@ -38,7 +39,7 @@ export async function readRuntimeFetchHost(input: RequestInfo | URL): Promise<'b
 }
 
 async function resolveDefaultRuntimeFetch(input: RequestInfo | URL): Promise<Readonly<{
-    fetch: RuntimeFetch;
+    fetch: RuntimeFetchAtIssue;
     host: 'browser' | 'native';
 }>> {
     // A static import: the desktop transport is tiny and loads nothing on web. On web an
@@ -57,9 +58,10 @@ async function resolveDefaultRuntimeFetch(input: RequestInfo | URL): Promise<Rea
         return {
             // Expo accepts only include/omit. Native has no browser origin to
             // authorize ambient cookies; callers can still opt in with include.
-            fetch: (input, init) => expoFetch(input, init?.credentials === 'same-origin'
-                ? { ...init, credentials: 'omit' }
-                : init),
+            fetch: (input, init, onIssued) => {
+                onIssued?.();
+                return expoFetch(input, init?.credentials === 'same-origin' ? { ...init, credentials: 'omit' } : init);
+            },
             host: 'native',
         };
     }
@@ -68,10 +70,16 @@ async function resolveDefaultRuntimeFetch(input: RequestInfo | URL): Promise<Rea
         throw new Error('globalThis.fetch is not available');
     }
 
-    return { fetch: (input, init) => globalThis.fetch(input, init), host: 'browser' };
+    return {
+        fetch: (input, init, onIssued) => {
+            onIssued?.();
+            return globalThis.fetch(input, init);
+        },
+        host: 'browser',
+    };
 }
 
-const defaultRuntimeFetch = async (input: RequestInfo | URL, init?: RequestInit, onIssued?: () => void): Promise<Response> => {
+const defaultRuntimeFetch: RuntimeFetchAtIssue = async (input, init, onIssued) => {
     // Some fetch implementations (notably in certain Expo/React Native web builds) default `credentials`
     // to `include`, which breaks cross-origin requests against servers that correctly use
     // `Access-Control-Allow-Origin: *` (wildcard is not permitted when credentials are included).
@@ -85,8 +93,7 @@ const defaultRuntimeFetch = async (input: RequestInfo | URL, init?: RequestInit,
     const { fetch: resolvedFetch } = await resolveDefaultRuntimeFetch(input);
     if (nativeFetchRetirement) await waitForNativeFetchRetirement(nativeFetchRetirement, init?.signal);
     throwIfAborted(init?.signal ?? undefined);
-    onIssued?.();
-    return resolvedFetch(input, mergedInit);
+    return resolvedFetch(input, mergedInit, onIssued);
 };
 
 let activeRuntimeFetch = defaultRuntimeFetch;

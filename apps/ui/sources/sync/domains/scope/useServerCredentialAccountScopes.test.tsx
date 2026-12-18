@@ -1,4 +1,5 @@
 import { act } from 'react-test-renderer';
+import { Platform } from 'react-native';
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -7,24 +8,39 @@ import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { storage } from '@/sync/domains/state/storage';
 import * as serverProfiles from '@/sync/domains/server/serverProfiles';
 import { seedPersistedHomeProfilesForTests } from '@/dev/testkit/fixtures/persistedHomeProfiles';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 
 // Real TokenStorage and credential-change fan-out over the device secure-store boundary.
 const signedIn: Array<Readonly<{ serverId: string; serverUrl: string }>> = [];
+let browser: Awaited<ReturnType<typeof installBrowserRuntimeForTests>> | undefined;
+const originalPlatform = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
 
-beforeEach(async () => {
+async function seedHomes(browserStorage?: Storage): Promise<void> {
     // Persisted profiles, not an alternate profile resolver: bulk and scalar
     // consumers must see the same local/portable correspondence.
-    await seedPersistedHomeProfilesForTests({ activeServerId: 'home-a', profiles: [
+    await seedPersistedHomeProfilesForTests({ activeServerId: 'home-a', browserStorage, profiles: [
         ...['home-a', 'home-b'].map(id => ({ id, name: id, serverUrl: `https://${id}.example.test`,
             createdAt: 1, updatedAt: 1, lastUsedAt: 1 })),
         { id: 'local-home-b', serverIdentityId: 'srv_home_b', name: 'Portable Home B',
             serverUrl: 'https://portable-home-b.example.test', createdAt: 1, updatedAt: 1, lastUsedAt: 1 },
     ] });
-});
+}
+
+beforeEach(async () => seedHomes());
 afterEach(async () => {
     standardCleanup();
-    for (const home of signedIn.splice(0)) await TokenStorage.removeCredentialsForServerUrl(home.serverUrl, { serverId: home.serverId });
-    storage.setState(storage.getInitialState(), true);
+    try {
+        for (const home of signedIn.splice(0)) await TokenStorage.removeCredentialsForServerUrl(home.serverUrl, { serverId: home.serverId });
+        storage.setState(storage.getInitialState(), true);
+    } finally {
+        if (browser) {
+            browser.restore();
+            browser = undefined;
+            Object.defineProperty(Platform, 'OS', originalPlatform);
+        }
+    }
 });
 
 function homeUrl(serverId: string): string {
@@ -143,9 +159,41 @@ describe('useServerCredentialAccountScopes', () => {
         expect(hook.getCurrent().get('home-a')?.accountId).toBe('account-a');
     });
 
-    it('retires that Home Team and Group rows with the credential that authorized them', async () => {
+    it('does not retire an Account when a never-bound Home is first observed signed out', async () => {
+        const { subscribeHomeCredentialChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const { useServerCredentialAccountScopeBinding } = await import('./useServerCredentialAccountScopes');
+        const home = await serverProfiles.upsertServerProfile({ name: 'Never signed in', serverUrl: 'https://never-bound-home.test' });
+        const departure = vi.fn();
+        const unsubscribe = subscribeHomeCredentialChange((event, change) => {
+            if (event.serverId === home.id && change.accountLeft) departure();
+        });
+        const reader = await renderHook(() => useServerCredentialAccountScopeBinding(home.id));
+        try {
+            await vi.waitFor(() => expect(reader.getCurrent().resolution.kind).toBe('signed_out'));
+            expect(departure).not.toHaveBeenCalled();
+        } finally {
+            unsubscribe();
+            await reader.unmount();
+        }
+    });
+
+    const accountTransitions = [
+        'a local sign-in',
+        'Retry discovers a replacement',
+        'Retry discovers sign-out',
+        'Retry finds corrupt storage',
+        'a replacement admitted during Retry',
+    ] as const;
+    it.each(accountTransitions)('retires the departing Account’s Team rows only on confirmed departure after %s', async transition => {
+        if (transition !== 'a local sign-in') {
+            vi.stubGlobal('__TAURI_INTERNALS__', undefined);
+            browser = await installBrowserRuntimeForTests({ url: 'https://credential-scope-retry.test' });
+            Object.defineProperty(Platform, 'OS', { ...originalPlatform, value: 'web' });
+            await seedHomes(browser.storage);
+        }
         await signIn('home-b', 'account-b');
-        const { useServerCredentialAccountScopes } = await import('./useServerCredentialAccountScopes');
+        const { useServerCredentialAccountScopes, useServerCredentialAccountScopeBinding } = await import('./useServerCredentialAccountScopes');
+        const { retryServerCredentialAccountScope } = await import('./serverCredentialAccountScope');
         const {
             applyTeamGroupsPage,
             getTeamGroupsSnapshot,
@@ -188,15 +236,98 @@ describe('useServerCredentialAccountScopes', () => {
         });
         expect(getTeamGroupsSnapshot(scope, address, key)?.data).toHaveLength(1);
 
-        await act(async () => {
-            await signIn('home-b', 'account-b-next');
-            // These rows were readable only because that credential authorized
-            // them. Leaving them behind would outlive the credential and let a
-            // replacing Account read the previous one's Teams and Groups.
-            expect(getTeamGroupsSnapshot(scope, address, key)).toBeNull();
-        });
+        try {
+            if (!browser) {
+                await act(async () => { await signIn('home-b', 'account-b-next'); });
+                expect(getTeamGroupsSnapshot(scope, address, key)).toBeNull();
+                return;
+            }
 
-        resetTeamsSnapshotsForTests();
+            const deviceStorage = browser.storage;
+            const previous = await TokenStorage.getCredentialsForServerUrl(homeUrl('home-b'), { serverId: 'home-b' });
+            const credentialKey = Array.from({ length: deviceStorage.length }, (_, index) => deviceStorage.key(index))
+                .find(key => key !== null && previous && deviceStorage.getItem(key)?.includes(previous.token));
+            if (!credentialKey || !previous) throw new Error('The saved Home credential is missing');
+            const storedCredential = deviceStorage.getItem(credentialKey)!;
+            const storagePrototype: Storage = Object.getPrototypeOf(deviceStorage);
+            const getItem = storagePrototype.getItem;
+            const blocked = vi.spyOn(storagePrototype, 'getItem').mockImplementation(function (this: Storage, key) {
+                if (key === credentialKey) throw new Error('Browser credential storage unavailable');
+                return getItem.call(this, key);
+            });
+            try {
+                const retrying = await renderHook(() => useServerCredentialAccountScopeBinding('home-b'));
+                await vi.waitFor(() => expect(retrying.getCurrent().resolution.kind).toBe('unavailable'));
+                expect(getTeamGroupsSnapshot(scope, address, key)?.data).toHaveLength(1);
+                blocked.mockRestore();
+                // Another tab writes device storage without notifying this process.
+                const replaceCredential = () => deviceStorage.setItem(credentialKey,
+                    storedCredential.replace(previous.token, createAccountTokenForTests('account-b-next')));
+                const { subscribeHomeCredentialChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+                const departures = vi.fn();
+                const unsub = subscribeHomeCredentialChange((event, change) => {
+                    if (event.serverId === 'home-b' && change.accountLeft) departures(event.kind);
+                });
+                const release = createDeferred<void>();
+                const readStarted = createDeferred<void>();
+                const originalRead = TokenStorage.getCredentialsForServerUrl;
+                const read = vi.spyOn(TokenStorage, 'getCredentialsForServerUrl');
+                try {
+                    if (transition === 'a replacement admitted during Retry') {
+                        // The vault has fetched the old value but its response arrives after Action admission.
+                        read.mockImplementationOnce(async (...args) => {
+                            const result = await originalRead(...args);
+                            readStarted.resolve();
+                            await release.promise;
+                            return result;
+                        });
+                        await act(async () => retryServerCredentialAccountScope('home-b'));
+                        await readStarted.promise;
+                        replaceCredential();
+                        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+                        await act(async () => {
+                            const account = await captureLazyActionAccountContext('home-b');
+                            try { expect(account.accountLifetime.scope.accountId).toBe('account-b-next'); }
+                            finally { account.dispose(); }
+                            release.resolve();
+                        });
+                    } else {
+                        if (transition === 'Retry discovers sign-out') deviceStorage.removeItem(credentialKey);
+                        else if (transition === 'Retry finds corrupt storage') deviceStorage.setItem(credentialKey, '{"token":null}');
+                        else replaceCredential();
+                        await act(async () => retryServerCredentialAccountScope('home-b'));
+                    }
+                    if (transition === 'Retry discovers sign-out') {
+                        await vi.waitFor(() => {
+                            expect(retrying.getCurrent().resolution.kind).toBe('signed_out');
+                            expect(hook.getCurrent().get('home-b')).toBeUndefined();
+                        });
+                        expect(getTeamGroupsSnapshot(scope, address, key)).toBeNull();
+                        expect(departures.mock.calls).toEqual([['credentials_removed']]);
+                    } else if (transition === 'Retry finds corrupt storage') {
+                        await vi.waitFor(() => expect(retrying.getCurrent().resolution.kind).toBe('unavailable'));
+                        expect(getTeamGroupsSnapshot(scope, address, key)?.data).toHaveLength(1);
+                        expect(hook.getCurrent().get('home-b')?.accountId).toBe('account-b');
+                        expect(departures).not.toHaveBeenCalled();
+                    } else {
+                        await vi.waitFor(() => {
+                            expect(retrying.getCurrent().binding?.accountId).toBe('account-b-next');
+                            expect(hook.getCurrent().get('home-b')?.accountId).toBe('account-b-next');
+                        });
+                        expect(getTeamGroupsSnapshot(scope, address, key)).toBeNull();
+                        expect(departures.mock.calls).toEqual([['credentials_set']]);
+                    }
+                    // Every rebinding scope reader consumes the winning observation.
+                    expect(read.mock.calls.filter(([url, options]) => url === homeUrl('home-b') && options?.storageReadFailure === 'surface'))
+                        .toHaveLength(transition === 'a replacement admitted during Retry' ? 2 : 1);
+                } finally {
+                    release.resolve();
+                    unsub();
+                    read.mockRestore();
+                    await retrying.unmount();
+                }
+            } finally { blocked.mockRestore(); }
+        } finally { resetTeamsSnapshotsForTests(); await hook.unmount(); }
     });
 
     it('keys a local profile request and its credential lookup by portable server identity', async () => {

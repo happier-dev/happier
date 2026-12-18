@@ -42,7 +42,6 @@ import { requestSaveFile } from '@/sync/runtime/files/requestSaveFile';
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 import type { BrowserRuntimeControlAdapter } from '@/sync/domains/browser/actions/runtimeActionExecutor';
-import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { subscribeMachineRpcRecovery } from '@/sync/runtime/orchestration/serverScopedRpc/subscribeMachineRpcRecovery';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { applyBrowserDiscoveryEvent, reconcileBrowserDiscovery } from './discovery';
@@ -102,9 +101,8 @@ export function useBrowserStreamedSurfaceRuntime(input: Readonly<{
     const serverId = input.serverId?.trim() ?? '';
     const browserSessionId = view?.browserSessionId ?? input.browserSessionId ?? null;
     const viewId = view?.viewId ?? null;
-    const {binding: accountBinding} = useServerCredentialAccountScopeBinding(serverId);
+    const { binding: accountBinding, executeForPresentation } = useMountedActionExecution(serverId);
     const writeClipboard = useClipboardWrite(accountBinding?.scope ?? null, { enabled: input.enabled !== false });
-    const { executeForPresentation } = useMountedActionExecution(accountBinding?.scope ?? null);
     const [discovery, setDiscovery] = React.useState<Discovery>({ status: 'idle' });
     const [attempt, setAttempt] = React.useState(0);
     const [viewerMetadata, setViewerMetadata] = React.useState<Readonly<{

@@ -1,5 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { ACCOUNT_TOKEN_FOR_TESTS_EXPIRES_AT_SECONDS, createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import {
     installLocalStorageMock,
@@ -24,8 +26,12 @@ vi.mock('@/utils/system/sentry', async (importOriginal) => ({
 // registered; their cold transform is not the contract under test.
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
 const { upsertServerProfile } = await import('@/sync/domains/server/serverProfiles');
+const { readHomeAccountDepartures, subscribeHomeCredentialChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+// Match a boot where another Home consumer observes the vault before scope readers are loaded.
+readHomeAccountDepartures(undefined);
 const {
     resolveServerCredentialAccountScope,
+    readBoundServerCredentials,
     captureServerCredentialAccountScopeLifetime,
     readServerCredentialPresentationAccountId,
 } = await import('./serverCredentialAccountScope');
@@ -73,20 +79,51 @@ describe('resolveServerCredentialAccountScope', () => {
         expect(read).toHaveBeenCalledTimes(2);
     });
 
-    it('never serves a read begun before a credential change to a reader after the change', async () => {
-        const home = await upsertServerProfile({ name: 'Changed credential', serverUrl: 'https://changed-credential.test' });
-        const token = (subject: string) => `e30.${Buffer.from(JSON.stringify({ sub: subject })).toString('base64url')}.signature`;
-        await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: home.id }, { token: token('original') });
-        let releaseStaleRead: (credentials: { token: string } | null) => void = () => {};
-        const staleRead = new Promise<{ token: string } | null>((resolve) => { releaseStaleRead = resolve; });
-        vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockImplementationOnce(async () => await staleRead as never);
-        const before = resolveServerCredentialAccountScope(home.id);
-        await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: home.id }, { token: token('replacement') });
-        const after = await resolveServerCredentialAccountScope(home.id);
-        expect(after.kind === 'bound' ? after.scope.accountId : after.kind).toBe('replacement');
-        releaseStaleRead({ token: token('original') });
-        expect(await before.then((resolved) => (resolved.kind === 'bound' ? resolved.scope.accountId : resolved.kind))).toBe('original');
-    });
+    it.each(['a replacement', 'retained renewal', 'another Home change'] as const)(
+        'settles a shared credential read around %s without another vault read', async change => {
+            const home = await upsertServerProfile({ name: 'Changed credential', serverUrl: 'https://changed-credential.test' });
+            const other = await upsertServerProfile({ name: 'Other credential', serverUrl: 'https://another-credential.test' });
+            const original = createAccountTokenForTests('original', { currentAccount: true, signInId: 'original-sign-in' });
+            const successor = change === 'a replacement'
+                ? createAccountTokenForTests('replacement', { currentAccount: true, signInId: 'replacement-sign-in' })
+                : createAccountTokenForTests('original', {
+                    currentAccount: true, signInId: 'original-sign-in',
+                    expiresAtSeconds: ACCOUNT_TOKEN_FOR_TESTS_EXPIRES_AT_SECONDS + 60,
+                });
+            await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: home.id }, { token: original });
+            const started = createDeferred<void>();
+            const release = createDeferred<void>();
+            const getCredentials = TokenStorage.getCredentialsForServerUrl;
+            const read = vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockImplementationOnce(async (...args) => {
+                const credentials = await getCredentials(...args);
+                started.resolve();
+                await release.promise;
+                return credentials;
+            });
+            const before = resolveServerCredentialAccountScope(home.id);
+            try {
+                await started.promise;
+                const written = change === 'another Home change' ? other : home;
+                expect(await TokenStorage.setCredentialsForServerUrl(written.serverUrl, { serverId: written.id }, { token: successor })).toBe(true);
+                const after = resolveServerCredentialAccountScope(home.id);
+                release.resolve();
+                await expect(after).resolves.toMatchObject({
+                    kind: 'bound', scope: { accountId: change === 'a replacement' ? 'replacement' : 'original' },
+                });
+                const settled = await before;
+                if (change === 'a replacement') {
+                    expect(settled).toEqual({ kind: 'unavailable' });
+                } else {
+                    if (settled.kind !== 'bound') throw new Error('Expected the original Account');
+                    expect(readBoundServerCredentials(settled)?.token).toBe(change === 'retained renewal' ? successor : original);
+                }
+                // The canonical event supplies the successor while the old storage response is still held.
+                expect(read).toHaveBeenCalledOnce();
+            } finally {
+                release.resolve();
+                await before;
+            }
+        });
 
     it('retains one exact credential lifetime between readers and retires it on a hidden credential replacement', async () => {
         const home = await upsertServerProfile({ name: 'Retained Account', serverUrl: 'https://retained-credential.test' });
@@ -115,6 +152,58 @@ describe('resolveServerCredentialAccountScope', () => {
         await TokenStorage.removeCredentialsForServerUrl(home.serverUrl, { serverId: home.id });
         expect(replaced.isCurrent()).toBe(false);
         expect(readServerCredentialPresentationAccountId(home.id, undefined)).toBeUndefined();
+    });
+
+    it('shares the vault read opened by the typed observer of a local credential write', async () => {
+        const home = await upsertServerProfile({ name: 'Credential observer', serverUrl: 'https://credential-observer.test' });
+        const original = createAccountTokenForTests('original', { currentAccount: true, signInId: 'original' });
+        const successor = createAccountTokenForTests('successor', { currentAccount: true, signInId: 'successor' });
+        expect(await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: home.id }, { token: original })).toBe(true);
+        const readStarted = createDeferred<void>();
+        const releaseVault = createDeferred<void>();
+        const getCredentials = TokenStorage.getCredentialsForServerUrl;
+        const read = vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockImplementationOnce(async (...args) => {
+            const captured = await getCredentials(...args);
+            readStarted.resolve();
+            await releaseVault.promise;
+            return captured;
+        });
+        const openedByNotice: ReturnType<typeof resolveServerCredentialAccountScope>[] = [];
+        const stop = subscribeHomeCredentialChange((event, { accountLeft }) => {
+            if (event.serverId === home.id && accountLeft) openedByNotice.push(resolveServerCredentialAccountScope(home.id));
+        });
+        try {
+            expect(await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: home.id }, { token: successor })).toBe(true);
+            expect(openedByNotice).toHaveLength(1);
+            await readStarted.promise;
+            const anotherReader = resolveServerCredentialAccountScope(home.id);
+            releaseVault.resolve();
+            for (const resolved of await Promise.all([...openedByNotice, anotherReader])) {
+                expect(resolved).toMatchObject({ kind: 'bound', scope: { accountId: 'successor' } });
+            }
+            expect(read).toHaveBeenCalledOnce();
+        } finally {
+            releaseVault.resolve();
+            stop();
+        }
+    });
+
+    it('retains the replacement when a delivered credential resolution is captured after departure', async () => {
+        const home = await upsertServerProfile({ name: 'Deferred credential handoff', serverUrl: 'https://credential-handoff.test' });
+        const original = createAccountTokenForTests('original', { currentAccount: true, signInId: 'original' });
+        const replacement = createAccountTokenForTests('replacement', { currentAccount: true, signInId: 'replacement' });
+        await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: home.id }, { token: original });
+        const delivered = await resolveServerCredentialAccountScope(home.id);
+        if (delivered.kind !== 'bound') throw new Error('Expected the original credential resolution');
+        expect(await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: home.id }, { token: replacement })).toBe(true);
+        const current = await resolveServerCredentialAccountScope(home.id);
+        if (current.kind !== 'bound') throw new Error('Expected the replacement credential resolution');
+        const replacementLifetime = captureServerCredentialAccountScopeLifetime(current);
+
+        expect(captureServerCredentialAccountScopeLifetime(delivered).isCurrent()).toBe(false);
+        expect(readBoundServerCredentials(delivered)).toBeUndefined();
+        expect(readServerCredentialPresentationAccountId(home.id, undefined)).toBe('replacement');
+        expect(replacementLifetime.isCurrent()).toBe(true);
     });
 
     it('reports an unreadable credential store as unavailable, never as a sign-out', async () => {

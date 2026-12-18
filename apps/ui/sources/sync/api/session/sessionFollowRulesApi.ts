@@ -122,14 +122,16 @@ async function runAcquireSessionFollowRules(serverId: string, signal: AbortSigna
         try {
             context.assertCurrent();
             if (options?.expectedAccountId !== undefined && context.accountId !== options.expectedAccountId) throw new Error('scope-retired');
-            const readAdmission = async () => {
-                const { encryption } = await context.resolveAccountEncryption(signal);
+            const readAdmission = async (phase: 'initial' | 'disclosure') => {
+                const { encryption, identity } = await context.resolveAccountEncryption(signal);
                 return resolveAccountScopedStorageContext(context.credentials, {
                     encryption, request: context.request, serverId: context.serverId, signal, usage: 'identity',
-                    readIdentity: () => context.readBorrowedAccountEncryptionCurrentness(signal),
+                    readIdentity: () => phase === 'initial' && identity
+                        ? Promise.resolve(identity)
+                        : context.readBorrowedAccountEncryptionCurrentness(signal),
                 });
             };
-            const account = await readAdmission();
+            const account = await readAdmission('initial');
             context.assertCurrent();
             const provenance = { serverId: context.serverId, accountId: context.accountId, mode: account.mode,
                 credentialScopeKey: resolveAuthCredentialsScopeKey(context.credentials) };
@@ -160,7 +162,7 @@ async function runAcquireSessionFollowRules(serverId: string, signal: AbortSigna
                     request: context.request, assertCurrent: context.assertCurrent, signal: sharedSignal,
                 }), { scope: 'session-follow-rule-census', signal }), readDefaults()]);
             context.assertCurrent();
-            const current = await readAdmission();
+            const current = await readAdmission('disclosure');
             context.assertCurrent();
             if (current.mode !== account.mode) return { status: 'unavailable', reason: 'account-mode-mismatch' };
             if (options?.rules?.status === 'ready' && (!includeDefaultPreferences || options.rules.defaultPreferences)) return options.rules;

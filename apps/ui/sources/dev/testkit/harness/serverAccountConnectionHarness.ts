@@ -113,7 +113,7 @@ function connectServerSocketBoundary(socket: Socket, options: Readonly<{ initial
                         : null;
                     const update = UpdateContainerSchema.parse({ id: 'connect-currentness', seq: 1, createdAt: 1,
                         body: { t: 'update-account', id: parseToken(token), encryptionCurrentness: witness } });
-                    for (const listener of socket.listeners('update')) listener(update);
+                    for (const listener of [...socket.listeners('update')]) listener.call(socket, update);
                     for (const listener of socket.listenersAny()) listener('update', update);
                 });
             }

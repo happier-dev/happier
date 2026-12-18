@@ -29,7 +29,7 @@ import {
 } from '@happier-dev/sync-client';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { createPrivateContinuationTransportError } from '@/sync/domains/machines/peer/mediation/rpc/client';
-import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
+import { areCredentialsEqual, TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { Encryption } from '@/sync/encryption/encryption';
 import { createOpaqueTokenCacheKey } from '@/sync/runtime/opaqueTokenCacheKey';
 import { createRpcCallError } from '@/sync/runtime/rpcErrors';
@@ -86,6 +86,7 @@ import {
 } from '@happier-dev/connection-supervisor';
 import {
     invalidateServerReachabilitySupervisor,
+    peekServerReachabilityState,
     reportServerRestarting,
     startServerReachabilitySupervisor,
     stopServerReachabilitySupervisor,
@@ -98,7 +99,7 @@ import { createNotAuthenticatedError } from '@/sync/runtime/connectivity/authErr
 import { registerExternalSessionStatusDemandTransport } from '@/sync/runtime/orchestration/externalSessions/externalSessionStatusDemandCoordinator';
 import { isServerRuntimeTransportPublished, resolveActiveServerRuntimeOrigin } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
 import { getActiveServerHomeCarrier } from '@/sync/domains/server/serverRuntime';
-import { ServerScopedTransportUnavailableError } from '@/sync/runtime/homeCarrier';
+import { ServerScopedTransportUnavailableError, type HomeCarrier } from '@/sync/runtime/homeCarrier';
 import { MachineLiveStreamPayloadErrorV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/payloadV1';
 import { createMachineLiveStreamSocketTransport, type ResolvedMachineLiveStreamContent } from '@/sync/domains/machines/peer/mediation/stream/socketTransport';
 import { resolveMachineLiveStreamContent } from '@/sync/runtime/orchestration/serverScopedRpc/resolveMachineLiveStreamContent';
@@ -113,7 +114,7 @@ import {
     withdrawMachinePresenceForScope,
     type MachineReachabilityScope,
 } from '@/sync/domains/machines/reachability/machineReachability';
-import { isHomeCredentialCurrent, retainsHomeAccountCredential, subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { isHomeCredentialCurrent, publishRecoveredHomeCredential, retainsObservedHomeCredential, subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { userRequestLeaseOwner } from '@/sync/runtime/connectivity/userRequestLease';
 import { FOREGROUND_SOCKET_VERIFICATION_GRACE_MS, SERVER_PEER_LIVENESS_WINDOW_MS } from '@/sync/runtime/connectivity/serverReachabilityTuning';
 import { withTimeout } from '@/utils/timing/time';
@@ -311,8 +312,8 @@ function getGlobalInFlightHttpRequestsByKey(): Map<string, Promise<InFlightHttpR
 export interface SyncSocketConfig {
     endpoint: string;
     token: string;
-    /** Exact credential admitted by the containing Account runtime. */
-    credentials?: AuthCredentials;
+    /** Current credential for the admitted Account sign-in. Null means the sign-in was withdrawn. */
+    credentials?: AuthCredentials | null;
     socketRole?: HappierSocketRole;
     /** An admitted frame authority has no stored credential or endpoint supervisor. */
     request?: ServerResponseRequest;
@@ -322,7 +323,7 @@ export interface SyncSocketConfig {
     generation?: number;
     runtimeOrigin?: string;
     carrier?: 'https' | 'iroh';
-    homeCarrier?: import('@/sync/runtime/homeCarrier').HomeCarrier | null;
+    homeCarrier?: HomeCarrier | null;
 }
 
 /**
@@ -402,6 +403,7 @@ class ApiSocket {
     private socketTransportKey: string | null = null;
     private accountEncryptionObservation: ReturnType<typeof createSocketAccountEncryptionObservation> | null = null;
     private config: SyncSocketConfig | null = null;
+    private observingCredentials = false;
     private requestConfigurationAbortController = new AbortController();
     private encryption: Encryption | null = null;
     private liveStreamTransport: ReturnType<typeof createMachineLiveStreamSocketTransport> | null = null;
@@ -423,6 +425,8 @@ class ApiSocket {
         lastErrorMessage: null,
     };
     private inFlightHttpRequestsByKey: Map<string, Promise<InFlightHttpRequestResult>> = getGlobalInFlightHttpRequestsByKey();
+    // Coalescing across two semantic leases would lend an old response to newly admitted work.
+    private readonly inFlightHttpRequestsByCarrier = new WeakMap<HomeCarrier, Map<string, Promise<InFlightHttpRequestResult>>>();
     private hasConnectedOnce = false;
     private pendingReconnectNotification = false;
     private reachabilityUnsubscribe: (() => void) | null = null;
@@ -451,11 +455,55 @@ class ApiSocket {
         socket: Socket; method: string; requestId?: string; onResponseSettled?: () => void;
     }>>();
 
+    private observeCredentials(): void {
+        if (this.observingCredentials) return;
+        this.observingCredentials = true;
+        subscribeHomeCredentialChange((event, { accountLeft }) => {
+            const config = this.config;
+            if (!config?.credentials || !config.serverId || config.request
+                || !areServerProfileIdentifiersEquivalent(config.serverId, event.serverId)) return;
+            if (!accountLeft && event.kind === 'credentials_set' && event.credentials) {
+                if (areCredentialsEqual(config.credentials, event.credentials)) return;
+                if (event.previousCredentials && areCredentialsEqual(config.credentials, event.previousCredentials)
+                    && retainsObservedHomeCredential(config.credentials, event)) {
+                    config.credentials = event.credentials;
+                    if (peekServerReachabilityState(config.endpoint, config.token)?.phase === 'auth_failed') {
+                        void invalidateServerReachabilitySupervisor({
+                            serverUrl: config.endpoint, token: config.token, supersede: true,
+                        }).catch(() => {});
+                    }
+                    return;
+                }
+            }
+            config.credentials = null;
+            this.requestConfigurationAbortController.abort('credentials-changed');
+            this.disconnect();
+        });
+    }
+
+    private acceptRecoveredAppCredentials(config: SyncSocketConfig, recovered: AuthCredentials, issuedToken: string): boolean {
+        const previous = config.credentials;
+        if (this.config !== config || !previous) return false;
+        if (areCredentialsEqual(previous, recovered)) return true;
+        if (config.request || !config.serverId || previous.token !== issuedToken) return false;
+        return publishRecoveredHomeCredential(config.serverId, previous, recovered)
+            && areCredentialsEqual(config.credentials, recovered);
+    }
+
+    /** Read this prepared Home's credential without changing the captured sign-in or carrier. */
+    getPreparedAccountCredentials(target: Pick<PreparedSocketRequestTarget, 'endpoint' | 'serverId' | 'generation'>): AuthCredentials | null | undefined {
+        const config = this.config;
+        if (!config || config.request || config.endpoint !== target.endpoint
+            || config.serverId !== target.serverId || config.generation !== target.generation) return undefined;
+        return config.credentials;
+    }
+
     //
     // Initialization
     //
 
     initialize(config: SyncSocketConfig, encryption: Encryption | null) {
+        if (config.credentials && !config.request) this.observeCredentials();
         // Ingress and supervisor callbacks capture the applied configuration.
         // Even the same endpoint/bearer must retire that transport before a
         // replacement configuration becomes authoritative.
@@ -479,14 +527,10 @@ class ApiSocket {
         // the connection owner re-initializes this socket for the Home's current one.
         if (!this.isConfiguredCredentialRetained()) return;
         if (options?.verifyExisting && this.verifyOnlineAccountSocket(options.signal)) return;
-        // Intentional disconnect cancels issued HTTP reads. Reconnecting the
-        // same prepared Home admits new reads without reviving those requests.
-        if (this.requestConfigurationAbortController.signal.aborted) {
-            this.requestConfigurationAbortController = new AbortController();
-        }
         if (this.config.request) {
             const config = this.config;
             if (config.isCurrent?.() === false) return;
+            this.rearmRequestConfiguration();
             if (!this.scopedConnectionSupervisor) {
                 this.scopedConnectionSupervisor = createSocketConnectionSupervisor({
                     createTransport: () => { this.ensureSocketTransport(true); return this.socketTransport!; },
@@ -512,7 +556,10 @@ class ApiSocket {
             return;
         }
         const endpoint = this.config.endpoint;
-        const token = this.config.token;
+        const config = this.config;
+        const token = config.token;
+        const readToken = config.credentials === undefined ? undefined
+            : () => this.config === config ? config.credentials?.token ?? null : null;
         const snapshot = getActiveServerSnapshot();
         const serverUrl = canonicalizeServerUrl(endpoint) || endpoint;
         const hasCapturedServerTarget = Boolean(
@@ -579,11 +626,11 @@ class ApiSocket {
                 const nextRuntimeOrigin = isPublished
                     ? resolveActiveServerRuntimeOrigin(nextSnapshot) || this.config.endpoint : undefined;
                 if (nextRuntimeOrigin !== (this.config.runtimeOrigin || this.config.endpoint)
-                    || (nextHomeCarrier?.endpointId ?? null) !== (this.config.homeCarrier?.endpointId ?? null)) {
+                    || nextHomeCarrier !== (this.config.homeCarrier ?? null)) {
                     this.accountEncryptionObservation?.disconnected();
                 }
                 this.config.carrier = nextSnapshot.carrier;
-                this.config.homeCarrier = getActiveServerHomeCarrier();
+                this.config.homeCarrier = nextHomeCarrier;
                 this.config.runtimeOrigin = nextRuntimeOrigin;
                 if (!isPublished) {
                     // Unpublication is not authority to select canonical HTTPS.
@@ -595,6 +642,7 @@ class ApiSocket {
                 void startServerReachabilitySupervisor({
                     serverUrl: this.config.endpoint,
                     token: this.config.token,
+                    readToken,
                     runtimeOrigin: nextRuntimeOrigin,
                     homeCarrier: this.config.homeCarrier,
                 }).then(() => {
@@ -605,14 +653,24 @@ class ApiSocket {
 
         if (awaitsVerifiedHomeCarrier) return;
 
+        // A foreground reconnect can admit new requests only after the Home
+        // carrier owner has published a transport.
+        this.rearmRequestConfiguration();
         void startServerReachabilitySupervisor({
             serverUrl,
             token,
+            readToken,
             runtimeOrigin,
             homeCarrier: 'homeCarrier' in this.config
                 ? this.config.homeCarrier ?? null
                 : getActiveServerHomeCarrier(),
         });
+    }
+
+    private rearmRequestConfiguration(): void {
+        if (this.requestConfigurationAbortController.signal.aborted) {
+            this.requestConfigurationAbortController = new AbortController();
+        }
     }
 
     disconnect(options?: Readonly<{ preserveHttpRequests?: boolean; visibilityPause?: boolean }>) {
@@ -1283,7 +1341,7 @@ class ApiSocket {
 
     private requireRpcSocket(): Socket {
         if (this.config?.isCurrent?.() === false) throw new StaleServerGenerationError();
-        if (this.currentConnectionState.phase === 'auth_failed') {
+        if (this.config?.credentials === null || this.currentConnectionState.phase === 'auth_failed') {
             throw createNotAuthenticatedError();
         }
         const socket = this.socket;
@@ -1305,23 +1363,26 @@ class ApiSocket {
      */
     createRequestForPreparedTarget(target: PreparedSocketRequestTarget): ServerResponseRequest {
         const socket = this;
-        const signal = this.requestConfigurationAbortController.signal;
+        const config = this.config;
+        const isCapturedConfigCurrent = () => socket.config === config && socket.isPreparedRequestTargetCurrent(target);
         function request(path: string, init?: RequestInit, options?: ServerFetchOptions): Promise<Response>;
         function request<T>(path: string, init: RequestInit | undefined, options: ServerFetchOptions | undefined, consumeResponse: (response: Response) => Promise<T>): Promise<T>;
         async function request<T>(path: string, init?: RequestInit, options?: ServerFetchOptions, consumeResponse?: (response: Response) => Promise<T>): Promise<Response | T> {
-            if (!socket.isPreparedRequestTargetCurrent(target)) throw new StaleServerGenerationError();
+            if (!isCapturedConfigCurrent()) throw new StaleServerGenerationError();
             return consumeResponse ? await socket.request(path, init, options, consumeResponse) : await socket.request(path, init, options);
         }
-        const credentials = this.config?.credentials;
-        if (!credentials || !this.isPreparedRequestTargetCurrent(target)) return request;
+        const credentials = config?.credentials;
+        if (!credentials || !isCapturedConfigCurrent()) return request;
         // Sync prepares its request during restore, before the Account socket
         // may have connected. Borrow the observation of this same configuration
-        // when a reader actually asks for it.
+        // when a reader asks for it. Each borrow keeps the cancellation signal
+        // of the transport it reads, including after this Home reconnects.
         return bindCurrentAccountEncryptionObservation(request, () => {
-            if (signal.aborted || !socket.isPreparedRequestTargetCurrent(target)) return null;
+            const signal = socket.requestConfigurationAbortController.signal;
+            if (signal.aborted || !isCapturedConfigCurrent()) return null;
             const binding = socket.getAccountEncryptionObservationBinding(credentials);
             if (!binding) return null;
-            const isCurrent = () => !signal.aborted && socket.isPreparedRequestTargetCurrent(target)
+            const isCurrent = () => !signal.aborted && isCapturedConfigCurrent()
                 && socket.getAccountEncryptionObservationBinding(credentials) === binding;
             return {
                 ...binding,
@@ -1417,6 +1478,7 @@ class ApiSocket {
             if (this.config !== config || config.isCurrent?.() === false) throw new StaleServerGenerationError();
             return result;
         }
+        if (config.credentials === null) throw createNotAuthenticatedError();
         const snapshot = getActiveServerSnapshot();
         const hasPreparedTarget = Boolean(
             config.serverId
@@ -1462,13 +1524,14 @@ class ApiSocket {
                 );
                 const isPreparedConfigCurrent = () => (
                     isPreparedConfigOwned()
+                    && config.credentials !== null
                     && !requestConfigurationAbortController.signal.aborted
                 );
                 let ownRejectedCredentialRemoved = false;
                 let credentialReplaced = false;
                 if (!idempotentRead) {
-                    unsubscribeCredentialChanges = subscribeHomeCredentialChange((event) => {
-                        if (event.kind === 'credentials_set'
+                    unsubscribeCredentialChanges = subscribeHomeCredentialChange((event, { accountLeft }) => {
+                        if (event.kind === 'credentials_set' && (config.credentials === undefined || accountLeft)
                             && areServerProfileIdentifiersEquivalent(event.serverId, capturedServerId)) {
                             credentialReplaced = true;
                         }
@@ -1493,25 +1556,28 @@ class ApiSocket {
                     && this.config.token === recovery.recoveredToken
                     && recovery.isCurrent()
                 );
-                if (capturedCarrier === 'iroh' && !capturedRuntimeOrigin && !capturedHomeCarrier) {
+                // A refused Home retires its requests when it withdraws the carrier.
+                isCurrent = isPreparedConfigCurrent;
+                if (!isCurrent()) {
+                    throw new StaleServerGenerationError();
+                }
+                if (!isServerRuntimeTransportPublished({ serverId: capturedServerId, carrier: capturedCarrier })
+                    || (capturedCarrier === 'iroh' && !capturedRuntimeOrigin && !capturedHomeCarrier)) {
                     throw new ServerScopedTransportUnavailableError();
                 }
-                // The socket configuration remains the bearer authority, but a
-                // target-scoped credential lookup is still an asynchronous
-                // lifecycle boundary. A credential change may synchronously
-                // reconfigure the socket while that lookup is in progress; fence
-                // before any request can issue with the captured configuration.
-                await TokenStorage.getCredentialsForServerUrl(endpoint, {
-                    serverId: capturedServerId,
-                });
-                if (!isPreparedConfigCurrent()) {
-                    throw new StaleServerGenerationError();
+                // Older standalone configurations have no published Account holder.
+                if (config.credentials === undefined) {
+                    await TokenStorage.getCredentialsForServerUrl(endpoint, { serverId: capturedServerId });
+                    if (!isCurrent()) {
+                        throw new StaleServerGenerationError();
+                    }
                 }
                 const requestAtPreparedTarget = createServerFetchAtEndpoint({
                     endpointUrl: endpoint,
                     ...(capturedRuntimeOrigin ? { runtimeOrigin: capturedRuntimeOrigin } : {}),
                     ...(capturedHomeCarrier ? { homeCarrier: capturedHomeCarrier } : {}),
-                    credentials: { token: capturedToken },
+                    credentials: { ...config.credentials, token: capturedToken },
+                    ...(config.credentials ? { readCurrentCredentials: () => config.credentials ?? null } : {}),
                     serverId: capturedServerId,
                     signal: requestConfigurationAbortController.signal,
                     superviseReachability: true,
@@ -1519,20 +1585,19 @@ class ApiSocket {
                     isCurrent: isPreparedConfigCurrent,
                     ...(acceptsRejectedConfiguration ? {
                         onRejectedStoredCredentials: (rejectedToken: string) => {
-                            ownRejectedCredentialRemoved = rejectedToken === capturedToken;
+                            // The HTTP owner invalidated exactly the bearer it issued. The
+                            // App's current credential can differ from its original readiness key.
+                            ownRejectedCredentialRemoved = config.credentials !== undefined || rejectedToken === capturedToken;
                         },
                     } : {}),
-                    onRecoveredCredentials: (credentials) => {
+                    onRecoveredCredentials: (credentials, issuedToken) => {
                         if (!isPreparedConfigCurrent()) return false;
+                        if (config.credentials) return this.acceptRecoveredAppCredentials(config, credentials, issuedToken);
                         recoveredToken = credentials.token;
                         return true;
                     },
                 });
-                isCurrent = isPreparedConfigCurrent;
-                if (!isCurrent()) {
-                    throw new StaleServerGenerationError();
-                }
-                credentialsToken = capturedToken;
+                credentialsToken = config.credentials?.token ?? capturedToken;
                 issueRequest = async () => {
                     try {
                         const result = await dispatch(requestAtPreparedTarget);
@@ -1622,16 +1687,22 @@ class ApiSocket {
 
             let result: RequestResult;
             if (requestKey) {
-                const existing = this.inFlightHttpRequestsByKey.get(requestKey);
+                const carrier = hasPreparedTarget ? config.homeCarrier : null;
+                let inFlightRequests = this.inFlightHttpRequestsByKey;
+                if (carrier) {
+                    inFlightRequests = this.inFlightHttpRequestsByCarrier.get(carrier) ?? new Map();
+                    this.inFlightHttpRequestsByCarrier.set(carrier, inFlightRequests);
+                }
+                const existing = inFlightRequests.get(requestKey);
                 if (existing) {
                     result = await existing;
                 } else {
                     const promise = issueRequest();
-                    this.inFlightHttpRequestsByKey.set(requestKey, promise);
+                    inFlightRequests.set(requestKey, promise);
                     try {
                         result = await promise;
                     } finally {
-                        this.inFlightHttpRequestsByKey.delete(requestKey);
+                        inFlightRequests.delete(requestKey);
                     }
                 }
                 // Always return a clone when de-duping to keep bodies readable per caller.
@@ -1750,8 +1821,8 @@ class ApiSocket {
     /** The Account socket's credential is still the one its Home holds (a same-Account refresh is). */
     private isConfiguredCredentialRetained(): boolean {
         const config = this.config;
-        if (!config || config.request || !config.serverId || !config.credentials) return true;
-        return isHomeCredentialCurrent(config.serverId, { ...config.credentials, token: config.token });
+        if (!config || config.request || !config.serverId || config.credentials === undefined) return true;
+        return config.credentials !== null && isHomeCredentialCurrent(config.serverId, config.credentials);
     }
 
     private handleReachabilityStateChange(state: ManagedConnectionState): void {
@@ -1819,6 +1890,7 @@ class ApiSocket {
     }
 
     private readSocketTransportTarget(config: SyncSocketConfig) {
+        if (config.credentials === null) throw createNotAuthenticatedError();
         const snapshot = config.request ? { serverId: config.serverId ?? config.endpoint,
             serverUrl: config.endpoint, generation: config.generation ?? 0,
             carrier: 'https' as const, runtimeOrigin: config.endpoint } : getActiveServerSnapshot();
@@ -1846,7 +1918,7 @@ class ApiSocket {
                 ? `${socketRole.clientType}:${socketRole.sessionId.length}:${socketRole.sessionId}:${socketRole.machineId ?? ''}`
                 : `${socketRole.clientType}:${socketRole.machineId.length}:${socketRole.machineId}`;
         const key = `${transportEndpoint}|${config.token}|${homeCarrier?.endpointId ?? ''}|${roleKey}`;
-        return { key, socketRole, transportEndpoint, homeCarrier, carrier, token: config.token };
+        return { key, socketRole, transportEndpoint, homeCarrier, carrier, token: config.credentials?.token ?? config.token };
     }
 
     private verifyOnlineAccountSocket(signal?: AbortSignal): boolean {
@@ -1935,8 +2007,15 @@ class ApiSocket {
             token,
             ...(socketRole.clientType === 'user-scoped' && config && credentials && serverId ? {
                 resolveToken: async () => {
-                    const { refreshStoredCredentialsForServer } = await import('@/auth/storage/refreshStoredCredentials');
-                    const held = { ...credentials, token: config.token };
+                    if (this.config !== config || !config.credentials || config.isCurrent?.() === false) {
+                        throw createNotAuthenticatedError();
+                    }
+                    const { refreshStoredCredentialsForServer, tokenExpiresSoon } = await import('@/auth/storage/refreshStoredCredentials');
+                    if (this.config !== config || !config.credentials || config.isCurrent?.() === false) {
+                        throw createNotAuthenticatedError();
+                    }
+                    const held = config.credentials;
+                    if (held.token !== config.token && !tokenExpiresSoon(held.token)) return held.token;
                     const current = await refreshStoredCredentialsForServer({
                         serverUrl: config.endpoint,
                         serverId,
@@ -1944,9 +2023,9 @@ class ApiSocket {
                         runtimeOrigin: transportEndpoint,
                         ...(homeCarrier ? { homeCarrier } : {}),
                     });
-                    if (!retainsHomeAccountCredential(held, current) || !current
-                        || this.config !== config || config.isCurrent?.() === false
-                        || !isHomeCredentialCurrent(serverId, held)) {
+                    if (!current || config.isCurrent?.() === false
+                        || !this.acceptRecoveredAppCredentials(config, current, held.token)
+                        || !isHomeCredentialCurrent(serverId, current)) {
                         throw createNotAuthenticatedError();
                     }
                     return current.token;
@@ -1972,10 +2051,12 @@ class ApiSocket {
     private isInstalledAccountSocketCurrent(
         config: SyncSocketConfig, target: ReturnType<ApiSocket['readSocketTransportTarget']>, socket: Socket,
     ): boolean {
-        return this.socket === socket && this.config === config && config.isCurrent?.() !== false
+        return this.socket === socket && this.config === config && config.credentials !== null && config.isCurrent?.() !== false
             && this.socketTransportKey === target.key
             && (config.runtimeOrigin || config.endpoint) === target.transportEndpoint
-            && ((config.homeCarrier ?? getActiveServerHomeCarrier())?.endpointId ?? null) === (target.homeCarrier?.endpointId ?? null);
+            && ('homeCarrier' in config
+                ? config.homeCarrier ?? null
+                : config.request ? null : getActiveServerHomeCarrier()) === target.homeCarrier;
     }
 
     private createAccountObservationForSocket(
@@ -1994,7 +2075,9 @@ class ApiSocket {
             homeCarrierEndpointId: homeCarrier?.endpointId ?? null,
             request: createServerFetchAtEndpoint({ endpointUrl: config.endpoint,
                 credentials, serverId: config.serverId, runtimeOrigin: config.runtimeOrigin,
-                recoverStoredCredentials: true,
+                readCurrentCredentials: () => this.config === config ? config.credentials ?? null : null,
+                isCurrent, recoverStoredCredentials: true,
+                onRecoveredCredentials: (recovered, issuedToken) => this.acceptRecoveredAppCredentials(config, recovered, issuedToken),
                 ...(homeCarrier ? { homeCarrier } : {}),
             }),
             isCurrent,
@@ -2037,7 +2120,7 @@ class ApiSocket {
         const detachInboundRequests = this.installSocketEventHandlers(socket, statusDemandTransport?.observeEphemeral ?? (() => {}), messageContext, socketRole, machineRequestScope);
         const credentials = transportConfig.credentials;
         const accountEncryptionObservation = candidate?.observation
-            ?? (accountScoped && credentials && credentials.token === transportConfig.token
+            ?? (accountScoped && credentials && credentials.token === target.token
                 ? this.createAccountObservationForSocket(transportConfig, target, credentials,
                     () => this.isInstalledAccountSocketCurrent(transportConfig, target, socket))
                 : null);
@@ -2164,7 +2247,7 @@ class ApiSocket {
                         .catch(() => { throw new MachineLiveStreamPayloadErrorV1('stream_transport_unavailable'); });
                 }
                 if (liveStreamLifetime.signal.aborted || this.socket !== socket || this.config !== installedConfig
-                    || this.encryption !== encryption || installedConfig.isCurrent?.() === false) {
+                    || installedConfig.credentials === null || this.encryption !== encryption || installedConfig.isCurrent?.() === false) {
                     throw new MachineLiveStreamPayloadErrorV1('stream_transport_unavailable');
                 }
                 const mode = readMachineStorageModeFromLocalState(machineId);
@@ -2179,13 +2262,16 @@ class ApiSocket {
                 // An exact Machine read can reopen material after list settlement as well.
                 // Reuse the scoped stream's admitted resolver rather than guessing readiness
                 // from a stale list status or terminally stopping a valid encrypted frame.
-                const credentials = await TokenStorage.getCredentialsForServerUrl(installedConfig.endpoint, { serverId });
-                if (!credentials || credentials.token !== installedConfig.token) {
+                const credentials = installedConfig.credentials === undefined
+                    ? await TokenStorage.getCredentialsForServerUrl(installedConfig.endpoint, { serverId })
+                    : installedConfig.credentials;
+                if (!credentials || this.config !== installedConfig
+                    || installedConfig.credentials === undefined && credentials.token !== installedConfig.token) {
                     throw new MachineLiveStreamPayloadErrorV1('stream_encryption_material_unavailable');
                 }
                 const content = await resolveMachineLiveStreamContent({
                     machineId, targetServerId: serverId, targetServerUrl: installedConfig.endpoint,
-                    targetAccountId: parseToken(installedConfig.token), token: installedConfig.token,
+                    targetAccountId: parseToken(credentials.token), token: credentials.token,
                     credentials, encryption, runtimeOrigin: installedConfig.runtimeOrigin,
                     accountEncryptionObservation: this.getAccountEncryptionObservationBinding(credentials) ?? undefined,
                     homeCarrier: installedConfig.homeCarrier ?? undefined,
@@ -2196,7 +2282,7 @@ class ApiSocket {
                         } : {}),
                 });
                 if (liveStreamLifetime.signal.aborted || this.socket !== socket || this.config !== installedConfig
-                    || this.encryption !== encryption || installedConfig.isCurrent?.() === false) {
+                    || installedConfig.credentials === null || this.encryption !== encryption || installedConfig.isCurrent?.() === false) {
                     throw new MachineLiveStreamPayloadErrorV1('stream_transport_unavailable');
                 }
                 return content;

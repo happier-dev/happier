@@ -35,6 +35,8 @@ export type ServerCredentialAccountScopeBinding = ServerAccountScopeLifetime & R
     revision: number;
     /** Exact credential/material fingerprint for retained display data; never an authorization verdict. */
     credentialKey?: string;
+    /** Already-admitted work follows this Home until the Account or selection leaves. */
+    onInvocationRetire?(cancel: () => void): Readonly<{ dispose(): void }>;
 }>;
 
 type UnboundScopeResolution =
@@ -126,7 +128,7 @@ function useCredentialScopeEntries(
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [synchronousScope, embedScopeRevision, serverIdsKey]);
     const resolutionLifetimesRef = React.useRef(new Map<string, ScopeResolutionLifetime>());
-    const retirementCallbacksRef = React.useRef(new Map<string, Set<() => void>>());
+    const retirementCallbacksRef = React.useRef(new Map<string, Map<() => void, boolean>>());
     const mountedRef = React.useRef(true);
     // The first render already reads every requested Home as resolving, so the effect's resolving
     // publication below is not a state change and costs no render.
@@ -177,7 +179,8 @@ function useCredentialScopeEntries(
             });
         };
 
-        const invalidate = (serverId: string, replacement: ScopeEntry | null = RESOLVING_ENTRY): ScopeResolutionLifetime => {
+        const invalidate = (serverId: string, replacement: ScopeEntry | null = RESOLVING_ENTRY,
+            retainAdmittedInvocations = false): ScopeResolutionLifetime => {
             const revision = (resolutionLifetimesRef.current.get(serverId)?.revision ?? 0) + 1;
             const requestedServerUrl = credentialTargets.get(serverId);
             const lifetime: ScopeResolutionLifetime = {
@@ -190,13 +193,17 @@ function useCredentialScopeEntries(
             };
             resolutionLifetimesRef.current.set(serverId, lifetime);
             const retirements = retirementCallbacksRef.current.get(serverId);
-            retirementCallbacksRef.current.delete(serverId);
-            for (const retire of retirements ?? []) {
+            for (const [retire, isInvocation] of retirements ?? []) {
+                if (retainAdmittedInvocations && isInvocation) continue;
+                retirements?.delete(retire);
                 try {
                     retire();
                 } catch {
                     // One consumer cannot prevent sibling scope retirement.
                 }
+            }
+            if (retirements?.size === 0 && retirementCallbacksRef.current.get(serverId) === retirements) {
+                retirementCallbacksRef.current.delete(serverId);
             }
             if (replacement) publishEntry(serverId, replacement);
             return lifetime;
@@ -216,6 +223,23 @@ function useCredentialScopeEntries(
                 return;
             }
             const scope = resolution.scope;
+            const subscribeRetirement = (cancel: () => void, isInvocation: boolean) => {
+                if (!isCurrent()) {
+                    cancel();
+                    return Object.freeze({ dispose(): void {} });
+                }
+                const callbacks = retirementCallbacksRef.current.get(requestedServerId) ?? new Map<() => void, boolean>();
+                callbacks.set(cancel, isInvocation);
+                retirementCallbacksRef.current.set(requestedServerId, callbacks);
+                return Object.freeze({
+                    dispose(): void {
+                        callbacks.delete(cancel);
+                        if (callbacks.size === 0 && retirementCallbacksRef.current.get(requestedServerId) === callbacks) {
+                            retirementCallbacksRef.current.delete(requestedServerId);
+                        }
+                    },
+                });
+            };
             const binding: ServerCredentialAccountScopeBinding = Object.freeze({
                 serverId: requestedServerId,
                 accountId: scope.accountId,
@@ -224,21 +248,8 @@ function useCredentialScopeEntries(
                 credentialKey: resolution.credentialKey,
                 accountLifetime: captureServerCredentialAccountScopeLifetime(resolution),
                 isCurrent,
-                onRetire: (cancel) => {
-                    if (!isCurrent()) {
-                        cancel();
-                        return Object.freeze({ dispose(): void {} });
-                    }
-                    const callbacks = retirementCallbacksRef.current.get(requestedServerId) ?? new Set<() => void>();
-                    callbacks.add(cancel);
-                    retirementCallbacksRef.current.set(requestedServerId, callbacks);
-                    return Object.freeze({
-                        dispose(): void {
-                            callbacks.delete(cancel);
-                            if (callbacks.size === 0) retirementCallbacksRef.current.delete(requestedServerId);
-                        },
-                    });
-                },
+                onRetire: cancel => subscribeRetirement(cancel, false),
+                onInvocationRetire: cancel => subscribeRetirement(cancel, true),
             });
             preparePluginUiProjectionWarmCacheEntries(scope.serverId, scope.accountId);
             projectionLifecycleRef.current?.beforeBinding?.(binding);
@@ -270,12 +281,12 @@ function useCredentialScopeEntries(
             void resolveBinding(serverId, lifetime);
         }
 
-        const unsubscribe = subscribeHomeCredentialChange((event) => {
+        const unsubscribe = subscribeHomeCredentialChange((event, { accountLeft }) => {
             const resolveScopeId = captureServerProfileScopeResolver();
             for (const serverId of trackedServerIds) {
                 if (!areServerProfileIdentifiersEquivalent(event.serverId, serverId, resolveScopeId)) continue;
                 projectionLifecycleRef.current?.onCredentialMutation?.(serverId);
-                const lifetime = invalidate(serverId);
+                const lifetime = invalidate(serverId, RESOLVING_ENTRY, !accountLeft);
                 void resolveBinding(serverId, lifetime);
             }
         });
@@ -286,7 +297,9 @@ function useCredentialScopeEntries(
             if (!trackedServerIds.has(retryServerId)) return;
             if (!unreadableServerIdsRef.current.has(retryServerId)) return;
             unreadableServerIdsRef.current.delete(retryServerId);
-            const lifetime = invalidate(retryServerId);
+            // Retrying storage only replaces the exact reader. Credential and
+            // Home transitions still retire the invocation they withdrew.
+            const lifetime = invalidate(retryServerId, RESOLVING_ENTRY, true);
             void resolveBinding(retryServerId, lifetime);
         });
 

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runInNewContext } from 'node:vm';
 
 import { createDeferred } from '@/dev/testkit';
-import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
+import type { HomeCarrier, HomeCarrierBeforeIssue } from '@/sync/runtime/homeCarrier';
 
 // Resolve the real transport owner during collection so graph loading is outside the request-ordering test.
 await import('./apiSocket');
@@ -166,8 +166,10 @@ describe('apiSocket.request server-scoped credentials', () => {
             kind: 'custom',
             generation: 22,
         });
-        const carrierRequest = vi.fn(async (url: string, init: RequestInit) => {
-            expect(new Headers(init.headers).get('Authorization')).toBe('Bearer applied-home-a-token');
+        const carrierRequest = vi.fn(async (_url: string, init: RequestInit, beforeIssue?: HomeCarrierBeforeIssue) => {
+            const headers = new Headers(init.headers);
+            beforeIssue?.(headers);
+            expect(headers.get('Authorization')).toBe('Bearer applied-home-a-token');
             return new Response(JSON.stringify({ ok: true }), {
                 status: 200,
                 headers: { 'Content-Type': 'application/json' },
@@ -195,12 +197,11 @@ describe('apiSocket.request server-scoped credentials', () => {
             homeCarrier,
         });
 
-        await expect(apiSocket.request('/v1/ping')).resolves.toBeInstanceOf(Response);
+        const response = await apiSocket.request('/v1/ping');
+        expect(response.status).toBe(200);
+        await expect(response.json()).resolves.toEqual({ ok: true });
 
-        expect(carrierRequest).toHaveBeenCalledWith(
-            'https://applied-home-a.example.test/v1/ping',
-            expect.any(Object),
-        );
+        expect(carrierRequest.mock.calls.map(([url]) => url)).toContain('https://applied-home-a.example.test/v1/ping');
         expect(globalFetch).not.toHaveBeenCalled();
     });
 
@@ -402,10 +403,8 @@ describe('apiSocket.request server-scoped credentials', () => {
     });
 
     it('does not include raw auth tokens in global in-flight request keys', async () => {
-        let resolvePing: (response: Response) => void = () => {
-            throw new Error('Expected ping response resolver to be defined');
-        };
-        const pingPromise = new Promise<Response>((resolve) => { resolvePing = resolve; });
+        const pingIssued = createDeferred<void>();
+        const pingResponse = createDeferred<Response>();
 
         const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
             const url = typeof input === 'string' ? input : String(input);
@@ -416,7 +415,8 @@ describe('apiSocket.request server-scoped credentials', () => {
                 return new Response(null, { status: 200, headers: new Headers() });
             }
             if (url.endsWith('/v1/ping')) {
-                return await pingPromise;
+                pingIssued.resolve();
+                return await pingResponse.promise;
             }
             return new Response('ok', { status: 200, headers: new Headers() });
         });
@@ -428,17 +428,19 @@ describe('apiSocket.request server-scoped credentials', () => {
         (apiSocket as any).config = { endpoint: 'https://stack.example.test', token: 'unused' };
 
         const requestPromise = apiSocket.request('/v1/ping');
-        // Allow the request to progress past its initial awaits (credentials lookup) so the in-flight key is recorded.
-        await Promise.resolve();
+        await pingIssued.promise;
 
         const key = '__HAPPIER_GLOBAL_IN_FLIGHT_HTTP_REQUESTS_BY_KEY__';
         const host = typeof process !== 'undefined' ? (process as any) : (globalThis as any);
         const inFlight = host?.[key] as Map<string, unknown> | undefined;
-        expect(inFlight).toBeTruthy();
-        expect(Array.from((inFlight ?? new Map()).keys()).join('\n')).not.toContain('scoped-token');
+        const keys = [...(inFlight?.keys() ?? [])];
 
-        resolvePing(new Response('ok', { status: 200, headers: new Headers() }));
-        await expect(requestPromise).resolves.toBeInstanceOf(Response);
+        pingResponse.resolve(new Response('ok', { status: 200 }));
+        const response = await requestPromise;
+        expect(response.status).toBe(200);
+        await expect(response.text()).resolves.toBe('ok');
+        expect(keys).toEqual(expect.arrayContaining([expect.stringContaining('/v1/ping')]));
+        expect(keys.join('\n')).not.toContain('scoped-token');
     });
 
     it('dedupes concurrent GET requests across module instances', async () => {
@@ -630,14 +632,11 @@ describe('apiSocket.request server-scoped credentials', () => {
             kind: 'custom',
             generation: 22,
         });
-        // A replacement may already be stored before the rejected bearer is
-        // invalidated. In that case no credential-retirement fanout fires and
-        // the config-bound request can safely adopt the replacement.
-        tokenStorageMock.invalidateCredentialsTokenForServerUrl.mockResolvedValue(false);
-        tokenStorageMock.getCredentialsForServerUrl.mockResolvedValue({
-            token: 'prepared-home-refreshed-token',
-            secret: 's',
-        });
+        // A renewal already published to target storage can satisfy 401 recovery directly.
+        tokenStorageMock.getCredentialsForServerUrl.mockImplementation(async (serverUrl: string, options?: { serverId?: string }) =>
+            serverUrl === 'https://prepared-home-a.example.test' && options?.serverId === 'prepared-home-a'
+                ? { token: 'prepared-home-refreshed-token', secret: 's' }
+                : null);
         let requests = 0;
         const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
             expect(String(input)).toBe('https://prepared-home-a.example.test/v1/ping');
@@ -662,11 +661,7 @@ describe('apiSocket.request server-scoped credentials', () => {
         });
 
         await expect(apiSocket.request('/v1/ping', undefined, { retry: 'none' })).resolves.toMatchObject({ status: 200 });
-        expect(tokenStorageMock.invalidateCredentialsTokenForServerUrl).toHaveBeenCalledWith(
-            'https://prepared-home-a.example.test',
-            'prepared-home-old-token',
-            { serverId: 'prepared-home-a' },
-        );
+        expect(tokenStorageMock.invalidateCredentialsTokenForServerUrl).not.toHaveBeenCalled();
         expect(fetchMock).toHaveBeenCalledTimes(2);
         expect(Reflect.get(apiSocket, 'config')).toMatchObject({
             token: 'prepared-home-refreshed-token',
@@ -718,10 +713,7 @@ describe('apiSocket.request server-scoped credentials', () => {
     });
 
     it('does not retry a prepared request after credential retirement invalidates its configuration', async () => {
-        tokenStorageMock.getCredentialsForServerUrl.mockResolvedValue({
-            token: 'replacement-that-must-not-race-retirement',
-            secret: 's',
-        });
+        tokenStorageMock.getCredentialsForServerUrl.mockResolvedValue({ token: 'rejected-token' });
         const fetchMock = vi.fn(async () => new Response('unauthorized', { status: 401 }));
         vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
 
@@ -734,12 +726,18 @@ describe('apiSocket.request server-scoped credentials', () => {
             generation: 9,
         });
         tokenStorageMock.invalidateCredentialsTokenForServerUrl.mockImplementation(async () => {
+            tokenStorageMock.getCredentialsForServerUrl.mockResolvedValue({ token: 'replacement-that-must-not-race-retirement' });
             apiSocket.invalidateRequests('credentials-changed');
             return true;
         });
 
         await expect(apiSocket.request('/v1/ping', undefined, { retry: 'none' }))
             .rejects.toMatchObject({ name: 'StaleServerGenerationError' });
+        expect(tokenStorageMock.invalidateCredentialsTokenForServerUrl).toHaveBeenCalledWith(
+            'https://retired-credential-home.example.test',
+            'rejected-token',
+            { serverId: 'retired-credential-home' },
+        );
         expect(fetchMock).toHaveBeenCalledTimes(1);
     });
 });

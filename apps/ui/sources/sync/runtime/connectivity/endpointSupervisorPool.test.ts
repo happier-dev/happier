@@ -10,10 +10,12 @@ import {
 } from './endpointSupervisorPool';
 import {
     acquireServerReachabilitySupervisor,
+    invalidateServerReachabilitySupervisor,
     peekServerReachabilityScope,
     peekServerReachabilityState,
     reportServerAuthFailed,
     resetServerReachabilitySupervisors,
+    startServerReachabilitySupervisor,
 } from './serverReachabilitySupervisorPool';
 
 const runtimeFetchMock = vi.hoisted(() => vi.fn());
@@ -120,6 +122,46 @@ describe('endpointSupervisorPool', () => {
         await lease.release({ immediate: true });
         expect(canonicalWasRetained).toBe(true);
         expect(projectedPhase).toBe('auth_failed');
+    });
+
+    it('settles an unanswered readiness probe on the renewed bearer and clears a replaced provider', async () => {
+        const serverUrl = 'https://renewed.example.test';
+        const token = 'initial-bearer';
+        const started = createDeferred<void>();
+        const refusal = createDeferred<Response>();
+        let current = token;
+        const observed: Array<'initial' | 'renewed' | 'unexpected'> = [];
+        runtimeFetchMock.mockImplementation(async (_url: string, init?: RequestInit) => {
+            const header = new Headers(init?.headers).get('authorization');
+            observed.push(header === 'Bearer initial-bearer' ? 'initial'
+                : header === 'Bearer renewed-bearer' ? 'renewed' : 'unexpected');
+            if (observed.length === 1) {
+                started.resolve();
+                return await refusal.promise;
+            }
+            return okResponse();
+        });
+        const binding = { serverUrl, token };
+        const applying = startServerReachabilitySupervisor({ ...binding, readToken: () => current });
+        await started.promise;
+        try {
+            current = 'renewed-bearer';
+            refusal.resolve(new Response(null, { status: 401 }));
+            await applying;
+            expect(peekServerReachabilityState(serverUrl, token)?.phase).toBe('online');
+
+            const borrower = await acquireServerReachabilitySupervisor(binding);
+            try {
+                await invalidateServerReachabilitySupervisor({ ...binding, supersede: true });
+                expect(observed).toEqual(['initial', 'renewed', 'renewed']);
+                await startServerReachabilitySupervisor({ ...binding, readToken: undefined });
+                await invalidateServerReachabilitySupervisor({ ...binding, supersede: true });
+                expect(observed).toEqual(['initial', 'renewed', 'renewed', 'initial']);
+            } finally { await borrower.release(); }
+        } finally {
+            refusal.resolve(new Response(null, { status: 401 }));
+            await applying;
+        }
     });
 
     it('does not re-start (re-probe) the supervisor on every acquire when it is already started but offline', async () => {

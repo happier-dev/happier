@@ -5,6 +5,9 @@ import { once } from 'node:events';
 import { answerDesktopHttpFetch, createDesktopHostInternals, desktopHttpFrame } from '@/dev/testkit/harness/desktopHttpHost';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { installOptionalNativeModuleForTests } from '@/dev/expoModulesCoreStub';
+import type { AuthCredentials } from '@/auth/storage/authCredentials';
+import { ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/refreshCredential';
+import { ACCOUNT_TOKEN_FOR_TESTS_EXPIRES_AT_SECONDS, createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 
 const TAURI_INTERNALS_KEY = '__TAURI_INTERNALS__';
 
@@ -88,50 +91,419 @@ describe('runtimeFetch', () => {
     });
 
     it.each(['ready', 'cancelled'] as const)('acknowledges server issuance only when the selected runtime fetch is invoked (%s)', async (outcome) => {
-        vi.resetModules();
-        vi.doMock('react-native', async () => {
-            const { createReactNativeNativeMock } = await import('@/dev/testkit/mocks/reactNative');
-            return await createReactNativeNativeMock({ platformOS: 'ios' });
-        });
-        let releaseAdapter!: () => void;
-        let adapterStarted!: () => void;
-        const adapterGate = new Promise<void>(resolve => { releaseAdapter = resolve; });
-        const resolvingAdapter = new Promise<void>(resolve => { adapterStarted = resolve; });
-        let releaseResponse!: (response: Response) => void;
-        const response = new Promise<Response>(resolve => { releaseResponse = resolve; });
+        vi.doMock('react-native', async () => (
+            await import('@/dev/testkit/mocks/reactNative')
+        ).createReactNativeNativeMock({ platformOS: 'ios' }));
+        const retirement = createDeferred<void>();
+        const response = createDeferred<Response>();
         const events: string[] = [];
-        const nativeFetch = vi.fn(() => { events.push('fetch'); return response; });
-        // The native SDK is the external adapter boundary. Its module may load
-        // asynchronously before the runtime can invoke the selected fetch.
+        const nativeFetch = vi.fn(() => { events.push('fetch'); return response.promise; });
+        const loadNativeFetch = vi.fn(() => ({ fetch: nativeFetch }));
+        vi.doMock('expo/fetch', loadNativeFetch);
+        const retireConnections = vi.fn(() => retirement.promise);
+        const uninstall = installOptionalNativeModuleForTests('ExpoFetchModule', { retireConnections });
+        let settlement;
+        try {
+            const { retireNativeRuntimeFetchConnections } = await import('./runtimeFetch');
+            const { createServerFetchAtEndpoint } = await import('@/sync/http/client');
+            retireNativeRuntimeFetchConnections();
+            await vi.waitFor(() => expect(retireConnections).toHaveBeenCalledTimes(1));
+            const request = createServerFetchAtEndpoint({ endpointUrl: `https://${outcome}.issue.example.test`, credentials: null });
+            const controller = new AbortController();
+            const issued = vi.fn(() => { events.push('issued'); });
+            const operation = request('/v2/usage/query-batch', { method: 'POST', signal: controller.signal }, {
+                includeAuth: false, retry: 'none', onIssued: issued,
+            });
+            settlement = operation.then(value => ({ value }), error => ({ error }));
+            await vi.waitFor(() => expect(loadNativeFetch).toHaveBeenCalledTimes(1));
+            expect(events).toEqual([]);
+            if (outcome === 'cancelled') controller.abort();
+            retirement.resolve();
+            if (outcome === 'cancelled') {
+                expect(await settlement).toMatchObject({ error: { name: 'AbortError' } });
+                expect(events).toEqual([]);
+            } else {
+                await vi.waitFor(() => expect(events).toEqual(['issued', 'fetch']));
+                response.resolve(new Response(null, { status: 200 }));
+                expect(await settlement).toMatchObject({ value: { status: 200 } });
+                expect(events).toEqual(['issued', 'fetch']);
+            }
+        } finally {
+            retirement.resolve();
+            response.resolve(new Response(null, { status: 200 }));
+            await settlement;
+            uninstall();
+        }
+    });
+
+    it.each(['renewed', 'replaced'] as const)('uses the admitted iOS credential when native fetch finishes loading (%s)', async (outcome) => {
+        vi.doMock('react-native', async () => (
+            await import('@/dev/testkit/mocks/reactNative')
+        ).createReactNativeNativeMock({ platformOS: 'ios' }));
+        const loading = createDeferred<void>();
+        const releaseAdapter = createDeferred<void>();
+        const launch = { token: createAccountTokenForTests('native-account', { currentAccount: true, signInId: 'native-sign-in' }) };
+        const successor = { token: createAccountTokenForTests('native-account', { currentAccount: true, signInId: 'native-sign-in',
+            expiresAtSeconds: ACCOUNT_TOKEN_FOR_TESTS_EXPIRES_AT_SECONDS + 60 }) };
+        let current: AuthCredentials | null = launch;
+        const endpoint = 'https://native-credential-home.example.test';
+        const other = 'https://native-redirect.example.test';
+        const requests: Array<{ path: string; bearer: 'launch' | 'successor' | 'absent' | 'other' }> = [];
         vi.doMock('expo/fetch', async () => {
-            adapterStarted();
-            await adapterGate;
-            return { fetch: nativeFetch };
+            loading.resolve();
+            await releaseAdapter.promise;
+            return { fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+                const url = new URL(input instanceof Request ? input.url : String(input));
+                const authorization = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined)).get('authorization');
+                const bearer = authorization === `Bearer ${launch.token}` ? 'launch'
+                    : authorization === `Bearer ${successor.token}` ? 'successor'
+                    : authorization === null ? 'absent' : 'other';
+                requests.push({ path: url.pathname, bearer });
+                if (url.pathname === '/v2/changes') return new Response(null, { status: 307, headers: { location: `${other}/redirect` } });
+                if (url.pathname === '/redirect') return new Response(null, { status: 307, headers: { location: `${endpoint}/finish` } });
+                return new Response(null, { status: 204 });
+            } };
         });
         const { createServerFetchAtEndpoint } = await import('@/sync/http/client');
-        const request = createServerFetchAtEndpoint({ endpointUrl: 'https://api.example.test', credentials: null });
-        const controller = new AbortController();
-        const issued = vi.fn(() => { events.push('issued'); });
-        const operation = request('/v2/usage/query-batch', { method: 'POST', signal: controller.signal }, {
-            includeAuth: false, retry: 'none', onIssued: issued,
+        const lifetime = new AbortController();
+        const request = createServerFetchAtEndpoint({ endpointUrl: endpoint, credentials: launch,
+            readCurrentCredentials: () => current, isCurrent: () => current !== null, signal: lifetime.signal });
+        let issued = 0;
+        const operation = request('/v2/changes', { headers: { Authorization: `Bearer ${launch.token}` } }, {
+            includeAuth: false, retry: 'none', onIssued: () => { issued += 1; },
         });
         const settlement = operation.then(value => ({ value }), error => ({ error }));
-        await resolvingAdapter;
-        expect(issued).not.toHaveBeenCalled();
-        expect(nativeFetch).not.toHaveBeenCalled();
-        if (outcome === 'cancelled') controller.abort();
-        releaseAdapter();
-        if (outcome === 'cancelled') {
-            expect(await settlement).toMatchObject({ error: { name: 'AbortError' } });
-            expect(issued).not.toHaveBeenCalled();
-            expect(nativeFetch).not.toHaveBeenCalled();
-        } else {
-            await vi.waitFor(() => expect(nativeFetch).toHaveBeenCalledTimes(1));
-            expect(issued).toHaveBeenCalledTimes(1);
-            expect(events).toEqual(['issued', 'fetch']);
-            releaseResponse(new Response(null, { status: 200 }));
-            expect(await settlement).toMatchObject({ value: { status: 200 } });
-            expect(issued).toHaveBeenCalledTimes(1);
+        try {
+            await loading.promise;
+            expect(issued).toBe(0);
+            expect(requests).toEqual([]);
+            // The prepared transport publishes a retained sign-in, or retires the captured Account.
+            current = outcome === 'renewed' ? successor : null;
+            if (outcome === 'replaced') lifetime.abort('credentials-changed');
+            releaseAdapter.resolve();
+            if (outcome === 'replaced') {
+                expect(await settlement).toMatchObject({ error: { name: 'StaleServerGenerationError' } });
+                expect(issued).toBe(0);
+                expect(requests).toEqual([]);
+                return;
+            }
+            expect(await settlement).toMatchObject({ value: { status: 204 } });
+            expect(issued).toBe(1);
+            expect(requests).toEqual([
+                { path: '/v2/changes', bearer: 'successor' },
+                { path: '/redirect', bearer: 'absent' },
+                { path: '/finish', bearer: 'absent' },
+            ]);
+        } finally {
+            releaseAdapter.resolve();
+            await settlement;
+        }
+    });
+
+    it('sends the published iOS credential after retiring the pool that finished the refresh', async () => {
+        vi.doMock('react-native', async () => (
+            await import('@/dev/testkit/mocks/reactNative')
+        ).createReactNativeNativeMock({ platformOS: 'ios' }));
+        const refreshIssued = createDeferred<void>();
+        const refreshResponse = createDeferred<Response>();
+        const retirementStarted = createDeferred<void>();
+        const retirement = createDeferred<void>();
+        const serverUrl = 'https://native-retirement-home.example.test';
+        const serverId = 'srv_native_retirement_home';
+        const scope = { currentAccount: true, signInId: 'native-retirement-sign-in' } as const;
+        const launch = { token: createAccountTokenForTests('native-retirement-account', scope),
+            refreshCredential: 'hpr1.native-retirement-sign-in.' + 'A'.repeat(43) };
+        const successor = { token: createAccountTokenForTests('native-retirement-account',
+            { ...scope, expiresAtSeconds: ACCOUNT_TOKEN_FOR_TESTS_EXPIRES_AT_SECONDS + 60 }),
+            refreshCredential: 'hpr1.native-retirement-sign-in.' + 'B'.repeat(43) };
+        let published: AuthCredentials | null = launch;
+        const requests: string[] = [];
+        vi.doMock('expo/fetch', () => ({ fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+            const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
+            if (path === ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1) {
+                requests.push('refresh');
+                refreshIssued.resolve();
+                return refreshResponse.promise;
+            }
+            const authorization = new Headers(init?.headers).get('authorization');
+            requests.push(authorization === `Bearer ${successor.token}` ? 'successor' : 'wrong bearer');
+            return new Response(null, { status: 204 });
+        } }));
+        const uninstall = installOptionalNativeModuleForTests('ExpoFetchModule', {
+            retireConnections: () => { retirementStarted.resolve(); return retirement.promise; },
+        });
+        const { TokenStorage, subscribeHomeCredentialMutations } = await import('@/auth/storage/tokenStorage');
+        const { refreshStoredCredentialsForServer } = await import('@/auth/storage/refreshStoredCredentials');
+        const { createServerFetchAtEndpoint } = await import('@/sync/http/client');
+        const { retireNativeRuntimeFetchConnections } = await import('./runtimeFetch');
+        const unsubscribe = subscribeHomeCredentialMutations(event => {
+            if (event.kind === 'credentials_set' && event.serverId === serverId && event.previousCredentials?.token === launch.token) {
+                published = event.credentials ?? null;
+            }
+        });
+        const endpointRequest = createServerFetchAtEndpoint({ endpointUrl: serverUrl, credentials: launch,
+            readCurrentCredentials: () => published });
+        let refresh: ReturnType<typeof refreshStoredCredentialsForServer> | undefined;
+        let pending: Promise<Response> | undefined;
+        try {
+            expect(await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId }, launch)).toBe(true);
+            refresh = refreshStoredCredentialsForServer({ serverUrl, serverId, credentials: launch, force: true });
+            void refresh.catch(() => undefined);
+            await Promise.race([refreshIssued.promise, refresh]);
+            expect(requests).toEqual(['refresh']);
+            retireNativeRuntimeFetchConnections();
+            await retirementStarted.promise;
+            pending = endpointRequest('/v2/changes', undefined, { retry: 'none' });
+            void pending.catch(() => undefined);
+            refreshResponse.resolve(Response.json(successor));
+            expect((await refresh)?.token === successor.token).toBe(true);
+            expect(published?.token === successor.token).toBe(true);
+            expect(requests).toEqual(['refresh']);
+            retirement.resolve();
+            await expect(pending).resolves.toMatchObject({ status: 204 });
+            expect(requests).toEqual(['refresh', 'successor']);
+        } finally {
+            refreshResponse.resolve(new Response(null, { status: 401 }));
+            retirement.resolve();
+            await Promise.allSettled([refresh, pending]);
+            unsubscribe();
+            uninstall();
+            await TokenStorage.removeCredentialsForServerUrl(serverUrl, { serverId });
+        }
+    });
+
+    it('sends one readiness ping with the applied iOS bearer after retiring the pool', async () => {
+        vi.doMock('react-native', async () => (
+            await import('@/dev/testkit/mocks/reactNative')
+        ).createReactNativeNativeMock({ platformOS: 'ios' }));
+        const loading = createDeferred<void>();
+        const releaseAdapter = createDeferred<void>();
+        const retirementStarted = createDeferred<void>();
+        const retirement = createDeferred<void>();
+        const serverUrl = 'https://native-readiness-home.example.test';
+        const launch = 'the admitted synthetic bearer';
+        const successor = 'the renewed synthetic bearer';
+        let current = launch;
+        const observed: Array<'launch' | 'successor' | 'unexpected'> = [];
+        vi.doMock('expo/fetch', async () => {
+            loading.resolve();
+            await releaseAdapter.promise;
+            return { fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+                const authorization = new Headers(init?.headers).get('authorization');
+                const bearer = authorization === `Bearer ${launch}` ? 'launch'
+                    : authorization === `Bearer ${successor}` ? 'successor' : 'unexpected';
+                observed.push(bearer);
+                return new URL(String(input)).pathname === '/v1/auth/ping' && bearer === 'successor'
+                    ? Response.json({ ok: true }) : new Response(null, { status: 401 });
+            } };
+        });
+        const uninstall = installOptionalNativeModuleForTests('ExpoFetchModule', {
+            retireConnections: () => { retirementStarted.resolve(); return retirement.promise; },
+        });
+        const { retireNativeRuntimeFetchConnections } = await import('./runtimeFetch');
+        const { peekServerReachabilityState, resetServerReachabilitySupervisors, startServerReachabilitySupervisor } =
+            await import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool');
+        const { probeAuthenticatedServerAuthPingEndpoint } = await import('@/sync/api/capabilities/probeAuthenticatedServerAuthPingEndpoint');
+        let applying: Promise<void> | undefined;
+        try {
+            retireNativeRuntimeFetchConnections();
+            await retirementStarted.promise;
+            applying = startServerReachabilitySupervisor({ serverUrl, token: launch, readToken: () => current });
+            const prepared = applying.then(() => { throw new Error('The supervisor settled before its native ping'); });
+            await Promise.race([loading.promise, prepared]);
+            releaseAdapter.resolve();
+            expect(observed).toEqual([]);
+
+            current = successor;
+            retirement.resolve();
+            await applying;
+            expect(peekServerReachabilityState(serverUrl, launch)?.phase).toBe('online');
+            expect(observed).toEqual(['successor']);
+
+            const fixed = await probeAuthenticatedServerAuthPingEndpoint({ endpoint: serverUrl, token: launch });
+            expect(fixed).toMatchObject({ status: 'auth_failed', statusCode: 401 });
+            expect(observed).toEqual(['successor', 'launch']);
+        } finally {
+            retirement.resolve();
+            releaseAdapter.resolve();
+            await applying?.catch(() => undefined);
+            await resetServerReachabilitySupervisors();
+            uninstall();
+        }
+    });
+
+    it.each(['prepared', 'issued'] as const)('rejects a write for a retired iOS origin (%s)', async (phase) => {
+        vi.doMock('react-native', async () => (
+            await import('@/dev/testkit/mocks/reactNative')
+        ).createReactNativeNativeMock({ platformOS: 'ios' }));
+        const loading = createDeferred<void>();
+        const releaseAdapter = createDeferred<void>();
+        const handedOff = createDeferred<void>();
+        const reply = createDeferred<Response>();
+        const oldOrigin = 'http://127.0.0.1:31001';
+        const newOrigin = 'http://127.0.0.1:31002';
+        let selectedOrigin = oldOrigin;
+        let current = { token: 'synthetic-incumbent' };
+        const destinations: string[] = [];
+        vi.doMock('expo/fetch', async () => {
+            loading.resolve();
+            await releaseAdapter.promise;
+            return { fetch: async (input: RequestInfo | URL) => {
+                const url = new URL(String(input));
+                destinations.push(url.origin === oldOrigin ? 'old' : url.origin === newOrigin ? 'new' : 'unexpected');
+                handedOff.resolve();
+                return reply.promise;
+            } };
+        });
+        const { createServerFetchAtEndpoint } = await import('@/sync/http/client');
+        const request = createServerFetchAtEndpoint({
+            endpointUrl: 'https://native-replaced-origin.example.test',
+            runtimeOrigin: oldOrigin,
+            credentials: current,
+            readCurrentCredentials: () => current,
+            isCurrent: () => selectedOrigin === oldOrigin,
+        });
+        let issued = 0;
+        const operation = request('/v2/usage/query-batch', { method: 'POST' }, {
+            retry: 'none', onIssued: () => { issued += 1; },
+        });
+        const settlement = operation.then(value => ({ value }), error => ({ error }));
+        try {
+            await Promise.race([loading.promise, settlement]);
+            if (phase === 'issued') {
+                releaseAdapter.resolve();
+                await Promise.race([handedOff.promise, settlement]);
+                expect(destinations).toEqual(['old']);
+            }
+            selectedOrigin = newOrigin;
+            current = { token: 'synthetic-successor' };
+            releaseAdapter.resolve();
+            reply.resolve(new Response(null, { status: 204 }));
+            expect(await settlement).toMatchObject({ error: { name: 'StaleServerGenerationError' } });
+            expect(issued).toBe(phase === 'issued' ? 1 : 0);
+            expect(destinations).toEqual(phase === 'issued' ? ['old'] : []);
+        } finally {
+            reply.resolve(new Response(null, { status: 204 }));
+            releaseAdapter.resolve();
+            await settlement;
+        }
+    });
+
+    it('sends readiness only to the iOS origin selected while the retired pool was held', async () => {
+        vi.doMock('react-native', async () => (
+            await import('@/dev/testkit/mocks/reactNative')
+        ).createReactNativeNativeMock({ platformOS: 'ios' }));
+        const loading = createDeferred<void>();
+        const releaseAdapter = createDeferred<void>();
+        const retirementStarted = createDeferred<void>();
+        const retirement = createDeferred<void>();
+        const replacementReadiness = createDeferred<void>();
+        const serverUrl = 'https://native-replaced-ping.example.test';
+        const oldOrigin = 'http://127.0.0.1:31003';
+        const newOrigin = 'http://127.0.0.1:31004';
+        const token = 'synthetic-incumbent';
+        const successor = 'synthetic-successor';
+        let current = token;
+        const requests: string[] = [];
+        vi.doMock('expo/fetch', async () => {
+            loading.resolve();
+            await releaseAdapter.promise;
+            return { fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+                const url = new URL(String(input));
+                const bearer = new Headers(init?.headers).get('authorization');
+                requests.push(url.pathname !== '/v1/auth/ping' ? 'unexpected'
+                    : url.origin === newOrigin && bearer === `Bearer ${successor}` ? 'new'
+                    : url.origin === oldOrigin ? 'old' : 'unexpected');
+                return Response.json({ ok: true });
+            } };
+        });
+        const uninstall = installOptionalNativeModuleForTests('ExpoFetchModule', {
+            retireConnections: () => { retirementStarted.resolve(); return retirement.promise; },
+        });
+        const { retireNativeRuntimeFetchConnections } = await import('./runtimeFetch');
+        const { peekServerReachabilityState, resetServerReachabilitySupervisors, startServerReachabilitySupervisor } =
+            await import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool');
+        let initial: Promise<void> | undefined;
+        let replacement: Promise<void> | undefined;
+        let observedInitialBearer = false;
+        const readToken = () => {
+            if (observedInitialBearer) replacementReadiness.resolve();
+            observedInitialBearer = true;
+            return current;
+        };
+        try {
+            retireNativeRuntimeFetchConnections();
+            await retirementStarted.promise;
+            initial = startServerReachabilitySupervisor({ serverUrl, token, readToken, runtimeOrigin: oldOrigin });
+            await Promise.race([loading.promise, initial]);
+            expect(requests).toEqual([]);
+            replacement = startServerReachabilitySupervisor({ serverUrl, token, readToken, runtimeOrigin: newOrigin });
+            await Promise.race([replacementReadiness.promise, replacement]);
+            current = successor;
+            releaseAdapter.resolve();
+            retirement.resolve();
+            await Promise.all([initial, replacement]);
+            expect(peekServerReachabilityState(serverUrl, token)?.phase).toBe('online');
+            expect(requests).toEqual(['new']);
+        } finally {
+            releaseAdapter.resolve();
+            retirement.resolve();
+            await Promise.allSettled([initial, replacement]);
+            await resetServerReachabilitySupervisors();
+            uninstall();
+        }
+    });
+
+    it('retires the iOS readiness destination in the turn that publishes its replacement', async () => {
+        vi.doMock('react-native', async () => (
+            await import('@/dev/testkit/mocks/reactNative')
+        ).createReactNativeNativeMock({ platformOS: 'ios' }));
+        const serverUrl = 'https://native-publish-order.example.test';
+        const oldOrigin = 'http://127.0.0.1:31005';
+        const newOrigin = 'http://127.0.0.1:31006';
+        const token = 'publish-order-incumbent';
+        const successor = 'publish-order-successor';
+        let current = token;
+        const readToken = () => current;
+        const requests: string[] = [];
+        const replacementSelected = createDeferred<void>();
+        const { peekServerReachabilityState, resetServerReachabilitySupervisors, startServerReachabilitySupervisor } =
+            await import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool');
+        let replacement: Promise<void> | undefined;
+        let selectionQueued = false;
+        const nativeFetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+            const url = new URL(String(input));
+            const authorization = new Headers(init?.headers).get('authorization');
+            requests.push(url.pathname !== '/v1/auth/ping' ? 'unexpected'
+                : url.origin === oldOrigin ? 'retired'
+                : url.origin === newOrigin && authorization === `Bearer ${successor}` ? 'replacement' : 'unexpected');
+            return Response.json({ ok: true });
+        };
+        vi.doMock('expo/fetch', () => ({
+            get fetch() {
+                if (!selectionQueued) {
+                    selectionQueued = true;
+                    // Adapter resolution is about to queue the old request's issue continuation.
+                    // Publish in the next turn before that continuation, without awaiting a re-probe.
+                    queueMicrotask(() => {
+                        current = successor;
+                        replacement = startServerReachabilitySupervisor({ serverUrl, token, readToken, runtimeOrigin: newOrigin });
+                        replacementSelected.resolve();
+                    });
+                }
+                return nativeFetch;
+            },
+        }));
+        const initial = startServerReachabilitySupervisor({ serverUrl, token, readToken, runtimeOrigin: oldOrigin });
+        try {
+            await Promise.race([replacementSelected.promise, initial]);
+            expect(selectionQueued).toBe(true);
+            await Promise.all([initial, replacement]);
+            expect(peekServerReachabilityState(serverUrl, token)?.phase).toBe('online');
+            expect(requests).toEqual(['replacement']);
+        } finally {
+            await Promise.allSettled([initial, replacement]);
+            await resetServerReachabilitySupervisors();
         }
     });
 
@@ -345,6 +717,69 @@ describe('runtimeFetch', () => {
         } finally {
             server.closeAllConnections();
             await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+        }
+    });
+
+    it.each(['renewed', 'retired', 'fixed'] as const)('uses the admitted bearer when a desktop request body is ready (%s)', async (outcome) => {
+        vi.doMock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+        const preparing = createDeferred<void>();
+        const releaseBody = createDeferred<void>();
+        const payload = 'test request payload';
+        class HeldBody extends Blob {
+            override stream(): ReturnType<Blob['stream']> {
+                preparing.resolve();
+                return new ReadableStream({
+                    async start(controller) {
+                        await releaseBody.promise;
+                        controller.enqueue(new TextEncoder().encode(payload));
+                        controller.close();
+                    },
+                });
+            }
+        }
+        const launch = { token: 'desktop-test-incumbent' };
+        const successor = { token: 'desktop-test-successor' };
+        let current = launch;
+        let active = true;
+        const captures: Array<{ bearer: string; bodyMatches: boolean }> = [];
+        const host = createDesktopHostInternals(call => answerDesktopHttpFetch(call, async (_input, init) => {
+            const authorization = new Headers(init?.headers).get('authorization');
+            captures.push({
+                bearer: authorization === `Bearer ${launch.token}` ? 'incumbent'
+                    : authorization === `Bearer ${successor.token}` ? 'successor' : 'unexpected',
+                bodyMatches: init?.body instanceof Uint8Array && new TextDecoder().decode(init.body) === payload,
+            });
+            return new Response(null, { status: 204 });
+        }));
+        setTauriInternals(host.internals);
+        const { createServerFetchAtEndpoint } = await import('@/sync/http/client');
+        const request = createServerFetchAtEndpoint({
+            endpointUrl: 'https://desktop-issue-home.example.test',
+            credentials: launch,
+            ...(outcome === 'fixed' ? {} : { readCurrentCredentials: () => current, isCurrent: () => active }),
+        });
+        let issued = 0;
+        const operation = request('/v2/usage/query-batch', { method: 'POST', body: new HeldBody([payload]) },
+            { retry: 'none', onIssued: () => { issued += 1; } });
+        const settlement = operation.then(value => ({ value }), error => ({ error }));
+        try {
+            await Promise.race([preparing.promise, settlement]);
+            expect(captures).toEqual([]);
+            current = successor;
+            if (outcome === 'retired') active = false;
+            releaseBody.resolve();
+            if (outcome === 'retired') {
+                expect(await settlement).toMatchObject({ error: { name: 'StaleServerGenerationError' } });
+                expect(issued).toBe(0);
+                expect(captures).toEqual([]);
+            } else {
+                expect(await settlement).toMatchObject({ value: { status: 204 } });
+                expect(issued).toBe(1);
+                expect(captures).toEqual([{ bearer: outcome === 'fixed' ? 'incumbent' : 'successor', bodyMatches: true }]);
+            }
+        } finally {
+            releaseBody.resolve();
+            await settlement;
         }
     });
 

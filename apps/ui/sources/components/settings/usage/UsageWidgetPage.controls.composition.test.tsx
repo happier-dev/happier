@@ -6,8 +6,13 @@ import { afterEach, expect, it, vi } from 'vitest';
 import type { Socket } from 'socket.io-client';
 import { router } from 'expo-router';
 import { BurnUpChart, RankedRows, StackedSeriesChart } from '@happier-dev/plugin-ui/presentation';
-import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
+import { normalizeUsageQuery, type UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
+import { ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/refreshCredential';
+import { USAGE_SESSION_EVIDENCE_PATH, UsageSessionEvidenceRequestSchema,
+    type UsageSessionEvidenceResponse } from '@happier-dev/protocol/usage/usageSessionEvidence';
+import { SessionSystemRecordStoredUpsertRequestSchema } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordRoutes';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createUsageSourceActionPort } from '@happier-dev/protocol/actions/executor/usageSourceActions';
 import { ChangesResponseSchema, CurrentCursorResponseSchema } from '@happier-dev/protocol/changes';
 import { SessionOrganizationSnapshotResponseSchema } from '@happier-dev/protocol/sessions/organization/snapshot';
@@ -26,7 +31,12 @@ import { createRenderCommitCounter, useRenderCommitCounter } from '@/dev/testkit
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
-import { InjectedAuthProvider } from '@/auth/context/AuthContext';
+import { InjectedAuthProvider, useAuth } from '@/auth/context/AuthContext';
+import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { refreshStoredCredentialsForServer } from '@/auth/storage/refreshStoredCredentials';
+import { ACCOUNT_TOKEN_FOR_TESTS_EXPIRES_AT_SECONDS, createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
+import { createPlainSessionWithDisplayRecordFixture } from '@/dev/testkit/fixtures/sessionDisplayFixtures';
+import { captureUiUsageQueryAccountContext, getUiUsageHistoryState, readUiUsageQueryBatch } from '@/sync/api/account/usageQueryResource';
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { MainAppTabStateProvider } from '@/components/navigation/mobile/chrome/MainAppTabStateProvider';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
@@ -45,7 +55,7 @@ import { UsageBreakdownsWidget } from './widgets/UsageBreakdownsWidget';
 import { UsageDailyWidget } from './widgets/UsageDailyWidget';
 import { UsageProjectionsWidget } from './widgets/UsageProjectionsWidget';
 import type { UsageWidgetBodyModel } from './useUsageWidgetResource';
-import type { UsageHistoryModel } from './useUsageHistory';
+import { useUsageHistory, type UsageHistoryModel } from './useUsageHistory';
 import { formatExactCount } from '@/components/ui/navigation/tabBadge/tabBadgeModel';
 import { useUsageWorkDisclosures } from './widgets/UsageWorkParts';
 import { UsageModelPricesEditor, UsageModelPricesLine } from './widgets/UsageModelPrices';
@@ -98,7 +108,8 @@ function PublicationContent(props: Readonly<{ selected: string }>) {
     return <Text testID="selected-layout">{props.selected}</Text>;
 }
 function Publication(props: Readonly<{ retireOnSelection?: boolean; initialLayout?: string; visitMetric?: true;
-    inventoryRetry?: Parameters<typeof usePublishUsageWidgetPageContext>[0]['retryLayouts'] }>) {
+    inventoryRetry?: Parameters<typeof usePublishUsageWidgetPageContext>[0]['retryLayouts'];
+    history?: UsageHistoryModel }>) {
     const authority = captureActiveServerAccountScopeLifetime();
     const page = useUsageWidgetPageContext({ authority, ...(props.visitMetric ? { initialFilters: { metric: 'tokens', costMode: 'auto', focus: null } } : {}) });
     const [selected, setSelected] = React.useState(props.initialLayout ?? 'overview');
@@ -109,7 +120,7 @@ function Publication(props: Readonly<{ retireOnSelection?: boolean; initialLayou
         selectLayout: async layoutId => { setSelected(layoutId); await Promise.resolve(); return { ok: true, result: null }; },
         filterCommands: [{ field: 'agents', id: 'codex', title: 'Agent: Codex', invoke: () => page.setScope({ agents: ['codex'] }) },
             ...(showExtraFilter ? [{ field: 'agents', id: 'claude', title: 'Agent: Claude', invoke: () => page.setScope({ agents: ['claude'] }) }] : [])],
-        history: historyModel, retryRead: pageRetryRead, retryLayouts: props.inventoryRetry ?? pageRetryLayouts });
+        history: props.history ?? historyModel, retryRead: pageRetryRead, retryLayouts: props.inventoryRetry ?? pageRetryLayouts });
     historyFact = published.history;
     publishedRetryRead = published.retryRead;
     publishedSelectLayout = published.selectLayout;
@@ -117,29 +128,44 @@ function Publication(props: Readonly<{ retireOnSelection?: boolean; initialLayou
     React.useEffect(() => {
         if (!reader) return;
         const current = reader;
-        unregister = registerCurrentUiContextActionPort(surface => createCurrentUiContextVoiceToolPort({
-            reader: current, invocationSurface: surface, readProjection: () => null, readNavigationBinding: () => null,
+        unregister = registerCurrentUiContextActionPort((surface, hostAction) => createCurrentUiContextVoiceToolPort({
+            reader: current, invocationSurface: surface, hostAction, readProjection: () => null, readNavigationBinding: () => null,
         }));
         return unregister;
     }, [reader]);
     return <>{published.publication}<PublicationContent selected={selected} />
         {props.visitMetric && <Text testID="visit-metric">{page.visitMetric}</Text>}</>;
 }
-function ControlsPage(props: Readonly<{ children: React.ReactNode; retireOnSelection?: boolean; initialLayout?: string; visitMetric?: true }>) {
+function HistoryPublication({ query }: Readonly<{ query: UsageQuery }>) {
+    const { credentials } = useAuth();
+    const scope = useActiveServerAccountScope();
+    const accountContext = React.useMemo(() => credentials && scope
+        ? captureUiUsageQueryAccountContext(credentials) : null, [credentials, scope]);
+    const history = useUsageHistory({
+        accountContext, query: accountContext ? { query, authority: accountContext.accountLifetime.scope } : null,
+    });
+    return <Publication history={history} />;
+}
+
+function ControlsPage(props: Readonly<{
+    children: React.ReactNode; retireOnSelection?: boolean; initialLayout?: string; visitMetric?: true; historyQuery?: UsageQuery;
+}>) {
     // Capture inside the authenticated tree, after its Account authority is applied.
     const viewer = useActiveServerAccountScope();
     const authority = React.useMemo(() => captureActiveServerAccountScopeLifetime(), [viewer?.serverId, viewer?.accountId]);
     return <PluginSurfaceFocusEligibilityProvider active currentUiContextActive><CurrentUiContextCommandsProvider authority={authority}>
-        <Publication retireOnSelection={props.retireOnSelection} initialLayout={props.initialLayout} visitMetric={props.visitMetric} />{props.children}
+        {props.historyQuery ? <HistoryPublication query={props.historyQuery} />
+            : <Publication retireOnSelection={props.retireOnSelection} initialLayout={props.initialLayout} visitMetric={props.visitMetric} />}{props.children}
     </CurrentUiContextCommandsProvider></PluginSurfaceFocusEligibilityProvider>;
 }
 async function mount(children: React.ReactNode, retireOnSelection = false, withModalProvider = false,
-    wrapPage?: (content: React.ReactNode) => React.ReactNode, route?: Parameters<typeof serveActionHomes>[0]['route']) {
-    home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://usage-body-controls.test', accountId: 'account-a' }],
-        route: async request => await route?.(request) ?? (request.path === '/v1/kv/bulk' ? Response.json({ values: [] }) : undefined) });
+    wrapPage?: (content: React.ReactNode) => React.ReactNode, route?: Parameters<typeof serveActionHomes>[0]['route'],
+    credentialsOverride?: Parameters<typeof serveActionHomes>[0]['homes'][number]['credentials']) {
+    home = await serveActionHomes({ homes: [{
+        key: 'a', serverUrl: 'https://usage-body-controls.test', accountId: 'account-a', credentials: credentialsOverride,
+    }], route: async request => await route?.(request) ?? (request.path === '/v1/kv/bulk' ? Response.json({ values: [] }) : undefined) });
     const server = home.homes.a!;
     publishAppliedActiveServerSnapshot({ serverId: server.id, serverUrl: server.serverUrl, generation: 0 });
-    const { TokenStorage } = await import('@/auth/storage/tokenStorage');
     const credentials = (await TokenStorage.getCredentialsForServerUrl(server.serverUrl))!;
     const tree = (content: React.ReactNode) => {
         const context = <CurrentUiContextProvider>
@@ -696,6 +722,102 @@ it('binds unread Sessions to one Read now fact and page command, cancels the run
     expect(historyFact).toBeNull();
     expect(historyCommand()).toEqual([]);
 });
+
+it.each(['caller cancellation', 'page exit', 'sign-in renewal'] as const)(
+    'keeps one admitted Usage History read through command turnover and handles %s', async transition => {
+        const sessionId = 'usage-history-command-session';
+        const now = Date.now();
+        const query = normalizeUsageQuery({ period: { relative: '90days' }, includeWorkEvidence: false, includeComparison: false });
+        const tokenOptions = { currentAccount: true, signInId: 'usage-history-command' } as const;
+        const credentials = {
+            token: createAccountTokenForTests('account-a', tokenOptions),
+            refreshCredential: 'hpr1.usage-history-command.' + 'A'.repeat(43),
+        };
+        const successor = {
+            token: createAccountTokenForTests('account-a', {
+                ...tokenOptions, expiresAtSeconds: ACCOUNT_TOKEN_FOR_TESTS_EXPIRES_AT_SECONDS + 60,
+            }),
+            refreshCredential: 'hpr1.usage-history-command.' + 'B'.repeat(43),
+        };
+        const releaseEvidence = createDeferred<void>();
+        const caller = new AbortController();
+        const historyRequests: AbortSignal[] = [];
+        const { screen } = await mount(null, false, false, () => <ControlsPage historyQuery={query}>{null}</ControlsPage>, async request => {
+            if (request.path === ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1) return Response.json(successor);
+            if (request.path === '/v2/changes') return Response.json(ChangesResponseSchema.parse({ changes: [], nextCursor: 0 }));
+            if (request.path === '/v2/cursor') return Response.json(CurrentCursorResponseSchema.parse({ cursor: 0, changesFloor: 0 }));
+            if (request.path === '/v2/usage/query') return Response.json({ v: 1, totals: { eventCount: 0,
+                tokens: { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+                cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' } } });
+            if (request.path === `/v2/sessions/${sessionId}/system-records` && request.method === 'PUT') {
+                const write = SessionSystemRecordStoredUpsertRequestSchema.parse(request.body);
+                return Response.json({ record: { ...write, id: 'sysrec_1', revision: 'ssr1.AAAACHN5c3JlY18xAAAAAQ',
+                    createdAt: new Date(now).toISOString(), updatedAt: new Date(now).toISOString() } });
+            }
+            if (request.path !== USAGE_SESSION_EVIDENCE_PATH) return undefined;
+            const input = UsageSessionEvidenceRequestSchema.parse(request.body);
+            const transcript = input.requests.some(demand => demand.query.includeTranscriptEvidence);
+            if (transcript) {
+                if (!request.signal) throw new Error('Usage history issued without cancellation');
+                historyRequests.push(request.signal);
+                await releaseEvidence.promise;
+                request.signal.throwIfAborted();
+            }
+            return Response.json({ requests: input.requests.map(demand => ({ query: demand.query, sessionIds: [sessionId] })),
+                results: [{ sessionId, detail: { status: 200, body: { session: createPlainSessionWithDisplayRecordFixture({
+                    id: sessionId, seq: 1, active: false, createdAt: now - 1_000, updatedAt: now - 100,
+                }) } }, turns: { status: 200, body: { v: 1, sessionId, updatedAt: now - 100, turns: [] } },
+                ...(transcript ? { messageEvidence: { acceptedInputs: [] }, messagesComplete: true } : {}) }],
+            } satisfies UsageSessionEvidenceResponse);
+        }, credentials);
+        const accountContext = captureUiUsageQueryAccountContext(credentials);
+        if (!accountContext) throw new Error('Usage Account must be mounted');
+        await act(async () => { await readUiUsageQueryBatch(accountContext, { queries: [query] }); });
+        const command = (title: string) => reader?.readCurrentUiContext()?.commands.find(row => row.title === title);
+        const read = command(t('usage.board.page.historyReadCommand'));
+        expect(read).toBeDefined();
+        const { id: serverId, serverUrl } = home!.homes.a!;
+        const executor = (await import('@/sync/ops/actions/defaultActionExecutor')).createDefaultActionExecutor();
+        let invocation: Promise<ActionExecuteResult> | undefined;
+        let renewed = false;
+        try {
+            await act(async () => {
+                invocation = executor.execute('ui.current_context.command.invoke', { commandId: read!.id }, {
+                    surface: 'agent', authority: 'account_automation', serverId, expectedAccountId: 'account-a',
+                    actionRequestId: 'usage-history-mounted-command', signal: caller.signal,
+                });
+            });
+            await vi.waitFor(() => {
+                expect(historyRequests).toHaveLength(1);
+                expect(command(t('usage.board.page.historyCancelCommand'))).toBeDefined();
+            });
+            expect(reader?.resolveCurrentUiCommand(read!.id)).toBeNull();
+            expect(historyRequests[0]?.aborted).toBe(false);
+            if (transition === 'caller cancellation') {
+                await act(async () => { caller.abort(); });
+            } else if (transition === 'page exit') {
+                await screen.unmount();
+            } else {
+                await act(async () => {
+                    const next = await refreshStoredCredentialsForServer({ serverUrl, serverId, credentials, force: true });
+                    renewed = next?.token === successor.token;
+                    expect(renewed).toBe(true);
+                });
+            }
+            const cancelled = transition !== 'sign-in renewal';
+            expect(historyRequests[0]?.aborted).toBe(cancelled);
+            await act(async () => { releaseEvidence.resolve(); await invocation; });
+            expect(getUiUsageHistoryState(accountContext, query)).toMatchObject({ status: cancelled ? 'cancelled' : 'complete' });
+            if (!cancelled) await expect(invocation).resolves.toMatchObject({ ok: true, result: { value: { status: 'complete' } } });
+            expect(historyRequests).toHaveLength(1);
+        } finally {
+            await act(async () => { releaseEvidence.resolve(); await invocation; });
+            if (renewed) {
+                expect(await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId, expectedCredentials: successor }, credentials)).toBe(true);
+            }
+        }
+    },
+);
 
 it('says a page read failure and unreadable Sessions once, with one Retry that rereads both', async () => {
     const calls: string[] = [];

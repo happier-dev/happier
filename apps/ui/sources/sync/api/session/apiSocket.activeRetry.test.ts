@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { createSocketIoBoundaryStub } from '@/dev/testkit/mocks/socketIo';
+import { encodeBase64 } from '@/encryption/base64';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 
 const io = vi.hoisted(() => vi.fn());
@@ -9,7 +14,7 @@ vi.mock('socket.io-client', () => ({ io }));
 // supervisors, the transport adapter, runtime target and apiSocket remain real.
 const { apiSocket } = await import('./apiSocket');
 const pool = await import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool');
-const { upsertAndActivateServer } = await import('@/sync/domains/server/serverRuntime');
+const { getActiveServerSnapshot, upsertAndActivateServer } = await import('@/sync/domains/server/serverRuntime');
 const { createServerFetchAtEndpoint } = await import('@/sync/http/client');
 
 afterEach(async () => {
@@ -22,6 +27,94 @@ afterEach(async () => {
 });
 
 describe('active socket managed retry', () => {
+    it.each(['connected', 'retrying'] as const)('retires a %s socket when its Home Account leaves', async (state) => {
+        const endpoint = `https://credential-departure-${state}.example.test`;
+        const home = await upsertAndActivateServer({ serverUrl: endpoint });
+        const scope = { serverId: home.id };
+        const target = { ...scope, endpoint, generation: getActiveServerSnapshot().generation, carrier: 'https' as const };
+        const accountId = `departing-${state}`;
+        const currentAccount = { currentAccount: true };
+        const credentials = {
+            token: createAccountTokenForTests(accountId, currentAccount),
+            secret: encodeBase64(new Uint8Array(32).fill(7)),
+        };
+        const renewal = createAccountTokenForTests(accountId, { ...currentAccount, signInId: 'renewed' });
+        const replacement = { token: createAccountTokenForTests(accountId, { ...currentAccount, signInId: 'new-sign-in' }),
+            secret: credentials.secret };
+        const heldResponse = createDeferred<Response>();
+        const heldRequest = createDeferred<AbortSignal | null>();
+        setRuntimeFetch(async (url, init) => {
+            switch (new URL(String(url)).pathname) {
+                case '/held-account-read':
+                    heldRequest.resolve(init?.signal ?? null);
+                    return await heldResponse.promise;
+                case '/current-bearer':
+                    return new Response(new Headers(init?.headers).get('authorization'));
+                default:
+                    return new Response(null, { status: 200 });
+            }
+        });
+        const sockets: ReturnType<typeof createSocketIoBoundaryStub>[] = [];
+        io.mockImplementation(() => {
+            const boundary = createSocketIoBoundaryStub();
+            sockets.push(boundary);
+            return boundary.socket;
+        });
+        const locks = typeof globalThis.navigator?.locks?.request === 'function' ? null : installWebLockManagerMock();
+        try {
+            expect(await TokenStorage.setCredentialsForServerUrl(endpoint, scope, credentials)).toBe(true);
+            vi.useFakeTimers();
+            vi.spyOn(Math, 'random').mockReturnValue(0.5);
+            apiSocket.initialize({ ...target, token: credentials.token, credentials }, null);
+            await vi.waitFor(() => expect(sockets[0]?.socket.connected).toBe(true));
+
+            // The real conditional writer publishes continuity for a proven pre-sid exchange.
+            expect(await TokenStorage.commitHomeKeyChallengeRenewal(endpoint, scope, credentials, renewal)).toBe(true);
+            expect(sockets[0]?.socket.connected).toBe(true);
+            expect(await (await apiSocket.request('/current-bearer', { cache: 'no-store' }, { retry: 'none' })).text())
+                .toBe(`Bearer ${renewal}`);
+            expect(sockets).toHaveLength(1);
+
+            const read = apiSocket.request('/held-account-read', { cache: 'no-store' }, { retry: 'none' }).catch((error: unknown) => error);
+            const readSignal = await heldRequest.promise;
+            expect(readSignal?.aborted).toBe(false);
+
+            // Both writes retire authority while the old runtime still holds its configuration.
+            if (state === 'retrying') {
+                sockets[0]!.trigger('disconnect', 'transport close');
+                await vi.advanceTimersByTimeAsync(0);
+                expect(await TokenStorage.setCredentialsForServerUrl(endpoint, scope, replacement)).toBe(true);
+            } else {
+                expect(await TokenStorage.removeCredentialsForServerUrl(endpoint, scope)).toBe(true);
+            }
+            expect(readSignal?.aborted).toBe(true);
+            heldResponse.resolve(new Response('previous Account response'));
+            await expect(read).resolves.toMatchObject({ name: 'StaleServerGenerationError' });
+            await expect(apiSocket.request('/current-bearer')).rejects.toMatchObject({ code: 'not_authenticated' });
+            expect(sockets[0]?.socket.connected).toBe(false);
+
+            // Neither the scheduled retry nor an explicit reconnect may keep the old demand.
+            apiSocket.connect();
+            await vi.advanceTimersByTimeAsync(0);
+            expect(pool.peekServerReachabilityState(endpoint, credentials.token)).toBeNull();
+            await vi.advanceTimersByTimeAsync(250);
+            expect(sockets).toHaveLength(1);
+
+            if (state === 'connected') {
+                expect(await TokenStorage.setCredentialsForServerUrl(endpoint, scope, replacement)).toBe(true);
+            }
+            apiSocket.initialize({ ...target, token: replacement.token, credentials: replacement }, null);
+            await vi.waitFor(() => expect(sockets[1]?.socket.connected).toBe(true));
+            expect(sockets).toHaveLength(2);
+            expect(await (await apiSocket.request('/current-bearer', { cache: 'no-store' }, { retry: 'none' })).text())
+                .toBe(`Bearer ${replacement.token}`);
+        } finally {
+            heldResponse.resolve(new Response(null, { status: 503 }));
+            await TokenStorage.removeCredentialsForServerUrl(endpoint, scope);
+            locks?.restore();
+        }
+    });
+
     it('settles a silent dial and retries within the server peer-liveness contract', async () => {
         const endpoint = 'https://active-black-hole.example.test';
         setRuntimeFetch(async () => new Response(null, { status: 200 }));

@@ -113,6 +113,7 @@ await loadTestSync();
 
 export async function restoreTestAccount(options: {
     connectedSocket?: boolean;
+    requestOwnsReachabilityProbes?: true;
     mountAuth?: boolean;
     credentials?: AuthCredentials;
     accountMode?: 'plain' | 'e2ee';
@@ -132,6 +133,7 @@ export async function restoreTestAccount(options: {
         serverIdentityId: options.serverIdentityId,
         accountId: ACCOUNT_ID,
         credentials: options.credentials ?? { token: ACCOUNT_TOKEN },
+        ...(options.requestOwnsReachabilityProbes ? { requestOwnsReachabilityProbes: true } : {}),
         request: (url, init) => options.physicalRequest?.(String(url), init) ?? sessionBoundary(url, init),
     });
     async function sessionBoundary(...args: Parameters<ReturnType<typeof createSessionReadBatchFetchBoundary>>) {

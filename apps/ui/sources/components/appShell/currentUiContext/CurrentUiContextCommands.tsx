@@ -18,18 +18,29 @@ export type CurrentUiContextMountedCommandExecution = Pick<ReturnType<typeof use
 export type CurrentUiContextCommandInvocation = Readonly<{
     execute(engine: CurrentUiContextMountedCommandExecution,
         ...args: Parameters<CurrentUiContextMountedCommandExecution['execute']>): ReturnType<CurrentUiContextMountedCommandExecution['execute']>;
+    /** The child follows caller cancellation and the mounted execution once handed off. */
+    executeWithMountedLifetime(engine: CurrentUiContextMountedCommandExecution,
+        ...args: Parameters<CurrentUiContextMountedCommandExecution['execute']>): ReturnType<CurrentUiContextMountedCommandExecution['execute']>;
 }>;
 
-function bindCommandInvocation(context: ActionExecutorContext): CurrentUiContextCommandInvocation {
-    return { execute: (engine, actionId, input, operation) => {
+function bindCommandInvocation(context: ActionExecutorContext, callerSignal?: AbortSignal): CurrentUiContextCommandInvocation {
+    const dispatch = (origin: ActionExecutorContext, engine: CurrentUiContextMountedCommandExecution,
+        ...[actionId, input, operation]: Parameters<CurrentUiContextMountedCommandExecution['execute']>) => {
         const execute = (childId: typeof actionId, childInput: unknown, caller: ActionExecutorContext) =>
             engine.executeForCaller(childId, childInput, caller, operation);
-        const signal = operation?.signal ?? context.signal;
-        return context.executeOrdinaryChildAction
-            ? context.executeOrdinaryChildAction(actionId, input, { serverId: engine.binding?.scope.serverId,
+        const signal = operation?.signal ?? origin.signal;
+        return origin.executeOrdinaryChildAction
+            ? origin.executeOrdinaryChildAction(actionId, input, { serverId: engine.binding?.scope.serverId,
                 expectedAccountId: engine.binding?.scope.accountId, signal, execute })
-            : execute(actionId, input, { ...context, signal });
-    } };
+            : execute(actionId, input, { ...origin, signal });
+    };
+    return {
+        execute: (...args) => dispatch(context, ...args),
+        executeWithMountedLifetime: (...args) => {
+            if (context.signal?.aborted) return Promise.resolve({ ok: false, errorCode: 'stale_surface', error: 'stale_surface' });
+            return dispatch({ ...context, signal: callerSignal }, ...args);
+        },
+    };
 }
 
 export type CurrentUiContextLocalCommand = Readonly<{
@@ -318,12 +329,12 @@ export function useCurrentUiContextLocalCommandDefinitions(
                     },
                 } : {}),
                 ...(setting === undefined ? {} : { setting }),
-                invoke: async ({ signal, input, context }: Readonly<{ signal: AbortSignal; input?: PluginUiJsonValueV1; context: ActionExecutorContext }>) => {
+                invoke: async ({ signal, callerSignal, input, context }: Parameters<CurrentUiContextHostCommand['invoke']>[0]) => {
                     const current = latest.current.find(candidate => candidate.key === key);
                     if (signal.aborted || !lifetime.mounted || !isCurrent() || !current) {
                         return { ok: false as const, code: 'stale_surface' as const };
                     }
-                    const applied = await current.invoke(input, context, bindCommandInvocation(context));
+                    const applied = await current.invoke(input, context, bindCommandInvocation(context, callerSignal));
                     if (typeof applied === 'object' && applied !== null) return applied;
                     return applied === false ? { ok: false as const, code: 'stale_surface' as const } : { ok: true as const };
                 },

@@ -40,9 +40,10 @@ export function useUsageHistory(input: Readonly<{
     const invoke = React.useCallback((operation: UsageHistoryReadInput['operation'], invocation?: CurrentUiContextCommandInvocation): Promise<ActionExecuteResult> => {
         if (!context || !query) return Promise.resolve({ ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' });
         return invocation
-            ? invocation.execute(execution, USAGE_HISTORY_ACTION_IDS.read, { query, operation }, { signal: execution.getSignal() })
+            // Read now is replaced by Cancel as work starts. The admitted child belongs to the page and its caller.
+            ? invocation.executeWithMountedLifetime(execution, USAGE_HISTORY_ACTION_IDS.read, { query, operation })
             : execution.execute(USAGE_HISTORY_ACTION_IDS.read, { query, operation });
-    }, [context, query, execution.execute, execution.executeForCaller, execution.binding, execution.getSignal]);
+    }, [context, query, execution.execute, execution.executeForCaller, execution.binding]);
     const readNow = React.useCallback((invocation?: CurrentUiContextCommandInvocation) => invoke('read', invocation), [invoke]);
     const cancel = React.useCallback((invocation?: CurrentUiContextCommandInvocation) => invoke('cancel', invocation), [invoke]);
     return React.useMemo(() => ({ state, notRead: state?.progress.notRead ?? 0, readNow, cancel }), [state, readNow, cancel]);

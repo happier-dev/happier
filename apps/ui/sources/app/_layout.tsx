@@ -955,12 +955,12 @@ function AppBoot({ onRestart }: Readonly<{ onRestart: () => void }>) {
             },
             loadFonts,
             sodiumReady: getSodiumReady(),
-            resolveCredentials: () => nativeSecondaryWindow
-                ? resolveDesktopAppWindowBootCredentials(Platform.OS)
+            resolveCredentials: receivePrepared => nativeSecondaryWindow
+                ? resolveDesktopAppWindowBootCredentials(Platform.OS, receivePrepared)
                 : browserAppWindow === null ? Promise.resolve(null)
                     : resolveBootCredentials(Platform.OS, browserAppWindow && {
                         serverId: browserAppWindow.homeId, accountId: browserAppWindow.accountId,
-                    }),
+                    }, receivePrepared),
             prepareWarmCache: prepareWarmCacheStorage,
             waitForWarmCache: Platform.OS === 'ios' || Platform.OS === 'android',
             prepareSessionDrafts: prepareSessionDraftPersistenceStorage,

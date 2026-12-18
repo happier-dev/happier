@@ -522,7 +522,7 @@ export function createCurrentUiContextVoiceToolPort(
                 if (!isCurrent() || mergedSignal.signal.aborted) return stale();
                 // The local update may itself republish this mount. Preserve
                 // its known settlement; the callback fences its effect boundary.
-                return await resolved.command.invoke({ signal: mergedSignal.signal,
+                return await resolved.command.invoke({ signal: mergedSignal.signal, callerSignal: request.signal,
                     context: withSpokenActionAuthority({
                         ...(request.context ?? input.hostAction?.context ?? { surface: input.invocationSurface ?? 'voice' }),
                         signal: mergedSignal.signal,

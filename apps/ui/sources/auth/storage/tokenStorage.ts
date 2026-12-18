@@ -114,6 +114,11 @@ function credentialBelongsToAccount(credential: AuthCredentials, accountId: stri
     }
 }
 
+type HomeCredentialWriteOptions = ServerCredentialLookupOptions & Readonly<{
+    /** A key challenge proved renewal of the exact bearer in expectedCredentials. */
+    keyChallengeRenewal?: true;
+}>;
+
 /**
  * How a credential read reports a device secure-storage read failure.
  * `absent` (default) keeps the tolerant contract boot, request and migration
@@ -123,6 +128,8 @@ function credentialBelongsToAccount(credential: AuthCredentials, accountId: stri
  */
 export type ServerCredentialReadOptions = ServerCredentialLookupOptions & Readonly<{
     storageReadFailure?: 'absent' | 'surface';
+    /** For observers that report departures: unreadable data cannot prove absence. */
+    requireConfirmedAbsence?: true;
 }>;
 
 /**
@@ -150,6 +157,8 @@ export type HomeCredentialMutationEvent = Readonly<{
     credentials?: AuthCredentials;
     /** The credential a `credentials_set` replaced, as read under the writer's scope lock. */
     previousCredentials?: AuthCredentials | null;
+    /** Local proof that the exact previous credential was renewed by a key challenge. */
+    keyChallengeRenewal?: true;
 }>;
 
 /** The existing desktop notice carries routing facts, never credentials or keys. */
@@ -547,7 +556,7 @@ function resolveHomeCredentialMutationTarget(
 function emitHomeCredentialMutation(
     kind: HomeCredentialMutationEvent['kind'],
     serverUrl: string,
-    options: ServerCredentialLookupOptions,
+    options: HomeCredentialWriteOptions,
     credentials?: AuthCredentials,
     previousCredentials?: AuthCredentials | null,
 ): HomeCredentialMutationEvent | null {
@@ -566,6 +575,9 @@ function emitHomeCredentialMutation(
             value: previousCredentials ?? null,
             enumerable: false,
         });
+        if (options.keyChallengeRenewal && options.expectedCredentials && previousCredentials) {
+            Object.defineProperty(event, 'keyChallengeRenewal', { value: true, enumerable: false });
+        }
     }
     replayHomeCredentialMutation(event);
     return event;
@@ -730,7 +742,8 @@ async function readHomeCredentials(
     serverUrl?: string,
     options: ServerCredentialReadOptions = {},
 ): Promise<AuthCredentials | null> {
-    const { storageReadFailure, ...lookup } = options;
+    const { storageReadFailure, requireConfirmedAbsence, ...lookup } = options;
+    const readFailure = requireConfirmedAbsence ? 'surface' : storageReadFailure;
     // Browser Web Locks coordinate mutation across tabs; primary reads only
     // need the atomic storage read. Keep native and Desktop secure-store
     // migration on their existing mutation path.
@@ -738,7 +751,7 @@ async function readHomeCredentials(
         const capturedScope = resolveServerCredentialKeyScope(serverUrl, lookup);
         const storageScope = readStorageScopeFromEnv();
         const keys = await getServerScopedKeys(AUTH_KEY, serverUrl, lookup, false);
-        const primary = keys ? parseCredentialsRaw(await readCredentialRawByKey(keys.primary, storageReadFailure)) : null;
+        const primary = keys ? parseCredentialsRaw(await readCredentialRawByKey(keys.primary, readFailure)) : null;
         const currentScope = resolveServerCredentialKeyScope(serverUrl, lookup);
         if (primary && capturedScope && currentScope
             && currentScope.serverId === capturedScope.serverId
@@ -750,10 +763,12 @@ async function readHomeCredentials(
     // under the writer's authority, preserving migration ordering and currentness.
     return await withHomeMutationAuthority(undefined, async (authority) => {
         const currentKeys = await getAuthKeys(serverUrl, lookup);
-        return currentKeys ? await readCredentialsForScopedKeys(currentKeys, authority, storageReadFailure) : null;
+        if (currentKeys) return await readCredentialsForScopedKeys(currentKeys, authority, readFailure, requireConfirmedAbsence);
+        if (requireConfirmedAbsence) throw new Error('Cannot read credentials for an unresolved Home');
+        return null;
     }, JSON.stringify([
         AUTH_KEY, readStorageScopeFromEnv(), serverUrl ?? getActiveServerUrl(),
-        lookup.serverId ?? getActiveServerId(), storageReadFailure ?? 'absent',
+        lookup.serverId ?? getActiveServerId(), storageReadFailure ?? 'absent', requireConfirmedAbsence ?? false,
     ]));
 }
 
@@ -2155,6 +2170,7 @@ async function readCredentialsForScopedKeys(
     keys: ScopedStorageKeys,
     authority?: HomeMutationAuthority,
     storageReadFailure: 'absent' | 'surface' = 'absent',
+    requireConfirmedAbsence?: true,
 ): Promise<AuthCredentials | null> {
     return await serializeCredentialScopeOperations([keys.primary, ...keys.legacy], async () => {
     // Only the presence probes may surface a storage failure; the migration
@@ -2166,7 +2182,10 @@ async function readCredentialsForScopedKeys(
     const primaryParsed = parseCredentialsRaw(primaryRaw);
     if (primaryParsed) return isErased(primaryParsed) ? null : primaryParsed;
 
-    if (keys.legacy.length === 0) return null;
+    if (keys.legacy.length === 0) {
+        if (requireConfirmedAbsence && primaryRaw !== null) throw new Error('Cannot read malformed Home credentials');
+        return null;
+    }
     // One unreadable legacy scope must not hide a credential a sibling scope
     // still holds; the failure surfaces only when no probe produced one.
     const legacyProbes = await Promise.allSettled(
@@ -2201,6 +2220,9 @@ async function readCredentialsForScopedKeys(
         return legacyParsed;
     }
         if (legacyReadFailure) throw legacyReadFailure.reason;
+        if (requireConfirmedAbsence && (primaryRaw !== null || legacyRaws.some(raw => raw !== null))) {
+            throw new Error('Cannot read malformed Home credentials');
+        }
         return null;
     }, authority, true);
 }
@@ -3113,7 +3135,7 @@ function credentialsForAuthenticationRefresh(previous: AuthCredentials | null, i
  */
 async function writeHomeCredentialsForServerScope(
     serverUrl: string,
-    options: ServerCredentialLookupOptions,
+    options: HomeCredentialWriteOptions,
     credentials: AuthCredentials,
     authority?: HomeMutationAuthority,
     deferPublication?: boolean,
@@ -3217,9 +3239,13 @@ export async function getHomeCredentialsUnderMutationAuthority(
     serverUrl: string,
     options: ServerCredentialReadOptions = {},
 ): Promise<AuthCredentials | null> {
-    const { storageReadFailure, ...lookup } = options;
+    const { storageReadFailure, requireConfirmedAbsence, ...lookup } = options;
     const keys = await getAuthKeys(serverUrl, lookup);
-    return keys ? await readCredentialsForScopedKeys(keys, authority, storageReadFailure) : null;
+    if (keys) return await readCredentialsForScopedKeys(
+        keys, authority, requireConfirmedAbsence ? 'surface' : storageReadFailure, requireConfirmedAbsence,
+    );
+    if (requireConfirmedAbsence) throw new Error('Cannot read credentials for an unresolved Home');
+    return null;
 }
 
 /** Internal composition seam for profile adoption while it owns the Home lock. */
@@ -3293,6 +3319,18 @@ export async function removeHomeCredentialsUnderMutationAuthority(
         retireIrohHomeTransportDiagnostics(resolveHomeCredentialMutationTarget(serverUrl, options)?.serverId ?? '');
         if (mutation) await publishDesktopAccountCredentialMutation([mutation]);
         return true;
+    });
+}
+
+async function storeHomeCredentialsForServerUrl(
+    serverUrl: string,
+    options: HomeCredentialWriteOptions,
+    credentials: AuthCredentials,
+): Promise<boolean> {
+    return await withHomeMutationAuthority(undefined, async (authority) => {
+        const outcome = await writeHomeCredentialsForServerScope(serverUrl, options, credentials, authority);
+        if (outcome.stored) await completeHomeCredentialReplacement(serverUrl, outcome.serverId, outcome.previousToken, credentials.token);
+        return outcome.stored;
     });
 }
 
@@ -3554,11 +3592,21 @@ export const TokenStorage = {
         options: ServerCredentialLookupOptions,
         credentials: AuthCredentials,
     ): Promise<boolean> {
-        return await withHomeMutationAuthority(undefined, async (authority) => {
-            const outcome = await writeHomeCredentialsForServerScope(serverUrl, options, credentials, authority);
-            if (outcome.stored) await completeHomeCredentialReplacement(serverUrl, outcome.serverId, outcome.previousToken, credentials.token);
-            return outcome.stored;
-        });
+        return await storeHomeCredentialsForServerUrl(serverUrl, options, credentials);
+    },
+
+    /** Commit a bearer issued by a successful Home key challenge for this exact predecessor. */
+    async commitHomeKeyChallengeRenewal(
+        serverUrl: string,
+        options: Readonly<{ serverId: string; preserveHistoricalEncryption?: boolean }>,
+        previous: LegacyAuthCredentials,
+        token: string,
+    ): Promise<boolean> {
+        return await storeHomeCredentialsForServerUrl(
+            serverUrl,
+            { ...options, expectedCredentials: previous, keyChallengeRenewal: true },
+            { ...previous, token },
+        );
     },
 
     /**

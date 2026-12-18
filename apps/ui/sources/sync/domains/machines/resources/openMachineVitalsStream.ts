@@ -39,6 +39,7 @@ export async function openMachineVitalsStream(input: MachineVitalsReadInput & Re
         return { kind: 'closed', reasonCode: 'grant_missing' };
     }
     const account = captureServerCredentialAccountScopeLifetime(resolution);
+    if (!account.isCurrent()) return { kind: 'closed', reasonCode: 'grant_missing' };
     const openCredentials = readBoundServerCredentials(resolution);
     const sourceId = MACHINE_VITALS_STREAM_SOURCES[input.view];
     const [transportOutcome, featuresOutcome, sourceAdmissionOutcome] = await Promise.allSettled([

@@ -8,7 +8,7 @@ import type { DestinationRef } from '@/components/appShell/destinations/compactA
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { parseSessionPaneUrlState } from '@/components/sessions/panes/url/sessionPaneUrlState';
 import { scmComparisonSourceOf } from '@/sync/domains/scm/diffSummary/selection';
-import { runAppBootSequence, type AppBootSequence } from '@/boot/runAppBootSequence';
+import { runAppBootSequence, type AppBootSequence, type ReceivePreparedBootCredential } from '@/boot/runAppBootSequence';
 import { DESTINATION_WINDOW_PATH } from './isDesktopAuxiliaryWindowContext';
 
 const identifier = z.string().check(z.minLength(1));
@@ -84,12 +84,15 @@ export async function readDesktopAppWindowRecord(): Promise<AppWindowRecord | nu
 }
 
 /** Selects this realm's saved Home before credential resolution and the ordinary Sync boot. */
-export async function resolveDesktopAppWindowBootCredentials(platformOs: string): Promise<AuthCredentials | null> {
+export async function resolveDesktopAppWindowBootCredentials(
+    platformOs: string,
+    receivePrepared?: ReceivePreparedBootCredential,
+): Promise<AuthCredentials | null> {
     pendingBootAppWindowRecord = null;
     let record: AppWindowRecord | undefined;
     try {
         record = await readDesktopAppWindowRecord() ?? undefined;
-        const credentials = record ? await resolveBootCredentials(platformOs, { serverId: record.homeId, accountId: record.accountId }) : null;
+        const credentials = record ? await resolveBootCredentials(platformOs, { serverId: record.homeId, accountId: record.accountId }, receivePrepared) : null;
         if (credentials) {
             pendingBootAppWindowRecord = record ?? null;
             return credentials;

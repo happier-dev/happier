@@ -8,10 +8,10 @@ import {
     isLegacyAuthCredentials,
     isRotatedContentAuthCredentials,
     readAccountE2eeCustody,
-    subscribeHomeCredentialMutations,
     type AuthCredentials,
 } from '@/auth/storage/tokenStorage';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
+import { retainsObservedHomeCredential, subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import {
     areServerProfileIdentifiersEquivalent,
     getServerProfileById,
@@ -61,13 +61,19 @@ function retireOwner(owner: AccountEncryptionOwner): void {
     owner.encryption?.retireAccountMaterial();
 }
 
-subscribeHomeCredentialMutations(event => {
+subscribeHomeCredentialChange((event, { accountLeft }) => {
     for (const owner of owners.values()) {
         if (!areServerProfileIdentifiersEquivalent(owner.serverId, event.serverId)) continue;
-        if (event.kind === 'credentials_set' && event.credentials
-            && isOwnerCurrent(owner) && owner.credentialScopeKey === resolveAuthCredentialsScopeKey(event.credentials)) {
-            owner.requestCredentials = event.credentials;
-            continue;
+        const next = event.credentials;
+        if (event.kind === 'credentials_set' && next && isOwnerCurrent(owner)) {
+            if (areCredentialsEqual(owner.requestCredentials, next)) continue;
+            if (!accountLeft && retainsObservedHomeCredential(owner.requestCredentials, event)) {
+                if (event.previousCredentials && areCredentialsEqual(owner.requestCredentials, event.previousCredentials)) {
+                    owner.requestCredentials = next;
+                    owner.credentialScopeKey = resolveAuthCredentialsScopeKey(next);
+                }
+                continue;
+            }
         }
         retireOwner(owner);
     }
@@ -185,7 +191,7 @@ export async function resolveScopedAccountEncryption(params: Readonly<{
                 // the publisher's admitted value without another identity read.
                 if (event.reason === 'transport-withdrawal') return;
                 if (event.observation) {
-                    if (!matchesAccountEncryptionObservationCredentials(event.observation, owner.material)) return;
+                    if (!matchesAccountEncryptionObservationCredentials(event.observation, owner.requestCredentials)) return;
                     const identity = event.observation.peek();
                     if (identity && owner.identity) {
                         if (!sameAccountEncryptionIdentity(identity, owner.identity)) retireOwner(owner);

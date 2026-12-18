@@ -248,6 +248,8 @@ export type AddHomeOptions = Readonly<{
     accountId?: string | null;
     /** Explicit genuine encryption material for encrypted Account fixtures. Plain defaults are token-only. */
     credentials?: AuthCredentials;
+    /** False lets a cold-restore fixture seed the vault without an in-process credential event. */
+    persistCredentials?: boolean;
     /** Seeds the canonical hosted Voice feature decision for that Home. */
     hostedVoiceEnabled?: boolean;
     /** Seeds the canonical `teams` feature decision for that Home. */
@@ -603,15 +605,17 @@ export function createHomeGovernanceHarness(): HomeGovernanceHarness {
                 record.answers.set(AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, { body: ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }) });
             }
 
-            if (record.token) {
-                const write = await TokenStorage.setCredentialsForServerUrlWithRollback(
-                    storedServerUrl, { serverId }, options.credentials ?? { token: record.token },
-                );
-                if (!write) throw new Error(`The credential store refused Home ${serverId}`);
-                credentialWrites.push(write);
-            } else if (options.accountId === null) {
-                const removed = await TokenStorage.removeCredentialsForServerUrl(storedServerUrl, { serverId });
-                if (!removed) throw new Error(`The credential store refused sign-out for Home ${serverId}`);
+            if (options.persistCredentials !== false) {
+                if (record.token) {
+                    const write = await TokenStorage.setCredentialsForServerUrlWithRollback(
+                        storedServerUrl, { serverId }, options.credentials ?? { token: record.token },
+                    );
+                    if (!write) throw new Error(`The credential store refused Home ${serverId}`);
+                    credentialWrites.push(write);
+                } else if (options.accountId === null) {
+                    const removed = await TokenStorage.removeCredentialsForServerUrl(storedServerUrl, { serverId });
+                    if (!removed) throw new Error(`The credential store refused sign-out for Home ${serverId}`);
+                }
             }
 
             if (options.active !== false) await setActiveServerId(serverId, { scope: 'device' });

@@ -22,10 +22,11 @@ const nativeStorage = vi.hoisted(() => ({
     values: new Map<string, string>(),
     beforeRead: undefined as ((key: string) => Promise<void>) | undefined,
     beforeDelete: undefined as ((key: string) => void) | undefined,
+    beforeWrite: undefined as ((key: string) => Promise<void>) | undefined,
 }));
 const nativeStorageBoundary = {
     getItemAsync: async (key: string) => { await nativeStorage.beforeRead?.(key); return nativeStorage.values.get(key) ?? null; },
-    setItemAsync: async (key: string, value: string) => { nativeStorage.values.set(key, value); },
+    setItemAsync: async (key: string, value: string) => { await nativeStorage.beforeWrite?.(key); nativeStorage.values.set(key, value); },
     deleteItemAsync: async (key: string) => { nativeStorage.beforeDelete?.(key); nativeStorage.values.delete(key); },
 };
 installTokenStorageWebPlatformMocks({ secureStore: () => nativeStorageBoundary });
@@ -54,6 +55,7 @@ describe('AuthContext with the production connection manager', () => {
         resetRuntimeFetch();
         nativeStorage.beforeRead = undefined;
         nativeStorage.beforeDelete = undefined;
+        nativeStorage.beforeWrite = undefined;
         nativeStorage.values.clear();
         restorePlatform?.();
         restorePlatform = undefined;
@@ -61,6 +63,53 @@ describe('AuthContext with the production connection manager', () => {
         restoreLocks?.();
         restoreStorage?.();
         vi.unstubAllGlobals();
+    });
+
+    it('keeps Auth signed out when the newly persisted login is withdrawn before presentation', async () => {
+        restoreStorage = installLocalStorageMock().restore;
+        restoreLocks = installWebLockManagerMock().restore;
+        vi.stubGlobal('window', { location: { origin: 'https://origin.example.test' } });
+        vi.stubGlobal('document', {});
+        const { Platform } = await import('react-native');
+        const previous = Object.getOwnPropertyDescriptor(Platform, 'OS');
+        Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
+        restorePlatform = () => { if (previous) Object.defineProperty(Platform, 'OS', previous); };
+
+        const profiles = await import('@/sync/domains/server/serverProfiles');
+        const home = await profiles.upsertServerProfile({ serverUrl: 'https://withdrawn-login.example.test' });
+        await profiles.setActiveServerId(home.id);
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const { AuthProvider, getCurrentAuth } = await import('./AuthContext');
+        const screen = await renderScreen(React.createElement(AuthProvider, {
+            initialCredentials: null, children: React.createElement(React.Fragment, null),
+        }));
+        const entered = createDeferred<void>();
+        const release = createDeferred<void>();
+        const credentials = { token: 'e30.eyJzdWIiOiJ3aXRoZHJhd24tbG9naW4ifQ.login' };
+        nativeStorage.beforeWrite = async key => {
+            if (!key.includes('auth_auto_redirect_suppressed_until')) return;
+            entered.resolve();
+            await release.promise;
+        };
+        let login: ReturnType<NonNullable<ReturnType<typeof getCurrentAuth>>['loginWithCredentials']> | undefined;
+        try {
+            await act(async () => {
+                login = getCurrentAuth()!.loginWithCredentials(credentials);
+                await Promise.race([
+                    entered.promise,
+                    login.then(() => { throw new Error('Login completed before the native preference write'); }),
+                ]);
+                expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id })).toEqual(credentials);
+                expect(await TokenStorage.removeCredentialsForServerUrl(home.serverUrl, { serverId: home.id })).toBe(true);
+                release.resolve();
+                await expect(login).resolves.toEqual({ kind: 'completed' });
+            });
+            expect(getCurrentAuth()).toMatchObject({ isAuthenticated: false, credentials: null });
+        } finally {
+            release.resolve();
+            await login?.catch(() => undefined);
+            await screen.unmount();
+        }
     });
 
     it('completes Plain login and applies its transport while Account bootstrap is pending', async () => {

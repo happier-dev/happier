@@ -38,6 +38,7 @@ export type {
 type RegisteredSyncRuntime = SyncRuntime & Readonly<{
     // The demo runtime serves its own fixtures rather than live Account content.
     retainArtifactBodies?: (ids: readonly string[], lifetime: ServerAccountScopeLifetime) => (() => void) | undefined;
+    retireRefusedHomeRequests?: () => void;
 }>;
 
 type RuntimeWaiter = Readonly<{
@@ -133,6 +134,11 @@ export async function syncRestore(...args: Parameters<SyncRuntime['syncRestore']
 
 export async function syncSwitchServer(...args: Parameters<SyncRuntime['syncSwitchServer']>): Promise<Awaited<ReturnType<SyncRuntime['syncSwitchServer']>>> {
     return (await resolveAsyncRuntime()).syncSwitchServer(...args);
+}
+
+/** A refused address no longer admits HTTP waiting on the old readiness route. */
+export function retireRefusedHomeRequests(): void {
+    runtime?.retireRefusedHomeRequests?.();
 }
 
 export function retainArtifactBodies(ids: readonly string[], lifetime: ServerAccountScopeLifetime): (() => void) | undefined {

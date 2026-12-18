@@ -219,14 +219,14 @@ function loadTauriEventModule(): Promise<typeof import('@tauri-apps/api/event')>
     return tauriEventModulePromise;
 }
 
-export async function invokeDesktopHost<T>(command: string, args?: DesktopHostInvokeArgs): Promise<T> {
+export async function invokeDesktopHost<T>(command: string, args?: DesktopHostInvokeArgs | (() => DesktopHostInvokeArgs)): Promise<T> {
     const invoke = readHostInvoke();
     if (invoke !== undefined) {
-        return invoke(command, args) as T;
+        return invoke(command, typeof args === 'function' ? args() : args) as T;
     }
 
     const mod = await loadTauriCoreModule();
-    return mod.invoke<T>(command, args);
+    return mod.invoke<T>(command, typeof args === 'function' ? args() : args);
 }
 
 type MultiplexedHostEventChannel = {

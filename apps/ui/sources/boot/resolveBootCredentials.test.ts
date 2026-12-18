@@ -13,12 +13,14 @@ import {
     listServerProfiles,
     resetServerProfilesRuntimeForTests,
     resolveServerProfileScopeId,
+    setActiveServerId,
     setServerProfileIdentityForUrl,
     upsertServerProfile,
 } from '@/sync/domains/server/serverProfiles';
 import type { HappierWebRuntimeConfig } from '@/sync/runtime/webRuntimeConfig';
 import { scopedStorageId } from '@/utils/system/storageScope';
 import { encodeBase64 } from '@/encryption/base64';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { TERMINAL_CONNECT_WEB_BOOTSTRAP_STORAGE_KEY } from '@/utils/path/terminalConnectWebBootstrap';
 import { resolveBootCredentials } from './resolveBootCredentials';
 import { buildSessionDetailsHref, serializeSessionPaneUrlState } from '@/components/sessions/panes/url/sessionPaneUrlState';
@@ -355,6 +357,35 @@ describe('resolveBootCredentials', () => {
         expect(getActiveServerSnapshot().serverId).toBe(selectedBefore.serverId);
     });
 
+    it('keeps the addressed cold Home when focus changes during the vault read', async () => {
+        const original = { token: 'original-boot-token' };
+        const target = await retainHome('https://boot-original.example.test', original);
+        const successor = await saveHomeCredentials('https://boot-successor.example.test', { token: 'successor-boot-token' });
+        const read = runtime.storage.getItemMock.getMockImplementation()!;
+        let movedFocus: Promise<void> | undefined;
+        runtime.storage.getItemMock.mockImplementation(key => {
+            const value = read(key);
+            if (!movedFocus && key.startsWith('auth_credentials') && value?.includes(original.token)) {
+                // A tab focus update needs no vault mutation. Change it while the
+                // real TokenStorage owner is reading the original credential.
+                movedFocus = setActiveServerId(successor.id, { scope: 'tab' });
+            }
+            return value;
+        });
+
+        try {
+            const boot = await resolveBootCredentials('web');
+            expect(movedFocus).toBeDefined();
+            await movedFocus;
+            expect(getActiveServerSnapshot().serverId).toBe(successor.id);
+            expect(boot).toBeNull();
+        } finally {
+            runtime.storage.getItemMock.mockImplementation(read);
+        }
+        await expectStoredCredentials(target.serverUrl, original);
+        await expect(resolveBootCredentials('web')).resolves.toEqual({ token: 'successor-boot-token' });
+    });
+
     it('does not adopt the exact first-key bearer rejected before reload', async () => {
         const target = await retainHome('https://retained.example.test', { token: 'rejected-token' });
         const pending = await markFirstKeyCustody(target);
@@ -386,6 +417,52 @@ describe('resolveBootCredentials', () => {
         expect(runtime.invoke).toHaveBeenCalledWith('desktop_read_stack_boot_credentials', undefined);
         expect([...runtime.storage.store.values()].join('')).not.toContain(stackCredentials.token);
         expect([...runtime.secureValues.values()].join('')).toContain(stackCredentials.token);
+    });
+
+    it.each([
+        { keyFile: 'obsolete', writer: 'local', contents: stackCredentials },
+        { keyFile: 'missing', writer: 'local', contents: null },
+        { keyFile: 'missing', writer: 'another window', contents: null },
+    ])('preserves the $writer sign-in committed while the desktop fallback reads a $keyFile access.key', async ({ keyFile, writer, contents }) => {
+        stubWebRuntime('http://localhost:8081/');
+        enableStackDesktop(contents);
+        const entered = createDeferred<void>();
+        const release = createDeferred<void>();
+        const invoke = runtime.invoke.getMockImplementation()!;
+        let primaryCredentialKey: string | undefined;
+        runtime.invoke.mockImplementation(async (command, args) => {
+            const key = args?.key;
+            if (command === 'desktop_secure_storage_read' && typeof key === 'string' && key.startsWith('auth_credentials')) {
+                primaryCredentialKey ??= key;
+            }
+            if (command === 'desktop_read_stack_boot_credentials') {
+                entered.resolve();
+                await release.promise;
+            }
+            return await invoke(command, args);
+        });
+        const boot = resolveBootCredentials('web');
+        try {
+            await Promise.race([
+                entered.promise,
+                boot.then(() => { throw new Error('Boot completed without reading the native access key'); }),
+            ]);
+            const successor = { token: `desktop-successor-${keyFile}-${writer.replace(' ', '-')}` };
+            const { serverId, serverUrl } = getActiveServerSnapshot();
+            if (writer === 'local') {
+                expect(await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId }, successor)).toBe(true);
+            } else {
+                // Commit to the shared keychain before this realm hears the other window's notice.
+                if (!primaryCredentialKey) throw new Error('Boot did not read the addressed vault');
+                await invoke('desktop_secure_storage_write', { key: primaryCredentialKey, value: JSON.stringify(successor) });
+            }
+            release.resolve();
+            await expect(boot).resolves.toEqual(successor);
+            await expectStoredCredentials(serverUrl, successor);
+        } finally {
+            release.resolve();
+            await boot.catch(() => undefined);
+        }
     });
 
     it('persists token-only stack desktop boot credentials without fabricating account encryption material', async () => {
@@ -586,6 +663,20 @@ describe('resolveBootCredentials', () => {
         const { resolveDesktopAppWindowBootCredentials } = await import('@/desktop/window/appWindowBoot');
         await expect(resolveDesktopAppWindowBootCredentials('web')).resolves.toBeNull();
         expect(runtime.invoke).toHaveBeenCalledWith('desktop_app_window_ready', { failure: 'metadata_unavailable' });
+    });
+
+    it('does not reimport desktop access.key after observed sign-out', async () => {
+        stubWebRuntime('http://localhost:8081/');
+        enableStackDesktop();
+        const original = { token: 'desktop-signed-out-token' };
+        await saveHomeCredentials(stackUrl, original);
+        expect(await resolveBootCredentials('web')).toEqual(original);
+        const { serverId, serverUrl } = getActiveServerSnapshot();
+        expect(await TokenStorage.removeCredentialsForServerUrl(serverUrl, { serverId })).toBe(true);
+
+        await expect(resolveBootCredentials('web')).resolves.toBeNull();
+        expect(runtime.invoke).not.toHaveBeenCalledWith('desktop_read_stack_boot_credentials', undefined);
+        await expectStoredCredentials(serverUrl, null);
     });
 
     it('settles the hidden destination when authoritative draft storage fails before its route can mount', async () => {

@@ -15,9 +15,8 @@ import {
     resolveUniqueServerProfileByUrl,
 } from '@/sync/domains/server/serverProfiles';
 import { createServerUrlComparableKey } from '@/sync/domains/server/url/serverUrlCanonical';
-import { retireAppliedActiveServerCredentialAuthorityIfLoaded } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { subscribeAuthCredentialsInvalidation } from '@/sync/runtime/orchestration/authCredentialsInvalidation';
-import { subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { captureHomeCredentialReadSuccessor, subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import type {
     AccountEncryptionFirstKeyCredentialPersistenceOptions,
@@ -181,7 +180,7 @@ export function AuthProvider({ children, initialCredentials }: { children: React
         const { switchConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
         const nextCredentials = await switchConnectionToActiveServer();
         if (nextCredentials) {
-            // A released 0.2 bearer is upgraded once; its stored write re-enters this refresh.
+            // Upgrade a released 0.2 bearer once. The stored successor arrives through the Home credential event.
             const active = getActiveServerSnapshot();
             const homeCarrier = getActiveServerHomeCarrier();
             fireAndForget(
@@ -267,6 +266,7 @@ export function AuthProvider({ children, initialCredentials }: { children: React
         if (!effectiveCredentials || effectiveCredentials.token !== newCredentials.token) {
             throw new Error('Stored credential changed during authentication');
         }
+        const readSuccessor = target.serverId ? captureHomeCredentialReadSuccessor(target.serverId) : () => undefined;
         if (retirePendingArchives && archiveServerId) {
             const { getStorage } = await import('@/sync/domains/state/storageStore');
             getStorage().getState().clearSessionArchiveOperations(archiveServerId);
@@ -290,12 +290,15 @@ export function AuthProvider({ children, initialCredentials }: { children: React
         }
         const { resolveCredentialsForActiveServer, switchConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
         const publishedCredentials = !('secret' in effectiveCredentials) && !effectiveCredentials.refreshCredential
-            ? await resolveCredentialsForActiveServer(getActiveServerSnapshot()) ?? effectiveCredentials
+            ? await resolveCredentialsForActiveServer(getActiveServerSnapshot())
             : effectiveCredentials;
-        if (!isSameServerTarget(target, getActiveServerSnapshot())) {
+        const successor = readSuccessor();
+        const currentCredentials = successor ? successor.credentials : publishedCredentials;
+        if (!publishedCredentials || !currentCredentials || successor?.accountLeft
+            || !isSameServerTarget(target, getActiveServerSnapshot())) {
             return { kind: 'completed' };
         }
-        setCredentials(publishedCredentials);
+        setCredentials(currentCredentials);
         setIsAuthenticated(true);
         isLoginSyncInFlightRef.current = true;
         loginSyncServerKeyRef.current = resolveActiveServerKey(getActiveServerSnapshot());
@@ -611,15 +614,15 @@ export function AuthProvider({ children, initialCredentials }: { children: React
     }, [value]);
 
     useEffect(() => {
-        return subscribeHomeCredentialChange(event => {
-            const changed = retireAppliedActiveServerCredentialAuthorityIfLoaded(event);
+        return subscribeHomeCredentialChange((event, { accountLeft, appliedAuthorityRetired }) => {
             if (!areServerProfileIdentifiersEquivalent(event.serverId, getActiveServerSnapshot().serverId)) return;
-            if (changed) {
+            if (appliedAuthorityRetired) {
                 fireAndForget(refreshFromActiveServer(), { tag: 'AuthContext.homeCredentialsChanged.refreshFromActiveServer' });
-            } else if (event.credentials) {
-                const renewed = event.credentials;
-                setCredentials(previous => previous
-                    && resolveAuthCredentialsScopeKey(previous) === resolveAuthCredentialsScopeKey(renewed)
+                return;
+            }
+            const { credentials: renewed, previousCredentials: predecessor } = event;
+            if (!accountLeft && renewed && predecessor) {
+                setCredentials(previous => areCredentialsEqual(previous, predecessor)
                     && !areCredentialsEqual(previous, renewed) ? renewed : previous);
             }
         });

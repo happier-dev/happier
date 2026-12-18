@@ -48,8 +48,11 @@ const { parseToken, parseTokenPayload } =
 const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
 const { disconnectActiveServerConnection, restoreConnectionToActiveServer, switchConnectionToActiveServer } =
   await import('@/sync/runtime/orchestration/connectionManager');
+const { refreshStoredCredentialsForServer } = await import('@/auth/storage/refreshStoredCredentials');
 const { exchangeLegacyHomeCredentialOnce } =
   await import('./legacyHomeCredentialExchange');
+const { captureLazyActionAccountContext } =
+  await import('@/sync/ops/actions/actionAccountContext');
 
 type StoredCredentials = Awaited<
   ReturnType<typeof TokenStorage.getCredentialsForServerUrl>
@@ -73,7 +76,7 @@ let releasedTokenGenerator: Awaited<
 const requests: Array<{ path: string; status: number }> = [];
 /** Lets a case act at the exact network boundary (refuse, fail, or race a request). */
 let intercept:
-  | ((path: string) => Promise<Response | null> | Response | null)
+  | ((path: string, url: URL, init: RequestInit | undefined) => Promise<Response | null> | Response | null)
   | null = null;
 
 beforeAll(async () => {
@@ -113,7 +116,7 @@ beforeEach(() => {
       requests.push({ path: `${url.origin}${url.pathname}`, status: 503 });
       return Response.json({ error: 'unavailable' }, { status: 503 });
     }
-    const intercepted = await intercept?.(url.pathname);
+    const intercepted = await intercept?.(url.pathname, url, init);
     if (intercepted) {
       requests.push({ path: url.pathname, status: intercepted.status });
       return intercepted;
@@ -163,11 +166,9 @@ async function focusHome(identity = homeIdentity, url = homeUrl) {
   return home;
 }
 
-/** An Account provisioned by a real sign-in, then holding the bearer its 0.2 app stored. */
-async function seedReleasedAccount(
-  homeId: string,
-  secret = nacl.randomBytes(32),
-) {
+/** A real sign-in with a stored bearer signed without a provenance marker. */
+async function seedReleasedAccount(homeId: string) {
+  const secret = nacl.randomBytes(32);
   const current = await authGetTokenAtEndpoint({
     endpointUrl: homeUrl,
     serverId: homeId,
@@ -253,6 +254,8 @@ async function admitStoredCredential(options: Readonly<{ mayRefuse?: true }> = {
   const applied = switchConnectionToActiveServer();
   if (options.mayRefuse) await applied.catch(() => null);
   else await applied;
+  // Admission leaves pre-marker credentials to the once-only exchange.
+  expect(authPaths()).toEqual([]);
   requests.length = 0;
 }
 
@@ -260,6 +263,37 @@ const authPaths = () =>
   requests.filter(
     (row) => row.path === '/v1/auth/challenge' || row.path === '/v1/auth',
   );
+
+// This fixture creates an Account without enrolling a post-quantum verifier.
+const classicalExchange = [
+  { path: '/v1/auth/challenge', status: 200 },
+  { path: '/v1/auth', status: 401 },
+  { path: '/v1/auth/challenge', status: 200 },
+  { path: '/v1/auth', status: 200 },
+];
+
+it('renews an unenrolled Account without replacing its sign-in', async () => {
+  const home = await focusHome();
+  const secret = new Uint8Array(32).fill(44);
+  const target = { serverId: home.id, serverIdentityId: homeIdentity };
+  const current = await authGetTokenAtEndpoint({
+    ...target, endpointUrl: homeUrl, secret, requireKeyChallengeV2: true,
+  });
+  const credentials = { token: current.token, secret: encodeBase64(secret, 'base64url') };
+  expect(await TokenStorage.setCredentialsForServerUrl(homeUrl, { serverId: home.id }, credentials)).toBe(true);
+  requests.length = 0;
+  const renewed = await refreshStoredCredentialsForServer({ ...target, serverUrl: homeUrl, credentials, force: true });
+  expect(authPaths()).toEqual(classicalExchange);
+  if (!renewed) throw new Error('Expected the same sign-in to renew');
+  const sid = parseTokenPayload(current.token).sid;
+  expect(typeof sid).toBe('string');
+  expect(parseTokenPayload(renewed.token).sid === sid).toBe(true);
+  expect(renewed.token !== current.token).toBe(true);
+  const reopened = await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: home.id });
+  if (!reopened) throw new Error('Expected the renewed sign-in in storage');
+  expect(reopened.token === renewed.token).toBe(true);
+  expect(await ordinaryHomeStatus(home.id, reopened)).toBe(200);
+}, integrationTimeout);
 
 describe('one-time exchange of a released 0.2 Home credential (real Home routes)', () => {
   it(
@@ -287,10 +321,7 @@ describe('one-time exchange of a released 0.2 Home credential (real Home routes)
           released.credentials,
         ),
       ).toBe(true);
-      expect(authPaths()).toEqual([
-        { path: '/v1/auth/challenge', status: 200 },
-        { path: '/v1/auth', status: 200 },
-      ]);
+      expect(authPaths()).toEqual(classicalExchange);
 
       const stored = await TokenStorage.getCredentialsForServerUrl(homeUrl, {
         serverId: home.id,
@@ -320,14 +351,14 @@ describe('one-time exchange of a released 0.2 Home credential (real Home routes)
       expect(AccountSignInsListOutputSchema.parse(await list.json()).signIns.filter(signIn => signIn.current))
         .toEqual([expect.objectContaining({ method: 'upgraded', kind: 'account' })]);
 
-      // The attempt is remembered; the exchanged credential is not legacy.
+      // The applied authority has moved to the successor. Neither credential can exchange again.
       requests.length = 0;
       expect(
         await exchangeLegacyHomeCredentialOnce(
           { serverUrl: homeUrl, serverId: home.id },
           released.credentials,
         ),
-      ).toBe(true);
+      ).toBe(false);
       expect(
         await exchangeLegacyHomeCredentialOnce(
           { serverUrl: homeUrl, serverId: home.id },
@@ -566,6 +597,24 @@ describe('one-time exchange of a released 0.2 Home credential (real Home routes)
     integrationTimeout,
   );
 
+  it(
+    'does not renew a revoked released credential when an ordinary Home read returns 401',
+    async () => {
+      const home = await focusHome();
+      const released = await seedReleasedAccount(home.id);
+      await homeDb.account.update({ where: { id: released.accountId }, data: { tokenEpoch: { increment: 1 } } });
+      const request = createServerFetchAtEndpoint({
+        endpointUrl: homeUrl, serverId: home.id, credentials: released.credentials, recoverStoredCredentials: true,
+      });
+      const response = await request('/v1/account/encryption', { method: 'GET' }, { retry: 'none' });
+      expect(response.status).toBe(401);
+      expect(authPaths()).toEqual([]);
+      const stored = await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: home.id });
+      expect(stored === null || stored.token === released.credentials.token).toBe(true);
+    },
+    integrationTimeout,
+  );
+
   it.each(['revoked', 'unverified'] as const)(
     'never exchanges a %s 0.2 bearer the connection owner has not admitted',
     async (state) => {
@@ -619,6 +668,106 @@ describe('one-time exchange of a released 0.2 Home credential (real Home routes)
   );
 
   it(
+    'keeps the previous credential when a compatibility storage read fails at exchange commit',
+    async () => {
+      const home = await focusHome();
+      const released = await seedReleasedAccount(home.id);
+      await admitStoredCredential();
+      const deviceStorage = storage;
+      if (!deviceStorage) throw new Error('Missing device storage fixture');
+      const primary = [...deviceStorage.store].find(([key, value]) =>
+        key.startsWith('auth_credentials') && value.includes(released.credentials.token))?.[0];
+      expect(typeof primary).toBe('string');
+      let failedRead = false;
+      intercept = (path) => {
+        if (path === '/v1/auth') {
+          deviceStorage.getItemMock.mockImplementation(key => {
+            if (key.startsWith('auth_credentials') && key !== primary) {
+              failedRead = true;
+              throw new Error('Lost compatibility storage access during the commit');
+            }
+            return deviceStorage.store.get(key) ?? null;
+          });
+        }
+        return null;
+      };
+      try {
+        const exchanged = await exchangeLegacyHomeCredentialOnce({ serverUrl: homeUrl, serverId: home.id },
+          released.credentials);
+        expect(failedRead).toBe(true);
+        expect.soft(exchanged).toBe(false);
+        expect(authPaths()).toEqual(classicalExchange);
+      } finally {
+        deviceStorage.getItemMock.mockImplementation(key => deviceStorage.store.get(key) ?? null);
+      }
+      const stored = await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: home.id });
+      expect(stored?.token === released.credentials.token).toBe(true);
+    },
+    integrationTimeout,
+  );
+
+  it.each([
+    { mode: 'e2ee', redeemStatus: 200 },
+    { mode: 'plain', redeemStatus: 401 },
+  ] as const)(
+    'preserves a live $mode Action through the focused pre-marker key exchange',
+    async ({ mode, redeemStatus }) => {
+      const home = await focusHome();
+      const released = await seedReleasedAccount(home.id);
+      let credentials = released.credentials;
+      if (mode === 'plain') {
+        // This device kept the historical key when the Home Account changed mode.
+        await homeDb.account.update({ where: { id: released.accountId }, data: { encryptionMode: mode } });
+        const historical = { ...credentials, custody: 'historical' as const };
+        expect(await TokenStorage.setCredentialsForServerUrl(homeUrl,
+          { serverId: home.id, expectedCredentials: credentials }, historical)).toBe(true);
+        credentials = historical;
+      }
+      const action = await captureLazyActionAccountContext(home.id);
+      try {
+        expect(await action.resolveAccountMode()).toBe(mode);
+        screen = await renderScreen(<AuthProvider initialCredentials={credentials}><></></AuthProvider>);
+        const expectedExchange = [...classicalExchange.slice(0, -1), { path: '/v1/auth', status: redeemStatus }];
+        await vi.waitFor(() => expect(authPaths()).toEqual(expectedExchange), { timeout: integrationTimeout });
+        await vi.waitFor(() => {
+          const live = getCurrentAuth()?.credentials;
+          expect(Boolean(live && live.token !== credentials.token)).toBe(mode === 'e2ee');
+          expect(live && readLegacy(live.token)?.legacy).toBe(mode === 'plain');
+        }, { timeout: integrationTimeout });
+        const stored = await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: home.id });
+        expect(stored !== null).toBe(true);
+        expect(Boolean(stored && stored.token !== credentials.token)).toBe(mode === 'e2ee');
+        expect.soft(action.accountLifetime.isCurrent()).toBe(true);
+        const issued: string[] = [];
+        const unrelated = 'Bearer unrelated-explicit-proof';
+        intercept = (_path, url, init) => {
+          if (url.searchParams.get('action-continuation') === '1') {
+            const authorization = new Headers(init?.headers).get('authorization');
+            issued.push(authorization === `Bearer ${credentials.token}` ? 'original'
+              : stored && authorization === `Bearer ${stored.token}` ? 'successor'
+                : authorization === unrelated ? 'unrelated' : 'unexpected');
+            if (authorization === unrelated) return Response.json({ error: 'invalid_token' }, { status: 401 });
+          }
+          return null;
+        };
+        const path = '/v1/account/encryption?action-continuation=1';
+        const inherited = { headers: { Authorization: `Bearer ${credentials.token}` } };
+        const options = { includeAuth: false, retry: 'none' } as const;
+        await expect.soft(action.request(path, undefined, { retry: 'none' })).resolves.toMatchObject({ status: 200 });
+        await expect.soft(action.request(path, inherited, options)).resolves.toMatchObject({ status: 200 });
+        await expect.soft(action.requestHomeAction(path, inherited, options, async response => response.status)).resolves.toBe(200);
+        await expect.soft(action.request(path, { headers: { Authorization: unrelated } }, options)).resolves.toMatchObject({ status: 401 });
+        const current = mode === 'e2ee' ? 'successor' : 'original';
+        expect(issued).toEqual([current, current, 'original', 'unrelated']);
+        expect(authPaths()).toEqual(expectedExchange);
+      } finally {
+        action.dispose();
+      }
+    },
+    integrationTimeout,
+  );
+
+  it(
     'upgrades the live runtime once and restores a current credential without minting or creating rows or feed items',
     async () => {
       const home = await focusHome();
@@ -638,10 +787,7 @@ describe('one-time exchange of a released 0.2 Home credential (real Home routes)
         },
         { timeout: integrationTimeout },
       );
-      expect(authPaths()).toEqual([
-        { path: '/v1/auth/challenge', status: 200 },
-        { path: '/v1/auth', status: 200 },
-      ]);
+      expect(authPaths()).toEqual(classicalExchange);
       const exchanged = await TokenStorage.getCredentialsForServerUrl(homeUrl, {
         serverId: home.id,
       });

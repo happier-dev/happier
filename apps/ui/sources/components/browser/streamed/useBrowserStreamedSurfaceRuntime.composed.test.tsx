@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { act } from 'react-test-renderer';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { flushHookEffects, invokeTestInstanceHandler, renderHook, renderScreen, waitForTestEvent } from '@/dev/testkit';
+import { createDeferred, flushHookEffects, invokeTestInstanceHandler, renderHook, renderScreen, waitForTestEvent } from '@/dev/testkit';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { installLocalStorageMock, installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { buildBrowserAdapterCapabilities } from '@/sync/domains/browser/adapters/capabilities';
@@ -26,6 +26,8 @@ import { createManagedChromiumBrowserAnnotationCaptureProvider } from '@/sync/do
 import { useBrowserAnnotationController } from '@/components/browser/annotation/useBrowserAnnotationController';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { ACCOUNT_TOKEN_FOR_TESTS_EXPIRES_AT_SECONDS, createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
+import { ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1, AccountRefreshCredentialRequestV1Schema } from '@happier-dev/protocol/auth/refreshCredential';
 import { DirectRouteGrantScopeV1Schema } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantScopesV1';
 import { DIRECT_ROUTE_GRANT_TTL_MS } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantCachePolicyV1';
 import { DaemonMachineLiveStreamRelayStartRequestV1Schema } from '@happier-dev/protocol/machines/peer/mediation/stream/relayStartRpcV1';
@@ -93,6 +95,7 @@ const boundary = vi.hoisted(() => ({
     captureResult: null as unknown,
     diagnosticsSnapshot: null as unknown,
     actionDispatch: null as ((actionId: string, input: unknown) => Promise<unknown>) | null,
+    renewal: null as { predecessorRefresh: string; token: string; refreshCredential: string } | null,
     discoveryError: null as string | null,
     discoveryRefusal: null as unknown,
     /** Holds daemon discovery open until released, to observe the wait before it answers. */
@@ -214,7 +217,14 @@ function daemonView(captureSource?: Record<string, unknown>, viewState = view) {
 }
 
 describe('useBrowserStreamedSurfaceRuntime', () => {
-    it.each([[undefined, false, false], ['saved-profile', false, false], ['saved-profile', true, false], [deriveSessionBrowserProfileId(view.browserSessionId), false, false], [undefined, false, true]] as const)('reads a real restarted daemon page as closed, retaining its open command for recovery (%s, window=%s, new view=%s)', async (profileId, asWindow, openNewView) => {
+    it.each([
+        [undefined, false, false, false],
+        ['saved-profile', false, false, false],
+        ['saved-profile', true, false, false],
+        [deriveSessionBrowserProfileId(view.browserSessionId), false, false, false],
+        [undefined, false, true, false],
+        ['saved-profile', false, false, true],
+    ] as const)('reads a real restarted daemon page as closed, retaining its open command for recovery (%s, window=%s, new view=%s, renewal=%s)', async (profileId, asWindow, openNewView, renewWhileReopening) => {
         const root = await mkdtemp(join(tmpdir(), 'browser-restart-'));
         const makeStore = () => createBrowserProfileStore({ storageRootDirectory: root,
             partitionOwner: createBrowserStoragePartitionOwner({ storageRootDirectory: root }) });
@@ -255,6 +265,8 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
         if (!original.ok) throw new Error(original.errorCode);
         let restarted: Awaited<ReturnType<typeof makeDaemon>> | undefined;
         let hook: { unmount(): Promise<void> } | undefined;
+        const releaseOpen = createDeferred<void>();
+        let openIssued = false;
         try {
             if (asWindow) expect(await original.localWindow?.showAsWindow(command)).toMatchObject({ ok: true });
             else expect(await original.adapter.dispatchCommand(command)).toMatchObject({ status: 'dispatched' });
@@ -280,6 +292,9 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
             finally { await empty.unmount(); }
             boundary.views = status.views;
             boundary.watchViews = async ({ payload, signal }) => {
+                // Older daemons support listing but omit push. Reopen's acknowledgement must
+                // trigger discovery after the retained Account reader has rebound.
+                if (renewWhileReopening) return { errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND, error: 'Unknown method' };
                 const request = payload as { browserSessionId: string; knownViewIds: string[] };
                 await broker.watchViews({ ...request, signal });
                 return { protocolVersion: 1, views: routes.listViews(view.browserSessionId) };
@@ -296,15 +311,26 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
             expect(retainedState.viewsById[view.viewId]).toBeUndefined();
             const activeDaemon = restarted;
             boundary.actionDispatch = async (actionId, input) => {
+                if (renewWhileReopening) {
+                    openIssued = true;
+                    await releaseOpen.promise;
+                }
                 const result = await execute({ actionId: RuntimeActionIdV1Schema.parse(actionId), input,
                     context: { defaultSessionId: view.browserSessionId, surface: 'ui', authority: 'present_user' } });
                 boundary.views = routes.listViews(view.browserSessionId);
                 return result;
             };
-            const actionHome = await network.addHome(home.serverUrl, home.accountId, { serverIdentityId: 'srv_browser_stream' });
+            const signInId = 'browser-reopen';
+            const originalCredentials = { token: createAccountTokenForTests(home.accountId, { currentAccount: true, signInId }),
+                refreshCredential: 'browser-reopen-refresh' };
+            const successor = { token: createAccountTokenForTests(home.accountId, { currentAccount: true, signInId,
+                expiresAtSeconds: ACCOUNT_TOKEN_FOR_TESTS_EXPIRES_AT_SECONDS + 60 }), refreshCredential: 'browser-reopen-next-refresh' };
+            const actionHome = await network.addHome(home.serverUrl, home.accountId, {
+                serverIdentityId: 'srv_browser_stream', ...(renewWhileReopening ? { credentials: originalCredentials } : {}),
+            });
             const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
             await restoreServerAccountForTest({ serverUrl: home.serverUrl, serverIdentityId: 'srv_browser_stream',
-                credentials: { token: actionHome.token }, request: network.request });
+                credentials: renewWhileReopening ? originalCredentials : { token: actionHome.token }, request: network.request });
             const { BrowserLaunchpad, resolveAgentBrowserPrerequisite } = await import('../launchpad/BrowserLaunchpad');
             const recovery = rendered.getCurrent();
             const screen = await renderScreen(<BrowserLaunchpad rows={[]} platform="web"
@@ -312,7 +338,52 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
             try {
                 const card = screen.findByType(SurfaceStateCard);
                 expect(card.props.action).toBeDefined();
-                await act(async () => {
+                if (renewWhileReopening) {
+                    const { subscribeHomeCredentialMutations } = await import('@/auth/storage/tokenStorage');
+                    const { refreshStoredCredentialsForServer } = await import('@/auth/storage/refreshStoredCredentials');
+                    const { retryServerCredentialAccountScope } = await import('@/sync/domains/scope/serverCredentialAccountScope');
+                    const { normalizeCredentialScopeServerId } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
+                    const scopeId = normalizeCredentialScopeServerId(actionHome.id);
+                    const credentialKey = [...webStorage.store.entries()]
+                        .find(([, value]) => value.includes(originalCredentials.token))?.[0];
+                    if (!credentialKey) throw new Error('The saved Browser sign-in is missing');
+                    let unavailable = false;
+                    const unsubscribe = subscribeHomeCredentialMutations(event => {
+                        if (event.kind === 'credentials_set' && event.credentials?.token === successor.token) unavailable = true;
+                    });
+                    webStorage.getItemMock.mockImplementation(key => {
+                        if (unavailable && key === credentialKey) throw new Error('Browser credential storage unavailable');
+                        return webStorage.store.get(key) ?? null;
+                    });
+                    boundary.renewal = { predecessorRefresh: originalCredentials.refreshCredential, ...successor };
+                    const reopen = Promise.resolve(card.props.action.onPress());
+                    void reopen.catch(() => {});
+                    try {
+                        await vi.waitFor(() => expect(openIssued).toBe(true));
+                        expect(profileDirectories).toHaveLength(1);
+                        await act(async () => {
+                            const renewed = await refreshStoredCredentialsForServer({
+                                serverUrl: home.serverUrl, serverId: scopeId, credentials: originalCredentials, force: true,
+                            });
+                            expect(renewed?.token === successor.token).toBe(true);
+                        });
+                        expect(rendered.getCurrent()?.closedAfterRestart).toBeUndefined();
+                        unavailable = false;
+                        await act(async () => retryServerCredentialAccountScope(scopeId));
+                        await waitForTestEvent(rendered.subscribe, rendered.getCurrent, runtime => Boolean(runtime?.closedAfterRestart));
+                        expect(profileDirectories).toHaveLength(1);
+                        await act(async () => { releaseOpen.resolve(); await reopen; });
+                        await vi.waitFor(() => expect(activeDaemon.adapter.listViews?.(view.browserSessionId)).toHaveLength(1));
+                        const requests = network.httpRequests.filter(request => request.method === 'POST'
+                            && new URL(request.url).pathname === '/v1/actions/browser.view.open');
+                        expect(requests.map(request => request.token === 'Bearer ' + originalCredentials.token)).toEqual([true]);
+                    } finally {
+                        unsubscribe();
+                        webStorage.getItemMock.mockImplementation(key => webStorage.store.get(key) ?? null);
+                        releaseOpen.resolve();
+                        await reopen.catch(() => undefined);
+                    }
+                } else await act(async () => {
                     if (openNewView) {
                         await boundary.actionDispatch?.('browser.view.open', { ...command, commandId: 'new-open',
                             viewId: 'new-view', target: { kind: 'externalUrl', targetId: 'new-target', url: 'https://new.example.com/' } });
@@ -337,6 +408,7 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
         } finally {
             await hook?.unmount();
             boundary.watchViews = null;
+            boundary.renewal = null;
             if (restarted?.ok) await restarted.dispose?.();
             await original.dispose?.();
             await rm(root, { recursive: true, force: true });
@@ -476,6 +548,12 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
         await network.addHome(home.serverUrl, home.accountId);
         network.setHttpResponder(async (input, init) => {
             const path = new URL(String(input)).pathname;
+            if (path === ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1 && boundary.renewal) {
+                const input = AccountRefreshCredentialRequestV1Schema.parse(JSON.parse(String(init?.body)));
+                const { predecessorRefresh, token, refreshCredential } = boundary.renewal;
+                return input.refreshCredential === predecessorRefresh ? Response.json({ token, refreshCredential })
+                    : Response.json({ error: 'invalid_refresh_credential' }, { status: 401 });
+            }
             if (path === '/v1/account/profile') {
                 const { AccountProfileSchema } = await import('@happier-dev/protocol/account/profile');
                 return Response.json(AccountProfileSchema.parse({ id: home.accountId }));
@@ -500,7 +578,7 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
                 return Response.json({ v: 1, actionId: path.slice('/v1/actions/'.length), requestId: envelope.requestId,
                     execution: { ok: true, result: await boundary.actionDispatch(path.slice('/v1/actions/'.length), envelope.input) } });
             }
-            if (path === '/v1/features') {
+            if (path === '/v1/features' || path === '/v1/features/authenticated') {
                 const base = createRootLayoutFeaturesResponse();
                 return Response.json(createRootLayoutFeaturesResponse({
                     features: { machines: { ...base.features.machines, enabled: true,
@@ -540,6 +618,7 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
         boundary.captureResult = null;
         boundary.diagnosticsSnapshot = null;
         boundary.actionDispatch = null;
+        boundary.renewal = null;
         boundary.discoveryError = null;
         boundary.discoveryRefusal = null;
         boundary.discoveryGate = null;

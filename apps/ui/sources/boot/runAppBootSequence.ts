@@ -16,11 +16,14 @@ export function reportDesktopAppBootPhase(phase: AppBootPhase): void {
     observer?.setPhase(phase);
 }
 
+type ReadBootCredential = () => AuthCredentials | null;
+export type ReceivePreparedBootCredential = (readCurrent: ReadBootCredential) => void;
+
 export type AppBootSequence = Readonly<{
     context?: 'app' | 'embed' | 'presenter' | 'demo';
     loadFonts: () => Promise<unknown>;
     sodiumReady: PromiseLike<unknown>;
-    resolveCredentials: () => Promise<AuthCredentials | null>;
+    resolveCredentials: (receivePrepared: ReceivePreparedBootCredential) => Promise<AuthCredentials | null>;
     /**
      * Retires plaintext warm-cache bytes older builds left behind and resolves the cache's at-rest
      * key. Returning native launches wait before synchronous hydration can read the cache.
@@ -45,7 +48,7 @@ export type AppBootSequence = Readonly<{
     onPhase?: (phase: AppBootPhase) => void;
 }>;
 
-type CredentialOutcome = Readonly<{ credentials: AuthCredentials | null }>;
+const readSignedOut: ReadBootCredential = () => null;
 
 function start<T>(operation: () => Promise<T>): Promise<T> {
     try {
@@ -121,18 +124,19 @@ export async function runAppBootSequence(sequence: AppBootSequence): Promise<voi
     // Thin desktop presenters dispatch Account work to the main realm. Reading its
     // credential here enters the Home mutation lock and can prevent the presenter
     // from mounting while another realm holds that lock.
-    const credentialsResolved: Promise<CredentialOutcome> = (sequence.context === 'presenter' || sequence.context === 'demo')
-        ? Promise.resolve({ credentials: null })
-        : start(sequence.resolveCredentials).then(
-            (credentials) => ({ credentials }),
+    let readPrepared: ReadBootCredential | undefined;
+    const credentialsResolved: Promise<ReadBootCredential> = (sequence.context === 'presenter' || sequence.context === 'demo')
+        ? Promise.resolve(readSignedOut)
+        : start(() => sequence.resolveCredentials(readCurrent => { readPrepared = readCurrent; })).then(
+            (credentials) => credentials ? readPrepared ?? (() => credentials) : readSignedOut,
             (error: unknown) => {
                 console.error('Failed to resolve credentials during init, continuing startup:', error);
                 // A rejected read is a definitive answer for this boot.
-                return { credentials: null };
+                return readSignedOut;
             },
-        ).then(outcome => {
-            sequence.onAuthResolved?.(outcome.credentials !== null);
-            return outcome;
+        ).then(readCurrent => {
+            sequence.onAuthResolved?.(readCurrent() !== null);
+            return readCurrent;
         });
     const warmCachePrepared = sequence.context !== 'presenter' && sequence.context !== 'demo'
         ? start(sequence.prepareWarmCache).catch(() => {
@@ -143,25 +147,26 @@ export async function runAppBootSequence(sequence: AppBootSequence): Promise<voi
     sequence.onPhase?.('credentials');
     // Strictly gate credential-dependent restore on credentialsResolved, then overlap
     // local restore + translations with pending draft storage and crypto readiness.
-    const authAndTranslations = (async (): Promise<AuthCredentials | null> => {
-        const initialCredentials = (await credentialsResolved).credentials;
-        if (prerequisiteFailed) return initialCredentials;
-        if (initialCredentials) {
+    const authAndTranslations = (async () => {
+        const readCurrent = await credentialsResolved;
+        if (prerequisiteFailed) return readCurrent;
+        if (readCurrent()) {
             if (sequence.waitForWarmCache) await warmCachePrepared;
-            if (prerequisiteFailed) return initialCredentials;
-            startSyncRestore(sequence, initialCredentials);
+            if (prerequisiteFailed) return readCurrent;
+            const credentials = readCurrent();
+            if (credentials) startSyncRestore(sequence, credentials);
         }
-        if (prerequisiteFailed) return initialCredentials;
+        if (prerequisiteFailed) return readCurrent;
         sequence.onPhase?.('translations');
         await start(sequence.prepareTranslations);
-        return initialCredentials;
+        return readCurrent;
     })();
 
     const syncRuntimeReady = sequence.restoreSync !== null && isSyncRuntimeLoading()
         ? whenSyncRuntimeReady()
         : undefined;
 
-    const [initialCredentials] = await Promise.all([
+    const [readCurrent] = await Promise.all([
         authAndTranslations,
         draftsPrepared,
         sodiumReady,
@@ -171,5 +176,5 @@ export async function runAppBootSequence(sequence: AppBootSequence): Promise<voi
     sequence.onPhase?.('ready');
     sequence.onReady(sequence.context === 'demo'
         ? { credentials: null, authenticatedDisplay: true }
-        : { credentials: initialCredentials });
+        : { credentials: readCurrent() });
 }

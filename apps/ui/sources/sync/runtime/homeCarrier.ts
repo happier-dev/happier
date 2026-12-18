@@ -34,6 +34,8 @@ export class ServerScopedTransportUnavailableError extends Error {
     }
 }
 
+export type HomeCarrierBeforeIssue = (headers: Headers) => void;
+
 export type HomeCarrier = Readonly<{
     /**
      * The EndpointId the carrier's transport cryptographically proves for every
@@ -51,8 +53,9 @@ export type HomeCarrier = Readonly<{
     /**
      * Carries one already-composed request. The caller owns method, final URL,
      * headers (including any bearer), body, and cancellation; the carrier moves
-     * the bytes and returns the peer's response.
+     * the bytes and returns the peer's response. The optional callback runs after preparation
+     * on the headers the carrier will serialize, immediately before sending the request.
      */
-    request: (url: string, init: RequestInit) => Promise<Response>;
+    request: (url: string, init: RequestInit, beforeIssue?: HomeCarrierBeforeIssue) => Promise<Response>;
     createWebSocket: HomeCarrierWebSocketFactory;
 }>;

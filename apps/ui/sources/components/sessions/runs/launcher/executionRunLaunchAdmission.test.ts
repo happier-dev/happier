@@ -57,6 +57,10 @@ import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/act
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createArtifactListHttpResponse, createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
+import { ACCOUNT_TOKEN_FOR_TESTS_EXPIRES_AT_SECONDS } from '@/dev/testkit/fixtures/accountToken';
+import { ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/refreshCredential';
+import type { AuthCredentials } from '@/auth/storage/authCredentials';
 import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import '@/sync/syncEngine';
 import { SessionInteractiveExecutionRunDraftView } from './SessionInteractiveExecutionRunDraftView';
@@ -89,6 +93,7 @@ let restoreExecutorModuleLoader: (() => void) | undefined;
 let homeHarness: ReturnType<typeof createHomeGovernanceHarness> | undefined;
 let reviewInventoryBoundary: Awaited<ReturnType<typeof createExternalActionAccountHttpBoundary>> | undefined;
 let mountedConcurrentHome = false;
+let browser: Awaited<ReturnType<typeof installBrowserRuntimeForTests>> | undefined;
 
 // Secure persistence, Home HTTP/RPC and native styling are replaced boundaries.
 // Admission, exact scope retirement, credential policy, Action execution and resume are real.
@@ -214,10 +219,11 @@ function activeProfileCatalog(profile: ReturnType<typeof AIBackendProfileSchema.
             migratedLogicalRevision: 1, inventory: [{ kind: 'account_row', id: profile.id, revision: 1 }] } } };
 }
 
-async function launchFixture() {
+async function launchFixture(credentials?: AuthCredentials) {
     homeHarness = createHomeGovernanceHarness();
     const serverId = await homeHarness.addHome({ serverUrl: 'https://launch-admission.example.test', name: 'Launch test Home',
-        serverIdentityId: 'srv_launch_admission', accountId: boundary.accountId, currentAccount: true, active: false });
+        serverIdentityId: 'srv_launch_admission', accountId: boundary.accountId, currentAccount: true, active: false,
+        ...(credentials ? { credentials } : {}) });
     const profile = getServerProfileById(serverId);
     if (!profile) throw new Error('Launch fixture Home identity was not admitted');
     const home = { id: resolveServerProfileScopeIdForIdentifier(serverId), profileId: serverId, serverUrl: profile.serverUrl };
@@ -333,8 +339,8 @@ afterEach(async () => {
     standardCleanup();
     if (mountedConcurrentHome) stopConcurrentSessionCacheSync();
     mountedConcurrentHome = false;
-    await homeHarness?.reset();
-    homeHarness = undefined;
+    try { await homeHarness?.reset(); }
+    finally { homeHarness = undefined; browser?.restore(); browser = undefined; }
     resetRuntimeFetch();
     resetTeamsDirectoryEngineForTests();
     resetTeamsSnapshotsForTests();
@@ -466,26 +472,44 @@ describe('real execution Run launch admission', () => {
         expect(boundary.sessionRpc).not.toHaveBeenCalled();
         await bindingHook.unmount();
     });
-    it('starts a detached review through the real launch context without injecting a Session', async () => {
+    it.each(['without renewal', 'across renewal'] as const)('starts a detached review through the real launch context without injecting a Session (%s)', async transition => {
+        const renewWhilePending = transition === 'across renewal';
+        if (renewWhilePending) browser = await installBrowserRuntimeForTests({ url: 'https://run-launch-renewal-app.test' });
+        const signInId = 'review-launcher';
+        const credentials = { token: createAccountTokenForTests(boundary.accountId, { currentAccount: true, signInId }),
+            refreshCredential: 'review-launcher-refresh' };
+        const successor = { token: createAccountTokenForTests(boundary.accountId, { currentAccount: true, signInId,
+            expiresAtSeconds: ACCOUNT_TOKEN_FOR_TESTS_EXPIRES_AT_SECONDS + 60 }), refreshCredential: 'review-launcher-renewed-refresh' };
+        const releaseMint = createDeferred<void>();
+        let restoreStorage: (() => void) | undefined;
         restoreExecutorModuleLoader = await installRealActionExecutorModuleLoader();
         await loadSyncSingletonForTests();
         const { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema }
             = await import('@happier-dev/protocol/actions/externalActionApi');
         const { computeExternalActionRequestEnvelopeDigestV1 }
             = await import('@happier-dev/protocol/actions/externalActionExecutionAuthorization');
-        const { input, home, machine } = await launchFixture();
+        const { input, home, machine } = await launchFixture(renewWhilePending ? credentials : undefined);
         const launchSettings = settingsParse({ ...settingsDefaults, experiments: true,
             featureToggles: { 'execution.runs': true } });
         const comparisonId = 'a'.repeat(64);
         const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => boundary.accountId, encryptionMode: 'plain' });
         const httpStarts: unknown[] = [];
+        const startedWithSuccessor: boolean[] = [];
+        let mintStarted = false;
         installLaunchHomeHttpBoundary(async (url, init) => {
             const path = new URL(String(url)).pathname;
             const artifactResponse = artifacts.handle(`${path}${new URL(String(url)).search}`, init);
             if (artifactResponse) return artifactResponse;
             if (path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) return Response.json(createPlainProjectAccountRowListFixture());
+            if (path === ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1) {
+                const body = JSON.parse(String(init?.body));
+                return body?.refreshCredential === credentials.refreshCredential ? Response.json(successor)
+                    : Response.json({ error: 'invalid_refresh_credential' }, { status: 401 });
+            }
             if (path === '/v1/actions/execution.run.start/execution-authorization') {
                 const mint = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(String(init?.body)));
+                mintStarted = true;
+                if (renewWhilePending) await releaseMint.promise;
                 return Response.json(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-root', binding: {
                     accountId: boundary.accountId, custodianAccountId: boundary.accountId, authentication: { kind: 'account', tokenEpoch: 0 },
                     accountEncryptionMode: 'plain', serverIdentityId: 'srv_launch_admission', machineId: machine.id, installationId: 'test-installation',
@@ -496,6 +520,11 @@ describe('real execution Run launch admission', () => {
             if (path === '/v1/actions/execution.run.start') {
                 const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(String(init?.body)));
                 httpStarts.push(request.envelope);
+                if (renewWhilePending) {
+                    const correctBearer = new Headers(init?.headers).get('authorization') === 'Bearer ' + successor.token;
+                    startedWithSuccessor.push(correctBearer);
+                    if (!correctBearer) return Response.json({ error: 'invalid_token' }, { status: 401 });
+                }
                 return Response.json({ v: 1, actionId: 'execution.run.start', requestId: request.envelope.requestId,
                     execution: { ok: true, result: ExecutionRunStartResponseSchema.parse({
                         runId: 'detached-review-run', callId: 'detached-call', sidechainId: 'detached-sidechain',
@@ -538,23 +567,64 @@ describe('real execution Run launch admission', () => {
         const inventory = await listReviewEngines({ sessionId: null, machineId: machine.id, serverId: home.id });
         expect(inventory, JSON.stringify({ inventory, methods: boundary.rpc.mock.calls.map(([request]) => request.method) }))
             .toMatchObject({ ok: true, inventory: { items: expect.arrayContaining([expect.objectContaining({ engineId: 'claude', enabled: true })]) } });
-        const outcome = await startReviewOfComparison({ sessionId: null, machineId: machine.id, serverId: home.id,
+        const start = startReviewOfComparison({ sessionId: null, machineId: machine.id, serverId: home.id,
             cwd: '/work/rejoined', comparison: { kind: 'workingTree' }, comparisonId, instructions: 'Review.',
             plan: resolveReviewWalkthroughPlan({ engines: inventory.ok ? projectReviewWalkthroughEngines(inventory.inventory) : [],
                 reviewers: reviewReviewersForEngineIdsV1(['claude']), walkthrough: false, narratorEngineId: null }),
             start: actionInput => hook.getCurrent().startAction('review.start', actionInput, 'detached-review'),
         });
-        expect(outcome, JSON.stringify({ outcome, methods: boundary.rpc.mock.calls.map(([request]) => request.method) }))
-            .toMatchObject({ ok: true, reviewRunIds: ['detached-review-run'] });
-        expect(httpStarts).toEqual([
-            expect.objectContaining({ target: { kind: 'machine', machineId: machine.id }, input: expect.objectContaining({
-                cwd: '/work/rejoined', intent: 'review', intentInput: expect.objectContaining({ comparisonId }),
-            }) }),
-        ]);
-        expect(boundary.rpc.mock.calls.filter(([request]) => request.method === 'execution.run.start')).toEqual([]);
-        expect(boundary.sessionRpc).not.toHaveBeenCalled();
-        expect(storage.getState().sessions).toEqual({});
-        await hook.unmount();
+        void start.catch(() => {});
+        try {
+            if (browser) {
+                const { subscribeHomeCredentialMutations } = await import('@/auth/storage/tokenStorage');
+                const { refreshStoredCredentialsForServer } = await import('@/auth/storage/refreshStoredCredentials');
+                const { retryServerCredentialAccountScope } = await import('@/sync/domains/scope/serverCredentialAccountScope');
+                const browserStorage = browser.storage;
+                const key = Array.from({ length: browserStorage.length }, (_, index) => browserStorage.key(index))
+                    .find(key => key !== null && browserStorage.getItem(key)?.includes(credentials.token));
+                if (!key) throw new Error('The saved launcher sign-in is missing');
+                let unavailable = false;
+                const unsubscribe = subscribeHomeCredentialMutations(event => {
+                    if (event.kind === 'credentials_set' && event.credentials?.token === successor.token) unavailable = true;
+                });
+                const prototype: Storage = Object.getPrototypeOf(browserStorage);
+                const originalGetItem = prototype.getItem;
+                const getItem = vi.spyOn(prototype, 'getItem').mockImplementation(function (this: Storage, entry) {
+                    if (unavailable && entry === key) throw new Error('Browser credential storage unavailable');
+                    return originalGetItem.call(this, entry);
+                });
+                restoreStorage = () => { unsubscribe(); getItem.mockRestore(); };
+                await waitForHomeGovernance(() => expect(mintStarted).toBe(true));
+                expect(httpStarts).toHaveLength(0);
+                await act(async () => {
+                    const renewed = await refreshStoredCredentialsForServer({ serverUrl: home.serverUrl, serverId: home.id, credentials, force: true });
+                    expect(renewed?.token === successor.token).toBe(true);
+                });
+                await waitForHomeGovernance(() => expect(hook.getCurrent().accountBinding).toBeNull());
+                restoreStorage();
+                restoreStorage = undefined;
+                await act(async () => retryServerCredentialAccountScope(home.id));
+                await waitForHomeGovernance(() => expect(hook.getCurrent().isStartCurrent()).toBe(true));
+                releaseMint.resolve();
+            }
+            const outcome = await start;
+            expect(startedWithSuccessor).toEqual(renewWhilePending ? [true] : []);
+            expect(outcome, JSON.stringify({ outcome, methods: boundary.rpc.mock.calls.map(([request]) => request.method) }))
+                .toMatchObject({ ok: true, reviewRunIds: ['detached-review-run'] });
+            expect(httpStarts).toEqual([
+                expect.objectContaining({ target: { kind: 'machine', machineId: machine.id }, input: expect.objectContaining({
+                    cwd: '/work/rejoined', intent: 'review', intentInput: expect.objectContaining({ comparisonId }),
+                }) }),
+            ]);
+            expect(boundary.rpc.mock.calls.filter(([request]) => request.method === 'execution.run.start')).toEqual([]);
+            expect(boundary.sessionRpc).not.toHaveBeenCalled();
+            expect(storage.getState().sessions).toEqual({});
+        } finally {
+            restoreStorage?.();
+            releaseMint.resolve();
+            await start.catch(() => undefined);
+            await hook.unmount();
+        }
     });
 
     it('projects the owner-applied draft selection instead of visible pending intent', async () => {

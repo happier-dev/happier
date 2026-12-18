@@ -59,7 +59,7 @@ type AuthTokenCoreParams = Readonly<{
      * silently downgrade the credential's recorded provenance.
      */
     issuedChallenge?: KeyChallengeV2IssueResponse;
-    proofSuite?: KeyChallengeProofSuite | 'discover';
+    proofSuite: KeyChallengeProofSuite | 'discover';
     requireKeyChallengeV2: boolean;
     credentialTarget: AuthCredentialTarget;
     request: AuthRequest;
@@ -273,7 +273,7 @@ async function authGetTokenCore(params: AuthTokenCoreParams): Promise<Readonly<{
         },
         body: JSON.stringify({ ...body, ...contentBinding }),
     }, { includeAuth: false });
-    let suite = params.proofSuite === 'discover' ? 'ml-dsa-65' : params.proofSuite ?? 'ed25519';
+    let suite = params.proofSuite === 'discover' ? 'ml-dsa-65' : params.proofSuite;
     let response = await redeem(await prepareBody(suite));
     if (supportsKeyChallengeV2 && params.proofSuite === 'discover' && !params.issuedChallenge && response.status === 401) {
         const failure: unknown = await response.json().catch(() => null);
@@ -405,6 +405,10 @@ export async function authGetTokenAtEndpoint(
     if (rotated && params.admission) throw new Error('Rotated recovery key requires an existing Account');
     const credentialTarget: AuthCredentialTarget = params.credentialTarget ?? 'ordinary_home';
     const requireKeyChallengeV2 = rotated || params.requireKeyChallengeV2;
+    const proofSuite = rotated ? 'ml-dsa-65'
+        : params.proofSuite ?? (!params.issuedChallenge && (params.requireExistingAccount || params.expectedAccountId)
+            ? 'discover'
+            : 'ed25519');
     const liveProbe = () => probeServerFeaturesAtUrl({
         endpointUrl: params.endpointUrl,
         ...(params.runtimeOrigin ? { runtimeOrigin: params.runtimeOrigin } : {}),
@@ -418,7 +422,7 @@ export async function authGetTokenAtEndpoint(
         expectedServerIdentityId,
         requireKeyChallengeV2: requireKeyChallengeV2
             || credentialTarget === 'account_directory'
-            || params.proofSuite === 'ml-dsa-65',
+            || proofSuite === 'ml-dsa-65',
     }) ? params.verifiedServerFeaturesSnapshot : undefined;
     const runAuthCore = (probe: () => Promise<ServerFeaturesSnapshot>) => authGetTokenCore({
         secret: params.secret,
@@ -429,7 +433,7 @@ export async function authGetTokenAtEndpoint(
         ...(params.replacesBearer ? { replacesBearer: params.replacesBearer } : {}),
         ...(expectedServerIdentityId ? { expectedServerIdentityId } : {}),
         ...(params.issuedChallenge ? { issuedChallenge: params.issuedChallenge } : {}),
-        ...(rotated ? { proofSuite: 'ml-dsa-65' } : params.proofSuite ? { proofSuite: params.proofSuite } : {}),
+        proofSuite,
         requireKeyChallengeV2,
         credentialTarget,
         request,

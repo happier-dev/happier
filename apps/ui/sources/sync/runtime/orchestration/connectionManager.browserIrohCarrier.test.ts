@@ -1,10 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 import { createTokenStorageModuleMock } from '@/dev/testkit';
+import { installReactNativeWebMock } from '@/dev/testkit/mocks/reactNative';
 import type { AuthCredentials } from '@/auth/storage/authCredentials';
 import { IrohError } from '@happier-dev/iroh-native';
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { encodeBase64 } from '@/encryption/base64';
 
 
@@ -160,9 +163,11 @@ async function serveDeclaredHome(serverIdentityId: string | null): Promise<Array
 }
 
 describe('focused-Home browser Iroh carrier selection', () => {
-    it('renews a 45-day dormant recovery-key app over its sole Iroh carrier', async () => {
+    it('renews a 45-day dormant recovery-key app over its sole Iroh carrier', async ({ onTestFinished }) => {
         const secret = new Uint8Array(32).fill(17);
-        const token = (exp: number) => `e30.${Buffer.from(JSON.stringify({ sub: 'account-a', sid: 'sign-in-a', exp })).toString('base64url')}.signature`;
+        const token = (expiresAtSeconds: number) => createAccountTokenForTests('account-a', {
+            currentAccount: true, signInId: 'sign-in-a', expiresAtSeconds,
+        });
         const expired = token(Math.floor(Date.now() / 1000) - 45 * 86_400);
         const renewed = token(Math.floor(Date.now() / 1000) + 30 * 86_400);
         const enrollment = { ...createBrowserCarrier('keyed-enrollment-lease'),
@@ -182,14 +187,29 @@ describe('focused-Home browser Iroh carrier selection', () => {
             }) };
         const authenticated = createBrowserCarrier('keyed-authenticated-lease');
         acquireBrowserCarrierSpy.mockImplementation(async request => request.purpose === 'enrollment' ? enrollment : authenticated);
-        const { readCredentials } = mockEnvironment({ credentials: { token: expired, secret: encodeBase64(secret) } });
+        mockEnvironment();
+        // The carrier lookup and credential vault must resolve the same persisted Home.
+        vi.doUnmock('@/sync/domains/server/serverProfiles');
+        vi.doUnmock('@/auth/storage/tokenStorage');
+        // The DOM provides the browser storage port; the platform selects it.
+        vi.doMock('react-native', installReactNativeWebMock());
+        onTestFinished(() => { vi.doUnmock('react-native'); });
+        const browser = await installBrowserRuntimeForTests({ url: CANONICAL_URL });
+        onTestFinished(() => browser.restore());
+        const { adoptHomeProfile, getServerProfileById } = await import('@/sync/domains/server/serverProfiles');
+        const home = { serverId: HOME_DESCRIPTOR.homeServerIdentityId };
+        await adoptHomeProfile({ descriptor: HOME_DESCRIPTOR, source: 'manual' });
+        expect(getServerProfileById(home.serverId)?.serverUrl).toBe(CANONICAL_URL);
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const credentials = { token: expired, secret: encodeBase64(secret) };
+        expect(await TokenStorage.setCredentialsForServerUrl(CANONICAL_URL, home, credentials)).toBe(true);
         const { switchConnectionToActiveServer } = await import('./connectionManager');
         await switchConnectionToActiveServer();
         expect(enrollment.request.mock.calls.map(([url]) => new URL(url).pathname)).toEqual([
             '/v1/features', '/v1/auth/challenge', '/v1/auth',
         ]);
         expect(enrollment.release).toHaveBeenCalled();
-        expect(readCredentials().token).toBe(renewed);
+        expect(await TokenStorage.getCredentialsForServerUrl(CANONICAL_URL, home)).toEqual({ ...credentials, token: renewed });
         expect(acquireBrowserCarrierSpy).toHaveBeenCalledWith(expect.objectContaining({
             purpose: 'authenticated_home', credentials: expect.objectContaining({ token: renewed }),
         }));

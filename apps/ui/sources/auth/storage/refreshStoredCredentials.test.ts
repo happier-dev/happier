@@ -3,6 +3,7 @@ import { installTokenStorageTestIsolation, installTokenStorageWebPlatformMocks }
 import { installLocalStorageMock, installWebLockManagerMock } from './tokenStorage.web.testHelpers';
 import { encodeBase64 } from '@/encryption/base64';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 
 const runtimeFetchMock = vi.hoisted(() => vi.fn());
 vi.mock('@/utils/system/runtimeFetch', () => ({
@@ -21,9 +22,11 @@ const token = (expirySeconds: number, nonce: string) =>
     `e30.${Buffer.from(JSON.stringify({ sub: 'account-1', exp: expirySeconds, nonce })).toString('base64url')}.sig`;
 
 describe('refreshStoredCredentialsForServer', () => {
-    it('treats a legacy signed bearer without expiry as due for silent renewal', () => {
-        const legacy = `e30.${Buffer.from(JSON.stringify({ sub: 'account-1', sid: 'sign-in-1' })).toString('base64url')}.sig`;
-        expect(tokenExpiresSoon(legacy)).toBe(true);
+    it('treats a current signed bearer without expiry as due for silent renewal', () => {
+        const signed = createAccountTokenForTests('account-1', {
+            currentAccount: true, signInId: 'sign-in-1', expiresAtSeconds: null,
+        });
+        expect(tokenExpiresSoon(signed)).toBe(true);
     });
     let restoreStorage: () => void;
     let restoreLocks: () => void;
@@ -79,15 +82,23 @@ describe('refreshStoredCredentialsForServer', () => {
     });
 
     it.each([
-        { name: 'reopens after 45 days', oldAgeDays: 45, force: false },
-        { name: 'receives a 401 while active', oldAgeDays: -1, force: true },
-    ])('re-signs a recovery-secret challenge when an app $name', async ({ oldAgeDays, force }) => {
+        { name: 'renews a signed bearer after 45 days', oldAgeDays: 45, force: false },
+        { name: 'renews a signed bearer after a 401', oldAgeDays: -1, force: true },
+        { name: 'leaves a released bearer for admitted exchange during eager renewal', oldAgeDays: null, force: false },
+        { name: 'leaves a released bearer for admitted exchange during forced renewal', oldAgeDays: null, force: true },
+    ])('$name', async ({ oldAgeDays, force }) => {
         const serverUrl = 'https://refresh-keyed-app.test';
         const serverId = 'srv_refresh_keyed_app';
         const secret = new Uint8Array(32).fill(11);
-        const old = { token: token(Math.floor(Date.now() / 1000) - oldAgeDays * 24 * 60 * 60, 'keyed-old'),
-            secret: encodeBase64(secret) };
-        const nextToken = token(Math.floor(Date.now() / 1000) + 30 * 24 * 60 * 60, 'keyed-new');
+        const now = Math.floor(Date.now() / 1000);
+        const signIn = { currentAccount: true, signInId: 'keyed-sign-in' };
+        const oldToken = createAccountTokenForTests('account-1', oldAgeDays === null
+            ? { expiresAtSeconds: null }
+            : { ...signIn, expiresAtSeconds: now - oldAgeDays * 24 * 60 * 60 });
+        const old = { token: oldToken, secret: encodeBase64(secret) };
+        const nextToken = createAccountTokenForTests('account-1', {
+            ...signIn, expiresAtSeconds: now + 30 * 24 * 60 * 60,
+        });
         expect(await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId }, old)).toBe(true);
         const paths: string[] = [];
         runtimeFetchMock.mockImplementation(async (input: string) => {
@@ -106,8 +117,9 @@ describe('refreshStoredCredentialsForServer', () => {
             return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
         });
         const renewed = await refreshStoredCredentialsForServer({ serverUrl, serverId, credentials: old, force });
-        expect(renewed).toEqual({ ...old, token: nextToken });
-        expect(await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId })).toEqual(renewed);
-        expect(paths).toEqual(['/v1/features', '/v1/auth/challenge', '/v1/auth']);
+        const expected = oldAgeDays === null ? old : { ...old, token: nextToken };
+        expect(renewed).toEqual(expected);
+        expect(await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId })).toEqual(expected);
+        expect(paths).toEqual(oldAgeDays === null ? [] : ['/v1/features', '/v1/auth/challenge', '/v1/auth']);
     });
 });

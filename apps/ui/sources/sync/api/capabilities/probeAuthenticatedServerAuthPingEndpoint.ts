@@ -1,11 +1,20 @@
 import { buildRetryLaterProbeResultFromResponse, type ReadinessProbeResult } from '@happier-dev/connection-supervisor';
 
 import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
-import { runtimeFetchManualResponse } from '@/utils/system/runtimeFetch';
+import { createHomeTransportFetch } from '@/sync/http/createHomeTransportFetch';
+import { createNotAuthenticatedError, isTerminalAuthError } from '@/sync/runtime/connectivity/authErrors';
 import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
 import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
 
-const authPingProbes = createScopedResolutionSingleFlight<AuthenticatedServerAuthPingProbeResult>();
+const authPingProbes = createScopedResolutionSingleFlight<Readonly<{
+    result: AuthenticatedServerAuthPingProbeResult;
+    bearer: string;
+}>>();
+
+export type AppliedAuthPingBearer = Readonly<{
+    readToken: () => string | null;
+    onProbedBearer: (token: string) => void;
+}>;
 
 export type AuthenticatedServerAuthPingProbeResult =
     | Extract<ReadinessProbeResult, { status: 'ready' }>
@@ -56,68 +65,92 @@ export async function probeAuthenticatedServerAuthPingEndpoint(params: Readonly<
      * carrier the requests and the socket will use.
      */
     homeCarrier?: HomeCarrier;
+    appliedBearer?: AppliedAuthPingBearer;
 }>): Promise<AuthenticatedServerAuthPingProbeResult> {
     const endpoint = normalizeBaseUrl(params.endpoint) ?? String(params.endpoint ?? '').replace(/\/+$/, '');
     const key = JSON.stringify(['auth-ping-v1', endpoint, params.token, params.homeCarrier?.endpointId ?? null]);
+    const transportScope = params.homeCarrier ?? 'default';
+    const appliedBearer = params.appliedBearer;
 
     try {
-        return await authPingProbes.run(key, async (sharedSignal): Promise<AuthenticatedServerAuthPingProbeResult> => {
-            try {
-                const probeUrl = joinBaseAndPath(endpoint, '/v1/auth/ping');
-                const probeInit: RequestInit = {
-                    method: 'GET',
-                    signal: sharedSignal,
-                    headers: {
-                        Accept: 'application/json',
-                        Authorization: `Bearer ${params.token}`,
-                    },
-                };
-                const authResponse = await fetchWithCredentialRedirectRefusal(probeUrl, probeInit,
-                    params.homeCarrier ? (url, init) => params.homeCarrier!.request(String(url), init ?? {}) : runtimeFetchManualResponse);
-
-                if (authResponse.status === 401 || authResponse.status === 403) {
-                    return {
-                        status: 'auth_failed',
-                        statusCode: authResponse.status,
-                        errorMessage: `Authenticated probe returned ${authResponse.status}`,
-                    };
-                }
-
-                if (authResponse.status === 429 || authResponse.status >= 500) {
-                    return buildRetryLaterProbeResultFromResponse(authResponse, `Authenticated probe returned ${authResponse.status}`);
-                }
-
-                // Readiness needs positive evidence that this server answered this route. Anything else — a 404 from a
-                // host that does not serve it, a redirect, an interception page — is not reachability, and treating it as
-                // ready sends the socket into a connect/fail/re-probe loop against a server that will never accept it.
-                // This matches the sibling readiness probe (`createEndpointReadinessProbe`), which already required 200.
-                if (authResponse.status !== 200) {
-                    return {
-                        status: 'server_unreachable',
-                        errorMessage: `Authenticated probe returned ${authResponse.status}`,
-                    };
-                }
-
-                if (isInterceptedHtmlResponse(authResponse)) {
-                    return {
-                        status: 'server_unreachable',
-                        errorMessage: 'Authenticated probe was answered with an HTML document',
-                    };
-                }
-
-                return { status: 'ready' };
-            } catch (error) {
-                if (error instanceof CredentialRequestRedirectError) return {
-                    status: 'server_unreachable', errorMessage: error.message,
-                    failure: { code: error.code, retryable: false, status: error.status },
-                };
-                return {
-                    status: 'server_unreachable',
-                    errorMessage: error instanceof Error ? error.message : String(error),
-                };
-            }
-        }, { scope: params.homeCarrier ?? 'default', signal: params.signal });
+        const { result, bearer } = await authPingProbes.run(key, async sharedSignal => {
+            let bearer = params.token;
+            const fetchAtIssue = createHomeTransportFetch(params.homeCarrier, undefined, appliedBearer && (headers => {
+                const current = appliedBearer.readToken();
+                if (!current) throw createNotAuthenticatedError(401);
+                bearer = current;
+                headers.set('Authorization', `Bearer ${bearer}`);
+            }));
+            const result = await probeAuthPing(endpoint, bearer, sharedSignal, fetchAtIssue, Boolean(appliedBearer));
+            return { result, bearer };
+        }, {
+            // A fixed probe must never borrow a probe that can change credentials before issue.
+            scope: appliedBearer ? [transportScope, appliedBearer.readToken] : transportScope,
+            signal: params.signal,
+        });
+        appliedBearer?.onProbedBearer(bearer);
+        return result;
     } catch (error) {
+        return {
+            status: 'server_unreachable',
+            errorMessage: error instanceof Error ? error.message : String(error),
+        };
+    }
+}
+
+async function probeAuthPing(
+    endpoint: string,
+    token: string,
+    signal: AbortSignal,
+    fetchAtIssue: typeof fetch,
+    followsAppliedBearer: boolean,
+): Promise<AuthenticatedServerAuthPingProbeResult> {
+    try {
+        const authResponse = await fetchWithCredentialRedirectRefusal(joinBaseAndPath(endpoint, '/v1/auth/ping'), {
+            method: 'GET',
+            signal,
+            headers: new Headers({ Accept: 'application/json', Authorization: `Bearer ${token}` }),
+        }, fetchAtIssue);
+
+        if (authResponse.status === 401 || authResponse.status === 403) {
+            return {
+                status: 'auth_failed',
+                statusCode: authResponse.status,
+                errorMessage: `Authenticated probe returned ${authResponse.status}`,
+            };
+        }
+
+        if (authResponse.status === 429 || authResponse.status >= 500) {
+            return buildRetryLaterProbeResultFromResponse(authResponse, `Authenticated probe returned ${authResponse.status}`);
+        }
+
+        // Readiness needs positive evidence that this server answered this route. Anything else — a 404 from a
+        // host that does not serve it, a redirect, an interception page — is not reachability, and treating it as
+        // ready sends the socket into a connect/fail/re-probe loop against a server that will never accept it.
+        // This matches the sibling readiness probe (`createEndpointReadinessProbe`), which already required 200.
+        if (authResponse.status !== 200) {
+            return {
+                status: 'server_unreachable',
+                errorMessage: `Authenticated probe returned ${authResponse.status}`,
+            };
+        }
+
+        if (isInterceptedHtmlResponse(authResponse)) {
+            return {
+                status: 'server_unreachable',
+                errorMessage: 'Authenticated probe was answered with an HTML document',
+            };
+        }
+
+        return { status: 'ready' };
+    } catch (error) {
+        if (followsAppliedBearer && isTerminalAuthError(error)) {
+            return { status: 'auth_failed', statusCode: 401, errorMessage: 'Account sign-in withdrawn' };
+        }
+        if (error instanceof CredentialRequestRedirectError) return {
+            status: 'server_unreachable', errorMessage: error.message,
+            failure: { code: error.code, retryable: false, status: error.status },
+        };
         return {
             status: 'server_unreachable',
             errorMessage: error instanceof Error ? error.message : String(error),

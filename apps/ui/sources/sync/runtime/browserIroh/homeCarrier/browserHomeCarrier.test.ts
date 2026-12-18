@@ -7,6 +7,8 @@ import {
     type BrowserIrohHomeCarrierRequest,
     type BrowserIrohHomeCarrierRequestCommon,
 } from './browserHomeCarrier';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { createServerFetchAtEndpoint } from '@/sync/http/client';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { createBrowserIrohHomeCarrierOwner } from './browserHomeCarrierRuntime';
 import { readIrohHomeTransportDiagnostics } from '@/sync/runtime/irohHomeTransportDiagnostics';
@@ -62,6 +64,7 @@ type OpenedStream = Readonly<{
 function createFakeEndpointClient(options: Readonly<{
     remoteEndpointId?: string;
     releaseFailures?: number;
+    beforeStream?: () => Promise<void>;
 }> = {}) {
     const opened: OpenedStream[] = [];
     const acquiredRelayUrls: Array<readonly string[]> = [];
@@ -114,6 +117,7 @@ function createFakeEndpointClient(options: Readonly<{
                         endpointId: input.endpointId,
                         relayUrls: [...input.relayUrls],
                     });
+                    await options.beforeStream?.();
                     streamSequence += 1;
                     return makeStream(`stream-${streamSequence}`);
                 },
@@ -151,6 +155,102 @@ function createFakeEndpointClient(options: Readonly<{
             .join(''),
     };
 }
+
+describe('browser Iroh Home request issuance', () => {
+    it.each(['renewed', 'retired', 'fixed'] as const)('uses the admitted bearer after opening an Iroh stream (%s)', async (outcome) => {
+        const opening = createDeferred<void>();
+        const releaseStream = createDeferred<void>();
+        const fake = createFakeEndpointClient({
+            beforeStream: async () => { opening.resolve(); await releaseStream.promise; },
+        });
+        fake.queueResponse('HTTP/1.1 204 No Content\r\n\r\n');
+        const carrier = await createBrowserIrohHomeCarrierOwner({
+            resolveEndpointClient: () => fake.client,
+            hostDecision: () => ({ eligible: true }),
+        }).acquire(request());
+        const launch = { token: 'iroh-test-incumbent' };
+        const successor = { token: 'iroh-test-successor' };
+        let current = launch;
+        let active = true;
+        const requestAtHome = createServerFetchAtEndpoint({
+            endpointUrl: CANONICAL_URL,
+            credentials: launch,
+            homeCarrier: carrier,
+            ...(outcome === 'fixed' ? {} : { readCurrentCredentials: () => current, isCurrent: () => active }),
+        });
+        let issued = 0;
+        const pending = requestAtHome('/v1/sessions', undefined, { retry: 'none', onIssued: () => { issued += 1; } });
+        const settlement = pending.then(value => ({ value }), error => ({ error }));
+        try {
+            await Promise.race([opening.promise, settlement]);
+            expect(fake.allWrittenText().length).toBe(0);
+            current = successor;
+            if (outcome === 'retired') active = false;
+            releaseStream.resolve();
+            if (outcome === 'retired') {
+                expect(await settlement).toMatchObject({ error: { name: 'StaleServerGenerationError' } });
+                expect(issued).toBe(0);
+                expect(fake.allWrittenText().length).toBe(0);
+                expect(fake.cancelledStreams).toEqual(['stream-1']);
+            } else {
+                expect(await settlement).toMatchObject({ value: { status: 204 } });
+                expect(issued).toBe(1);
+                const written = fake.writtenText('stream-1').split('\r\n');
+                expect(fake.opened).toHaveLength(1);
+                expect(written.filter(line => line.toLowerCase().startsWith('authorization:')).map(line => {
+                    const value = line.slice(line.indexOf(':') + 1).trim();
+                    return value === `Bearer ${launch.token}` ? 'incumbent'
+                        : value === `Bearer ${successor.token}` ? 'successor' : 'unexpected';
+                })).toEqual([outcome === 'fixed' ? 'incumbent' : 'successor']);
+            }
+        } finally {
+            releaseStream.resolve();
+            await settlement;
+            await carrier.release();
+        }
+    });
+
+    it('sends one readiness ping with the applied bearer after opening an Iroh stream', async () => {
+        const opening = createDeferred<void>();
+        const releaseStream = createDeferred<void>();
+        const fake = createFakeEndpointClient({
+            beforeStream: async () => { opening.resolve(); await releaseStream.promise; },
+        });
+        fake.queueResponse('HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n');
+        const carrier = await createBrowserIrohHomeCarrierOwner({
+            resolveEndpointClient: () => fake.client,
+            hostDecision: () => ({ eligible: true }),
+        }).acquire(request());
+        const { peekServerReachabilityState, resetServerReachabilitySupervisors, startServerReachabilitySupervisor } =
+            await import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool');
+        const token = 'iroh-ping-test-incumbent';
+        const successor = 'iroh-ping-test-successor';
+        let current = token;
+        const applying = startServerReachabilitySupervisor({
+            serverUrl: CANONICAL_URL, token, homeCarrier: carrier, readToken: () => current,
+        });
+        try {
+            await Promise.race([opening.promise, applying]);
+            expect(fake.allWrittenText().length).toBe(0);
+            current = successor;
+            releaseStream.resolve();
+            await applying;
+
+            expect(peekServerReachabilityState(CANONICAL_URL, token)?.phase).toBe('online');
+            expect(fake.opened).toHaveLength(1);
+            const written = fake.writtenText('stream-1').split('\r\n');
+            expect(written[0]).toBe('GET /v1/auth/ping HTTP/1.1');
+            const successorOnly = written.filter(line => line.toLowerCase().startsWith('authorization:'))
+                .map(line => line.slice(line.indexOf(':') + 1).trim() === `Bearer ${successor}`);
+            expect(successorOnly).toEqual([true]);
+        } finally {
+            releaseStream.resolve();
+            await applying.catch(() => undefined);
+            await resetServerReachabilitySupervisors();
+            await carrier.release();
+        }
+    });
+});
 
 describe('browser Iroh Home carrier eligibility', () => {
     it('selects the browser carrier only for a browser host with an exact endpoint and explicit relays', () => {

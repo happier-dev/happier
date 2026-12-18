@@ -83,14 +83,11 @@ async function exchange(
     if (parseToken(issued.token) !== accountId || isLegacyHomeAccountToken(issued.token)) return false;
     // Same Account, same key and custody: only the bearer changes, and only while this
     // Home still holds the credential the exchange started from.
-    return await TokenStorage.setCredentialsForServerUrl(
+    return await TokenStorage.commitHomeKeyChallengeRenewal(
       target.serverUrl,
-      {
-        serverId: target.serverId,
-        expectedCredentials: credentials,
-        preserveHistoricalEncryption: true,
-      },
-      { ...credentials, token: issued.token },
+      { serverId: target.serverId, preserveHistoricalEncryption: true },
+      credentials,
+      issued.token,
     );
   } finally {
     secret.fill(0);

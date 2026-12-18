@@ -18,7 +18,7 @@ import {
     type AuthCredentials,
     type HomeCredentialMutationEvent,
 } from '@/auth/storage/tokenStorage';
-import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
+import { isSameAuthBearerSignIn, resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { readCredentialAuthorityKind } from '@/auth/context/credentialAuthority';
 import { parseToken, parseTokenPayload } from '@/utils/auth/parseToken';
 import { areServerProfileIdentifiersEquivalent, getServerProfileById, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
@@ -394,16 +394,18 @@ export function invalidateHomeAccountReadJoins(serverId: string): void {
     homeAccountReadRevisions.set(resolveServerProfileScopeIdForIdentifier(serverId), readHomeAccountReadRevision(serverId) + 1);
 }
 
-/** A refreshed Account bearer keeps authority; replacement identity, keys and restricted credentials do not. */
+/** A credential read can prove continuity only by retaining the same signed scope and material. */
 export function retainsHomeAccountCredential(original: AuthCredentials | null, next: AuthCredentials | null | undefined): boolean {
     if (!original || !next) return false;
-    if (areCredentialsEqual(original, next)) return true;
-    if (resolveAuthCredentialsScopeKey(original) === resolveAuthCredentialsScopeKey(next)) {
-        return !original.refreshCredential || Boolean(next.refreshCredential);
-    }
-    // A released pre-sign-in Account bearer could be exchanged by proving its legacy key.
-    if (original.refreshCredential !== next.refreshCredential
-        || readCredentialAuthorityKind(original.token) !== 'account'
+    return areCredentialsEqual(original, next)
+        || resolveAuthCredentialsScopeKey(original) === resolveAuthCredentialsScopeKey(next)
+            && (!original.refreshCredential || Boolean(next.refreshCredential));
+}
+
+function retainsProvenKeyChallengeRenewal(original: AuthCredentials | null, next: AuthCredentials | null | undefined,
+    exchangedFrom: AuthCredentials | null | undefined): boolean {
+    if (!original || !next || !exchangedFrom || !areCredentialsEqual(original, exchangedFrom)
+        || !('secret' in original) || readCredentialAuthorityKind(original.token) !== 'account'
         || readCredentialAuthorityKind(next.token) !== 'account') return false;
     try {
         return parseTokenPayload(original.token).sid === undefined
@@ -414,13 +416,22 @@ export function retainsHomeAccountCredential(original: AuthCredentials | null, n
     }
 }
 
+/** A local mutation also carries proof when the storage writer conditionally committed a key exchange. */
+export function retainsObservedHomeCredential(original: AuthCredentials, event: HomeCredentialMutationEvent): boolean {
+    return retainsHomeAccountCredential(original, event.credentials)
+        || event.keyChallengeRenewal === true
+            && retainsProvenKeyChallengeRenewal(original, event.credentials, event.previousCredentials);
+}
+
 /**
  * What one credential mutation means for its Home, decided once here for every observer:
  * `accountLeft` is sign-out, another Account or replaced keys; a same-Account bearer refresh is not.
  */
-export type HomeCredentialChange = Readonly<{ accountLeft: boolean }>;
+export type HomeCredentialChange = Readonly<{ accountLeft: boolean; appliedAuthorityRetired?: true }>;
 type HomeCredentialChangeObserver = (event: HomeCredentialMutationEvent, change: HomeCredentialChange) => void;
+type RetireAppliedAuthority = (event: HomeCredentialMutationEvent, change: HomeCredentialChange) => boolean;
 const homeCredentialChangeObservers = new Set<HomeCredentialChangeObserver>();
+let retireAppliedAuthority: RetireAppliedAuthority | undefined;
 
 /**
  * The credential each Home holds, as this process last saw it. A Home holds one credential at a time,
@@ -432,9 +443,12 @@ const homeCredentialRecords = new Map<string, { credentials: AuthCredentials | n
 let homeAccountDepartures = 0;
 let homeCredentialMutationsObserved = false;
 
-function recordHomeCredential(serverId: string, next: AuthCredentials | null, previousIfUnseen: AuthCredentials | null): boolean {
+function recordHomeCredential(serverId: string, next: AuthCredentials | null,
+    previousIfUnseen: AuthCredentials | null, exchangedFrom?: AuthCredentials | null): boolean {
     const record = homeCredentialRecords.get(serverId);
-    const accountLeft = !retainsHomeAccountCredential(record ? record.credentials : previousIfUnseen, next);
+    const previous = record ? record.credentials : previousIfUnseen;
+    const accountLeft = !retainsHomeAccountCredential(previous, next)
+        && !retainsProvenKeyChallengeRenewal(previous, next, exchangedFrom);
     if (!record) homeCredentialRecords.set(serverId, { credentials: next, departures: accountLeft ? 1 : 0 });
     else {
         record.credentials = next;
@@ -445,9 +459,15 @@ function recordHomeCredential(serverId: string, next: AuthCredentials | null, pr
 }
 
 function publishHomeCredentialChange(event: HomeCredentialMutationEvent, change: HomeCredentialChange): void {
+    let published = change;
+    try {
+        if (retireAppliedAuthority?.(event, change)) published = { ...change, appliedAuthorityRetired: true };
+    } catch {
+        // Applied-runtime cleanup cannot suppress the credential change.
+    }
     for (const current of [...homeCredentialChangeObservers]) {
         try {
-            current(event, change);
+            current(event, published);
         } catch {
             // One projection cannot suppress credential retirement for its siblings.
         }
@@ -459,10 +479,25 @@ function observeHomeCredentialMutations(): void {
     if (homeCredentialMutationsObserved) return;
     homeCredentialMutationsObserved = true;
     subscribeHomeCredentialMutations((event) => {
-        const accountLeft = recordHomeCredential(resolveServerProfileScopeIdForIdentifier(event.serverId),
-            event.kind === 'credentials_removed' ? null : event.credentials ?? null, event.previousCredentials ?? null);
+        const scopeId = resolveServerProfileScopeIdForIdentifier(event.serverId);
+        const previous = homeCredentialRecords.get(scopeId)?.credentials;
+        const replaced = event.previousCredentials ?? null;
+        const next = event.kind === 'credentials_set' ? event.credentials ?? null : null;
+        const accountLeft = recordHomeCredential(scopeId, next, replaced, event.keyChallengeRenewal ? replaced : undefined);
+        if (!accountLeft && previous && replaced && next && !areCredentialsEqual(previous, replaced)
+            && retainsHomeAccountCredential(previous, replaced)) {
+            // Retry can renew a vault bearer issued elsewhere before this Home observed it.
+            publishObservedHomeCredential(event.serverId, next, { accountLeft }, previous, event.serverUrl);
+            return;
+        }
         publishHomeCredentialChange(event, { accountLeft });
     });
+}
+
+/** Retire applied authority before notifying projections, even when Auth has not mounted. */
+export function registerAppliedActiveServerCredentialAuthorityRetirer(handler: RetireAppliedAuthority): void {
+    retireAppliedAuthority = handler;
+    observeHomeCredentialMutations();
 }
 
 /**
@@ -476,28 +511,146 @@ export function subscribeHomeCredentialChange(observer: HomeCredentialChangeObse
     return () => { homeCredentialChangeObservers.delete(observer); };
 }
 
-/** Bind a reader to the credential it just read. A record that no longer retains it is a departure. */
-export function admitHomeCredential(serverId: string, credentials: AuthCredentials): void {
+function publishObservedHomeCredential(
+    serverId: string,
+    credentials: AuthCredentials | null,
+    change: HomeCredentialChange,
+    previousCredentials?: AuthCredentials,
+    serverUrl = getServerProfileById(serverId)?.serverUrl ?? '',
+): void {
+    const event: HomeCredentialMutationEvent = {
+        kind: credentials ? 'credentials_set' : 'credentials_removed',
+        serverId,
+        serverUrl,
+    };
+    if (credentials) Object.defineProperty(event, 'credentials', { value: credentials, enumerable: false });
+    if (previousCredentials) {
+        Object.defineProperty(event, 'previousCredentials', { value: previousCredentials, enumerable: false });
+    }
+    publishHomeCredentialChange(event, change);
+}
+
+/** Adopt a successor discovered while recovering a captured Home request. */
+export function publishRecoveredHomeCredential(
+    serverId: string,
+    previous: AuthCredentials,
+    recovered: AuthCredentials,
+    admittedDepartures?: number,
+): boolean {
+    const scopeId = resolveServerProfileScopeIdForIdentifier(serverId);
+    const record = homeCredentialRecords.get(scopeId);
+    if (admittedDepartures !== undefined && (record?.departures ?? 0) !== admittedDepartures) return false;
+    const alreadyObserved = Boolean(record && areCredentialsEqual(record.credentials, recovered));
+    // A delayed read cannot supersede the winner of a later write.
+    if (record && !alreadyObserved && !areCredentialsEqual(record.credentials, previous)) return false;
+    // A storage read carries no exchange proof. Only a Home that already observed the
+    // exact successor without leaving the admitted credential can prove a legacy exchange.
+    if (!retainsHomeAccountCredential(previous, recovered)) return admittedDepartures !== undefined && alreadyObserved;
+    if (areCredentialsEqual(previous, recovered)) return true;
+
+    if (record) record.credentials = recovered;
+    else homeCredentialRecords.set(scopeId, { credentials: recovered, departures: 0 });
+    publishObservedHomeCredential(scopeId, recovered, { accountLeft: false }, previous);
+    return true;
+}
+
+/** Bind recovery to the admitted Home credential or to a caller's explicit bearer. */
+export function captureHomeCredentialRecovery(serverId: string, original: AuthCredentials | string, followCurrentCredential: boolean) {
     observeHomeCredentialMutations();
     const scopeId = resolveServerProfileScopeIdForIdentifier(serverId);
     const record = homeCredentialRecords.get(scopeId);
-    if (!record) { homeCredentialRecords.set(scopeId, { credentials, departures: 0 }); return; }
-    if (record.credentials && retainsHomeAccountCredential(record.credentials, credentials)) {
-        record.credentials = credentials;
+    const observed = record?.credentials;
+    const originalBearer = typeof original === 'string' ? original : original.token;
+    const credentials = typeof original !== 'string' ? original :
+        observed?.token === originalBearer ? observed : null;
+    if (!credentials) {
+        // A bearer-only holder can recover its signed sign-in without adopting full Account custody.
+        const admitted = !record || Boolean(observed && isSameAuthBearerSignIn(originalBearer, observed.token));
+        const departures = record?.departures ?? 0;
+        return {
+            readCurrentCredentials: undefined,
+            onRecoveredCredentials(recovered: AuthCredentials, issuedToken: string): boolean {
+                return admitted && issuedToken === originalBearer
+                    && (homeCredentialRecords.get(scopeId)?.departures ?? 0) === departures
+                    && isSameAuthBearerSignIn(originalBearer, recovered.token);
+            },
+        };
+    }
+    const admittedDepartures = record && areCredentialsEqual(record.credentials, credentials) ? record.departures : undefined;
+    const readCurrentCredentials = followCurrentCredential ? () => {
+        if (admittedDepartures === undefined) return credentials;
+        return record && record.departures === admittedDepartures ? record.credentials : null;
+    } : undefined;
+    return {
+        readCurrentCredentials,
+        onRecoveredCredentials(recovered: AuthCredentials, issuedToken: string): boolean {
+            const previous = issuedToken === credentials.token ? credentials : readCurrentCredentials?.();
+            if (previous?.token === issuedToken) {
+                return publishRecoveredHomeCredential(scopeId, previous, recovered, admittedDepartures);
+            }
+            // A live read may have issued an intermediate bearer. Only use the
+            // exact observed successor from its still-admitted sign-in.
+            return admittedDepartures !== undefined && areCredentialsEqual(previous ?? null, recovered);
+        },
+    };
+}
+
+/** Bind a successful vault read, including confirmed absence, to its observed Home. */
+export function admitHomeCredential(
+    serverId: string,
+    credentials: AuthCredentials | null,
+    options?: Readonly<{ onlyIfUnseen: true }>,
+): void {
+    observeHomeCredentialMutations();
+    const scopeId = resolveServerProfileScopeIdForIdentifier(serverId);
+    const record = homeCredentialRecords.get(scopeId);
+    if (!record) {
+        if (credentials) homeCredentialRecords.set(scopeId, { credentials, departures: 0 });
         return;
     }
-    if (!recordHomeCredential(scopeId, credentials, null)) return;
-    // Another realm (a second browser tab) changed this Home unseen: observers hear it as the write it was.
-    const event = { kind: 'credentials_set', serverId: scopeId, serverUrl: getServerProfileById(scopeId)?.serverUrl ?? '' } as HomeCredentialMutationEvent;
-    Object.defineProperty(event, 'credentials', { value: credentials, enumerable: false });
-    publishHomeCredentialChange(event, { accountLeft: true });
+    // A prepared holder can initialize the observation; a newer observation, including sign-out, wins.
+    if (options?.onlyIfUnseen) return;
+    const previous = record.credentials;
+    if (credentials ? areCredentialsEqual(previous, credentials) : previous === null) return;
+    const accountLeft = recordHomeCredential(scopeId, credentials, null);
+    // Another realm can commit a replacement or a same-sign-in renewal without notifying this App.
+    publishObservedHomeCredential(scopeId, credentials, { accountLeft }, accountLeft ? undefined : previous ?? undefined);
+}
+
+/** Read the observation that advanced this Home after a vault read started, if any. */
+export function captureHomeCredentialReadSuccessor(serverId: string) {
+    observeHomeCredentialMutations();
+    const scopeId = resolveServerProfileScopeIdForIdentifier(serverId);
+    const before = homeCredentialRecords.get(scopeId);
+    const previousCredentials = before?.credentials ?? null;
+    const departures = before?.departures ?? 0;
+    return () => {
+        const current = homeCredentialRecords.get(scopeId);
+        if (!current) return;
+        const accountLeft = current.departures !== departures;
+        const credentialChanged = previousCredentials
+            ? !areCredentialsEqual(current.credentials, previousCredentials)
+            : current.credentials !== null;
+        if (accountLeft || credentialChanged) return { credentials: current.credentials, accountLeft };
+    };
+}
+
+/** Undefined means this process has not observed a credential or a departure for this Home. */
+export function readHomeCredentialObservation(serverId: string): AuthCredentials | null | undefined {
+    observeHomeCredentialMutations();
+    return homeCredentialRecords.get(resolveServerProfileScopeIdForIdentifier(serverId))?.credentials;
+}
+
+/** Project a prepared holder onto the exact sign-in still admitted for its Home. */
+export function readObservedHomeCredential(serverId: string, prepared: AuthCredentials): AuthCredentials | null {
+    const current = readHomeCredentialObservation(serverId);
+    if (current === undefined) return prepared;
+    return retainsHomeAccountCredential(prepared, current) ? current : null;
 }
 
 /** Whether credentials an operation was issued with still hold for this Home. A refreshed bearer does. */
 export function isHomeCredentialCurrent(serverId: string, credentials: AuthCredentials): boolean {
-    observeHomeCredentialMutations();
-    const record = homeCredentialRecords.get(resolveServerProfileScopeIdForIdentifier(serverId));
-    return !record || retainsHomeAccountCredential(credentials, record.credentials);
+    return readObservedHomeCredential(serverId, credentials) !== null;
 }
 
 /**

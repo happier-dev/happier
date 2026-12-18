@@ -1,19 +1,26 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createAccountEncryptionMigrateRequestBindingDigestV1 } from '@happier-dev/protocol/account/encryptionMigrate';
+import { ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/refreshCredential';
 // The real Sync lifecycle also reaches browser record storage; replace only IndexedDB.
 import 'fake-indexeddb/auto';
-import { ACCOUNT_ENCRYPTION_FIRST_KEY_PENDING_TTL_MS, TokenStorage } from '@/auth/storage/tokenStorage';
-import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
+import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { installLocalStorageMock, installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { createDeferred } from '@/dev/testkit';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance, type HomeGovernanceHarness } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppRuntimeHarness';
+import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 import { isServerFetchConnectivityProbeRequest } from '@/dev/testkit/mocks/serverFetch';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { createAccountEncryptionFirstKeyFixture } from '@/dev/testkit/fixtures/accountEncryptionFirstKey';
 import { getActiveServerSnapshot, upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 import { subscribeAuthCredentialsInvalidation, type AuthCredentialsInvalidationEvent } from '@/sync/runtime/orchestration/authCredentialsInvalidation';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 
-installTokenStorageWebPlatformMocks();
+vi.mock('react-native', async () =>
+    (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+
+const { Platform } = await import('react-native');
+const { ACCOUNT_ENCRYPTION_FIRST_KEY_PENDING_TTL_MS, TokenStorage } = await import('@/auth/storage/tokenStorage');
 await initializeRealAppRuntimeForTests();
 
 const rejectedToken = createAccountTokenForTests('auth-account');
@@ -21,6 +28,7 @@ const rejectedToken = createAccountTokenForTests('auth-account');
 const replacementToken = rejectedToken.replace(/\.signature$/, '.signature-refreshed');
 let storageBoundary: ReturnType<typeof installLocalStorageMock>;
 let locksBoundary: ReturnType<typeof installWebLockManagerMock>;
+let browser: Awaited<ReturnType<typeof installBrowserRuntimeForTests>> | undefined;
 let unsubscribe: () => void;
 const events: AuthCredentialsInvalidationEvent[] = [];
 let preparedHomeHarness: HomeGovernanceHarness | null = null;
@@ -42,44 +50,64 @@ afterEach(async () => {
     await stopAllEndpointSupervisorsForTests();
     unsubscribe();
     resetRuntimeFetch();
+    browser?.restore();
+    browser = undefined;
     locksBoundary.restore();
     storageBoundary.restore();
     vi.restoreAllMocks();
 });
 
-function installRejectedBearerBoundary(onRequest?: (init?: RequestInit) => Promise<Response>) {
+function installRejectedBearerBoundary(onRequest?: (init: RequestInit | undefined, path: string) => Promise<Response>) {
     const requests: (RequestInit & { path: string })[] = [];
     setRuntimeFetch(async (input, init) => {
         const path = new URL(String(input)).pathname;
         if (isServerFetchConnectivityProbeRequest(input)) return Response.json({});
         if (path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
         requests.push({ ...init, path, headers: new Headers(init?.headers) });
-        return onRequest ? await onRequest(init) : new Response(null, { status: 401 });
+        return onRequest ? await onRequest(init, path) : new Response(null, { status: 401 });
     });
     return requests;
 }
 
-async function restorePreparedSocketHome() {
+async function persistBrowserCredential(
+    runtime: Awaited<ReturnType<typeof installBrowserRuntimeForTests>>,
+    target: { serverId: string; serverUrl: string },
+    credentials: AuthCredentials,
+) {
+    expect(Platform.OS).toBe('web');
+    expect(window.localStorage).toBe(runtime.storage);
+    expect(await TokenStorage.setCredentialsForServerUrl(target.serverUrl, { serverId: target.serverId }, credentials)).toBe(true);
+    expect(await TokenStorage.getCredentialsForServerUrl(target.serverUrl, { serverId: target.serverId })).toEqual(credentials);
+    const raw = JSON.stringify(credentials);
+    const keys = Array.from({ length: runtime.storage.length }, (_, index) => runtime.storage.key(index));
+    const credentialKeys = keys.filter((key): key is string => key !== null && key.startsWith('auth_credentials')
+        && runtime.storage.getItem(key) === raw);
+    expect(credentialKeys).toHaveLength(1);
+    return { key: credentialKeys[0]!, raw };
+}
+
+async function restorePreparedSocketHome(credentials: AuthCredentials = { token: rejectedToken }) {
     const harness = createHomeGovernanceHarness();
     preparedHomeHarness = harness;
     installHomeGovernanceBoundaries(harness);
     const serverUrl = 'http://localhost:3012';
     const serverId = await harness.addHome({
         name: 'Authentication Home', serverUrl, accountId: 'auth-account',
-        credentials: { token: rejectedToken },
+        credentials,
     });
     const { restoreConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
-    await restoreConnectionToActiveServer({ token: rejectedToken });
+    await restoreConnectionToActiveServer(credentials);
     const { apiSocket } = await import('@/sync/api/session/apiSocket');
     return { harness, serverId, serverUrl, apiSocket };
 }
 
 describe('serverFetch auth invalidation', () => {
     it('renews an expiring bearer before a non-idempotent write is issued', async () => {
-        const parts = rejectedToken.split('.');
-        const payload = JSON.parse(Buffer.from(parts[1]!, 'base64url').toString('utf8'));
-        const expiring = `${parts[0]}.${Buffer.from(JSON.stringify({ ...payload,
-            exp: Math.floor(Date.now() / 1000) + 60 })).toString('base64url')}.${parts[2]}`;
+        const signedScope = { currentAccount: true, signInId: 'original-sign-in' };
+        const expiring = createAccountTokenForTests('auth-account', {
+            ...signedScope, expiresAtSeconds: Math.floor(Date.now() / 1000) + 60,
+        });
+        const renewed = createAccountTokenForTests('auth-account', signedScope);
         await TokenStorage.setCredentials({ token: expiring, refreshCredential: 'hpr1.signin.secret' });
         const requests: string[] = [];
         setRuntimeFetch(async (input, init) => {
@@ -88,32 +116,34 @@ describe('serverFetch auth invalidation', () => {
             if (path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
             requests.push(path);
             if (path === '/v1/auth/refresh-credential') {
-                return Response.json({ token: replacementToken, refreshCredential: 'hpr1.signin.next' });
+                return Response.json({ token: renewed, refreshCredential: 'hpr1.signin.next' });
             }
             return new Response(null, { status: new Headers(init?.headers).get('authorization')
-                === `Bearer ${replacementToken}` ? 200 : 401 });
+                === `Bearer ${renewed}` ? 200 : 401 });
         });
         const { serverFetch } = await import('./client');
         expect((await serverFetch('/v1/account/settings', { method: 'POST', body: '{}' })).status).toBe(200);
         expect(requests).toEqual(['/v1/auth/refresh-credential', '/v1/account/settings']);
-        expect(await TokenStorage.getCredentials()).toEqual({ token: replacementToken,
+        expect(await TokenStorage.getCredentials()).toEqual({ token: renewed,
             refreshCredential: 'hpr1.signin.next' });
     });
     it('renews a paired device on 401 before removing its sign-in', async () => {
-        await TokenStorage.setCredentials({ token: rejectedToken, refreshCredential: 'hpr1.signin.secret' });
+        const pairedToken = createAccountTokenForTests('auth-account', { currentAccount: true, signInId: 'signin' });
+        const renewedToken = pairedToken.replace(/\.signature$/, '.signature-renewed');
+        await TokenStorage.setCredentials({ token: pairedToken, refreshCredential: 'hpr1.signin.secret' });
         const requests: string[] = [];
         setRuntimeFetch(async (input, init) => {
             const path = new URL(String(input)).pathname;
             if (isServerFetchConnectivityProbeRequest(input)) return Response.json({});
             if (path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
             requests.push(path);
-            if (path === '/v1/auth/refresh-credential') return Response.json({ token: replacementToken, refreshCredential: 'hpr1.signin.new-secret' });
-            return new Response(null, { status: new Headers(init?.headers).get('authorization') === `Bearer ${replacementToken}` ? 200 : 401 });
+            if (path === '/v1/auth/refresh-credential') return Response.json({ token: renewedToken, refreshCredential: 'hpr1.signin.new-secret' });
+            return new Response(null, { status: new Headers(init?.headers).get('authorization') === `Bearer ${renewedToken}` ? 200 : 401 });
         });
         const { serverFetch } = await import('./client');
         expect((await serverFetch('/v1/machines')).status).toBe(200);
         expect(requests).toEqual(['/v1/machines', '/v1/auth/refresh-credential', '/v1/machines']);
-        expect(await TokenStorage.getCredentials()).toEqual({ token: replacementToken, refreshCredential: 'hpr1.signin.new-secret' });
+        expect(await TokenStorage.getCredentials()).toEqual({ token: renewedToken, refreshCredential: 'hpr1.signin.new-secret' });
         expect(events).toEqual([]);
     });
     it('retains the refresh credential when renewal is temporarily unavailable', async () => {
@@ -130,6 +160,102 @@ describe('serverFetch auth invalidation', () => {
         expect((await serverFetch('/v1/machines')).status).toBe(401);
         expect(await TokenStorage.getCredentials()).toEqual(credentials);
         expect(events).toEqual([]);
+    });
+
+    it.each([
+        { entry: 'focused', when: 'before the refresh refusal', winner: 'another Account' },
+        { entry: 'focused', when: 'before the refresh refusal', winner: 'a new sign-in' },
+        { entry: 'focused', when: 'before the refresh refusal', winner: 'the same sign-in' },
+        { entry: 'focused', when: 'after the refresh vault read', winner: 'another Account' },
+        { entry: 'focused', when: 'after the refresh vault read', winner: 'the same sign-in' },
+        { entry: 'qualified', when: 'before the refresh refusal', winner: 'another Account' },
+        { entry: 'qualified', when: 'before the refresh refusal', winner: 'the same sign-in' },
+        { entry: 'qualified', when: 'after the refresh vault read', winner: 'a new sign-in' },
+    ] as const)('settles a $entry authenticated read when $winner wins $when', async ({ entry, when, winner }) => {
+        browser = await installBrowserRuntimeForTests({ url: 'https://read-continuity-app.test' });
+        const { storage: browserStorage } = browser;
+        const serverUrl = 'http://localhost:3012';
+        await upsertAndActivateServer({ serverUrl, name: 'Authentication Home' });
+        const { serverId } = getActiveServerSnapshot();
+        const originalScope = { currentAccount: true, signInId: 'original-sign-in' };
+        const original = {
+            token: createAccountTokenForTests('auth-account', originalScope),
+            refreshCredential: 'hpr1.original-sign-in.original',
+        };
+        const sameSignIn = winner === 'the same sign-in';
+        const replacement = {
+            token: sameSignIn
+                ? original.token.replace(/\.signature$/, '.signature-renewed')
+                : createAccountTokenForTests(winner === 'another Account' ? 'other-account' : 'auth-account', {
+                    currentAccount: true, signInId: 'replacement-sign-in',
+                }),
+            refreshCredential: sameSignIn ? 'hpr1.original-sign-in.renewed' : 'hpr1.replacement-sign-in.issued',
+        };
+        const { key: credentialKey, raw: originalRaw } = await persistBrowserCredential(browser, { serverId, serverUrl }, original);
+
+        const service = { pluginId: 'acme.connected-accounts-conformance', localId: 'vault' };
+        const qualifiedList = { service, accounts: [] };
+        const readPath = entry === 'focused' ? '/v1/account/profile' : '/v4/connect/qualified/accounts';
+        const refreshPath = ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1;
+        const releaseRefresh = createDeferred<void>();
+        const requests = installRejectedBearerBoundary(async (init, path) => {
+            if (path === refreshPath) {
+                await releaseRefresh.promise;
+                return Response.json({ error: 'invalid_refresh_credential' }, { status: 401 });
+            }
+            const bearer = new Headers(init?.headers).get('authorization');
+            return bearer === `Bearer ${replacement.token}`
+                ? Response.json(qualifiedList) : new Response(null, { status: 401 });
+        });
+        const { serverFetch } = await import('./client');
+        const pending = entry === 'focused'
+            ? serverFetch(readPath, undefined, { retry: 'none' }).then(response => ({ status: response.status }))
+            : import('@/sync/api/account/apiQualifiedConnectedAccountsV4').then(async ({ listQualifiedConnectedAccountsV4 }) => ({
+                value: await listQualifiedConnectedAccountsV4(original, { service, retry: 'none' }),
+            }));
+        const settled = pending.catch((error: unknown) => ({ error }));
+        let restoreReadBoundary: (() => void) | undefined;
+        let readOriginalVault = false;
+        try {
+            await vi.waitFor(() => expect(requests.map(request => request.path)).toEqual([readPath, refreshPath]));
+            expect(new Headers(requests[0]?.headers).get('authorization')).toBe(`Bearer ${original.token}`);
+            expect(JSON.parse(String(requests[1]?.body))).toEqual({ refreshCredential: original.refreshCredential });
+            const publishSibling = () => browserStorage.setItem(credentialKey, JSON.stringify(replacement));
+            if (when === 'before the refresh refusal') {
+                publishSibling();
+            } else {
+                // This read has already captured the old bytes when the sibling commits.
+                // The new bytes first become visible to the later 401 fallback.
+                const storagePrototype = browser.window.Storage.prototype;
+                const getItem = storagePrototype.getItem;
+                const readBoundary = vi.spyOn(storagePrototype, 'getItem').mockImplementation(function (this: Storage, key: string) {
+                    const value = getItem.call(this, key);
+                    if (key === credentialKey && value === originalRaw && !readOriginalVault) {
+                        readOriginalVault = true;
+                        publishSibling();
+                    }
+                    return value;
+                });
+                restoreReadBoundary = () => readBoundary.mockRestore();
+            }
+
+            releaseRefresh.resolve();
+            const result = await settled;
+            if (when === 'after the refresh vault read') expect(readOriginalVault).toBe(true);
+            expect(requests.map(request => request.path)).toEqual(sameSignIn
+                ? [readPath, refreshPath, readPath] : [readPath, refreshPath]);
+            if (sameSignIn) {
+                expect(result).toEqual(entry === 'focused' ? { status: 200 } : { value: qualifiedList });
+                expect(new Headers(requests[2]?.headers).get('authorization')).toBe(`Bearer ${replacement.token}`);
+            } else {
+                expect(result).toMatchObject({ error: { name: 'StaleServerGenerationError', retryable: false } });
+            }
+            expect(await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId })).toEqual(replacement);
+            expect(events).toEqual([]);
+        } finally {
+            releaseRefresh.resolve();
+            restoreReadBoundary?.();
+        }
     });
     it.each([
         { transport: 'endpoint', recoverStoredCredentials: true },
@@ -155,16 +281,22 @@ describe('serverFetch auth invalidation', () => {
 
     it('retains marked first-key custody and credential bytes without retrying the rejected bearer', async () => {
         const { serverId, serverUrl } = getActiveServerSnapshot();
+        const fixture = await createAccountEncryptionFirstKeyFixture({ accountId: 'auth-account', token: rejectedToken });
+        const { currentCredentials, proposedCredentials } = fixture;
         const createdAt = Date.now();
         const markedCustody = {
-            provider: 'github', proof: 'proof-a', secret: 'secret-a', serverId, serverUrl,
+            provider: 'github', proof: 'proof-a', secret: proposedCredentials.secret, serverId, serverUrl,
             accountEncryptionFirstKey: {
-                accountId: 'auth-account', requestDigest: `aemrb1_${'A'.repeat(43)}`,
-                requestJson: '{}', pending: 'pending-a', createdAt,
+                accountId: fixture.accountId,
+                requestDigest: createAccountEncryptionMigrateRequestBindingDigestV1({
+                    request: fixture.request, accountId: fixture.accountId, sourceMode: 'plain',
+                }),
+                requestJson: JSON.stringify(fixture.request), pending: 'pending-a', createdAt,
                 expiresAt: createdAt + ACCOUNT_ENCRYPTION_FIRST_KEY_PENDING_TTL_MS, migrationSubmissionAttempted: true as const,
             },
         };
-        expect(await TokenStorage.setCredentials({ token: rejectedToken, secret: 'secret-a' })).toBe(true);
+        // First-key submission retains the current token-only sign-in and keeps the proposed key in pending custody.
+        expect(await TokenStorage.setCredentials(currentCredentials)).toBe(true);
         expect(await TokenStorage.setPendingExternalAuth(markedCustody)).toBe(true);
         const { guardAccountEncryptionFirstKeyCredentialMutation } = await import('@/sync/ops/account/accountEncryptionFirstKeyExternalAuth');
         expect(await guardAccountEncryptionFirstKeyCredentialMutation({ serverId, serverUrl }))
@@ -174,7 +306,7 @@ describe('serverFetch auth invalidation', () => {
         }));
         const { serverFetch } = await import('./client');
         expect((await serverFetch('/v1/machines')).status).toBe(401);
-        expect(await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId })).toEqual({ token: rejectedToken, secret: 'secret-a' });
+        expect(await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId })).toEqual(currentCredentials);
         expect(events).toHaveLength(1);
         expect(events[0]).toMatchObject({ kind: 'first_key_recovery_required', serverId, serverUrl,
             recovery: { pending: { accountEncryptionFirstKey: { migrationSubmissionAttempted: true,
@@ -192,14 +324,15 @@ describe('serverFetch auth invalidation', () => {
             ]);
         expect(events).toHaveLength(1);
 
-        expect(await TokenStorage.setCredentials({ token: replacementToken, secret: 'secret-a' })).toBe(true);
+        const replacementCredentials = { ...proposedCredentials, token: replacementToken };
+        expect(await TokenStorage.setCredentials(replacementCredentials)).toBe(true);
         expect((await serverFetch('/v1/machines')).status).toBe(200);
         expect((await serverFetch('/v1/machines', { method: 'POST', headers: { Authorization: `Bearer ${rejectedToken}` } }, { includeAuth: false, retry: 'none' })).status).toBe(401);
         expect((await serverFetch('/v1/machines', undefined, { retry: 'none' })).status).toBe(200);
         expect(new Headers(requests[3]?.headers).get('authorization')).toBe(`Bearer ${replacementToken}`);
         expect(new Headers(requests[5]?.headers).get('authorization')).toBe(`Bearer ${replacementToken}`);
         expect(events).toHaveLength(1);
-        expect(await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId })).toEqual({ token: replacementToken, secret: 'secret-a' });
+        expect(await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId })).toEqual(replacementCredentials);
     });
 
     it('retains requester credentials for a typed daemon invalid_token refusal', async () => {
@@ -241,52 +374,174 @@ describe('serverFetch auth invalidation', () => {
         expect(events).toMatchObject([{ kind: 'credentials_removed', serverId, serverUrl }]);
     });
 
-    it('retries idempotent requests once with a refreshed credential without invalidating its replacement', async () => {
-        await TokenStorage.setCredentials({ token: rejectedToken });
-        let requestCount = 0;
-        const requests = installRejectedBearerBoundary(async () => {
-            if (++requestCount === 1) {
-                // A response arrives after another sign-in has published its real
-                // credential; conditional invalidation must retain that replacement.
-                await TokenStorage.setCredentials({ token: replacementToken });
-                return new Response(null, { status: 401 });
-            }
-            return new Response(null, { status: 200 });
-        });
+    it('recovers an explicit read with a same-sign-in renewal already in the vault', async () => {
+        const original = createAccountTokenForTests('auth-account', { currentAccount: true, signInId: 'same-sign-in' });
+        const renewed = original.replace(/\.signature$/, '.signature-renewed');
+        await TokenStorage.setCredentials({ token: renewed });
+        const requests = installRejectedBearerBoundary(async init => new Response(null, {
+            status: new Headers(init?.headers).get('authorization') === `Bearer ${renewed}` ? 200 : 401,
+        }));
         const { serverFetch } = await import('./client');
-        expect((await serverFetch('/v1/account/profile', { method: 'GET', headers: { Authorization: `Bearer ${rejectedToken}` } }, { includeAuth: false })).status).toBe(200);
+        expect((await serverFetch('/v1/account/profile', { method: 'GET', headers: { Authorization: `Bearer ${original}` } }, { includeAuth: false })).status).toBe(200);
         expect(requests).toHaveLength(2);
-        expect(new Headers(requests[0]?.headers).get('authorization')).toBe(`Bearer ${rejectedToken}`);
-        expect(new Headers(requests[1]?.headers).get('authorization')).toBe(`Bearer ${replacementToken}`);
-        expect(await TokenStorage.getCredentials()).toEqual({ token: replacementToken });
+        expect(new Headers(requests[0]?.headers).get('authorization')).toBe(`Bearer ${original}`);
+        expect(new Headers(requests[1]?.headers).get('authorization')).toBe(`Bearer ${renewed}`);
+        expect(await TokenStorage.getCredentials()).toEqual({ token: renewed });
         expect(events).toHaveLength(0);
     });
 
-    it('does not emit an auth-credential invalidation notification when the stored credentials were not invalidated', async () => {
+    it('refuses explicit read recovery from stale same-sign-in bytes after observed sign-out', async () => {
+        browser = await installBrowserRuntimeForTests({ url: 'https://explicit-read-signout-app.test' });
+        const serverUrl = 'http://localhost:3012';
+        await upsertAndActivateServer({ serverUrl, name: 'Authentication Home' });
+        const { serverId } = getActiveServerSnapshot();
+        const original = createAccountTokenForTests('auth-account', { currentAccount: true, signInId: 'departed-sign-in' });
+        const renewed = original.replace(/\.signature$/, '.signature-renewed');
+        const { readHomeAccountDepartures } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const { key, raw } = await persistBrowserCredential(browser, { serverId, serverUrl }, { token: renewed });
+        const before = readHomeAccountDepartures(serverId);
+        expect(await TokenStorage.removeCredentialsForServerUrl(serverUrl, { serverId })).toBe(true);
+        expect(readHomeAccountDepartures(serverId)).toBe(before + 1);
+        // The departed sign-in is still visible to one vault read in another browser realm.
+        browser.storage.setItem(key, raw);
+
+        const requests = installRejectedBearerBoundary(async init => new Response(null, {
+            status: new Headers(init?.headers).get('authorization') === `Bearer ${renewed}` ? 200 : 401,
+        }));
+        const { serverFetch } = await import('./client');
+        await expect(serverFetch('/v1/account/profile', { headers: { Authorization: `Bearer ${original}` } }, {
+            includeAuth: false, retry: 'none',
+        })).rejects.toMatchObject({ name: 'StaleServerGenerationError', retryable: false });
+        expect(requests.map(request => new Headers(request.headers).get('authorization'))).toEqual([`Bearer ${original}`]);
+        expect(events).toHaveLength(0);
+    });
+
+    it('keeps an independent endpoint read on its own bearer after refusal', async () => {
         await TokenStorage.setCredentials({ token: replacementToken });
         const requests = installRejectedBearerBoundary(async (init) => new Response(null, {
             status: new Headers(init?.headers).get('authorization') === `Bearer ${replacementToken}` ? 200 : 401,
         }));
-        const { serverFetch } = await import('./client');
-        expect((await serverFetch('/v1/machines', { headers: { Authorization: `Bearer ${rejectedToken}` } }, { includeAuth: false })).status).toBe(200);
         const { serverId, serverUrl } = getActiveServerSnapshot();
+        const { createServerFetchAtEndpoint } = await import('./client');
+        const request = createServerFetchAtEndpoint({ endpointUrl: serverUrl, serverId, recoverStoredCredentials: false });
+        expect((await request('/v1/machines', { headers: { Authorization: `Bearer ${rejectedToken}` } }, { includeAuth: false })).status).toBe(401);
         expect(await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId })).toEqual({ token: replacementToken });
         expect(events).toHaveLength(0);
         expect(requests.map(request => new Headers(request.headers).get('authorization')))
-            .toEqual([`Bearer ${rejectedToken}`, `Bearer ${replacementToken}`]);
+            .toEqual([`Bearer ${rejectedToken}`]);
     });
 
-    it('does not retire replacement credentials when a write rejects an explicit old bearer', async () => {
+    it('issues a write with its explicit bearer and preserves replacement credentials after refusal', async () => {
+        const explicitBearer = createAccountTokenForTests('auth-account', {
+            currentAccount: true, signInId: 'explicit-sign-in', expiresAtSeconds: Math.floor(Date.now() / 1000) + 60,
+        });
         await TokenStorage.setCredentials({ token: replacementToken });
         const requests = installRejectedBearerBoundary(async (init) => new Response(null, {
             status: new Headers(init?.headers).get('authorization') === `Bearer ${replacementToken}` ? 200 : 401,
         }));
         const { serverFetch } = await import('./client');
-        expect((await serverFetch('/v1/machines', { method: 'POST', headers: { Authorization: `Bearer ${rejectedToken}` } }, { includeAuth: false })).status).toBe(401);
+        expect((await serverFetch('/v1/machines', { method: 'POST', headers: { Authorization: `Bearer ${explicitBearer}` } }, { includeAuth: false })).status).toBe(401);
         const { serverId, serverUrl } = getActiveServerSnapshot();
         expect(await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId })).toEqual({ token: replacementToken });
         expect(events).toHaveLength(0);
-        expect(requests.map(request => new Headers(request.headers).get('authorization'))).toEqual([`Bearer ${rejectedToken}`]);
+        expect(requests.map(request => new Headers(request.headers).get('authorization'))).toEqual([`Bearer ${explicitBearer}`]);
+    });
+
+    it.each([
+        { entry: 'prepared', sibling: 'sign-out', refreshStatus: 200 },
+        { entry: 'prepared', sibling: 'sign-out', refreshStatus: 401 },
+        { entry: 'prepared', sibling: 'sign-out after local renewal', refreshStatus: 401 },
+        { entry: 'prepared', sibling: 'fresh sign-in', refreshStatus: 200 },
+        { entry: 'prepared', sibling: 'same sign-in renewal', refreshStatus: 200 },
+        { entry: 'prepared', sibling: 'unreadable', refreshStatus: 401 },
+        { entry: 'focused', sibling: 'sign-out', refreshStatus: 200 },
+        { entry: 'focused', sibling: 'fresh sign-in', refreshStatus: 200 },
+    ] as const)('settles a $entry write after sibling $sibling during refresh ($refreshStatus)', async ({ entry, sibling, refreshStatus }) => {
+        browser = await installBrowserRuntimeForTests({ url: 'https://refresh-withdrawal-app.test' });
+        const { storage: browserStorage } = browser;
+        const signedScope = { currentAccount: true, signInId: 'original-sign-in' };
+        const original = {
+            token: createAccountTokenForTests('auth-account', signedScope),
+            refreshCredential: 'hpr1.signin.original',
+        };
+        const { harness, serverId, serverUrl, apiSocket } = await restorePreparedSocketHome(original);
+        const expiring = {
+            ...original,
+            token: createAccountTokenForTests('auth-account', {
+                ...signedScope, expiresAtSeconds: Math.floor(Date.now() / 1000) + 60,
+            }),
+        };
+        const { key: credentialKey } = await persistBrowserCredential(browser, { serverId, serverUrl }, expiring);
+        const refreshPath = '/v1/auth/refresh-credential';
+        const writePath = '/v1/account/encryption/migrate';
+        const refreshReady = createDeferred<void>();
+        const renewed = { ...original, refreshCredential: 'hpr1.signin.local-response' };
+        const siblingWinner = sibling === 'same sign-in renewal'
+            ? { token: original.token.replace(/\.signature$/, '.signature-sibling'), refreshCredential: 'hpr1.signin.sibling-response' }
+            : {
+                token: createAccountTokenForTests('auth-account', { currentAccount: true, signInId: 'fresh-sign-in' }),
+                refreshCredential: 'hpr1.other.sibling-response',
+            };
+        harness.answer(serverId, `POST ${refreshPath}`, {
+            status: refreshStatus,
+            ...(refreshStatus === 200 ? { body: renewed } : {}),
+            respondAfter: refreshReady.promise,
+        });
+        // The Home may still accept the old bearer, so an incorrectly issued
+        // write can commit even though this browser already left the sign-in.
+        harness.answer(serverId, `POST ${writePath}`, { status: 204 });
+        const { serverFetch } = await import('./client');
+        const init = { method: 'POST', body: '{}' };
+        const options = { retry: 'none' } as const;
+        const storagePrototype = browser.window.Storage.prototype;
+        const getItem = storagePrototype.getItem;
+        let restoreReadBoundary: (() => void) | undefined;
+        const operation = entry === 'prepared' ? apiSocket.request(writePath, init, options) : serverFetch(writePath, init, options);
+        const settled = operation.then(response => ({ status: response.status }), (error: unknown) => ({
+            error: error instanceof Error ? error.name : undefined,
+        }));
+        try {
+            await waitForHomeGovernance(() => expect(harness.requestsFor(refreshPath)).toMatchObject([
+                { method: 'POST', input: { refreshCredential: expiring.refreshCredential } },
+            ]));
+            if (sibling === 'unreadable') {
+                const unreadableRead = vi.spyOn(storagePrototype, 'getItem').mockImplementation(function (this: Storage, requestedKey: string) {
+                    if (requestedKey === credentialKey) throw new Error('test vault temporarily unreadable');
+                    return getItem.call(this, requestedKey);
+                });
+                restoreReadBoundary = () => unreadableRead.mockRestore();
+            } else if (sibling.startsWith('sign-out')) {
+                if (sibling === 'sign-out after local renewal') {
+                    expect(await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId }, renewed)).toBe(true);
+                }
+                // A sibling tab changed the shared vault without a mutation
+                // publication in the realm running this request.
+                browserStorage.removeItem(credentialKey);
+            } else {
+                browserStorage.setItem(credentialKey, JSON.stringify(siblingWinner));
+            }
+            refreshReady.resolve();
+            const result = await settled;
+            const writes = harness.requestsFor(writePath);
+            expect(harness.requestsFor(refreshPath)).toHaveLength(1);
+            if (sibling === 'same sign-in renewal' || sibling === 'unreadable') {
+                expect(writes).toHaveLength(1);
+                expect(writes[0]?.token === (sibling === 'unreadable' ? expiring.token : siblingWinner.token)).toBe(true);
+                expect(result).toEqual({ status: 204 });
+            } else {
+                expect(writes).toHaveLength(0);
+                expect(result).toEqual({ error: 'StaleServerGenerationError' });
+            }
+            if (sibling.startsWith('sign-out') && entry === 'prepared') {
+                const readPath = '/v1/account/profile';
+                const priorReads = harness.requestsFor(readPath).length;
+                await expect(apiSocket.request(readPath, undefined, options)).rejects.toMatchObject({ code: 'not_authenticated' });
+                expect(harness.requestsFor(readPath)).toHaveLength(priorReads);
+            }
+        } finally {
+            refreshReady.resolve();
+            restoreReadBoundary?.();
+        }
     });
 
     it('preserves an empty prepared write 401 after its own rejected credential is retired', async () => {

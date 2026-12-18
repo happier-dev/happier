@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { MachineStoragePileSetInputV1Schema, MachineStoragePileResultV1Schema, StorageItemV1Schema } from '@happier-dev/protocol/storage/storageV1';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 
 const boundary = vi.hoisted(() => ({ rpc: vi.fn() }));
@@ -17,6 +18,12 @@ installDisconnectedServerSocketBoundary();
 await import('@/sync/ops/actions/defaultActionExecutor');
 const { beginMachinePageTabIntent } = await import('./machinePageIntent');
 const { machineStorageStore } = await import('@/sync/domains/machines/storage/machineStorageStore');
+const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+const {
+    captureServerCredentialAccountScopeLifetime,
+    readCurrentServerCredentialAccountScopeLifetime,
+    resolveServerCredentialAccountScope,
+} = await import('@/sync/domains/scope/serverCredentialAccountScope');
 afterEach(async () => { machineStorageStore.reset(); boundary.rpc.mockReset(); await homes.reset(); });
 
 describe('opening a machine page from an attention entry', () => {
@@ -56,5 +63,44 @@ describe('opening a machine page from an attention entry', () => {
         beginMachinePageTabIntent(target, { id: 'processes', sort: 'memory' });
         beginMachinePageTabIntent(target, null);
         expect(boundary.rpc).not.toHaveBeenCalled();
+    });
+
+    it.each(['replacement', 'sign-out'] as const)('leaves a pending low-disk tap unbound across credential %s', async change => {
+        const serverUrl = 'https://machine-intent-' + change + '.test';
+        const serverId = await homes.addHome({
+            name: 'Pending page intent', serverUrl, accountId: 'original', currentAccount: true,
+        });
+        expect(readCurrentServerCredentialAccountScopeLifetime(serverId)).toBeNull();
+        const readStarted = createDeferred<Awaited<ReturnType<typeof TokenStorage.getCredentialsForServerUrl>>>();
+        const releaseVault = createDeferred<void>();
+        const getCredentials = TokenStorage.getCredentialsForServerUrl;
+        const read = vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockImplementationOnce(async (...args) => {
+            const captured = await getCredentials(...args);
+            readStarted.resolve(captured);
+            await releaseVault.promise;
+            return captured;
+        });
+        beginMachinePageTabIntent({ serverId, machineId: 'm' }, { id: 'storage', prepare: 'lowDisk', volumeId: 'data' });
+        // This observer joins the tap's earlier read. Once it settles, the tap has processed that same result.
+        const tapRead = resolveServerCredentialAccountScope(serverId);
+        try {
+            expect(await readStarted.promise).not.toBeNull();
+            if (change === 'replacement') await homes.switchAccount(serverId, 'replacement', { currentAccount: true });
+            else expect(await TokenStorage.removeCredentialsForServerUrl(serverUrl, { serverId })).toBe(true);
+            const current = await resolveServerCredentialAccountScope(serverId);
+            const account = current.kind === 'bound' ? captureServerCredentialAccountScopeLifetime(current) : null;
+            expect(account?.scope.accountId ?? null).toBe(change === 'replacement' ? 'replacement' : null);
+
+            releaseVault.resolve();
+            await tapRead;
+            expect(readCurrentServerCredentialAccountScopeLifetime(serverId)).toBe(account);
+            if (account) expect(account.isCurrent()).toBe(true);
+            expect(boundary.rpc).not.toHaveBeenCalled();
+        } finally {
+            releaseVault.resolve();
+            await tapRead;
+            read.mockRestore();
+            if (change === 'replacement') await TokenStorage.removeCredentialsForServerUrl(serverUrl, { serverId });
+        }
     });
 });

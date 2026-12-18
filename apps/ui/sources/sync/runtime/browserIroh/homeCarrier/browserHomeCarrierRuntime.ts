@@ -129,7 +129,7 @@ function createCarrier(params: Readonly<{
         endpointId,
         appliedRelayUrls: lease.appliedRelayUrls,
         readObservedPath: () => observedPath,
-        request: async (url, init) => (await requester(url, init)).response,
+        request: async (url, init, beforeIssue) => (await requester(url, init, beforeIssue)).response,
         createWebSocket: (uri) => webSocketFactory(uri),
         release: releaseLease,
     };

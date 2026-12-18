@@ -71,7 +71,7 @@ import {
     apiSocket,
     type ApiSocketStatus,
 } from '@/sync/api/session/apiSocket';
-import { bindAccountEncryptionObservation, readAccountEncryptionObservationBinding,
+import { lendAccountEncryptionObservation, readAccountEncryptionObservationBinding,
     type AccountEncryptionObservationBinding } from '@/sync/http/accountEncryptionObservationBinding';
 import { getConcurrentAccountEncryptionObservationBinding } from '@/sync/runtime/orchestration/concurrentSessionCache';
 import { createConfiguredSocketRequest } from '@/sync/engine/socket/configuredSocketTransport';
@@ -1837,10 +1837,11 @@ class Sync {
                 this.sessionSystemRecordRepositories.delete(key);
             }
             if (this.isAppliedTransportServer(serverId)) {
-                // A request captured with the replaced Home credential must not
-                // finish over the previous direct transport while connection
-                // lifecycle prepares the replacement.
-                apiSocket.invalidateRequests('credentials-changed');
+                // Older direct configurations have no Account credential holder.
+                const target = this.getAppliedTransportTarget();
+                if (target && apiSocket.getPreparedAccountCredentials({
+                    endpoint: target.serverUrl, serverId: target.serverId, generation: target.generation,
+                }) === undefined) apiSocket.invalidateRequests('credentials-changed');
             }
         });
         // Decrypted plaintext deliberately does NOT hang off the transcript-derived-cache
@@ -2472,6 +2473,15 @@ class Sync {
     private getAppliedTransportTarget(): SyncServerTarget | null {
         const target = this.appliedServerTarget;
         if (!target || !target.serverId.trim() || !target.serverUrl.trim()) return null;
+        const homeCarrier = getActiveServerHomeCarrier();
+        if ((target.homeCarrier ?? null) === homeCarrier) return target;
+        const published = getActiveServerSnapshot();
+        // Fresh work may capture a new browser lease only within the applied
+        // Home. Previously prepared work still requires its exact ApiSocket target.
+        if (target.serverId === published.serverId && target.serverUrl === published.serverUrl
+            && target.generation === published.generation) {
+            return { ...target, carrier: published.carrier, runtimeOrigin: published.runtimeOrigin, homeCarrier };
+        }
         return target;
     }
 
@@ -2517,7 +2527,7 @@ class Sync {
      * asynchronous feature or storage decision: apiSocket refuses issuance
      * after a later Home has replaced that configuration.
      */
-    private createAppliedTransportRequest(target: SyncServerTarget): ServerFetch {
+    private createAppliedTransportRequest(target: SyncServerTarget): ServerResponseRequest {
         if (this.embedSessionScope) return this.embedSessionScope.request;
         return apiSocket.createRequestForPreparedTarget({
             endpoint: target.serverUrl,
@@ -2580,10 +2590,7 @@ class Sync {
                     ...(target.carrier ? { carrier: target.carrier } : {}),
                     ...(target.homeCarrier !== undefined ? { homeCarrier: target.homeCarrier } : {}),
                     generation: target.generation,
-                    request: async (path, init, options, consumeResponse) => {
-                        const response = await request(path, init, options);
-                        return consumeResponse ? await consumeResponse(response) : response as never;
-                    },
+                    request,
                 },
             }) : undefined);
         const accountLifetime = captureActiveServerAccountScopeLifetime();
@@ -4149,6 +4156,7 @@ class Sync {
             ...(homeCarrier ? { homeCarrier } : {}),
             serverId: appliedTarget.serverId,
             credentials,
+            ...(target?.readPreparedCredentials ? { readCurrentCredentials: target.readPreparedCredentials } : {}),
             signal: controller.signal,
             isCurrent,
             superviseReachability: false,
@@ -4182,10 +4190,11 @@ class Sync {
         // Retire the outgoing Home before acquiring its replacement material:
         // a same-Home switch must not retire the owner it just acquired.
         this.resetServerScopedRuntimeState();
-        const cancelCursorPrefetch = this.prefetchInitialChangesCursor(credentials, target);
+        const preparedCredentials = target?.readPreparedCredentials?.() ?? credentials;
+        const cancelCursorPrefetch = this.prefetchInitialChangesCursor(preparedCredentials, target);
         try {
             const encryption = await resolveScopedAccountEncryption({
-                serverId: encryptionTarget.serverId, serverUrl: encryptionTarget.serverUrl, credentials,
+                serverId: encryptionTarget.serverId, serverUrl: encryptionTarget.serverUrl, credentials: preparedCredentials,
                 onAdmission: target?.onHomeAdmission,
             });
 
@@ -4196,8 +4205,9 @@ class Sync {
             // retained private Pool rows before restore; the shared projection lifecycle rehydrates
             // them only after it captures and parses this credential's Account.
             if (targetServerId) storage.getState().clearMachinePoolsForServer(targetServerId);
-            apiSocket.initialize(buildSyncSocketConfig(credentials, target), encryption);
-            await this.restore(credentials, encryption, target);
+            const installedCredentials = target?.readPreparedCredentials?.() ?? credentials;
+            apiSocket.initialize(buildSyncSocketConfig(installedCredentials, target), encryption);
+            await this.restore(installedCredentials, encryption, target);
         } catch (error) {
             cancelCursorPrefetch();
             throw error;
@@ -11751,9 +11761,7 @@ class Sync {
                 if (!isCurrent()) throw new Error('Authoring memory Account/Home retired');
                 return response;
             };
-            // Preserve the prepared Home's observation through this lifetime guard.
-            bindAccountEncryptionObservation(request,
-                readAccountEncryptionObservationBinding(requestContext.request, credentials) ?? undefined);
+            lendAccountEncryptionObservation(request, requestContext.request);
             if (!isCurrent()) throw new Error('Authoring memory Account/Home retired');
             const owner = createAuthoringMemorySync({
                 transport: createApiAuthoringMemoryTransport({ request }),
@@ -11872,9 +11880,7 @@ class Sync {
                 if (!isCurrent()) throw new StaleServerGenerationError();
                 return response;
             };
-            // Bootstrap borrows identity; the existing HTTP/mutation owners retain authority.
-            bindAccountEncryptionObservation(request,
-                readAccountEncryptionObservationBinding(context.request, credentials) ?? undefined);
+            lendAccountEncryptionObservation(request, context.request);
             if (!isCurrent()) throw new StaleServerGenerationError();
             const codec = createUiProjectAccountRowsCodec(credentials, { request, serverId: scope.serverId,
                 encryption: this.encryption, assertCurrent: () => { if (!isCurrent()) throw new StaleServerGenerationError(); },
@@ -15093,7 +15099,13 @@ class Sync {
               status,
               refreshedByCatchUp: { ...refreshedByCatchUp },
           });
-          const credentials = this.credentials;
+          const liveCredentials = embedScope ? undefined : apiSocket.getPreparedAccountCredentials({
+              endpoint: transportTarget.serverUrl,
+              serverId: transportTarget.serverId,
+              generation: transportTarget.generation,
+          });
+          if (liveCredentials === null) throw createNotAuthenticatedError();
+          const credentials = liveCredentials ?? this.credentials;
           if (!credentials) return finish('fallback');
           const request = embedScope?.request ?? this.createAppliedTransportRequest(transportTarget);
           const publishedAccountChangeCursors = this.publishedAccountChangeCursors;
@@ -17114,6 +17126,7 @@ export type SyncCreateOptions = SyncEmbedSessionOptions | Readonly<{ scope: Read
 
 export type SyncServerTarget = Readonly<{
     onHomeAdmission?: import('@/sync/runtime/connectivity/homeAdmissionReadiness').HomeAdmissionReadObservation;
+    readPreparedCredentials?: () => AuthCredentials;
     serverId: string;
     serverUrl: string;
     generation: number;
@@ -17223,10 +17236,11 @@ async function syncInit(credentials: AuthCredentials, restore: boolean, target?:
 
     // Initialize sync engine
     const encryptionTarget = target ?? getActiveServerSnapshot();
-    const cancelCursorPrefetch = sync.prefetchInitialChangesCursor(credentials, target);
+    const preparedCredentials = target?.readPreparedCredentials?.() ?? credentials;
+    const cancelCursorPrefetch = sync.prefetchInitialChangesCursor(preparedCredentials, target);
     try {
         const encryption = await resolveScopedAccountEncryption({
-            serverId: encryptionTarget.serverId, serverUrl: encryptionTarget.serverUrl, credentials,
+            serverId: encryptionTarget.serverId, serverUrl: encryptionTarget.serverUrl, credentials: preparedCredentials,
             onAdmission: target?.onHomeAdmission,
         }).catch((error: unknown) => {
             // A locked device starts no Sync, but its shell must still reach Account
@@ -17238,13 +17252,14 @@ async function syncInit(credentials: AuthCredentials, restore: boolean, target?:
         assertSyncServerTargetCurrent(target);
 
         // Initialize socket connection
-        apiSocket.initialize(buildSyncSocketConfig(credentials, target), encryption);
+        const installedCredentials = target?.readPreparedCredentials?.() ?? credentials;
+        apiSocket.initialize(buildSyncSocketConfig(installedCredentials, target), encryption);
 
         // Initialize sessions engine
         if (restore) {
-            await sync.restore(credentials, encryption, target);
+            await sync.restore(installedCredentials, encryption, target);
         } else {
-            await sync.create(credentials, encryption, target);
+            await sync.create(installedCredentials, encryption, target);
         }
     } catch (error) {
         cancelCursorPrefetch();
@@ -17254,5 +17269,6 @@ async function syncInit(credentials: AuthCredentials, restore: boolean, target?:
 
 registerSyncRuntime({
     sync, syncCreate, syncHydrateLocalState, syncRestore, syncSwitchServer,
+    retireRefusedHomeRequests: () => apiSocket.invalidateRequests('transport-refused'),
     retainArtifactBodies: (ids, lifetime) => Sync.retainArtifactBodies(sync, ids, lifetime),
 });
