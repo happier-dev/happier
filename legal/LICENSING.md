@@ -1,8 +1,8 @@
 # Licensing
 
 Happier's source is public. Most of it is open source under the MIT License.
-The server and the hosted voice bridge are source-available under the
-Functional Source License.
+The server, the hosted voice bridge and a few bundled feature packs are
+source-available under the Functional Source License.
 
 ## How it works
 
@@ -18,11 +18,22 @@ keeps its original licence.
 | [`packages/relay-server`](../packages/relay-server/LICENSE) | FSL-1.1-MIT | The server runner and its packaged server |
 | [`packages/voice-realtime-bridge`](../packages/voice-realtime-bridge/LICENSE) | FSL-1.1-MIT | The hosted voice bridge (added 18 December 2026) |
 | [`deploy/voice-realtime-bridge`](../deploy/voice-realtime-bridge/LICENSE) | FSL-1.1-MIT | Its deployment files (added 18 December 2026) |
+| [`packages/plugins/triage`](../packages/plugins/triage/LICENSE) | FSL-1.1-MIT | Triage feature pack (added 18 December 2026) |
+| [`packages/plugins/seo`](../packages/plugins/seo/LICENSE) | FSL-1.1-MIT | Search and growth feature pack (added 18 December 2026) |
+| [`packages/plugins/seo-dataforseo`](../packages/plugins/seo-dataforseo/LICENSE) | FSL-1.1-MIT | DataForSEO add-on for the growth pack (added 18 December 2026) |
+| [`packages/plugins/social`](../packages/plugins/social/LICENSE) | FSL-1.1-MIT | Social feature pack (added 18 December 2026) |
+| [`packages/plugins/analytics-views`](../packages/plugins/analytics-views/LICENSE) | FSL-1.1-MIT | Analytics views feature pack (added 18 December 2026) |
+
+## Feature packs
+
+The feature packs listed above are plugins. The apps, CLI and daemon are MIT
+and are meant to build and run without them. Official Happier builds include
+them, and they are free to use, like everything else.
 
 ## What the Functional Source License means
 
 [FSL-1.1-MIT](https://fsl.software) lets you read, run, change and share the
-server for any purpose except a Competing Use: offering it to others as a
+FSL parts for any purpose except a Competing Use: offering them to others as a
 commercial product or service that substitutes for Happier. Two years after a
 version is published, that version becomes MIT.
 

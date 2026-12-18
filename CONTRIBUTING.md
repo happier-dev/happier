@@ -224,4 +224,6 @@ have their own FSL `LICENSE` file. See [legal/LICENSING.md](legal/LICENSING.md).
 
 New code that only the server or Happier Cloud runs belongs in a folder under
 FSL-1.1-MIT from its first commit. Code that the apps, CLI or daemon need stays
-MIT, and MIT code must never import FSL code.
+MIT. MIT code must not import FSL code, except the lists of bundled plugins,
+and the apps and CLI must still build and run when an FSL feature pack is
+removed.
