@@ -206,11 +206,17 @@ export function createSettingsDomain<S extends SettingsDomain & SettingsDomainDe
                 return buildSettingsProjectionState(state, loaded.settings, loaded.version, scope);
             });
             if (legacyScopes.length === 0) return;
-            return get().applyLocalSettings(current => (
-                areAccountSettingsScopesEqual(get().settingsScope, scope)
-                    && legacyScopes.some(legacyScope => areAccountSettingsScopesEqual(current.themeProfileLegacyAccountScope, legacyScope))
-                    ? { themeProfileLegacyAccountScope: scope } : null
-            ));
+            try {
+                const write = get().applyLocalSettings(current => (
+                    areAccountSettingsScopesEqual(get().settingsScope, scope)
+                        && legacyScopes.some(legacyScope => areAccountSettingsScopesEqual(current.themeProfileLegacyAccountScope, legacyScope))
+                        ? { themeProfileLegacyAccountScope: scope } : null
+                ));
+                // Async storage failures are reported by applyLocalSettings. The backup can be rebound on a later activation.
+                return write?.catch(() => undefined);
+            } catch (error) {
+                console.warn('Could not move the legacy theme backup to the current Home.', error);
+            }
         },
         clearSettingsScope: () => {
             saveActiveAccountSettingsScope(null);
