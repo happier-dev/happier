@@ -83,6 +83,13 @@ const COMPACT_BELOW_PX = 620;
 
 const selectEntry = (entry: AccountPlanEntry) => entry;
 
+type ProjectedPlan = AccountPlanResponseV1['plan'];
+
+function sameCheckoutPlanPublication(previous: ProjectedPlan, current: NonNullable<ProjectedPlan>): boolean {
+    return previous?.id === current.id && previous.via === current.via && previous.source === current.source
+        && previous.interval === current.interval && previous.endsAt === current.endsAt;
+}
+
 const CONTRIBUTORS_PAGE_URL = 'https://happier.dev/contributors';
 
 /**
@@ -349,31 +356,33 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
         if (contributorNumber !== null || supporterNumber !== null) setGithubClaimPending(false);
     }, [contributorNumber, supporterNumber]);
 
-    // A changed matching Plan can prompt one receipt read. The exact receipt still decides settlement.
+    // Each distinct matching Plan publication can prompt a receipt read. The exact receipt decides settlement.
     const pendingPlan = pendingCheckout?.kind === 'plan' ? pendingCheckout : null;
-    const planAtOpen = pendingPlan?.planAtOpen;
-    const matchingPlanPublished = entry.status === 'ready' && pendingPlan?.checkoutId !== undefined
+    const publishedPlan = entry.status === 'ready' && pendingPlan?.checkoutId !== undefined
         && projectedPlan?.id === pendingPlan.planId && projectedPlan.via === 'account' && projectedPlan.source === 'polar'
         && (projectedPlan.interval === undefined || projectedPlan.interval === pendingPlan.interval)
-        && (planAtOpen?.id !== projectedPlan.id || planAtOpen.via !== projectedPlan.via || planAtOpen.source !== projectedPlan.source
-            || planAtOpen.interval !== projectedPlan.interval || planAtOpen.endsAt !== projectedPlan.endsAt);
+        && !sameCheckoutPlanPublication(pendingPlan.planAtOpen, projectedPlan) ? projectedPlan : null;
     const awaitingGitHub = pendingCheckout === null && githubClaimPending;
     const leftForBrowser = React.useRef(false);
-    const checkedPlanPublication = React.useRef<typeof pendingCheckout>(null);
+    const checkedPlanPublication = React.useRef<{
+        checkout: NonNullable<typeof pendingPlan>;
+        plan: NonNullable<ProjectedPlan>;
+    } | null>(null);
     useHostActivelyFocusedEffect((hostFocused) => {
         if (!hostFocused) {
             if (awaitingGitHub) leftForBrowser.current = true;
             return;
         }
         if (checking || !focused) return;
-        if (matchingPlanPublished && checkedPlanPublication.current !== pendingCheckout) {
-            checkedPlanPublication.current = pendingCheckout;
+        const lastCheck = checkedPlanPublication.current;
+        if (pendingPlan && publishedPlan && (lastCheck?.checkout !== pendingPlan || !sameCheckoutPlanPublication(lastCheck.plan, publishedPlan))) {
+            checkedPlanPublication.current = { checkout: pendingPlan, plan: publishedPlan };
             void checkCheckout(false);
         } else if (awaitingGitHub && leftForBrowser.current) {
             leftForBrowser.current = false;
             void checkAgain();
         }
-    }, [awaitingGitHub, checkAgain, checkCheckout, checking, focused, matchingPlanPublished, pendingCheckout]);
+    }, [awaitingGitHub, checkAgain, checkCheckout, checking, focused, pendingPlan, publishedPlan]);
 
     // GitHub's way back lands on this page; once the plan is known, finish the claim with this Account's proof and check once.
     const checkedGitHubReturn = React.useRef(false);

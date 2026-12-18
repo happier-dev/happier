@@ -1334,7 +1334,7 @@ describe('PlanSupporterScreen', () => {
         }
     });
 
-    it.each([true, false])('checks one exact receipt on a relevant Plan publication while focused (ready=%s)', async (settlesOnPush) => {
+    it.each(['first publication', 'later publication', 'manual retry'] as const)('settles an exact receipt through %s while focused', async (settlesVia) => {
         const plus = { id: 'plus', name: 'Plus', limits: limits(365, 30, 500), prices: [price(699)] };
         const idle = freeOnCloud([plus]);
         let current = idle;
@@ -1383,7 +1383,7 @@ describe('PlanSupporterScreen', () => {
                 await flush();
                 expect(receiptRequests).toEqual([]);
 
-                settled = settlesOnPush;
+                settled = settlesVia === 'first publication';
                 const readsBeforePublication = planReads;
                 current = { ...current, plan: paid };
                 await act(async () => invalidateAccountPlan());
@@ -1391,11 +1391,28 @@ describe('PlanSupporterScreen', () => {
                 await flush();
                 expect(receiptRequests).toEqual([{ checkoutId }]);
                 expect(planReads - readsBeforePublication).toBe(1);
-                if (!settlesOnPush) expect(thankYous()).toEqual([]);
+                if (!settled) expect(thankYous()).toEqual([]);
                 await act(async () => invalidateAccountPlan());
                 await flush();
                 expect(receiptRequests).toEqual([{ checkoutId }]);
-                if (!settlesOnPush) {
+                if (settlesVia === 'later publication') {
+                    const supporter = { ...anotherPurchase, number: 8 };
+                    current = { ...current, supporter };
+                    await act(async () => invalidateAccountPlan());
+                    await vi.waitFor(() => expect(getAccountPlanEntry().data?.supporter).toEqual(supporter));
+                    await flush();
+                    expect(receiptRequests).toEqual([{ checkoutId }]);
+
+                    settled = true;
+                    const renewed = { ...paid, endsAt: Date.UTC(2027, 1, 12) };
+                    const readsBeforeRenewal = planReads;
+                    current = { ...current, plan: renewed };
+                    await act(async () => invalidateAccountPlan());
+                    await vi.waitFor(() => expect(getAccountPlanEntry().data?.plan).toMatchObject(renewed));
+                    await flush();
+                    expect(receiptRequests).toEqual([{ checkoutId }, { checkoutId }]);
+                    expect(planReads - readsBeforeRenewal).toBe(1);
+                } else if (settlesVia === 'manual retry') {
                     settled = true;
                     const checkAgain = screen.root.find(node => node.props.testID === 'plan-check-again' && typeof node.props.action === 'function');
                     const readsBeforeRetry = planReads;
