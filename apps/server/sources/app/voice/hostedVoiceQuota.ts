@@ -127,6 +127,10 @@ export async function readHostedVoiceQuota(tx: Tx, accountId: string, env: NodeJ
         planId: entitlement.plan?.id ?? null,
         canPurchaseTopUp: packOffers.length > 0,
         ...(packOffers.length > 0 && { packOffers }),
+        ...(entitlement.selfHosted && !entitlement.voiceBillingBlocked
+            && monthlySessionLimitReached && admissionSeconds === 0
+            ? { depletionCause: "monthly_session_limit" as const }
+            : {}),
         status: selfHostedDefault ? (admissionSeconds > 0 ? "ready" : "depleted")
             : monthlyIncludedSeconds === 0 && !hasPackCreditHistory ? "no_minutes_on_plan"
             : remainingSeconds === 0 ? "depleted"

@@ -736,7 +736,7 @@ modality provenance, turn identities and wire epochs are unchanged.
 
 ## Hosted Voice lease and balance (unreleased 0.3)
 
-Home accepts optional `personaId` and `purpose` on both Voice mint routes,
+Home accepts optional `personaId` and `purpose` on the Voice mint route `POST /v1/voice/token`,
 defaulting to `clara` and `conversation`. A client requesting hosted dictation
 requires the mint response to confirm `purpose: "dictation"` before opening the
 socket. The bridge verifies those fields in the signed token and applies the same
@@ -744,13 +744,17 @@ defaults to older tokens. `GET /v1/voice/balance` is an additive Account-authent
 read. Its monthly balance includes pending reservations and excludes expired,
 unattested time. The balance and the Billing refresh Action can include
 `maxConcurrentSessions`, the Home's limit after applying plan, pack and grant
-allowances. Clients omit the concurrency label when the Home omits this field.
+allowances. Clients omit the concurrency label when the Home omits this field. A
+self-hosted balance can also include `depletionCause: "monthly_session_limit"`
+when the monthly conversation quota blocks a new lease. The Voice status card
+uses the balance's `resetsAt` for recovery copy and retains its existing balance
+copy with Homes that omit the optional cause.
 
 Billing reconciliation records overdue payment separately from renewal and
 retention grace. Scheduled cancellation keeps monthly Voice through the paid
 period. Retention grace ends the included Voice minutes and leaves prepaid Pack
 credit spendable. An overdue payment blocks new leases and preserves the Pack
-ledger. The balance and both mint routes use the same quota calculation.
+ledger. The balance and Voice mint route use the same quota calculation.
 
 When metered credit determines the cutoff, Home returns and signs
 `voice_balance_depleted` as the lease deadline cause. Matching Home, bridge and

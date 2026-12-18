@@ -221,6 +221,22 @@ describe('VoiceStatusCard', () => {
     expect(screen.getTextContent()).toContain('20 min per conversation');
   });
 
+  it('shows the monthly reset when a self-hosted session quota prevents starting Voice', async () => {
+    const resetsAt = '2027-01-11T12:00:00.000Z';
+    const exhausted: HostedVoiceBalance = {
+      ...balance({ remainingSeconds: 0, monthlyIncludedSeconds: 0, packRemainingSeconds: 0,
+        planId: null, canPurchaseTopUp: false, packOffers: undefined, resetsAt }),
+      sessionLimitSeconds: 1200, status: 'depleted' as const,
+      depletionCause: 'monthly_session_limit',
+    };
+    const screen = await render(voiceIn('hosted'), exhausted, null);
+    const resetDate = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short' }).format(new Date(resetsAt));
+
+    expect(text(screen, 'voice-status-card.quiet')).toContain(resetDate);
+    expect(text(screen, 'voice-status-card.quiet')).not.toContain(t('settingsVoice.pages.minutes.stoppedAtZero'));
+    expect(homes.requestsFor('/v1/account/plan')).toHaveLength(0);
+  });
+
   it('shows the next pack expiry in the hosted balance meter', async () => {
     const at = '2027-05-24T12:00:00Z';
     const screen = await render(

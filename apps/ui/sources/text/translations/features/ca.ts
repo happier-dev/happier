@@ -20814,6 +20814,7 @@ const ca: VoiceSettingsPagesCopy = {
       noMinutesMeta: 'Sense minuts',
       addMinutes: 'Afegeix minuts',
       stoppedAtZero: 'S’ha aturat a 0, sense cap càrrec. O canvia a la teva pròpia pila.',
+      monthlySessionLimitReached: ({ date }) => `Has arribat al límit mensual de converses. Es restableix el ${date}.`,
       remainingOnPlan: ({ minutes, plan }) => `Queden ${minutes} min de Happier Voice a ${plan}`,
       remaining: ({ minutes }) => `Queden ${minutes} min de Happier Voice`,
       managed: 'Gestionat per Happier',

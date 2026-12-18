@@ -31,6 +31,7 @@ export type HappierVoiceMinutes = Readonly<{
   sessionLimitMinutes?: number;
   maxConcurrentSessions: number | undefined;
   status: HostedVoiceBalance['status'];
+  depletionCause?: HostedVoiceBalance['depletionCause'];
   canPurchaseTopUp: boolean;
   packOffers: NonNullable<HostedVoiceBalance['packOffers']>;
   packNextExpiry: Readonly<{ atMs: number; minutes: number }> | null;
@@ -63,6 +64,7 @@ export function projectHappierVoiceMinutes(
     }),
     maxConcurrentSessions: balance.maxConcurrentSessions,
     status: balance.status,
+    ...(balance.depletionCause === undefined ? {} : { depletionCause: balance.depletionCause }),
     canPurchaseTopUp: balance.canPurchaseTopUp && supportsHappierVoicePackCheckout() && Boolean(balance.packOffers?.length),
     packOffers: balance.packOffers ?? NO_PACK_OFFERS,
     packNextExpiry: balance.packNextExpiry ? {

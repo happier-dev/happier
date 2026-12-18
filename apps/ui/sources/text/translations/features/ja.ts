@@ -20736,6 +20736,7 @@ const ja: VoiceSettingsPagesCopy = {
       noMinutesMeta: '分数なし',
       addMinutes: '分数を追加',
       stoppedAtZero: '0 分で停止し、請求はありません。または自分のスタックに切り替えます。',
+      monthlySessionLimitReached: ({ date }) => `今月の会話回数の上限に達しました。${date}にリセットされます。`,
       remainingOnPlan: ({ minutes, plan }) => `${plan} の Happier Voice 残り ${minutes} 分`,
       remaining: ({ minutes }) => `Happier Voice 残り ${minutes} 分`,
       managed: 'Happier が管理',

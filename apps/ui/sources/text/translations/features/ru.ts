@@ -20839,6 +20839,7 @@ const ru: VoiceSettingsPagesCopy = {
       noMinutesMeta: 'Нет минут',
       addMinutes: 'Добавить минуты',
       stoppedAtZero: 'Остановлено на 0, ничего не списано. Или перейдите на свой стек.',
+      monthlySessionLimitReached: ({ date }) => `Достигнут месячный лимит разговоров. Сброс: ${date}.`,
       remainingOnPlan: ({ minutes, plan }) => `Осталось ${minutes} мин Happier Voice в тарифе ${plan}`,
       remaining: ({ minutes }) => `Осталось ${minutes} мин Happier Voice`,
       managed: 'Управляется Happier',

@@ -20876,6 +20876,7 @@ const fr: VoiceSettingsPagesCopy = {
       noMinutesMeta: 'Aucune minute',
       addMinutes: 'Ajouter des minutes',
       stoppedAtZero: 'Arrêtée à 0, rien de facturé. Ou passez à votre propre stack.',
+      monthlySessionLimitReached: ({ date }) => `Limite mensuelle de conversations atteinte. Réinitialisation le ${date}.`,
       remainingOnPlan: ({ minutes, plan }) => `${minutes} min de Happier Voice restantes avec ${plan}`,
       remaining: ({ minutes }) => `${minutes} min de Happier Voice restantes`,
       managed: 'Géré par Happier',

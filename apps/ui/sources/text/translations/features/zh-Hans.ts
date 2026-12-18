@@ -20676,6 +20676,7 @@ const zhHans: VoiceSettingsPagesCopy = {
       noMinutesMeta: '没有分钟数',
       addMinutes: '添加分钟数',
       stoppedAtZero: '已在 0 分钟时停止，未收费。也可以切换到你自己的技术栈。',
+      monthlySessionLimitReached: ({ date }) => `已达到每月对话次数上限，将于 ${date} 重置。`,
       remainingOnPlan: ({ minutes, plan }) => `${plan} 剩余 ${minutes} 分钟 Happier Voice`,
       remaining: ({ minutes }) => `剩余 ${minutes} 分钟 Happier Voice`,
       managed: '由 Happier 管理',

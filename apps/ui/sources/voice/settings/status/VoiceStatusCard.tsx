@@ -141,7 +141,9 @@ export function VoiceStatusCardView(
           ]
     : props.mode === 'local' ? (props.facts?.local ?? []) : (props.facts?.external ?? []);
   const quiet = hosted
-    ? null
+    ? minutes?.depletionCause === 'monthly_session_limit'
+      ? t('settingsVoice.pages.minutes.monthlySessionLimitReached', { date: formatHappierVoiceResetDate(minutes.resetsAtMs) })
+      : null
     : left > 0
       ? planName
         ? t('settingsVoice.pages.minutes.remainingOnPlan', {

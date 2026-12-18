@@ -114,5 +114,7 @@ export const hostedVoiceBalanceSchema = z.object({
     canPurchaseTopUp: z.boolean(),
     packOffers: z.optional(z.array(hostedVoicePackOfferSchema)),
     status: z.enum(["ready", "low", "depleted", "no_minutes_on_plan"]),
+    /** Why a self-hosted Home cannot admit another conversation until reset. */
+    depletionCause: z.optional(z.literal("monthly_session_limit")),
 });
 export type HostedVoiceBalance = z.infer<typeof hostedVoiceBalanceSchema>;
