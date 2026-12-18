@@ -1,5 +1,5 @@
 import type { ActionExecutorContext, EnvironmentSecretBindingV1, EnvironmentSecretBindingInputV1 } from '@happier-dev/protocol';
-import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ActionApprovalRequestCreatedResult, ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { hasPresentUserActionConsentV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { environmentSecretBindingIdentityV1, isSettledEnvironmentSecretBindingV1, type DeploymentBackupConfigurationV1, type DeploymentEnvironmentBackupV1 } from '@happier-dev/deployments/contracts/v1';
@@ -48,7 +48,7 @@ function withBackupBindings<TBinding extends EnvironmentSecretBindingInputV1>(en
 
 /** Configuration owns the only backup-leaf mutation and settles native proof before publishing it. */
 export function createDeploymentBackupConfigureActionForHost<TRegistry extends Registry>(host: DeploymentBackupConfigureHost<TRegistry>) {
-    return async (input: DeploymentBackupConfigureInputV1, context: ActionExecutorContext): Promise<DeploymentBackupConfigureResultV1 | ActionExecuteFailure> => {
+    return async (input: DeploymentBackupConfigureInputV1, context: ActionExecutorContext): Promise<DeploymentBackupConfigureResultV1 | ActionApprovalRequestCreatedResult | ActionExecuteFailure> => {
         let settledSetup: Pick<Extract<DeploymentBackupConfigureResultV1, { kind: 'tested' }>, 'destinationSetup' | 'setupOperation'> | undefined;
         let nativeEffectAttempted = false;
         const retainSetupFailure = (result: ActionExecuteFailure): ActionExecuteFailure => {
@@ -90,6 +90,7 @@ export function createDeploymentBackupConfigureActionForHost<TRegistry extends R
                     nativeEffectAttempted = true;
                     const native = await host.executeNative({ environment: withBackupBindings(environment, bindings),
                         previousEnvironment: environment, configuration: current, intent: input.intent, context }, lease.registry);
+                    if ('kind' in native && native.kind === 'approval_request_created') return native;
                     if (native.test.kind !== 'reachable') return { kind: 'tested', test: native.test };
                     const saved = await host.saveBackupBindings({ environmentId: input.environmentId,
                         expectedRevision: input.expectedRevision, bindings, context });
@@ -165,6 +166,7 @@ export function createDeploymentBackupConfigureActionForHost<TRegistry extends R
                 const native = await host.executeNative({ environment: { ...nativeEnvironment, content: { ...nativeEnvironment.content,
                     bindings: nativeEnvironment.content.bindings.filter(isSettledEnvironmentSecretBindingV1) } }, configuration: prepared.configuration,
                     intent: input.intent, termsAcceptance: input.termsAcceptance, context }, lease.registry);
+                if ('kind' in native && native.kind === 'approval_request_created') return native;
                 const nativeReview = { ...review, ...(native.capacity ? { capacity: native.capacity } : {}) };
                 if (input.intent === 'test' || native.test.kind !== 'reachable') return { kind: 'tested', test: native.test,
                     ...settledSetup, ...(Object.keys(nativeReview).length ? { review: nativeReview } : {}) };

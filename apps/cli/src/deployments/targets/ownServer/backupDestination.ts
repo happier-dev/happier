@@ -4,7 +4,7 @@ import type { DeploymentPreMigrationBackupReviewV1 } from '@happier-dev/protocol
 import { readDeploymentBackupManagedTargetLinkIdV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import { PluginError, BackupDestinationOpenV1ProtocolSchema, type BackupDestinationOpenV1, type BackupDestinationOpenInputV1 } from '@happier-dev/plugin-sdk';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
-import { createActionExecuteFailureError, readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultSchema, createActionExecuteFailureError, readActionFailureCauseV1, type ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { settleDeploymentCleanup } from '@/deployments/settleDeploymentCleanup';
 import { readPluginActionFailureAuthorPayload } from '@happier-dev/protocol/plugins/actions/invocation';
 import { environmentSecretBindingIdentityV1, type DeploymentBackupConfigurationV1, type DeploymentEnvironmentContentV1 } from '@happier-dev/deployments/contracts/v1';
@@ -34,6 +34,15 @@ import type { BackupVaultTermsAcceptance } from '@happier-dev/protocol/auth/host
 import { createVaultRepositoryPasswordCustody } from '@/deployments/backups/vaultRepositoryPassword';
 import { configuration as cliConfiguration } from '@/configuration';
 
+
+export class BackupDestinationChildApprovalRequiredError extends Error {
+    readonly approval: ActionApprovalRequestCreatedResult;
+    constructor(approval: ActionApprovalRequestCreatedResult) {
+        super(`Backup destination child action requires approval: ${approval.actionId}`);
+        this.name = 'BackupDestinationChildApprovalRequiredError';
+        this.approval = approval;
+    }
+}
 
 export type OwnServerDatabaseUsernameForHost = Readonly<{ username: string; secretValues: readonly string[] }>;
 
@@ -317,6 +326,10 @@ export function createPrepareDeploymentBackupConfigurationDestinationForHost(hos
                             });
                             signal.throwIfAborted();
                             if (dispatched.ok) {
+                                const deferredApproval = ActionApprovalRequestCreatedResultSchema.safeParse(dispatched.result);
+                                if (deferredApproval.success) {
+                                    throw new BackupDestinationChildApprovalRequiredError(deferredApproval.data);
+                                }
                                 const parsed = StoragePathCapacityV1Schema.safeParse(dispatched.result);
                                 capacity = parsed.success
                                     ? parsed.data
@@ -326,7 +339,7 @@ export function createPrepareDeploymentBackupConfigurationDestinationForHost(hos
                                     reason: dispatched.errorCode || 'runtime_capacity_unavailable' };
                             }
                         } catch (error) {
-                            if (signal.aborted) throw error;
+                            if (signal.aborted || error instanceof BackupDestinationChildApprovalRequiredError) throw error;
                             capacity = { status: 'unknown', path: captured.opened.local.path, reason: 'runtime_capacity_unavailable' };
                         }
                     }

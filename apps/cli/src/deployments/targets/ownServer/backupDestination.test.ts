@@ -501,5 +501,37 @@ it.each([false, true] as const)(
         try {
             expect(refused.capacity).toEqual({ status: 'unknown', path: '/srv/backups', reason: 'machine_offline' });
         } finally { await refused.release?.(); }
+
+        // Cancellation during remote capacity dispatch must propagate rather than be swallowed as unavailable capacity.
+        const abortController = new AbortController();
+        dispatchSpy.mockImplementationOnce(async ({ signal: dispatchSignal }) => {
+            abortController.abort(new Error('caller cancelled'));
+            dispatchSignal?.throwIfAborted();
+            return { ok: true, result: { status: 'known', path: '/srv/backups', freeBytes: 1, observedAt: 1700000000000 } };
+        });
+        await expect(prepareDestination({ ...request, signal: abortController.signal })).rejects.toThrow('caller cancelled');
+
+        // Fail-closed requester scope: an unadmitted authorization never dispatches or falls back to the installed Account.
+        if (requester) {
+            const callsBefore = dispatchSpy.mock.calls.length;
+            const unadmittedAuth = ExternalActionExecutionAuthorizationV1Schema.parse({
+                v: 1, token: 'unadmitted-requester-root', binding: {
+                    accountId, custodianAccountId: 'daemon-owner', accountEncryptionMode: 'plain', serverIdentityId: 'home',
+                    machineId: 'controller', installationId: 'controller-installation',
+                    actionId: 'deployments.backups.configure', environmentId: detail.environment.id,
+                    requestId: 'unadmitted-requester', requestEnvelopeDigest: 'a'.repeat(43),
+                    deploymentNativeAdmission: projectDeploymentNativeAdmissionV1('deployments.backups.configure', {
+                        serverId: 'home', environmentId: detail.environment.id,
+                        expectedRevision: detail.environment.revision, intent: 'test' as const, configuration,
+                    }),
+                    target: { kind: 'machine', machineId: 'controller' }, authentication: { kind: 'account', tokenEpoch: 1 },
+                },
+            });
+            await expect(prepareDestination({
+                ...request,
+                context: { externalActionExecutionAuthorization: unadmittedAuth },
+            })).rejects.toThrow('action_forbidden');
+            expect(dispatchSpy).toHaveBeenCalledTimes(callsBefore);
+        }
     } finally { await runtime.dispose(); }
 });
