@@ -1,3 +1,9 @@
+import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
+import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
+import { TELEMETRY_FUNNEL_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
+import { DeploymentEnvironmentUpdateInputV1Schema, DeploymentEnvironmentUpdateResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -82,13 +88,13 @@ import { logger } from '@/ui/logger';
 import { SessionStatusActionResultV1Schema } from '@happier-dev/protocol/sessions/control/contract';
 import { projectSessionBoardGetResultV1, SessionBoardGetInputV1Schema } from '@happier-dev/protocol/sessions/board/actions';
 import { doesExternalActionConsumeRequesterAccountContentV1, getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { SESSION_RUNTIME_REFRESH_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, SESSION_RUNTIME_REFRESH_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { projectApiTokenSessionSpawnAdmissionV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
-import { DeploymentBindingsSetStorageInputV1Schema } from '@happier-dev/protocol/deployments/deploymentStorageInputsV1';
+import { DeploymentBindingsSetStorageInputV1Schema, DeploymentEnvironmentUpdateStorageInputV1Schema } from '@happier-dev/protocol/deployments/deploymentStorageInputsV1';
 import { type MachineSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
@@ -1180,6 +1186,157 @@ describe('executeExternalAction', () => {
       expect(nativeInventory).not.toHaveBeenCalled();
     } finally { request.mockRestore(); get.mockRestore(); post.mockRestore(); }
   });
+  it('persists an approved encrypted Funnel through the mounted plugin host and its receiving deployment owner', async () => {
+    const accountId = 'funnel-owner';
+    const serverId = 'srv_funnel';
+    const serverHttpBaseUrl = 'http://127.0.0.1:24924';
+    const token = `fixture.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+    const credentials = { token, encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(19) } };
+    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(21));
+    const detail = createDeploymentEnvironmentDetailV1();
+    const environment = { ...detail.environment, serverId, owner: { kind: 'account' as const, accountId } };
+    const target = { kind: 'machine' as const, machineId: environment.controllerMachineId };
+    const actionId = ACTION_INVOKE_ACTION_ID_V1;
+    const action = parseQualifiedPluginActionId(TELEMETRY_FUNNEL_SET_ACTION_ID_V1)!;
+    const steps = [{ event: 'landing' }, { event: 'signup' }];
+    const input = { action, input: { serverId, environmentId: environment.id, expectedRevision: 0, steps } };
+    const binding = { serverIdentityId: serverId, accountId, authentication: { kind: 'account' as const, tokenEpoch: 0 },
+      actionId, requestId: 'approved-funnel', target };
+    const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(22) };
+    const envelope = { ...sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+      projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material, input,
+      randomBytes: tweetnacl.randomBytes }), telemetryCollectorCodec: true as const };
+    const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode: 'e2ee' });
+    if (resource.mode !== 'e2ee') throw new Error('Expected encrypted Account Artifact fixture');
+    const encode = (value: unknown) => encodeBase64(encryptWithDataKey(value, resource.dataKey));
+    const reference = { contentArtifactId: environment.contentArtifactId, contentHeaderVersion: environment.contentHeaderVersion,
+      contentBodyVersion: environment.contentBodyVersion };
+    const authorization = sealManagedControllerActionCodecV1({ authorization: { v: 1, token: 'home-funnel-root', binding: {
+      ...binding, custodianAccountId: accountId, machineId: target.machineId, installationId: 'funnel-installation',
+      accountEncryptionMode: 'e2ee', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+      contributedActionId: TELEMETRY_FUNNEL_SET_ACTION_ID_V1, telemetryCollectorCodec: true,
+      deploymentReadAdmission: envelope.deploymentReadAdmission,
+      deploymentTelemetryRead: [{ environmentId: environment.id, revision: environment.revision,
+        capabilities: { events: true }, environmentContent: reference }],
+    } }, material, installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes,
+      collectorKeyPins: [{ environmentId: environment.id, collector: { machineId: target.machineId,
+        installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(installation.publicKey) },
+        environmentContent: { reference, contentKey: resource.dataKey } }],
+      invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user',
+        presentUserConfirmation: { actionId, inputDigest: computeActionInputApprovalDigestV1(actionId, input),
+          requestId: binding.requestId, accountId, serverId, target } },
+    });
+    const artifact = { id: reference.contentArtifactId, ownerAccountId: accountId, access: 'owner', publicAudience: 'none',
+      encryptionMode: 'e2ee', dataEncryptionKey: resource.dataEncryptionKey,
+      header: encode({ kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: detail.content.name }),
+      body: encode({ body: JSON.stringify(detail.content) }), headerVersion: reference.contentHeaderVersion,
+      bodyVersion: reference.contentBodyVersion, seq: 1, createdAt: 1, updatedAt: 1 };
+    const documents = new Map<string, Readonly<{ id: string }> & Readonly<Record<string, unknown>>>([[artifact.id, artifact]]);
+    let savedArtifactId: string | undefined;
+    // The test contribution crosses the same installed plugin executor to native child
+    // boundary as the Funnel contribution. Home HTTP is the storage boundary.
+    const host = { credentials, serverId, serverHttpBaseUrl, machineId: target.machineId,
+      resolveRequesterIdentity: async () => selectHostRequesterExecutionIdentity({ hostHomeServerIdentityId: serverId,
+        hostAccountAutomation: { accountId, custodianAccountId: accountId, machineId: target.machineId,
+          installationId: 'funnel-installation' } }),
+      async acquirePluginRuntimeRegistryLease(): Promise<never> { throw new Error('Unexpected registry load in Funnel update'); },
+    };
+    const { deploymentAction: deployOnReceiver } = createRequesterBoundDeploymentActionDeps({
+      ...host, runtime: createOwnServerDeploymentRuntimeForHost(host),
+    });
+    const registeredPluginHost = createCliActionDeps({ credentials, token, serverHttpBaseUrl, serverId,
+      sessionId: 'cli-global' }).deploymentAction!;
+    const childInput = { serverId, environmentId: environment.id, expectedRevision: environment.revision, ...reference,
+      patch: { telemetryFunnel: { expectedRevision: 0, steps } } };
+    const executor: ExternalActionExecutor = { execute: async (id, value, context) => {
+      if (!context) throw new Error('Missing context for receiving Action');
+      if (id === actionId) {
+        const result = await registeredPluginHost('deployments.environments.update', childInput, {
+          ...context, surface: 'plugin', actionCaller: { kind: 'plugin', pluginId: action.pluginId, contributionLocalId: action.localId },
+        });
+        if ('errorCode' in result) return result;
+        const updated = DeploymentEnvironmentUpdateResultV1Schema.parse(result);
+        return updated.ok ? { ok: true, result: { ok: true } }
+          : { ok: false, errorCode: updated.error, error: updated.error };
+      }
+      if (id !== 'deployments.environments.update') throw new Error(`Unexpected native action ${id}`);
+      const result = await deployOnReceiver(id, DeploymentEnvironmentUpdateInputV1Schema.parse(value), context);
+      return 'errorCode' in result ? result : { ok: true, result };
+    } };
+    const features = { features: {}, capabilities: { serverIdentity: { serverIdentityId: serverId } } };
+    const sealCurrentness = await createAccountSealCurrentnessFixture(credentials, serverId);
+    const homeReads: string[] = [];
+    resetServerFeaturesClientForTests();
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (request) => {
+      const url = new URL(request instanceof Request ? request.url : String(request));
+      homeReads.push(url.pathname);
+      expect(url.pathname).toMatch(/^\/v1\/features(?:\/authenticated)?$/);
+      return Response.json(features);
+    });
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+      const target = new URL(String(url));
+      const { pathname: path, search } = target;
+      homeReads.push(`${path}${search}`);
+      if (`${path}${search}` === ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1) {
+        return { status: 200, data: sealCurrentness };
+      }
+      if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
+      if (path === '/v1/account/encryption/currentness') {
+        return { status: 200, data: sealCurrentness };
+      }
+      if (path === '/v1/features') return { status: 200, data: features };
+      if (path === '/v1/account/profile') return { status: 200, data: { id: accountId } };
+      const document = documents.get(decodeURIComponent(path.split('/').at(-1)!));
+      if (path.startsWith('/v1/artifacts/') && document) return { status: 200, data: document };
+      throw new Error(`Unexpected Funnel HTTP GET ${path}`);
+    });
+    vi.spyOn(axios, 'post').mockImplementation(async (url, raw: unknown) => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/artifacts/read') return artifactReadResponse(raw, id => documents.get(id) ?? null);
+      if (path === '/v1/artifacts' && raw && typeof raw === 'object' && 'id' in raw && typeof raw.id === 'string') {
+        documents.set(raw.id, { ...raw, ownerAccountId: accountId, access: 'owner', publicAudience: 'none',
+          encryptionMode: 'e2ee', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
+        return { status: 200, data: { id: raw.id, headerVersion: 1, bodyVersion: 1 } };
+      }
+      throw new Error(`Unexpected Funnel HTTP POST ${path}`);
+    });
+    vi.spyOn(axios, 'request').mockImplementation(async config => {
+      const path = new URL(config.url!).pathname;
+      if (config.method === 'GET' && path.endsWith(`/environments/${environment.id}`)) {
+        return { status: 200, data: { ok: true, environment, targetLinks: [] } };
+      }
+      if (config.method === 'PATCH' && path.endsWith(`/environments/${environment.id}`)) {
+        const update = DeploymentEnvironmentUpdateStorageInputV1Schema.parse(config.data);
+        expect(update.patch).toEqual({});
+        savedArtifactId = update.contentArtifactId;
+        return { status: 200, data: { ok: true, environmentId: environment.id, revision: environment.revision + 1 } };
+      }
+      throw new Error(`Unexpected Funnel HTTP ${config.method} ${config.url}`);
+    });
+    try {
+      const response = await executeExternalAction({ actionId, envelope, executionAuthorization: authorization,
+        principal: { accountId, authority: 'present_user', authentication: binding.authentication },
+        currentMachineId: target.machineId, currentServerId: serverId, currentServerHttpBaseUrl: serverHttpBaseUrl,
+        currentInstallationId: 'funnel-installation', externalActionMachineRequestPrivateKey: installation.secretKey,
+        verifyExecutionAuthorization: async () => true,
+        resolveTarget: createDaemonExternalActionTargetResolver({ credentials }), executor,
+      });
+      expect(response).toMatchObject({ kind: 'response' });
+      if (response.kind !== 'response') throw new Error(`Funnel refused before the installed plugin host: ${response.errorCode}`);
+      const execution = openExternalActionResponseV2({ envelope: response.response, binding, material, request: envelope });
+      expect(execution, JSON.stringify({ execution, homeReads })).toMatchObject({ ok: true, result: { ok: true } });
+      expect(savedArtifactId).toBeDefined();
+      expect(savedArtifactId).not.toBe(artifact.id);
+      const saved = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () =>
+        createCredentialedAccountArtifactStore(credentials).read(savedArtifactId!, { prepareRecipients: false }));
+      if (typeof saved?.body !== 'string') throw new Error('Saved Funnel has no opened Environment body');
+      expect(JSON.parse(saved.body)).toMatchObject({ telemetryFunnel: { revision: 1, steps } });
+    } finally {
+      vi.restoreAllMocks();
+      resetServerFeaturesClientForTests();
+    }
+  });
+
   it('materializes an approved Saved Secret binding through the E2EE private Account receiver', async () => {
     const accountId = 'account-owner', serverId = 'srv_bindings', serverHttpBaseUrl = 'https://bindings-home.test';
     serveHomeFeaturesWithoutWorkflows(serverId);

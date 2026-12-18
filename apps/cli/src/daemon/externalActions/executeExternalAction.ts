@@ -1,5 +1,6 @@
 import { matchesWorkflowRequesterConfirmationInputV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { openInstalledControllerCodec } from '@/daemon/externalActions/openInstalledControllerCodec';
+import { needsDaemonDeploymentActionDeps } from './deploymentActionDeps';
 import { retainRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import { readDaemonHostResourceActionFailure } from '@/rpc/handlers/daemonHostResourceRead';
 import { projectContributedActionFailure } from '@/plugins/runtime/invocation/actions/contributedActionFailure';
@@ -1166,9 +1167,12 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   const originalRootCurrentness = originalAuthorization
     ? async () => !input.signal?.aborted && input.isInstallationCurrent?.() !== false
     : undefined;
-  if (admittedAuthorization && (requesterContext || managedControllerCodec && logsOperands.resourceContinuation)) {
-    // Resources retain the finite Action's selected owner, including native
-    // codecs without Account credentials, rather than selecting a launcher factory.
+  const nativeContributedDeployment = actionId.data === ACTION_INVOKE_ACTION_ID_V1
+    && needsDaemonDeploymentActionDeps(actionId.data, admittedAuthorization?.binding.deploymentReadAdmission);
+  if (admittedAuthorization && (requesterContext
+    || managedControllerCodec && (logsOperands.resourceContinuation || nativeContributedDeployment))) {
+    // Retain the receiving native executor for scoped controller calls whose
+    // resource or deployment child runs through the installed plugin host.
     // HTTP projection is immutable; preserve its private ports on the local carrier.
     admittedAuthorization = Object.defineProperties({ ...admittedAuthorization }, Object.getOwnPropertyDescriptors(admittedAuthorization));
     Object.defineProperty(admittedAuthorization, 'requesterAccountExecutor', { value: requesterContext?.executor ?? input.executor, enumerable: false });
