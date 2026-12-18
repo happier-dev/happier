@@ -19373,6 +19373,97 @@ describe("external Action execution authorization", () => {
         } finally { await app.close(); }
     });
 
+    it('keeps another Account\'s plugin root on its Session input and stores nothing as the installed Account', async () => {
+        const fixture = await createFixture({ qualifiedPat: false });
+        const homeId = await getOrCreateServerIdentityId();
+        const guest = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await db.teamMembership.create({ data: { teamId: fixture.team.id, accountId: guest.id, role: 'member' } });
+        await db.machineGrant.create({ data: { principalKind: 'team', machineId: fixture.machine.id, teamId: fixture.team.id,
+            accessLevel: 'admin', createdByAccountId: fixture.account.id } });
+        const ownerToken = await auth.createToken(fixture.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
+        const fields = buildSessionMetadataEnvelopeCreateFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
+            credentials: { token: ownerToken, encryption: null }, accountEncryptionMode: 'plain',
+            storedContentMode: 'plain', metadata: createTestMetadata({ machineId: fixture.machine.id }), agentState: null });
+        // The installed Account's own Session, shared with the guest for input. The guest's plugin
+        // approval must still not travel as the installed Account's Machine input.
+        const session = await db.session.create({ data: { accountId: fixture.account.id, tag: crypto.randomUUID(), active: true,
+            encryptionMode: 'plain', metadataLayoutVersion: fields.metadataLayoutVersion,
+            metadata: fields.sharedMetadata.ciphertext, ownerMetadata: JSON.stringify(fields.ownerMetadata), agentState: fields.agentState } });
+        await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: session.id, createdByAccountId: fixture.account.id,
+            accountId: guest.id, accessLevel: 'edit' } });
+        // The Machine's publisher placement Home shows a granted recipient as the Session's routing hint.
+        await db.session.update({ where: { id: session.id }, data: { runtimeMachineTarget: { homeId, accountId: fixture.account.id,
+            sessionId: session.id, machineId: fixture.machine.id, installationId: fixture.machine.installationId! } } });
+        await db.machine.update({ where: { id: fixture.machine.id }, data: {
+            operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] } }, operationProtocolCapabilitiesRevision: 1 } });
+        await db.accessKey.create({ data: { accountId: fixture.account.id, machineId: fixture.machine.id,
+            sessionId: session.id, data: 'opaque-input-key' } });
+        const { SessionInputEnqueueResultV1Schema } = await import('@happier-dev/protocol/sessions/messages/sessionInputAdmission');
+        const { sessionPendingRoutes } = await import('@/app/api/routes/session/pendingRoutes');
+        const { app } = await createApp(fixture.team.id, false, async () => fixture.machine.id, undefined, false, routes => {
+            registerAutomationActionIndexRoutes(routes);
+            sessionPendingRoutes(routes);
+        });
+        try {
+            const guestToken = await auth.createToken(guest.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
+            const credentials = { token: guestToken, encryption: null } as const;
+            const envelope = { ...fixture.envelope, input: { action: { pluginId: 'example.input', localId: 'deliver' },
+                input: { sessionId: session.id } } };
+            const authorization = await mint(app, fixture, 'action.invoke', envelope, guestToken);
+            expect(authorization.binding).toMatchObject({ accountId: guest.id, custodianAccountId: fixture.account.id });
+            const socket = createAuthenticatedFakeSocket({ nsp: { server: createSocketRoomDiscoveryHarness(async () => []) },
+                data: { clientType: 'machine-scoped', machineId: fixture.machine.id,
+                    verifiedMachineInstallationId: fixture.machine.installationId } });
+            machineUpdateHandler(fixture.account.id, socket as unknown as Socket, {
+                operationSocketBatchLimits: { ok: true, limits: { maxItems: 200, maxSerializedBytes: 524_288 } },
+            });
+            const invoke = getSocketHandler(socket, SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1);
+            const sessionTarget = { kind: 'session' as const, sessionId: session.id };
+            const origin = await app.listen({ port: 0, host: '127.0.0.1' });
+            const http = await projectExternalActionRequesterHttpAuthorization({ authorization, serverId: homeId,
+                serverIdentityId: homeId, serverHttpBaseUrl: origin, target: authorization.binding.target,
+                installationId: fixture.machine.installationId!, privateKey: fixture.keyPair.secretKey });
+            if (!http) throw new Error('Missing signed requester HTTP');
+            const projected = await projectRequesterAccountActionAuthorization({ authorization: http, serverIdentityId: homeId,
+                bootstrap: { credentials, serverHttpBaseUrl: origin, isCurrent: async () => true,
+                    attribution: { serverId: homeId, accountId: guest.id, machineId: fixture.machine.id,
+                        installationId: fixture.machine.installationId! } } });
+            if (!projected) throw new Error('Missing requester Account custody');
+            const spentRoots: string[] = [];
+            const executor = createActionExecutor(createCliActionDeps({ credentials, token: credentials.token,
+                sessionId: session.id, serverId: homeId, serverIdentityId: homeId, serverHttpBaseUrl: origin, mode: 'plain', ctx: null,
+                externalActionMachineRequestPrivateKey: fixture.keyPair.secretKey,
+                externalActionMachineInstallationId: fixture.machine.installationId!,
+                machineActionDirectTargetTransport: { machineId: fixture.machine.id,
+                    invoke: async () => { throw new Error('Plugin input does not invoke a Machine Action RPC'); } },
+                // Only the authenticated Socket.IO transport is replaced; proof checks and database custody are real.
+                machineAdmissionTransport: async (request, options) => {
+                    const root = options?.callerInputAuthorization;
+                    spentRoots.push(root?.binding.actionId ?? 'none');
+                    let response: unknown;
+                    await invoke(root ? { ...request, externalAction: { v: 1, authorization: root, target: sessionTarget,
+                        effectActionId: 'session.message.send', installationId: fixture.machine.installationId!,
+                        machineSignature: signExternalActionMachineRpcRequestV1({ authorizationToken: root.token, target: sessionTarget,
+                            effectActionId: 'session.message.send', installationId: fixture.machine.installationId!,
+                            requestId: root.binding.requestId, event: SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1,
+                            method: SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1, params: request, privateKey: fixture.keyPair.secretKey }) } }
+                        : request, (value: unknown) => { response = value; });
+                    return SessionInputEnqueueResultV1Schema.parse((response as { result: unknown }).result);
+                },
+            }));
+            const input = { sessionId: session.id, message: 'Reply to the guest plugin input.', idempotencyKey: crypto.randomUUID() };
+            const result = await runWithServerHttpBaseUrl(origin, () => executor.execute('session.message.send', input, {
+                surface: 'plugin', authority: 'account_automation', serverId: homeId, runtimeAccountId: guest.id,
+                externalActionExecutionAuthorization: projected, externalActionTarget: authorization.binding.target,
+                actionRequestId: authorization.binding.requestId, originalActionEnvelope: envelope,
+                actionCaller: { kind: 'plugin', pluginId: 'example.input', contributionLocalId: 'deliver' } }));
+            // The guest's input never travels as the installed Account; it is refused, typed, with nothing stored.
+            expect(spentRoots, JSON.stringify(result)).toEqual(['action.invoke']);
+            expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'rejected' } });
+            expect(await db.sessionPendingMessage.findMany({ where: { sessionId: session.id } })).toEqual([]);
+        } finally { await app.close(); }
+    });
+
     it("binds protected input to the exact payload and persists the invocation's original constraints", async () => {
         const fixture = await createFixture({ qualifiedPat: true });
         const session = await db.session.create({ data: {
