@@ -26,6 +26,7 @@ export function runMessageToEventConversion({
   incomingToolIds: Set<string>;
   incomingToolResultIds: Set<string>;
   hasReadyEvent: boolean;
+  readyEventSeqs: number[];
   latestReadyEventSeq: number | null;
   readyAt: number | null;
 } {
@@ -41,6 +42,7 @@ export function runMessageToEventConversion({
   const messagesToProcess: NormalizedMessage[] = [];
   const convertedEvents: { message: NormalizedMessage; event: AgentEvent }[] = [];
   let hasReadyEvent = false;
+  const readyEventSeqs: number[] = [];
   let latestReadyEventSeq: number | null = null;
   let readyAt: number | null = null;
 
@@ -70,6 +72,7 @@ export function runMessageToEventConversion({
         hasReadyEvent = true;
         const seq = normalizeTranscriptSeq(msg.seq);
         if (seq !== null) {
+          readyEventSeqs.push(seq);
           latestReadyEventSeq = latestReadyEventSeq === null ? seq : Math.max(latestReadyEventSeq, seq);
         }
         readyAt = readyAt === null ? msg.createdAt : Math.max(readyAt, msg.createdAt);
@@ -189,5 +192,5 @@ export function runMessageToEventConversion({
     }
   }
 
-  return { nonSidechainMessages, incomingToolIds, incomingToolResultIds, hasReadyEvent, latestReadyEventSeq, readyAt };
+  return { nonSidechainMessages, incomingToolIds, incomingToolResultIds, hasReadyEvent, readyEventSeqs, latestReadyEventSeq, readyAt };
 }

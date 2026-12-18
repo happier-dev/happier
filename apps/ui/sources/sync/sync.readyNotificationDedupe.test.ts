@@ -552,7 +552,7 @@ describe('Sync ready notification dedupe', () => {
         expect(storage.getState().sessions['s-multiple-ready'].latestReadyEventSeq).toBe(8);
     });
 
-    it.each(['transcript', 'projection'] as const)(
+    it.each(['transcript', 'projection', 'mixed history page'] as const)(
         'completes pending live Ready from %s after newer quiet history',
         async (source) => {
             const { sync } = await import('./sync');
@@ -565,14 +565,21 @@ describe('Sync ready notification dedupe', () => {
 
             const projection = readyProjectionUpdate(sessionId, 4);
             await syncForTest.handleUpdate(projection);
-            syncForTest.applyMessages(sessionId, [readyMessage(8)], { notifyVoice: false, notifyActivity: false });
             expect(observedActivityReady).not.toHaveBeenCalled();
 
-            if (source === 'projection') {
-                syncForTest.markSessionTranscriptDeferred(sessionId, { updateType: 'new-message', seq: 4 });
-                await syncForTest.handleUpdate(projection);
+            if (source === 'mixed history page') {
+                syncForTest.applyMessages(sessionId, [readyMessage(4), readyMessage(8)], {
+                    notifyVoice: false, notifyActivity: false,
+                });
             } else {
-                syncForTest.applyMessages(sessionId, [readyMessage(4)]);
+                syncForTest.applyMessages(sessionId, [readyMessage(8)], { notifyVoice: false, notifyActivity: false });
+                expect(observedActivityReady).not.toHaveBeenCalled();
+                if (source === 'projection') {
+                    syncForTest.markSessionTranscriptDeferred(sessionId, { updateType: 'new-message', seq: 4 });
+                    await syncForTest.handleUpdate(projection);
+                } else {
+                    syncForTest.applyMessages(sessionId, [readyMessage(4)]);
+                }
             }
 
             expect(observedActivityReady).toHaveBeenCalledExactlyOnceWith(sessionId, [], 4);

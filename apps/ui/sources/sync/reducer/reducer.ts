@@ -297,6 +297,7 @@ export type ReducerResult = {
         contextWindowTokens?: number;
     };
     hasReadyEvent?: boolean;
+    readyEventSeqs?: readonly number[];
     latestReadyEventSeq?: number;
     latestReadyEventAt?: number;
     reducerStateChanged?: boolean;
@@ -662,6 +663,7 @@ export function reducer(
                 : {})
         } : undefined,
         hasReadyEvent: hasReadyEvent || undefined,
+        readyEventSeqs: conversion.readyEventSeqs.length > 1 ? conversion.readyEventSeqs : undefined,
         latestReadyEventSeq: latestReadyEventSeq ?? undefined,
         latestReadyEventAt: latestReadyEventAt ?? undefined,
         reducerStateChanged: sidechainStateChanged || undefined,

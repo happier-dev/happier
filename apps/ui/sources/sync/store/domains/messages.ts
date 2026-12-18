@@ -100,18 +100,23 @@ export type SessionMessages = {
     isLoaded: boolean;
 };
 
+export type ApplySessionMessagesResult = {
+    changed: string[];
+    /** Ready events observed during this application of messages. */
+    hasReadyEvent: boolean;
+    /** Event sequences when the batch contains multiple Ready events. */
+    readyEventSeqs?: readonly number[];
+    latestReadyEventSeq: number | null;
+    latestReadyEventAt: number | null;
+};
+
 export type MessagesDomain = {
     sessionMessages: Record<string, SessionMessages>;
     /** Transient coverage published by sync, including final pages with no renderable messages. */
     sessionMessagesHistoryStartLoaded: Record<string, true>;
     markSessionMessagesHistoryStartLoaded: (sessionId: string) => void;
     isMutableToolCall: (sessionId: string, callId: string) => boolean;
-    applyMessages: (sessionId: string, messages: NormalizedMessage[]) => {
-        changed: string[];
-        hasReadyEvent: boolean;
-        latestReadyEventSeq: number | null;
-        latestReadyEventAt: number | null;
-    };
+    applyMessages: (sessionId: string, messages: NormalizedMessage[]) => ApplySessionMessagesResult;
     applyMessagesLoaded: (sessionId: string) => void;
     resetSessionMessages: (sessionId: string) => void;
     evictSessionMessages: (sessionId: string) => void;
@@ -518,6 +523,7 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
                 () => {
             let changed = new Set<string>();
             let hasReadyEvent = false;
+            let readyEventSeqs: readonly number[] | undefined;
             let latestReadyEventSeq: number | null = null;
             let latestReadyEventAt: number | null = null;
             set((state) => {
@@ -587,6 +593,7 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
                 }
                 if (reducerResult.hasReadyEvent) {
                     hasReadyEvent = true;
+                    readyEventSeqs = reducerResult.readyEventSeqs;
                 }
                 if (typeof reducerResult.latestReadyEventSeq === 'number' && Number.isFinite(reducerResult.latestReadyEventSeq)) {
                     latestReadyEventSeq = Math.trunc(reducerResult.latestReadyEventSeq);
@@ -993,7 +1000,10 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
             });
 
                 telemetryFields.changed = changed.size;
-                return { changed: Array.from(changed), hasReadyEvent, latestReadyEventSeq, latestReadyEventAt };
+                return {
+                    changed: Array.from(changed), hasReadyEvent, latestReadyEventSeq, latestReadyEventAt,
+                    ...(readyEventSeqs ? { readyEventSeqs } : {}),
+                };
                 },
             );
         },

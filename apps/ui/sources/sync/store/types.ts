@@ -23,7 +23,7 @@ import type { SessionListRenderableSession } from '../domains/session/listing/se
 import type { MachineDisplayRenderable } from '../domains/machines/machineDisplayRenderable';
 import type { ApplyMachinesOptions } from './domains/machines';
 import type { SessionListRenderableReplacementOptions } from './domains/sessionListRenderableStoreUpdate';
-import type { SessionMessages } from './domains/messages';
+import type { ApplySessionMessagesResult, SessionMessages } from './domains/messages';
 import type { PendingDomain } from './domains/pending';
 import type { PetsDomain } from './domains/pets';
 import type {
@@ -172,13 +172,7 @@ export interface MessagesDomainSlice {
     sessionMessages: Record<string, SessionMessages>;
     sessionMessagesHistoryStartLoaded: Record<string, true>;
     markSessionMessagesHistoryStartLoaded: (sessionId: string) => void;
-    applyMessages: (sessionId: string, messages: NormalizedMessage[]) => {
-        changed: string[];
-        /** Ready events observed during this application of messages. */
-        hasReadyEvent: boolean;
-        latestReadyEventSeq: number | null;
-        latestReadyEventAt: number | null;
-    };
+    applyMessages: (sessionId: string, messages: NormalizedMessage[]) => ApplySessionMessagesResult;
     applyMessagesLoaded: (sessionId: string) => void;
     resetSessionMessages: (sessionId: string) => void;
     evictSessionMessages: (sessionId: string) => void;

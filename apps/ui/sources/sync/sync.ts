@@ -8751,13 +8751,22 @@ class Sync {
         }
         const notifyVoice = options?.notifyVoice !== false;
         const notifyActivity = options?.notifyActivity ?? notifyVoice;
+        const pending = this.readyNotificationProgressBySessionId[sessionId]?.activity;
+        const completedPendingSeq = pending?.pending
+            && pending.seq !== result.latestReadyEventSeq
+            && result.readyEventSeqs?.includes(pending.seq)
+            && this.advanceReadyFromMessagesProgress(sessionId, pending.seq, {
+                notifyVoice: false,
+                notifyActivity: false,
+            }).notifyActivity
+            ? pending.seq : null;
         const readyDecision = result.hasReadyEvent
             ? this.advanceReadyFromMessagesProgress(sessionId, result.latestReadyEventSeq, {
                 notifyVoice,
                 notifyActivity,
             })
             : { notifyVoice: false, notifyActivity: false };
-        if (notifyVoice || notifyActivity || readyDecision.notifyActivity) {
+        if (notifyVoice || notifyActivity || readyDecision.notifyActivity || completedPendingSeq !== null) {
             let m: Message[] = [];
             for (let messageId of result.changed) {
                 const message = storage.getState().sessionMessages[sessionId].messagesMap[messageId];
@@ -8773,6 +8782,9 @@ class Sync {
             }
             if (readyDecision.notifyVoice) {
                 voiceHooks.onReady(sessionId, liveEffectMessages);
+            }
+            if (completedPendingSeq !== null) {
+                notifyActivityReady(sessionId, liveEffectMessages, completedPendingSeq);
             }
             if (readyDecision.notifyActivity) {
                 notifyActivityReady(sessionId, liveEffectMessages, result.latestReadyEventSeq);
