@@ -15,7 +15,10 @@ import { logger } from '@/ui/logger';
 
 const axiosGet = vi.hoisted(() => vi.fn());
 // Axios is the HTTP boundary; its public defaults also back the credential wrapper.
-vi.mock('axios', () => ({ default: { get: axiosGet, defaults: {} } }));
+vi.mock('axios', async importOriginal => {
+  const actual = await importOriginal<typeof import('axios')>();
+  return { ...actual, default: { ...actual.default, get: axiosGet } };
+});
 
 import { prepareDaemonHomeIrohTransport } from './daemonHomeIrohTransport';
 import { createDaemonMachineIrohRuntime } from './daemonMachineIrohRuntime';
@@ -93,6 +96,48 @@ afterEach(async () => {
 });
 
 describe('daemon Home startup verification', () => {
+
+  it('makes authenticated direct Home transport ready without waiting for an optional native dial', async () => {
+    const fetchBoundary = vi.fn<typeof fetch>(async () => features());
+    vi.stubGlobal('fetch', fetchBoundary);
+    axiosGet.mockResolvedValue({ status: 200 });
+    let rejectDial!: (error: Error) => void;
+    const pendingDial = new Promise<never>((_resolve, reject) => { rejectDial = reject; });
+    void pendingDial.catch(() => undefined);
+    let dialStarted!: () => void;
+    const nativeDialStarted = new Promise<undefined>(resolve => { dialStarted = () => resolve(undefined); });
+    const ensureHomeTunnel = vi.fn(() => { dialStarted(); return pendingDial; });
+    // Only the native OS and HTTP boundaries are substituted. The real runtime,
+    // carrier policy, identity/authentication probes and publication run together.
+    const runtime = await createDaemonMachineIrohRuntime({ happyHomeDir: '/unused-native-fixture',
+      identity: 'ephemeral', relayConfig: { relayPolicy: 'disabled', relayUrls: [] }, native: {
+        createEndpoint: async () => ({ endpointHandle: 'pending-home', endpointId: 'b'.repeat(64) }),
+        getEndpointStatus: async () => ({ active: true, endpointId: 'b'.repeat(64), relayUrls: [], directAddresses: [] }),
+        ensureHomeTunnel,
+        shutdownEndpoint: async () => undefined,
+      } as never });
+    if (!runtime.available) throw new Error('Expected fixture endpoint');
+    const cancellation = new AbortController();
+    const startup = prepareDaemonHomeIrohTransport({ runtime, token: 'fixture-home-token', signal: cancellation.signal,
+      applicationCarrierEligibility: 'automatic', profile: { ...profile,
+        homeConnectionDescriptor: { ...profile.homeConnectionDescriptor!, endpoints: [
+          { kind: 'iroh', endpointId: 'a'.repeat(64) }, { kind: 'https', url: 'https://ingress.example.test' },
+        ] } } });
+    try {
+      const transport = await Promise.race([startup, nativeDialStarted]);
+      expect(transport?.carrier).toBe('standard');
+      expect(transport?.authenticatedHomeServerIdentityId).toBe('srv_expected');
+      expect(resolveServerHttpBaseUrl()).toBe('https://ingress.example.test');
+      expect(ensureHomeTunnel).not.toHaveBeenCalled();
+      expect(axiosGet).toHaveBeenCalledOnce();
+    } finally {
+      cancellation.abort();
+      rejectDial(new IrohError('transport_timeout', 'Fixture optional native dial unavailable'));
+      await startup.then(value => value.release(), () => undefined);
+      await runtime.shutdown();
+    }
+  });
+
   it('publishes the authenticated identity of a URL-only Home before any feature refresh', async () => {
     const { homeConnectionDescriptor: _descriptor, ...baseProfile } = profile;
     const urlOnly = { ...baseProfile, id: 'url-only-home' };
@@ -137,7 +182,8 @@ describe('daemon Home startup verification', () => {
 
   it('retains an unreadable Iroh Home refusal without falling back to HTTPS', async () => {
     vi.useFakeTimers();
-    const fetchBoundary = vi.fn<typeof fetch>(async () => new Response('unreadable-home-features'));
+    const fetchBoundary = vi.fn<typeof fetch>(async url => String(url).startsWith('https://ingress.example.test/')
+      ? new Response('', { status: 503 }) : new Response('unreadable-home-features'));
     vi.stubGlobal('fetch', fetchBoundary);
     const runtime = await createDaemonMachineIrohRuntime({ happyHomeDir: '/unused-native-fixture',
       identity: 'ephemeral', relayConfig: { relayPolicy: 'disabled', relayUrls: [] }, native: {
@@ -159,7 +205,7 @@ describe('daemon Home startup verification', () => {
       await vi.waitFor(() => expect(failure).toMatchObject({ code: 'HOME_FEATURES_UNREADABLE', probe: {
         failure: { code: 'HOME_FEATURES_UNREADABLE', retryable: false },
       } }));
-      expect(fetchBoundary.mock.calls.map(([url]) => String(url))).toEqual(['http://127.0.0.1:48123/v1/features']);
+      expect(fetchBoundary.mock.calls.map(([url]) => String(url))).toEqual(['https://ingress.example.test/v1/features', 'http://127.0.0.1:48123/v1/features']);
       expect(axiosGet).not.toHaveBeenCalled();
     } finally {
       shutdown.abort();
@@ -246,6 +292,10 @@ describe('daemon Home startup verification', () => {
         { kind: 'iroh' as const, endpointId: 'a'.repeat(64), relayUrls: ['https://relay.test/'] },
         ...(fallback ? [{ kind: 'https' as const, url: fallback.runtimeOrigin }] : []),
       ] } };
+    const networkFetch = globalThis.fetch;
+    if (fallback) vi.stubGlobal('fetch', ((...args: Parameters<typeof fetch>) =>
+      String(args[0]).startsWith(fallback.runtimeOrigin) && servers.length === 0
+        ? Promise.resolve(new Response('', { status: 503 })) : networkFetch(...args)) satisfies typeof fetch);
     const home = await prepareDaemonHomeIrohTransport({ runtime, token: 'fixture-token', profile: tunnelProfile,
       readProfile: async () => tunnelProfile });
     const retainedOrigin = resolveServerHttpBaseUrl();
@@ -261,16 +311,16 @@ describe('daemon Home startup verification', () => {
       expect(readHome()).toBe(initialOrigin);
       await native.releaseHomeTunnel('0');
       const verification = home.verifyAuthenticated('fixture-token');
-      await vi.waitFor(() => expect(dials).toBe(2));
+      await vi.waitFor(() => expect(home.carrier).toBe(replacement === 'iroh' ? 'iroh' : 'standard'));
       await expect(verification).resolves.toEqual({ status: 'ready' });
-      expect(dials).toBe(2);
+      expect(dials).toBe(replacement === 'https' ? 1 : 2);
       expect(home.carrier).toBe(replacement === 'iroh' ? 'iroh' : 'standard');
       expect(readHome()).toBe(initialOrigin);
       expect(resolveServerHttpBaseUrl()).toBe(retainedOrigin);
       expect(await (await fetch(`${retainedOrigin}/v1/features`)).json()).toMatchObject({ upstreamAttempt: 2 });
       expect((await fetch(`${initialOrigin}/v2/account/settings`)).status).toBe(200);
       await expect(home.verifyAuthenticated('fixture-token')).resolves.toEqual({ status: 'ready' });
-      expect(dials).toBe(replacement === 'https' ? 3 : 2);
+      expect(dials).toBe(replacement === 'https' ? 1 : 2);
       const socket = new WebSocket(retainedOrigin);
       try {
         const [message] = await once(socket, 'message');
@@ -289,8 +339,10 @@ describe('daemon Home startup verification', () => {
     await expect(fetch(`${retainedOrigin}/v1/features`)).rejects.toThrow();
   });
 
-  it.each(['transport_closed', 'future_native_closure', 'probe-timeout', 'health-unavailable', 'features-network-unavailable'] as const)('keeps startup alive on declared HTTPS with one Iroh attempt per acquisition after %s', async code => {
+  it.each(['transport_closed', 'future_native_closure', 'probe-timeout', 'health-unavailable', 'features-network-unavailable'] as const)('recovers on the startup wake when both carriers initially fail (%s)', async code => {
+    let applicationProbes = 0;
     const fetchMock = vi.fn<typeof fetch>(async url => {
+      if (String(url).startsWith('https://ingress.example.test/') && ++applicationProbes === 1) return new Response('', { status: 503 });
       if (String(url).startsWith('http://127.0.0.1:48123/')) {
         if (code === 'probe-timeout') throw new DOMException('timed out', 'AbortError');
         if (code === 'health-unavailable') return new Response('', { status: 503 });
@@ -343,9 +395,9 @@ describe('daemon Home startup verification', () => {
         if (code === 'transport_closed' || code === 'future_native_closure') {
           expect(warnings).toHaveBeenCalledWith(expect.any(String), { reason: 'transport_closed_unknown' });
         } else {
-          expect(fetchMock.mock.calls.filter(([url]) => String(url).startsWith('http://127.0.0.1:48123/'))).toHaveLength(2);
+          expect(fetchMock.mock.calls.filter(([url]) => String(url).startsWith('http://127.0.0.1:48123/'))).toHaveLength(1);
         }
-        expect(dials).toBe(2);
+        expect(dials).toBe(1);
         expect(exit).not.toHaveBeenCalled();
       } finally { await transport.release(); }
     } finally {

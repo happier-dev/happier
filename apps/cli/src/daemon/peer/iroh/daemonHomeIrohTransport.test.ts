@@ -499,8 +499,8 @@ describe('prepareDaemonHomeIrohTransport', () => {
       },
       publishRuntimeOrigin: vi.fn(),
     })).rejects.toThrow(/verification failed/i);
-    expect(release).toHaveBeenCalledTimes(1);
-    expect(probedOrigins).toEqual(['http://127.0.0.1:48123']);
+    expect(release).not.toHaveBeenCalled();
+    expect(probedOrigins).toEqual(['https://public-home.example.test']);
   });
 
   it('keeps an Iroh-only Home waiting through a restart during daemon startup', async () => {
@@ -534,7 +534,7 @@ describe('prepareDaemonHomeIrohTransport', () => {
     }
   });
 
-  it('tries Iroh readiness once then publishes identity-verified declared HTTPS', async () => {
+  it('publishes identity-verified declared HTTPS without an optional Iroh readiness wait', async () => {
     vi.useFakeTimers();
     const release = vi.fn(async () => undefined);
     const httpsUrl = 'https://public-home.example.test';
@@ -571,14 +571,14 @@ describe('prepareDaemonHomeIrohTransport', () => {
     void preparation.catch(() => undefined);
     try {
       await vi.advanceTimersByTimeAsync(0);
-      expect(probedOrigins).toEqual(['http://127.0.0.1:48123', httpsUrl]);
+      expect(probedOrigins).toEqual([httpsUrl]);
       const transport = await preparation;
       expect(transport.carrier).toBe('standard');
       expect(publish).toHaveBeenCalledWith(httpsUrl, 'https', undefined, expect.any(String));
       await transport.release();
-      expect(release).toHaveBeenCalledOnce();
+      expect(release).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(60_000);
-      expect(probedOrigins).toEqual(['http://127.0.0.1:48123', httpsUrl]);
+      expect(probedOrigins).toEqual([httpsUrl]);
     } finally {
       cancellation.abort();
       await preparation.catch(() => undefined);
@@ -586,7 +586,7 @@ describe('prepareDaemonHomeIrohTransport', () => {
     }
   });
 
-  it('uses declared HTTPS after an initial dial timeout but preserves auth refusals and Iroh-only failures', async () => {
+  it('uses verified declared HTTPS before native acquisition and preserves Iroh-only failures', async () => {
     const descriptorWithHttpsFallback = {
       ...descriptor,
       endpoints: [
@@ -626,7 +626,7 @@ describe('prepareDaemonHomeIrohTransport', () => {
     runtime.ensureHomeTunnel.mockRejectedValueOnce(new IrohError('relay_auth_failed', 'relay denied'));
     await expect(prepareDaemonHomeIrohTransport({
       runtime: runtime as never,
-      profile: { serverUrl: descriptor.canonicalServerUrl, homeConnectionDescriptor: descriptorWithHttpsFallback } as never,
+      profile: { serverUrl: descriptor.canonicalServerUrl, homeConnectionDescriptor: descriptor } as never,
       token: 'account-token',
       readProfile: async () => ({
         serverUrl: descriptor.canonicalServerUrl,
@@ -755,7 +755,7 @@ describe('prepareDaemonHomeIrohTransport', () => {
     };
     let outage = false;
     const probe = vi.fn(async ({ serverUrl }: { serverUrl: string }) => (
-      serverUrl === httpsUrl || !outage
+      (serverUrl === httpsUrl ? outage : !outage)
         ? { status: 'ready' as const }
         : { status: 'retry_later' as const }
     ));

@@ -390,12 +390,36 @@ async function prepareDaemonHomeIrohTransportOnce(
     }
     return await ensureHomeTunnel({ descriptor, ...(relayOnlyRecovery ? { relayOnly: true } : {}) });
   };
+  let verifiedApplicationOrigin: string | null = null;
+  const verifyApplicationOrigin = async (applicationOrigin: string): Promise<void> => {
+    const runtimeOrigin = resolveServerProfileApiUrl(profile, {
+      canonicalAuthUrl: descriptor.canonicalServerUrl,
+      applicationUrl: applicationOrigin,
+    });
+    const standardReadiness = input.token
+      ? await verifyAuthenticatedConnection(runtimeOrigin, input.token)
+      : await identityProbe({
+          serverUrl: runtimeOrigin,
+          expectedServerIdentityId: expectedHomeServerIdentityId,
+        });
+    if (standardReadiness.status !== 'ready') {
+      throw new DaemonHomeReadinessError({
+        ...standardReadiness,
+        errorMessage: `Trusted HTTPS Home verification failed: ${standardReadiness.errorMessage ?? standardReadiness.status}`,
+      });
+    }
+    verifiedApplicationOrigin = applicationOrigin;
+  };
   const selection = await acquireHomeCarrierByPolicy({
     applicationCarrierEligibility: input.applicationCarrierEligibility
       ?? readHomeApplicationCarrierEligibilityFromEnv(process.env),
     descriptor,
     preferredTransport: resolvedTarget.preferredTransport,
     classifyFailure: classifyDaemonHomeCarrierFailure,
+    // A verified declared origin serves ordinary readiness immediately. Native
+    // acquisition is needed only when that route is unavailable, as in the
+    // shared browser policy; an optional QUIC dial must not serialize startup.
+    probeApplicationOrigin: verifyApplicationOrigin,
     acquireIroh: async ({ endpoint }) => {
       const nativeLease = await acquireNativeLease();
       try {
@@ -442,22 +466,11 @@ async function prepareDaemonHomeIrohTransportOnce(
     throw selection.error;
   }
   if (selection.kind === 'https') {
+    if (verifiedApplicationOrigin !== selection.runtimeOrigin) await verifyApplicationOrigin(selection.runtimeOrigin);
     const runtimeOrigin = resolveServerProfileApiUrl(profile, {
       canonicalAuthUrl: descriptor.canonicalServerUrl,
       applicationUrl: selection.runtimeOrigin,
     });
-    const standardReadiness = input.token
-      ? await verifyAuthenticatedConnection(runtimeOrigin, input.token)
-      : await identityProbe({
-          serverUrl: runtimeOrigin,
-          expectedServerIdentityId: expectedHomeServerIdentityId,
-        });
-    if (standardReadiness.status !== 'ready') {
-      throw new DaemonHomeReadinessError({
-        ...standardReadiness,
-        errorMessage: `Trusted HTTPS Home verification failed: ${standardReadiness.errorMessage ?? standardReadiness.status}`,
-      });
-    }
     return await activateTrustedFallback(runtimeOrigin);
   }
 
