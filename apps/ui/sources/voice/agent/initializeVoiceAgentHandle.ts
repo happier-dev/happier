@@ -26,7 +26,7 @@ import type {
 } from '@/voice/agent/types';
 import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
 import { takeVoiceCarrierPreparation } from '@/voice/binding/voiceConversationBindingRuntime';
-import { ensureVoiceConversationRuntime, ensureVoiceConversationSessionId, resolveVoiceConversationBackendTarget } from '@/voice/persistence/voiceConversationSession';
+import { ensureVoiceConversationRuntime, ensureVoiceConversationSessionId, readVoiceCarrierProjectionInputs, resolveVoiceConversationBackendTarget, type VoiceCarrierPreparation } from '@/voice/persistence/voiceConversationSession';
 import {
     doesVoiceAgentRunMetadataMatchBackendTarget,
 } from '@/voice/persistence/voiceAgentRunMetadata';
@@ -96,6 +96,7 @@ type InitializeVoiceAgentHandleParams = Readonly<{
     signal?: AbortSignal;
     admittedSessionAgentTarget?: BackendTargetRefV1;
     admittedAgentSource?: 'session' | 'agent';
+    carrierPreparation?: VoiceCarrierPreparation;
     getDaemonVoiceAgentClient: (scope: ServerAccountScope) => VoiceAgentClient;
     getCleanupSignal?: () => AbortSignal | undefined;
     setDeferredTargetSessionContext: (sessionId: string, project: () => string) => void;
@@ -192,6 +193,7 @@ async function initializeVoiceAgentHandleWithAccount(
         signal,
         admittedSessionAgentTarget,
         admittedAgentSource,
+        carrierPreparation = takeVoiceCarrierPreparation(sessionId),
         getDaemonVoiceAgentClient,
         getCleanupSignal,
         setDeferredTargetSessionContext,
@@ -258,7 +260,6 @@ async function initializeVoiceAgentHandleWithAccount(
         return undefined;
     };
 
-    const carrierPreparation = takeVoiceCarrierPreparation(sessionId);
     const hydratedSessions = new Set<string>();
     const ensureSessionContextReady = async (
         target: SessionAddress | string | null,
@@ -465,6 +466,9 @@ async function initializeVoiceAgentHandleWithAccount(
             storage.getState(),
             homeCarrierMetadata?.machineId ?? throwVoiceAgentSelectionUnavailable(),
             signal,
+            undefined,
+            undefined,
+            readVoiceCarrierProjectionInputs(carrierPreparation, homeCarrierMetadata?.machineId, accountLifetime.scope.serverId),
         ))
         : null;
     if (admittedSessionAgentTarget) {
@@ -476,6 +480,9 @@ async function initializeVoiceAgentHandleWithAccount(
             )?.machineId,
             accountScope: accountLifetime.scope,
             signal,
+            projectionInputs: rpcSessionId === boundConversationSessionId
+                ? readVoiceCarrierProjectionInputs(carrierPreparation, homeCarrierMetadata?.machineId, accountLifetime.scope.serverId)
+                : undefined,
             selection: {
                 agentId: String(agentId ?? '').trim() || DEFAULT_AGENT_ID,
                 agentTargetKey: agentCfg?.agentTargetKey ?? null,
@@ -606,6 +613,9 @@ async function initializeVoiceAgentHandleWithAccount(
                     backendTarget: operationalTarget,
                     machineId: readVoiceSessionOwnerMetadataFromState(storage.getState(), nextRpcSessionId)?.machineId,
                     serverId: accountLifetime.scope.serverId, signal,
+                    projectionInputs: nextRpcSessionId === boundConversationSessionId
+                        ? readVoiceCarrierProjectionInputs(carrierPreparation, sessionOwnerMetadata?.machineId, accountLifetime.scope.serverId)
+                        : undefined,
                 });
                 assertAccountCurrent();
                 connectedAccounts = catalog?.entry.identity ? catalog.entry.connectedAccounts : undefined;

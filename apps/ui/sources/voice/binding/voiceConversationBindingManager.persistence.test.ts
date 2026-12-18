@@ -1,5 +1,5 @@
 import 'fake-indexeddb/auto';
-import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SessionCurrentProjectionRecordV1Schema } from '@happier-dev/protocol/sessions/listing/response';
 import { SessionMetadataTuplePatchV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { buildSystemSessionMetadataV1 } from '@happier-dev/protocol/sessions/control/contract';
@@ -201,6 +201,23 @@ describe('binding publication through actual resolver and HTTP persistence', () 
         expect(voiceSessionBindingStore.getState().getByControlSessionId('__voice_agent__')).toEqual(bound);
         expect(await persistedBinding('carrier-s1')).toMatchObject(bound!);
         expect(notes()).toEqual([]);
+    });
+
+    it('retries a rejected deferred write on the next synchronous binding admission', async () => {
+        const diagnostics = vi.spyOn(console, 'info');
+        try {
+            rejectNextBindingFor = 'carrier-s1';
+            const admitted = await voiceSessionBindingManager.ensureBound({ ...input(), deferPersistence: true });
+            expect(admitted?.conversationSessionId).toBe('carrier-s1');
+            expect(voiceSessionBindingStore.getState().getByControlSessionId('__voice_agent__')).toEqual(admitted);
+            await vi.waitFor(() => expect(diagnostics).toHaveBeenCalledWith('[fireAndForget] VoiceConversation.persistBinding'));
+            expect(await persistedBinding('carrier-s1')).toBeNull();
+
+            expect(await voiceSessionBindingManager.ensureBound(input())).toEqual(admitted);
+            expect(await persistedBinding('carrier-s1')).toMatchObject(admitted!);
+        } finally {
+            diagnostics.mockRestore();
+        }
     });
 
     it('retains prior target and emits no switch note on failed persistence, then retries safely', async () => {

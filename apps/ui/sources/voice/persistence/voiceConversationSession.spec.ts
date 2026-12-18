@@ -4,6 +4,7 @@ import { EXTERNAL_ACTION_RESOLVED_TARGET_HEADER } from '@happier-dev/protocol/ac
 import { decodeExternalActionResolvedTargetV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
+import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { HomeSessionDefaultsProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
 import { admitSessionSpawnNewActionInputV2, SessionSpawnNewActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { projectSessionSpawnNewActionResultV1, SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
@@ -35,7 +36,9 @@ import {
   SPAWN_SESSION_ERROR_CODES,
   type SpawnSessionResult,
 } from '@happier-dev/protocol/spawnSession';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { createAccountKvHttpFixture } from '@/dev/testkit/fixtures/accountKvHttpFixture';
+import { createRetainedVoiceAgentActionHttpBoundaries, createRetainedVoiceAgentRpcBoundary } from '@/dev/testkit/harness/voiceAgentRpcBoundary';
 import { buildDeferredDaemonProjectionSections, DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { ACP_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { SessionCreationCorrespondenceV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
@@ -90,6 +93,8 @@ type TestState = {
 };
 let state: TestState;
 let homeId = '';
+let runActionBoundaries: Awaited<ReturnType<typeof createRetainedVoiceAgentActionHttpBoundaries>> = [];
+const transcriptMemory = createAccountKvHttpFixture();
 const spawnHttpBoundaries = new Map<string, Awaited<ReturnType<typeof createExternalActionAccountHttpBoundary>>>();
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>>;
 const sessionRecords = new Map<string, ReturnType<typeof sessionWireRecord>>();
@@ -201,11 +206,24 @@ async function respondToServerRequest(input: RequestInfo | URL, init?: RequestIn
     const boundary = await spawnHttpBoundary(machineId);
     return boundary.handle(new URL(String(input)), init);
   }
+  if (path.startsWith('/v1/actions/execution.run.')) {
+    for (const boundary of runActionBoundaries) {
+      const reply = await boundary.handle(new URL(String(input)), init);
+      if (reply) return reply;
+    }
+  }
+  if (path.startsWith('/v1/kv')) {
+    const reply = await transcriptMemory.handleFetch(input, init);
+    if (reply) return reply;
+  }
   const json = (body: unknown) => Response.json(body);
   if (path === managedMachineActionEndpointPathV1('machines.managed.list')) {
     return json(ManagedMachineActionOutputSchemasV1['machines.managed.list'].parse({ machines: [] }));
   }
   if (path === '/health') return json({});
+  if (path === '/v1/features' || path === '/v1/features/authenticated') {
+    return json(FeaturesResponseSchema.parse({ features: { voice: { enabled: true } }, capabilities: {} }));
+  }
   if (path === '/v2/cursor') return json({ cursor: 0, changesFloor: 0 });
   if (path === '/v2/changes') return json({ changes: [], nextCursor: 0 });
   if (path === '/v1/account/encryption') return json({ mode: 'plain', updatedAt: 0 });
@@ -343,6 +361,9 @@ installDisconnectedServerSocketBoundary(socket => {
       const targetId = request.method.slice(0, separator);
       const method = request.method.slice(separator + 1);
       const result = method === 'session.agentRealtime.inspect'
+        || method === SESSION_RPC_METHODS.EXECUTION_RUN_GET
+        || method === SESSION_RPC_METHODS.EXECUTION_RUN_LIST
+        || method === SESSION_RPC_METHODS.EXECUTION_RUN_STOP
         ? await sessionRpcResponse({ sessionId: targetId, serverId: homeId,
           method, payload: request.params })
         : await dispatchMachineRpc({ machineId: targetId, serverId: homeId, method, payload: request.params });
@@ -438,6 +459,8 @@ async function restoreAccount(account: Partial<Pick<Parameters<typeof restoreSer
   purposeCatalogReads = 0;
   sessionRecords.clear();
   spawnHttpBoundaries.clear();
+  runActionBoundaries = [];
+  transcriptMemory.reset();
   metadataPatchStatuses.length = 0;
   runnerInitWritesBeforePatch = 0;
   omitCommittedVoiceBirth = false;
@@ -719,6 +742,126 @@ describe('ensureVoiceConversationSessionForVoiceHome', () => {
       expect(metadataPatchStatuses).toEqual([]);
     } finally {
       voiceSessionBindingStore.getState().unbind('voice-home-session');
+      resetVoiceAdapterRegistryForTests();
+      await assembly.dispose();
+    }
+  });
+
+  it.each(['Home default', 'configured Agent with connected services'] as const)(
+    'loads the daemon projection once from new Home creation through Local Voice Run startup (%s)', async selection => {
+    state.settings.experiments = true;
+    state.settings.featureToggles = { voice: true, 'voice.agent': true, 'execution.runs': true };
+    state.settings.voice.providers.local_conversation.config.conversationMode = 'agent';
+    const agent = state.settings.voice.providers.local_conversation.config.agent;
+    agent.transcript = { persistenceMode: 'ephemeral', epoch: 0 };
+    if (selection === 'configured Agent with connected services') {
+      const identity = { pluginId: 'acme.voice', localId: 'agent' };
+      const service = { pluginId: 'acme.voice', localId: 'account' };
+      agent.agentSource = 'agent';
+      agent.agentId = 'acme-voice-agent';
+      agent.agentIdentity = identity;
+      agent.agentTargetKey = 'agent:acme.voice/agent';
+      agent.connectedServices = { v: 2, bindingsByServiceId: {
+        'acme.voice/account': { source: 'connected', selection: 'profile', profileId: 'voice-profile' },
+      } };
+      projectionResponse.mockResolvedValue({
+        supported: true,
+        projection: PluginProjectionV2Schema.parse({
+          v: 2, generation: 1, agentsById: {
+            'acme-voice-agent': {
+              id: 'acme-voice-agent', identity,
+              connectedAccounts: [{ purpose: 'primary', service, credentialKinds: ['oauth'] }],
+            },
+          },
+        }),
+      });
+    }
+    await loadConversationSession();
+    const daemon = await createRetainedVoiceAgentRpcBoundary();
+    runActionBoundaries = await createRetainedVoiceAgentActionHttpBoundaries({
+      serverUrl: connection.home.serverUrl, serverIdentityId: connection.home.serverIdentityId!,
+      accountId: 'account-1', machineId: 'machine-1', dispatch: daemon.dispatch,
+    });
+    sessionRpcResponse.mockImplementation(({ method, payload }) => daemon.dispatch(method, payload));
+    const { createBuiltinVoiceAdapterAssembly } = await import('@/dev/testkit/harness/builtinVoiceAdapters');
+    const { registerVoiceAdapters, resetVoiceAdapterRegistryForTests } = await import('@/voice/session/voiceAdapterRegistry');
+    const { voiceSessionBindingManager } = await import('@/voice/binding/voiceConversationBindingRuntime');
+    const { voiceSessionBindingStore } = await import('@/voice/binding/voiceConversationBindingStore');
+    const { createVoiceExecutionTransport } = await import('@/voice/runtime/execution/VoiceExecutionTransport');
+    const projections = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
+    const load = vi.spyOn(projections, 'loadDaemonMergedProjectionInputs');
+    const assembly = await createBuiltinVoiceAdapterAssembly();
+    const transport = createVoiceExecutionTransport();
+    const start = { adapterId: 'local_conversation', controlSessionId: '__voice_agent__',
+      requestedTargetSessionId: null, requestedTargetServerId: homeId,
+      conversationSelection: { kind: 'new' as const, creationKey: 'voice-start-load-once' } };
+    registerVoiceAdapters(assembly.adapters);
+    try {
+      const binding = await voiceSessionBindingManager.ensureBound({ ...start, deferPersistence: true });
+      expect(binding?.conversationSessionId).toBe('voice-home-session');
+      await transport.prepareAgentSelection(start.controlSessionId, new AbortController().signal, binding?.carrierPreparation);
+      await transport.ensureRunning(start.controlSessionId);
+      expect(daemon.readRetainedRun()).toMatchObject({ status: 'running' });
+      if (selection === 'configured Agent with connected services') {
+        expect(spawnRequests).toHaveBeenCalledWith(expect.objectContaining({
+          agentTarget: { kind: 'agent', identity: agent.agentIdentity },
+        }));
+      }
+      expect(load).toHaveBeenCalledTimes(1);
+    } finally {
+      await transport.stop(start.controlSessionId).catch(() => {});
+      voiceSessionBindingStore.getState().unbind('voice-home-session');
+      resetVoiceAdapterRegistryForTests();
+      await assembly.dispose();
+    }
+  });
+
+  it('admits a retained Local Voice conversation while its metadata PATCH is still pending', async () => {
+    state.settings.voice.providers.local_conversation.config.conversationMode = 'agent';
+    const conversationSessionId = 'retained-voice';
+    const controlSessionId = '__voice_agent__';
+    state.sessions[conversationSessionId] = {
+      id: conversationSessionId, active: true, presence: 'online', updatedAt: 1,
+      metadata: {
+        machineId: 'machine-1', path: '/voice', flavor: 'codex',
+        systemSessionV1: { v: 1, key: 'voice_conversation', hidden: true },
+        voiceConversationScopeV1: { v: 1, kind: 'voice_home' },
+      },
+    };
+    await loadConversationSession();
+    const { createBuiltinVoiceAdapterAssembly } = await import('@/dev/testkit/harness/builtinVoiceAdapters');
+    const { registerVoiceAdapters, resetVoiceAdapterRegistryForTests } = await import('@/voice/session/voiceAdapterRegistry');
+    const { voiceSessionBindingManager } = await import('@/voice/binding/voiceConversationBindingRuntime');
+    const { voiceSessionBindingStore } = await import('@/voice/binding/voiceConversationBindingStore');
+    const assembly = await createBuiltinVoiceAdapterAssembly();
+    const releasePatch = createDeferred<void>();
+    let patchStarted = false;
+    metadataPatchResponse.mockImplementation(async id => {
+      expect(id).toBe(conversationSessionId);
+      patchStarted = true;
+      await releasePatch.promise;
+    });
+    let admittedSessionId: string | undefined;
+    const controller = new AbortController();
+    registerVoiceAdapters(assembly.adapters);
+    const admission = voiceSessionBindingManager.ensureBound({
+      adapterId: 'local_conversation', controlSessionId, requestedTargetSessionId: null, requestedTargetServerId: homeId,
+      conversationSelection: { kind: 'continue', conversationSessionAddress: { serverId: homeId, sessionId: conversationSessionId } },
+      deferPersistence: true, signal: controller.signal,
+    }).then(binding => { admittedSessionId = binding?.conversationSessionId; });
+    void admission.catch(() => {});
+    try {
+      await vi.waitFor(() => expect(patchStarted).toBe(true), { timeout: 5000 });
+      expect(admittedSessionId).toBe(conversationSessionId);
+      expect(voiceSessionBindingStore.getState().getByControlSessionId(controlSessionId)?.conversationSessionId).toBe(conversationSessionId);
+      expect(metadataPatchStatuses).toEqual([]);
+      releasePatch.resolve();
+      await vi.waitFor(() => expect(metadataPatchStatuses).toContain(200), { timeout: 5000 });
+    } finally {
+      if (!patchStarted) controller.abort();
+      releasePatch.resolve();
+      await admission.catch(() => {});
+      voiceSessionBindingStore.getState().unbind(conversationSessionId);
       resetVoiceAdapterRegistryForTests();
       await assembly.dispose();
     }

@@ -94,7 +94,21 @@ export {
 } from './voiceConversationSystemSessionLookup';
 
 type VoiceProjectionInputs = Awaited<ReturnType<typeof loadDaemonMergedProjectionInputs>>;
-export type VoiceCarrierPreparation = Readonly<{ newlyCreated: boolean; hydratedInCurrentAttempt: boolean }>;
+export type VoiceCarrierPreparation = Readonly<{
+    newlyCreated: boolean;
+    hydratedInCurrentAttempt: boolean;
+    catalog?: Readonly<{ machineId: string; serverId: string; projectionInputs: VoiceProjectionInputs }>;
+}>;
+
+export function readVoiceCarrierProjectionInputs(
+    preparation: VoiceCarrierPreparation | undefined,
+    machineId: string | null | undefined,
+    serverId: string,
+): VoiceProjectionInputs | undefined {
+    const catalog = preparation?.catalog;
+    return catalog && catalog.machineId === machineId && areServerProfileIdentifiersEquivalent(catalog.serverId, serverId)
+        ? catalog.projectionInputs : undefined;
+}
 export type VoiceCarrierAttempt = Readonly<{
     initialBinding?: Omit<VoiceSessionBinding, 'conversationSessionId' | 'conversationSessionAddress' | 'updatedAt'>;
     onPrepared?: (preparation: VoiceCarrierPreparation) => void;
@@ -1067,7 +1081,11 @@ async function ensureVoiceConversationSessionForVoiceHomeUnguarded(
     if (spawned.disposition === 'rejoined') {
         await ensureVoiceConversationRuntime({ sessionId: spawnedSessionId, accountLifetime, signal });
     }
-    attempt?.onPrepared?.({ newlyCreated: spawned.disposition === 'created', hydratedInCurrentAttempt: true });
+    attempt?.onPrepared?.({
+        newlyCreated: spawned.disposition === 'created',
+        hydratedInCurrentAttempt: true,
+        catalog: { machineId: target.machineId, serverId, projectionInputs },
+    });
     return spawnedSessionId;
 }
 

@@ -580,7 +580,8 @@ async function ensureLocalConversationBindingForSession(
           ? 'VOICE_AGENT_TARGET_MACHINE_UNOBSERVED' : 'VOICE_AGENT_TARGET_MACHINE_OFFLINE',
       });
     }
-    await voiceSessionBindingManager.ensureBound({
+    const binding = await voiceSessionBindingManager.ensureBound({
+      deferPersistence: true,
       adapterId: 'local_conversation',
       controlSessionId,
       requestedTargetSessionId,
@@ -590,7 +591,11 @@ async function ensureLocalConversationBindingForSession(
       onAgentSelection,
       signal: preparationController.signal,
     });
-    await voiceAgentSessions.prepareAgentSelection(controlSessionId, preparationController.signal);
+    await voiceAgentSessions.prepareAgentSelection(
+      controlSessionId,
+      preparationController.signal,
+      binding?.carrierPreparation,
+    );
   } catch (error) {
     if (!localVoicePreparationAttemptGuard.isCurrent(attempt)) {
       return false;

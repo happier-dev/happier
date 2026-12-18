@@ -41,6 +41,34 @@ export const DEFAULT_ADAPTIVE_INTERRUPTION_IGNORED_PHRASES = Object.freeze([
     'mmhmm',
 ]);
 
+export type DirectedVoicePlaybackControl = 'stop' | 'pause' | 'take_over' | 'hang_up';
+
+const DIRECTED_PLAYBACK_CONTROL_PHRASES: ReadonlyMap<string, DirectedVoicePlaybackControl> = new Map([
+    ['stop', 'stop'],
+    ['stop speaking', 'stop'],
+    ['please stop', 'stop'],
+    ['stop please', 'stop'],
+    ['pause', 'pause'],
+    ['please pause', 'pause'],
+    ['take over', 'take_over'],
+    ['let me take over', 'take_over'],
+    ['let me speak', 'take_over'],
+    ['hang up', 'hang_up'],
+    ['please hang up', 'hang_up'],
+    ['stopp', 'stop'],
+    ['arrête de parler', 'stop'],
+    ['deja de hablar', 'stop'],
+    ['hou op met praten', 'stop'],
+    ['話すのをやめて', 'stop'],
+    ['别说了', 'stop'],
+]);
+
+export function resolveDirectedVoicePlaybackControl(transcript: string): DirectedVoicePlaybackControl | null {
+    // Match a whole utterance and keep quote marks meaningful before normalizing.
+    if (!/^[\p{L}\p{M}\s]+[.!?。！？]*$/u.test(transcript.trim())) return null;
+    return DIRECTED_PLAYBACK_CONTROL_PHRASES.get(normalizeInterruptionTranscript(transcript)) ?? null;
+}
+
 /**
  * Documented, testable default gate thresholds (research-backed). Sourced from
  * the canonical voice runtime config owner so the threshold lives in one place
@@ -52,6 +80,10 @@ export const DEFAULT_BACKCHANNEL_GATE: BackchannelGate = Object.freeze({
     protectedHeadMs: VOICE_RUNTIME_CONFIG_DEFAULTS.turnTaking.backchannelGate.protectedHeadMs,
     minConfidence: VOICE_RUNTIME_CONFIG_DEFAULTS.turnTaking.backchannelGate.minConfidence,
 });
+
+export function isInProtectedSpeechHead(speakingElapsedMs: number, protectedHeadMs = DEFAULT_BACKCHANNEL_GATE.protectedHeadMs): boolean {
+    return speakingElapsedMs >= 0 && speakingElapsedMs < protectedHeadMs;
+}
 
 export type BackchannelDecision =
     | Readonly<{
@@ -104,8 +136,8 @@ export function resolveBackchannelDecision(args: Readonly<{
     durationMs?: number | null;
     /** STT confidence of the candidate utterance, if available. */
     confidence?: number | null;
-    /** Present when the agent is currently speaking (barge-in path). */
-    speaking?: Readonly<{ speakingElapsedMs: number }> | null;
+    /** Barge-in context. Use null elapsed time once sustained speech has confirmed the interruption. */
+    speaking?: Readonly<{ speakingElapsedMs: number | null }> | null;
 }>): BackchannelDecision {
     const normalized = normalizeInterruptionTranscript(args.transcript);
     if (!normalized) {
@@ -116,7 +148,8 @@ export function resolveBackchannelDecision(args: Readonly<{
 
     const gate = resolveGate(args.config);
 
-    if (args.speaking && args.speaking.speakingElapsedMs >= 0 && args.speaking.speakingElapsedMs < gate.protectedHeadMs) {
+    const { speakingElapsedMs } = args.speaking;
+    if (speakingElapsedMs !== null && isInProtectedSpeechHead(speakingElapsedMs, gate.protectedHeadMs)) {
         return { isBackchannel: true, reason: 'protected_head' };
     }
 

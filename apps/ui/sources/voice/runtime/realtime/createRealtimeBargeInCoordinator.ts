@@ -1,6 +1,9 @@
 import {
   DEFAULT_ADAPTIVE_INTERRUPTION_IGNORED_PHRASES,
+  isInProtectedSpeechHead,
   resolveBackchannelDecision,
+  resolveDirectedVoicePlaybackControl,
+  type DirectedVoicePlaybackControl,
 } from '@/voice/runtime/input/resolveBackchannelDecision';
 import type {
   VoicePlaybackInterruptionMode,
@@ -17,6 +20,11 @@ type TranscriptEvent = Readonly<{
   assistantEntryId?: string | null;
 }>;
 
+type InterruptedPlayback = Readonly<{ itemId: string; playedMs: number }>;
+type PlaybackControlHook = (playback?: InterruptedPlayback) => Promise<void>;
+
+const backchannelConfig = { ignoredPhrases: DEFAULT_ADAPTIVE_INTERRUPTION_IGNORED_PHRASES };
+
 type Deps = Readonly<{
   beginOutputInterruptionCandidate(): VoicePlaybackInterruptionMode;
   resolveOutputInterruptionCandidate(resolution: VoicePlaybackInterruptionResolution): void;
@@ -26,7 +34,10 @@ type Deps = Readonly<{
     playedMs: number;
     assistantEntryId: string | null;
   }>): void;
-  interrupt(playback?: Readonly<{ itemId: string; playedMs: number }>): Promise<void>;
+  interrupt: PlaybackControlHook;
+  onPause?: PlaybackControlHook;
+  onTakeOver?: PlaybackControlHook;
+  onHangUp?: PlaybackControlHook;
   continueAfterConfirmedSpeech?(): Promise<void>;
   transitionToSpeaking(controlSessionId: string): void;
   transitionToConnected(controlSessionId: string): void;
@@ -78,12 +89,26 @@ export function createRealtimeBargeInCoordinator(deps: Deps) {
     outputStopped: boolean;
     interruptSettled: boolean;
     continuationStarted: boolean;
+    continuation: (() => Promise<void>) | undefined;
+    awaitingProtectedFinal: boolean;
     playedMs: number | null;
     assistantOutputItemId: string | null;
     assistantEntryId: string | null;
     exactInterruptionReported: boolean;
   };
   let confirmedTurn: ConfirmedTurn | null = null;
+
+  const controlHook = (control: DirectedVoicePlaybackControl | null): PlaybackControlHook | undefined => {
+    switch (control) {
+      case 'pause': return deps.onPause;
+      case 'take_over': return deps.onTakeOver;
+      case 'hang_up': return deps.onHangUp;
+      default: return undefined;
+    }
+  };
+
+  const interruptedPlayback = ({ assistantOutputItemId, playedMs }: Candidate | ConfirmedTurn): InterruptedPlayback | undefined =>
+    assistantOutputItemId && playedMs !== null ? { itemId: assistantOutputItemId, playedMs: Math.floor(playedMs) } : undefined;
 
   const clearCandidate = (resolution: VoicePlaybackInterruptionResolution): boolean => {
     const active = candidate;
@@ -125,11 +150,11 @@ export function createRealtimeBargeInCoordinator(deps: Deps) {
   };
 
   const maybeContinueConfirmedTurn = async (expected: ConfirmedTurn): Promise<void> => {
-    if (confirmedTurn !== expected || !expected.interruptSettled) return;
-    if (!deps.continueAfterConfirmedSpeech) {
+    if (confirmedTurn !== expected || !expected.interruptSettled || expected.awaitingProtectedFinal) return;
+    if (!expected.continuation) {
       if (
-        expected.assistantOutputItemId === null
-        || expected.assistantEntryId !== null
+        expected.speechStopped
+        && (expected.assistantOutputItemId === null || expected.assistantEntryId !== null)
       ) {
         confirmedTurn = null;
       }
@@ -138,7 +163,7 @@ export function createRealtimeBargeInCoordinator(deps: Deps) {
     if (!expected.speechStopped || !expected.outputStopped || expected.continuationStarted) return;
     expected.continuationStarted = true;
     try {
-      await deps.continueAfterConfirmedSpeech();
+      await expected.continuation();
     } catch (error) {
       deps.onInterruptError?.(error);
     } finally {
@@ -171,20 +196,22 @@ export function createRealtimeBargeInCoordinator(deps: Deps) {
     });
     if (
       expected.interruptSettled
+      && !expected.awaitingProtectedFinal
+      && expected.speechStopped
       && (
-        !deps.continueAfterConfirmedSpeech
-        || (
-          expected.continuationStarted
-          && expected.speechStopped
-          && expected.outputStopped
-        )
+        !expected.continuation
+        || (expected.continuationStarted && expected.outputStopped)
       )
     ) {
       confirmedTurn = null;
     }
   };
 
-  const confirmCandidate = async (expected: Candidate): Promise<void> => {
+  const confirmCandidate = async (
+    expected: Candidate,
+    continuation: (() => Promise<void>) | undefined,
+    options?: Readonly<{ control?: DirectedVoicePlaybackControl; awaitingProtectedFinal?: boolean }>,
+  ): Promise<void> => {
     if (candidate !== expected) return;
     const shouldInterrupt = outputStartedAtMs !== null;
     const confirmed: ConfirmedTurn = {
@@ -193,6 +220,8 @@ export function createRealtimeBargeInCoordinator(deps: Deps) {
       outputStopped: !shouldInterrupt,
       interruptSettled: false,
       continuationStarted: false,
+      continuation,
+      awaitingProtectedFinal: options?.awaitingProtectedFinal === true,
       playedMs: expected.playedMs,
       assistantOutputItemId: expected.assistantOutputItemId,
       assistantEntryId: expected.assistantEntryId,
@@ -209,10 +238,8 @@ export function createRealtimeBargeInCoordinator(deps: Deps) {
     }
     try {
       if (shouldInterrupt) {
-        const { assistantOutputItemId, playedMs } = expected;
-        await deps.interrupt(assistantOutputItemId && playedMs !== null
-          ? { itemId: assistantOutputItemId, playedMs: Math.floor(playedMs) }
-          : undefined);
+        const runControl = controlHook(options?.control ?? null) ?? deps.interrupt;
+        await runControl(interruptedPlayback(expected));
       }
     } catch (error) {
       if (confirmedTurn === confirmed) confirmedTurn = null;
@@ -290,7 +317,7 @@ export function createRealtimeBargeInCoordinator(deps: Deps) {
     onLocalSpeechEnded(): void {
       if (candidate?.providerSpeechStartedAtMs === null) clearCandidate('false_alarm');
     },
-    onInputSpeechStarted(): Readonly<{ itemId: string; playedMs: number }> | undefined {
+    onInputSpeechStarted(): InterruptedPlayback | undefined {
       const policy = deps.getInterruptionPolicy();
       if (policy === 'provider_immediate') {
         // The provider already ended this response. Reconcile only the known
@@ -300,6 +327,7 @@ export function createRealtimeBargeInCoordinator(deps: Deps) {
         return playedMs === null ? undefined : { itemId: activeAssistantOutputItemId, playedMs };
       }
       if (policy !== 'client_two_stage') return;
+      if (confirmedTurn?.awaitingProtectedFinal && confirmedTurn.speechStopped) confirmedTurn = null;
       const nextCandidate = beginCandidate();
       if (!nextCandidate || nextCandidate.providerSpeechStartedAtMs !== null) return;
       nextCandidate.providerSpeechStartedAtMs = now();
@@ -308,8 +336,12 @@ export function createRealtimeBargeInCoordinator(deps: Deps) {
           clearCandidate('false_alarm');
         }
       }, candidateMaxMs);
+      const protectedHead = isInProtectedSpeechHead(nextCandidate.providerSpeechStartedAtMs - nextCandidate.assistantOutputStartedAtMs);
       nextCandidate.confirmTimer = setTimer(() => {
-        void confirmCandidate(nextCandidate).catch((error) => deps.onInterruptError?.(error));
+        // Sustained speech may stop output while its protected-head transcript is still pending.
+        void confirmCandidate(nextCandidate, protectedHead ? undefined : deps.continueAfterConfirmedSpeech, {
+          awaitingProtectedFinal: protectedHead,
+        }).catch((error) => deps.onInterruptError?.(error));
       }, speechConfirmMs);
     },
     onInputSpeechStopped(): void {
@@ -365,14 +397,40 @@ export function createRealtimeBargeInCoordinator(deps: Deps) {
         }
         return;
       }
+      if (event.role !== 'user' || event.type !== 'voice.transcript.final') return;
       const active = candidate;
-      if (!active || active.providerSpeechStartedAtMs === null || event.role !== 'user' || event.type !== 'voice.transcript.final') return;
+      const confirmed = confirmedTurn;
+      if (!active && !confirmed?.awaitingProtectedFinal) return;
+      const control = resolveDirectedVoicePlaybackControl(event.text);
+      if (confirmed?.awaitingProtectedFinal && !active) {
+        if (control === null && !resolveBackchannelDecision({
+          config: backchannelConfig,
+          transcript: event.text,
+          speaking: { speakingElapsedMs: null },
+        }).isBackchannel) {
+          confirmed.continuation = deps.continueAfterConfirmedSpeech;
+        }
+        confirmed.awaitingProtectedFinal = false;
+        try {
+          // The timer already interrupted output. Only a supplied control hook has work left.
+          await controlHook(control)?.(interruptedPlayback(confirmed));
+        } catch (error) {
+          deps.onInterruptError?.(error);
+        }
+        await maybeContinueConfirmedTurn(confirmed);
+        return;
+      }
+      if (!active || active.providerSpeechStartedAtMs === null) return;
+      if (control !== null) {
+        await confirmCandidate(active, undefined, { control });
+        return;
+      }
       const speakingElapsedMs = Math.max(0, active.providerSpeechStartedAtMs - active.assistantOutputStartedAtMs);
       const durationMs = active.speechStoppedAtMs === null
         ? null
         : Math.max(0, active.speechStoppedAtMs - active.providerSpeechStartedAtMs);
       const decision = resolveBackchannelDecision({
-        config: { ignoredPhrases: DEFAULT_ADAPTIVE_INTERRUPTION_IGNORED_PHRASES },
+        config: backchannelConfig,
         transcript: event.text,
         durationMs,
         speaking: { speakingElapsedMs },
@@ -381,7 +439,7 @@ export function createRealtimeBargeInCoordinator(deps: Deps) {
         clearCandidate('false_alarm');
         return;
       }
-      await confirmCandidate(active);
+      await confirmCandidate(active, deps.continueAfterConfirmedSpeech);
     },
     reset,
   });

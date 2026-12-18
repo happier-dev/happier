@@ -9,6 +9,7 @@ import { installVoiceWebRtcBrowserBoundary } from '@/dev/testkit/harness/voiceWe
 import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { createPublicPcmVoiceConversationForTest } from '@/voice/registry/externalVoiceProviderActivation.testkit';
 import { createDeferred, waitForTestEvent } from '@/dev/testkit';
+import { createRealtimeBargeInCoordinator } from './createRealtimeBargeInCoordinator';
 
 vi.mock('react-native', async () => (
   await import('@/dev/testkit/mocks/reactNative')
@@ -30,6 +31,54 @@ afterEach(async () => {
 });
 
 const startPublicPcmConversation = () => createPublicPcmVoiceConversationForTest(cleanup => cleanups.push(cleanup));
+
+describe('directed realtime playback controls', () => {
+  it.each([
+    ['Stop.', 'stop', false],
+    ['Pause.', 'pause', false],
+    ['Let me take over.', 'take_over', false],
+    ['Hang up!', 'hang_up', false],
+    ['Hang up!', 'hang_up', true],
+  ] as const)('dispatches %s through its own control hook (%s, late=%s)', async (text, control, late) => {
+    let now = 0;
+    const calls: string[] = [];
+    const deps = {
+      beginOutputInterruptionCandidate: () => 'retained' as const,
+      resolveOutputInterruptionCandidate: () => {},
+      interrupt: async () => { calls.push('stop'); },
+      onPause: async () => { calls.push('pause'); },
+      onTakeOver: async () => { calls.push('take_over'); },
+      onHangUp: async () => { calls.push('hang_up'); },
+      continueAfterConfirmedSpeech: async () => { calls.push('reply'); },
+      transitionToSpeaking: () => {},
+      transitionToConnected: () => {},
+      getControlSessionId: () => 'control',
+      getInterruptionPolicy: () => 'client_two_stage' as const,
+      now: () => now,
+    };
+    const coordinator = createRealtimeBargeInCoordinator(deps);
+    vi.useFakeTimers();
+    try {
+      coordinator.onAssistantOutputStarted();
+      now = 100;
+      coordinator.onInputSpeechStarted();
+      if (late) {
+        await vi.advanceTimersByTimeAsync(800);
+        coordinator.onAssistantOutputStopped();
+        coordinator.onInputSpeechStopped();
+      }
+      await coordinator.onTranscript({ role: 'user', type: 'voice.transcript.final', text });
+      if (!late) {
+        coordinator.onAssistantOutputStopped();
+        coordinator.onInputSpeechStopped();
+      }
+      expect(calls).toEqual(late ? ['stop', control] : [control]);
+    } finally {
+      coordinator.reset();
+      vi.useRealTimers();
+    }
+  });
+});
 
 async function waitForInterrupted(conversation: Awaited<ReturnType<typeof startPublicPcmConversation>>, entryId: string) {
   const { storage } = await import('@/sync/domains/state/storage');
@@ -61,6 +110,26 @@ describe('public SDK PCM interruption conformance', () => {
     expect(conversation.readMessages()).toEqual(expect.arrayContaining([
       expect.objectContaining({ kind: 'agent-text', text: 'current response' }),
     ]));
+  });
+
+  it('cancels the active reply on a short final Stop within the protected speech head', async () => {
+    const conversation = await startPublicPcmConversation();
+    await conversation.startOutput();
+    const entryId = await conversation.finalizeAssistant();
+    conversation.advanceClock(100);
+    conversation.context.currentTime = 0.1;
+    conversation.emit({ kind: 'speech.started' });
+    await conversation.context.sources[0]!.stopped;
+    conversation.advanceClock(100);
+    conversation.emit({ kind: 'speech.stopped' });
+    const outcome = Promise.race([
+      conversation.sdk.controlSent('cancel').then(() => 'cancelled'),
+      conversation.context.sourceCreated(1).then(() => 'resumed'),
+    ]);
+    conversation.emit({ kind: 'final', role: 'user', item: 'short-stop', text: 'Stop.' });
+
+    expect(await outcome).toBe('cancelled');
+    await waitForInterrupted(conversation, entryId);
   });
 
   it('upgrades anonymous output to its persisted exact final without borrowing another turn', async () => {
@@ -315,6 +384,27 @@ async function startActualOpenAiConversation() {
 }
 
 describe('realtime barge-in through the actual OpenAI producer', () => {
+  it('cancels WebRTC playback for a short Stop in the protected speech head without restarting the reply', async () => {
+    const conversation = await startActualOpenAiConversation();
+    conversation.browser.peer.remoteTrack(conversation.browser.micTrack, [conversation.browser.micStream]);
+    await conversation.playbackEntered;
+    await conversation.startOutput();
+    conversation.advanceClock(100);
+    conversation.startSpeech();
+    await conversation.waitForVolume(volume => volume < 1);
+    conversation.advanceClock(100);
+    conversation.stopSpeech();
+    conversation.finalizeUser('Stop.');
+    await conversation.waitForVolume(volume => volume === 1);
+    await vi.waitFor(() => expect(conversation.controls()).toEqual(['response.cancel', 'output_audio_buffer.clear']), { timeout: 5000 });
+    await conversation.waitForUser('Stop.');
+    vi.useFakeTimers();
+    conversation.stopOutput();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(createVoiceConversationRuntimeMachine().getSnapshot()).toMatchObject({ state: 'connected' });
+    expect(conversation.controls()).toEqual(['response.cancel', 'output_audio_buffer.clear']);
+  });
+
   it('ducks actual attached RTC audio for speech and restores it for a finalized backchannel', async () => {
     const conversation = await startActualOpenAiConversation();
     conversation.browser.peer.remoteTrack(conversation.browser.micTrack, [conversation.browser.micStream]);
@@ -366,6 +456,7 @@ describe('realtime barge-in through the actual OpenAI producer', () => {
   it('confirms sustained VAD before any provider transcript arrives and continues only after both speech and output stop', async () => {
     const conversation = await startActualOpenAiConversation();
     await conversation.startOutput();
+    conversation.advanceClock(1_500);
     vi.useFakeTimers();
     conversation.startSpeech();
     await vi.advanceTimersByTimeAsync(0);
@@ -381,6 +472,29 @@ describe('realtime barge-in through the actual OpenAI producer', () => {
       'response.cancel', 'output_audio_buffer.clear', 'response.create',
     ]);
     expect(conversation.controls().filter(type => type === 'response.create')).toHaveLength(1);
+  });
+
+  it.each([
+    ['Please read my last message again', ['response.create']],
+    ['Stop.', []],
+    ['okay', []],
+  ] as const)('handles the late protected-head final %s after sustained VAD', async (text, replyControls) => {
+    const conversation = await startActualOpenAiConversation();
+    await conversation.startOutput();
+    conversation.advanceClock(100);
+    vi.useFakeTimers();
+    conversation.startSpeech();
+    await vi.advanceTimersByTimeAsync(800);
+    expect(conversation.controls()).toEqual(['response.cancel', 'output_audio_buffer.clear']);
+    conversation.stopOutput();
+    conversation.stopSpeech();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(conversation.controls()).toEqual(['response.cancel', 'output_audio_buffer.clear']);
+
+    conversation.finalizeUser(text);
+    await vi.advanceTimersByTimeAsync(0);
+    await conversation.waitForUser(text);
+    expect(conversation.controls()).toEqual(['response.cancel', 'output_audio_buffer.clear', ...replyControls]);
   });
 
   it('cancels sustained-speech confirmation when a short VAD transient stops first', async () => {

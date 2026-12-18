@@ -15,7 +15,8 @@ import { resolveBoundConversationSessionId, resolveBoundTargetSessionAddress } f
 import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
 import { readVoiceSessionOwnerMetadataFromState } from '@/voice/shared/readVoiceSessionOwnerMetadata';
 import { requireVoiceSessionAgentSelection, resolveVoiceSessionAgentSelection } from '@/voice/agent/resolveVoiceSessionAgentSelection';
-import { resolveVoiceConversationBackendTarget } from '@/voice/persistence/voiceConversationSession';
+import { readVoiceCarrierProjectionInputs, resolveVoiceConversationBackendTarget, type VoiceCarrierPreparation } from '@/voice/persistence/voiceConversationSession';
+import { takeVoiceCarrierPreparation } from '@/voice/binding/voiceConversationBindingRuntime';
 import { isVoiceConversationSystemSessionMetadata } from '@/voice/persistence/voiceConversationSystemSessionLookup';
 import { resolveVoiceConfiguredAgentTarget } from '@/voice/agent/resolveVoiceConfiguredAgentTarget';
 
@@ -32,7 +33,7 @@ export type VoiceExecutionTransport = Readonly<{
     commitUserTranscript: (sessionId: string, text: string, localId: string) => Promise<void>;
     commit: (sessionId: string) => Promise<string>;
     ensureRunning: (sessionId: string) => Promise<void>;
-    prepareAgentSelection: (sessionId: string, signal: AbortSignal) => Promise<void>;
+    prepareAgentSelection: (sessionId: string, signal: AbortSignal, preparation?: VoiceCarrierPreparation) => Promise<void>;
     ensureRunningAndMaybeWelcome: (sessionId: string) => Promise<string | null>;
     isActive: (sessionId: string) => boolean;
     sendInterruptingTextUpdate: (
@@ -97,7 +98,7 @@ export function createVoiceExecutionTransport(): VoiceExecutionTransport {
         voiceConversationRuntimeMachine.setAgentRuntime({ controlSessionId: sessionId, agentRuntime: null });
     };
 
-    const prepareAgentSelection = async (sessionId: string, signal: AbortSignal): Promise<void> => {
+    const prepareAgentSelection = async (sessionId: string, signal: AbortSignal, preparation?: VoiceCarrierPreparation): Promise<void> => {
         signal.throwIfAborted();
         const isGlobalTarget = sessionId === VOICE_AGENT_GLOBAL_SESSION_ID;
         const boundConversationSessionId = resolveBoundConversationSessionId(sessionId);
@@ -134,9 +135,10 @@ export function createVoiceExecutionTransport(): VoiceExecutionTransport {
         if (isGlobalCarrier && !globalCarrierMachineId) {
             throw Object.assign(new Error('voice_agent_selection_unavailable'), { code: 'VOICE_AGENT_SELECTION_UNAVAILABLE' });
         }
+        const projectionInputs = readVoiceCarrierProjectionInputs(preparation, targetMetadata?.machineId, target.serverId);
         const configured = agent.agentSource === 'agent' || agent.providerChat?.status === 'configured'
             ? await resolveVoiceConfiguredAgentTarget({ machineId: targetMetadata?.machineId,
-                accountScope: account.scope, signal, selection: agent }) : null;
+                accountScope: account.scope, signal, selection: agent, projectionInputs }) : null;
         if (configured && !configured.ok) {
             throw Object.assign(new Error('voice_agent_selection_unavailable'), { code: 'VOICE_AGENT_SELECTION_UNAVAILABLE' });
         }
@@ -146,6 +148,9 @@ export function createVoiceExecutionTransport(): VoiceExecutionTransport {
                 storage.getState(),
                 globalCarrierMachineId,
                 signal,
+                undefined,
+                undefined,
+                projectionInputs,
             ))
             : requireVoiceSessionAgentSelection(resolveVoiceSessionAgentSelection(targetMetadata));
         // Capture and Send are separate gestures. Keep this admitted choice for
@@ -222,6 +227,7 @@ export function createVoiceExecutionTransport(): VoiceExecutionTransport {
                     signal: lifetime.signal,
                     admittedSessionAgentTarget: admittedSessionAgents.get(sessionId)?.backendTarget,
                     admittedAgentSource: admittedSessionAgents.get(sessionId)?.agentSource,
+                    carrierPreparation: takeVoiceCarrierPreparation(sessionId),
                     getDaemonVoiceAgentClient: (scope) => new DaemonVoiceAgentClient(scope, lifetime.signal),
                     getCleanupSignal: () => voiceAgentStopPromiseBySessionId.get(sessionId)?.signal,
                     onPreparedInstructionsFor: preparedInstructionsFor => {

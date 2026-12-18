@@ -1,5 +1,7 @@
 import type { VoiceCarrierPreparation } from '@/voice/persistence/voiceConversationSession';
 import { readVoiceConversationBindingMetadata } from './voiceConversationBindingMetadata';
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 import { storage } from '@/sync/domains/state/storage';
 import { readVoiceSessionOwnerMetadataFromState } from '@/voice/shared/readVoiceSessionOwnerMetadata';
 import { isVoiceConversationSystemSessionMetadata } from '@/voice/persistence/voiceConversationSystemSessionLookup';
@@ -87,6 +89,28 @@ export function createVoiceSessionBindingManager(deps: Readonly<{
     const resolveConversationTargeting =
         deps.resolveConversationTargeting ?? (() => 'route_target');
 
+    const pendingPersistence = new Map<string, { binding: VoiceSessionBinding; completion: Promise<void> }>();
+    const persistenceKey = (address: SessionAddress, accountId: string | undefined) =>
+        JSON.stringify([address.serverId, accountId, address.sessionId]);
+    const persistInOrder = (binding: VoiceSessionBinding): Promise<void> => {
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        const key = persistenceKey(binding.conversationSessionAddress, lifetime?.scope.accountId);
+        const pending = pendingPersistence.get(key);
+        if (pending && hasSameBindingSemantics(pending.binding, binding.adapterId, binding)) {
+            return pending.completion;
+        }
+        const write = async () => {
+            if (lifetime && !lifetime.isCurrent()) return;
+            await persistBinding(binding);
+        };
+        // A subsequent route change must reach persistence after this Start's write.
+        const completion = (pending ? pending.completion.catch(() => {}).then(write) : write()).finally(() => {
+            if (pendingPersistence.get(key)?.completion === completion) pendingPersistence.delete(key);
+        });
+        pendingPersistence.set(key, { binding, completion });
+        return completion;
+    };
+
     const ensureBound = async (params: Readonly<{
         adapterId: string;
         controlSessionId: string;
@@ -96,7 +120,8 @@ export function createVoiceSessionBindingManager(deps: Readonly<{
         requestedTargetSessionId?: string | null;
         requestedTargetServerId?: string | null;
         signal?: AbortSignal;
-    }>): Promise<VoiceSessionBinding | null> => {
+        deferPersistence?: boolean;
+    }>): Promise<(VoiceSessionBinding & { carrierPreparation?: VoiceCarrierPreparation }) | null> => {
         const adapterId = normalizeNonEmptyString(params.adapterId);
         const controlSessionId = normalizeNonEmptyString(params.controlSessionId);
         const requestedTargetSessionId = normalizeTargetSessionId(params.requestedTargetSessionId);
@@ -115,18 +140,31 @@ export function createVoiceSessionBindingManager(deps: Readonly<{
         });
         params.signal?.throwIfAborted();
         if (!resolution) return null;
-        if (existing && hasSameBindingSemantics(existing, adapterId, resolution)) {
-            // An exact synced binding is discovery, not local admission, until this
-            // explicit Start binds it on this client. Later remote writes cannot steal it.
-            store.getState().bind(existing);
+        const persisted = readVoiceConversationBindingMetadata(
+            resolution.conversationSessionId,
+            readVoiceSessionOwnerMetadataFromState(storage.getState(), resolution.conversationSessionAddress),
+            { sourceServerId: resolution.conversationSessionAddress.serverId },
+        );
+        const accountId = captureActiveServerAccountScopeLifetime()?.scope.accountId;
+        const pending = pendingPersistence.get(persistenceKey(resolution.conversationSessionAddress, accountId));
+        const latestWrite = pending ? pending.binding : persisted;
+        const matchingWrite = latestWrite && hasSameBindingSemantics(latestWrite, adapterId, resolution) ? latestWrite : null;
+        const admit = (binding: VoiceSessionBinding) => {
+            store.getState().bind(binding);
             const admitted = store.getState().getByControlSessionId(controlSessionId);
-            if (admitted && resolution.carrierPreparation) Object.assign(admitted, { carrierPreparation: resolution.carrierPreparation });
-            params.onConversationSelection?.({ kind: 'continue', conversationSessionAddress: existing.conversationSessionAddress });
-            return existing;
-        }
-
+            const preparation = resolution.carrierPreparation;
+            if (admitted && preparation) Object.assign(admitted, { carrierPreparation: preparation });
+            if (params.deferPersistence && !matchingWrite) {
+                // Metadata persistence owns conflict retries. A later Start can
+                // retry a terminal failure while the local admission stays usable.
+                fireAndForget(persistInOrder(binding), { tag: 'VoiceConversation.persistBinding', logError: false });
+            }
+            params.onConversationSelection?.({ kind: 'continue', conversationSessionAddress: binding.conversationSessionAddress });
+            return preparation ? { ...binding, carrierPreparation: preparation } : binding;
+        };
         const previous = store.getState().getByConversationSessionId(resolution.conversationSessionId);
-        let nextBinding: VoiceSessionBinding = {
+        const matchingLocal = existing && hasSameBindingSemantics(existing, adapterId, resolution) ? existing : null;
+        const nextBinding: VoiceSessionBinding = matchingLocal ?? matchingWrite ?? {
             adapterId,
             controlSessionId: resolution.controlSessionId,
             conversationSessionId: resolution.conversationSessionId,
@@ -136,21 +174,14 @@ export function createVoiceSessionBindingManager(deps: Readonly<{
             updatedAt: nowMs(),
         };
 
-        const persisted = readVoiceConversationBindingMetadata(
-            resolution.conversationSessionId,
-            readVoiceSessionOwnerMetadataFromState(storage.getState(), resolution.conversationSessionAddress),
-            { sourceServerId: resolution.conversationSessionAddress.serverId },
-        );
-        if (!persisted || !hasSameBindingSemantics(persisted, adapterId, resolution)) {
-            await Promise.resolve(persistBinding(nextBinding));
-        } else {
-            nextBinding = persisted;
+        if (!params.deferPersistence) {
+            // Local admission can outlive a rejected deferred write. Retry whenever
+            // neither the persisted metadata nor the pending write has this binding.
+            if (!matchingWrite) await persistInOrder(nextBinding);
+            else await pending?.completion;
         }
         params.signal?.throwIfAborted();
-        store.getState().bind(nextBinding);
-        const admitted = store.getState().getByControlSessionId(controlSessionId);
-        if (admitted && resolution.carrierPreparation) Object.assign(admitted, { carrierPreparation: resolution.carrierPreparation });
-        params.onConversationSelection?.({ kind: 'continue', conversationSessionAddress: nextBinding.conversationSessionAddress });
+        const admitted = admit(nextBinding);
 
         if (
             previous
@@ -164,7 +195,7 @@ export function createVoiceSessionBindingManager(deps: Readonly<{
             });
         }
 
-        return nextBinding;
+        return admitted;
     };
 
     /**
@@ -266,7 +297,7 @@ export function createVoiceSessionBindingManager(deps: Readonly<{
             targetSessionAddress,
             updatedAt: nowMs(),
         };
-        await Promise.resolve(persistBinding(nextBinding));
+        await persistInOrder(nextBinding);
         store.getState().bind(nextBinding);
         appendTargetSwitchNote({
             conversationSessionId: nextBinding.conversationSessionId,
