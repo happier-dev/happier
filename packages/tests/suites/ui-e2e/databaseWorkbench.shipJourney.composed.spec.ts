@@ -26,9 +26,12 @@ test('a Workbench journey joins Worktree edits, a Capture repair and deployed ac
     await fixture.waitForWorktreePostgres();
     await fixture.worktreeSql("INSERT INTO sentinel VALUES (2, 'second row')");
 
-    await panel.getByText(`${service.title} · DATABASE_URL`, { exact: true }).click();
+    await panel.getByRole('button')
+      .filter({ has: page.getByText('dbw_started', { exact: true }) })
+      .filter({ hasText: 'DATABASE_URL in postgres' }).click();
     await page.getByRole('grid', { name: 'Tables', exact: true }).getByLabel('sentinel', { exact: true }).click();
-    await expect(page.getByText('dbw_started', { exact: true })).toBeVisible();
+    const data = page.getByTestId('database-data');
+    await expect(data.getByText('dbw_started', { exact: true })).toBeVisible();
     await page.getByRole('radio', { name: 'Structure', exact: true }).click();
     await expect(page.getByText('target', { exact: true }).first()).toBeVisible();
 
@@ -37,14 +40,14 @@ test('a Workbench journey joins Worktree edits, a Capture repair and deployed ac
     await page.keyboard.press(process.platform === 'darwin' ? 'Meta+A' : 'Control+A');
     await page.keyboard.insertText('SELECT target FROM sentinel WHERE id = 1');
     await page.getByRole('button', { name: 'Explain', exact: true }).click();
-    await expect(page.getByText(/Index Scan|Seq Scan/).first()).toBeVisible();
+    await expect(page.getByRole('grid', { name: 'Steps', exact: true }).getByText(/Index Scan|Seq Scan/).first()).toBeVisible();
     await page.getByRole('button', { name: 'Run', exact: true }).click();
-    await expect(page.getByText('dbw_started', { exact: true }).first()).toBeVisible();
+    await expect(page.getByTestId('database-result').getByText('dbw_started', { exact: true })).toBeVisible();
 
     await page.getByRole('button', { name: 'sentinel', exact: true }).first().click();
     for (const [before, after] of [['dbw_started', 'first edited row'], ['second row', 'second edited row']] as const) {
-      await page.getByText(before, { exact: true }).click();
-      const cell = page.getByRole('textbox', { name: 'target', exact: true });
+      await data.getByText(before, { exact: true }).click();
+      const cell = data.getByRole('textbox', { name: 'target', exact: true });
       await cell.fill(after);
       await cell.press('Enter');
     }
@@ -54,9 +57,32 @@ test('a Workbench journey joins Worktree edits, a Capture repair and deployed ac
     expect(await nativeRows()).toBe('dbw_started,second row');
     await page.getByRole('button', { name: 'Apply 2 changes', exact: true }).click();
     await expect.poll(nativeRows).toBe('first edited row,second edited row');
-    await fixture.captureAndOpenDeployment();
+    await fixture.captureAndOpenDeployment(async ({ sessionId, title, briefs, edit }, checkUnsent) => {
+      await page.getByRole('button', { name: 'Insights', exact: true }).click();
+      await page.getByRole('tab', { name: 'Queries', exact: true }).click();
+      await page.getByTestId('telemetry.capture.queryGroups').getByLabel(/Likely N\+1, (?:GET )?\/orders$/).click();
+      await page.getByRole('button', { name: 'Send brief', exact: true }).click();
+      const recipient = page.getByTestId(`transcript-send-to-session-option-${sessionId}`);
+      await expect(recipient).toBeEnabled();
+      await recipient.click();
+
+      const composer = page.getByTestId('session-composer-input').filter({ visible: true });
+      const attachment = page.getByTestId('agent-input-attachment-rail-viewport').filter({ visible: true })
+        .getByText(title, { exact: true });
+      await expect(composer).toBeEditable();
+      await expect(attachment).toBeVisible();
+      const originalText = await composer.innerText();
+      expect(briefs).toContain(originalText);
+      await composer.fill(`${originalText}${edit}`);
+      await expect(composer).toHaveJSProperty('innerText', `${originalText}${edit}`);
+      await expect(attachment).toBeVisible();
+      await checkUnsent(originalText);
+
+      await page.getByTestId('session-composer-send').filter({ visible: true }).click();
+      await expect(composer).toHaveAttribute('data-empty', 'true');
+    });
     await page.getByRole('grid', { name: 'Tables', exact: true }).getByLabel('ship_orders', { exact: true }).click();
-    await expect(page.getByText('chosen editor', { exact: true })).toBeVisible();
+    await expect(data.getByText('chosen editor', { exact: true })).toBeVisible();
 
     const uiEntryScripts = await page.locator('script[src]').evaluateAll(scripts =>
       scripts.map(script => new URL((script as HTMLScriptElement).src).pathname).filter(path => path.endsWith('.bundle')));

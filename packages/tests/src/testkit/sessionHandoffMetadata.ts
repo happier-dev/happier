@@ -4,6 +4,7 @@ import {
     projectSessionOwnerCompatibilityViewV1,
     type AccountScopedCryptoMaterial,
 } from '@happier-dev/protocol';
+import type { StoredCredentials } from '../../../../apps/cli/src/persistence';
 
 import { decryptDataKeyBase64 } from './rpcCrypto';
 import { decryptLegacyBase64 } from './messageCrypto';
@@ -18,11 +19,19 @@ type SessionMetadataAccountAccess =
         accountEncryptionMode?: 'e2ee';
         machineKeys: readonly Uint8Array[];
         accountEncryptionMaterials?: readonly AccountScopedCryptoMaterial[];
+        credentials?: never;
+    }>
+    | Readonly<{
+        accountEncryptionMode?: 'e2ee';
+        machineKeys?: never;
+        accountEncryptionMaterials?: never;
+        credentials: StoredCredentials;
     }>
     | Readonly<{
         accountEncryptionMode: 'plain';
         machineKeys?: never;
         accountEncryptionMaterials?: never;
+        credentials?: never;
     }>;
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -60,10 +69,23 @@ export async function readDecryptedSessionMetadataV2(params: Readonly<{
         })),
     ];
 
-    const projectLayoutOneMetadata = (sharedMetadata: unknown): Readonly<{
+    const projectLayoutOneMetadata = async (sharedMetadata: unknown): Promise<Readonly<{
         metadata: Record<string, unknown>;
         accountEncryptionMaterial: AccountScopedCryptoMaterial | null;
-    }> => {
+    }>> => {
+        if (params.credentials) {
+            const { tryDecryptSessionOwnerMetadata } = await import('../../../../apps/cli/src/session/transport/encryption/sessionEncryptionContext');
+            const ownerMetadata = tryDecryptSessionOwnerMetadata({
+                credentials: params.credentials,
+                accountEncryptionMode,
+                rawSession: { metadataLayoutVersion: sessionBefore.metadataLayoutVersion, ownerMetadata: sessionBefore.ownerMetadata },
+            });
+            if (!ownerMetadata) throw new Error(`Failed to open Session owner metadata (${params.sessionId})`);
+            return {
+                metadata: projectSessionOwnerCompatibilityViewV1({ sharedMetadata, ownerMetadata }) as Record<string, unknown>,
+                accountEncryptionMaterial: null,
+            };
+        }
         const openedOwner = accountEncryptionMode === 'plain'
             ? {
                 result: openSessionOwnerMetadataEnvelopeV1({
@@ -115,7 +137,7 @@ export async function readDecryptedSessionMetadataV2(params: Readonly<{
         } catch {
             throw new Error(`Expected valid plain Session metadata tuple (${params.sessionId})`);
         }
-        const projected = projectLayoutOneMetadata(sharedMetadata);
+        const projected = await projectLayoutOneMetadata(sharedMetadata);
         return {
             sessionBefore,
             metadata: projected.metadata,
@@ -137,24 +159,25 @@ export async function readDecryptedSessionMetadataV2(params: Readonly<{
         throw new Error(`Expected encrypted session data key for handoff metadata read (${params.sessionId})`);
     }
 
-    const encryptedDataKeyEnvelope = new Uint8Array(Buffer.from(sessionRow.dataEncryptionKey, 'base64'));
     const candidateSecrets: Uint8Array[] = [];
-    if (encryptedDataKeyEnvelope.length === 32) {
-        candidateSecrets.push(encryptedDataKeyEnvelope);
-    }
-    for (const machineKey of machineKeys) {
-        const opened = openEncryptedDataKeyEnvelopeV1({
-            envelope: encryptedDataKeyEnvelope,
-            recipientSecretKeyOrSeed: machineKey,
+    if (params.credentials) {
+        const { openServedSessionDataEncryptionKey } = await import('../../../../apps/cli/src/api/client/openSessionDataEncryptionKey');
+        const opened = await openServedSessionDataEncryptionKey({
+            credential: params.credentials,
+            session: { ...sessionBefore, dataEncryptionKey: sessionRow.dataEncryptionKey },
         });
-        if (opened && opened.length === 32) {
-            candidateSecrets.push(opened);
-        }
-    }
-
-    for (const { contentRoot } of accountEncryptionMaterials) {
-        const opened = contentRoot && openEncryptedDataKeyEnvelopeV1({ envelope: encryptedDataKeyEnvelope, contentRoot, purpose: 'session' });
         if (opened) candidateSecrets.push(opened);
+    } else {
+        const envelope = new Uint8Array(Buffer.from(sessionRow.dataEncryptionKey, 'base64'));
+        if (envelope.length === 32) candidateSecrets.push(envelope);
+        for (const machineKey of machineKeys) {
+            const opened = openEncryptedDataKeyEnvelopeV1({ envelope, recipientSecretKeyOrSeed: machineKey });
+            if (opened && opened.length === 32) candidateSecrets.push(opened);
+        }
+        for (const { contentRoot } of accountEncryptionMaterials) {
+            const opened = contentRoot && openEncryptedDataKeyEnvelopeV1({ envelope, contentRoot, purpose: 'session' });
+            if (opened) candidateSecrets.push(opened);
+        }
     }
 
     for (const secret of candidateSecrets) {
@@ -179,7 +202,7 @@ export async function readDecryptedSessionMetadataV2(params: Readonly<{
         }
 
         const projected = metadataLayoutVersion === 1
-            ? projectLayoutOneMetadata(metadataBefore)
+            ? await projectLayoutOneMetadata(metadataBefore)
             : null;
         return {
             sessionBefore,

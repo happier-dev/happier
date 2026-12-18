@@ -13,17 +13,16 @@ import {
   DatabaseCaptureTracesListResultV1Schema, DatabaseCaptureTraceGetResultV1Schema, databaseActionLocalIdV1, type DatabaseActionIdV1,
 } from '@happier-dev/database-protocol';
 import { DatabaseOperationResultV1Schema, DatabaseWorktreeTargetV1Schema } from '@happier-dev/plugin-sdk/database';
-import { SESSION_INPUT_HANDOFF_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SessionTranscriptGetResultSchema } from '@happier-dev/protocol/actions/specs/session/transcript';
 import { DaemonLocalServiceLauncherStartResponseV1Schema, LocalServiceLauncherSnapshotV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 import { LocalServiceActionResultV1Schema } from '@happier-dev/protocol/local/services/actions/v1';
-import { SessionInputHandoffResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputHandoffV1';
+import { readSessionInputForgeEvidenceV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 
 import { buildDatabaseFindingBriefV1 } from '../../../plugins/database-workbench/src/insights/brief';
 import { sanitizeDockerEnv } from '../../scripts/extended-db-docker.plan.mjs';
 import { installDatabaseCapturePluginFixture, type startDatabaseWorkbenchInsightsFixture } from './databaseWorkbench';
 import { repoRootDir } from './paths';
 import { FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS } from './fakeClaude';
-import { readDecryptedSessionMetadataV2 } from './sessionHandoffMetadata';
 import { startSessionMcpAgent } from './sessionMcpAgent';
 import { waitFor } from './timing';
 
@@ -35,10 +34,20 @@ const PendingWrite = z.object({
   nativeChoices: z.object({ requirementId: z.string() }).optional(),
 });
 const AgentState = z.object({ requests: z.record(z.string(), z.unknown()).optional() });
+const repairedSql = 'SELECT unnest($1::integer[]) AS id';
+const shipBriefEdit = '\n\nShip review: verify the repair against the same database.';
+export type ShipFindingDraft = Readonly<{
+  sessionId: string;
+  title: string;
+  briefs: readonly string[];
+  edit: string;
+}>;
 
 export async function exerciseShipCapture<T>(
   fixture: Awaited<ReturnType<typeof startDatabaseWorkbenchInsightsFixture>>,
   testDir: string,
+  postgresServiceId: string,
+  composeFinding: (draft: ShipFindingDraft, checkUnsent: () => Promise<void>) => Promise<string>,
   withSession: (agent: Awaited<ReturnType<typeof startSessionMcpAgent>>) => Promise<T>,
 ) {
   const { machine, owner } = fixture;
@@ -93,7 +102,7 @@ export async function exerciseShipCapture<T>(
       && row.declaration.selection.name === serviceName);
     if (!service?.declaration) throw new Error('Ship Capture service is missing its launcher declaration');
     const target = DatabaseWorktreeTargetV1Schema.parse({ ...fixture.scope,
-      source: { kind: 'service', serviceId: service.id, variable: 'DATABASE_URL' } });
+      source: { kind: 'service', serviceId: postgresServiceId, variable: 'DATABASE_URL' } });
     expect(await fixture.executeDatabase(DATABASE_ACCESS_SET_ACTION_ID_V1, { target, agentAccess: 'read' }))
       .toMatchObject({ ok: true, result: { ok: true, agentAccess: 'read' } });
 
@@ -131,7 +140,8 @@ export async function exerciseShipCapture<T>(
       const result = DatabaseCaptureTracesListResultV1Schema.parse(await invoke(
         DATABASE_CAPTURE_TRACES_LIST_ACTION_ID_V1, { source, page }));
       if (!result.ok) throw new Error(`Ship Capture traces refused (${result.code})`);
-      return result.items.filter(trace => trace.endpointRoute === '/orders' && trace.serviceName === serviceName);
+      return result.items.filter((trace): trace is typeof trace & { traceId: string } =>
+        typeof trace.traceId === 'string' && trace.endpointRoute === '/orders' && trace.serviceName === serviceName);
     };
     const trace = async (traceId: string) => {
       const result = DatabaseCaptureTraceGetResultV1Schema.parse(await invoke(
@@ -161,34 +171,39 @@ export async function exerciseShipCapture<T>(
         expect(queries.items.every(row => row.source === 'wire')).toBe(true);
       }
 
-      const traceId = beforeTraces[0]!.traceId;
-      expect((await trace(traceId)).repeatedQueries).toMatchObject([{ kind: 'suspected_n_plus_one', repetitionCount: 3 }]);
-      const requestTrace = DatabaseCaptureTraceGetResultV1Schema.parse(await invoke(
-        DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1, { source, traceId, page }));
-      if (!requestTrace.ok) throw new Error(`Ship request trace refused (${requestTrace.code})`);
-      const finding = requestTrace.findings?.find(row => row.kind === 'suspected_n_plus_one');
-      if (!finding) throw new Error('The selected trace omitted the N+1 finding');
-      const brief = buildDatabaseFindingBriefV1(finding);
+      // The mounted Queries group chooses an example request from these two traces.
+      const findings = await Promise.all(beforeTraces.map(async ({ traceId }) => {
+        const requestTrace = await trace(traceId);
+        expect(requestTrace.repeatedQueries).toMatchObject([{ kind: 'suspected_n_plus_one', repetitionCount: 3 }]);
+        const finding = requestTrace.findings?.find(row => row.kind === 'suspected_n_plus_one');
+        if (!finding) throw new Error('The orders trace omitted the N+1 finding');
+        return finding;
+      }));
+      const title = findings[0]!.title;
+      const briefs = findings.map(finding => buildDatabaseFindingBriefV1(finding));
       const agent = await startSessionMcpAgent({ testDir, directory: root, daemonState: machine.daemon.state,
-        executeAsPerson: owner.executeAsPerson, repair: { prompt: finding.title, path: appFile, replacements: [
-          { from: 'for (const id of checkout ? [] : [1, 2, 3])', to: 'for (const ids of checkout ? [] : [[1, 2, 3]])' },
-          { from: 'SELECT $1::integer AS id', to: 'SELECT unnest($1::integer[]) AS id' },
-          { from: '`, [id]);', to: '`, [ids]);' },
+        executeAsPerson: owner.executeAsPerson, repair: { prompt: title, path: appFile, replacements: [
+          { from: 'for (const id of checkout ? [] : [1, 2, 3])', to: 'for (const id of checkout ? [] : [[1, 2, 3]])' },
+          { from: 'SELECT $1::integer AS id', to: repairedSql },
         ] } });
       try {
-        const handoff = await owner.execute(SESSION_INPUT_HANDOFF_ACTION_ID_V1, {
-          v: 1, sessionChoice: { kind: 'existing', session: agent.sessionId }, delivery: 'send',
-          input: { text: brief.text, forgeEvidence: brief.evidence }, idempotencyKey: randomUUID(),
-        });
-        if (!handoff.ok) throw new Error(`Ship investigation handoff refused (${handoff.errorCode})`);
-        expect(SessionInputHandoffResultV1Schema.parse(handoff.result)).toMatchObject({
-          kind: 'sendResult', session: { sessionId: agent.sessionId }, result: { status: 'accepted' },
-        });
-        const readPendingWrite = async () => {
-          const snapshot = await readDecryptedSessionMetadataV2({
-            baseUrl: fixture.server.baseUrl, token: owner.auth.token, sessionId: agent.sessionId,
-            includeAgentState: true, machineKeys: [owner.auth.accountMachineKey],
+        const transcript = async () => {
+          const arrival = await owner.execute('session.transcript.get', {
+            sessionId: agent.sessionId, roles: ['user'], includeStructuredPayload: true,
           });
+          if (!arrival.ok) throw new Error(`Ship recipient transcript refused (${arrival.errorCode})`);
+          const result = SessionTranscriptGetResultSchema.parse(arrival.result);
+          if (!result.ok || 'projection' in result) throw new Error('Ship recipient semantic transcript unavailable');
+          return result.items;
+        };
+        const before = await transcript();
+        const draftText = await composeFinding({ sessionId: agent.sessionId, title, briefs: briefs.map(brief => brief.text), edit: shipBriefEdit }, async () => {
+          expect(await transcript()).toEqual(before);
+        });
+        const matchingBriefs = briefs.filter(brief => brief.text === draftText);
+        expect(matchingBriefs.length).toBeGreaterThan(0);
+        const readPendingWrite = async () => {
+          const snapshot = await owner.readSessionCrypto(agent.sessionId, { includeAgentState: true });
           const state = AgentState.safeParse(snapshot.agentState);
           if (!state.success) return undefined;
           for (const [requestId, value] of Object.entries(state.data.requests ?? {})) {
@@ -208,8 +223,15 @@ export async function exerciseShipCapture<T>(
             : { decision: 'allow' }),
         }, { presentUserConfirmation: { actionId: 'session.permission.respond' } });
         expect(approved).toMatchObject({ ok: true, result: { ok: true } });
-        await waitFor(async () => (await readFile(appFile, 'utf8')).includes('database.query(`SELECT unnest('),
+        await waitFor(async () => (await readFile(appFile, 'utf8')).includes(repairedSql),
           { context: 'The Session applies the one-query repair' });
+
+        const priorIds = new Set(before.map(message => message.id));
+        const sent = (await transcript()).filter(message => !priorIds.has(message.id));
+        expect(sent).toHaveLength(1);
+        expect(sent[0]!.text).toBe(`${draftText}${shipBriefEdit}`);
+        const raw = z.object({ meta: z.unknown() }).parse(sent[0]!.raw);
+        expect(matchingBriefs.map(brief => brief.evidence)).toContainEqual(readSessionInputForgeEvidenceV1(raw.meta));
 
         await stop();
         endpoint = await start();

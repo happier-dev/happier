@@ -11,6 +11,7 @@ import type { Page } from '@playwright/test';
 import { WORKBENCH_PAGE_VIEW_ID } from '../../../../plugins/database-workbench/src/ui/surface/views';
 
 import { repoRootDir } from '../paths';
+import type { ShipFindingDraft } from '../databaseWorkbenchShipCapture';
 import { startUiWeb, type StartedUiWeb } from '../process/uiWeb';
 import { ensureUiWebWorkspacePrebuild } from '../process/uiWebWorkspacePrebuild';
 import { approveTerminalConnect } from './approveTerminalConnect';
@@ -99,19 +100,20 @@ export async function startDatabaseWorkbenchBrowser(params: Readonly<{
       EXPO_PUBLIC_HAPPY_SERVER_URL: options.canonicalServerUrl,
       EXPO_PUBLIC_HAPPY_STORAGE_SCOPE: storageScope,
     } });
+    const { baseUrl } = ui;
     await installAuthBootstrapStorageSnapshot(page, buildCredentialsAuthBootstrapStorageSnapshot({
       serverUrl: options.canonicalServerUrl, serverIdentityId: options.homeServerIdentityId,
       credentials: options.credentials, storageScope,
     }));
     const link = new URL(options.connectUrl);
-    await page.goto(new URL(`${link.pathname}${link.search}${link.hash}`, ui.baseUrl).href, { waitUntil: 'domcontentloaded' });
+    await page.goto(new URL(`${link.pathname}${link.search}${link.hash}`, baseUrl).href, { waitUntil: 'domcontentloaded' });
     await approveTerminalConnect({ page });
     await send({ kind: 'approved' });
     const { scope, runtime, postgresService } = await receive('ready');
     let connectedDatabase: Readonly<{ label: string; subPath: string }> | undefined;
     return { ui, runtime, stop, postgresService,
       async openProjectServices() {
-        const services = new URL(`/projects/${encodeURIComponent(scope.workspace.workspaceId)}/services`, ui.baseUrl);
+        const services = new URL(`/projects/${encodeURIComponent(scope.workspace.workspaceId)}/services`, baseUrl);
         services.searchParams.set('serverId', scope.workspace.serverId);
         services.searchParams.set('happier_hmr', '0');
         await gotoDomContentLoadedWithRetries(page, services.href);
@@ -124,10 +126,15 @@ export async function startDatabaseWorkbenchBrowser(params: Readonly<{
         await send({ kind: 'worktree-sql', input });
         return (await receive('sql')).output;
       },
-      async captureAndOpenDeployment() {
+      async captureAndOpenDeployment(compose: (draft: ShipFindingDraft, checkUnsent: (originalText: string) => Promise<void>) => Promise<void>) {
         await send({ kind: 'ship-capture-and-deployment' });
+        const draft = await receive('ship-finding');
+        await compose(draft, async originalText => {
+          await send({ kind: 'ship-draft-edited', originalText });
+          await receive('ship-draft-unsent');
+        });
         const { address, view, subPath } = await receive('ship-deployment');
-        const url = new URL(`/deployments/${encodeURIComponent(address.projectSourceId)}`, ui.baseUrl);
+        const url = new URL(`/deployments/${encodeURIComponent(address.projectSourceId)}`, baseUrl);
         url.search = new URLSearchParams({ serverId: scope.workspace.serverId, deploymentEnvironment: address.environmentId,
           deploymentPlugin: runtime.plugin.id, deploymentPluginPage: view, deploymentPluginPath: subPath, happier_hmr: '0' }).toString();
         await gotoDomContentLoadedWithRetries(page, url.href);
@@ -140,7 +147,7 @@ export async function startDatabaseWorkbenchBrowser(params: Readonly<{
         // Services lists databases discovered from the checkout.
         const workbench = new URL(
           `/plugins/${runtime.plugin.id}/${WORKBENCH_PAGE_VIEW_ID}/${connectedDatabase.subPath}`,
-          ui.baseUrl,
+          baseUrl,
         );
         workbench.searchParams.set('serverId', scope.workspace.serverId);
         workbench.searchParams.set('happier_hmr', '0');

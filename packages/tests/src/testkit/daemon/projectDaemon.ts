@@ -39,7 +39,7 @@ import type { EnvOverrides } from '../env';
 import { startHttpRequestRecordingProxy, type HttpRequestRecordingProxy, type RecordedHttpProxyRequest } from '../httpRequestRecordingProxy';
 import { startServerLight, type TestDbProvider } from '../process/serverLight';
 import { claimTestHomeOwner } from '../homeOwner';
-import { fetchSessionMetadataV2 } from '../sessionHandoffMetadata';
+import { readDecryptedSessionMetadataV2 } from '../sessionHandoffMetadata';
 import { replaceTestDaemonWithoutStoppingSessions, startTestDaemon, type StartedDaemon } from './daemon';
 import { resolveCliHomeStoragePaths } from '../../../../../apps/cli/src/configuration/homeStoragePaths';
 import { type CliTestLaunchSpec } from '../process/cliLaunchSpec';
@@ -298,6 +298,16 @@ export async function startProjectDaemonFixture(params: Readonly<{
           }
           return actions;
         };
+        const readSessionCrypto = (sessionId: string, readOptions?: { includeAgentState?: boolean }) => {
+          const request = { baseUrl: server.baseUrl, token: auth.token, sessionId, ...readOptions };
+          if (plain) return readDecryptedSessionMetadataV2({ ...request, accountEncryptionMode: 'plain' });
+          if (options.encryption === 'predecessor') {
+            const material = resolveCliAccountScopedPredecessorMaterial(credentials);
+            return readDecryptedSessionMetadataV2({ ...request, machineKeys: [auth.accountMachineKey],
+              ...(material ? { accountEncryptionMaterials: [material] } : {}) });
+          }
+          return readDecryptedSessionMetadataV2({ ...request, credentials });
+        };
         const account = { name, auth, terminal, credentials,
           ...await createCliActions(credentials),
           uiCredentials: buildTestAccountCliAuthCredentials({ auth, mode: cliAuthMode }), cliAuthMode,
@@ -335,11 +345,9 @@ export async function startProjectDaemonFixture(params: Readonly<{
               || result.row.key.projectKey !== key.projectKey) throw new Error('Project organization read returned another row');
             return result.row.revision;
           },
-          readSessionMetadata(sessionId: string) {
-            if (plain) return fetchSessionMetadataV2({ baseUrl: server.baseUrl, token: auth.token, sessionId, accountEncryptionMode: 'plain' });
-            const material = resolveCliAccountScopedPredecessorMaterial(credentials);
-            return fetchSessionMetadataV2({ baseUrl: server.baseUrl, token: auth.token, sessionId,
-              machineKeys: [auth.accountMachineKey], ...(material ? { accountEncryptionMaterials: [material] } : {}) });
+          readSessionCrypto,
+          async readSessionMetadata(sessionId: string) {
+            return (await readSessionCrypto(sessionId)).metadata;
           },
           async executeViaVoiceSpawn(input: unknown) {
             const { connectUiPersonActionClient } = await import('@happier-tests/ui-action-client');
