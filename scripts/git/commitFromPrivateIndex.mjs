@@ -267,11 +267,11 @@ async function reconcileCheckout(cwd, env, commit, { exactTree, patchPaths, rend
       if (/^deleted file mode /m.test(landed) || remainingDeletions.length) {
         warn('unproven-deletion', 'The checkout still has content at a landed deletion',
           [...new Set([...missingHunks, ...remainingDeletions])]);
-        // Even a clean parent may be an intentional origin-only reversal. Ask
-        // the patch owner to review it without authorizing any checkout write.
+        // A separate draft can hide the same missing addition as a clean
+        // parent. Ask the patch owner without authorizing any checkout write.
         if (patchPaths?.has(name) && additions.length && !nonTextChange.test(landed)) {
           try {
-            if (!diff(parent, before, name) && !staged() && fs.lstatSync(file).isFile() && matchesRawCheckout(name)) {
+            if (!staged() && fs.lstatSync(file).isFile() && matchesRawCheckout(name)) {
               review.add(name);
             }
           } catch (error) {
@@ -315,6 +315,9 @@ async function reconcileCheckout(cwd, env, commit, { exactTree, patchPaths, rend
       }
       applyProvenUpdate(update, merged);
     } catch (error) {
+      // A three-way conflict leaves the patch unapplied. Include it in the
+      // author's existing notice while preserving the competing draft.
+      if (dirty && additions.length && patchPaths?.has(name)) review.add(name);
       const isGenuineAddition = !dirty && additions.length > 0;
       warn(isGenuineAddition ? 'missing-addition' : 'unproven-preimage',
         [missing, error.stderr?.trim() || error.message].filter(Boolean).join('. '),

@@ -1418,23 +1418,24 @@ for (const lane of ['FIXTURE-REPLAY', undefined]) {
     fs.mkdirSync(path.dirname(boardPath), { recursive: true });
     fs.writeFileSync(boardPath, '# Board\n');
     if (lane) f.write('message', `fix: selected packet\n\nLane: ${lane}\n`);
-    const names = ['first', 'second', 'dirty', 'staged', 'converted', 'removal'];
+    const names = ['first', 'second', 'dirty', 'staged', 'converted', 'removal', 'competing'];
     const parent = 'previous\nkeep\nforeign\nend\n';
     f.write('.gitattributes', 'converted text eol=lf\n');
     for (const name of names) f.write(name, parent);
     f.git('add', '--', '.gitattributes', ...names);
     f.git('commit', '-qm', 'test: include foreign work');
     for (const name of names) f.write(name, name === 'removal' ? 'previous\nkeep\nend\n' : 'updated\nkeep\nend\n');
+    f.write('competing', 'updated\nkeep\nforeign\nend\n');
     f.write('mixed.patch', f.git('diff', '--full-index', '--', ...names));
     f.write('staged', 'foreign staging\n');
     f.git('add', '--', 'staged');
-    const disk = { dirty: parent + 'extra\n', converted: parent.replaceAll('\n', '\r\n') };
+    const disk = { competing: 'draft\nkeep\nforeign\nend\n', dirty: parent + 'extra\n', converted: parent.replaceAll('\n', '\r\n') };
     for (const name of names) f.write(name, disk[name] ?? parent);
     await commitFromPrivateIndex({ ...f, patchFile: path.join(f.cwd, 'mixed.patch') });
     for (const name of names) assert.equal(fs.readFileSync(path.join(f.cwd, name), 'utf8'), disk[name] ?? parent);
     assert.equal(f.git('show', ':staged'), 'foreign staging\n');
     const records = fs.readFileSync(path.join(f.cwd, '.git/checkout-drift.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
-    assert.deepEqual(records.filter(row => row.reason === 'unproven-deletion').map(row => row.path).sort(), names.sort());
+    assert.deepEqual(records.filter(row => row.reason === 'unproven-deletion').map(row => row.path).sort(), names.filter(name => name !== 'competing').sort());
     const board = fs.readFileSync(boardPath, 'utf8');
     const headings = readBoardHeadings(board);
     assert.equal(headings.length, lane ? 1 : 0);
@@ -1443,7 +1444,9 @@ for (const lane of ['FIXTURE-REPLAY', undefined]) {
       assert.deepEqual(headings[0].entries.map(entry => entry.base), [lane]);
       assert.match(board, /"first"/);
       assert.match(board, /"second"/);
-      assert.doesNotMatch(board, /"(?:dirty|staged|converted|removal)"/);
+      assert.match(board, /"dirty"/);
+      assert.match(board, /"competing"/);
+      assert.doesNotMatch(board, /"(?:staged|converted|removal)"/);
     }
   });
 }
