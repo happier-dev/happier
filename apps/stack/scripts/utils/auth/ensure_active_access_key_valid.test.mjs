@@ -292,3 +292,33 @@ test('ensureActiveAccessKeyValid repairs server-scoped key when both active and 
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+for (const allowSwitch of [false, true]) {
+  for (const target of ['different', 'missing', 'same']) {
+    test(`credential repair preserves Machine binding (target=${target}, account switch=${allowSwitch})`, async () => {
+      const home = mkdtempSync(join(tmpdir(), 'happier-stack-machine-binding-'));
+      try {
+        const goodToken = createTestJwt({ sub: 'account-a', jti: 'bound-sign-in' });
+        await withAuthServer({ goodToken }, async ({ serverUrl }) => {
+          const env = { HAPPIER_ACTIVE_SERVER_ID: 'stack_test__id_default',
+            ...(allowSwitch ? { HAPPIER_STACK_AUTH_REPAIR_ALLOW_ACCOUNT_SWITCH: '1' } : {}) };
+          const resolved = resolveStackCredentialPaths({ cliHomeDir: home, serverUrl, env });
+          writeAccessKeyFile(resolved.serverScopedPath, 'bad-token');
+          writeAccessKeyFile(resolved.urlHashServerScopedPath, goodToken);
+          const sourceRegistration = join(dirname(resolved.urlHashServerScopedPath), 'machine-registration.json');
+          const targetRegistration = join(dirname(resolved.serverScopedPath), 'machine-registration.json');
+          writeFileSync(sourceRegistration, JSON.stringify({ accountId: 'account-a', machineId: 'machine-a', confirmedByServer: true }));
+          if (target !== 'missing') writeFileSync(targetRegistration, JSON.stringify({
+            accountId: 'account-a', machineId: target === 'same' ? 'machine-a' : 'machine-b', confirmedByServer: true }));
+          const beforeSource = readFileSync(sourceRegistration, 'utf8');
+          const beforeTarget = target === 'missing' ? null : readFileSync(targetRegistration, 'utf8');
+          const result = await ensureActiveAccessKeyValid({ cliHomeDir: home, serverUrl, env });
+          assert.equal(result.kind, target === 'same' ? 'repaired' : 'unresolved');
+          assert.equal(readTokenFromAccessKeyFile(resolved.serverScopedPath), target === 'same' ? goodToken : 'bad-token');
+          assert.equal(readFileSync(sourceRegistration, 'utf8'), beforeSource);
+          assert.equal(existsSync(targetRegistration) ? readFileSync(targetRegistration, 'utf8') : null, beforeTarget);
+        });
+      } finally { rmSync(home, { recursive: true, force: true }); }
+    });
+  }
+}

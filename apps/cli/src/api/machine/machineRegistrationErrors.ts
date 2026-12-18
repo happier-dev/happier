@@ -1,10 +1,11 @@
 import { MACHINE_REGISTRATION_SIGN_IN_REQUIRED, MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE } from '@happier-dev/protocol/machines/identity/installationIdentity';
 
 export class MachineSignInRePairRequiredError extends Error {
-    readonly code = MACHINE_REGISTRATION_SIGN_IN_REQUIRED;
+    readonly code: typeof MACHINE_REGISTRATION_SIGN_IN_REQUIRED | 'machine_registration_sign_in_conflict';
 
-    constructor() {
+    constructor(code: MachineSignInRePairRequiredError['code'] = MACHINE_REGISTRATION_SIGN_IN_REQUIRED) {
         super('This Machine needs to be paired again. Run `happier auth login --force --keep-machine-id` and pair from the same Account.');
+        this.code = code;
         this.name = 'MachineSignInRePairRequiredError';
     }
 }
@@ -72,7 +73,7 @@ function hasMachineId(error: unknown): error is { machineId: string } {
 
 export function isMachineSignInRePairRequiredError(error: unknown): error is MachineSignInRePairRequiredError {
     return error instanceof Error && error.name === 'MachineSignInRePairRequiredError'
-        && 'code' in error && error.code === MACHINE_REGISTRATION_SIGN_IN_REQUIRED;
+        && 'code' in error && (error.code === MACHINE_REGISTRATION_SIGN_IN_REQUIRED || error.code === 'machine_registration_sign_in_conflict');
 }
 
 export function isMachineIdConflictError(error: unknown): error is MachineIdConflictError {

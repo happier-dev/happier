@@ -1901,6 +1901,9 @@ export class ApiClient {
           || (recipientRefusal?.success && recipientRefusal.data.reason === 'encryption_inconsistent')) {
           throw new MachineSignInRePairRequiredError();
         }
+        if (status === 409 && body?.error === 'invalid-params' && body.reason === 'machine_registration_sign_in_conflict') {
+          throw new MachineSignInRePairRequiredError(body.reason);
+        }
         if (status === 409 && body?.error === 'invalid-params' && body.reason === MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE) {
           throw new MachineSignInRePairUnavailableError('The Home could not re-pair this sign-in to the existing Machine.');
         }

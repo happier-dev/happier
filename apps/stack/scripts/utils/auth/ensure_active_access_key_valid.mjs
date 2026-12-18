@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { chmod, copyFile, mkdir } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { basename, join, dirname } from 'node:path';
 import { resolveStackCredentialPaths } from './credentials_paths.mjs';
 import { decodeJwtPayloadUnsafe } from './decode_jwt_payload_unsafe.mjs';
 import { STACK_LISTENER_OBSERVATION_TIMEOUT_MS } from '../server/listener_ownership.mjs';
@@ -87,6 +87,20 @@ export async function ensureActiveAccessKeyValid({ cliHomeDir, serverUrl, env = 
     if (!token) continue;
     const validated = await validateTokenAgainstServer({ token, serverUrl, timeoutMs });
     if (!validated.ok) continue;
+
+    // A sign-in registered in another scope must keep its Machine. Never copy
+    // its bearer into a different (or not-yet-established) Machine identity.
+    const { readReleasedMachineRegistrations, readStoredMachineRegistration, resolveRegisteredMachineId } =
+      await import('@happier-dev/cli-common/firstPartyRuntime/cliMachineRegistration');
+    const released = await readReleasedMachineRegistrations(join(cliHomeDir, 'settings.json'));
+    const readRegistration = async path => await readStoredMachineRegistration(join(dirname(path), 'machine-registration.json'))
+      ?? released.get(basename(dirname(path)));
+    const accountId = decodeJwtPayloadUnsafe(token)?.sub ?? null;
+    const source = await readRegistration(candidatePath);
+    const destination = await readRegistration(activePath);
+    const sourceMachineId = source && resolveRegisteredMachineId(source, accountId);
+    const destinationMachineId = destination && resolveRegisteredMachineId(destination, accountId);
+    if (sourceMachineId && sourceMachineId !== destinationMachineId) continue;
 
     validCandidates.push({ candidatePath, token, sub: decodeJwtPayloadUnsafe(token)?.sub ?? null });
     if (!allowAccountSwitch) {

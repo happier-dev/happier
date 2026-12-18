@@ -271,3 +271,15 @@ it.each([
   else expect(result).toMatchObject({ code: 'machine_content_key_unavailable' });
   expect(f.counts()).toEqual({ identityReads: 1, modeReads: 1, writes: 0 });
 });
+
+it('preserves a sign-in conflict as a terminal typed re-pair refusal', async () => {
+  const f = await fixture('plain');
+  f.refuseRegistration('machine_registration_sign_in_conflict', 409);
+  const { shouldRetryMachineRegistrationError } = await import('@/daemon/machineRegistrationRetryPolicy');
+  const error = await f.run(() => f.api.getOrCreateMachine({ machineId: 'machine', metadata: f.metadata }))
+    .catch((cause: unknown) => cause);
+  expect(error).toMatchObject({ name: 'MachineSignInRePairRequiredError', code: 'machine_registration_sign_in_conflict' });
+  expect(projectSafeAuthError(error)).toMatchObject({ code: 'machine_registration_sign_in_conflict' });
+  expect(shouldRetryMachineRegistrationError(error)).toBe(false);
+  expect(f.counts().writes).toBe(1);
+});
