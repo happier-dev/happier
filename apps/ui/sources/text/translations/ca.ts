@@ -1459,6 +1459,7 @@ export const ca: TranslationStructure = {
         review: 'Revisa',
         dismiss: 'Amaga',
         learnMore: 'Més informació',
+        policyFootUnknownPeriod: ({ date, serverName }: { date: string; serverName: string }) => `A partir del ${date}, algunes sessions antigues sortiran de ${serverName}. Continuaran a la llista, a Externes.`,
         policyFoot: ({ date, days, serverName }: { date: string; days: number; serverName: string }) => `A partir del ${date}, ${serverName} conserva les sessions ${days} ${plural({ count: days, singular: 'dia', plural: 'dies' })} després de la seva última activitat. Les més antigues surten del núvol i continuen a la teva llista.`,
         rowLeaves: ({ date }: { date: string }) => `Surt el ${date}`,
         rowLeavingNow: 'Sortint ara',

@@ -293,7 +293,7 @@ export function createPlanActionDeps(account: LazyActionAccountContext | undefin
         [SESSION_RETENTION_LEAVING_DISMISS_ACTION_ID_V1]: async ({ input }) => {
             account.assertCurrent();
             writeLeavingFootDismissal(account.serverId, 'through' in input
-                ? { leavingThrough: input.through }
+                ? { leavingThrough: input.through, batchId: input.batchId }
                 : { policyStartsAt: input.policyStartsAt });
             return { dismissed: true };
         },

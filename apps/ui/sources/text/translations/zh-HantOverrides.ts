@@ -1474,6 +1474,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         review: '查看',
         dismiss: '隱藏',
         learnMore: '了解更多',
+        policyFootUnknownPeriod: ({ date, serverName }: { date: string; serverName: string }) => `從 ${date} 起，一些較早的工作階段將離開 ${serverName}。它們會保留在清單的「外部」中。`,
         policyFoot: ({ date, days, serverName }: { date: string; days: number; serverName: string }) => `從 ${date} 起，${serverName} 會在工作階段最後一次活動後保留 ${days} 天。更早的工作階段會離開雲端，並保留在你的清單中。`,
         rowLeaves: ({ date }: { date: string }) => `${date} 離開`,
         rowLeavingNow: '即將離開',

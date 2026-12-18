@@ -34,7 +34,7 @@ type RetentionTarget = ClaudeSessionRetentionReportV1['targets'][number];
 export async function applyClaudeSessionRetentionSettings(params: Readonly<{
   configDir: string;
   id: string;
-  policy: ClaudeSessionRetentionPolicyV1 | null;
+  policy: Extract<ClaudeSessionRetentionPolicyV1, { mode: 'days' }> | null;
   extendOnly?: boolean;
   /** The effective period the person saw; compared under the settings lock before any write. */
   expectedCurrentDays?: number | null;
@@ -64,14 +64,11 @@ export async function applyClaudeSessionRetentionSettings(params: Readonly<{
       return result('error', currentDays, 'local_history_policy_changed');
     }
     if (!params.policy) return result('unmanaged', currentDays);
-    if (params.policy.mode === 'providerDefault') {
-      if (!Object.hasOwn(settings, 'cleanupPeriodDays')) return result('applied', null);
-      delete settings.cleanupPeriodDays;
-    } else {
-      if (currentDays === params.policy.days) return result('applied', currentDays);
-      if (params.extendOnly && currentDays !== null && currentDays > params.policy.days) return result('applied', currentDays);
-      settings.cleanupPeriodDays = params.policy.days;
+    const effectiveDays = currentDays ?? CLAUDE_DEFAULT_CLEANUP_PERIOD_DAYS;
+    if (effectiveDays === params.policy.days || (params.extendOnly && effectiveDays > params.policy.days)) {
+      return result('applied', effectiveDays);
     }
+    settings.cleanupPeriodDays = params.policy.days;
     params.signal?.throwIfAborted();
     await writeAtomicTextFile({
       path,
@@ -79,7 +76,7 @@ export async function applyClaudeSessionRetentionSettings(params: Readonly<{
       mode: 0o600,
       ...(existingMode === undefined ? {} : { preserveMode: existingMode }),
     });
-    return result('applied', params.policy.mode === 'days' ? params.policy.days : null);
+    return result('applied', params.policy.days);
   };
   try {
     // An upgraded unmanaged Account must not create a Claude home or settings guard.
@@ -127,10 +124,15 @@ export async function readClaudeLocalHistoryRetention(target: LocalHistoryRetent
   }
   const effective = { ...facts, ...retentionValue(userSettings.currentDays ?? facts.defaultDays) };
   if (target.accountSettings === null) return { ...effective, writable: false, blockedReason: 'unreadable' };
-  if (readClaudeSessionRetentionPolicy(target.accountSettings ?? {})) {
-    return { ...effective, writable: false, blockedReason: 'managed' };
-  }
-  return { ...effective, writable: true };
+  const policy = readClaudeSessionRetentionPolicy(target.accountSettings ?? {});
+  if (policy?.mode !== 'days') return { ...effective, writable: true };
+  return {
+    ...effective,
+    minDays: policy.days,
+    neverDays: Math.max(facts.neverDays, policy.days),
+    presets: [policy.days, ...facts.presets.filter(days => days > policy.days)],
+    writable: true,
+  };
 }
 
 export async function writeClaudeLocalHistoryRetention(target: LocalHistoryRetentionTarget & Readonly<{
@@ -138,8 +140,8 @@ export async function writeClaudeLocalHistoryRetention(target: LocalHistoryReten
   expectedCurrentDays?: number | null;
   signal?: AbortSignal;
 }>): Promise<AgentExternalSessionsResult<ReturnType<typeof retentionValue>>> {
-  const days = target.days === 'never' ? CLAUDE_NEVER_CLEANUP_PERIOD_DAYS : readClaudeCleanupPeriodDays(target.days);
-  if (days === undefined) return { ok: false, code: 'invalid_request', message: 'local_history_retention_invalid_days' };
+  const numericDays = target.days === 'never' ? null : readClaudeCleanupPeriodDays(target.days);
+  if (numericDays === undefined) return { ok: false, code: 'invalid_request', message: 'local_history_retention_invalid_days' };
   if (target.days !== 'never' && target.expectedCurrentDays === undefined) {
     return { ok: false, code: 'source_invalid', message: 'local_history_retention_review_required' };
   }
@@ -150,6 +152,8 @@ export async function writeClaudeLocalHistoryRetention(target: LocalHistoryReten
   if (current.blockedReason === 'unreadable') {
     return { ok: false, code: 'source_invalid', message: 'local_history_retention_unreadable' };
   }
+  const days = numericDays ?? current.neverDays;
+  if (days < current.minDays) return { ok: false, code: 'invalid_request', message: 'local_history_retention_invalid_days' };
   // Claude removes logs older than this period at its next start, Kept ones too, and Happier deletes nothing itself.
   // A numeric period is written only against the period the person saw, re-read under the settings lock; a shorter
   // one reaches here only after the person approved the count of logs it would remove (the setRetention Action review).

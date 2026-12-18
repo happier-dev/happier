@@ -231,6 +231,8 @@ export type SessionItemBaseProps = Readonly<{
     selectionKey?: string | null;
     /** Canonical rendered occurrence; selectionKey remains the Session entity. */
     occurrenceId?: string;
+    /** The signed Home deadline, formatted by the Leaving view for this list row. */
+    leavingLabel?: string | null;
     /** The row is the Needs you shelf's mirror: its heading already says so, so the opt-in highlight stays off. */
     inAttentionShelf?: boolean;
     selected?: boolean;
@@ -598,6 +600,7 @@ const SessionItemContent = React.memo(
         tagsEnabled,
         selectionKey,
         occurrenceId,
+        leavingLabel,
         inAttentionShelf,
         selected,
         compact,
@@ -1443,7 +1446,7 @@ const SessionItemContent = React.memo(
             ? t('status.updatedAtTime', { time: formatWithCachedDateTimeFormatter(noteDate, getPreferredLanguage(), {
                 year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
             }) }) : null;
-        const rowAccessibilityLabel = [sessionNameResolved, rowContext?.accessibleLabel, reportsAccessibilityLabel, rowAttentionAccessibilityLabel,
+        const rowAccessibilityLabel = [sessionNameResolved, leavingLabel, rowContext?.accessibleLabel, reportsAccessibilityLabel, rowAttentionAccessibilityLabel,
             draft?.hasPreview ? t('sessionDrafts.badge') : null,
             botPausedLine,
             nowLine ? [nowLine, noteTimeLabel].filter(Boolean).join(', ') : null,
@@ -1988,6 +1991,9 @@ const SessionItemContent = React.memo(
                                 {sessionNameResolved}
                             </CollectionRowTitle>
                         )}
+                        {leavingLabel ? (
+                            <SessionRowLineText tone="secondary">{leavingLabel}</SessionRowLineText>
+                        ) : null}
                         {showServerBadge && serverName ? (
                             <View style={styles.serverBadgeContainer}>
                                 <Text style={styles.serverBadgeText} numberOfLines={1}>

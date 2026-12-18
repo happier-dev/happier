@@ -1492,6 +1492,7 @@ export const es: TranslationStructure = {
         review: 'Revisar',
         dismiss: 'Descartar',
         learnMore: 'Más información',
+        policyFootUnknownPeriod: ({ date, serverName }: { date: string; serverName: string }) => `Desde el ${date}, algunas sesiones antiguas saldrán de ${serverName}. Seguirán en tu lista, en Externas.`,
         policyFoot: ({ date, days, serverName }: { date: string; days: number; serverName: string }) => `Desde el ${date}, ${serverName} conserva las sesiones ${days} ${plural({ count: days, singular: 'día', plural: 'días' })} después de su última actividad. Las más antiguas salen de la nube y siguen en tu lista.`,
         rowLeaves: ({ date }: { date: string }) => `Sale el ${date}`,
         rowLeavingNow: 'Saliendo ahora',

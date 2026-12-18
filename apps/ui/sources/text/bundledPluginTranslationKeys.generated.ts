@@ -5878,8 +5878,6 @@ export type BundledPluginTranslationKey =
     | 'settingsAgents.plugins.claude.sessionRetention.applied'
     | 'settingsAgents.plugins.claude.sessionRetention.century'
     | 'settingsAgents.plugins.claude.sessionRetention.confirmAction'
-    | 'settingsAgents.plugins.claude.sessionRetention.confirmBody'
-    | 'settingsAgents.plugins.claude.sessionRetention.confirmTitle'
     | 'settingsAgents.plugins.claude.sessionRetention.custom'
     | 'settingsAgents.plugins.claude.sessionRetention.customDays'
     | 'settingsAgents.plugins.claude.sessionRetention.error'
@@ -5897,8 +5895,6 @@ export type BundledPluginTranslationKey =
     | 'settingsAgents.plugins.claude.sessionRetention.permissionDenied'
     | 'settingsAgents.plugins.claude.sessionRetention.policy'
     | 'settingsAgents.plugins.claude.sessionRetention.profile'
-    | 'settingsAgents.plugins.claude.sessionRetention.providerDefault'
-    | 'settingsAgents.plugins.claude.sessionRetention.providerDefaultHint'
     | 'settingsAgents.plugins.claude.sessionRetention.title'
     | 'settingsAgents.plugins.claude.sessionRetention.unknown'
     | 'settingsAgents.plugins.claude.sessionRetention.unmanaged'
@@ -11835,8 +11831,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "settingsAgents.plugins.claude.sessionRetention.applied",
   "settingsAgents.plugins.claude.sessionRetention.century",
   "settingsAgents.plugins.claude.sessionRetention.confirmAction",
-  "settingsAgents.plugins.claude.sessionRetention.confirmBody",
-  "settingsAgents.plugins.claude.sessionRetention.confirmTitle",
   "settingsAgents.plugins.claude.sessionRetention.custom",
   "settingsAgents.plugins.claude.sessionRetention.customDays",
   "settingsAgents.plugins.claude.sessionRetention.error",
@@ -11854,8 +11848,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "settingsAgents.plugins.claude.sessionRetention.permissionDenied",
   "settingsAgents.plugins.claude.sessionRetention.policy",
   "settingsAgents.plugins.claude.sessionRetention.profile",
-  "settingsAgents.plugins.claude.sessionRetention.providerDefault",
-  "settingsAgents.plugins.claude.sessionRetention.providerDefaultHint",
   "settingsAgents.plugins.claude.sessionRetention.title",
   "settingsAgents.plugins.claude.sessionRetention.unknown",
   "settingsAgents.plugins.claude.sessionRetention.unmanaged",

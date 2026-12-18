@@ -8,6 +8,7 @@ const SessionLeavingPageSchema = z.object({
     rule: SessionRetentionNoticeRuleV1Schema,
     count: z.int(),
     newestLeavesAt: z.nullable(z.int()),
+    batchId: z.optional(z.nullable(z.string())),
     sessions: z.array(SessionLeavingCompactRowV1Schema),
     nextCursor: z.nullable(z.string()),
 });
@@ -48,6 +49,7 @@ export async function fetchAllSessionLeavingPages(params: Readonly<{
     const seenCursors = new Set<string>();
     let cursor: string | undefined;
     let page: SessionLeavingPage;
+    let reviewedBatchId: SessionLeavingPage['batchId'];
     do {
         params.assertScope();
         const result = await fetchSessionLeavingPage(params.signal, cursor, params.request);
@@ -57,6 +59,8 @@ export async function fetchAllSessionLeavingPages(params: Readonly<{
             return result;
         }
         page = result.page;
+        // Done may dismiss the reviewed cohort only if every page carried the same identity.
+        reviewedBatchId = cursor ? (reviewedBatchId === page.batchId ? reviewedBatchId : undefined) : page.batchId;
         const rows = page.sessions.filter(row => !sessions.has(row.id));
         if (rows.length && params.onRows) {
             await params.onRows(rows);
@@ -69,7 +73,7 @@ export async function fetchAllSessionLeavingPages(params: Readonly<{
             seenCursors.add(cursor);
         }
     } while (cursor);
-    return { kind: 'page', page: { ...page, sessions: [...sessions.values()] } };
+    return { kind: 'page', page: { ...page, batchId: reviewedBatchId, sessions: [...sessions.values()] } };
 }
 
 /** The Action resolves titles for each page via the Session read owner. */

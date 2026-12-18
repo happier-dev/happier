@@ -2,6 +2,8 @@ import * as React from 'react';
 import { ALWAYS_ACTIVE, useActiveGatedExternalStore, type ActiveSignal } from '@/utils/react/activeGatedExternalStore';
 
 import { log } from '@/log';
+import { getCachedServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
+import type { ServerFeaturesRuntimeSnapshot } from '@/sync/domains/features/featureDecisionRuntime';
 import {
     compareLeavingSessions,
     fetchAllSessionLeavingPages,
@@ -28,6 +30,13 @@ import { isRuntimeActive, subscribeToRuntimeActiveChange } from '@/utils/runtime
  * The Home publishes each deadline after applying the shared retention rule.
  */
 
+export function readLeavingSessionPolicy(snapshot: ServerFeaturesRuntimeSnapshot | null) {
+    const policy = snapshot?.status === 'ready' ? snapshot.features.capabilities.server.retention : undefined;
+    if (!policy?.enabled || policy.sessions.mode === 'keep_forever'
+        || policy.startsAt === undefined || policy.noticeDays === undefined) return null;
+    return { startsAt: policy.startsAt, noticeDays: policy.noticeDays, sessions: policy.sessions };
+}
+
 export type LeavingSession = Readonly<SessionLeavingRow>;
 
 export type LeavingSessionsData = Readonly<{
@@ -35,6 +44,7 @@ export type LeavingSessionsData = Readonly<{
     /** Server-side count of leaving sessions; the page may hold fewer when it exceeds the route's page. */
     count: number;
     newestLeavesAt: number | null;
+    batchId?: string | null;
     /** Soonest first. */
     sessions: readonly LeavingSession[];
     leavesAtById: ReadonlyMap<string, number>;
@@ -84,6 +94,7 @@ function toData(page: SessionLeavingPage): LeavingSessionsData {
         rule: page.rule,
         count: page.count,
         newestLeavesAt: page.newestLeavesAt,
+        batchId: page.batchId,
         sessions,
         leavesAtById: new Map(sessions.map((session) => [session.id, session.leavesAt])),
     };
@@ -92,7 +103,7 @@ function toData(page: SessionLeavingPage): LeavingSessionsData {
 /** A re-read with the same facts keeps the previous object, so no consumer re-renders. */
 function sameData(left: LeavingSessionsData | null, right: LeavingSessionsData): boolean {
     if (!left) return false;
-    if (left.count !== right.count || left.newestLeavesAt !== right.newestLeavesAt) return false;
+    if (left.count !== right.count || left.newestLeavesAt !== right.newestLeavesAt || left.batchId !== right.batchId) return false;
     if (left.rule.retentionDays !== right.rule.retentionDays
         || left.rule.noticeDays !== right.rule.noticeDays
         || left.rule.floorAt !== right.rule.floorAt) return false;
@@ -106,6 +117,8 @@ function sameData(left: LeavingSessionsData | null, right: LeavingSessionsData):
 function load(serverId: string): Promise<void> {
     const running = inFlight.get(serverId);
     if (running) return running.promise;
+    const policy = readLeavingSessionPolicy(getCachedServerFeaturesSnapshot({ serverId }));
+    if (!policy) return Promise.resolve();
     const current = entries.get(serverId) ?? idleEntry(serverId);
     if (current.data === null && current.status !== 'loading') publish(serverId, { ...current, status: 'loading' });
     const controller = new AbortController();

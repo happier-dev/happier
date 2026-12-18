@@ -1,17 +1,19 @@
-import { EMPTY_STORAGE_SCOPE } from '@/sync/domains/state/storageSubscriptions';
 import * as React from 'react';
 
+import { useBooleanSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import type { SessionLeavingRule } from '@/sync/api/session/apiSessionLeaving';
+import { useServerFeaturesRuntimeSnapshot } from '@/sync/domains/features/featureDecisionRuntime';
 import { buildSessionOrganizationServerKey } from '@/sync/domains/session/organization/keys';
 import {
+    readLeavingSessionPolicy,
     retainLeavingSessions,
     useLeavingSessionsValue,
     type LeavingSession,
     type LeavingSessionsData,
     type LeavingSessionsEntry,
 } from '@/sync/domains/session/retention/leavingSessionsResource';
-import { useBooleanSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useStorage } from '@/sync/domains/state/storage';
+import { EMPTY_STORAGE_SCOPE } from '@/sync/domains/state/storageSubscriptions';
 import type { StorageState } from '@/sync/store/types';
 
 import { formatLeavingRowLabel } from './keepOrLetGoCopy';
@@ -34,6 +36,7 @@ export type LeavingSessionsView = Readonly<{
     count: number;
     soonestLeavesAt: number | null;
     newestLeavesAt: number;
+    batchId?: string;
 }>;
 
 const LeavingSessionsViewContext = React.createContext<LeavingSessionsView | null>(null);
@@ -78,14 +81,19 @@ export function projectLeavingSessionsView(
         count,
         soonestLeavesAt: data.sessions.length >= data.count ? sessions[0]?.leavesAt ?? null : null,
         newestLeavesAt,
+        batchId: data.batchId ?? undefined,
     };
 }
 
 function useLeavingSessionsViewValue(enabled: boolean): LeavingSessionsView | null {
-    const gate = useBooleanSignal(enabled);
+    const policy = readLeavingSessionPolicy(useServerFeaturesRuntimeSnapshot({ enabled }));
+    const startsAt = policy?.startsAt;
+    const noticeDays = policy?.noticeDays;
+    const mayRead = enabled && policy !== null;
+    const gate = useBooleanSignal(mayRead);
     const entry = useLeavingSessionsValue(selectEntry, gate);
-    React.useEffect(() => (enabled ? retainLeavingSessions() : undefined), [enabled, entry.serverId]);
-    const data = enabled && (entry.status === 'ready' || entry.status === 'loading') ? entry.data : null;
+    React.useEffect(() => (mayRead ? retainLeavingSessions() : undefined), [mayRead, entry.serverId, startsAt, noticeDays]);
+    const data = mayRead && (entry.status === 'ready' || entry.status === 'loading') ? entry.data : null;
     const sessions = data?.sessions ?? EMPTY_SESSIONS;
     const serverId = entry.serverId;
     const pinScope = React.useMemo(() => ({
@@ -96,10 +104,10 @@ function useLeavingSessionsViewValue(enabled: boolean): LeavingSessionsView | nu
     const pinnedKey = useStorage(React.useCallback(
         (state: StorageState) => selectPinnedLeavingKey(state, serverId, sessions),
         [serverId, sessions],
-    ), enabled ? pinScope : EMPTY_STORAGE_SCOPE);
+    ), mayRead ? pinScope : EMPTY_STORAGE_SCOPE);
     return React.useMemo(
-        () => (enabled ? projectLeavingSessionsView(serverId, data, pinnedKey) : null),
-        [data, enabled, pinnedKey, serverId],
+        () => (mayRead ? projectLeavingSessionsView(serverId, data, pinnedKey) : null),
+        [data, mayRead, pinnedKey, serverId],
     );
 }
 
@@ -117,10 +125,15 @@ export function useLeavingSessionsView(): LeavingSessionsView | null {
 }
 
 /** The row subtitle for a leaving session, or null. One lookup in the published view. */
-export function useLeavingSessionRowLabel(sessionId: string, serverId: string | null | undefined): string | null {
+export function useLeavingSessionRowLabel(
+    sessionId: string,
+    serverId: string | null | undefined,
+    listDeadline: number | undefined,
+    pinned: boolean | undefined,
+): string | null {
     const view = React.useContext(LeavingSessionsViewContext);
-    if (!view) return null;
+    if (!view || pinned) return null;
     if (serverId && serverId !== view.serverId) return null;
-    const leavesAt = view.leavesAtById.get(sessionId);
+    const leavesAt = view.leavesAtById.get(sessionId) ?? listDeadline;
     return leavesAt === undefined ? null : formatLeavingRowLabel(leavesAt, Date.now());
 }

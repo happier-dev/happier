@@ -1,4 +1,7 @@
 import * as React from 'react';
+import { ServerRetentionCapabilitiesSchema } from '@happier-dev/protocol/features/payload/capabilities/serverRetentionCapabilities';
+import { retentionFeatures } from '@/dev/testkit/fixtures/retentionFeatures';
+
 import { SUPPORTER_RING_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
 import { Dimensions, Platform } from 'react-native';
 import { act } from 'react-test-renderer';
@@ -110,10 +113,16 @@ const stylePickers = (screen: Awaited<ReturnType<typeof renderScreen>>) => scree
 const texts = (root: { findAll: (predicate: (node: { type: unknown; props: Record<string, unknown> }) => boolean) => Array<{ props: { children?: unknown } }> }) =>
     root.findAll((node) => node.type === 'Text').map((node) => node.props.children).flat(Infinity).filter((value) => typeof value === 'string').join(' | ');
 
-function publishPlansFeatures(serverId: string, paid: boolean, supporter = true) {
+function publishPlansFeatures(serverId: string, paid: boolean, supporter = true, retention = false) {
     const features = createRootLayoutFeaturesResponse({
         features: { plans: { enabled: true, paid: { enabled: paid } }, supporter: { enabled: supporter } },
     });
+    if (retention) {
+        features.capabilities.server = {
+            ...features.capabilities.server,
+            retention: ServerRetentionCapabilitiesSchema.parse(retentionFeatures(Date.now(), 60).capabilities.server.retention),
+        };
+    }
     primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
     return features;
 }
@@ -1047,6 +1056,7 @@ describe('PlanSupporterScreen', () => {
     });
 
     it('defers a foreground leaving-session refresh while Storage is retained offscreen', async () => {
+        publishPlansFeatures(getActiveServerSnapshot().serverId, true, true, true);
         const documentBoundary = Object.assign(new EventTarget(), { visibilityState: 'visible' });
         const previousDocument = globalThis.document;
         vi.stubGlobal('document', documentBoundary);
@@ -1091,6 +1101,7 @@ describe('PlanSupporterScreen', () => {
     });
 
     it('marks the Supporter Pack included for a supporter on Cloud, and links the leaving batch on Storage to Keep or let go', async () => {
+        publishPlansFeatures(getActiveServerSnapshot().serverId, true, true, true);
         const plus = { id: 'plus', name: 'Plus', limits: limits(365, 30, 500), prices: [price(699)] };
         const supporterOnly = freeOnCloud([plus]);
         respond = () => new Response(JSON.stringify({

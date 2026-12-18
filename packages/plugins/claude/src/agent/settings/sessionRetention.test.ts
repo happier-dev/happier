@@ -79,6 +79,31 @@ describe('Claude persistent session retention', () => {
     }
   });
 
+  it('lets a counted Machine action shorten to the Account minimum', async () => {
+    const configDir = await mkdtemp(join(tmpdir(), 'claude-retention-machine-minimum-'));
+    try {
+      const path = join(configDir, 'settings.json');
+      const original = '{"cleanupPeriodDays":730,"model":"sonnet"}';
+      await writeFile(path, original);
+      const target = { configDir, systemDir: join(configDir, 'system'),
+        accountSettings: { claudeSessionRetentionV1: { mode: 'days', days: 365 } } };
+
+      await expect(readClaudeLocalHistoryRetention(target)).resolves.toMatchObject({
+        currentDays: 730, minDays: 365, writable: true,
+      });
+      await expect(writeClaudeLocalHistoryRetention({ ...target, days: 30, expectedCurrentDays: 730 })).resolves.toMatchObject({
+        ok: false, code: 'invalid_request',
+      });
+      expect(await readFile(path, 'utf8')).toBe(original);
+      await expect(writeClaudeLocalHistoryRetention({ ...target, days: 365, expectedCurrentDays: 730 })).resolves.toEqual({
+        ok: true, value: { currentDays: 365, never: false },
+      });
+      expect(JSON.parse(await readFile(path, 'utf8'))).toEqual({ cleanupPeriodDays: 365, model: 'sonnet' });
+    } finally {
+      await rm(configDir, { recursive: true, force: true });
+    }
+  });
+
   it.each([0, '30'])('refuses malformed user retention %j even when the expected value matches the default', async (value) => {
     const configDir = await mkdtemp(join(tmpdir(), 'claude-retention-invalid-days-'));
     try {
@@ -99,7 +124,7 @@ describe('Claude persistent session retention', () => {
     }
   });
 
-  it('keeps unmanaged settings untouched and distinguishes an explicit provider reset', async () => {
+  it('keeps unmanaged settings untouched, including a home that does not exist', async () => {
     const root = await mkdtemp(join(tmpdir(), 'claude-retention-'));
     try {
       const path = join(root, 'settings.json');
@@ -108,9 +133,6 @@ describe('Claude persistent session retention', () => {
       await expect(applyClaudeSessionRetentionSettings({ configDir: root, id: 'native', policy: null }))
         .resolves.toMatchObject({ status: 'unmanaged', currentDays: 7 });
       expect(await readFile(path, 'utf8')).toBe(original);
-      await expect(applyClaudeSessionRetentionSettings({ configDir: root, id: 'native', policy: { mode: 'providerDefault' } }))
-        .resolves.toMatchObject({ status: 'applied', currentDays: null });
-      expect(JSON.parse(await readFile(path, 'utf8'))).toEqual({ model: 'sonnet' });
       const missingHome = join(root, 'absent');
       await applyClaudeSessionRetentionSettings({ configDir: missingHome, id: 'absent', policy: null });
       await expect(lstat(missingHome)).rejects.toMatchObject({ code: 'ENOENT' });

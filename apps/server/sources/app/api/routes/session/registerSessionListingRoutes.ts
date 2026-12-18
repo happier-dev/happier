@@ -55,6 +55,7 @@ import {
     runWithSessionListProjectionFallback,
     V2_ACTIVE_SESSION_LIST_ROW_LIMIT,
 } from "@/app/session/listing/page";
+import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
 import { listSessionsForAccount, SessionListInvalidCursorError } from "@/app/session/listing/service";
 import { loadSessionLatestFailureSequencesInTx } from "@/app/session/personal/projection";
 import { loadSessionRuleReadStatesInTx, type SessionRuleReadBoundary } from "@/app/session/personal/readState";
@@ -1680,6 +1681,7 @@ export function registerSessionListingRoutes(app: Fastify) {
                 userId: request.userId,
                 authentication: readSessionAccessAuthenticationFromRequest(request),
                 source: { kind: "legacy", storage: "active", ...request.query },
+                retentionEnv: await readRequestHomeEnv(request),
                 timing,
                 rowRepresentabilityWhere: createSessionMetadataListRepresentabilityWhere(
                     readAccountStoredContentCompatibilityForHttpRequest(request),
@@ -1728,6 +1730,7 @@ export function registerSessionListingRoutes(app: Fastify) {
                 userId: request.userId,
                 authentication: readSessionAccessAuthenticationFromRequest(request),
                 source: { kind: "legacy", storage: "archived", ...request.query },
+                retentionEnv: await readRequestHomeEnv(request),
                 timing,
                 rowRepresentabilityWhere: createSessionMetadataListRepresentabilityWhere(
                     readAccountStoredContentCompatibilityForHttpRequest(request),

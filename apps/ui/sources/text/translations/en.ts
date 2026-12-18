@@ -26307,6 +26307,7 @@ const enKeepOrLetGo = {
         review: 'Review',
         dismiss: 'Dismiss',
         learnMore: 'Learn more',
+        policyFootUnknownPeriod: ({ date, serverName }: { date: string; serverName: string }) => `From ${date}, some older sessions will leave ${serverName}. They stay in your list under External.`,
         policyFoot: ({ date, days, serverName }: { date: string; days: number; serverName: string }) => `From ${date}, ${serverName} keeps sessions for at least ${days} ${plural({ count: days, singular: 'day', plural: 'days' })} after their last activity. When a cloud copy leaves, the session stays in your list under External.`,
         rowLeaves: ({ date }: { date: string }) => `Leaves ${date}`,
         rowLeavingNow: 'Leaving now',

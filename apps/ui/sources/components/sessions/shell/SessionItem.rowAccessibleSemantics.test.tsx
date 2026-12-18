@@ -85,7 +85,8 @@ installSessionShellCommonModuleMocks({
         const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
         const { en } = await import('@/text/translations/en');
         return createTextModuleMock({
-            translate: (key: string, params?: Record<string, unknown>) => key === 'status.keptInAttention' ? en.status.keptInAttention
+            translate: (key: string, params?: Record<string, unknown>) => key === 'keepOrLetGo.rowLeaves' ? en.keepOrLetGo.rowLeaves({ date: String(params?.date) })
+                : key === 'status.keptInAttention' ? en.status.keptInAttention
                 : key === 'status.tryingAgain' ? en.status.tryingAgain
                 : key === 'session.workState.badge.goal' ? `Goal: ${String(params?.title ?? '')}`
                 : key === 'sessionWork.list.noteAge' ? en.sessionWork.list.noteAge({ age: String(params?.age) })
@@ -109,6 +110,15 @@ installSessionShellCommonModuleMocks({
 // in collection, outside the observable assertion budget.
 const { SessionItem } = await import('./SessionItem');
 const { SessionListSessionItem } = await import('./sessionListSessionItem');
+const { LeavingSessionsProvider } = await import('@/components/sessions/keepOrLetGo/leavingSessionsView');
+const { getActiveServerSnapshot, upsertAndActivateServer } = await import('@/sync/domains/server/serverRuntime');
+const { getLeavingSessionsEntry, resetLeavingSessionsResourceForTests } = await import('@/sync/domains/session/retention/leavingSessionsResource');
+const { resetRuntimeFetch, setRuntimeFetch } = await import('@/sync/http/client');
+const { buildRenderableFromRowAndCache } = await import('@/sync/engine/sessions/sessionSnapshot');
+const { fetchSessionListPageCompat } = await import('@/sync/engine/sessions/sessionHttpCompat');
+const { createCompactSessionListRowFixture } = await import('@/dev/testkit/harness/sessionReadBatchHttpBoundary');
+const { createPlainV2SessionRecordFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+const { formatLeavingRowLabel } = await import('@/components/sessions/keepOrLetGo/keepOrLetGoCopy');
 
 type RowStateCase = Readonly<{
     label: string;
@@ -214,24 +224,100 @@ function readOuterRow(screen: Awaited<ReturnType<typeof renderRow>>['screen'], i
     return row!;
 }
 
+const listRowProps = {
+    rowHeight: 48, dragEnabled: false, onDragStart: () => {}, onDropResult: () => {},
+    resolveDropResult: () => ({ result: { instruction: { kind: 'idle' as const }, visual: { kind: 'none' as const } }, geometry: { kind: 'none' as const } }),
+    onTogglePinnedSessionKey: null, onSetTagsSessionKey: null, draggingSessionKey: null,
+    overlayShared: { overlayVisible: { value: 0 }, overlayKind: { value: 0 as const }, overlayTop: { value: 0 },
+        overlayHeight: { value: 0 }, overlayLeft: { value: 0 }, overlayRight: { value: 0 }, overlayDepth: { value: 0 } },
+    onRegisterTreeRowBounds: () => {}, onUnregisterTreeRowBounds: () => {}, currentUserId: null,
+    allKnownTags: [], tagsEnabled: false, compact: false, compactMinimal: false, rowAttentionAnimationEnabled: false,
+};
+
 describe('SessionItem outer row accessible semantics', () => {
+    it('shows a deadline on an ordinary row beyond the Leaving page without opening that page', async () => {
+        vi.useRealTimers();
+        const now = Date.now();
+        const firstDeadline = now + 3 * 86_400_000;
+        const latestDeadline = now + 5 * 86_400_000;
+        let homeDeadline = firstDeadline;
+        const listed = createCompactSessionListRowFixture(createPlainV2SessionRecordFixture({
+            id: 'leaving-tail', active: false,
+        }));
+        const readOrdinaryRow = async (serverId: string) => {
+            const page = await fetchSessionListPageCompat({
+                token: 'test-list-token', serverId, limit: 10,
+                request: async path => {
+                    expect(path).toBe('/v2/sessions?limit=10');
+                    return Response.json({
+                        hasNext: false, nextCursor: null,
+                        sessions: [{ ...listed, cloudCopyLeavesAt: homeDeadline }],
+                    });
+                },
+            });
+            return buildRenderableFromRowAndCache(page.sessions[0]!, { token: 'test-list-token' }, undefined, undefined);
+        };
+        const requested: string[] = [];
+        setRuntimeFetch(async (input) => {
+            const url = new URL(String(input));
+            if (url.pathname === '/health') return Response.json({ status: 'ok' });
+            if (url.pathname !== '/v2/sessions/leaving') return Response.json({}, { status: 404 });
+            requested.push(url.pathname + url.search);
+            return Response.json({
+                rule: { retentionDays: 30, noticeDays: 7, floorAt: latestDeadline },
+                count: 201,
+                newestLeavesAt: latestDeadline,
+                sessions: Array.from({ length: 200 }, (_, index) => ({ id: 'head-' + index, leavesAt: latestDeadline })),
+                nextCursor: 'tail',
+            });
+        });
+        try {
+            await upsertAndActivateServer({ serverUrl: 'http://leaving-tail.example.test' });
+            const { serverId } = getActiveServerSnapshot();
+            const listElement = (session: Awaited<ReturnType<typeof readOrdinaryRow>>, oneLine = false) => <LeavingSessionsProvider enabled>
+                <SessionListSessionItem {...listRowProps} compact={oneLine} compactMinimal={oneLine}
+                    rowViewModel={createSessionItemRowViewModel({ session, serverId })}
+                    item={{ type: 'session', serverId, sessionId: session.id, occurrenceRole: 'base' }}
+                    treeRowId={treeRowId.session(serverId, session.id, undefined, 'base')}
+                    nativeContextMenuSessionKey={null}
+                    onNativeContextMenuOpenChangeSessionKey={null}
+                />
+            </LeavingSessionsProvider>;
+            const screen = await renderScreen(listElement(await readOrdinaryRow(serverId)));
+            try {
+                await act(async () => {
+                    await vi.waitFor(() => expect(getLeavingSessionsEntry().status).toBe('ready'));
+                });
+                expect(requested).toEqual(['/v2/sessions/leaving?limit=200&projection=ids']);
+                const occurrenceId = buildSessionListIndexNodeId({ type: 'session', serverId, sessionId: 'leaving-tail' });
+                const firstLabel = formatLeavingRowLabel(firstDeadline, now);
+                expect(screen.getTextContent()).toContain(firstLabel);
+                expect(readOuterRow(screen, occurrenceId).props.accessibilityLabel).toContain(firstLabel);
+
+                homeDeadline = latestDeadline;
+                const refreshed = await readOrdinaryRow(serverId);
+                await screen.update(listElement(refreshed, true));
+                const latestLabel = formatLeavingRowLabel(latestDeadline, now);
+                expect(screen.getTextContent()).toContain(latestLabel);
+                expect(readOuterRow(screen, occurrenceId).props.accessibilityLabel).toContain(latestLabel);
+                expect(requested).toEqual(['/v2/sessions/leaving?limit=200&projection=ids']);
+            } finally {
+                await screen.unmount();
+            }
+        } finally {
+            resetRuntimeFetch();
+            resetLeavingSessionsResourceForTests();
+        }
+    });
+
     it('opens only the initiating native menu for two occurrences of one Session', async () => {
         platformState.os = 'ios';
         const session = createRowSession({}, 'native-mirrored');
         const rowViewModel = createSessionItemRowViewModel({ session, serverId: 'home' });
-        const common = {
-            rowViewModel, rowHeight: 48, dragEnabled: false, onDragStart: () => {}, onDropResult: () => {},
-            resolveDropResult: () => ({ result: { instruction: { kind: 'idle' as const }, visual: { kind: 'none' as const } }, geometry: { kind: 'none' as const } }),
-            onTogglePinnedSessionKey: null, onSetTagsSessionKey: null, draggingSessionKey: null,
-            overlayShared: { overlayVisible: { value: 0 }, overlayKind: { value: 0 as const }, overlayTop: { value: 0 },
-                overlayHeight: { value: 0 }, overlayLeft: { value: 0 }, overlayRight: { value: 0 }, overlayDepth: { value: 0 } },
-            onRegisterTreeRowBounds: () => {}, onUnregisterTreeRowBounds: () => {}, currentUserId: null,
-            allKnownTags: [], tagsEnabled: false, compact: false, compactMinimal: false, rowAttentionAnimationEnabled: false,
-        };
         function NativeMirrorRows() {
             const [menuKey, setMenuKey] = React.useState<string | null>(null);
             return <>{(['needsYou', 'base'] as const).map(occurrenceRole => <SessionListSessionItem
-                key={occurrenceRole} {...common}
+                key={occurrenceRole} {...listRowProps} rowViewModel={rowViewModel}
                 item={{ type: 'session', serverId: 'home', sessionId: session.id, occurrenceRole }}
                 treeRowId={treeRowId.session('home', session.id, undefined, occurrenceRole)}
                 nativeContextMenuSessionKey={menuKey}

@@ -1,3 +1,4 @@
+import { projectAccountLeavingSessionDeadlinesInTx } from '@/app/retention/sessionRetentionNoticeProjection';
 import type { SessionListOrdinaryPageV1, SessionListQueryResponseV1 } from '@happier-dev/protocol/sessions/listing/response';
 import { isDeepStrictEqual } from 'node:util';
 import { orderAsDeclared } from '@/app/api/utils/enableSchemaValidation';
@@ -128,6 +129,7 @@ export async function listSessionsForAccount(params: Readonly<{
     source: SessionListSource;
     rowRepresentabilityWhere: Prisma.SessionWhereInput;
     timing: ReturnType<typeof createV2SessionListServerTiming>;
+    retentionEnv?: NodeJS.ProcessEnv;
 }>): Promise<V2SessionListResponse | SessionListQueryResponseV1 | SessionRuntimeManagedSubtreeListResponseV1 | null> {
     const source = params.source;
     if (params.authentication.sessionRuntimePrincipal) {
@@ -152,6 +154,7 @@ async function listLegacySessionsForAccount(params: Readonly<{
     source: LegacySessionListSource;
     rowRepresentabilityWhere: Prisma.SessionWhereInput;
     timing: ReturnType<typeof createV2SessionListServerTiming>;
+    retentionEnv?: NodeJS.ProcessEnv;
 }>, snapshot?: SharedListingSnapshot): Promise<V2SessionListResponse | null> {
     const source = params.source;
     const read = async (tx: Tx) => {
@@ -215,13 +218,17 @@ async function listLegacySessionsForAccount(params: Readonly<{
             observedAttentionFailureSequences: attentionQuery?.observedFailureSequences,
             now,
         });
-        return page && {
+        if (!page) return null;
+        const leavingSessions = await projectAccountLeavingSessionDeadlinesInTx(
+            tx, page.sessions, params.userId, new Date(now), params.retentionEnv,
+        );
+        return {
             ...page,
             observationCursor,
             sessions: await projectSessionManagerForRowsInTx(tx, {
                 accountId: params.userId,
                 authentication: params.authentication,
-                sessions: page.sessions,
+                sessions: leavingSessions,
                 accessMode: "legacy_owner_or_direct",
                 nowMs: now,
                 ruleReceiverCounts,
@@ -253,6 +260,7 @@ async function listSessionRuntimeManagedSubtree(params: Readonly<{
     source: FilteredSessionListSource;
     rowRepresentabilityWhere: Prisma.SessionWhereInput;
     timing: ReturnType<typeof createV2SessionListServerTiming>;
+    retentionEnv?: NodeJS.ProcessEnv;
 }>): Promise<SessionRuntimeManagedSubtreeListResponseV1> {
     const { query } = params.source;
     const principal = params.authentication.sessionRuntimePrincipal;
@@ -329,6 +337,7 @@ async function listSessionRowsForAccount(params: Readonly<{
     now?: number;
     rowRepresentabilityWhere: Prisma.SessionWhereInput;
     timing: ReturnType<typeof createV2SessionListServerTiming>;
+    retentionEnv?: NodeJS.ProcessEnv;
 }>): Promise<V2SessionListResponse | null> {
     const { userId, timing, where } = params;
     const limit = params.limit ?? SESSION_LIST_PAGE_DEFAULT_LIMIT;
@@ -515,6 +524,7 @@ async function listFilteredSessionsForAccount(params: Readonly<{
     source: FilteredSessionListSource;
     rowRepresentabilityWhere: Prisma.SessionWhereInput;
     timing: ReturnType<typeof createV2SessionListServerTiming>;
+    retentionEnv?: NodeJS.ProcessEnv;
 }>): Promise<SessionListQueryResponseV1 | null> {
     const { query } = params.source;
     // Decided before the listing transaction opens, on the Home-effective configuration.
@@ -734,10 +744,13 @@ async function listFilteredSessionsForAccount(params: Readonly<{
         const tagAssignments = membership
             ? await fetchSessionTagAssignmentsForAdmittedSessionsInTx(tx, params.userId, page.sessions.map(row => row.id))
             : undefined;
+        const leavingSessions = await projectAccountLeavingSessionDeadlinesInTx(
+            tx, page.sessions, params.userId, new Date(now), params.retentionEnv,
+        );
         const sessions = await projectSessionManagerForRowsInTx(tx, {
                 accountId: params.userId,
                 authentication: params.authentication,
-                sessions: page.sessions,
+                sessions: leavingSessions,
                 accessMode: "effective_access_v1",
                 collectiveAccessSnapshot: accessResolution.collectiveAccessSnapshot,
                 nowMs: now,

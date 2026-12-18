@@ -218,6 +218,7 @@ export interface SessionListRenderableSession {
     activeAt: number;
     archivedAt?: number | null;
     currentStorageState?: Session['currentStorageState'];
+    cloudCopyLeavesAt?: number;
     pendingVersion?: number;
     pendingCount?: number;
     pendingBlockedCount?: number;
@@ -877,6 +878,7 @@ export function buildSessionListRenderableFromSession(
         activeAt: session.activeAt,
         archivedAt: session.archivedAt ?? null,
         currentStorageState: session.currentStorageState,
+        cloudCopyLeavesAt: session.cloudCopyLeavesAt,
         pendingVersion: session.pendingVersion,
         pendingCount: session.pendingCount,
         pendingBlockedCount: session.pendingBlockedCount,
@@ -1248,6 +1250,7 @@ export function areSessionListRenderablesEqual(
         && previous.activeAt === next.activeAt
         && (previous.archivedAt ?? null) === (next.archivedAt ?? null)
         && previous.currentStorageState === next.currentStorageState
+        && previous.cloudCopyLeavesAt === next.cloudCopyLeavesAt
         && (previous.pendingVersion ?? null) === (next.pendingVersion ?? null)
         && (previous.pendingCount ?? null) === (next.pendingCount ?? null)
         && (previous.pendingBlockedCount ?? null) === (next.pendingBlockedCount ?? null)
@@ -1364,7 +1367,7 @@ export function didSessionListRenderableStructuralFieldsChange(
     if (previous.active !== next.active) return true;
     if (previous.createdAt !== next.createdAt) return true;
     if ((previous.archivedAt ?? null) !== (next.archivedAt ?? null)) return true;
-    if (previous.currentStorageState !== next.currentStorageState) return true;
+    if (previous.currentStorageState !== next.currentStorageState || previous.cloudCopyLeavesAt !== next.cloudCopyLeavesAt) return true;
     if ((previous.keepVisibleWhenInactive === true) !== (next.keepVisibleWhenInactive === true)) return true;
 
     const prevMeta = previous.metadata;
@@ -1514,7 +1517,7 @@ export function isSessionListRenderableWarmCacheProgressOnlyChange(
     if (previous.presence !== next.presence) return false;
     if (previous.thinking !== next.thinking) return false;
     if ((previous.archivedAt ?? null) !== (next.archivedAt ?? null)) return false;
-    if (previous.currentStorageState !== next.currentStorageState) return false;
+    if (previous.currentStorageState !== next.currentStorageState || previous.cloudCopyLeavesAt !== next.cloudCopyLeavesAt) return false;
     if ((previous.pendingCount ?? null) !== (next.pendingCount ?? null)) return false;
     if ((previous.pendingBlockedCount ?? null) !== (next.pendingBlockedCount ?? null)) return false;
     if ((previous.pendingVersion ?? null) !== (next.pendingVersion ?? null)) return false;

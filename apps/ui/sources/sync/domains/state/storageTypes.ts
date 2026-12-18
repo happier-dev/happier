@@ -116,6 +116,7 @@ export interface Session {
      */
     currentStorageState?: 'machine_only' | 'server_partial' | 'snapshot_complete' | 'hosted' | 'legacy_external_unknown',
     cloudCopyLeftAt?: number,
+    cloudCopyLeavesAt?: number,
     acceptedThroughServerSeq?: number | null,
     materializedThroughSourceAt?: number | null,
     publishedThroughServerSeq?: number | null,

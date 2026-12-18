@@ -1505,6 +1505,7 @@ export const pl: TranslationStructure = {
         review: 'Przejrzyj',
         dismiss: 'Ukryj',
         learnMore: 'Dowiedz się więcej',
+        policyFootUnknownPeriod: ({ date, serverName }: { date: string; serverName: string }) => `Od ${date} część starszych sesji opuści ${serverName}. Pozostaną na liście w sekcji Zewnętrzne.`,
         policyFoot: ({ date, days, serverName }: { date: string; days: number; serverName: string }) => `Od ${date} ${serverName} przechowuje sesje przez ${days} ${plural({ count: days, one: 'dzień', few: 'dni', many: 'dni' })} od ostatniej aktywności. Starsze opuszczają chmurę i zostają na Twojej liście.`,
         rowLeaves: ({ date }: { date: string }) => `Opuszcza ${date}`,
         rowLeavingNow: 'Opuszcza teraz',

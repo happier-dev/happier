@@ -1506,6 +1506,7 @@ export const ru: TranslationStructure = {
         review: 'Просмотреть',
         dismiss: 'Скрыть',
         learnMore: 'Подробнее',
+        policyFootUnknownPeriod: ({ date, serverName }: { date: string; serverName: string }) => `С ${date} некоторые старые сессии покинут ${serverName}. Они останутся в списке в разделе «Внешние».`,
         policyFoot: ({ date, days, serverName }: { date: string; days: number; serverName: string }) => `С ${date} ${serverName} хранит сессии ${days} ${plural({ count: days, one: 'день', few: 'дня', many: 'дней' })} после последней активности. Более старые покидают облако и остаются в вашем списке.`,
         rowLeaves: ({ date }: { date: string }) => `Уходит ${date}`,
         rowLeavingNow: 'Уходит сейчас',

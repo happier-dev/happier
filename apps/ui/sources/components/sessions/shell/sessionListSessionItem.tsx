@@ -70,9 +70,10 @@ export function SessionListSessionItem(props: SessionListSessionItemProps) {
     const { rowViewModel } = props;
     const organize = useSessionListOrganizeMode();
     const attentionInteraction = React.useContext(SessionListAttentionInteractionContext);
-    // "Leaves 31 Dec" takes the subtitle slot for a session in the leaving batch: one lookup in the
-    // list's published leaving view, no per-row store read.
-    const leavingLabel = useLeavingSessionRowLabel(props.item.sessionId, props.item.serverId);
+    // The row uses the published deadline without reading the Home independently.
+    const leavingLabel = useLeavingSessionRowLabel(
+        props.item.sessionId, props.item.serverId, rowViewModel?.session?.cloudCopyLeavesAt, rowViewModel?.pinned,
+    );
     if (!rowViewModel) {
         return null;
     }
@@ -116,8 +117,7 @@ export function SessionListSessionItem(props: SessionListSessionItemProps) {
             selectionKey={sessionKey}
             occurrenceId={buildSessionListIndexNodeId(props.item)}
             inAttentionShelf={props.item.occurrenceRole === 'needsYou'}
-            subtitleOverride={leavingLabel ?? rowViewModel.subtitleOverride}
-            subtitleEllipsizeMode={leavingLabel ? 'tail' : rowViewModel.subtitleEllipsizeMode}
+            leavingLabel={leavingLabel}
             serverId={props.item.serverId}
             serverName={props.item.serverName}
             currentUserId={props.currentUserId}
@@ -134,7 +134,6 @@ export function SessionListSessionItem(props: SessionListSessionItemProps) {
             treeLevel={resolveSessionListTreeLevel(props.item)}
             reportsDisclosure={props.item.reportsParent ? (props.item.reportsCollapsed ? 'collapsed' : 'expanded') : undefined}
             onSetReportsCollapsed={props.item.reportsParent ? props.onSetReportsCollapsed : undefined}
-            secondaryLineMode={rowViewModel.secondaryLineMode}
             compact={props.compact}
             compactMinimal={props.compactMinimal}
             rowLayout={props.rowLayout}

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { z } from 'zod/mini';
 import {
     computeSessionLeavesAt,
@@ -17,20 +18,17 @@ import {
 } from '@happier-dev/protocol/retention/sessionLeavingV1';
 import { SESSION_PIN_LIMIT_EXCEEDED_ERROR_CODE_V1 } from '@happier-dev/protocol/sessions/organization/batch';
 
-import { resolveLimitTable } from '@/app/plans/accountLimits';
-import { readAccountPlanEntitlementInTx } from '@/app/plans/accountPlanEntitlement';
 import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
-import { inReadSnapshot } from '@/storage/inTx';
-import { readRetentionPolicyFromEnv } from '@/app/retention/config/readRetentionPolicyFromEnv';
-import { retentionEligibleSessionWhere, retentionSessionStorageWhere } from '@/app/retention/retentionEligibleSessionWhere';
-import { resolveRetentionNoticeRule, RETENTION_DAY_MS } from '@/app/retention/retentionNotice';
+import { accountLeavingSessionWhere, latestActivityMs, readAccountLeavingNoticeInTx } from '@/app/retention/sessionRetentionNoticeProjection';
+import { inReadSnapshot, type Tx } from '@/storage/inTx';
+import { retentionSessionStorageWhere } from '@/app/retention/retentionEligibleSessionWhere';
+import { RETENTION_DAY_MS } from '@/app/retention/retentionNotice';
 import { resolveApiHotEndpointRateLimit } from '@/app/api/utils/apiRateLimitCatalog';
 import { db } from '@/storage/db';
 import { readSessionAccessAuthenticationFromRequest } from '@/app/session/access/sessionAccessAuthentication';
 import { AccountRouteAuthenticationForbiddenResponseSchema } from '@/app/api/utils/enableAuthentication';
 import { keepLeavingSession } from '@/app/session/retention/keepLeavingSession';
 import {
-    readSessionRetentionNoticeDeadline,
     recordDeliveredSessionRetentionNotice,
 } from '@/app/retention/sessionRetentionNoticeDelivery';
 
@@ -50,34 +48,28 @@ const PAGE_QUERY = z.optional(z.object({
     projection: z.optional(z.enum(["full", "ids"])),
 }));
 
-async function readNoticeRule(accountId: string, now: Date, env: NodeJS.ProcessEnv) {
-    const policy = readRetentionPolicyFromEnv(env);
-    const { mode } = policy.domains.sessions;
-    if (!policy.enabled || mode === 'keep_forever') return null;
-    const table = resolveLimitTable(env);
-    if (!table.ok) return null;
-    const entitlement = await inReadSnapshot(tx => readAccountPlanEntitlementInTx(tx, accountId, table, now));
-    if (!entitlement) return null;
-    const { resolved } = entitlement;
-    const graceEndsAt = resolved.graceEndsAt?.getTime() ?? null;
-    const remainingGrace = graceEndsAt === null ? null : graceEndsAt - now.getTime();
-    const noticeDays = policy.noticeDays!;
-    const rule = resolveRetentionNoticeRule({
-        policy,
-        now,
-        graceEndsAt: graceEndsAt ?? resolved.previousGraceEndsAt?.getTime(),
-        retentionDays: remainingGrace !== null && remainingGrace <= noticeDays * RETENTION_DAY_MS
-            ? table.base.sessionRetentionDays
-            : resolved.limits.sessionRetentionDays,
+async function readLeavingBatchSummary(
+    tx: Tx,
+    where: ReturnType<typeof accountLeavingSessionWhere>,
+    rule: NonNullable<Awaited<ReturnType<typeof readAccountLeavingNoticeInTx>>>['rule'],
+) {
+    // IDs identify the entire cohort. The two existing age inputs preserve the latest deadline.
+    const members = await tx.session.findMany({
+        where,
+        select: { id: true, updatedAt: true, lastActiveAt: true },
+        orderBy: { id: 'asc' },
     });
-    if (!rule || policy.startsAt === undefined) return null;
-    const notice = { mode, startsAt: policy.startsAt, noticeDays: rule.noticeDays, retentionDays: rule.retentionDays };
-    const { deadline, recorded } = await readSessionRetentionNoticeDeadline(notice, accountId, now);
-    return { rule: { ...rule, floorAt: Math.max(rule.floorAt, deadline) }, notice, recorded };
-}
+    if (members.length === 0) return { count: 0, newestLeavesAt: null, batchId: null };
 
-function latestActivityMs(updatedAt: Date, lastActiveAt: Date) {
-    return Math.max(updatedAt.getTime(), lastActiveAt.getTime());
+    const hash = createHash('sha256');
+    let latest = -Infinity;
+    for (const member of members) {
+        latest = Math.max(latest, latestActivityMs(member.updatedAt, member.lastActiveAt));
+        hash.update(JSON.stringify(member.id));
+    }
+    const newestLeavesAt = computeSessionLeavesAt(latest, rule);
+    hash.update(JSON.stringify([rule.retentionDays, rule.noticeDays, newestLeavesAt]));
+    return { count: members.length, newestLeavesAt, batchId: hash.digest('base64url') };
 }
 
 export function registerSessionLeavingRoutes(app: Fastify) {
@@ -91,6 +83,7 @@ export function registerSessionLeavingRoutes(app: Fastify) {
                     rule: RULE_SCHEMA,
                     count: z.int(),
                     newestLeavesAt: z.nullable(z.int()),
+                    batchId: z.nullable(z.string()),
                     sessions: z.union([
                         z.array(z.intersection(V2SessionRecordSchema, z.object({ leavesAt: z.int() }))),
                         z.array(SessionLeavingCompactRowV1Schema),
@@ -104,7 +97,8 @@ export function registerSessionLeavingRoutes(app: Fastify) {
     }, async (request, reply) => {
         const now = new Date();
         const userId = request.userId;
-        const notice = await readNoticeRule(request.userId, now, await readRequestHomeEnv(request));
+        const env = await readRequestHomeEnv(request);
+        const notice = await inReadSnapshot(tx => readAccountLeavingNoticeInTx(tx, userId, now, env));
         if (!notice) return reply.code(404).send({ error: 'Retention notice unavailable' });
         const { rule, notice: identity, recorded } = notice;
         // The first successful notice for this policy starts the Account window; later pages reuse that receipt.
@@ -120,28 +114,23 @@ export function registerSessionLeavingRoutes(app: Fastify) {
         const afterId = cursor ? decodeV2SessionListCursorV1(cursor) : null;
         if (cursor && !afterId) return reply.code(400).send({ error: 'Invalid cursor format' });
 
-        const cutoff = new Date(now.getTime() + (rule.noticeDays - rule.retentionDays) * RETENTION_DAY_MS + 1);
-        const where = { accountId: userId, ...retentionEligibleSessionWhere(cutoff, identity.mode) };
+        const where = accountLeavingSessionWhere(notice, userId, now);
         const pageWhere = { ...where, ...(afterId ? { id: { gt: afterId } } : {}) };
         if (projection === "ids") {
-            const [totals, rows] = await Promise.all([
-                db.session.aggregate({ where, _count: true, _max: { updatedAt: true, lastActiveAt: true } }),
-                db.session.findMany({
+            const [summary, rows] = await inReadSnapshot(tx => Promise.all([
+                readLeavingBatchSummary(tx, where, rule),
+                tx.session.findMany({
                     where: pageWhere,
                     select: { id: true, updatedAt: true, lastActiveAt: true, archivedAt: true },
                     orderBy: { id: 'asc' },
                     take: limit + 1,
                 }),
-            ]);
-            const { updatedAt, lastActiveAt } = totals._max;
+            ]));
             const page = rows.slice(0, limit);
             recordDelivery();
             return reply.send({
                 rule,
-                count: totals._count,
-                newestLeavesAt: updatedAt && lastActiveAt
-                    ? computeSessionLeavesAt(latestActivityMs(updatedAt, lastActiveAt), rule)
-                    : null,
+                ...summary,
                 sessions: page.map(row => ({
                     id: row.id,
                     leavesAt: computeSessionLeavesAt(latestActivityMs(row.updatedAt, row.lastActiveAt), rule),
@@ -150,24 +139,20 @@ export function registerSessionLeavingRoutes(app: Fastify) {
                 nextCursor: rows.length > limit ? encodeV2SessionListCursorV1(page[page.length - 1]!.id) : null,
             });
         }
-        const [totals, rows] = await Promise.all([
-            db.session.aggregate({ where, _count: true, _max: { updatedAt: true, lastActiveAt: true } }),
-            db.session.findMany({
+        const [summary, rows] = await inReadSnapshot(tx => Promise.all([
+            readLeavingBatchSummary(tx, where, rule),
+            tx.session.findMany({
                 where: pageWhere,
                 select: createV2SessionOwnerRowSelect(userId),
                 orderBy: { id: 'asc' },
                 take: limit + 1,
             }),
-        ]);
-        const { updatedAt, lastActiveAt } = totals._max;
+        ]));
         const page = rows.slice(0, limit);
         recordDelivery();
         return reply.send({
             rule,
-            count: totals._count,
-            newestLeavesAt: updatedAt && lastActiveAt
-                ? computeSessionLeavesAt(latestActivityMs(updatedAt, lastActiveAt), rule)
-                : null,
+            ...summary,
             sessions: page.map(row => ({
                 ...mapV2SessionOwnerRow(row),
                 leavesAt: computeSessionLeavesAt(latestActivityMs(row.updatedAt, row.lastActiveAt), rule),
@@ -241,7 +226,8 @@ export function registerSessionLeavingRoutes(app: Fastify) {
         },
     }, async (request, reply) => {
         const now = new Date();
-        const admission = await readNoticeRule(request.userId, now, await readRequestHomeEnv(request));
+        const env = await readRequestHomeEnv(request);
+        const admission = await inReadSnapshot(tx => readAccountLeavingNoticeInTx(tx, request.userId, now, env));
         const rule = admission?.rule ?? null;
         const windowStartMs = now.getTime() - SUMMARY_WINDOW_DAYS * RETENTION_DAY_MS;
         const olderThan = rule ? new Date(now.getTime() - rule.retentionDays * RETENTION_DAY_MS) : null;

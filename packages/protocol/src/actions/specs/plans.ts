@@ -80,7 +80,7 @@ export const AppIconListOutputSchema = z.object({
   icons: z.array(z.object({ id: nonEmpty, name: nonEmpty, locked: z.boolean() })),
 });
 const SessionRetentionLeavingDismissInputSchema = z.union([
-  z.strictObject({ through: natural }),
+  z.strictObject({ through: natural, batchId: z.optional(nonEmpty) }),
   z.strictObject({ policyStartsAt: natural }),
 ]);
 const SessionExportInputSchema = z.strictObject({

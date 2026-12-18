@@ -1670,12 +1670,13 @@ reads the existing scoped Account settings service, inventories native and mater
 profile/group homes through their existing owners, and publishes hook results in machine
 state. Startup, reconnect, Account changes and completed materialization refresh the same
 controller; requester-bound materialization consumes the requester’s scoped settings service.
-The nullable policy leaves existing files unmanaged until explicitly selected. Applying a
-policy changes only user-level `cleanupPeriodDays` through the existing physical-file
-settings guard, preserving unrelated values and reporting malformed/unwritable files.
-Reports identify configured file values and their daemon source; they are not proof of
-running-process, project or organization policy. Local managed declarations are warnings,
-and offline reports remain last confirmed facts.
+The Account period is a minimum. The existing physical-file settings guard extends
+shorter user-level `cleanupPeriodDays` values and preserves longer ones. An absent value
+and the legacy `providerDefault` variant leave native settings in place. Local managed
+retention declarations take precedence, and unreadable managed settings block Account
+writes. The counted Machine Action can shorten an unmanaged period down to the Account
+minimum. Reports identify observed setting values and their daemon source. Offline reports
+remain the last confirmed observations.
 
 An isolated Agent-member home receives the host-captured Account choice immediately
 before the member launches its provider, through the existing plugin editor. The private
@@ -1684,8 +1685,8 @@ admits the selected bundled plugin from its executing CLI, checks plugin/Agent i
 plugin/CLI versions, and activates only that plugin. Missing or mismatched bundled code,
 and external callbacks without this same-build authority, produce a sanitized warning and
 skip this optional application without borrowing ambient Account settings. Persisted member
-settings survive transient credential cleanup; stopping management leaves them in place,
-and provider default removes only the retention key. The daemon's live report covers its
+settings survive transient credential cleanup. Clearing the Account minimum leaves those
+files in place. The daemon's live report covers its
 host-owned native/profile homes, not an unobserved member launch or member-home success.
 
 Claude launch settings share one merger for raw `--settings`, required permissions and the

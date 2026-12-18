@@ -1476,6 +1476,7 @@ export const ja: TranslationStructure = {
         review: '確認',
         dismiss: '閉じる',
         learnMore: '詳細',
+        policyFootUnknownPeriod: ({ date, serverName }: { date: string; serverName: string }) => `${date} から、一部の古いセッションが ${serverName} を離れます。リストの「外部」には残ります。`,
         policyFoot: ({ date, days, serverName }: { date: string; days: number; serverName: string }) => `${date} から、${serverName} はセッションを最後のアクティビティから ${days} 日間保持します。それより古いセッションはクラウドを離れ、リストに残ります。`,
         rowLeaves: ({ date }: { date: string }) => `${date} に離れます`,
         rowLeavingNow: 'まもなく離れます',

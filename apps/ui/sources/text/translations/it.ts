@@ -1491,6 +1491,7 @@ export const it: TranslationStructure = {
         review: 'Rivedi',
         dismiss: 'Nascondi',
         learnMore: 'Scopri di più',
+        policyFootUnknownPeriod: ({ date, serverName }: { date: string; serverName: string }) => `Dal ${date}, alcune sessioni meno recenti lasceranno ${serverName}. Resteranno nel tuo elenco sotto Esterne.`,
         policyFoot: ({ date, days, serverName }: { date: string; days: number; serverName: string }) => `Dal ${date}, ${serverName} conserva le sessioni per ${days} ${plural({ count: days, singular: 'giorno', plural: 'giorni' })} dopo l'ultima attività. Le più vecchie lasciano il cloud e restano nella tua lista.`,
         rowLeaves: ({ date }: { date: string }) => `Esce il ${date}`,
         rowLeavingNow: 'In uscita ora',

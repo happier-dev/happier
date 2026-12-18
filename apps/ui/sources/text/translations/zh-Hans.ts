@@ -1492,6 +1492,7 @@ export const zhHans: TranslationStructure = {
         review: '查看',
         dismiss: '隐藏',
         learnMore: '了解更多',
+        policyFootUnknownPeriod: ({ date, serverName }: { date: string; serverName: string }) => `从 ${date} 起，一些较早的会话将离开 ${serverName}。它们会保留在列表的「外部」中。`,
         policyFoot: ({ date, days, serverName }: { date: string; days: number; serverName: string }) => `从 ${date} 起，${serverName} 会在会话最后一次活动后保留 ${days} 天。更早的会话会离开云端，并保留在你的列表中。`,
         rowLeaves: ({ date }: { date: string }) => `${date} 离开`,
         rowLeavingNow: '即将离开',
