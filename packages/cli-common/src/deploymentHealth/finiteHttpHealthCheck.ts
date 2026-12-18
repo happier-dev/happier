@@ -51,7 +51,11 @@ export type HealthCheckFiniteLeafContextV1 = Readonly<{
 }>;
 
 type HttpProbe = HealthCheckObservationBasisV1 & Readonly<{
-    target: AdmittedHttpHealthCheckV1['target'];
+    target: AdmittedHttpHealthCheckV1['target'] | Readonly<{
+        endpoint: string;
+        expectStatus: number;
+        kind?: undefined;
+    }>;
     keyword?: string;
     minimumValidForMs?: number;
 }>;
