@@ -8657,11 +8657,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         // Approvals eligibility is policy-driven (settings/surface), not safety-driven.
         // Safety metadata remains useful for UI copy and defaults, but it is not a hard gate here.
         const targetSpec = getActionSpec(targetActionId);
-        // An Action whose input may only live on its admitted invocation has no
-        // durable queue form: the record could only hold the redacted
-        // projection, which can never be executed. Refuse it at the request
-        // boundary rather than persisting an approval nobody can settle.
-        if (targetSpec.approvalInputCustody === 'live_only') {
+        // Private input and an exact Side Chat renderer require the live invocation.
+        // A detached proposal cannot retain that input or renderer.
+        if (targetSpec.approvalInputCustody === 'live_only' || readSideChatUiApprovalRoute(targetActionId, ctx)) {
           return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
         }
         const parsedTargetArgs = targetSpec.inputSchema.safeParse(data.actionArgs ?? {});
