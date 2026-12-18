@@ -246,8 +246,7 @@ export function SessionPlacementChips(
 ): React.ReactElement {
   const isolationSnapshot = React.useMemo(() => readSyncedMachineIsolationPolicy(props.machine ?? null), [props.machine]);
   const isolationOutcome = useMachineIsolationProposedOutcome(isolationSnapshot, props.isolationWorkKind ?? 'sessions');
-  // Offline is the reachability owner's verdict for this Machine, the one New Session reads: the line then says the
-  // work waits for it instead of where it would run.
+  // Use the same reachability verdict as New Session. The placement outcome describes it for this kind of work.
   const presence = useMachinePresenceSummary(props.serverId || null, props.isolationWorkKind ? props.machine?.id ?? null : null,
     undefined, sameReachability);
   const managedPresence = useMachineManagedPresence(props.serverId || null, props.isolationWorkKind ? props.machine : null);
@@ -257,7 +256,7 @@ export function SessionPlacementChips(
     <SessionIsolationOutcomeLine serverId={props.serverId || null}
       outcome={describeSessionIsolationOutcome({ machineName: props.machine ? getMachineDisplayName(props.machine) : null,
         snapshot: isolationSnapshot, outcome: isolationOutcome, offline: presence.reachability === 'unreachable',
-        managedPresence, placementPreset, configuredSandbox: props.configuredSandboxChoice?.selected })}
+        workKind: props.isolationWorkKind, managedPresence, placementPreset, configuredSandbox: props.configuredSandboxChoice?.selected })}
       {...(props.projectFiles ? { projectFiles: props.projectFiles } : {})}
       testID="session-placement-isolation-outcome" />
   ) : null;

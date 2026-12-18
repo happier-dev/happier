@@ -82,6 +82,9 @@ vi.mock('@legendapp/list/react-native', async (importOriginal) =>
         original: await importOriginal<Record<string, unknown>>(), renderItems: true,
     }).module);
 const { ModalProvider } = await import('@/modal/ModalProvider');
+// Collect the real placement and lazy Action graphs before a test's execution deadline.
+const { WorkflowProjectTargetControl } = await import('./WorkflowProjectTargetControl');
+await import('@/sync/ops/actions/defaultActionExecutor');
 function ModalHost({ children }: React.PropsWithChildren) {
     return <ModalProvider>{children}</ModalProvider>;
 }
@@ -239,7 +242,6 @@ afterEach(async () => {
 });
 
 async function renderControl(props: Readonly<Record<string, unknown>>) {
-    const { WorkflowProjectTargetControl } = await import('./WorkflowProjectTargetControl');
     return renderScreen(React.createElement(WorkflowProjectTargetControl, {
         machineName: 'Mac Studio',
         machines: MACHINES,
@@ -483,20 +485,34 @@ describe('workflow project target control', () => {
         expect(onClose).toHaveBeenCalled();
     });
 
-    it('says the workflow waits for an offline Machine, from the reachability verdict New Session reads (J6)', async () => {
+    it.each(['rows', 'sentence'] as const)('shows the plain offline Machine fact in Workflow placement %s (J6)', async presentation => {
         const { Text } = await import('@/components/ui/text/Text');
         const { recordMachineRequestFailed } = await import('@/sync/domains/machines/reachability/machineReachability');
         const screen = await renderControl({
             target: { machineId: 'machine-1', directory: '/repo/payments', workspaceRefId: 'ref-main' },
             onChange: vi.fn(),
-            presentation: 'rows',
+            presentation,
             renderRow: (row: string, label: string, control: React.ReactNode) => <React.Fragment key={row}><Text>{label}</Text>{control}</React.Fragment>,
+            renderChip: () => null,
             workspace: { value: undefined, onChange: vi.fn() },
         });
-        expect(screen.getTextContent()).not.toContain(t('machineDetailPage.isolation.outcome.directly', { machine: 'Mac Studio' }));
-        expect(screen.getTextContent()).not.toContain(t('machineDetailPage.isolation.outcome.offline', { machine: 'Mac Studio' }));
-        await act(async () => { recordMachineRequestFailed({ serverId: HOME_ID, accountId: 'account-a', machineId: 'machine-1' }); });
-        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('machineDetailPage.isolation.outcome.offline', { machine: 'Mac Studio' })));
+        try {
+            const offline = t('machineDetailPage.offlineBannerTitle', { machine: 'Mac Studio' });
+            const sessionDraft = t('machineDetailPage.isolation.outcome.offline', { machine: 'Mac Studio' });
+            expect(screen.getTextContent()).not.toContain(offline);
+            expect(screen.getTextContent()).not.toContain(sessionDraft);
+            await act(async () => {
+                recordMachineRequestFailed({ serverId: HOME_ID, accountId: 'account-a', machineId: 'machine-1' });
+            });
+            await vi.waitFor(() => {
+                const text = screen.getTextContent();
+                expect(text.includes(offline) || text.includes(sessionDraft)).toBe(true);
+            });
+            expect(screen.getTextContent()).toContain(offline);
+            expect(screen.getTextContent()).not.toContain(sessionDraft);
+        } finally {
+            await screen.unmount();
+        }
     });
     it('edits a saved cloud preset\'s Project files on its outcome line and saves them with the placement (P2 07)', async () => {
         const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');

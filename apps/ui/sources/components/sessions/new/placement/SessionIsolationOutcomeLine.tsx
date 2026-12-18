@@ -99,8 +99,7 @@ function SessionIsolationOutcomeContent(props: Omit<React.ComponentProps<typeof 
       return sandboxRow(props.projectFiles, (both) => t(both ? 'machineDetailPage.projectFiles.withNew'
         : 'machineDetailPage.projectFiles.intoNew', { name }), null);
     case 'offline':
-      return <OutcomeRow testID={testID} glyph="cloud-slash"
-        text={t('machineDetailPage.isolation.outcome.offline', { machine: outcome.machine })} link={null} />;
+      return <OutcomeRow testID={testID} glyph="cloud-slash" text={outcome.text} link={null} />;
     case 'directOnce':
       return <OutcomeRow testID={testID} glyph="desktop"
         text={t('machineDetailPage.isolation.outcome.directlyOnce', { machine: outcome.machine })}

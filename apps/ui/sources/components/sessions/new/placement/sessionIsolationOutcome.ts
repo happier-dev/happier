@@ -1,5 +1,7 @@
+import type { MachineIsolationPolicyV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
 import type { MachineIsolationGetResultV1 } from '@happier-dev/protocol/machines/machineIsolationPolicyV1';
 
+import { t } from '@/text';
 import type { RequesterDisclosureModel } from '@/components/machines/managed/requesterDisclosureNotice';
 import type { proposeMachineIsolationOutcome } from '@/sync/domains/machines/machineIsolationPolicy';
 import type { MachineManagedPresence } from '@/utils/sessions/machinePresenceLine';
@@ -16,6 +18,7 @@ export type SessionIsolationOutcomeInput = Readonly<{
     snapshot: MachineIsolationGetResultV1;
     outcome?: PolicyProposal;
     offline?: boolean;
+    workKind?: keyof MachineIsolationPolicyV1['workKinds'];
     managedPresence?: MachineManagedPresence | null;
     placementPreset?: Readonly<{ presetId: string }> | null;
     configuredSandbox?: ConfiguredSandboxSelection;
@@ -30,7 +33,8 @@ type SpokenOutcome =
     | { kind: 'approval'; approval: NewSessionLaunchApprovalNoticeState }
     | { kind: 'agentEnvironment'; text: string }
     | { kind: 'absent'; text: string; inRemoteWorkspace?: true }
-    | { kind: 'offline' | 'directOnce'; machine: string; inRemoteWorkspace?: true }
+    | { kind: 'offline'; text: string; inRemoteWorkspace?: true }
+    | { kind: 'directOnce'; machine: string }
     | { kind: 'unavailable'; machine: string; reason: UnavailableReason }
     | { kind: 'shared'; sharedMachine: NonNullable<SessionIsolationOutcomeInput['sharedMachine']> }
     | { kind: 'remote'; remote: RemoteWorkspaceOutcomeProps; description: NonNullable<ReturnType<typeof describeRemoteWorkspaceOutcome>> }
@@ -55,15 +59,18 @@ export function describeSessionIsolationOutcome(input: SessionIsolationOutcomeIn
     if ((remoteWorkspace || !placementPreset) && machine && absent?.state === 'resource_absent') {
         return { speaks: true, kind: 'absent', text: absent.word, ...(remoteWorkspace ? { inRemoteWorkspace: true as const } : {}) };
     }
+    const offlineLabel = input.workKind === 'automationsWorkflows'
+        ? 'machineDetailPage.offlineBannerTitle' : 'machineDetailPage.isolation.outcome.offline';
     if (remoteWorkspace) {
-        if (input.offline) return { speaks: true, kind: 'offline', machine: remoteWorkspace.controllerName, inRemoteWorkspace: true };
+        if (input.offline) return { speaks: true, kind: 'offline',
+            text: t(offlineLabel, { machine: remoteWorkspace.controllerName }), inRemoteWorkspace: true };
         const description = describeRemoteWorkspaceOutcome(remoteWorkspace);
         return description ? { speaks: true, kind: 'remote', remote: remoteWorkspace, description } : QUIET;
     }
     if (placementPreset) return { speaks: true, kind: 'newMachine', presetId: placementPreset.presetId };
     if (!machineName) return QUIET;
     if (snapshot.status !== 'ready') return { speaks: true, kind: 'unavailable', machine: machineName, reason: snapshot.status };
-    if (input.offline) return { speaks: true, kind: 'offline', machine: machineName };
+    if (input.offline) return { speaks: true, kind: 'offline', text: t(offlineLabel, { machine: machineName }) };
     if (input.configuredSandbox) {
         return { speaks: true, kind: 'sandbox', machine: machineName, presetId: input.configuredSandbox.presetId,
             fresh: input.configuredSandbox.lifecycle === 'fresh' };

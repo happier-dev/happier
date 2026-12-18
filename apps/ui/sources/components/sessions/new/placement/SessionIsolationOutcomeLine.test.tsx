@@ -129,6 +129,14 @@ describe('session isolation outcome line', () => {
         expect(link).toBeUndefined();
     });
 
+    it('says the offline fact for Workflow placement', async () => {
+        const outcome = proposeMachineIsolationOutcome(stored, 'automationsWorkflows') ?? undefined;
+        const input = { snapshot: stored, outcome, offline: true, workKind: 'automationsWorkflows' as const };
+        const { text, link } = await render(input);
+        expect(text).toContain('machineDetailPage.offlineBannerTitle');
+        expect(link).toBeUndefined();
+    });
+
     it.each([stored, { status: 'unavailable' } as const])('uses the picker’s absent fact instead of promising a deleted Machine will return (snapshot=$status)', async snapshot => {
         const machine = { id: 'guest', active: false, activeAt: 0 };
         const managed = ManagedMachineV1Schema.parse({ id: 'native', homeId: 'home', custodianAccountId: 'owner',
