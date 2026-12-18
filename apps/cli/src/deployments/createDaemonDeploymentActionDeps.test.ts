@@ -6705,12 +6705,12 @@ describe('installed deployment storage and target composition', () => {
                 ? await deps.prepareDeployCandidate(candidateRequest) : undefined;
             phase('candidate-ready');
             if (candidate) {
-                expect(candidate).not.toHaveProperty('errorCode');
+                expect(candidate.ok, candidate.ok ? undefined : JSON.stringify(candidate)).toBe(true);
                 if (!candidate.ok) throw new Error(candidate.errorCode);
                 expect(candidate.content.sourceIntent).toEqual(receipt.content.sourceIntent);
                 expect(candidate.input).toMatchObject({ requestKey: 'approved-event', whenBusy: 'supersede' });
-                expect(candidate.content.machineResults).toMatchObject([{ currentDeploymentId: historical.deployment.id }]);
-                expect(historicalReads).toEqual({ headers: 0, bodies: 1 });
+                expect(historicalReads, 'exact-SHA review uses the admitted placement without opening release history')
+                    .toEqual({ headers: 0, bodies: 0 });
             }
             const retainedBeforePreparation = structuredClone(documents.get(historical.deployment.contentArtifactId));
             const preparation = selection.startsWith('retained rollback intent')

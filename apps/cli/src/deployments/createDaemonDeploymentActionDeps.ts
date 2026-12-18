@@ -739,6 +739,9 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                     openSettledDeploymentReceiptPageForHost(deployments, request.context, { openMany, assertCurrent }),
             }),
         });
+    const pendingMemberResult = (member: DeploymentTargetLinkHeaderV1['members'][number]): DeploymentMachineResultV1 => ({
+        machineId: member.machineId, installationId: member.installationId, steps: [], activation: 'pending', health: 'unknown',
+    });
     const readMemberVersions = async (request: Parameters<NonNullable<OwnServerDeploymentTargetHostInput['readMemberVersions']>>[0],
         environment: DeploymentEnvironmentDetailV1): Promise<readonly DeploymentMachineResultV1[]> => {
         const link = environment.targetLinks.find(item => item.targetLink.id === request.targetLinkId)?.targetLink;
@@ -750,9 +753,10 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             if (projection.addReceipt(receipt)) break;
         }
         const versions = projection.getVersions();
-        return link.members.map(member => ({ machineId: member.machineId, installationId: member.installationId,
-            steps: [], activation: 'pending', health: 'unknown',
-            ...(versions[member.machineId]?.deploymentId ? { currentDeploymentId: versions[member.machineId].deploymentId! } : {}) }));
+        return link.members.map(member => {
+            const deploymentId = versions[member.machineId]?.deploymentId;
+            return { ...pendingMemberResult(member), ...(deploymentId ? { currentDeploymentId: deploymentId } : {}) };
+        });
     };
     const targetHost: Omit<OwnServerDeploymentTargetHostInput, 'writeTransition'> & Readonly<{
         writeTransition(request: Omit<OwnServerDeploymentTransition, 'content'> & Readonly<{ content?: DeploymentContentV1 }>):
@@ -1711,24 +1715,17 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 : await contributedTarget.prepareCandidate(request, environment);
             if (!controllerAdmitted && !environment.environment.capabilities.deploy) return failure('deployment_access_denied');
             if (request.sourceMethod !== undefined) return failure('unsupported_action');
-            const [machineResultsOutcome, previewDomainOutcome] = await Promise.allSettled([
-                readMemberVersions(request, environment),
-                request.context.invocationServices?.deploymentPreviewDomain !== undefined
-                    ? Promise.resolve(request.context.invocationServices.deploymentPreviewDomain)
-                    : preparePreviewDomainFactForHost({ serverId: host.serverId,
-                        provenance: environment.content.previewProvenance,
-                        sources: environment.content.bindings.map(binding => binding.source) }, {
-                        readTemplate: environmentId => targetHostReaders.readEnvironment({ environmentId, context: request.context }),
-                        readDomain: input => targetHost.readPreviewDomain!({ ...input, context: request.context }),
-                    }),
-            ]);
-            if (machineResultsOutcome.status === 'rejected') throw machineResultsOutcome.reason;
-            const machineResults = machineResultsOutcome.value;
             const builder = requireOwnServerDeploymentBuildMachine(environment.environment.buildMachineId);
             const link = selectedLink;
+            const machineResults = link.members.map(pendingMemberResult);
             const assertCandidateCurrent = () => assertCurrent(request.context);
-            if (previewDomainOutcome.status === 'rejected') throw previewDomainOutcome.reason;
-            const previewDomain = previewDomainOutcome.value;
+            const previewDomain = request.context.invocationServices?.deploymentPreviewDomain
+                ?? await preparePreviewDomainFactForHost({ serverId: host.serverId,
+                    provenance: environment.content.previewProvenance,
+                    sources: environment.content.bindings.map(binding => binding.source) }, {
+                    readTemplate: environmentId => targetHostReaders.readEnvironment({ environmentId, context: request.context }),
+                    readDomain: input => targetHost.readPreviewDomain!({ ...input, context: request.context }),
+                });
             if (builder !== host.machineId) {
                 const response = await sendChild(DeploymentChildRpcV1Schema.parse({ v: 1, kind: 'prepare',
                     ...(previewDomain ? { previewDomain } : {}),
