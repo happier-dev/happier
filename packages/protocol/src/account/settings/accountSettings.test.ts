@@ -1985,6 +1985,18 @@ describe('accountSettings', () => {
     expectActionSurfaceEnabled('session.message.send', parsed.actionsSettingsV1, 'agent', true);
     expect(parsed.actionsSettingsV1.actions['session.message.send']?.approvalRequiredSurfaces).toEqual(['cli']);
     expectActionSurfaceEnabled('session.stop', parsed.actionsSettingsV1, 'agent', false);
+    // The migrated value is stamped, so the migration runs once per stored row.
+    expect(parsed.actionsSettingsV1.defaultsMigration).toBe(2);
+  });
+
+  it('keeps an Agent Off chosen after the legacy migration, across parse, write and parse', () => {
+    const chosen = { v: 1, defaultsMigration: 2,
+      actions: { 'session.message.send': { disabledSurfaces: ['agent'] } } };
+    const parsed = accountSettingsParse({ actionsSettingsV1: chosen });
+    expectActionSurfaceEnabled('session.message.send', parsed.actionsSettingsV1, 'agent', false);
+    const reparsed = accountSettingsParse(JSON.parse(JSON.stringify(parsed)));
+    expectActionSurfaceEnabled('session.message.send', reparsed.actionsSettingsV1, 'agent', false);
+    expect(reparsed.actionsSettingsV1.defaultsMigration).toBe(2);
   });
 
   it('projects the typed attention policy while preserving opaque unknown Account settings fields', () => {

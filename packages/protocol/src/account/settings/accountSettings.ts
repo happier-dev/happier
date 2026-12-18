@@ -89,6 +89,7 @@ import {
   tryNormalizeActionsSettingsV1,
   type ActionSettingsOverride,
   type ActionsSettingsV1,
+  ACTIONS_SETTINGS_DEFAULTS_MIGRATION_V1,
 } from '../../actions/actionSettings.js';
 import {
   CodingPromptBehaviorV1Schema,
@@ -215,6 +216,7 @@ function defaultAgentDisabledActionSettings(): ActionSettingsOverride {
 
 export const DEFAULT_ACTIONS_SETTINGS_V1: ActionsSettingsV1 = {
   v: 1,
+  defaultsMigration: ACTIONS_SETTINGS_DEFAULTS_MIGRATION_V1,
   actions: {
     // Agent-surface coordination is enabled by default; destructive or human-decision
     // actions stay opt-in as a product courtesy.
@@ -344,7 +346,12 @@ function hasOnlyEmptyActionSettingsFieldsV1(override: Readonly<Record<string, un
   );
 }
 
+/**
+ * Moves a stored value onto the current Agent defaults once, then stamps it. A stamped value is the
+ * person's (or its producer's) current policy, so a later Agent Off on one of these ids is kept.
+ */
 function migrateLegacyDefaultActionsSettingsV1(settings: ActionsSettingsV1): ActionsSettingsV1 {
+  if (settings.defaultsMigration === ACTIONS_SETTINGS_DEFAULTS_MIGRATION_V1) return settings;
   const actions: Partial<Record<string, ActionSettingsOverride>> = { ...settings.actions };
   let changed = false;
 
@@ -389,7 +396,8 @@ function migrateLegacyDefaultActionsSettingsV1(settings: ActionsSettingsV1): Act
     }
   }
 
-  return changed ? { ...settings, actions: actions as ActionsSettingsV1['actions'] } : settings;
+  return { ...settings, defaultsMigration: ACTIONS_SETTINGS_DEFAULTS_MIGRATION_V1,
+    ...(changed ? { actions: actions as ActionsSettingsV1['actions'] } : {}) };
 }
 const BackendEnabledByTargetKeySchema = lazyDefinition(() => z.catch(z.record(BackendTargetKeyV2InputSchema, z.boolean()), {}));
 const FeatureTogglesSchema = lazyDefinition(() => z._default(z.catch(withAccountSettingBounds(classicZ.record(z.string().check(z.maxLength(256)), z.boolean()), 16 * 1024), {}), {}));

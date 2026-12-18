@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
+import { ACTIONS_SETTINGS_DEFAULTS_MIGRATION_V1 } from '../../actions/actionSettings.js';
+
 import {
   ACCOUNT_SETTING_DEFINITIONS,
   ACCOUNT_SETTING_KEYS,
@@ -43,22 +45,30 @@ describe('AccountSettingMutationV1', () => {
     }).success).toBe(false);
   });
 
-  it('preserves caller-surface policy on an older Actions writer and allows an explicit current reset', () => {
+  it('preserves stored policy and migration on an older Actions writer and allows resets', () => {
     const callerSurfacePolicies = { foreign_session_html: { 'session.message.send': 'off', 'acme.preview/resources/status': 'allowed' } };
-    const initial = { actionsSettingsV1: { v: 1, actions: {}, callerSurfacePolicies } };
+    const agentOff = { disabledSurfaces: ['agent'] };
+    const actions = { 'session.message.send': agentOff };
+    const initial = { actionsSettingsV1: { v: 1, actions, callerSurfacePolicies, defaultsMigration: ACTIONS_SETTINGS_DEFAULTS_MIGRATION_V1 } };
     const updated = applyAccountSettingMutationV1(initial, { operations: [{ op: 'set', key: 'actionsSettingsV1',
-      value: { v: 1, actions: { 'session.stop': { enabled: false } } },
+      value: { v: 1, actions: { ...actions, 'session.stop': { enabled: false } } },
     }] });
     expect(updated.status).toBe('applied');
     if (updated.status !== 'applied') throw new Error('Expected settings update');
-    expect(accountSettingsParse(updated.raw).actionsSettingsV1).toMatchObject({ callerSurfacePolicies,
-      actions: { 'session.stop': { enabled: false } } });
+    expect(accountSettingsParse(updated.raw).actionsSettingsV1).toMatchObject({
+      callerSurfacePolicies,
+      defaultsMigration: ACTIONS_SETTINGS_DEFAULTS_MIGRATION_V1,
+      actions: { ...actions, 'session.stop': { enabled: false } },
+    });
     const cleared = applyAccountSettingMutationV1(updated.raw, { operations: [{ op: 'set', key: 'actionsSettingsV1',
       value: { v: 1, actions: {}, callerSurfacePolicies: {} },
     }] });
     expect(cleared.status).toBe('applied');
     if (cleared.status !== 'applied') throw new Error('Expected explicit reset');
     expect(accountSettingsParse(cleared.raw).actionsSettingsV1).toMatchObject({ callerSurfacePolicies: {} });
+
+    const reset = applyAccountSettingMutationV1(updated.raw, { operations: [{ op: 'reset', key: 'actionsSettingsV1' }] });
+    expect(reset).toEqual({ status: 'applied', raw: {} });
   });
   it('stores an adjustable autonomous exchange check-in without changing delegation depth', () => {
     expect(accountSettingsParse({}).coordinationAutonomousCheckIn).toEqual({ afterTurns: 5 });

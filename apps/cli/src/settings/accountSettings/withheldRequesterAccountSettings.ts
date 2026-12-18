@@ -1,6 +1,6 @@
 import { listActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
 import { memoizeActionSpecValue } from '@happier-dev/protocol/actions/lazyActionSpecValue';
-import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { ACTIONS_SETTINGS_DEFAULTS_MIGRATION_V1, normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { requiresPresentUserExecutionAuthorityForActionInputV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import type { StoredCredentials } from '@/persistence';
@@ -13,8 +13,9 @@ const AGENT_SURFACES = ['agent', 'mcp', 'plugin', 'voice'] as const;
 /**
  * Policy for a requester whose Settings this installation never receives the key to read. Their Off
  * and Ask choices are unknown here, so an Agent keeps only the safe Actions that only read. These are
- * ordinary rows because a Session process receives its policy through the Account settings schema, which drops runtime-only profile overlays. That schema also clears Agent Off from
- * a few old Action ids; Ask stays on those.
+ * ordinary rows because a Session process receives its policy through the Account settings schema, which drops runtime-only profile overlays.
+ * The rows are built on the current defaults, so they carry the migration marker and that schema's
+ * legacy default migration leaves their Agent Off as written.
  */
 const withheldSettings = memoizeActionSpecValue(() => {
   // A safe Action that only reads, and that a present person need not authorize.
@@ -23,7 +24,9 @@ const withheldSettings = memoizeActionSpecValue(() => {
     && !requiresPresentUserExecutionAuthorityForActionInputV1(spec);
   const actions = Object.fromEntries(listActionSpecs().filter(spec => !readsOnly(spec))
     .map(spec => [spec.id, { disabledSurfaces: AGENT_SURFACES, approvalRequiredSurfaces: AGENT_SURFACES }]));
-  return { ...accountSettingsParse({}), actionsSettingsV1: normalizeActionsSettingsV1({ v: 1, actions }) };
+  return { ...accountSettingsParse({}), actionsSettingsV1: normalizeActionsSettingsV1({
+    v: 1, actions, defaultsMigration: ACTIONS_SETTINGS_DEFAULTS_MIGRATION_V1,
+  }) };
 });
 
 export function createWithheldRequesterAccountSettings(credentials: StoredCredentials, settingsVersion: number): AccountSettingsContext {

@@ -228,13 +228,15 @@ export function applyAccountSettingMutationV1(
     }
 
     const definition = ACCOUNT_SETTING_DEFINITIONS[operation.key];
-    // Older Actions writers omit newer optional policy roots. Rebase them through
-    // this same owner; current writers clear explicitly with [] or {}.
+    // Older Actions writers omit newer policy roots and the defaults migration
+    // marker. Keep omitted roots; explicit policy clears and full resets still apply.
     const currentActions = next.actionsSettingsV1;
     let value: unknown = operation.value;
     if (operation.key === 'actionsSettingsV1' && isRecord(value) && isRecord(currentActions)) {
       let retained: Record<string, unknown> = value;
-      for (const key of ['scopedApprovalPreferences', 'callerSurfacePolicies', 'machineApprovalProfiles'] as const) {
+      for (const key of [
+        'scopedApprovalPreferences', 'callerSurfacePolicies', 'machineApprovalProfiles', 'defaultsMigration',
+      ] as const) {
         if (!Object.hasOwn(retained, key) && Object.hasOwn(currentActions, key)) retained = { ...retained, [key]: currentActions[key] };
       }
       value = retained;

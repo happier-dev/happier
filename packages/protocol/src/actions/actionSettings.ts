@@ -203,6 +203,9 @@ function projectKnownActionSettings(
   return next;
 }
 
+/** The legacy default migration (`migrateLegacyDefaultActionsSettingsV1`) this value already reflects. */
+export const ACTIONS_SETTINGS_DEFAULTS_MIGRATION_V1 = 2;
+
 export const ActionsSettingsV1Schema = lazyZodSchema(() => z.pipe(z.looseObject({
     v: z.literal(1),
     // Accept unknown Action ids so older clients can round-trip newer policy rows.
@@ -218,8 +221,11 @@ export const ActionsSettingsV1Schema = lazyZodSchema(() => z.pipe(z.looseObject(
     machineApprovalProfiles: z.catch(z.optional(MachineApprovalProfilesV1Schema), undefined),
     // Root-only: predecessor Action rows are strict and must retain their Off/Require policy.
     callerSurfacePolicies: z.catch(z.optional(CallerSurfacePoliciesV1Schema), undefined),
+    /** Set once the legacy default migration has run; the person's later choices are then kept as written. */
+    defaultsMigration: z.catch(z.optional(z.literal(ACTIONS_SETTINGS_DEFAULTS_MIGRATION_V1)), undefined),
   }), z.transform((value) => ({
     v: 1 as const,
+    ...(value.defaultsMigration ? { defaultsMigration: value.defaultsMigration } : {}),
     actions: projectKnownActionSettings(value.actions ?? {}),
     ...(value.approvalWaivedSurfaces ? { approvalWaivedSurfaces: value.approvalWaivedSurfaces } : {}),
     ...(value.pluginHostCaptureApprovalWaived ? { pluginHostCaptureApprovalWaived: value.pluginHostCaptureApprovalWaived } : {}),
@@ -238,6 +244,8 @@ export type ActionsSettingsV1 = Readonly<{
   scopedApprovalPreferences?: ActionScopedApprovalPreferenceV1[];
   machineApprovalProfiles?: Record<string, string>;
   callerSurfacePolicies?: z.infer<typeof CallerSurfacePoliciesV1Schema>;
+  /** Present once the legacy default migration has run on this value. */
+  defaultsMigration?: typeof ACTIONS_SETTINGS_DEFAULTS_MIGRATION_V1;
 }>;
 
 const EMPTY_ACTIONS_SETTINGS_V1 = Object.freeze({
@@ -260,6 +268,7 @@ function isActionsSettingsV1Document(value: unknown): value is Readonly<{
   pluginHostCaptureApprovalWaived?: unknown;
   scopedApprovalPreferences?: unknown;
   machineApprovalProfiles?: unknown;
+  defaultsMigration?: unknown;
   callerSurfacePolicies?: unknown;
 }> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
@@ -308,7 +317,8 @@ export function tryNormalizeActionsSettingsV1(value: unknown): ActionsSettingsV1
       }
     }
   }
-  return { v: 1, actions, ...(waivers ? { approvalWaivedSurfaces: waivers } : {}),
+  const defaultsMigration = ActionsSettingsV1Schema.parse({ v: 1, defaultsMigration: value.defaultsMigration }).defaultsMigration;
+  return { v: 1, actions, ...(defaultsMigration ? { defaultsMigration } : {}), ...(waivers ? { approvalWaivedSurfaces: waivers } : {}),
     ...(pluginWaivers ? { pluginHostCaptureApprovalWaived: pluginWaivers } : {}),
     ...(callerSurfacePolicies ? { callerSurfacePolicies } : {}),
     ...(machineApprovalProfiles ? { machineApprovalProfiles } : {}),
