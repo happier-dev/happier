@@ -2,6 +2,7 @@ import * as React from 'react';
 import { act, type ReactTestInstance } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 import type { StorageInventoryItemV1, StorageInventoryV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 
 import { invokeTestInstanceHandler, renderScreen } from '@/dev/testkit';
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
@@ -20,7 +21,7 @@ vi.mock('@/text', async () => {
 });
 
 import { AccountStorageBody } from './AccountStorageView';
-import { projectAccountStorageItems, type AccountStorageItemFilter } from './accountStorageModel';
+import { projectAccountStorageItems, type AccountStorageArtifactHeader, type AccountStorageItemFilter } from './accountStorageModel';
 
 const DAY = 86_400_000;
 const INVENTORY: StorageInventoryV1 = {
@@ -34,6 +35,10 @@ const INVENTORY: StorageInventoryV1 = {
   },
 };
 const UNNAMED = '33333333-3333-4333-8333-00000000000a';
+const VIEW_ONLY_HEADER = {
+  id: UNNAMED, title: null, isDecrypted: true,
+  rawHeader: { kind: REVIEW_ARTIFACT_KIND_V1 }, headerVersion: 1, seq: 1, createdAt: 0, updatedAt: 0,
+} satisfies AccountStorageArtifactHeader;
 const PAGE: StorageInventoryItemV1[] = [
   { id: UNNAMED, kind: 'artifacts', storedSizeBytes: 30_000_000, createdAt: Date.now() - DAY,
     location: { kind: 'artifact', artifactId: UNNAMED } },
@@ -42,10 +47,9 @@ const PAGE: StorageInventoryItemV1[] = [
   { id: 'blob-b', kind: 'discussionAttachments', storedSizeBytes: 4_000_000, createdAt: Date.now() - 3 * DAY,
     location: { kind: 'discussion', discussionId: 'd1', messageId: 'm2', attachmentId: 'blob-b' } },
 ];
-// The Artifact's header batch settled without a readable header.
-const ITEMS = projectAccountStorageItems(PAGE, new Map([[UNNAMED, null]]));
 const KIND_HEAD = 'artifacts.browser.storageView.items.kind';
 const ARTIFACT_KIND = 'artifacts.browser.storageView.kinds.itemNames.artifacts';
+const DOCUMENT_KIND = 'artifacts.browser.kindOne.document';
 const UNTITLED = 'artifacts.untitled';
 
 function textOf(node: ReactTestInstance | null): string {
@@ -53,8 +57,9 @@ function textOf(node: ReactTestInstance | null): string {
   return node.children.map((child) => (typeof child === 'string' ? child : textOf(child))).join('|');
 }
 
-async function renderTable(filter: AccountStorageItemFilter) {
-  const items = filter === 'all' ? ITEMS : ITEMS.filter((item) => item.kind === filter);
+async function renderTable(filter: AccountStorageItemFilter, header: AccountStorageArtifactHeader = null) {
+  const projected = projectAccountStorageItems(PAGE, new Map([[UNNAMED, header]]));
+  const items = filter === 'all' ? projected : projected.filter((item) => item.kind === filter);
   const screen = await renderScreen(
     <AppPaneProvider>
       <AccountStorageBody inventory={INVENTORY} status="ready" onRetry={() => {}} items={items}
@@ -71,8 +76,11 @@ async function renderTable(filter: AccountStorageItemFilter) {
 
 describe('Settings › Storage, Biggest items table (VISUAL-PASS-RELAUNCH3 D2)', () => {
   // The UI SYSTEM ORCH ruling of 2026-12-17 17:47 UTC amends the D2 table fallback.
-  it('names an unnamed Artifact Untitled and shows its kind once in the table', async () => {
-    const screen = await renderTable('all');
+  it.each([
+    { source: 'omitted', header: null },
+    { source: 'view-only', header: VIEW_ONLY_HEADER },
+  ])('shows an unnamed Artifact kind in the table with an $source header', async ({ header }) => {
+    const screen = await renderTable('all', header);
     try {
       await vi.waitFor(() => expect(textOf(screen.findHostByTestId(`storage:item:${UNNAMED}`))).toContain(ARTIFACT_KIND));
       expect(screen.getTextContent()).toContain(KIND_HEAD);
@@ -80,6 +88,18 @@ describe('Settings › Storage, Biggest items table (VISUAL-PASS-RELAUNCH3 D2)',
       expect(row).toContain(UNTITLED);
       expect(row.filter((text) => text === ARTIFACT_KIND)).toHaveLength(1);
       expect(row.indexOf(UNTITLED)).toBeLessThan(row.indexOf(ARTIFACT_KIND));
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it('keeps the authored title of a document whose name matches its kind label', async () => {
+    const screen = await renderTable('all', { ...VIEW_ONLY_HEADER, title: DOCUMENT_KIND, rawHeader: {} });
+    try {
+      await vi.waitFor(() => expect(screen.findHostByTestId(`storage:item:${UNNAMED}`)).not.toBeNull());
+      const row = textOf(screen.findHostByTestId(`storage:item:${UNNAMED}`)).split('|');
+      expect(row).toContain(DOCUMENT_KIND);
+      expect(row).not.toContain(UNTITLED);
     } finally {
       await screen.unmount();
     }

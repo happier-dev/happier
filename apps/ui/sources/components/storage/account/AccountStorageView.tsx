@@ -778,12 +778,9 @@ function AccountStorageItems(
   // Kind tells rows apart only where they can differ: All, and Artifacts (a document, a board, a video). A filter to one
   // single-item kind (Old versions, Attachments) would say the same word on every row.
   const kindVaries = props.filter === 'all' || props.filter === 'artifacts';
-  const tableTitle = React.useCallback((item: AccountStorageItem) => {
-    const title = itemTitle(item);
-    return kindVaries && item.artifactHeaderOmitted && itemKindSaid(item, title)
-      ? t('artifacts.untitled')
-      : title;
-  }, [kindVaries]);
+  const tableTitle = React.useCallback((item: AccountStorageItem) =>
+    kindVaries && item.artifactFallbackSettled ? t('artifacts.untitled') : itemTitle(item),
+  [kindVaries]);
   const fields = React.useMemo(
     (): CollectionField<AccountStorageItem>[] => [
       ...(kindVaries ? [{
