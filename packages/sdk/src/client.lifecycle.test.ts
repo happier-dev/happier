@@ -13,7 +13,9 @@ import {
 import { projectSessionSpawnNewActionInputV2, SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 
-import { connect } from './index.js';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+
+import { connect, HappierSessionSpawnError, HappierTransportError } from './index.js';
 
 const servers: Server[] = [];
 const sockets = new Set<Socket>();
@@ -118,6 +120,105 @@ describe('Happier SDK client lifecycle', () => {
       expect(failures).toEqual([]);
     } finally { await client.close(); }
   });
+
+  it.each(['accepted', 'unknown', 'aborted', 'lost response'] as const)(
+    'rejoins exactly one Session after a fluent start with outcome %s using the reported request ID',
+    async firstOutcome => {
+      const pending = firstOutcome === 'accepted' || firstOutcome === 'unknown';
+      const starts = new Map<string, string>();
+      const sentRequestIds: Array<string | undefined> = [];
+      const failures: unknown[] = [];
+      const controller = new AbortController();
+      const executor = createActionExecutor({
+        // The execution Machine's store is the boundary. The real Action
+        // executor derives its creation tag from the SDK's HTTP request ID.
+        sessionSpawnNew: async request => {
+          const existing = starts.get(request.sessionCreationTag);
+          const sessionId = existing ?? `session-${starts.size + 1}`;
+          starts.set(request.sessionCreationTag, sessionId);
+          if (!existing && starts.size === 1 && pending) {
+            return { type: 'pending', outcome: firstOutcome, retryWithSameCreationKey: true };
+          }
+          return SessionSpawnNewResultV1Schema.parse({
+            type: 'success', disposition: existing ? 'rejoined' : 'created', sessionId,
+            executionTarget: request.executionTarget,
+            organizationPlacement: { folderId: null, tagIds: [] },
+            initialInput: { status: 'notRequested' },
+          });
+        },
+      } as ActionExecutorDeps);
+      const server = createServer(async (request, response) => {
+        try {
+          const bytes: Buffer[] = [];
+          for await (const chunk of request) bytes.push(Buffer.from(chunk));
+          const envelope = ExternalActionRequestEnvelopeV1Schema.parse(JSON.parse(Buffer.concat(bytes).toString('utf8')));
+          const actionId = PublicActionIdSchema.parse(decodeURIComponent(request.url?.split('/').at(-1) ?? ''));
+          sentRequestIds.push(envelope.requestId);
+          const execution = await executor.execute(actionId, envelope.input, {
+            surface: 'api', authority: 'present_user', serverId: 'home',
+            externalActionTarget: envelope.target, actionRequestId: envelope.requestId,
+          });
+          if (sentRequestIds.length === 1 && (firstOutcome === 'aborted' || firstOutcome === 'lost response')) {
+            if (firstOutcome === 'aborted') controller.abort();
+            response.destroy();
+            return;
+          }
+          const body = ExternalActionResponseEnvelopeV1Schema.parse({
+            v: 1, actionId, requestId: envelope.requestId, execution,
+          });
+          response.writeHead(200, { 'content-type': 'application/json' });
+          response.end(JSON.stringify(body));
+        } catch (error) {
+          failures.push(error);
+          response.writeHead(500).end();
+        }
+      });
+      servers.push(server);
+      server.on('connection', socket => {
+        sockets.add(socket);
+        socket.once('close', () => sockets.delete(socket));
+      });
+      await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Expected a TCP test endpoint.');
+      const client = connect({ endpoint: `http://127.0.0.1:${address.port}`,
+        token: 'hap_v1_123e4567-e89b-42d3-a456-426614174000_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' });
+      const target = { kind: 'machine', machineId: 'machine-1' } as const;
+      const machineSessions = client.machine(target.machineId).sessions;
+      const input = {
+        agent: buildBackendTargetKeyV2({ kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }),
+        directory: { kind: 'managed' } as const,
+      };
+      const spawn = (requestId?: string, signal?: AbortSignal) => firstOutcome === 'accepted'
+        ? machineSessions.spawn(input, { requestId, signal })
+        : client.sessions.spawn(input, { target, requestId, signal });
+      try {
+        const first = spawn(undefined, firstOutcome === 'aborted' ? controller.signal : undefined);
+        await expect(first).rejects.toBeInstanceOf(pending ? HappierSessionSpawnError : HappierTransportError);
+        if (pending) await expect(first).rejects.toMatchObject({ result: { type: 'pending', outcome: firstOutcome } });
+        const error: unknown = await first.catch((failure: unknown) => failure);
+        if (!(error instanceof HappierSessionSpawnError || error instanceof HappierTransportError)) {
+          throw new Error('Expected a Session start error with its request ID.');
+        }
+        expect(error.requestId).toEqual(expect.any(String));
+        expect(sentRequestIds).toEqual([error.requestId]);
+        expect([...starts.values()]).toEqual(['session-1']);
+
+        const session = await spawn(error.requestId);
+        expect(session).toMatchObject({ id: 'session-1', requestId: error.requestId });
+        expect(sentRequestIds).toEqual([error.requestId, error.requestId]);
+        expect([...starts.values()]).toEqual(['session-1']);
+
+        const newSession = await spawn();
+        expect(newSession.id).toBe('session-2');
+        expect(newSession.requestId).not.toBe(error.requestId);
+        expect([...starts.values()]).toEqual(['session-1', 'session-2']);
+        expect(failures).toEqual([]);
+      } finally {
+        await client.close();
+      }
+    },
+  );
 
   it('releases its HTTP connection when the client is closed after a finite Action', async () => {
     let socketClosed = false;

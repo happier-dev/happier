@@ -625,6 +625,17 @@ for await (const event of stream) {
 }
 ```
 
+### Retry a pending Session creation
+
+In 0.3 development, `sessions.spawn()` returns a Session handle with the
+`requestId` used for creation. A pending creation throws
+`HappierSessionSpawnError` with that ID and `error.result.type === 'pending'`.
+Retry the same input and machine target with `error.requestId` as
+`options.requestId`. Keep any `creationKey` you supplied in the original input.
+If the HTTP reply is lost or the wait is cancelled after dispatch, use the same
+retry when `HappierTransportError` carries the ID. The retry can rejoin the
+original Session if the first attempt created it.
+
 ### Recover when the initial message is not admitted
 
 Fluent `sessions.spawn()` has a deliberate partial-success case. Happier can
@@ -1159,12 +1170,10 @@ The SDK supports `AbortSignal`; `await close()` is idempotent and aborts
 outstanding calls. During shutdown, it gives active transcript and execution-run
 cleanup requests up to one second to settle before destroying its transport. It
 does not replay a mutation or move a failed mutation to another endpoint. For
-mutating Actions, the SDK generates a request ID when you do not supply one, but
-that generated value is not returned to the caller. If you may need to reconcile
-an uncertain mutation outcome, generate and retain the ID in your own code and
-pass it as `options.requestId`. A request ID provides correlation unless the
-Action's own contract also gives it idempotency semantics; the SDK adds no
-receipt store or automatic retry subsystem.
+mutating Actions, the SDK generates a request ID when you do not supply one.
+To retain an ID before calling a mutation, generate it in your own code and
+pass it as `options.requestId`. The Action's contract determines whether the ID
+can also be used for idempotent retry.
 
 `session.followTranscript()` is a finite, demand-driven async iterator. It
 pauses between pages while the consumer is not awaiting another item, and an

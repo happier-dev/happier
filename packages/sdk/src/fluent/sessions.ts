@@ -136,14 +136,20 @@ export type HappierSession<TOptions extends ActionExecutionOptions = ActionExecu
 export class HappierSessionInitialInputError<TOptions extends ActionExecutionOptions = ActionExecutionOptions> extends Error {
   readonly session: HappierSession<TOptions>;
   readonly result: SessionSpawnSuccessWithInitialInputFailure;
+  readonly requestId: string | undefined;
 
-  constructor(session: HappierSession<TOptions>, result: SessionSpawnSuccessWithInitialInputFailure) {
+  constructor(
+    session: HappierSession<TOptions>,
+    result: SessionSpawnSuccessWithInitialInputFailure,
+    requestId?: string,
+  ) {
     super(
       `Session ${JSON.stringify(result.sessionId)} was committed, but its initial message was not admitted: ${result.initialInput.status}.`,
     );
     this.name = 'HappierSessionInitialInputError';
     this.session = session;
     this.result = result;
+    this.requestId = requestId;
   }
 }
 
@@ -155,7 +161,7 @@ export type HappierSessions<TOptions extends ActionExecutionOptions = ActionExec
   spawn: (
     input: HappierSessionSpawnInput,
     options?: TOptions,
-  ) => Promise<HappierSession<TOptions>>;
+  ) => Promise<HappierSession<TOptions> & Readonly<{ requestId: string }>>;
   get: (sessionId: string) => HappierSession<TOptions>;
   followTranscript: (
     sessionId: string,
@@ -172,7 +178,7 @@ type SessionCollectionParams = Readonly<{
   spawn: (
     input: SessionSpawnActionInput,
     options?: ActionExecutionOptions,
-  ) => Promise<PublicActionResultById['session.spawn_new']>;
+  ) => Promise<Readonly<{ result: PublicActionResultById['session.spawn_new']; requestId: string }>>;
   followTranscript: (
     sessionId: string,
     options?: FollowTranscriptOptions,
@@ -292,15 +298,15 @@ export function createSessions<TOptions extends ActionExecutionOptions = ActionE
         );
         identity = resolveAgentIdentity(inventory.items, agent);
       }
-      const result = await params.spawn(await bindPublicActionInput('session.spawn_new', {
+      const { result, requestId } = await params.spawn(await bindPublicActionInput('session.spawn_new', {
         ...actionInput,
         ...(initialMessage === undefined ? {} : { initialInput: { text: initialMessage } }),
         agentTarget: { kind: 'agent', identity },
       }, options?.requestId), options);
-      if (result.type !== 'success') throw new HappierSessionSpawnError(result, options?.requestId);
-      const session = get(result.sessionId);
+      if (result.type !== 'success') throw new HappierSessionSpawnError(result, requestId);
+      const session = Object.freeze({ ...get(result.sessionId), requestId });
       if (initialMessage !== undefined && hasInitialInputFailure(result)) {
-        throw new HappierSessionInitialInputError<TOptions>(session, result);
+        throw new HappierSessionInitialInputError<TOptions>(session, result, requestId);
       }
       return session;
     },

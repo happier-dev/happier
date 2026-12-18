@@ -60,7 +60,7 @@ const undiciRequest = vi.hoisted(() => vi.fn(async (
 const undiciAgent = vi.hoisted(() => {
   const destroy = vi.fn(async () => undefined);
   const instances: Array<Readonly<{ destroy: typeof destroy }>> = [];
-  const Agent = vi.fn(() => {
+  const Agent = vi.fn(function Agent() {
     const dispatcher = { destroy };
     instances.push(dispatcher);
     return dispatcher;
@@ -68,7 +68,9 @@ const undiciAgent = vi.hoisted(() => {
   return { Agent, destroy, instances };
 });
 
-vi.mock('undici', () => ({ request: undiciRequest, Agent: undiciAgent.Agent }));
+vi.mock('undici', () => ({
+  default: { request: undiciRequest, Agent: undiciAgent.Agent },
+}));
 
 // These cases replace HTTP itself with finite responses at non-routable fixture
 // origins. Replace only the sibling Socket.IO network boundary; the shared

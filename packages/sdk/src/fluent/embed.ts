@@ -4,7 +4,7 @@ import type { EmbedConfigV1, EmbedCredentialV1 } from '@happier-dev/protocol/emb
 import type { HappierApiTokens } from '../connect.js';
 import { HappierTransportError } from '../errors.js';
 import type { ActionExecutionOptions } from '../types.js';
-import type { HappierMachineSessions, HappierSession, HappierSessionListInput, HappierSessions } from './sessions.js';
+import type { HappierMachineSessions, HappierSessionListInput, HappierSessions } from './sessions.js';
 import type { PublicActionResultById } from '../actions/generated.js';
 
 const utf8Encoder = new TextEncoder();
@@ -30,7 +30,7 @@ export type HappierEmbedCreateCredentialInput = Readonly<{
 export type HappierEmbedCredential = Readonly<EmbedCredentialV1 & { tokenId: string }>;
 export type HappierEmbed = Readonly<{
   get: (options?: HappierEmbedOptions) => Promise<EmbedConfigV1>;
-  createSession: (input?: HappierEmbedCreateSessionInput, options?: HappierEmbedActionOptions) => Promise<HappierSession<HappierEmbedActionOptions>>;
+  createSession: (input?: HappierEmbedCreateSessionInput, options?: HappierEmbedActionOptions) => ReturnType<HappierMachineSessions['spawn']>;
   listSessions: (input?: HappierEmbedListSessionsInput, options?: ActionExecutionOptions) => Promise<PublicActionResultById['session.list']>;
   createCredential: (input: HappierEmbedCreateCredentialInput, options?: HappierEmbedOptions) => Promise<HappierEmbedCredential>;
 }>;

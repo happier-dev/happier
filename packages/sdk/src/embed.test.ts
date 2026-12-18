@@ -5,16 +5,18 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 // HTTP is the system boundary; SDK grant composition, identity binding and
 // result admission stay real beneath this adapter.
 vi.mock('undici', () => ({
-  Agent: class { async destroy() {} },
-  request: async (url: URL, options: RequestInit) => {
-    // These transport fixtures model a predecessor Home. Current and rotated
-    // Home responses run through the loopback HTTP suite in privacy.test.ts.
-    const response = new URL(String(url)).pathname === '/v1/account/encryption/currentness'
-      ? new Response(null, { status: 404 }) : await fetch(url, options);
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    return { statusCode: response.status, headers: {}, body: {
-      destroy() {}, async *[Symbol.asyncIterator]() { yield bytes; },
-    } };
+  default: {
+    Agent: class { async destroy() {} },
+    request: async (url: URL, options: RequestInit) => {
+      // These transport fixtures model a predecessor Home. Current and rotated
+      // Home responses run through the loopback HTTP suite in privacy.test.ts.
+      const response = new URL(String(url)).pathname === '/v1/account/encryption/currentness'
+        ? new Response(null, { status: 404 }) : await fetch(url, options);
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      return { statusCode: response.status, headers: {}, body: {
+        destroy() {}, async *[Symbol.asyncIterator]() { yield bytes; },
+      } };
+    },
   },
 }));
 
@@ -235,8 +237,10 @@ describe('SDK embed helpers', () => {
     const client = connect({ endpoint: 'https://happier.example', token: TOKEN });
     try {
       const input = { title: 'Lead', initialMessage: 'Analyse this lead', permissionMode: 'bypassPermissions' as const };
-      expect((await client.embed.createSession(input, { requestId: 'lead-creation' })).id).toBe('session-1');
-      expect((await client.embed.createSession(input, { requestId: 'lead-creation' })).id).toBe('session-1');
+      const started = await client.embed.createSession(input, { requestId: 'lead-creation' });
+      const rejoined = await client.embed.createSession(input, { requestId: started.requestId });
+      expect(started.requestId).toBe('lead-creation');
+      expect(rejoined).toMatchObject({ id: started.id, requestId: started.requestId });
       expect(spawns[0]).toEqual({ v: 1, requestId: 'lead-creation', target: { kind: 'machine', machineId: 'machine-1' },
         input: { directory: { kind: 'managed' },
           organizationPlacement: { sectionId: 'leads', tagIds: ['inbound', 'hot'] }, permissionMode: 'default', connectedServices,
@@ -246,7 +250,8 @@ describe('SDK embed helpers', () => {
       expect(spawns[1]).toEqual(spawns[0]);
       refuseInitialInput = true;
       await expect(client.embed.createSession(input, { requestId: 'another-lead' })).rejects.toMatchObject({
-        name: 'HappierSessionInitialInputError', session: { id: 'session-1' },
+        name: 'HappierSessionInitialInputError', requestId: 'another-lead',
+        session: { id: 'session-1', requestId: 'another-lead' },
         result: { initialInput: { status: 'rejected', code: 'session_input_archived' } } });
     } finally { await client.close(); }
   });

@@ -300,10 +300,15 @@ explicitly, for example with `error.session.send(...)`. The basic example
 instead stops `error.session` before rethrowing because it cannot continue a
 demonstration Session after a rejected initial message.
 
-If Session creation itself does not commit a Session, `sessions.spawn()`
-rejects with `HappierSessionSpawnError`. Its `result` preserves the canonical
-creation outcome, including a typed code and retryability when supplied; there
-is no Session handle to stop or clean up in that case.
+A successful `sessions.spawn()` returns the Session handle with the
+`requestId` used for creation. A creation that reports a pending or failed
+outcome throws `HappierSessionSpawnError` with that same ID and the canonical
+`result`. An interrupted HTTP request can also carry it on
+`HappierTransportError`. To recover an uncertain start, retry with the same
+input and `{ requestId: error.requestId }` when the error provides one. The
+retry uses the existing creation identity to rejoin the Session if the
+first attempt committed it. Keep the same machine target and any `creationKey`
+you supplied in the original input.
 
 `actions.execute(actionId, input, options)` is the raw Action call. Each
 namespaced Action method offers the same call with typed input and output. Use
@@ -441,11 +446,9 @@ compound credential before any tmux or child continuation rather than
 downgrading it to the embedded bearer.
 
 For a mutating Action, the SDK generates a request ID when the caller does not
-supply one, but that generated value is not returned. If you may need to
-reconcile an uncertain mutation outcome, generate and retain the ID in your own
-code and pass it as `options.requestId`. Request IDs are correlation unless the
-Action's own contract gives them idempotency semantics; the SDK provides no
-receipt store or automatic retry subsystem.
+supply one. To retain an ID before calling a mutation, generate it in your own
+code and pass it as `options.requestId`. The Action's contract determines whether
+the ID can also be used for idempotent retry.
 
 For `workflow.trigger.run_now` in 0.3 development, the SDK projects the input's
 `idempotencyKey` into the signed request envelope, including for encrypted

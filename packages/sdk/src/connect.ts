@@ -234,6 +234,13 @@ function requireExternalActionRequestId(value: string): string {
   return parsed.data;
 }
 
+function resolveActionRequestId(requestId: string | undefined, generate: true): string;
+function resolveActionRequestId(requestId: string | undefined, generate: boolean): string | undefined;
+function resolveActionRequestId(requestId: string | undefined, generate: boolean): string | undefined {
+  if (requestId !== undefined) return requireExternalActionRequestId(requestId);
+  return generate ? globalThis.crypto.randomUUID() : undefined;
+}
+
 function normalizeEndpoint(endpoint: string | URL): URL {
   const parsed = endpoint instanceof URL ? new URL(endpoint.href) : new URL(endpoint);
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
@@ -887,6 +894,7 @@ function createClient(
     options: ActionExecutionOptions = {},
     allowAfterClose = false,
     preserveDeferredApproval = true,
+    resolvedRequestId?: string,
   ): Promise<PublicActionExecutionResult<K>> => {
     if (lifecycle.isClosed() && !allowAfterClose) throw new HappierClientClosedError(options.requestId);
     options.signal?.throwIfAborted();
@@ -913,9 +921,10 @@ function createClient(
       ? (await loadExternalActionApi()).projectExternalActionRunNowIdempotencyKeyV1(actionId, requestInput)
       : undefined;
     const requiresSessionListQueryProof = sessionListInput?.query !== undefined;
-    const requestId = options.requestId === undefined
-      ? (credential.encryption || MUTATING_PUBLIC_ACTION_IDS.has(actionId) ? globalThis.crypto.randomUUID() : undefined)
-      : requireExternalActionRequestId(options.requestId);
+    const requestId = resolvedRequestId ?? resolveActionRequestId(
+      options.requestId,
+      credential.encryption !== undefined || MUTATING_PUBLIC_ACTION_IDS.has(actionId),
+    );
     const requiresReplySupport = requestInput !== null && typeof requestInput === 'object'
       && 'reply' in requestInput && requestInput.reply !== undefined && requestInput.reply !== 'none';
     const requiresStructuredInputSupport = requestInput !== null && typeof requestInput === 'object'
@@ -1192,6 +1201,10 @@ function createClient(
         if (cachedMachineTargetKey && credential.encryption && shouldInvalidateMachineMaterial(error)) {
           credential.encryption.invalidateMachineMaterial(cachedMachineTargetKey);
         }
+        if (actionId === 'session.spawn_new' && resolvedRequestId !== undefined
+          && options.signal?.aborted && error === options.signal.reason) {
+          throw new HappierTransportError('Waiting for Session creation was cancelled.', { requestId, cause: error });
+        }
         throw error;
       }
       const openedExecution = protectedInvocation
@@ -1334,6 +1347,14 @@ function createClient(
     return await executeRequest(actionId, input, options, false, false) as PublicActionResultById[K];
   };
   const execute: ActionExecute = executeCompletedRequest;
+  const spawnSession = async (
+    input: PublicActionInputById['session.spawn_new'],
+    options: ActionExecutionOptions = {},
+  ): Promise<Readonly<{ result: PublicActionResultById['session.spawn_new']; requestId: string }>> => {
+    const requestId = resolveActionRequestId(options.requestId, true);
+    const result = await executeRequest('session.spawn_new', input, options, false, false, requestId);
+    return { result: result as PublicActionResultById['session.spawn_new'], requestId };
+  };
   const createExecutionRuns = <TOptions extends ActionExecutionOptions>(params: Readonly<{
     execute: ActionExecute;
     cancel: (
@@ -1486,7 +1507,9 @@ function createClient(
       followTranscript: createFollowTranscript(machineExecute, () => defaultTarget),
       live: createLiveSession(machineExecute, () => defaultTarget),
       requireSessionId,
-      spawn: (input, options) => machineExecute('session.spawn_new', input, options),
+      spawn: async (input, options) => spawnSession(
+        input, await bindMachineActionExecutionOptions(options, defaultTarget, getBareTarget),
+      ),
     });
     const runs = createExecutionRuns<HappierMachineActionExecutionOptions>({
       execute: machineExecute,
@@ -1513,7 +1536,7 @@ function createClient(
   const sessions = createSessions({
     execute,
     sessionTarget,
-    spawn: (input, options) => execute('session.spawn_new', input, options),
+    spawn: spawnSession,
     followTranscript,
     live: createLiveSession(execute, sessionTarget),
     requireSessionId,

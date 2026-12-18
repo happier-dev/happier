@@ -50,9 +50,12 @@ describe('W69 SDK cold ActionSpec overlap cost contract', () => {
         throw new Error(`unexpected execute: ${actionId}`);
       }) as never,
       spawn: async () => ({
-        type: 'success',
-        sessionId: 'sess-1',
-        initialInput: { status: 'accepted' },
+        requestId: 'spawn-1',
+        result: {
+          type: 'success',
+          sessionId: 'sess-1',
+          initialInput: { status: 'accepted' },
+        },
       }) as never,
       followTranscript: (() => { throw new Error('unused'); }) as never,
       requireSessionId: (id) => id,
