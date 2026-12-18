@@ -3,7 +3,7 @@ import React from 'react';
 import { join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 
-import { parseSavedSecretCatalogReferenceV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
+import { parseSavedSecretCatalogReferenceV1, SavedSecretResourceOwedEnvelopeCensusResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { CLAUDE_SESSION_RETENTION_SETTING_ID } from '@happier-dev/protocol/agents/claude/session-retention';
 import { completeArtifactAccessMutationPreparationV1 } from '@happier-dev/protocol/artifacts/artifactRecipientKeyPreparationV1';
 import { parseRecoveryKey, formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
@@ -15,6 +15,7 @@ import { QualifiedConnectedAccountCredentialMutationSuccessV4Schema } from '@hap
 import { AccountPqEnrollmentMutationResponseV1Schema, enrollAccountFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { ACCOUNT_SCOPED_BLOB_V2_PREFIX, readAccountScopedCiphertextKindByte } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
+import { ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { deriveHomeQrRendezvousVerifierV2, verifyHomeQrRequesterProofV2 } from '@happier-dev/protocol/crypto/qrProvisioningV2';
 import { normalizePluginAccountCollectionContractsV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import {
@@ -67,6 +68,7 @@ import { flushSessionDraft, getSessionDraftSnapshot, materializeExactSessionDraf
 import { fetchAndApplySessionOrganizationSnapshot } from '@/sync/ops/sessionOrganization/fetchSessionOrganizationSnapshot';
 import { upsertSessionFolder } from '@/sync/ops/sessionOrganization/upsertSessionFolder';
 import { createSavedSecretResource, setSavedSecretResourceGrants, updateSavedSecretResource } from '@/sync/ops/settings/savedSecretResourceOperations';
+import { repairTeamResourceEnvelopes } from '@/sync/ops/teams/resourceEnvelopeRepairs';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { resolveSavedSecretReference } from '@/sync/store/settings/savedSecretCatalogSnapshot';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
@@ -894,6 +896,53 @@ it.each(['private update', 'shared conversion'] as const)('reopens a current Sav
         await mounted.dispose();
         setRuntimeFetch(requestRealHome);
     }
+});
+
+it('reopens a shared Saved Secret after the custodian sweep repairs a rotated recipient', async () => {
+    const owner = await newAccount();
+    const viewer = await newAccount();
+    await makeShareEligibleForTest(owner.accountId, viewer.accountId);
+    await withMountedAccount(owner.credentials, async () => {
+        const scope = { accountId: owner.accountId, serverId: homeId };
+        const value = 'disposable shared repair value';
+        const created = await createSavedSecretResource({ scope, name: 'Repair fixture', kind: 'token',
+            value, accountGrants: [viewer.accountId], teamGrants: [], groupGrants: [] });
+        if (!created.ok) throw new Error(created.reason);
+        const ref = parseSavedSecretCatalogReferenceV1(created.resourceRef);
+        if (ref?.kind !== 'shared_resource') throw new Error('Expected resource reference');
+        const material = await withProfileAccount(scope, undefined, context =>
+            readSavedSecretCatalogInContext(context, undefined, { resourceId: ref.id }));
+        if (!material.ok) throw new Error('Expected owner material');
+        const ownerRow = material.resources.find(resource => 'resourceId' in resource && resource.resourceId === ref.id);
+        const ownerEnvelope = ownerRow && 'recipientEnvelope' in ownerRow ? ownerRow.recipientEnvelope : null;
+        expect(readEncryptedDataKeyEnvelopeV1Base64Tag(ownerEnvelope?.encryptedDataKey ?? '')).toBe(ENCRYPTED_DATA_KEY_OTHER_TAG);
+
+        const open = (credentials: AuthCredentials) => readSavedSecretReferenceInContext({
+            accountId: viewer.accountId, serverId: homeId, credentials, request: requestFor(credentials), assertCurrent: () => {},
+        }, created.resourceRef);
+        expect(await open(viewer.credentials)).toMatchObject({ ok: true, value, revision: created.revision });
+        const rotatedViewer = await rotate(viewer);
+        expect(await open(rotatedViewer)).toMatchObject({ ok: false });
+        const ownerRequest = requestFor(owner.credentials);
+        const readOwed = async () => {
+            const response = await ownerRequest('/v1/account/saved-secrets/resources/envelope-census/owed', { method: 'GET' });
+            expect(response.status).toBe(200);
+            return SavedSecretResourceOwedEnvelopeCensusResponseV1Schema.parse(await response.json());
+        };
+        expect(await readOwed()).toMatchObject({ resources: [{ resourceId: ref.id, revision: created.revision,
+            recipients: [{ account: { accountId: viewer.accountId } }] }] });
+
+        const encryption = getSyncSingleton().encryption;
+        if (!encryption) throw new Error('Expected mounted custodian encryption');
+        await repairTeamResourceEnvelopes({
+            scope, credentials: owner.credentials, encryption, isCurrent: () => true, artifactDataKeys: new Map(),
+            candidates: { savedSecrets: true, tasks: false, artifacts: false, machinePresets: false },
+        });
+
+        expect(await open(rotatedViewer), 'rotated recipient opens repaired envelope')
+            .toMatchObject({ ok: true, value, revision: created.revision });
+        expect(await readOwed()).toEqual({ resources: [] });
+    });
 });
 
 it('reopens retained Session owner metadata and display after Account rotation', async () => {
