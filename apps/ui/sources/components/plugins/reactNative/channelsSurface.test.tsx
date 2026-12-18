@@ -3290,6 +3290,7 @@ describe('Channels settings surface (real source, mounted)', () => {
   });
 
   it.each([false, true])('prepares a submitted provider and presents its known failure (%s)', async (fails) => {
+    const refusalReason = 'Reconnect the integration account before continuing.';
     const targetedContributions = channelsProviderTargetedContributions();
     const betaSetupOperation = targetedContributions.points[0]!
       .protocols[0]!
@@ -3329,7 +3330,7 @@ describe('Channels settings surface (real source, mounted)', () => {
       executeAction: async (actionId, payload) => {
         expect(actionId).toBe('connection/prepare-v1');
         preparedPayload = payload;
-        if (fails) return createPluginSurfaceHostApiError('unavailable', ['integration_account_needs_reauth'], 'Reconnect the integration account before continuing.');
+        if (fails) return createPluginSurfaceHostApiError('unavailable', ['integration_account_needs_reauth'], refusalReason);
         return { kind: 'ready' };
       },
     });
@@ -3369,7 +3370,9 @@ describe('Channels settings surface (real source, mounted)', () => {
     expect(preparedPayload).not.toHaveProperty('providerSetupAction');
     if (fails) {
       const feedback = findByTestId(renderer!, 'channels-provider-setup-preparation-unavailable');
-      expect(feedback.some(instance => instance.props.description === 'Reconnect the integration account before continuing.')).toBe(true);
+      expect(feedback.some(instance =>
+        instance.findAll(child => child.children.includes(refusalReason)).length > 0,
+      )).toBe(true);
     }
   });
 
