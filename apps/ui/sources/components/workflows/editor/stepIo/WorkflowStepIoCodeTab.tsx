@@ -4,6 +4,7 @@ import { StyleSheet } from 'react-native-unistyles';
 
 import {
     findWorkflowBlock,
+    setWorkflowStepTimeout,
     updateWorkflowBlock,
 } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { extractCodeModeToolReferences } from '@happier-dev/protocol/workflows/extractCodeModeToolReferences';
@@ -158,15 +159,16 @@ function CodeTabBody(
                     <WorkflowFieldPair label={t('workflows.editor.timeoutTitle')} trackKey="code-timeout" labelAlign="control">
                         <WorkflowNumberField
                             presentation="track"
+                            format="duration"
                             label={t('workflows.editor.timeoutTitle')}
                             value={block.timeoutMs}
                             editable={editable}
-                            onChange={(timeoutMs) => writeCode(
-                                ({ timeoutMs: _previous, ...current }) => timeoutMs === undefined ? current : { ...current, timeoutMs },
+                            onChange={(timeoutMs) => onChange(
+                                setWorkflowStepTimeout(draftStore.get(), block.id, timeoutMs),
                                 t('workflows.editor.timeoutTitle'),
+                                true,
                             )}
                             placeholder={t('workflows.run.stepIo.codeDefaultLimit')}
-                            {...(block.timeoutMs === undefined ? {} : { suffix: t('workflows.editor.timeoutUnit') })}
                             accessibilityHint={t('workflows.run.stepIo.codeLimitExplain')}
                             testID={`${testIDPrefix}-code-timeout`}
                         />

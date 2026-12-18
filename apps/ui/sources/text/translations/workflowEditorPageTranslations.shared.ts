@@ -215,7 +215,7 @@ export const en = {
         conversationContinue: 'Continue',
         continueFrom: 'Continues',
         advancedTitle: 'Advanced',
-        deadline: ({ ms }: { ms: number }) => `Waits ${ms} ms for its result`,
+        deadline: ({ duration }: { duration: string }) => `Waits ${duration} for its result`,
         workflowDefault: ({ value }: { value: string }) => `Workflow default · ${value}`,
         aSession: 'A session…',
         continues: ({ session }: { session: string }) => `Continues ${session}`,

@@ -3090,11 +3090,21 @@ describe('workflow editor body', () => {
         await screen.pressByTestIdAsync('workflow-editor-step-analyze-customize');
         // The step options popover, over the same draft owner; the deadline is under Advanced.
         const options = screen;
-        await act(async () => { options.changeTextByTestId('workflow-editor-inspector-timeout', '5000'); });
+        const timeLimit = 'workflow-editor-inspector-timeout';
+        expect(options.findHostByTestId(timeLimit)?.props.placeholder).toBe('workflows.editor.noDeadline');
+        await act(async () => { options.changeTextByTestId(timeLimit, '5 s'); });
         expect((draft.blocks[0] as { timeoutMs?: number }).timeoutMs).toBe(5000);
         expect(harness.validateWorkflowEditorDraft(draft).normalizedDefinition?.blocks[0]).toMatchObject({ timeoutMs: 5000 });
-        await act(async () => { options.changeTextByTestId('workflow-editor-inspector-timeout', ''); });
+        await act(async () => { options.changeTextByTestId(timeLimit, '1.5 min'); });
+        expect(harness.validateWorkflowEditorDraft(draft).normalizedDefinition?.blocks[0]).toMatchObject({ timeoutMs: 90_000 });
+        await act(async () => { options.changeTextByTestId(timeLimit, '0.5 ms'); });
+        const invalidLimit = harness.validateWorkflowEditorDraft(draft);
+        expect(invalidLimit.valid).toBe(false);
+        expect(invalidLimit.issues).toEqual(expect.arrayContaining([expect.objectContaining({ path: '/blocks/0/timeoutMs' })]));
+        expect(options.findByTestId(`${timeLimit}.error`)).not.toBeNull();
+        await act(async () => { options.changeTextByTestId(timeLimit, ''); });
         expect(draft.blocks[0]).not.toHaveProperty('timeoutMs');
+        expect(options.findHostByTestId(timeLimit)?.props.value).toBe('');
     });
 
     /**

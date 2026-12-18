@@ -35,16 +35,16 @@ export function WorkflowStepTimeoutField(props: Readonly<{
     testIDPrefix: string;
 }>): React.ReactElement {
     // One row on the options' label track: the field on the control column at the shared field width (the same row as
-    // Workspace beside it), its placeholder the one "No deadline", the unit after a set number; what it means is the
+    // Workspace beside it), its placeholder the one "No deadline". What it means is the
     // field's hint, not a paragraph in the row (WF-ACCEPT-1118B item 1, WF-ACCEPT-1119 item 1).
     return renderWorkflowCardFieldRow('timeout', t('workflows.editor.timeoutTitle'), (
         <WorkflowNumberField
             presentation="track"
+            format="duration"
             label={t('workflows.editor.timeoutTitle')}
             value={props.timeoutMs}
             onChange={props.onChange}
             placeholder={t('workflows.editor.noDeadline')}
-            {...(props.timeoutMs === undefined ? {} : { suffix: t('workflows.editor.timeoutUnit') })}
             accessibilityHint={t('workflows.editor.timeoutExplain')}
             testID={`${props.testIDPrefix}-timeout`}
         />

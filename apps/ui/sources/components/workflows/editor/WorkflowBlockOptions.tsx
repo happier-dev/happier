@@ -61,6 +61,7 @@ import { WorkflowGroupOptions } from './WorkflowGroupEditor';
 import type { WorkflowInspectorProps } from './WorkflowInspector';
 import { formatWorkflowGroupSentence, formatWorkflowLoopSentence } from '../presentation/workflowContainerSentences';
 import { WorkflowLoopOptions } from './WorkflowLoopEditor';
+import { formatWorkflowTimeLimit } from './WorkflowNumberField';
 import { formatWorkflowResultSummary, formatWorkflowStepReplySummary, WorkflowFieldPair, WorkflowKindCardLabelTrack } from './WorkflowStepDataEditor';
 import {
     WORKFLOW_SESSION_FIELD_IDS_BESIDE_ENGINE,
@@ -630,7 +631,7 @@ function AdvancedGroup(props: WorkflowInspectorProps & Readonly<{ block: Workflo
             title={t('workflows.page.inspector.advancedTitle')}
             summary={block.timeoutMs === undefined || !Number.isFinite(block.timeoutMs)
                 ? t('workflows.editor.noDeadline')
-                : t('workflows.page.inspector.deadline', { ms: block.timeoutMs })}
+                : t('workflows.page.inspector.deadline', { duration: formatWorkflowTimeLimit(block.timeoutMs) })}
             attention={issues.some((issue) => issue.path.endsWith('/timeoutMs'))
                 || (block.timeoutMs !== undefined && !Number.isFinite(block.timeoutMs))}
             valueSet={block.timeoutMs !== undefined}
@@ -676,7 +677,7 @@ function StepMainPage(props: WorkflowInspectorProps & Readonly<{
             <SectionContentRow><WorkflowConditionEditor editable={false} label={t('workflows.condition.onlyWhen')}
                 condition={step.onlyWhen} draft={draft} consumerBlockId={step.id} onChange={() => {}} testIDPrefix={`${testIDPrefix}-condition`} /></SectionContentRow>
             <Item title={t('workflows.editor.timeoutTitle')} subtitle={step.timeoutMs === undefined ? t('workflows.editor.noDeadline')
-                : t('workflows.page.inspector.deadline', { ms: step.timeoutMs })} mode="info" />
+                : t('workflows.page.inspector.deadline', { duration: formatWorkflowTimeLimit(step.timeoutMs) })} mode="info" />
         </ItemGroup>
         <ItemGroup title={t('workflows.page.sections.agentTitle')}>
             <SessionAuthoringControls presentation="fields" disabled fields={WORKFLOW_SESSION_AUTHORING_SELECTION_FIELD_IDS}

@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 
+import { formatPolicyDurationInput, parsePolicyDuration } from '@/components/machines/policy/policyDuration';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Text, TextInput } from '@/components/ui/text/Text';
 import { t } from '@/text';
@@ -8,8 +9,7 @@ import { t } from '@/text';
 import { workflowEditorStyles } from './workflowEditorStyles';
 
 /**
- * One authored whole-number field for the workflow editor: maximum concurrent
- * branches/items, maximum rounds and a step's result-wait timeout.
+ * One authored numeric field for Workflow counts, score bounds and time limits.
  *
  * It keeps the exact text being typed and hands the draft the number that text
  * means. Text that is not a numeral becomes the unresolved number (`NaN`) the
@@ -38,6 +38,17 @@ export function isAuthoredPositiveInteger(value: number): boolean {
     return Number.isSafeInteger(value) && value > 0;
 }
 
+function parseAuthoredDuration(text: string): number | undefined {
+    if (text.trim().length === 0) return undefined;
+    return parsePolicyDuration(text, { unit: 'ms', minimum: 1 }) ?? Number.NaN;
+}
+
+export function formatWorkflowTimeLimit(value: number | undefined): string {
+    return value !== undefined && isAuthoredPositiveInteger(value)
+        ? formatPolicyDurationInput(value)
+        : formatAuthoredNumber(value);
+}
+
 export function WorkflowNumberField(props: Readonly<{
     label: string;
     value: number | undefined;
@@ -45,8 +56,8 @@ export function WorkflowNumberField(props: Readonly<{
     editable?: boolean;
     /** A required field has no "omitted" reading: clearing it leaves an unresolved number. */
     required?: boolean;
-    /** Score bounds accept signed decimals. Their relation is validated by the decision schema. */
-    format?: 'finite';
+    /** Score bounds accept signed decimals. Time limits accept durations stored as exact milliseconds. */
+    format?: 'finite' | 'duration';
     /** Shown in the empty optional field, naming what omission means. */
     placeholder?: string;
     /** Words after the field when the label reads as a sentence around it ("Stop after [4] rounds"). */
@@ -64,13 +75,15 @@ export function WorkflowNumberField(props: Readonly<{
     testID: string;
 }>): React.ReactElement {
     const { editable = true, onChange, required, value } = props;
+    const duration = props.format === 'duration';
+    const formatValue = duration ? formatWorkflowTimeLimit : formatAuthoredNumber;
     // What the draft holds for a given text: a required field has no omitted
     // reading, so its empty text is the unresolved number.
     const valueMeant = React.useCallback((candidate: string): number | undefined => {
-        const parsed = parseAuthoredNumber(candidate);
+        const parsed = duration ? parseAuthoredDuration(candidate) : parseAuthoredNumber(candidate);
         return parsed === undefined && required === true ? Number.NaN : parsed;
-    }, [required]);
-    const [text, setText] = React.useState(() => formatAuthoredNumber(value));
+    }, [duration, required]);
+    const [text, setText] = React.useState(() => formatValue(value));
     // The draft is the source of truth; the typed text is kept only while it
     // still means the draft's value, so an external change (undo, reopen)
     // replaces it and an in-progress edit is never overwritten mid-keystroke.
@@ -78,12 +91,13 @@ export function WorkflowNumberField(props: Readonly<{
     textRef.current = text;
     React.useEffect(() => {
         if (Object.is(valueMeant(textRef.current), value)) return;
-        setText(formatAuthoredNumber(value));
-    }, [value, valueMeant]);
+        setText(formatValue(value));
+    }, [formatValue, value, valueMeant]);
 
     const finite = props.format === 'finite';
     const invalid = !finite && value !== undefined && !isAuthoredPositiveInteger(value);
-    const invalidMessage = t('workflows.editor.wholeNumberRequired');
+    const invalidMessage = t(duration ? 'workflows.editor.durationRequired' : 'workflows.editor.wholeNumberRequired');
+    const keyboardType = finite || duration ? 'default' : 'number-pad';
     const track = props.presentation === 'track';
     const hint = invalid ? invalidMessage : props.accessibilityHint;
     const changeText = (next: string) => {
@@ -97,7 +111,7 @@ export function WorkflowNumberField(props: Readonly<{
             value={text}
             onChangeText={changeText}
             editable={editable}
-            keyboardType={finite ? 'default' : 'number-pad'}
+            keyboardType={keyboardType}
             accessibilityLabel={props.accessibilityLabel ?? props.label}
             {...(props.accessibilityHint === undefined ? {} : { accessibilityHint: props.accessibilityHint })}
             {...(props.placeholder === undefined ? {} : { placeholder: props.placeholder })}
@@ -115,7 +129,7 @@ export function WorkflowNumberField(props: Readonly<{
                     style={[workflowEditorStyles.inlineValue, workflowEditorStyles.numberValue]}
                     value={text}
                     editable={editable}
-                    keyboardType={finite ? 'default' : 'number-pad'}
+                    keyboardType={keyboardType}
                     accessibilityLabel={props.accessibilityLabel ?? props.label}
                     // The repair reaches assistive technology on the field itself,
                     // not only as nearby text.

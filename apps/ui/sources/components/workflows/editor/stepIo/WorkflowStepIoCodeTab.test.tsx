@@ -32,10 +32,11 @@ async function renderTab(code: string, options: Readonly<{
             ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
         }],
     });
-    const onChange = vi.fn();
+    const draftStore = createWorkflowEditorReadable(draft);
+    const onChange = vi.fn(draftStore.set);
     const screen = await renderScreen(
         <WorkflowStepIoCodeTab
-            draftStore={createWorkflowEditorReadable(draft)}
+            draftStore={draftStore}
             blockId="fetch"
             onChange={onChange}
             editable={options.editable !== false}
@@ -61,22 +62,27 @@ describe('WorkflowStepIoCodeTab', () => {
         expect(sandbox.screen.getTextContent().toLowerCase()).not.toContain('free');
     });
 
-    it('writes each edit to the step at once, and clearing the limit removes it', async () => {
+    it('writes edits and exact time limits at once, then returns to the default when cleared', async () => {
         const { screen, onChange } = await renderTab('return 1;', { timeoutMs: 5_000 });
         const editor = screen.root.findByType('MockCodeEditor' as never);
         expect(editor.props).toMatchObject({ value: 'return 1;', language: 'javascript', changeDebounceMs: 0 });
+        expect(screen.findHostByTestId('io-code-timeout')?.props.value).toBe('5 s');
 
         React.act(() => { editor.props.onChange('return 2;'); });
         expect(onChange.mock.lastCall?.[0].blocks[0]).toMatchObject({ code: 'return 2;', timeoutMs: 5_000 });
 
+        await React.act(async () => { screen.changeTextByTestId('io-code-timeout', '1.501 s'); });
+        expect(onChange.mock.lastCall?.[0].blocks[0]).toMatchObject({ code: 'return 2;', timeoutMs: 1501 });
+
         await React.act(async () => { screen.changeTextByTestId('io-code-timeout', ''); });
         expect(onChange.mock.lastCall?.[0].blocks[0]).not.toHaveProperty('timeoutMs');
+        expect(screen.findHostByTestId('io-code-timeout')?.props).toMatchObject({ value: '', placeholder: '30 seconds' });
     });
 
     it('exposes the time limit as read-only when inspecting a Code step', async () => {
-        const { screen } = await renderTab('return 1;', { timeoutMs: 5_000, editable: false });
+        const { screen } = await renderTab('return 1;', { timeoutMs: 1501, editable: false });
         expect(screen.findHostByTestId('io-code-timeout')?.props).toMatchObject({
-            value: '5000',
+            value: '1501 ms',
             editable: false,
         });
     });
