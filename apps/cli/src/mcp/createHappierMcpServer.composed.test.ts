@@ -50,6 +50,7 @@ import type { TrackedSession } from '@/daemon/types';
 import { ActionDiscoveryDefinitionV1Schema } from '@happier-dev/protocol/actions/actionDefinitionV1';
 import { ActionRequestAttributionV1Schema } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { getActionSpec, PUBLIC_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol/actions/actionSpecs';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import type { HappyMcpSessionClient } from './startHappyServer';
 import { createSessionDaemonAuthorityFixture } from './runtime/sessionDaemonAuthority.testkit';
 import { configuration } from '@/configuration';
@@ -1083,6 +1084,54 @@ describe('createHappierMcpServer real host admission', () => {
         expect(composeActionCliInput({ ...fields, parsed, canonicalSchema: spec.inputSchema,
           context: { actionId: spec.id, invocationId: 'setup-consent', commandPath: ['project', 'prepare'] } }))
           .toMatchObject({ ok: true, input });
+      });
+    } finally { await daemon.close(); }
+  });
+
+  it('discovers signed-in document link Join with a Saved Secret in Session MCP', async () => {
+    const actionId = 'artifact.public_link.join';
+    const sessionId = 'c666666666666666666666672';
+    const daemon = await installAccountCatalogDaemonTransport({ sessionId, readMetadata: () => createTestMetadata() });
+    const runtime = createHappierMcpServer(hostClient(sessionId), {
+      accountSettings: accountSettingsParse({
+        actionsSettingsV1: { v: 1, actions: { [actionId]: { toolExposureModes: { agent: 'direct' } } } },
+      }),
+    });
+    try {
+      await withMcpClient(runtime, async client => {
+        const read = async (name: string, input: Record<string, unknown>): Promise<unknown> => {
+          const reply = CallToolResultSchema.parse(await client.callTool({ name, arguments: input }));
+          const content = reply.content.find(item => item.type === 'text');
+          if (content?.type !== 'text') throw new Error('Missing MCP Action discovery result');
+          expect(reply.isError, content.text).not.toBe(true);
+          return JSON.parse(content.text);
+        };
+        const search = PUBLIC_ACTION_OUTPUT_SCHEMAS['action.spec.search'].parse(
+          await read('action_spec_search', { query: actionId, limit: 10 }),
+        );
+        expect(search.actionSpecs.map(spec => spec.id)).toContain(actionId);
+        const definition = await readCompleteActionSpecV1({ actionId, read: async input =>
+          PUBLIC_ACTION_OUTPUT_SCHEMAS['action.spec.get'].parse(await read('action_spec_get', input)),
+        });
+        const direct = (await client.listTools()).tools.find(tool => tool.name === 'artifact_public_link_join');
+        if (!direct) throw new Error('Missing named Session MCP document link Join tool');
+
+        const lookupId = 'invitation';
+        const ref = formatSharedSavedSecretRefV1('opening');
+        const valid = { lookupId, openingSecret: { ref, resourceRevision: 7 } };
+        const rawFragment = { lookupId, openingSecret: 'a'.repeat(43) };
+        const ajv = new Ajv({ strict: false, validateFormats: false });
+        const advertised = ajv.compile(direct.inputSchema);
+        expect(direct.inputSchema.description).toContain('action_spec_get');
+        expect(advertised(valid), JSON.stringify(advertised.errors)).toBe(true);
+        expect(advertised(rawFragment)).toBe(false);
+
+        const complete = ajv.compile(definition.inputSchema);
+        expect(complete(valid), JSON.stringify(complete.errors)).toBe(true);
+        expect(complete({ lookupId })).toBe(true);
+        expect(complete({ lookupId, openingSecret: { ref } })).toBe(false);
+        expect(complete({ lookupId, openingSecret: { resourceRevision: 7 } })).toBe(false);
+        expect(complete(rawFragment)).toBe(false);
       });
     } finally { await daemon.close(); }
   });

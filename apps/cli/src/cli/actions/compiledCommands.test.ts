@@ -4,6 +4,7 @@ import { SessionSpawnNewInputV2Schema as BeforeCommitObservationInputSchema } fr
 
 import type { ActionSpec } from '@happier-dev/protocol';
 import { getActionSpec, listActionCliCommandDeclarations } from '@happier-dev/protocol';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 
 import {
   compileActionCliCommandSet,
@@ -31,6 +32,30 @@ import {
   stripCliOwnedFlags,
   validateActionCliFlagCollisions,
 } from './parseCommandInput';
+
+it('discovers signed-in document link Join with the advertised Saved Secret JSON flag', async () => {
+  vi.resetModules();
+  const { findCompiledActionCliCommandAsync } = await import('./compiledCommands');
+  const { listPublishedActionCliUsageLinesForRoot } = await import('./publishedHelp');
+  const path = ['artifact', 'public-link', 'join'];
+  const flag = '--opening-secret-json';
+  const input = { lookupId: 'invitation', openingSecret: { ref: formatSharedSavedSecretRefV1('opening'), resourceRevision: 7 } };
+
+  const usage = listPublishedActionCliUsageLinesForRoot(path.slice(0, -1))
+    .find(line => line.startsWith(`happier ${path.join(' ')} `));
+  expect(usage).toContain(`${flag} <json>`);
+  const argv = [...path, '--lookup-id', input.lookupId, flag, JSON.stringify(input.openingSecret)];
+  const command = await findCompiledActionCliCommandAsync(argv);
+  expect(command?.actionId).toBe('artifact.public_link.join');
+  if (!command) throw new Error('Missing compiled document link Join command');
+  const parsed = parseActionCliCommandInput(command, argv);
+  if (!parsed.ok) throw new Error(parsed.message);
+  expect(composeActionCliInput({
+    parsed, canonicalSchema: command.spec.inputSchema, callerSchema: command.callerSchema,
+    wholeInputSchema: command.wholeInputSchema, bindInput: command.spec.cli?.bindInput,
+    context: { actionId: command.actionId, invocationId: 'document-link-join', commandPath: path },
+  })).toMatchObject({ ok: true, input });
+});
 
 it('admits explicit managed Delete flags with the required dependency confirmation', () => {
   const command = findCompiledActionCliCommand(['machines', 'managed', 'delete'])!;
