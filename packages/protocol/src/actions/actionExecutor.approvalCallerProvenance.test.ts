@@ -125,6 +125,10 @@ describe('createActionExecutor (durable plugin approval caller provenance)', () 
 
   it('replays a fixed-client Find proposal as the deciding person while retaining its Session provenance', async () => {
     let stored: ApprovalRequest | null = null;
+    const originalRequester = materializeActionRequestAttributionV1({
+      requestRef: 'original-person-input', requester: { serverId: 'identity', accountId: 'account' },
+      persona: { serverId: 'identity', sessionId: 'origin-session' }, origin: null,
+    });
     const mountedClientInvocations: ActionExecutorContext[] = [];
     const executor = createActionExecutor({
       // Artifact persistence, mounted client delivery and Session delivery are
@@ -139,14 +143,16 @@ describe('createActionExecutor (durable plugin approval caller provenance)', () 
       },
       sessionSendMessage: async input => ({ status: 'accepted', localId: input.localId }),
     });
-    expect(await executor.execute('ui.find', { op: 'close' }, {
+    const proposed = await executor.execute('ui.find', { op: 'close' }, {
       surface: 'agent', authority: 'account_automation', serverId: 'home', serverIdentityId: 'identity',
       runtimeAccountId: 'account', defaultSessionId: 'origin-session', actionRequestId: 'find-request',
       actionCaller: { kind: 'session', sessionId: 'origin-session', starterDepth: 0, turnDepth: 0 },
+      actionRequestAttributionV1: originalRequester,
       actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: {
         'ui.find': { approvalRequiredSurfaces: ['agent'] },
       } }),
-    })).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    });
+    expect(proposed, JSON.stringify(proposed)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
     expect(mountedClientInvocations).toEqual([]);
     expect(await executor.execute('approval.request.decide', { artifactId: 'find-proposal', decision: 'approve' }, {
       surface: 'ui', authority: 'present_user', serverId: 'home', serverIdentityId: 'identity',
@@ -154,9 +160,10 @@ describe('createActionExecutor (durable plugin approval caller provenance)', () 
     })).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true, result: { status: 'idle' } } } });
     expect(mountedClientInvocations).toMatchObject([{
       surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+      runtimeAccountId: 'account', actionRequestAttributionV1: originalRequester,
     }]);
     expect(stored).toMatchObject({ executionOriginV1: {
-      caller: { kind: 'session', sessionId: 'origin-session' },
+      caller: { kind: 'session', sessionId: 'origin-session' }, actionRequestAttributionV1: originalRequester,
     } });
   });
   it('retains client placement when a person approves a Session public-link proposal from the CLI', async () => {

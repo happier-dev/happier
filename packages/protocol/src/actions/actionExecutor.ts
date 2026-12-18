@@ -2489,6 +2489,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     let executionContext: DaemonReplayContext = {
       ...(replayHome !== undefined ? { [verifiedDaemonReplayHome]: replayHome } : {}),
       approvalOrigin: request.origin ?? null,
+      ...(origin?.success && originIsCurrent && origin.data.actionRequestAttributionV1
+        ? { actionRequestAttributionV1: origin.data.actionRequestAttributionV1 } : {}),
       ...(origin?.success && origin.data.callerSurface ? { callerSurface: origin.data.callerSurface } : {}),
       ...(origin?.success && origin.data.approvalProfileId !== undefined ? { approvalProfileId: origin.data.approvalProfileId } : {}),
       ...(origin?.success && originIsCurrent && replayCaller.kind === 'workflowRun' && origin.data.newSessionApprovalProfileId !== undefined
@@ -2560,7 +2562,6 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         ...(origin.data.causalPermissionAuthority !== undefined ? { causalPermissionAuthority: origin.data.causalPermissionAuthority } : {}),
         ...(origin.data.sessionInputSource !== undefined ? { sessionInputSource: origin.data.sessionInputSource } : {}),
         ...(origin.data.discussionReplyReturn ? { discussionReplyReturn: origin.data.discussionReplyReturn } : {}),
-        ...(origin.data.actionRequestAttributionV1 ? { actionRequestAttributionV1: origin.data.actionRequestAttributionV1 } : {}),
         ...(origin.data.reviewCommentActor ? { reviewCommentPrincipal: { actor: origin.data.reviewCommentActor } } : {}),
         ...(origin.data.externalActionExecutionAuthorization
           && 'authentication' in origin.data.externalActionExecutionAuthorization.binding
