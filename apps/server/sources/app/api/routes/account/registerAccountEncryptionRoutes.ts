@@ -122,20 +122,22 @@ export function registerAccountEncryptionRoutes(app: Fastify): void {
             try {
                 const actorAccountId = request.userId;
                 const readRecipient = (request.externalActionExecutionAuthorized === true || isPresentUserAuthTokenKind(request.authTokenKind));
-                const { user, recipient } = await inTx(async tx => {
+                const sealRead = readRecipient && request.query.recipient === ACCOUNT_ENCRYPTION_SEAL_RECIPIENT_V1;
+                const { user, currentness, recipient } = await inTx(async tx => {
                     const user = await tx.account.findUnique({
                         where: { id: actorAccountId },
                         select: accountEncryptionCurrentnessSelect,
                     });
-                    const admission = readRecipient && user?.encryptionMode === 'e2ee'
+                    const currentness = user ? projectAccountEncryptionCurrentnessFromRow(user) : null;
+                    // A seal needs the exact refusal even if no signed recipient can be returned.
+                    const admission = readRecipient && user?.encryptionMode === 'e2ee' && (sealRead || currentness?.pqEnrollmentAvailable)
                         ? (await readAccountResourceRecipientAdmissionsInTx(tx, [actorAccountId])).get(actorAccountId)
                         : undefined;
-                    return { user, recipient: admission };
+                    return { user, currentness, recipient: admission };
                 }, { readOnly: true, singleStatementRead: !readRecipient });
                 if (!user) {
                     return reply.code(500).send({ error: "internal" });
                 }
-                const currentness = projectAccountEncryptionCurrentnessFromRow(user);
                 if (currentness === null) {
                     const readiness = deriveAccountRecipientEnvelopeReadinessFromRow(user);
                     const recipientEnvelopeReadiness = readiness.status === "available"
@@ -146,7 +148,6 @@ export function registerAccountEncryptionRoutes(app: Fastify): void {
                         recipientEnvelopeReadiness,
                     }));
                 }
-                const sealRead = readRecipient && request.query.recipient === ACCOUNT_ENCRYPTION_SEAL_RECIPIENT_V1;
                 if (sealRead && currentness.mode === 'e2ee' && recipient?.status !== 'available') {
                     return sendJsonWithHttpEntityTag(request, reply, { ...currentness,
                         recipientEnvelopeReadiness: recipient ?? { status: 'unavailable', reason: 'encryption_inconsistent' } });

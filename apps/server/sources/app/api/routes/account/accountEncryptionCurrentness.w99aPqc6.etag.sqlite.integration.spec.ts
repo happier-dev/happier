@@ -23,6 +23,7 @@ import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity
 import { db } from '@/storage/db';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
 import { withAuthenticatedTestApp } from '../../testkit/sqliteFastify';
 import { registerAccountEncryptionRoutes } from './registerAccountEncryptionRoutes';
 
@@ -33,6 +34,7 @@ describe('W99A-PQC-6 Server GET /v1/account/encryption/currentness real ETag / 3
         harness = await createLightSqliteHarness({
             tempDirPrefix: 'happier-currentness-etag-pqc6-',
             initAuth: true,
+            env: { HAPPIER_SQL_TELEMETRY: '1', HAPPIER_SQL_TELEMETRY_FINGERPRINTS: '1' },
         });
     }, 180_000);
 
@@ -50,6 +52,55 @@ describe('W99A-PQC-6 Server GET /v1/account/encryption/currentness real ETag / 3
             () => db.accountChange.deleteMany(),
             () => db.account.deleteMany(),
         ]);
+    });
+
+    it('reads Account once for unenrolled currentness and preserves distinct seal refusals without a PQ signing key', async () => {
+        const account = await db.account.create({
+            data: { ...createSignedAccountContentBinding(), encryptionMode: 'e2ee' },
+        });
+        await getOrCreateServerIdentityId();
+        const token = await auth.createToken(account.id, undefined, {
+            signIn: 'new', kind: 'account', authority: 'present_user',
+        });
+        await withAuthenticatedTestApp(registerAccountEncryptionRoutes, async app => {
+            const read = async (url: string, etag?: string) => {
+                const { result, summary } = await captureSqlTelemetry(() => app.inject({
+                    method: 'GET', url,
+                    headers: { authorization: `Bearer ${token}`, ...(etag ? { 'if-none-match': etag } : {}) },
+                }));
+                const accountReads = summary?.sqlFingerprints
+                    ?.filter(fp => fp.verb === 'SELECT' && fp.table === 'Account')
+                    .reduce((count, fp) => count + fp.count, 0);
+                console.log('[currentness-sql]', { url, status: result.statusCode, accountReads,
+                    sql: summary?.sqlCount, orm: summary?.ormCount, tx: summary?.txCount });
+                return { result, accountReads };
+            };
+            const first = await read(ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1);
+            expect(first.result.statusCode).toBe(200);
+            const body = AccountEncryptionCurrentnessResponseSchema.parse(first.result.json());
+            expect(body.recipientEnvelopeReadiness).toEqual({ status: 'available' });
+            expect(body.pqEnrollmentAvailable).toBeUndefined();
+            expect(body.signedXWingRecipient).toBeUndefined();
+            expect(body.recipientEd25519Pk).toBeUndefined();
+            expect(first.result.headers.etag).toBeTruthy();
+            const repeat = await read(ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, String(first.result.headers.etag));
+            expect(repeat.result.statusCode).toBe(304);
+            expect(repeat.result.rawPayload.byteLength).toBe(0);
+
+            const seal = await read(ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1);
+            expect(seal.result.statusCode).toBe(200);
+            expect(seal.result.json().recipientEnvelopeReadiness).toEqual({
+                status: 'unavailable', reason: 'encryption_setup_required',
+            });
+            await db.account.update({ where: { id: account.id }, data: { xWingContentPublicKey: randomBytes(32) } });
+            const broken = await read(ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1, String(seal.result.headers.etag));
+            expect(broken.result.statusCode).toBe(200);
+            expect(broken.result.json().recipientEnvelopeReadiness).toEqual({
+                status: 'unavailable', reason: 'encryption_inconsistent',
+            });
+            expect(broken.result.json()).not.toHaveProperty('signedXWingRecipient');
+            expect([first.accountReads, repeat.accountReads, seal.accountReads, broken.accountReads]).toEqual([1, 1, 2, 2]);
+        }, { authentication: 'real' });
     });
 
     it('emits content-exact SHA-256 ETag, returns 0-byte 304 when unchanged, and rotates ETag to 200 with new recipient after key rotation', async () => {
