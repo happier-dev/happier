@@ -957,7 +957,7 @@ describe('PlanSupporterScreen', () => {
         const scope = await activateStorageAccountScope({
             accountId: 'retained-storage-account', serverId: getActiveServerSnapshot().serverId,
         });
-        const plan = Promise.withResolvers<Response>();
+        const plan = createDeferred<Response>();
         respond = () => plan.promise;
         let summaryReads = 0;
         summary = () => {
