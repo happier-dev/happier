@@ -350,9 +350,10 @@ export function createGeminiBackendMessageHandler(params: {
 
       default:
         if ((msg as any).type === 'token-count') {
+          const { type: _internalType, ...tokenCountMessage } = msg as any;
           params.session.sendAgentMessage('gemini', {
+            ...tokenCountMessage,
             type: 'token_count',
-            ...(msg as any),
             id: randomUUID(),
           });
         }

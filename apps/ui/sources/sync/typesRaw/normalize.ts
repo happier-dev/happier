@@ -981,7 +981,7 @@ export function normalizeRawMessage(
                       meta: raw.meta,
                   } satisfies NormalizedMessage;
               }
-              if (raw.content.data.type === 'token_count') {
+              if (raw.content.data.type === 'token_count' || raw.content.data.type === 'token-count') {
                   const usage = buildUsageDataFromTokenCountMessage(acpDataRecord);
                   if (!usage) return null;
                   return {
@@ -1228,6 +1228,7 @@ export function normalizeRawMessage(
             const dataType = (raw.content as any).data?.type;
             if (
                 dataType === 'token_count'
+                || dataType === 'token-count'
                 || dataType === 'task_started'
                 || dataType === 'task_complete'
                 || dataType === 'turn_failed'
