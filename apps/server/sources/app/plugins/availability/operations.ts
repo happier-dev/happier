@@ -2345,11 +2345,12 @@ export function createPluginAvailabilityOperations(options: Readonly<{
                             // only Prisma's promise continuations run between them.
                             await yieldToEventLoop();
                             try {
-                                await claimCollectionWritersTx(tx, params, claim, {
+                                const result = await claimCollectionWritersTx(tx, params, claim, {
                                     current: currentRows.get(claim.pluginId) ?? null,
                                     batch,
                                 });
-                                results.push({ pluginId: claim.pluginId });
+                                results.push(result instanceof PluginAvailabilityOperationError
+                                    ? collectionWriterClaimFailure(claim.pluginId, result) : { pluginId: claim.pluginId });
                             } catch (error) {
                                 failedClaim = { claim, error };
                                 throw error;
@@ -2503,8 +2504,11 @@ export function createPluginAvailabilityOperations(options: Readonly<{
         options?: Readonly<{ fromBatch: true }>,
     ) {
         try {
-            return await inTx(tx => claimCollectionWritersTx(tx, params, claim, options),
-                { isolationLevel: "ReadCommitted", transactionClass: "plugin-availability.collection-writers-claim" });
+            return await inTx(async tx => {
+                const result = await claimCollectionWritersTx(tx, params, claim, options);
+                if (result instanceof PluginAvailabilityOperationError) throw result;
+                return result;
+            }, { isolationLevel: "ReadCommitted", transactionClass: "plugin-availability.collection-writers-claim" });
         } catch (error) {
             throw intentTransitionError(error);
         }
@@ -2515,9 +2519,14 @@ export function createPluginAvailabilityOperations(options: Readonly<{
         params: CollectionWriterClaimAccount,
         claim: AdmittedCollectionWriterClaim,
         batchContext?: Readonly<{ current: StoredIntentRow | null; batch: SqliteClaimBatch } | { fromBatch: true }>,
-    ): Promise<PluginAvailabilityCollectionWritersClaimActionOutputV1> {
+    ): Promise<PluginAvailabilityCollectionWritersClaimActionOutputV1 | PluginAvailabilityOperationError> {
         const preparation = await prepareCollectionWriterClaimTx(tx, params, claim, batchContext);
-        if (preparation instanceof PluginAvailabilityOperationError) throw preparation;
+        // A returned digest miss is settled by the intent snapshot before any mutation.
+        // Thrown failures still roll the batch back, including a missing referenced body.
+        if (preparation instanceof PluginAvailabilityOperationError) {
+            if (preparation.code === "plugin_declaration_not_found") return preparation;
+            throw preparation;
+        }
         if (!("apply" in preparation)) return preparation;
         const batch = batchContext && "batch" in batchContext ? batchContext.batch : undefined;
         const unfenced = batch ? preparation.audience.filter(id => !batch.fencedAccountIds.has(id)) : preparation.audience;

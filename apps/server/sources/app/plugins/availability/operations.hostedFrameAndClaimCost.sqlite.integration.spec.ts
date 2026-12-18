@@ -613,6 +613,27 @@ describe("W8-LOCAL-3 & W8-LOCAL-7: hosted frame serving and collection writer cl
         expect((await ops.readIntent({ accountId, input: { pluginId } })).intent).toEqual(intent);
     });
 
+    it("answers cold declaration digest misses from one SQLite intent read without publishing", async () => {
+        const { id: accountId } = await db.account.create({ data: { encryptionMode: "plain" } });
+        const ops = createPluginAvailabilityOperations();
+        const probe = async (size: number) => {
+            const claims = Array.from({ length: size }, (_, index) => ({
+                pluginId: `com.acme.cold-${index}`, manifestDigestSha256: `sha256:${"1".repeat(64)}`,
+            }));
+            const { result, summary } = await captureSqlTelemetry(() =>
+                ops.claimCollectionWritersBatch({ accountId, input: { claims } }));
+            expect(result.results).toEqual(claims.map(({ pluginId }) => ({ pluginId, error: "plugin_declaration_not_found" })));
+            return { sql: summary?.sqlCount, orm: summary?.ormCount, tx: summary?.txCount };
+        };
+        const single = await probe(1);
+        const batch = await probe(57);
+        console.info("Cold declaration digest reads", JSON.stringify({ single, batch }));
+        expect(await db.accountPluginIntent.count({ where: { accountId } })).toBe(0);
+        expect(await db.accountChange.count({ where: { accountId } })).toBe(0);
+        expect(batch.tx).toBe(1);
+        expect(batch.sql).toBe(single.sql);
+    });
+
     it("keeps successful publications when another plugin has no admitted declaration", async () => {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
         const ops = createPluginAvailabilityOperations({ resolveHostingCapability: () => ({ enabled: false }) });
@@ -629,15 +650,18 @@ describe("W8-LOCAL-3 & W8-LOCAL-7: hosted frame serving and collection writer cl
         }));
         const missing = { pluginId: "com.acme.missing", manifestDigestSha256: `sha256:${"1".repeat(64)}` };
 
-        expect(await ops.claimCollectionWritersBatch({
+        const { result, summary } = await captureSqlTelemetry(() => ops.claimCollectionWritersBatch({
             accountId: account.id,
             input: { claims: [claims[0], missing, claims[1]] },
-        })).toEqual({ results: [
+        }));
+        expect(result).toEqual({ results: [
             { pluginId: claims[0].manifest.id },
             { pluginId: missing.pluginId, error: "plugin_declaration_not_found" },
             { pluginId: claims[1].manifest.id },
         ] });
         expect(await db.accountPluginIntent.count({ where: { accountId: account.id } })).toBe(2);
+        console.info("Mixed declaration claims", JSON.stringify({ sql: summary?.sqlCount, orm: summary?.ormCount, tx: summary?.txCount }));
+        expect(summary?.txCount).toBe(1);
     });
 
     it("W8-LOCAL-7: batches pluginCollectionContract reads across K=5 collections during widening and preparation", async () => {
