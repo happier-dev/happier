@@ -101,14 +101,9 @@ export function createUiConnectedAccountCredentialPersistence(account: LazyActio
                     scope: { serverId: account.serverId, accountId: account.accountId }, secrets, credential,
                 });
             },
-            rotateCredentialSecrets: async ({ secrets }) => {
-                const { updateSavedSecretResourceInContext } = await import('@/sync/ops/settings/savedSecretResourceOperations');
-                for (const secret of secrets) {
-                    const result = await updateSavedSecretResourceInContext(account, { resourceId: secret.resourceId, nextValue: secret.value });
-                    if (!result.ok) return result.reason === 'changed' ? 'conflict'
-                        : result.reason === 'outcome_unknown' ? 'outcome_unknown' : 'unavailable';
-                }
-                return 'applied';
+            prepareCredentialSecretRotations: async ({ secrets }) => {
+                const { prepareSavedSecretResourceCredentialRotationsInContext } = await import('@/sync/ops/settings/savedSecretResourceOperations');
+                return prepareSavedSecretResourceCredentialRotationsInContext(account, secrets);
             },
             mutateCredential,
             mutateCredentialHealth,

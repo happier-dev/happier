@@ -21,6 +21,8 @@ import { formatBrokerQuotaFreshnessHeader } from '@happier-dev/protocol/provider
 import type { Fastify } from "../../../types";
 import { isLegacyHomeCredentialDeniedForRoute, PRESENT_USER_REQUIRED_ERROR } from '@/app/api/utils/apiTokenRouteAdmission';
 import { sendJsonWithHttpEntityTag } from '@/app/api/utils/httpEntityTag';
+import { isPresentUserAuthTokenKind, PresentUserRequiredResponseSchema } from '@/app/api/utils/requirePresentUser';
+import { decodeSavedSecretResourceEnvelopes } from '@/app/api/routes/account/registerSavedSecretResourceRoutes';
 import { isServerFeatureEnabledForRequest } from "@/app/features/catalog/serverFeatureGate";
 import { resolvePeerMediationGrantSigningConfig } from '@/app/machines/peer/mediation/mintDirectRouteGrantV1';
 import { createTeamCredentialBrokerPresenceReader } from '@/app/teams/credentials/providerBrokerAdmission';
@@ -259,14 +261,28 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
                 400: z.strictObject({
                     error: z.literal("invalid-params"),
                 }),
+                403: PresentUserRequiredResponseSchema,
                 409: z.union([QualifiedConnectedAccountCredentialErrorV4Schema, AccountScopedWritePolicyChangedResponseSchema]),
             },
         },
     }, async (request, reply) => {
+        const { savedSecretResourceUpdates: heldUpdates, ...write } = { savedSecretResourceUpdates: undefined, ...request.body };
+        // Held keys change under the same person-only admission as the Saved Secret update route.
+        if (heldUpdates && !isPresentUserAuthTokenKind(request.authTokenKind)) {
+            return reply.code(403).send({ error: PRESENT_USER_REQUIRED_ERROR });
+        }
+        const savedSecretResourceUpdates = heldUpdates?.map(update => {
+            const keyEnvelopes = decodeSavedSecretResourceEnvelopes(update.keyEnvelopes);
+            return keyEnvelopes ? { ...update, keyEnvelopes } : null;
+        });
+        if (savedSecretResourceUpdates?.some(update => update === null)) {
+            return reply.code(400).send({ error: "invalid-params" });
+        }
         const result =
             await mutateQualifiedConnectedServiceCredential({
             accountId: request.userId,
-            ...request.body,
+            ...write,
+            ...(savedSecretResourceUpdates ? { savedSecretResourceUpdates: savedSecretResourceUpdates.filter(update => update !== null) } : {}),
         });
         if (result.status === 'account_scoped_write_policy_changed') {
             return reply.code(409).send({ error: result.status, currentness: result.currentness });

@@ -8,6 +8,7 @@ import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actio
 import type { ConnectedAccountAttemptSettlementRequest, ConnectedAccountAttemptSettlementResult } from './authenticationAttemptOwner.js';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { formatSharedSavedSecretRefV1, parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import type { SharedSavedSecretUpdateInputV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 
 type AccountMode = 'plain' | 'e2ee';
 type SettlementResult = ConnectedAccountAttemptSettlementResult;
@@ -30,9 +31,13 @@ export function createConnectedAccountCredentialSettlement(params: Readonly<{
         credential: ReturnType<typeof QualifiedConnectedAccountCredentialMutationV4Schema.parse>;
     }>): Promise<Readonly<{ status: 'applied'; credential?: ReturnType<typeof QualifiedConnectedAccountCredentialMutationSuccessV4Schema.parse> }>
         | Readonly<{ status: 'conflict' | 'unavailable' | 'outcome_unknown' | 'invalid' }>>;
-    /** The existing Saved Secret update owner adopts the resource's own mode and current revision. */
-    rotateCredentialSecrets?(input: Readonly<{ secrets: readonly Readonly<{ resourceId: string; value: string }>[] }>):
-        Promise<'applied' | 'conflict' | 'unavailable' | 'outcome_unknown'>;
+    /**
+     * The existing Saved Secret update owner seals each held resource's new content
+     * against its own mode and current revision; the credential write applies it.
+     */
+    prepareCredentialSecretRotations?(input: Readonly<{ secrets: readonly Readonly<{ resourceId: string; value: string }>[] }>):
+        Promise<Readonly<{ status: 'prepared'; updates: readonly SharedSavedSecretUpdateInputV1[] }>
+            | Readonly<{ status: 'conflict' | 'unavailable' }>>;
     readCredential(account: QualifiedConnectedAccountRef): Promise<QualifiedConnectedAccountCredentialSnapshotV4 | null>;
     readConfiguration(account: QualifiedConnectedAccountRef): Promise<ReturnType<typeof QualifiedConnectedAccountConfigurationSnapshotV4Schema.parse> | null>;
     readHttpStatus(error: unknown): number | null | undefined;
@@ -125,6 +130,7 @@ export function createConnectedAccountCredentialSettlement(params: Readonly<{
             return await publish({ account, accountMode, credentialRevision: committed.credentialRevision,
                 configurationRevision: committed.configurationRevision }, request);
         };
+        let savedSecretResourceUpdates: readonly SharedSavedSecretUpdateInputV1[] = [];
         try {
             const accountMode = await params.resolveAccountMode('fresh-authority');
             if (reconciliation) {
@@ -156,7 +162,7 @@ export function createConnectedAccountCredentialSettlement(params: Readonly<{
                     // Do not replay it on reconciliation; the person can deliberately retry reconnect.
                     if (reconciliation) return { status: 'unavailable',
                         code: 'connected_account_authentication_reconciliation_unavailable' };
-                    if (!params.rotateCredentialSecrets) return { status: 'unavailable',
+                    if (!params.prepareCredentialSecretRotations) return { status: 'unavailable',
                         code: 'connected_account_credential_secret_rotation_unavailable' };
                     const heldRefs = new Map(rotations.map(secret => [secret.key, secret.ref]));
                     resources = resources.filter(([key]) => !heldRefs.has(key));
@@ -164,11 +170,15 @@ export function createConnectedAccountCredentialSettlement(params: Readonly<{
                         heldRefs.get(key) ?? reference] as const);
                     expectedPayload = QualifiedConnectedAccountCredentialPayloadV1Schema.parse({ ...expectedPayload,
                         secretRefs: Object.fromEntries(references) });
-                    failedStage = 'credential_rotation';
-                    const outcome = await params.rotateCredentialSecrets({ secrets: rotations.map(({ resourceId, value }) => ({ resourceId, value })) });
-                    if (outcome === 'conflict') return { status: 'conflict', code: 'connected_account_settlement_conflict' };
-                    if (outcome === 'unavailable') return { status: 'unavailable', code: 'connected_account_credential_secret_rotation_unavailable' };
-                    if (outcome === 'outcome_unknown') throw new Error('connected_account_settlement_outcome_unknown');
+                    // A credential keeps one record per key: the Home refuses an edit that
+                    // also adds keys, so only a held-only edit carries its resource updates.
+                    if (!resources.length) {
+                        failedStage = 'credential_rotation';
+                        const prepared = await params.prepareCredentialSecretRotations({ secrets: rotations.map(({ resourceId, value }) => ({ resourceId, value })) });
+                        if (prepared.status === 'conflict') return { status: 'conflict', code: 'connected_account_settlement_conflict' };
+                        if (prepared.status === 'unavailable') return { status: 'unavailable', code: 'connected_account_credential_secret_rotation_unavailable' };
+                        savedSecretResourceUpdates = prepared.updates;
+                    }
                 }
             }
             failedStage = 'credential_materialization';
@@ -192,7 +202,8 @@ export function createConnectedAccountCredentialSettlement(params: Readonly<{
                 ...(request.contributionContractVersion ? { contributionContractVersion: request.contributionContractVersion } : {}),
                 content, metadata, expectedCredentialRevision: request.expectedCredentialRevision,
                 ...(request.expectedCredentialRevision === null ? (initialConfiguration ? { initialConfiguration } : {})
-                    : { expectedConfigurationRevision: request.expectedCredentialConfigurationRevision }),
+                    : { expectedConfigurationRevision: request.expectedCredentialConfigurationRevision,
+                        ...(savedSecretResourceUpdates.length ? { savedSecretResourceUpdates: [...savedSecretResourceUpdates] } : {}) }),
             });
             let acknowledgement: ReturnType<typeof QualifiedConnectedAccountCredentialMutationSuccessV4Schema.parse>;
             if (resources.length) {

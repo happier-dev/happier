@@ -272,7 +272,13 @@ Plugin failure diagnostics survive the shared attempt owner's non-reconcilable
 outcome response. Claude's known HTTP refusals and credential identity mismatches
 are conclusive results; only a lost exchange response remains outcome unknown.
 For a Reconnect that rotates a held Saved Secret, the update owner uses the
-revision of the exact resource it read for the update. Settlement reports
+revision of the exact resource it read for the update. The client seals the new
+content but does not send it separately: the credential write carries it as
+`savedSecretResourceUpdates`, and the Home applies it in the same transaction as
+the credential revision check. If another edit wins the credential or the key,
+neither changes. Other credentials that hold the same key keep their own records
+and references. Only a present person's credential (app or terminal) can carry
+these updates. Settlement reports
 `connected_account_credential_secret_rotation_unavailable` when rotation is
 unavailable. New resource promotion reports
 `connected_account_credential_secret_promotion_unconfigured` when the host

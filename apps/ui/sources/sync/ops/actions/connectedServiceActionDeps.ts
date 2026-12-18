@@ -76,14 +76,9 @@ export function createUiConnectedServiceAction(account: LazyActionAccountContext
                     return content.seal('credential', mode, payload);
                 },
                 createSavedSecretResourceId: randomUUID,
-                rotateAccountCredentialSecrets: async ({ secrets }) => {
-                    const { updateSavedSecretResourceInContext } = await import('@/sync/ops/settings/savedSecretResourceOperations');
-                    for (const secret of secrets) {
-                        const result = await updateSavedSecretResourceInContext(account, { resourceId: secret.resourceId, nextValue: secret.value });
-                        if (!result.ok) return result.reason === 'changed' ? 'conflict'
-                            : result.reason === 'outcome_unknown' ? 'outcome_unknown' : 'unavailable';
-                    }
-                    return 'applied';
+                prepareAccountCredentialSecretRotations: async ({ secrets }) => {
+                    const { prepareSavedSecretResourceCredentialRotationsInContext } = await import('@/sync/ops/settings/savedSecretResourceOperations');
+                    return prepareSavedSecretResourceCredentialRotationsInContext(account, secrets);
                 },
                 // The Saved Secret owner's one transaction: the key resources and the credential that references them.
                 promoteAccountCredentialSecrets: async ({ secrets, credential }) => {

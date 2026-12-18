@@ -22,6 +22,10 @@ import { AcpCatalogRowMutationV1Schema } from '../../acp/catalog/catalogSchemasV
 import { ProviderConnectionsRowMutationV1Schema } from '../../providers/connections/catalogSchemasV1.js';
 import { ConnectedAccountCatalogRowMutationV1Schema, type ConnectedAccountCatalogKeyV1 } from '../../connect/connectedAccountCatalogSchemasV1.js';
 import { parseSavedSecretRefV1, SavedSecretResourceIdV1Schema as ResourceIdSchema } from './savedSecretReferenceV1.js';
+import { SavedSecretResourceRecipientEnvelopeInputV1Schema, SharedSavedSecretUpdateInputV1Schema } from './savedSecretResourceUpdateInputV1.js';
+
+export { SavedSecretResourceRecipientEnvelopeInputV1Schema, SharedSavedSecretUpdateInputV1Schema };
+export type { SharedSavedSecretUpdateInputV1 } from './savedSecretResourceUpdateInputV1.js';
 import { RemoteHostCatalogRowMutationV1Schema } from '../../remoteHosts/remoteHostSchemasV1.js';
 import { NotificationChannelCatalogMutationV1Schema } from './notificationChannelSchemasV1.js';
 import { PromptLibraryRowMutationV1Schema } from '../../prompts/library/promptLibrarySchemasV1.js';
@@ -203,11 +207,6 @@ export const SavedSecretCatalogMutationsV1Schema = lazyZodSchema(() => z.strictO
   }))),
 }));
 export type SavedSecretCatalogMutationsV1 = z.infer<typeof SavedSecretCatalogMutationsV1Schema>;
-
-export const SavedSecretResourceRecipientEnvelopeInputV1Schema = lazyZodSchema(() => z.strictObject({
-  recipientAccountId: z.string().check(z.minLength(1)),
-  ...SavedSecretResourceRecipientEnvelopeV1Schema.shape,
-}));
 
 /**
  * The Account-mode migration's reseal of every Saved Secret the Account owns
@@ -453,6 +452,9 @@ export const SharedSavedSecretPromoteInputV1Schema = lazyZodSchema(() => (<T ext
     if (!value.connectedAccountCredentialMutation.savedSecretResourceIds?.length) {
       context.addIssue({ code: 'custom', path: ['connectedAccountCredentialMutation', 'savedSecretResourceIds'], message: 'A promoted credential declares its referenced resources' });
     }
+    if ('savedSecretResourceUpdates' in value.connectedAccountCredentialMutation && value.connectedAccountCredentialMutation.savedSecretResourceUpdates) {
+      context.addIssue({ code: 'custom', path: ['connectedAccountCredentialMutation', 'savedSecretResourceUpdates'], message: 'Held keys update through the credential write, not a promotion' });
+    }
   }
   const resourceIds = new Set([value.resourceId]);
   value.additionalSavedSecretResources?.forEach((resource, index) => {
@@ -513,23 +515,6 @@ export const SharedSavedSecretRepairOutputV1Schema = lazyZodSchema(() => z.stric
   revision: z.number().check(z.int(), z.positive()),
   /** Incomplete retains the existing recipient-readiness recovery path. */
   status: z.enum(['complete', 'incomplete']),
-}));
-
-export const SharedSavedSecretUpdateInputV1Schema = lazyZodSchema(() => z.strictObject({
-  resourceId: ResourceIdSchema,
-  expectedRevision: z.number().check(z.int(), z.nonnegative()),
-  displayName: z.string().check(z.minLength(1), z.maxLength(100)),
-  kind: z.enum(['apiKey', 'token', 'password', 'other']),
-  storedContent: SavedSecretResourceStoredContentV1Schema,
-  /**
-   * Explicit owner mode conversion (plan 10.08 §10.5/§11.0). Absent keeps the
-   * resource's current mode, so rename and value rotation are unchanged; the
-   * submitted `storedContent` must always match the resulting mode.
-   */
-  toMode: z.optional(z.enum(['plain', 'e2ee'])),
-  /** Owner and current-recipient envelopes for a Plain to E2EE conversion. */
-  keyEnvelopes: z.optional(z.array(SavedSecretResourceRecipientEnvelopeInputV1Schema)),
-  termsAcceptance: z.optional(HostedTermsAcceptanceSchema),
 }));
 
 export const SharedSavedSecretDeleteInputV1Schema = lazyZodSchema(() => z.strictObject({

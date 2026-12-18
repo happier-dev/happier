@@ -1609,18 +1609,22 @@ describe('connected-service configuration Action owner', () => {
                 .toEqual({ token: 'rotated-key' });
         });
 
-        it('edits a held key through its resource owner without creating a replacement resource', async () => {
+        it('edits a held key in the credential write itself without creating a replacement resource', async () => {
             const promotions: Promotion[] = [];
             const rawWrites: { body?: unknown }[] = [];
             const rotations: (readonly Readonly<{ resourceId: string; value: string }>[])[] = [];
             const account = { service: anthropic, accountId: 'held' };
             const revision = 'csr_0123456789ABCDEFGHJKMNPQRS';
+            // The resource owner seals the new value; the Action only carries it.
+            const sealedRotation = { t: 'encrypted' as const, c: 'BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH' };
             const host = { ...directHost('applied', promotions, rawWrites),
                 readAccountCredential: async () => QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({ ref: account,
                     authenticationModeId: 'api-key', revisionSemantics: 'revisioned', credentialRevision: revision, configurationRevision: null,
                     content: { t: 'plain', v: { v: 1, values: {}, secretRefs: { token: formatSharedSavedSecretRefV1('held-key') } } }, metadata: { scopes: [] } }),
-                rotateAccountCredentialSecrets: async ({ secrets }: Readonly<{ secrets: readonly Readonly<{ resourceId: string; value: string }>[] }>) => {
-                    rotations.push(secrets); return 'applied' as const;
+                prepareAccountCredentialSecretRotations: async ({ secrets }: Readonly<{ secrets: readonly Readonly<{ resourceId: string; value: string }>[] }>) => {
+                    rotations.push(secrets);
+                    return { status: 'prepared' as const, updates: secrets.map(secret => ({ resourceId: secret.resourceId, expectedRevision: 3,
+                        displayName: 'Key', kind: 'apiKey' as const, storedContent: sealedRotation })) };
                 },
             };
             expect(await executeConnectedServiceConfigurationActionV1(host, 'connectedServices.accounts.credentials.save',
@@ -1628,7 +1632,8 @@ describe('connected-service configuration Action owner', () => {
             expect(promotions).toEqual([]);
             expect(rotations).toEqual([[{ resourceId: 'held-key', value: 'rotated-key' }]]);
             expect(rawWrites).toHaveLength(1);
-            expect(rawWrites[0]?.body).toMatchObject({ savedSecretResourceIds: ['held-key'], expectedCredentialRevision: revision });
+            expect(rawWrites[0]?.body).toMatchObject({ savedSecretResourceIds: ['held-key'], expectedCredentialRevision: revision,
+                savedSecretResourceUpdates: [{ resourceId: 'held-key', expectedRevision: 3, storedContent: sealedRotation }] });
             expect(JSON.stringify(rawWrites)).not.toContain('rotated-key');
         });
 

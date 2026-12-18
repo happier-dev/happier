@@ -18,15 +18,12 @@ describe('Account-direct save target', () => {
             .toEqual({ kind: 'save', account: { service, accountId: 'work' }, expectedCredentialRevision: revisioned.credentialRevision });
     });
 
-    it('re-entering the key of a converted account rotates its one existing Saved Secret record, never a second one', () => {
-        const converted = { ...revisioned, savedSecretResourceIds: ['record-1'] };
-        expect(resolveAccountDirectSaveTarget({ intent: { kind: 'reconnect', accountId: 'work' }, service, modeId: 'api-key',
-            accounts: [converted], newAccountId: () => 'unused' }))
-            .toEqual({ kind: 'rotate', resourceId: 'record-1' });
-        // A key held by several records cannot be mapped field by field here; it is refused, not re-minted.
-        expect(resolveAccountDirectSaveTarget({ intent: { kind: 'reconnect', accountId: 'work' }, service, modeId: 'api-key',
-            accounts: [{ ...converted, savedSecretResourceIds: ['record-1', 'record-2'] }], newAccountId: () => 'unused' }))
-            .toEqual({ kind: 'unavailable' });
+    it('re-entering the keys of a converted account edits the same viewed credential, which keeps its records', () => {
+        for (const savedSecretResourceIds of [['record-1'], ['record-1', 'record-2']]) {
+            expect(resolveAccountDirectSaveTarget({ intent: { kind: 'reconnect', accountId: 'work' }, service, modeId: 'api-key',
+                accounts: [{ ...revisioned, savedSecretResourceIds }], newAccountId: () => 'unused' }))
+                .toEqual({ kind: 'save', account: { service, accountId: 'work' }, expectedCredentialRevision: revisioned.credentialRevision });
+        }
     });
 
     it('refuses an edit it cannot fence or that changes the sign-in method', () => {

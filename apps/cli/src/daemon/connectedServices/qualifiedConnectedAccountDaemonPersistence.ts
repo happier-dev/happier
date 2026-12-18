@@ -709,12 +709,10 @@ export function createQualifiedConnectedAccountDaemonPersistence(
         now,
         promoteCredentialSecrets: input => promoteConnectedAccountCredentialSecrets({ credentials: params.credentials, ...input,
           ...(params.operationContext ? { operationContext: params.operationContext } : {}) }),
-        rotateCredentialSecrets: async ({ secrets }) => {
-          const { updateOwnedSavedSecretResourceForOperation } = await import('@/settings/secrets/personalSavedSecretActionHost');
-          for (const secret of secrets) await updateOwnedSavedSecretResourceForOperation({ credentials: params.credentials,
-            resourceId: secret.resourceId, nextValue: secret.value,
+        prepareCredentialSecretRotations: async ({ secrets }) => {
+          const { prepareOwnedSavedSecretCredentialRotationsForOperation } = await import('@/settings/secrets/personalSavedSecretActionHost');
+          return prepareOwnedSavedSecretCredentialRotationsForOperation({ credentials: params.credentials, secrets,
             ...(params.operationContext ? { operationContext: params.operationContext } : {}) });
-          return 'applied';
         },
         resolveAccountMode: usage => resolveAccountMode(usage ? { usage } : undefined),
         seal: (kind, accountMode, payload) => sealConnectedAccountContentForWrite({ kind, accountMode, credentials: params.credentials, serverBaseUrl, payload, randomBytes }),

@@ -32,7 +32,7 @@ import { getDbProviderFromEnv, prismaRuntime } from "@/storage/prisma";
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { storageSql } from '@/storage/storageSql';
-import { validateSavedSecretResourceReferencesInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
+import { SavedSecretResourceTransactionAbort, updateSavedSecretResourceInTx, validateSavedSecretResourceReferencesInTx, type UpdateSavedSecretResourceInput } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import {
     decodeAccountContentFromAtRestStorage,
@@ -563,6 +563,9 @@ function projectQualifiedConnectedAccountCredentialRevisionSemantics(
     };
 }
 
+export type QualifiedCredentialSavedSecretResourceUpdate = Omit<UpdateSavedSecretResourceInput,
+    'accountId' | 'authentication' | 'env' | 'accountModeTransition'>;
+
 type QualifiedCredentialMutationCommonParams = Readonly<{
     accountId: string;
     ref: QualifiedConnectedAccountRef;
@@ -577,6 +580,8 @@ type QualifiedCredentialMutationCommonParams = Readonly<{
     createdSavedSecretResourceIds?: readonly string[];
     /** Input-only selected-reference proof; the Saved Secret owner admits it at this write. */
     savedSecretRevisions?: readonly Readonly<{ resourceId: string; expectedRevision: number }>[];
+    /** Input-only new content for held resources; the Saved Secret owner applies it with this write. */
+    savedSecretResourceUpdates?: readonly QualifiedCredentialSavedSecretResourceUpdate[];
     reconnect?: Readonly<{ allowProviderIdentityChange?: boolean }>;
     refreshLeaseOwnerId?: string;
     legacyIdentity?: Readonly<{ serviceId: string; profileId: string }>;
@@ -1156,6 +1161,9 @@ async function mutateQualifiedConnectedServiceCredentialWithPreparedInTx(
             || params.savedSecretResourceIds.some(id => !heldSavedSecretResourceIds.includes(id)))) {
         return { status: "saved_secret_held" };
     }
+    if (params.savedSecretResourceUpdates?.some(update => !heldSavedSecretResourceIds.includes(update.resourceId))) {
+        return { status: "saved_secret_reference_invalid" };
+    }
     const metadataSettlement =
         settleQualifiedConnectedAccountCredentialMetadata({
             current: currentProjection?.presentation,
@@ -1301,6 +1309,12 @@ async function mutateQualifiedConnectedServiceCredentialWithPreparedInTx(
             configurationRevision: latest?.configurationRevision ?? null,
         };
     }
+    // A held key changes only with the exact credential revision it was edited
+    // against: a refused resource write rolls this credential write back too.
+    for (const update of params.savedSecretResourceUpdates ?? []) {
+        const updated = await updateSavedSecretResourceInTx(tx, { accountId: params.accountId, ...update });
+        if (!updated.ok) throw new SavedSecretResourceTransactionAbort(updated.error === 'backup_rekey_required' ? 'references_conflict' : updated.error);
+    }
     const previousIdentity = currentProjection?.presentation.providerIdentity;
     const nextIdentity = metadataSettlement.metadata.providerIdentity;
     if ((previousIdentity?.accountId ?? null) !== (nextIdentity?.accountId ?? null)
@@ -1403,6 +1417,7 @@ function canonicalizeQualifiedCredentialMutation(
             ? { savedSecretResourceIds: [...params.savedSecretResourceIds] }
             : {}),
         ...(params.savedSecretRevisions ? { savedSecretRevisions: params.savedSecretRevisions } : {}),
+        ...(params.savedSecretResourceUpdates ? { savedSecretResourceUpdates: params.savedSecretResourceUpdates } : {}),
         ...(params.refreshLeaseOwnerId
             ? { refreshLeaseOwnerId: params.refreshLeaseOwnerId }
             : {}),
@@ -1631,24 +1646,30 @@ export async function mutateQualifiedConnectedServiceCredential(
     }
     const canonicalParams =
         canonicalizeQualifiedCredentialMutation(params);
-    return await inTx(async (tx) => {
-        const result =
-            await mutateQualifiedConnectedServiceCredentialWithPreparedInTx(
-                tx,
-                canonicalParams,
-                null,
-            );
-        if (result.status === "written") {
-            await recordConnectedServiceAccountProfileChange({
-                tx,
-                accountId: canonicalParams.accountId,
-                service: canonicalParams.ref.service,
-                reason: 'credential-replace',
-                sourceChange: result.sourceChange,
-            });
-        }
-        return result;
-    });
+    try {
+        return await inTx(async (tx) => {
+            const result =
+                await mutateQualifiedConnectedServiceCredentialWithPreparedInTx(
+                    tx,
+                    canonicalParams,
+                    null,
+                );
+            if (result.status === "written") {
+                await recordConnectedServiceAccountProfileChange({
+                    tx,
+                    accountId: canonicalParams.accountId,
+                    service: canonicalParams.ref.service,
+                    reason: 'credential-replace',
+                    sourceChange: result.sourceChange,
+                });
+            }
+            return result;
+        });
+    } catch (error) {
+        // The transaction rolled back: a held key the write could not update is a stale reference.
+        if (error instanceof SavedSecretResourceTransactionAbort) return { status: "saved_secret_reference_invalid" };
+        throw error;
+    }
 }
 
 export async function readQualifiedConnectedAccountConfiguration(params: Readonly<{

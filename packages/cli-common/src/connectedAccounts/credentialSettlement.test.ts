@@ -126,11 +126,13 @@ describe('Connected Account credential settlement', () => {
         expect(credential.health?.status).toBe(outcome === 'health-conflict' ? 'needs_reauth' : 'connected');
         expect(published).toBe(outcome !== 'health-conflict');
     });
-    it.each(['applied', 'outcome_unknown', 'revision_conflict', 'unavailable', 'read_failed', 'unconfigured'] as const)('rotates the held key in place and never blindly replays a %s rotation', async status => {
+    it.each(['applied', 'revision_conflict', 'unavailable', 'read_failed', 'unconfigured'] as const)('rotates the held key in the credential write itself (%s)', async status => {
         const service = { pluginId: 'acme.cloud', localId: 'api' };
         const account = { service, accountId: 'held' };
         const credentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
         const rotations: (readonly Readonly<{ resourceId: string; value: string }>[])[] = [];
+        // The resource owner seals the new value; settlement only carries it.
+        const sealedRotation = { t: 'encrypted' as const, c: 'BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH' };
         const writes: Parameters<Parameters<typeof createConnectedAccountCredentialSettlement>[0]['mutateCredential']>[0][] = [];
         const held = QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({ ref: account,
             authenticationModeId: 'api-key', revisionSemantics: 'revisioned', credentialRevision, configurationRevision: null,
@@ -143,10 +145,12 @@ describe('Connected Account credential settlement', () => {
             open: (kind, _accountMode, envelope) => openQualifiedConnectedAccountContentEnvelope({ kind, accountMode: 'plain', envelope }),
             parseConfigurationContent: value => value,
             mutateCredentialHealth: async () => {},
-            rotateCredentialSecrets: status === 'unconfigured' ? undefined : async ({ secrets }: Readonly<{ secrets: readonly Readonly<{ resourceId: string; value: string }>[] }>) => {
+            prepareCredentialSecretRotations: status === 'unconfigured' ? undefined : async ({ secrets }: Readonly<{ secrets: readonly Readonly<{ resourceId: string; value: string }>[] }>) => {
                 rotations.push(secrets);
                 if (status === 'revision_conflict' || status === 'read_failed') throw Object.assign(new Error(status), { code: status });
-                return status;
+                if (status === 'unavailable') return { status };
+                return { status: 'prepared' as const, updates: secrets.map(secret => ({ resourceId: secret.resourceId, expectedRevision: 2,
+                    displayName: 'Cloud key', kind: 'apiKey' as const, storedContent: sealedRotation })) };
             },
             promoteCredentialSecrets: async () => { throw new Error('held_resource_replaced'); },
             mutateCredential: async mutation => { writes.push(mutation); return { success: true,
@@ -168,12 +172,10 @@ describe('Connected Account credential settlement', () => {
             expect(await owner.settle(request)).toEqual({ status: 'connected', account });
             expect(writes).toHaveLength(1);
             expect(writes[0]).toMatchObject({ savedSecretResourceIds: ['held-key'], metadata: { displayName: 'Cloud' },
+                expectedCredentialRevision: credentialRevision,
+                savedSecretResourceUpdates: [{ resourceId: 'held-key', expectedRevision: 2, storedContent: sealedRotation }],
                 content: { t: 'plain', v: { values: { organization: 'new-org' }, secretRefs: { token: formatSharedSavedSecretRefV1('held-key') } } } });
             expect(JSON.stringify(writes)).not.toContain('rotated-key');
-        } else if (status === 'outcome_unknown') {
-            await expect(owner.settle(request)).rejects.toThrow('connected_account_settlement_outcome_unknown');
-            expect(await owner.reconcile(request)).toMatchObject({ status: 'unavailable' });
-            expect(writes).toEqual([]);
         } else if (status === 'unconfigured') {
             await expect(owner.settle(request)).resolves.toEqual({ status: 'unavailable', code: 'connected_account_credential_secret_rotation_unavailable' });
             expect(writes).toEqual([]);

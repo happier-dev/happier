@@ -124,8 +124,7 @@ import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHead
 import { resolveConnectedServiceRegistryEntryDisplayName } from '../model/resolveConnectedServiceDisplayName';
 import { ConnectedServiceMark } from '../ConnectedServiceMark';
 import { getConnectedAccountAuthentication, type ConnectedServiceRegistrySnapshot } from '@/sync/domains/connectedServices/connectedServiceRegistry';
-import { isAccountDirectConnectedAccountModeV1, listAccountDirectSecretCredentialKeysV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
-import { PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
+import { isAccountDirectConnectedAccountModeV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { resolveAccountDirectSaveTarget } from './accountDirectSaveTarget';
 import { randomUUID } from '@/platform/randomUUID';
 import { rankConnectedAccountSetupModes, resolveConnectedAccountSetupMode } from '../setup/rankConnectedAccountSetupModes';
@@ -666,36 +665,6 @@ const ConnectedAccountServiceController = React.memo(
         const displayName = input.displayName?.trim();
         const target = resolveAccountDirectSaveTarget({ intent: panelIntent, service, modeId: accountDirectMode.id,
             accounts: profile.connectedAccountsV4, newAccountId: () => accountDirectIdRef.current ??= randomUUID() });
-        if (target.kind === 'rotate') {
-            // A converted account keeps its one Saved Secret record: the new key
-            // rotates that record in place through the private-resource writer.
-            const secretFieldIds = new Set(listAccountDirectSecretCredentialKeysV1(accountDirectMode).values());
-            const entered = Object.entries(input.fields);
-            const secret = entered.length === 1 && secretFieldIds.has(entered[0]![0]) ? entered[0]![1] : null;
-            if (secret === null || panelIntent.kind !== 'reconnect') { setErrorCode('connected_account_credential_changed'); return false; }
-            const account = { service, accountId: panelIntent.accountId };
-            setBusy(true);
-            try {
-                const listed = await executeAction('secrets.list', { secretId: target.resourceId }, { signal: getAccountSignal() });
-                if (!isAccountControllerCurrent() || draftEpoch !== setupAttemptEpochRef.current) return false;
-                if (!listed.ok) throw Object.assign(new Error(listed.error), { code: listed.errorCode });
-                const record = PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1['secrets.list'].parse(listed.result).secrets
-                    .find(candidate => candidate.secretId === target.resourceId);
-                if (!record) throw Object.assign(new Error('connected_account_credential_secret_unavailable'), { code: 'connected_account_credential_secret_unavailable' });
-                const rotated = await executeAction('secrets.update', { secretId: record.secretId, value: secret, expectedUpdatedAt: record.updatedAt },
-                    { signal: getAccountSignal() });
-                if (!isAccountControllerCurrent() || draftEpoch !== setupAttemptEpochRef.current) return false;
-                if (!rotated.ok) throw Object.assign(new Error(rotated.error), { code: rotated.errorCode });
-                if (displayName) await renameAccount(account, displayName);
-                if (!isAccountControllerCurrent() || draftEpoch !== setupAttemptEpochRef.current) return false;
-                setErrorCode(null);
-                completeSetup(account);
-                return true;
-            } catch (error) {
-                if (isAccountControllerCurrent() && draftEpoch === setupAttemptEpochRef.current) setErrorCode(readConnectedServiceSettingsErrorCode(error) ?? 'connected_service_request_failed');
-                return false;
-            } finally { if (isAccountControllerCurrent() && draftEpoch === setupAttemptEpochRef.current) setBusy(false); }
-        }
         if (target.kind !== 'save') { setErrorCode('connected_account_credential_changed'); return false; }
         setBusy(true);
         try {

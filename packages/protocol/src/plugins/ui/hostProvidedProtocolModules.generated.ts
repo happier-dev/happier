@@ -80,6 +80,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1': () => import('../../account/settings/savedSecretResourceActionsV1.js'),
     '@happier-dev/protocol/account/settings/savedSecretResourceContentSchemaV1': () => import('../../account/settings/savedSecretResourceContentSchemaV1.js'),
     '@happier-dev/protocol/account/settings/savedSecretResourceContentV1': () => import('../../account/settings/savedSecretResourceContentV1.js'),
+    '@happier-dev/protocol/account/settings/savedSecretResourceUpdateInputV1': () => import('../../account/settings/savedSecretResourceUpdateInputV1.js'),
     '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1': () => import('../../account/settings/sessionAgentSpawnPolicyV1.js'),
     '@happier-dev/protocol/account/settings/sessionAgentStartAllowListsV1': () => import('../../account/settings/sessionAgentStartAllowListsV1.js'),
     '@happier-dev/protocol/account/settings/sessionPendingQueueDeliveryTiming': () => import('../../account/settings/sessionPendingQueueDeliveryTiming.js'),

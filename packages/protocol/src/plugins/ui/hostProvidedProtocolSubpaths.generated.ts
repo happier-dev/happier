@@ -78,6 +78,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1',
     '@happier-dev/protocol/account/settings/savedSecretResourceContentSchemaV1',
     '@happier-dev/protocol/account/settings/savedSecretResourceContentV1',
+    '@happier-dev/protocol/account/settings/savedSecretResourceUpdateInputV1',
     '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1',
     '@happier-dev/protocol/account/settings/sessionAgentStartAllowListsV1',
     '@happier-dev/protocol/account/settings/sessionPendingQueueDeliveryTiming',

@@ -30,6 +30,8 @@ import { resolveLegacyServiceAccountTokenIdentityFields } from "./identity";
 import { createConnectedAccountCredentialSettlement } from '../../../../../../../../packages/cli-common/src/connectedAccounts/credentialSettlement';
 import { openQualifiedConnectedAccountContentEnvelope, sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
 import { QualifiedConnectedAccountCredentialMutationSuccessV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { executeConnectedServiceConfigurationActionV1, type ConnectedServiceConfigurationActionHostV1 } from '@happier-dev/protocol/connect/executeConfigurationActionV1';
+import { PluginConnectedAccountAuthenticationModeV2Schema } from '@happier-dev/protocol/connect/pluginConnectedAccountAuthenticationV2';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { registerSavedSecretResourceRoutes } from '../../account/registerSavedSecretResourceRoutes';
 import { SHARED_SAVED_SECRET_ACTION_PATHS_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
@@ -181,6 +183,163 @@ describe("qualified Connected Account V4 credential routes", () => {
         expect(deletion.json()).toEqual({ resourceId });
         const catalog = await app.inject({ method: 'GET', url: SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.list'], headers });
         expect(catalog.json()).toEqual({ resources: [] });
+    });
+
+    describe('Account-direct reconnect of a held key shared by two credentials', () => {
+        const resourceId = 'c3a3016f-c866-410e-b7ef-5f64aff9c701';
+        const peer = { ...ref, accountId: 'other-connection' };
+        const name = 'Shared provider key';
+        const headers = () => ({ 'x-test-user-id': accountId });
+        const credentialPath = '/v4/connect/qualified/credential';
+        const secret = (value: string) => ({ t: 'plain' as const, v: { v: 1 as const, name, kind: 'apiKey' as const, value } });
+        const credential = (account: typeof ref, namespace: string) => ({
+            ref: account,
+            authenticationModeId: 'api-key',
+            metadata: { scopes: [] },
+            savedSecretResourceIds: [resourceId],
+            content: { t: 'plain', v: { v: 1, values: { namespace }, secretRefs: { token: formatSharedSavedSecretRefV1(resourceId) } } },
+        });
+        const mode = PluginConnectedAccountAuthenticationModeV2Schema.parse({
+            id: 'api-key', kind: 'manual', outcomeReconciliation: 'none', accountDirectSave: true,
+            credentialOrigin: 'authentication', apiKey: true,
+            fields: [
+                { id: 'token', title: 'Key', secret: true, schema: { type: 'string', minLength: 1 } },
+                { id: 'namespace', title: 'Namespace', schema: { type: 'string', minLength: 1 } },
+            ],
+        });
+        const read = async (account: ReturnType<typeof QualifiedConnectedAccountRefSchema.parse>) => {
+            const stored = await readQualifiedConnectedServiceCredential({ accountId, ref: account });
+            if (stored.status !== 'resolved') throw new Error('Expected saved credential');
+            return { ref: account, ...stored.credential };
+        };
+
+        // Two Connected Accounts hold one owned key; the edit reconnects the first through the real Action.
+        async function setup(app: HappierFastify) {
+            registerQualifiedConnectedAccountCredentialRoutesV4(app);
+            registerSavedSecretResourceRoutes(app);
+            const created = await app.inject({
+                method: 'POST', url: SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.promote'], headers: headers(),
+                payload: {
+                    resourceId, displayName: name, kind: 'apiKey', encryptionMode: 'plain', storedContent: secret('original-key'),
+                    nextSettings: null, profileMutations: [], referenceCensus: { scope: 'catalogs', accountMode: 'plain', catalogs: {} },
+                    connectedAccountCredentialMutation: { ...credential(ref, 'old'), expectedCredentialRevision: null },
+                },
+            });
+            expect(created.statusCode).toBe(200);
+            const selected = await app.inject({
+                method: 'POST', url: credentialPath, headers: headers(),
+                payload: { ...credential(peer, 'other'), expectedCredentialRevision: null,
+                    savedSecretRevisions: [{ resourceId, expectedRevision: 1 }] },
+            });
+            expect(selected.statusCode).toBe(200);
+            return { viewed: await read(ref), other: await read(peer) };
+        }
+
+        function reconnect(app: HappierFastify, viewedRevision: string, interleave: () => Promise<void>) {
+            const unexpected = async () => { throw new Error('Unexpected non-credential operation'); };
+            const host = {
+                assertCurrent() {},
+                configurationCatalog: {
+                    read: unexpected, resolveMode: async () => mode, hasSecret: async () => true,
+                    createRevision: () => 'unused', write: unexpected,
+                },
+                readAccountCredential: read,
+                openAccountCredential: async (content) => openQualifiedConnectedAccountContentEnvelope({
+                    kind: 'credential', accountMode: 'plain', envelope: content,
+                }),
+                async sealAccountCredential(payload) {
+                    // Another writer commits after the Action read the viewed credential and before its write.
+                    await interleave();
+                    return sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'plain', payload,
+                        randomBytes: length => new Uint8Array(length) });
+                },
+                async prepareAccountCredentialSecretRotations({ secrets }) {
+                    return { status: 'prepared' as const, updates: secrets.map(rotation => ({ resourceId: rotation.resourceId,
+                        expectedRevision: 1, displayName: name, kind: 'apiKey' as const, storedContent: secret(rotation.value) })) };
+                },
+                async request(request) {
+                    const written = await app.inject({ method: request.method, url: request.path, headers: headers(),
+                        ...(request.body && typeof request.body === 'object' ? { payload: request.body } : {}) });
+                    const response = written.json();
+                    if (written.statusCode >= 400) throw Object.assign(new Error(response.error), { code: response.error });
+                    return response;
+                },
+                mutatePurposeBindings: unexpected, resolveAgent: unexpected, resetQuota: unexpected,
+            } satisfies ConnectedServiceConfigurationActionHostV1;
+            return executeConnectedServiceConfigurationActionV1(host, 'connectedServices.accounts.credentials.save', {
+                account: ref, modeId: 'api-key', fields: { token: 'next-key', namespace: 'next' },
+                expectedCredentialRevision: viewedRevision,
+            });
+        }
+
+        const readResources = async (app: HappierFastify) => {
+            const materials = await app.inject({ method: 'GET', url: '/v1/account/saved-secrets/resources/materials', headers: headers() });
+            expect(materials.statusCode).toBe(200);
+            return materials.json().resources;
+        };
+
+        it('rotates the shared key in place with the exact viewed credential revision', async () => {
+            const app = createAuthenticatedTestApp();
+            apps.push(app);
+            const { viewed, other } = await setup(app);
+            expect(await reconnect(app, viewed.credentialRevision!, async () => {})).toEqual({ applied: true, account: ref });
+            expect(await readResources(app)).toMatchObject([{ resourceId, storedContent: secret('next-key'), entry: { revision: 2 } }]);
+            const edited = await read(ref);
+            expect(edited.credentialRevision).not.toBe(viewed.credentialRevision);
+            expect(edited.content).toEqual({ t: 'plain', v: { v: 1, values: { namespace: 'next' },
+                secretRefs: { token: formatSharedSavedSecretRefV1(resourceId) } } });
+            // The other credential keeps its own record and reference to the same key.
+            expect(await read(peer)).toEqual(other);
+        });
+
+        it('keeps a shared key unchanged when a different credential edit wins after reconnect reads', async () => {
+            const app = createAuthenticatedTestApp();
+            apps.push(app);
+            const { viewed, other } = await setup(app);
+            const result = await reconnect(app, viewed.credentialRevision!, async () => {
+                const competing = await app.inject({
+                    method: 'POST', url: credentialPath, headers: headers(),
+                    payload: { ...credential(ref, 'winner'), expectedCredentialRevision: viewed.credentialRevision,
+                        expectedConfigurationRevision: null },
+                });
+                expect(competing.statusCode).toBe(200);
+            });
+            expect(result).toMatchObject({ ok: false, errorCode: 'connect_credential_mutation_superseded' });
+            expect(await readResources(app)).toMatchObject([{ resourceId, storedContent: secret('original-key'), entry: { revision: 1 } }]);
+            expect((await read(ref)).content).toEqual(credential(ref, 'winner').content);
+            expect(await read(peer)).toEqual(other);
+        });
+
+        it('keeps the viewed credential unchanged when the held key changed after reconnect reads', async () => {
+            const app = createAuthenticatedTestApp();
+            apps.push(app);
+            const { viewed, other } = await setup(app);
+            const result = await reconnect(app, viewed.credentialRevision!, async () => {
+                const competing = await app.inject({
+                    method: 'POST', url: SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.update'], headers: headers(),
+                    payload: { resourceId, expectedRevision: 1, displayName: name, kind: 'apiKey', storedContent: secret('winner-key') },
+                });
+                expect(competing.statusCode).toBe(200);
+            });
+            expect(result).toMatchObject({ ok: false, errorCode: 'connect_credential_saved_secret_reference_invalid' });
+            expect(await readResources(app)).toMatchObject([{ resourceId, storedContent: secret('winner-key'), entry: { revision: 2 } }]);
+            expect(await read(ref)).toEqual(viewed);
+            expect(await read(peer)).toEqual(other);
+        });
+
+        it('admits held key updates only for a present person', async () => {
+            const app = createAuthenticatedTestApp();
+            apps.push(app);
+            const { viewed } = await setup(app);
+            const written = await app.inject({
+                method: 'POST', url: credentialPath, headers: { ...headers(), 'x-test-auth-token-kind': 'api_token' },
+                payload: { ...credential(ref, 'token'), expectedCredentialRevision: viewed.credentialRevision, expectedConfigurationRevision: null,
+                    savedSecretResourceUpdates: [{ resourceId, expectedRevision: 1, displayName: name, kind: 'apiKey', storedContent: secret('token-key') }] },
+            });
+            expect(written.statusCode).toBe(403);
+            expect(await readResources(app)).toMatchObject([{ resourceId, storedContent: secret('original-key'), entry: { revision: 1 } }]);
+            expect(await read(ref)).toEqual(viewed);
+        });
     });
 
     it('replaces stored device material including refresh token and sign-in provenance on reconnect', async () => {

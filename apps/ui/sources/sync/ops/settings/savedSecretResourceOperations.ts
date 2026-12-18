@@ -7,7 +7,7 @@ import { listAccountSettingsSavedSecretReferences, listSavedSecretPersonalImport
 import type { AccountSettingsHistorySavedSecretTransferV1 } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { openSavedSecretResourceStoredContentV1, sealSavedSecretResourceStoredContentV1, SavedSecretResourceContentV1Schema, sealSavedSecretResourceRecipientEnvelopesV1, prepareSavedSecretResourceUpdateContentV1, isHostedWorkerConsentAllowedOnE2eeAccount, type HostedWorkerSecretConsentV1, type SavedSecretExternalSourceV1, type SavedSecretResourceSourceV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
-import { SavedSecretBackupRekeyRequiredV1Schema, type SavedSecretBackupRekeyRequiredV1, SavedSecretResourceActionErrorCodeV1Schema, SHARED_SAVED_SECRET_ACTION_PATHS_V1, SharedSavedSecretCreateInputV1Schema, SharedSavedSecretPromoteInputV1Schema, SharedSavedSecretMutationOutputV1Schema, SavedSecretResourceEnvelopeRepairOutputV1Schema, SharedSavedSecretPromoteOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { SavedSecretBackupRekeyRequiredV1Schema, type SavedSecretBackupRekeyRequiredV1, SavedSecretResourceActionErrorCodeV1Schema, SHARED_SAVED_SECRET_ACTION_PATHS_V1, SharedSavedSecretCreateInputV1Schema, SharedSavedSecretPromoteInputV1Schema, SharedSavedSecretMutationOutputV1Schema, SavedSecretResourceEnvelopeRepairOutputV1Schema, SharedSavedSecretPromoteOutputV1Schema, type SharedSavedSecretUpdateInputV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import type { SavedSecret } from '@happier-dev/protocol/profiles/backendProfileSchema';
 import type { SavedSecretLegacyImportResult, SavedSecretVerifiedImportReference } from '@/sync/domains/settings/savedSecretTypes';
@@ -1924,17 +1924,137 @@ export async function updateSavedSecretResource(params: Readonly<{
 }
 
 /** Already-admitted credential settlement borrows its captured Account and the same update owner. */
-export async function updateSavedSecretResourceInContext(context: ProfileAccountContext, params: Readonly<{
+type SavedSecretResourceUpdateDraft = Readonly<{
     resourceId: string; expectedRevision?: number; nextName?: string; nextValue?: string; nextSource?: SavedSecretExternalSourceV1;
-    toMode?: 'plain' | 'e2ee'; executeAdmittedMutation?: SavedSecretAdmittedMutationExecute;
+    toMode?: 'plain' | 'e2ee';
     decryptDataKeyEnvelope?: (encryptedDataKey: string) => Promise<Uint8Array | null>;
-}> & SavedSecretUpdateApprovalHandlers): Promise<SavedSecretResourceUpdateResult> {
+}>;
+
+type PreparedSavedSecretResourceUpdate = Readonly<{
+    ok: true;
+    input: SharedSavedSecretUpdateInputV1;
+    accountMode: 'plain' | 'e2ee';
+    entry: HealthySavedSecretResourceMaterialV1['entry'];
+    content: NonNullable<ReturnType<typeof prepareSavedSecretResourceUpdateContentV1>>['content'];
+    nextMode: 'plain' | 'e2ee';
+    /** A Plain to E2EE conversion's new data key; the caller zeroes it. */
+    convertedResourceDataKey: Uint8Array | null;
+    encryption: Awaited<ReturnType<ProfileAccountContext['resolveAccountEncryption']>>['encryption'] | null;
+}>;
+
+/**
+ * The owner-only update content for one resource, sealed against its current
+ * mode and revision but not sent. The Saved Secret update route and a Connected
+ * Account credential write that edits its held key both carry this input.
+ */
+export async function prepareSavedSecretResourceUpdateInContext(context: ProfileAccountContext,
+    params: SavedSecretResourceUpdateDraft): Promise<PreparedSavedSecretResourceUpdate | Exclude<SavedSecretResourceUpdateResult, Readonly<{ ok: true }>>> {
     const scope = { serverId: context.serverId, accountId: context.accountId };
     const decryptDataKeyEnvelope = params.decryptDataKeyEnvelope ?? (async (encryptedDataKey: string) => {
         const { encryption } = await context.resolveAccountEncryption();
         context.assertCurrent();
         return encryption ? encryption.decryptEncryptionKey(encryptedDataKey, { ...scope, dataKeyPurpose: 'saved-secret', workClass: 'interactive' }) : null;
     });
+    const accountMode = await context.resolveAccountMode();
+    // A held Connected Account reference identifies the resource without pinning a revision.
+    // Read that exact resource and use its revision for the owner-only update below.
+    const catalog = await readSavedSecretCatalogInContext(context, context.invocationSignal, {
+        resourceId: params.resourceId,
+        ...(params.expectedRevision === undefined ? {} : { expectedRevision: params.expectedRevision, requireManage: true }),
+    });
+    context.assertCurrent();
+    if (!catalog.ok) return projectSavedSecretResourceUpdateFailure(catalog.failure);
+    const resource = catalog.resources.find((candidate): candidate is HealthySavedSecretResourceMaterialV1 => (
+        isHealthySavedSecretResourceMaterialV1(candidate)
+        && candidate.resourceId === params.resourceId
+    ));
+    if (!resource || resource.entry.relationship !== 'owner' || resource.entry.materialStatus !== 'ready') {
+        return { ok: false, reason: 'unavailable' };
+    }
+    if (params.expectedRevision !== undefined && resource.entry.revision !== params.expectedRevision) return { ok: false, reason: 'changed' };
+    if (!resource.storedContent) return { ok: false, reason: 'unavailable' };
+    const expectedRevision = params.expectedRevision ?? resource.entry.revision!;
+
+    let resourceDataKey: Uint8Array | null = null;
+    let convertedResourceDataKey: Uint8Array | null = null;
+    try {
+        if (resource.encryptionMode === 'e2ee') {
+            if (!resource.recipientEnvelope) return { ok: false, reason: 'unavailable' };
+            resourceDataKey = await decryptDataKeyEnvelope(resource.recipientEnvelope.encryptedDataKey);
+            if (!resourceDataKey) return { ok: false, reason: 'unavailable' };
+        }
+        const prepared = prepareSavedSecretResourceUpdateContentV1({ resourceId: resource.resourceId,
+            resourceMode: resource.encryptionMode, accountMode, storedContent: resource.storedContent,
+            resourceDataKey, nextName: params.nextName, nextValue: params.nextValue, nextSource: params.nextSource, toMode: params.toMode });
+        if (!prepared) return { ok: false, reason: 'unavailable' };
+        const { content, mode: nextMode } = prepared;
+        const encryption = nextMode === 'e2ee' && resource.encryptionMode === 'plain'
+            ? (await context.resolveAccountEncryption()).encryption : null;
+        context.assertCurrent();
+        if (nextMode === 'e2ee' && resource.encryptionMode === 'plain') {
+            // A Plain resource holds no data key, so the conversion seals one
+            // and the owner's envelope travels with it.
+            if (accountMode !== 'e2ee' || !encryption) return { ok: false, reason: 'unavailable' };
+            convertedResourceDataKey = getRandomBytes(32);
+        }
+        const sealingDataKey = convertedResourceDataKey ?? resourceDataKey;
+        const storedContent = nextMode === 'plain'
+            ? sealSavedSecretResourceStoredContentV1({ resourceId: resource.resourceId, mode: 'plain', content })
+            : sealSavedSecretResourceStoredContentV1({
+                resourceId: resource.resourceId,
+                mode: 'e2ee',
+                resourceDataKey: sealingDataKey!,
+                content,
+                randomBytes: getRandomBytes,
+            });
+        const keyEnvelopes = convertedResourceDataKey && encryption
+            ? [await sealOwnerSavedSecretResourceEnvelope(
+                context,
+                convertedResourceDataKey,
+                encryption,
+            )]
+            : [];
+        const result: PreparedSavedSecretResourceUpdate = {
+            ok: true,
+            input: {
+                resourceId: resource.resourceId,
+                expectedRevision,
+                displayName: content.name,
+                kind: content.kind,
+                storedContent,
+                // An explicit `toMode` is the owner's confirmed directive and always
+                // travels ("Keep Home-managed" sends 'plain' for a resource already Plain).
+                ...(prepared.toMode === undefined ? {} : { toMode: prepared.toMode }),
+                ...(keyEnvelopes.length > 0 ? { keyEnvelopes } : {}),
+            },
+            accountMode, entry: resource.entry, content, nextMode, convertedResourceDataKey, encryption,
+        };
+        convertedResourceDataKey = null;
+        return result;
+    } finally {
+        resourceDataKey?.fill(0);
+        convertedResourceDataKey?.fill(0);
+    }
+}
+
+/** Held Connected Account keys: each update commits with the credential write that carries it. */
+export async function prepareSavedSecretResourceCredentialRotationsInContext(context: ProfileAccountContext,
+    secrets: readonly Readonly<{ resourceId: string; value: string }>[]): Promise<
+    Readonly<{ status: 'prepared'; updates: readonly SharedSavedSecretUpdateInputV1[] }> | Readonly<{ status: 'conflict' | 'unavailable' }>> {
+    const updates: SharedSavedSecretUpdateInputV1[] = [];
+    for (const secret of secrets) {
+        const prepared = await prepareSavedSecretResourceUpdateInContext(context, { resourceId: secret.resourceId, nextValue: secret.value });
+        if (!prepared.ok) return { status: prepared.reason === 'changed' ? 'conflict' : 'unavailable' };
+        prepared.convertedResourceDataKey?.fill(0);
+        updates.push(prepared.input);
+    }
+    return { status: 'prepared', updates };
+}
+
+export async function updateSavedSecretResourceInContext(context: ProfileAccountContext, params: SavedSecretResourceUpdateDraft & Readonly<{
+    executeAdmittedMutation?: SavedSecretAdmittedMutationExecute;
+}> & SavedSecretUpdateApprovalHandlers): Promise<SavedSecretResourceUpdateResult> {
+    const scope = { serverId: context.serverId, accountId: context.accountId };
     const executeAdmittedMutation: SavedSecretAdmittedMutationExecute = params.executeAdmittedMutation ?? (async mutation => {
         const result = await requestHomeDomain({ scope,
             path: SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.update'], method: 'POST', effect: 'write',
@@ -1944,129 +2064,60 @@ export async function updateSavedSecretResourceInContext(context: ProfileAccount
         return result.ok ? { kind: 'succeeded', value: mutation.parse(result.value) }
             : { kind: 'failed', failure: result.failure };
     });
+    let convertedResourceDataKey: Uint8Array | null = null;
     try {
-        const accountMode = await context.resolveAccountMode();
-        // A held Connected Account reference identifies the resource without pinning a revision.
-        // Read that exact resource and use its revision for the owner-only update below.
-        const catalog = await readSavedSecretCatalogInContext(context, context.invocationSignal, {
-            resourceId: params.resourceId,
-            ...(params.expectedRevision === undefined ? {} : { expectedRevision: params.expectedRevision, requireManage: true }),
-        });
-        context.assertCurrent();
-        if (!catalog.ok) return projectSavedSecretResourceUpdateFailure(catalog.failure);
-        const resource = catalog.resources.find((candidate): candidate is HealthySavedSecretResourceMaterialV1 => (
-            isHealthySavedSecretResourceMaterialV1(candidate)
-            && candidate.resourceId === params.resourceId
-        ));
-        if (!resource || resource.entry.relationship !== 'owner' || resource.entry.materialStatus !== 'ready') {
-            return { ok: false, reason: 'unavailable' };
-        }
-        if (params.expectedRevision !== undefined && resource.entry.revision !== params.expectedRevision) return { ok: false, reason: 'changed' };
-        if (!resource.storedContent) return { ok: false, reason: 'unavailable' };
-        const expectedRevision = params.expectedRevision ?? resource.entry.revision!;
-
-        let resourceDataKey: Uint8Array | null = null;
-        let convertedResourceDataKey: Uint8Array | null = null;
-        try {
-            if (resource.encryptionMode === 'e2ee') {
-                if (!resource.recipientEnvelope) return { ok: false, reason: 'unavailable' };
-                resourceDataKey = await decryptDataKeyEnvelope(resource.recipientEnvelope.encryptedDataKey);
-                if (!resourceDataKey) return { ok: false, reason: 'unavailable' };
-            }
-            const prepared = prepareSavedSecretResourceUpdateContentV1({ resourceId: resource.resourceId,
-                resourceMode: resource.encryptionMode, accountMode, storedContent: resource.storedContent,
-                resourceDataKey, nextName: params.nextName, nextValue: params.nextValue, nextSource: params.nextSource, toMode: params.toMode });
-            if (!prepared) return { ok: false, reason: 'unavailable' };
-            const { content, mode: nextMode } = prepared;
-            const encryption = nextMode === 'e2ee' && resource.encryptionMode === 'plain'
-                ? (await context.resolveAccountEncryption()).encryption : null;
-            context.assertCurrent();
-            if (nextMode === 'e2ee' && resource.encryptionMode === 'plain') {
-                // A Plain resource holds no data key, so the conversion seals one
-                // and the owner's envelope travels with it.
-                if (accountMode !== 'e2ee' || !encryption) return { ok: false, reason: 'unavailable' };
-                convertedResourceDataKey = getRandomBytes(32);
-            }
-            const sealingDataKey = convertedResourceDataKey ?? resourceDataKey;
-            const storedContent = nextMode === 'plain'
-                ? sealSavedSecretResourceStoredContentV1({ resourceId: resource.resourceId, mode: 'plain', content })
-                : sealSavedSecretResourceStoredContentV1({
-                    resourceId: resource.resourceId,
-                    mode: 'e2ee',
-                    resourceDataKey: sealingDataKey!,
-                    content,
-                    randomBytes: getRandomBytes,
-                });
-            const keyEnvelopes = convertedResourceDataKey && encryption
-                ? [await sealOwnerSavedSecretResourceEnvelope(
-                    context,
-                    convertedResourceDataKey,
-                    encryption,
-                )]
-                : [];
-            // An approved-later conversion re-derives its data key from the
-            // committed resource, since this call's copy is zeroed on return.
-            const publishReceipt = (value: SavedSecretMutationOutput) => applySavedSecretCatalogEntryAcknowledgement(scope,
-                { ...resource.entry, name: content.name, kind: content.kind, encryptionMode: nextMode, revision: value.revision },
-                context!.accountLifetime.isCurrent());
-            const onApprovalSucceeded = async (value: SavedSecretMutationOutput) => {
-                publishReceipt(value);
-                if (convertedResourceDataKey && encryption) {
-                    await repairApprovedSavedSecretResourceEnvelopesBestEffort({
-                        scope: scope,
-                        resourceId: resource.resourceId,
-                        expectedRevision: value.revision,
-                    }).catch(() => undefined);
-                }
-                await params.onApprovalSucceeded?.(value);
-            };
-            const currentMode = (await fetchAccountEncryptionMode(context.credentials, { request: context.request })).mode;
-            context.assertCurrent();
-            if (currentMode !== accountMode) return { ok: false, reason: 'changed' };
-            const outcome = await executeAdmittedMutation({
-                scope: scope,
-                actionId: 'secrets.shared.update',
-                input: {
-                    resourceId: resource.resourceId,
-                    expectedRevision,
-                    displayName: content.name,
-                    kind: content.kind,
-                    storedContent,
-                    // An explicit `toMode` is the owner's confirmed directive and always
-                    // travels ("Keep Home-managed" sends 'plain' for a resource already Plain).
-                    ...(prepared.toMode === undefined ? {} : { toMode: prepared.toMode }),
-                    ...(keyEnvelopes.length > 0 ? { keyEnvelopes } : {}),
-                },
-                parse: (value) => SharedSavedSecretMutationOutputV1Schema.parse(value),
-                onApprovalSucceeded,
-                ...(params.onApprovalFailed ? { onApprovalFailed: (code, failure) => params.onApprovalFailed?.(
-                    code, projectSavedSecretResourceUpdateFailure(...readSavedSecretResourceApprovalFailure(code, failure)),
-                ) } : {}),
-            });
-            context.assertResultCurrent('write');
-            if (outcome.kind !== 'succeeded') {
-                return projectSavedSecretResourceUpdateFailure(outcome.failure);
-            }
-            publishReceipt(outcome.value);
-            if (convertedResourceDataKey) {
-                await repairSavedSecretResourceEnvelopesBestEffort({
+        const prepared = await prepareSavedSecretResourceUpdateInContext(context, params);
+        if (!prepared.ok) return prepared;
+        convertedResourceDataKey = prepared.convertedResourceDataKey;
+        const { accountMode, content, nextMode, encryption, entry } = prepared;
+        // An approved-later conversion re-derives its data key from the
+        // committed resource, since this call's copy is zeroed on return.
+        const publishReceipt = (value: SavedSecretMutationOutput) => applySavedSecretCatalogEntryAcknowledgement(scope,
+            { ...entry, name: content.name, kind: content.kind, encryptionMode: nextMode, revision: value.revision },
+            context!.accountLifetime.isCurrent());
+        const onApprovalSucceeded = async (value: SavedSecretMutationOutput) => {
+            publishReceipt(value);
+            if (convertedResourceDataKey && encryption) {
+                await repairApprovedSavedSecretResourceEnvelopesBestEffort({
                     scope: scope,
-                    resourceId: resource.resourceId,
-                    expectedRevision: outcome.value.revision,
-                    resourceDataKey: convertedResourceDataKey,
+                    resourceId: prepared.input.resourceId,
+                    expectedRevision: value.revision,
                 }).catch(() => undefined);
             }
-            return { ok: true };
-        } catch (error) {
-            if (isTeamActionApprovalPendingError(error)) throw error;
-            return projectSavedSecretResourceUpdateError(error);
-        } finally {
-            resourceDataKey?.fill(0);
-            convertedResourceDataKey?.fill(0);
+            await params.onApprovalSucceeded?.(value);
+        };
+        const currentMode = (await fetchAccountEncryptionMode(context.credentials, { request: context.request })).mode;
+        context.assertCurrent();
+        if (currentMode !== accountMode) return { ok: false, reason: 'changed' };
+        const outcome = await executeAdmittedMutation({
+            scope: scope,
+            actionId: 'secrets.shared.update',
+            input: prepared.input,
+            parse: (value) => SharedSavedSecretMutationOutputV1Schema.parse(value),
+            onApprovalSucceeded,
+            ...(params.onApprovalFailed ? { onApprovalFailed: (code, failure) => params.onApprovalFailed?.(
+                code, projectSavedSecretResourceUpdateFailure(...readSavedSecretResourceApprovalFailure(code, failure)),
+            ) } : {}),
+        });
+        context.assertResultCurrent('write');
+        if (outcome.kind !== 'succeeded') {
+            return projectSavedSecretResourceUpdateFailure(outcome.failure);
         }
+        publishReceipt(outcome.value);
+        if (convertedResourceDataKey) {
+            await repairSavedSecretResourceEnvelopesBestEffort({
+                scope: scope,
+                resourceId: prepared.input.resourceId,
+                expectedRevision: outcome.value.revision,
+                resourceDataKey: convertedResourceDataKey,
+            }).catch(() => undefined);
+        }
+        return { ok: true };
     } catch (error) {
         if (isTeamActionApprovalPendingError(error)) throw error;
         return projectSavedSecretResourceUpdateError(error);
+    } finally {
+        convertedResourceDataKey?.fill(0);
     }
 }
 

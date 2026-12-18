@@ -3167,7 +3167,9 @@ async function promoteCatalogOnlySavedSecretResourcesInTx(tx: Tx, input: Promote
     if (notification) rejectSavedSecretCatalogMutation(await mutateNotificationChannelCatalogInTx(tx, { accountId: input.accountId, authentication: input.authentication, ...notification }));
     if (credential) {
         const createdSavedSecretResourceIds = createdResources.filter(resourceId => credential.savedSecretResourceIds?.includes(resourceId));
+        // The promotion schema refuses held-key updates; they commit through the credential write.
         const written = await mutateQualifiedConnectedServiceCredentialInTx(tx, { accountId: input.accountId, ...credential,
+            savedSecretResourceUpdates: undefined,
             createdSavedSecretResourceIds: createdSavedSecretResourceIds.length ? createdSavedSecretResourceIds : undefined });
         // `saved_secret_held`: the credential writer keeps one record per key; the edit rolls back with its new resource.
         if (written.status !== 'written') throw new SavedSecretResourceTransactionAbort(written.status === 'superseded' || written.status === 'saved_secret_held'

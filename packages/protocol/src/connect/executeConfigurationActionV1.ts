@@ -32,6 +32,7 @@ import type { ConnectedServicePoolSelectionGetRequestV1 } from './connectedServi
 import { classifyHomeDomainHttpMutationFailureV1 } from '../actions/homeDomainHttpBinding.js';
 import { resolveConnectedAccountDirectExportContractV1, isAccountDirectConnectedAccountModeV1, isConnectedAccountApiKeyModeV1, listAccountDirectSecretCredentialKeysV1, type PluginConnectedAccountAuthenticationModeV2 } from './pluginConnectedAccountAuthenticationV2.js';
 import { formatSharedSavedSecretRefV1, parseSavedSecretRefV1, type SharedSavedSecretReferenceSelectionV1 } from '../account/settings/savedSecretReferenceV1.js';
+import type { SharedSavedSecretUpdateInputV1 } from '../account/settings/savedSecretResourceUpdateInputV1.js';
 import { compilePluginJsonSchema, isValidPluginJsonSchemaValue } from '../plugins/actions/jsonSchemaValidation.js';
 import { QualifiedConnectedAccountCredentialPayloadV1Schema } from './qualifiedConnectedAccountContentEnvelope.js';
 import { parseQualifiedConnectedAccountCredentialPlaintextV1, projectQualifiedConnectedAccountCredentialPlaintextV1 } from './legacyConnectedServiceCompatibility.js';
@@ -68,8 +69,13 @@ export type ConnectedServiceConfigurationActionHostV1 = Readonly<{
   /** Existing Account-scoped snapshot owner for entered-key edits and incumbent revision admission. */
   readAccountCredential?(ref: QualifiedConnectedAccountCredentialSnapshotV4['ref']): Promise<QualifiedConnectedAccountCredentialSnapshotV4 | null>;
   openAccountCredential?(content: StoredJsonContentEnvelope): Promise<unknown>;
-  rotateAccountCredentialSecrets?(input: Readonly<{ secrets: readonly Readonly<{ resourceId: string; value: string }>[] }>):
-    Promise<'applied' | 'conflict' | 'unavailable' | 'outcome_unknown'>;
+  /**
+   * The Saved Secret owner's update content for held resources, sealed but not
+   * sent: the Home applies it inside the credential write's own transaction.
+   */
+  prepareAccountCredentialSecretRotations?(input: Readonly<{ secrets: readonly Readonly<{ resourceId: string; value: string }>[] }>):
+    Promise<Readonly<{ status: 'prepared'; updates: readonly SharedSavedSecretUpdateInputV1[] }>
+      | Readonly<{ status: 'conflict' | 'unavailable' }>>;
   /** A fresh opaque Saved Secret resource identity for a declared credential secret. */
   createSavedSecretResourceId?(): string;
   /**
@@ -284,8 +290,20 @@ export async function executeConnectedServiceConfigurationActionV1(
       });
       const secrets = enteredSecrets.filter(secret => !secret.held);
       const rotations = enteredSecrets.filter(secret => secret.held);
-      if ((secrets.length && !promote) || (rotations.length && !host.rotateAccountCredentialSecrets)) {
+      if ((secrets.length && !promote) || (rotations.length && !host.prepareAccountCredentialSecretRotations)) {
         return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
+      }
+      let savedSecretResourceUpdates: readonly SharedSavedSecretUpdateInputV1[] = [];
+      // A credential keeps one record per key, so the Home refuses an edit that both
+      // holds and adds keys; only a held-only edit carries its resource updates.
+      if (rotations.length && !secrets.length && host.prepareAccountCredentialSecretRotations) {
+        const prepared = await host.prepareAccountCredentialSecretRotations({ secrets: rotations.map(({ resourceId, value }) => ({ resourceId, value })) });
+        host.assertCurrent();
+        if (prepared.status !== 'prepared') {
+          const code = prepared.status === 'conflict' ? 'connected_account_credential_changed' : 'connected_account_credential_persistence_unavailable';
+          return { ok: false, errorCode: code, error: code };
+        }
+        savedSecretResourceUpdates = prepared.updates;
       }
       const references = [...selected.map(secret => [secret.key, secret.ref] as const),
         ...enteredSecrets.map(secret => [secret.key, formatSharedSavedSecretRefV1(secret.resourceId)] as const)];
@@ -311,15 +329,8 @@ export async function executeConnectedServiceConfigurationActionV1(
         : QualifiedConnectedAccountCredentialMutationV4Schema.parse({ ref: args.account, authenticationModeId: mode.id,
           expectedCredentialRevision: args.expectedCredentialRevision, expectedConfigurationRevision: null, content,
           directExportContract: resolveConnectedAccountDirectExportContractV1(mode), metadata,
-          ...selectedRevisions, savedSecretResourceIds });
-      if (rotations.length && host.rotateAccountCredentialSecrets) {
-        const outcome = await host.rotateAccountCredentialSecrets({ secrets: rotations.map(({ resourceId, value }) => ({ resourceId, value })) });
-        if (outcome !== 'applied') {
-          const code = outcome === 'conflict' ? 'connected_account_credential_changed'
-            : outcome === 'outcome_unknown' ? 'outcome_unknown' : 'connected_account_credential_persistence_unavailable';
-          return { ok: false, errorCode: code, error: code };
-        }
-      }
+          ...selectedRevisions, savedSecretResourceIds,
+          ...(savedSecretResourceUpdates.length ? { savedSecretResourceUpdates: [...savedSecretResourceUpdates] } : {}) });
       if (secrets.length && promote) {
         const outcome = await promote({ credential: body,
           secrets: secrets.map(({ resourceId, displayName, kind, value }) => ({ resourceId, displayName, kind, value })) });

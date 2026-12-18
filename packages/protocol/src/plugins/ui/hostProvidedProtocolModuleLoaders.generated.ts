@@ -79,6 +79,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1': () => require('@happier-dev/protocol/account/settings/savedSecretResourceActionsV1'),
     '@happier-dev/protocol/account/settings/savedSecretResourceContentSchemaV1': () => require('@happier-dev/protocol/account/settings/savedSecretResourceContentSchemaV1'),
     '@happier-dev/protocol/account/settings/savedSecretResourceContentV1': () => require('@happier-dev/protocol/account/settings/savedSecretResourceContentV1'),
+    '@happier-dev/protocol/account/settings/savedSecretResourceUpdateInputV1': () => require('@happier-dev/protocol/account/settings/savedSecretResourceUpdateInputV1'),
     '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1': () => require('@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1'),
     '@happier-dev/protocol/account/settings/sessionAgentStartAllowListsV1': () => require('@happier-dev/protocol/account/settings/sessionAgentStartAllowListsV1'),
     '@happier-dev/protocol/account/settings/sessionPendingQueueDeliveryTiming': () => require('@happier-dev/protocol/account/settings/sessionPendingQueueDeliveryTiming'),

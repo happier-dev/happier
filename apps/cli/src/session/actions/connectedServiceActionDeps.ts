@@ -192,16 +192,11 @@ export function createCliConnectedServiceAction(params: Readonly<{
           : sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'e2ee', payload, material: current.material, writePolicy: current.admittedWritePolicy, randomBytes });
       },
       createSavedSecretResourceId: randomUUID,
-      rotateAccountCredentialSecrets: async ({ secrets }) => {
-        const home = params.readHomeDomainAction?.();
-        if (!home) return 'unavailable';
-        const { updateOwnedSavedSecretResourceForOperation } = await import('@/settings/secrets/personalSavedSecretActionHost');
-        for (const secret of secrets) await updateOwnedSavedSecretResourceForOperation({ credentials: params.credentials,
-          resourceId: secret.resourceId, nextValue: secret.value, serverHttpBaseUrl, signal,
+      prepareAccountCredentialSecretRotations: async ({ secrets }) => {
+        const { prepareOwnedSavedSecretCredentialRotationsForOperation } = await import('@/settings/secrets/personalSavedSecretActionHost');
+        return prepareOwnedSavedSecretCredentialRotationsForOperation({ credentials: params.credentials, secrets, serverHttpBaseUrl, signal,
           ...(params.operationContext ? { operationContext: params.operationContext } : {}),
-          ...(params.isCredentialCurrent ? { isCredentialCurrent: params.isCredentialCurrent } : {}),
-          executeMutation: input => home({ actionId: 'secrets.shared.update', input, context, signal }) });
-        return 'applied';
+          ...(params.isCredentialCurrent ? { isCredentialCurrent: params.isCredentialCurrent } : {}) });
       },
       // The Saved Secret owner's one transaction: the key resources and the credential that references them.
       promoteAccountCredentialSecrets: async ({ secrets, credential }) => {

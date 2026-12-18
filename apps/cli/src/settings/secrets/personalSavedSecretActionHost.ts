@@ -98,10 +98,10 @@ export type OwnedSavedSecretUpdateForOperationInput = CliOwnedSavedSecretOperati
     resourceId: string; expectedRevision?: number; nextName?: string; nextValue?: string; nextSource?: SavedSecretExternalSourceV1; signal?: AbortSignal;
     executeMutation?(input: SharedSavedSecretUpdateInputV1): Promise<unknown>;
 }>;
-async function updateOwnedSavedSecretResource(owner: OwnedSavedSecretOperation, resource: SavedSecretCatalogResourceInputV1, input: OwnedSavedSecretUpdateForOperationInput & Readonly<{
-    executeMutation: NonNullable<OwnedSavedSecretUpdateForOperationInput['executeMutation']>;
-}>) {
-    const { accountId, scopeKey, assertCurrent } = owner;
+/** The owner-only update content for one resource, sealed against its current mode and revision but not sent. */
+async function prepareOwnedSavedSecretResourceUpdate(owner: OwnedSavedSecretOperation, resource: SavedSecretCatalogResourceInputV1,
+    input: OwnedSavedSecretUpdateForOperationInput): Promise<Readonly<{ update: SharedSavedSecretUpdateInputV1; convertingToE2ee: boolean }>> {
+    const { accountId, assertCurrent } = owner;
     const storage = await resolveCliAccountContentStorageContext({ credentials: input.credentials, signal: input.signal });
     const prepared = prepareSavedSecretResourceUpdateContentV1({ resourceId: resource.resourceId,
         resourceMode: resource.encryptionMode, accountMode: storage.mode, storedContent: resource.storedContent,
@@ -119,11 +119,18 @@ async function updateOwnedSavedSecretResource(owner: OwnedSavedSecretOperation, 
         : sealSavedSecretResourceStoredContentV1({ resourceId: resource.resourceId, mode: 'e2ee', content,
             resourceDataKey: resource.resourceDataKey!, randomBytes: getRandomBytes }));
     await assertCurrent();
-    const receipt = SharedSavedSecretMutationOutputV1Schema.parse(assertMutationSucceeded(await input.executeMutation({
+    return { convertingToE2ee, update: {
         resourceId: input.resourceId, expectedRevision: resource.revision, displayName: content.name, kind: content.kind, storedContent,
         ...(prepared.toMode === undefined ? {} : { toMode: prepared.toMode }),
         ...(conversion ? { keyEnvelopes: conversion.keyEnvelopes } : {}),
-    })));
+    } };
+}
+async function updateOwnedSavedSecretResource(owner: OwnedSavedSecretOperation, resource: SavedSecretCatalogResourceInputV1, input: OwnedSavedSecretUpdateForOperationInput & Readonly<{
+    executeMutation: NonNullable<OwnedSavedSecretUpdateForOperationInput['executeMutation']>;
+}>) {
+    const { scopeKey, assertCurrent } = owner;
+    const { update, convertingToE2ee } = await prepareOwnedSavedSecretResourceUpdate(owner, resource, input);
+    const receipt = SharedSavedSecretMutationOutputV1Schema.parse(assertMutationSucceeded(await input.executeMutation(update)));
     if (convertingToE2ee) {
         const { repairSavedSecretResourceEnvelopesForOperation } = await import('./repairSavedSecretResourceEnvelopes');
         await repairSavedSecretResourceEnvelopesForOperation({ credentials: input.credentials, expectedScopeKey: scopeKey,
@@ -148,6 +155,20 @@ export function updateOwnedSavedSecretResourceForOperation(input: OwnedSavedSecr
                 context: { surface: 'cli', signal: input.signal }, signal: input.signal });
         }),
     }));
+}
+/** Held Connected Account keys: each update commits with the credential write that carries it. */
+export function prepareOwnedSavedSecretCredentialRotationsForOperation(input: CliOwnedSavedSecretOperationParams & Readonly<{
+    secrets: readonly Readonly<{ resourceId: string; value: string }>[]; signal?: AbortSignal;
+}>): Promise<Readonly<{ status: 'prepared'; updates: readonly SharedSavedSecretUpdateInputV1[] }>> {
+    return withOwnedSavedSecretOperation(input, input.signal, async owner => {
+        const updates: SharedSavedSecretUpdateInputV1[] = [];
+        for (const secret of input.secrets) {
+            const resource = await owner.findOwned(secret.resourceId);
+            updates.push((await prepareOwnedSavedSecretResourceUpdate(owner, resource, { ...input, resourceId: secret.resourceId,
+                nextValue: secret.value })).update);
+        }
+        return { status: 'prepared', updates };
+    });
 }
 
 /** Plaintext lives only in the caller process; resources use the incumbent mode/sealing/census owners. */
