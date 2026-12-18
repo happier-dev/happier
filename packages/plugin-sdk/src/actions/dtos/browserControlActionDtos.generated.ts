@@ -244,6 +244,7 @@ export type BrowserControlActionResultById = {
         status: 'connected' | 'disconnected' | 'not_installed' | 'policy_disabled';
         attachedTabCount: number;
         browserName?: string | undefined;
+        supportsCdpAutomation?: boolean | undefined;
         groups?: undefined | {
             browserSessionId: string;
             groupId: number;
