@@ -2025,7 +2025,9 @@ async function emitSourceRuntimeBundle({ repoDir, sourceRepoDir, dependencyRootD
   const daemonProjectionRoot = join(repoDir, '.source-daemon-projections');
   let derivesDaemonProjections = false;
   const outputPrefix = component === 'daemon' ? 'apps/cli' : 'apps/server';
+  const chunkDir = `${outputPrefix}/src/chunks`;
   let privatePluginEntryResolver;
+  let lazySourceEntryResolver;
   if (component === 'daemon') {
     const generatorPath = join(projectDir, 'scripts/build-owned/generateBundledPluginEntries.ts');
     derivesDaemonProjections = existsSync(generatorPath) || existsSync(join(repoDir, 'packages/plugins'));
@@ -2038,9 +2040,9 @@ async function emitSourceRuntimeBundle({ repoDir, sourceRepoDir, dependencyRootD
       });
       await lstat(join(daemonProjectionRoot, 'apps/cli/src/plugins/projection/registry/sources/generatedBundledPluginManifests.ts'));
     }
-    const cli = await readCliSourceEntries({repoDir, manifest, transform,
+    const cli = await readCliSourceEntries({repoDir, manifest, transform, chunkDir,
       projectionRoot: derivesDaemonProjections ? daemonProjectionRoot : repoDir});
-    privatePluginEntryResolver = cli.privatePluginEntryResolver;
+    ({ privatePluginEntryResolver, lazySourceEntryResolver } = cli);
     Object.assign(entries, cli.entries);
     pluginMetadata.push(...cli.pluginMetadata.map(item => ({...item, dir:join(outputDir,item.prefix)})));
   } else {
@@ -2111,7 +2113,7 @@ async function emitSourceRuntimeBundle({ repoDir, sourceRepoDir, dependencyRootD
     bundle: true, splitting: true, format: 'esm', platform: 'node', target: 'node20',
     ...SOURCE_RUNTIME_OUTPUT_OPTIONS,
     tsconfig: join(projectDir, 'tsconfig.json'),
-    chunkNames: `${outputPrefix}/src/chunks/[name]-[hash]`,
+    chunkNames: `${chunkDir}/[name]-[hash]`,
     banner: { js: SOURCE_RUNTIME_COMMONJS_BANNER },
     define: { ...SOURCE_RUNTIME_COMMONJS_DEFINE,
       ...(component === 'server' ? { __HAPPIER_GUEST_CLI_SOURCE__: JSON.stringify(env.HAPPIER_BUILD_GUEST_CLI_SOURCE ?? 'home-payload'),
@@ -2122,6 +2124,7 @@ async function emitSourceRuntimeBundle({ repoDir, sourceRepoDir, dependencyRootD
     metafile: true, logLevel: 'silent', plugins: [
       ...(derivesDaemonProjections ? [createCliSourceProjectionResolver({projectionRoot: daemonProjectionRoot})] : []),
       ...(privatePluginEntryResolver ? [privatePluginEntryResolver] : []),
+      ...(lazySourceEntryResolver ? [lazySourceEntryResolver] : []),
       plugin, createWorkspaceSourceResolver({workspacePackages, requireFromProject}),
     ],
   });

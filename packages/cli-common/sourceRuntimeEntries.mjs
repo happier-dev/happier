@@ -1,5 +1,5 @@
 import { isAscii } from 'node:buffer';
-import { existsSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { chmod, cp, mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, posix, relative, resolve } from 'node:path';
 import { isBuiltin } from 'node:module';
@@ -310,6 +310,45 @@ export function readCliPrivateSourceEntries({ projectDir, manifest, publicPrefix
   }));
 }
 
+// esbuild wraps a literally required ES module, and everything it imports, in lazy
+// initializers. Split output can then read a binding before its initializer ran
+// (evanw/esbuild#4601), which left Protocol schemas undefined in shipped binaries.
+// Each module the CLI requires lazily is its own entry instead: Node loads it on
+// demand and it shares every module instance with the statically imported graph.
+const LAZY_SOURCE_ENTRIES = Object.freeze({
+  'lazy/actionSpecs': '@happier-dev/protocol/actions/actionSpecs',
+  'lazy/workflowPluginSourceV1': '@happier-dev/protocol/workflows/workflowPluginSourceV1',
+});
+
+/** Entries for lazily required modules, and the resolver that keeps their requires at runtime. */
+async function readLazySourceEntries({ repoDir, publicPrefix, chunkDir }) {
+  const packages = await readWorkspacePackages(repoDir);
+  const entries = Object.fromEntries(Object.entries(LAZY_SOURCE_ENTRIES).flatMap(([name, specifier]) => {
+    // A tree without the module emits no entry; a require of it still fails below.
+    let source;
+    try { source = resolveWorkspaceSource(packages, specifier); } catch { return []; }
+    return existsSync(source) ? [[`${publicPrefix}/${name}`, source]] : [];
+  }));
+  const outputs = new Map(Object.entries(entries).flatMap(([output, source]) => [[source, output], [realpathSync(source), output]]));
+  const resolving = Symbol('lazy-source-entry');
+  return { entries, resolver: {
+    name: 'cli-source-lazy-entries',
+    setup(builder) {
+      builder.onResolve({ filter: /^(?:[.#]|@\/|@happier-dev\/)/ }, async (args) => {
+        if (args.kind !== 'require-call' || args.pluginData === resolving || /[/\\]node_modules[/\\]/.test(args.importer)) return;
+        const { path, errors } = await builder.resolve(args.path, {
+          kind: args.kind, importer: args.importer, namespace: args.namespace, resolveDir: args.resolveDir, pluginData: resolving,
+        });
+        if (errors.length || !/\.m?tsx?$/.test(path)) return;
+        const output = outputs.get(path);
+        if (!output) return { errors: [{ text: `A bundled require() of an ES module source must be declared in LAZY_SOURCE_ENTRIES: ${args.path}` }] };
+        // esbuild's shared require helper resolves from the chunk directory.
+        return { path: `${posix.relative(chunkDir, output)}.js`, external: true };
+      });
+    },
+  } };
+}
+
 // Keep private entry imports pointed at their physical output so the module
 // resolves its own package imports and assets, even in a shared CLI graph.
 function createPrivatePluginEntryResolver(privateEntries, forwarderDir) {
@@ -347,6 +386,7 @@ export async function readCliSourceEntries({ repoDir, manifest, transform,
   cliPrefix = 'apps/cli', mainOutput = `${cliPrefix}/src/index`,
   publicPrefix = `${cliPrefix}/package-dist`,
   privatePluginEntryForwarderDir = '.',
+  chunkDir,
   pluginPrefix = (name) => `packages/plugins/${name.slice('@happier-dev/plugins-'.length)}` }) {
   const projectDir = join(repoDir, 'apps/cli');
   const projectionDir = join(projectionRoot, 'apps/cli');
@@ -356,6 +396,8 @@ export async function readCliSourceEntries({ repoDir, manifest, transform,
     entries[`${publicPrefix}/${key === '.' ? 'index' : key.slice(2)}`] = resolve(projectDir, source);
   }
   Object.assign(entries, readCliPrivateSourceEntries({ projectDir, manifest, publicPrefix }));
+  const lazy = chunkDir === undefined ? undefined : await readLazySourceEntries({ repoDir, publicPrefix, chunkDir });
+  Object.assign(entries, lazy?.entries);
   const pluginMetadata = [];
   const privateEntries = new Map();
   const locatorPath = join(projectionDir, 'src/plugins/projection/registry/sources/generatedBundledPluginManifests.ts');
@@ -400,7 +442,8 @@ export async function readCliSourceEntries({ repoDir, manifest, transform,
       pluginMetadata.push({ prefix, sourceDir: pluginDir, manifest: pluginManifestDocument, package: pluginManifest });
     }
   }
-  return { entries, pluginMetadata, privatePluginEntryResolver: createPrivatePluginEntryResolver(privateEntries, privatePluginEntryForwarderDir) };
+  return { entries, pluginMetadata, lazySourceEntryResolver: lazy?.resolver,
+    privatePluginEntryResolver: createPrivatePluginEntryResolver(privateEntries, privatePluginEntryForwarderDir) };
 }
 
 /** Source builders consume the same private locator for entry discovery and

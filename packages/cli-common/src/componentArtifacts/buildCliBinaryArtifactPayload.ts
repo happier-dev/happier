@@ -684,7 +684,7 @@ export async function prepareCliBinaryArtifactCodePayload({
       await ensureFileExists(join(daemonProjectionRoot,
         'apps/cli/src/plugins/projection/registry/sources/generatedBundledPluginManifests.ts'));
     }
-    const { entries, pluginMetadata, privatePluginEntryResolver } = await readCliSourceEntries({
+    const { entries, pluginMetadata, privatePluginEntryResolver, lazySourceEntryResolver } = await readCliSourceEntries({
       repoDir: repoRoot,
       projectionRoot: daemonProjectionRoot ?? repoRoot,
       manifest,
@@ -693,6 +693,7 @@ export async function prepareCliBinaryArtifactCodePayload({
       mainOutput: 'package-dist/index',
       publicPrefix: 'package-dist',
       privatePluginEntryForwarderDir: CLI_NATIVE_CHUNK_DIR,
+      chunkDir: CLI_NATIVE_CHUNK_DIR,
       pluginPrefix: (name) => `node_modules/${name}`,
     });
     const mergedExternals = [
@@ -724,6 +725,7 @@ export async function prepareCliBinaryArtifactCodePayload({
       plugins: [
         ...(daemonProjectionRoot ? [createCliSourceProjectionResolver({ projectionRoot: daemonProjectionRoot })] : []),
         privatePluginEntryResolver,
+        ...(lazySourceEntryResolver ? [lazySourceEntryResolver] : []),
         createWorkspaceSourceResolver({
           workspacePackages,
           requireFromProject,

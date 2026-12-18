@@ -71,8 +71,10 @@ export function readCliSourceEntries(options: Readonly<{
   mainOutput?: string;
   publicPrefix?: string;
   privatePluginEntryForwarderDir?: string;
+  /** Output directory of shared chunks. Split builds pass it to emit lazily required modules as entries. */
+  chunkDir?: string;
   pluginPrefix?: (name: string) => string;
-}>): Promise<{ entries: Record<string, string>; pluginMetadata: CliSourcePluginMetadata[]; privatePluginEntryResolver: Plugin }>;
+}>): Promise<{ entries: Record<string, string>; pluginMetadata: CliSourcePluginMetadata[]; privatePluginEntryResolver: Plugin; lazySourceEntryResolver?: Plugin }>;
 export function createCliSourceProjectionResolver(options: Readonly<{ projectionRoot: string }>): Plugin;
 export function createWorkspaceSourceResolver(options: Readonly<{
   workspacePackages: Map<string, WorkspaceSourcePackage>;

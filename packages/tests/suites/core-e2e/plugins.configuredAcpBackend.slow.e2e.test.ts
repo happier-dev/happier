@@ -1,6 +1,9 @@
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
-import { afterAll, describe, expect, it } from 'vitest';
-import { join } from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import * as personActionClient from '@happier-tests/ui-action-client';
+import { readdir, readFile } from 'node:fs/promises';
+import { basename, dirname, join, resolve } from 'node:path';
+import { installVersionedPayload, resolveFirstPartyInstallLayout } from '@happier-dev/cli-common/firstPartyRuntime';
 
 import { createRunDirs } from '../../src/testkit/runDir';
 import { readEncryptedAccountWritePolicy } from '../../src/testkit/accountSettings';
@@ -14,6 +17,7 @@ import { resolveAcpSdkTestRuntime } from '../../src/testkit/providers/acpSdkTest
 import { waitFor } from '../../src/testkit/timing';
 import { listPendingQueueV2 } from '../../src/testkit/pendingQueueV2';
 import { fetchJson } from '../../src/testkit/http';
+import { runLoggedCommand } from '../../src/testkit/process/spawnProcess';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { buildConfiguredAcpAgentSelectionV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import {
@@ -27,29 +31,34 @@ const run = createRunDirs({ runLabel: 'core' });
 
 const ACP_STUB_PROVIDER_PATH = join(repoRootDir(), 'packages/tests/fixtures/acp-stub-provider/acp-stub-provider.mjs');
 const { sdkEntry: ACP_SDK_ENTRY } = resolveAcpSdkTestRuntime(repoRootDir());
+const seaExecutable = process.env.HAPPIER_E2E_CLI_SEA_SMOKE_EXECUTABLE;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 describe('core e2e: Account-configured Custom ACP Agent', () => {
-  let fixture: ProjectDaemonFixture | undefined;
+  const testDir = run.testDir('account-configured-acp');
+  let fixture: ProjectDaemonFixture;
+
+  beforeAll(async () => {
+    fixture = await startProjectDaemonFixture({
+      testDir,
+      dbProvider: 'sqlite',
+      daemonAuthentication: 'existing-terminal',
+      personActionSurface: 'coreAction',
+      personActionClient,
+    });
+  });
 
   afterAll(async () => {
     await fixture?.stop();
   });
 
   it('uses the Account definition to launch the Custom ACP Agent and settles the first Pending input', async () => {
-    const testDir = run.testDir('account-configured-acp');
     const backendId = 'review-bot';
     const selection = buildConfiguredAcpAgentSelectionV1(backendId);
 
-    fixture = await startProjectDaemonFixture({
-      testDir,
-      dbProvider: 'sqlite',
-      daemonAuthentication: 'existing-terminal',
-      personActionSurface: 'coreAction',
-    });
     const { server } = fixture;
     const account = await fixture.createAccount('custom-acp-owner');
     const { auth } = account;
@@ -59,6 +68,11 @@ describe('core e2e: Account-configured Custom ACP Agent', () => {
     const settings = await fetchJson<{ version: number }>(`${server.baseUrl}/v2/account/settings`, { headers });
     expect(settings.status).toBe(200);
     const writePolicy = await readEncryptedAccountWritePolicy({ baseUrl: server.baseUrl, token: auth.token });
+    const material = {
+      type: 'dataKey' as const,
+      machineKey: auth.accountMachineKey,
+      contentRoot: deriveAccountContentRootV2(auth.accountSigningSeed),
+    };
     const record = AcpCatalogRecordV1Schema.parse({
       v: 1,
       definitions: [{
@@ -86,18 +100,36 @@ describe('core e2e: Account-configured Custom ACP Agent', () => {
         writePolicy,
         record,
         mode: 'e2ee',
-        material: {
-          type: 'dataKey',
-          machineKey: auth.accountMachineKey,
-          contentRoot: deriveAccountContentRootV2(auth.accountSigningSeed),
-        },
+        material,
       }),
     });
     const saved = await fetchJson<unknown>(catalogUrl, { method: 'POST', headers, body: JSON.stringify(mutation) });
     expect(saved.status).toBe(200);
     expect(saved.data).toMatchObject({ status: 'updated' });
 
-    const machine = await fixture.enrollDaemon(account);
+    const seaEnvironment = {
+      NODE_OPTIONS: undefined,
+      NODE_PATH: undefined,
+      NODE_DISABLE_COMPILE_CACHE: undefined,
+      NODE_COMPILE_CACHE: undefined,
+      HAPPIER_STACK_QA_CLI_COMPILE_CACHE_DIR: undefined,
+      HAPPIER_CLI_PACKAGE_ROOT: undefined,
+      HAPPIER_CLI_SUBPROCESS_ENTRYPOINT: undefined,
+      HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: undefined,
+      HAPPIER_FIRST_PARTY_INSTALL_HOME: join(testDir, 'install'),
+    };
+    let binary: string | undefined;
+    if (seaExecutable) {
+      // The shipped daemon activates bundled plugins only from a managed install.
+      const processEnv = { ...process.env, HAPPIER_FIRST_PARTY_INSTALL_HOME: join(testDir, 'install') };
+      const install = { componentId: 'happier-cli', releaseRing: 'stable', processEnv } as const;
+      const { version: versionId } = JSON.parse(await readFile(join(repoRootDir(), 'apps/cli/package.json'), 'utf8')) as { version: string };
+      await installVersionedPayload({ ...install, versionId, payloadRoot: dirname(resolve(seaExecutable)) });
+      binary = join(resolveFirstPartyInstallLayout(install).versionsDir, versionId, basename(seaExecutable));
+    }
+    const machine = await fixture.enrollDaemon(account, binary
+      ? { cliLaunchSpec: { command: binary, args: [], cwd: dirname(binary), env: seaEnvironment } }
+      : undefined);
     const { daemon, workspaceDir } = machine;
     const controlToken = daemon.state.controlToken;
     if (!controlToken) throw new Error('Missing daemon control token');
@@ -140,7 +172,8 @@ describe('core e2e: Account-configured Custom ACP Agent', () => {
       baseUrl: server.baseUrl,
       token: auth.token,
       sessionId,
-      machineKeys: [auth.accountMachineKey],
+      machineKeys: [material.machineKey],
+      accountEncryptionMaterials: [material],
     };
     await waitFor(async () => {
       const { metadata } = await readDecryptedSessionMetadataV2(sessionAccess);
@@ -214,5 +247,59 @@ describe('core e2e: Account-configured Custom ACP Agent', () => {
       intervalMs: 250,
       context: 'Account-configured ACP exact Pending first-input settlement',
     });
+
+    if (binary) {
+      const tmp = join(daemon.happyHomeDir, 'tmp');
+      const candidates = (await readdir(tmp, { withFileTypes: true }))
+        .filter(entry => entry.isDirectory() && /^agent-runtime-daemon-service-authorities(?:\.|$)/.test(entry.name));
+      const matchingAuthorities: string[] = [];
+      for (const candidate of candidates) {
+        const directory = join(tmp, candidate.name);
+        for (const file of await readdir(directory)) {
+          if (!file.endsWith('.json')) continue;
+          const path = join(directory, file);
+          const document: unknown = JSON.parse(await readFile(path, 'utf8'));
+          if (isRecord(document) && document.sessionId === sessionId) matchingAuthorities.push(path);
+        }
+      }
+      expect(matchingAuthorities).toHaveLength(1);
+      const [authority] = matchingAuthorities;
+      if (!authority) throw new Error('SEA smoke Session has no active daemon authority');
+      const smoke = join(repoRootDir(), 'scripts/pipeline/release/cli-sea-daemon-services-smoke.mjs');
+      await runLoggedCommand({
+        command: binary,
+        args: [smoke, dirname(binary), authority, workspaceDir],
+        cwd: dirname(binary),
+        env: { ...process.env, ...seaEnvironment, HAPPIER_HOME_DIR: daemon.happyHomeDir },
+        stdoutPath: join(testDir, 'sea-daemon-services.stdout.log'),
+        stderrPath: join(testDir, 'sea-daemon-services.stderr.log'),
+      });
+
+      const workflow = 'plugin:happier.design/panel';
+      const workflowStdout = join(testDir, 'sea-bundled-workflow.stdout.log');
+      await runLoggedCommand({
+        command: binary,
+        args: ['workflow', 'definition', 'list', '--workflow', workflow, '--json'],
+        cwd: workspaceDir,
+        env: {
+          ...process.env,
+          ...seaEnvironment,
+          HAPPIER_HOME_DIR: daemon.happyHomeDir,
+          HAPPIER_SERVER_URL: server.baseUrl,
+        },
+        stdoutPath: workflowStdout,
+        stderrPath: join(testDir, 'sea-bundled-workflow.stderr.log'),
+      });
+      const workflowResult: unknown = JSON.parse(await readFile(workflowStdout, 'utf8'));
+      expect(workflowResult).toMatchObject({
+        ok: true,
+        data: { pluginWorkflows: [expect.objectContaining({
+          workflow,
+          pluginId: 'happier.design',
+          definition: expect.any(Object),
+        })] },
+      });
+      console.log('[cli-sea-daemon-services] bundled Design Workflow passed');
+    }
   }, 240_000);
 });

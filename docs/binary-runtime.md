@@ -2868,6 +2868,14 @@ where the CLI dist manifest follows them to their declared plugin package.
 Database Workbench uses the physical entry's module URL to resolve and start
 its SQLite Worker.
 
+Split CLI builds never bundle a literal `require()` of an ES module source. esbuild
+would wrap that module's whole import graph in lazy initializers, and shared
+chunks could then read Protocol schemas before they were initialized. Each
+lazily required module is declared in `LAZY_SOURCE_ENTRIES`
+(`sourceRuntimeEntries.mjs`) and emitted as its own entry under `package-dist/lazy`.
+Node loads it on demand, sharing module instances with the rest of the CLI. An
+undeclared require fails the build.
+
 ### Package names Bun substitutes (0.3 development)
 
 Bun 1.4.4 resolves these bare specifiers to its own builtins even when the
