@@ -201,10 +201,7 @@ for the current release channels.
    pnpm run submit
    ```
 
-3. **Deploy OTA updates:**
-   ```bash
-   pnpm run ota:production
-   ```
+3. **Publish OTA updates** through the [release process](../../docs/release-process.md#native-compatibility-and-ota-targets).
 
 ## All Variants Simultaneously
 
