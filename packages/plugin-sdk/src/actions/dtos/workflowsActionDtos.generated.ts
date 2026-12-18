@@ -713,9 +713,9 @@ export type WorkflowsActionInputById = {
         approvalProfileId?: null | string | undefined;
         executionTarget?: ActionDtoShape_00862a2afd61ff5b;
         deploymentPreview?: ActionDtoShape_ee35e0cc99bde877;
-        visibleTeamId?: null | string | undefined;
         inputs?: Record<string, unknown> | undefined;
         privateProvisionArm?: ActionDtoShape_ba2f7d6ecdfe6948;
+        visibleTeamId?: null | string | undefined;
         roleOverrides?: ActionDtoShape_f1a0f93c536aa315;
         postSummaryToSource?: boolean | undefined;
         workflow?: string | undefined;
@@ -806,9 +806,9 @@ export type WorkflowsActionInputById = {
             approvalProfileId?: null | string | undefined;
             executionTarget?: ActionDtoShape_00862a2afd61ff5b;
             deploymentPreview?: ActionDtoShape_ee35e0cc99bde877;
-            visibleTeamId?: null | string | undefined;
             inputs?: Record<string, unknown> | undefined;
             privateProvisionArm?: ActionDtoShape_ba2f7d6ecdfe6948;
+            visibleTeamId?: null | string | undefined;
             roleOverrides?: ActionDtoShape_f1a0f93c536aa315;
             postSummaryToSource?: boolean | undefined;
             project?: ActionDtoShape_6f16229b29f8ee2d;

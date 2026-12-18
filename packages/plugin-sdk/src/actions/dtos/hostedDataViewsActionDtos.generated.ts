@@ -15,23 +15,6 @@ export type HostedDataViewsActionInputById = {
     readonly "dataViews.hosted.result.read": {
         runId: string;
     };
-    readonly "dataViews.hosted.publish": {
-        id: string;
-        viewArtifactId: string;
-        viewRevision: number;
-        sourceJson: string;
-        consent: {
-            cloudMayReadSource: boolean;
-            cloudMayReadDatabaseLogin?: boolean | undefined;
-            deliveryBinding?: undefined | ActionDtoShape_c8ae8fee9e947472;
-        };
-        expectedRevision?: number | undefined;
-        visibleTeamId?: null | string | undefined;
-        deliveryIntent?: 'alert' | 'digest' | undefined;
-        termsAcceptance?: undefined | {
-            version: '2026-12-06';
-        };
-    };
     readonly "dataViews.hosted.invalidate": {
         hostedDataViewId: string;
         viewRevision: number;
@@ -64,14 +47,6 @@ export type HostedDataViewsActionResultById = {
         sourceKind: 'analytics_view' | 'database_query';
         rowCount: number;
         projection: JsonValue;
-    };
-    readonly "dataViews.hosted.publish": {
-        ok: false;
-        code: 'data_view_access_denied' | 'data_view_consent_required' | 'data_view_invalid_request' | 'data_view_not_found' | 'data_view_revision_conflict' | 'needs_machine_or_cloud_delivery_consent' | 'terms_acceptance_required';
-    } | {
-        ok: true;
-        id: string;
-        revision: number;
     };
     readonly "dataViews.hosted.invalidate": {
         ok: false;
