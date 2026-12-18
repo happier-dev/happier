@@ -322,6 +322,19 @@ describe('useOpenProject', () => {
         expect(Object.fromEntries(href.searchParams)).toMatchObject({ serverId: serverIdB, worktreeId: '@root' });
     });
 
+    it('opens a newly admitted checkout through the already-mounted Project command', async () => {
+        const hook = await renderHook(() => useOpenProject(), { wrapper: PaneWrapper });
+        try {
+            const open = hook.getCurrent();
+            workspaceRefs.current.push({ ...workspaceRefs.current[0]!, id: 'later-checkout', serverId: serverIdB, rootPath: '/later' });
+            await act(async () => { await refreshWorkspaceRefs(); });
+            await act(async () => { expect(await open('later-checkout', { serverId: serverIdB })).toBe(true); });
+            const href = new URL(routerPush.mock.calls.at(-1)![0], 'https://happier.invalid');
+            expect(href.pathname).toBe('/projects/later-checkout/overview');
+            expect(href.searchParams.get('serverId')).toBe(serverIdB);
+        } finally { await hook.unmount(); }
+    });
+
     it('never restores a bare-id checkout preference when another Home owns the same id', async () => {
         workspaceRefs.current.push({ ...workspaceRefs.current[0]!, serverId: serverIdB, rootPath: '/other' });
         await refreshWorkspaceRefs();

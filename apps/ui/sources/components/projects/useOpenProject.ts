@@ -4,7 +4,7 @@ import { captureMountedWorkspaceAction, resolveWorkspaceUiActionOutcome } from '
 
 import { AppPaneContext } from '@/components/appShell/panes/AppPaneContext';
 import { isMobileWorkspaceCockpitEnabled } from '@/components/workspaceCockpit/mobileWorkspaceExperience';
-import { storage, useWorkspaceRefs, useSetting } from '@/sync/domains/state/storage';
+import { storage, useSetting } from '@/sync/domains/state/storage';
 import { readProjectWorkspaceRefs } from '@/sync/store/domains/projectAccountRows';
 import { getDeviceType } from '@/utils/platform/responsive';
 
@@ -57,7 +57,6 @@ export function useOpenProject(): OpenProject {
     const { open: openFile } = useWorkspaceFileOpener();
     const paneSubscription = React.useContext(AppPaneContext);
     const mobileWorkspaceExperience = useSetting('mobileWorkspaceExperienceV1');
-    const workspaceRefs = useWorkspaceRefs();
     const [resolutionIssue, setResolutionIssue] = React.useState<OpenProject['resolution']>(null);
     const issueRef = React.useRef(resolutionIssue);
     const publishIssue = React.useCallback((issue: OpenProject['resolution']) => {
@@ -72,7 +71,6 @@ export function useOpenProject(): OpenProject {
             publishIssue({ kind: 'invalid', reason: 'workspace_address_id_mismatch' });
             return false;
         }
-        // Accepted row refresh can settle before React updates its subscription.
         const pageAuthority = captureActiveServerAccountScopeLifetime();
         const address = options?.workspaceAddress;
         const accepted = options?.accepted;
@@ -85,7 +83,7 @@ export function useOpenProject(): OpenProject {
                 resolution = ref ? { kind: 'resolved', ref } : { kind: 'missing' };
             } catch { return false; }
         } else {
-            refs = address ? readProjectWorkspaceRefs(storage.getState()) : Array.isArray(workspaceRefs) ? workspaceRefs : [];
+            refs = readProjectWorkspaceRefs(storage.getState());
             resolution = address ? resolveWorkspaceRefByAddress(refs, address) : resolveWorkspaceRefById(refs, normalizedId, options?.serverId);
         }
         if (accepted && !accepted.isCurrent()) return false;
@@ -175,7 +173,7 @@ export function useOpenProject(): OpenProject {
             const result = await execute({ actionId: 'workspace.tabs.open', input: { href, ...(find ? { find } : {}) } });
             return resolveWorkspaceUiActionOutcome(result);
         }
-    }, [mobileWorkspaceExperience, openFile, paneSubscription, publishIssue, router, workspaceRefs]);
+    }, [mobileWorkspaceExperience, openFile, paneSubscription, publishIssue, router]);
     return React.useMemo(() => Object.defineProperties(open, {
         resolution: { configurable: true, get: () => issueRef.current },
         dismissResolution: { configurable: true, value: () => publishIssue(null) },
