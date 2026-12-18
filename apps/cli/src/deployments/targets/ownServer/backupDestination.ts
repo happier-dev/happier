@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { DeploymentBackupRestoreCaptureV1 } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentPreMigrationBackupReviewV1 } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import { readDeploymentBackupManagedTargetLinkIdV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
@@ -15,17 +16,18 @@ import { createDeploymentBackupEnvironmentForHost, prepareDeploymentBackupEnviro
 import { prepareEnvironmentSecretBindingsForLaunch } from '@/deployments/secrets/prepareEnvironmentSecretBindingsForLaunch';
 import type { StoredCredentials } from '@/persistence';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
-import type { StoragePathCapacityV1 } from '@happier-dev/protocol/storage/storageV1';
+import { StoragePathCapacityV1Schema, type StoragePathCapacityV1 } from '@happier-dev/protocol/storage/storageV1';
+import { readExternalActionBindingAuthority } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { dispatchOriginalAccountAction, projectChildExternalActionRequesterInvocation } from '@/api/externalActionExecutionAuthorization';
 import type { DeploymentBackupConfigurationNativeHost } from './backupConfigurationNative';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { readInstallationIdentityIfExistsSync, readOrCreateInstallationXWingSeed } from '@/daemon/identity/store';
-import { resolveRequesterSavedSecretActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext, resolveRequesterSavedSecretActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readSavedSecretMaterializerForOperation } from '@/settings/secrets/savedSecretCatalogRead';
 import { assertDeploymentSecretInvocationCurrent } from '@/deployments/secrets/readEnvironmentSecretLaunchAdmissionForHost';
 import { prepareEnvironmentSecretBindings } from '@/deployments/secrets/environmentSecretBindingService';
 import { isBackupVaultDestinationRefV1 } from '@happier-dev/protocol/plugins/contributions/backupDestinations';
-import { readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readBackupVaultAccessForHost } from '@/deployments/backups/vaultAccess';
 import type { BackupVaultTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
@@ -263,6 +265,7 @@ export function createPrepareDeploymentBackupConfigurationDestinationForHost(hos
                     bindings: input.environment.content.bindings, grants: [], assertCurrent } });
             // Configure executes on the controller; local repository capacity
             // belongs to the linked runtime Machine's Storage owner.
+            const authorization = input.context.externalActionExecutionAuthorization;
             let capacity: StoragePathCapacityV1 | undefined;
             if (captured.opened.local) {
                 const { selectDeploymentRuntimeTargetLinkV1, selectDeploymentSingleDataMachineV1 } = await import('@happier-dev/deployments');
@@ -270,12 +273,65 @@ export function createPrepareDeploymentBackupConfigurationDestinationForHost(hos
                     environment: input.environment.environment,
                     targetLinks: input.environment.targetLinks.map(targetLink => ({ targetLink })),
                 }));
-                capacity = runtimeMachine?.machineId === host.machineId && runtimeMachine.installationId === identity.installationId
-                    ? await readStoragePathCapacity(captured.opened.local.path, { readVolumes: () => [], allowMissingPath: true })
-                    : { status: 'unknown', path: captured.opened.local.path,
+                if (!runtimeMachine) {
+                    capacity = { status: 'unknown', path: captured.opened.local.path,
                         reason: input.environment.environment.runtimeTargetLinkId ? 'runtime_capacity_unavailable' : 'runtime_machine_not_linked' };
+                } else if (runtimeMachine.machineId === host.machineId) {
+                    capacity = runtimeMachine.installationId === identity.installationId
+                        ? await readStoragePathCapacity(captured.opened.local.path, { readVolumes: () => [], allowMissingPath: true })
+                        : { status: 'unknown', path: captured.opened.local.path, reason: 'runtime_capacity_unavailable' };
+                } else {
+                    const requester = authorization ? readRequesterAccountActionTransportContext(authorization) : null;
+                    if (authorization && !requester) {
+                        capacity = { status: 'unknown', path: captured.opened.local.path, reason: 'runtime_capacity_unavailable' };
+                    } else {
+                        const fullRequester = authorization ? readRequesterAccountActionContext(authorization) : null;
+                        const authority = authorization
+                            ? readExternalActionBindingAuthority(authorization.binding, input.context.authority)
+                            : (input.context.authority ?? 'account_automation');
+                        const invocation = authorization
+                            ? projectChildExternalActionRequesterInvocation({
+                                retainedInvocation: fullRequester?.invocation,
+                                fallbackContext: input.context,
+                                authority,
+                            })
+                            : undefined;
+                        const targetServerId = authorization?.binding.serverIdentityId ?? host.serverId;
+                        try {
+                            const dispatched = await dispatchOriginalAccountAction({
+                                actionId: 'machines.storage.path.capacity.get',
+                                input: {
+                                    serverId: targetServerId,
+                                    machineId: runtimeMachine.machineId,
+                                    path: captured.opened.local.path,
+                                },
+                                target: { kind: 'machine', machineId: runtimeMachine.machineId },
+                                requestId: randomUUID(),
+                                credentials: requester?.credentials ?? credentials,
+                                serverHttpBaseUrl: requester?.serverHttpBaseUrl ?? host.serverHttpBaseUrl,
+                                serverIdentityId: targetServerId,
+                                authority,
+                                ...(invocation ? { invocation } : {}),
+                                ...(requester?.isCurrent ? { isCurrent: requester.isCurrent } : {}),
+                                signal,
+                            });
+                            signal.throwIfAborted();
+                            if (dispatched.ok) {
+                                const parsed = StoragePathCapacityV1Schema.safeParse(dispatched.result);
+                                capacity = parsed.success
+                                    ? parsed.data
+                                    : { status: 'unknown', path: captured.opened.local.path, reason: 'runtime_capacity_unavailable' };
+                            } else {
+                                capacity = { status: 'unknown', path: captured.opened.local.path,
+                                    reason: dispatched.errorCode || 'runtime_capacity_unavailable' };
+                            }
+                        } catch (error) {
+                            if (signal.aborted) throw error;
+                            capacity = { status: 'unknown', path: captured.opened.local.path, reason: 'runtime_capacity_unavailable' };
+                        }
+                    }
+                }
             }
-            const authorization = input.context.externalActionExecutionAuthorization;
             const accountId = authorization?.binding.accountId ?? readAccountIdFromToken(credentials.token);
             const issuer = { homeId: authorization?.binding.serverIdentityId ?? host.serverId, accountId };
             const installation = { machineId: host.machineId, installationId: identity.installationId,
