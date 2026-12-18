@@ -2484,18 +2484,19 @@ describe('AppShellPluginUiProjectionProvider', () => {
         const screen = await renderScreen(<AppShellPluginUiProjectionProvider>
             <PresentedFixtureMachineTargets /><Search />
         </AppShellPluginUiProjectionProvider>);
-        const getCommand = () => buildCommandPaletteCommands({
-            sessionsById: {}, isDev: false, activeSessionId: null,
-            features: { executionRunsEnabled: false, voiceEnabled: false },
-            nav: { push() {}, openNewSession() {}, navigateToSession() {} },
-            actions: { async execute() {} }, alert() {},
-            ...(presentation ? { pluginActionPresentation: presentation } : {}),
-        }).find(command => command.id === `plugin-action:${key}`);
+        const getCommand = () => {
+            if (!presentation) return undefined;
+            return buildCommandPaletteCommands({
+                sessionsById: {}, isDev: false, activeSessionId: null,
+                features: { executionRunsEnabled: false, voiceEnabled: false },
+                nav: { push() {}, openNewSession() {}, navigateToSession() {} },
+                actions: { async execute() {} }, alert() {},
+                pluginActionPresentation: presentation,
+            }).find(command => command.id === `plugin-action:${key}`);
+        };
         try {
             await vi.waitFor(() => expect(getCommand()).toBeDefined());
-            const command = getCommand()! as NonNullable<ReturnType<typeof getCommand>> & {
-                openWithDismissal?: (dismiss: () => void) => Promise<void>;
-            };
+            const command = getCommand()!;
             expect(loadInstalledBundle).not.toHaveBeenCalled();
             const failure = vi.fn();
             let completion!: Promise<void>;
