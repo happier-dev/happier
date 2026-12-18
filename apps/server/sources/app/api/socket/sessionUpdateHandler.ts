@@ -87,6 +87,7 @@ import { ExecutionRunSessionUpdateStateSchema } from '@happier-dev/protocol/exec
 import { isRecoveredHistoryTranscriptObservationProvenance } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
 import { parseSessionRuntimeActivityProjectionFields } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
 import { isSessionAgentTransitionDividerLocalId } from '@happier-dev/protocol/sessions/agentTransitionDivider';
+import { PendingClaimCustodySchema } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { SessionMessageRoleSchema } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
 import { RetainedPendingContextV1Schema, type RetainedPendingContextV1 } from '@happier-dev/protocol/sessions/pending/retainedPendingContextV1';
@@ -190,13 +191,6 @@ type SessionEndSocketPayload = Readonly<{
     sid?: unknown;
     time?: unknown;
 }>;
-
-/** Exact Pending localIds; undefined = malformed request. */
-function readPendingCustodyLocalIds(value: unknown): string[] | undefined {
-    if (!Array.isArray(value)) return undefined;
-    const localIds = value.map(localId => readPendingLocalId(localId));
-    return localIds.every((localId, index) => localId !== null && localId === value[index]) ? localIds as string[] : undefined;
-}
 
 function readExpectedRuntimeActivityRevision(data: unknown): number | null {
     if (!data || typeof data !== 'object') return null;
@@ -2647,12 +2641,12 @@ export function sessionUpdateHandler(
                     const expectedRuntimeActivityRevision = readExpectedRuntimeActivityRevision(data);
                     // The claiming host's held main-route custody: their statuses ride on this reply
                     // instead of a separate Pending list read before the claim.
-                    const custodyLocalIds = executionRunTarget || raw.custodyLocalIds === undefined ? null
-                        : readPendingCustodyLocalIds(raw.custodyLocalIds);
-                    if (custodyLocalIds === undefined) {
+                    const claimCustody = PendingClaimCustodySchema.safeParse(executionRunTarget || retainedContext ? {} : raw);
+                    if (!claimCustody.success) {
                         respond({ ok: false, error: "invalid-params" });
                         return;
                     }
+                    const { custodyLocalIds } = claimCustody.data;
                     const custodyReply: { statuses: Awaited<ReturnType<typeof readPendingCustodyDeliveryStatusesInTx>> | null } = { statuses: null };
                     const materialize = (
                         publisherAuthority: import("@/app/presence/sessionPublisherPresence").CurrentSessionPublisherAuthority,
@@ -2663,7 +2657,7 @@ export function sessionUpdateHandler(
                             deliveryState,
                             deliveryTiming,
                             foregroundState,
-                            ...(custodyLocalIds ? { custodyLocalIds } : {}),
+                            ...claimCustody.data,
                             ...(retainedContext?.success ? { retainedContext: retainedContext.data.retainedContext } : {}),
                             ...(expectedRuntimeActivityRevision !== null ? { expectedRuntimeActivityRevision } : {}),
                             publisherAuthority,

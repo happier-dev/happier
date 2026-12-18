@@ -16,6 +16,7 @@ import type {
     UserMessage,
 } from '../../../types';
 import { nativePendingVerifiedPresentOwner, UserMessageSchema } from '../../../types';
+import type { PendingClaimCustody } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { SESSION_HUMAN_PRESENCE_SNAPSHOT_EVENT, SESSION_HUMAN_PRESENCE_VISIBLE_REPLACE_EVENT, SessionHumanPresenceSnapshotV1Schema, SessionHumanPresenceVisibleReplaceResultV1Schema } from '@happier-dev/protocol/sessions/presence/sessionHumanPresenceV1';
 import { buildSessionRunnerUnavailableRefusal } from '@happier-dev/protocol/rpcErrors';
@@ -591,8 +592,8 @@ export function createSessionClientInteractionApi(
         getProviderInputBacklog: () => UserMessage[];
         setProviderInputConsumer: (callback: SessionProviderInputConsumer | null) => void;
         readRetainedContextLocalIds?: () => readonly string[];
-        /** The host's held Pending localIds whose delivery statuses ride on the claim reply. */
-        readPendingCustodyLocalIdsForClaim?: () => readonly string[];
+        /** The host's held Pending localIds and their witnessed provider acceptances. */
+        readPendingClaimCustody?: () => PendingClaimCustody;
         applyPendingCustodyDeliveryStatuses?: (
             localIds: readonly string[],
             statuses: readonly PendingCustodyDeliveryStatus[],
@@ -766,7 +767,8 @@ export function createSessionClientInteractionApi(
                         return result;
                     }
                     const pendingQueueState = deps.getPendingQueueState();
-                    claimCustodyLocalIds = retainedContextLocalIds.length ? [] : deps.readPendingCustodyLocalIdsForClaim?.() ?? [];
+                    const custody = retainedContextLocalIds.length ? undefined : deps.readPendingClaimCustody?.();
+                    claimCustodyLocalIds = custody?.custodyLocalIds ?? [];
                     return await runWithServerHttpBaseUrl(serverUrl, async () => materializeNextPendingQueueV2Message({
                         signal: deps.signal ?? metadataWaitAbortController.signal,
                         token: deps.token,
@@ -777,7 +779,7 @@ export function createSessionClientInteractionApi(
                         deliveryTiming: deliveryTiming ?? 'after_foreground_ready',
                         foregroundState: deps.getPendingClaimForegroundState(),
                         ...(retainedContextLocalIds.length ? { retainedContext: { localIds: retainedContextLocalIds } } : {}),
-                        ...(claimCustodyLocalIds.length ? { custodyLocalIds: claimCustodyLocalIds } : {}),
+                        ...custody,
                         ...(deliveryTiming === 'after_runtime_idle' && opts.expectedRuntimeActivityRevision !== undefined
                             ? { expectedRuntimeActivityRevision: opts.expectedRuntimeActivityRevision }
                             : {}),
@@ -846,6 +848,10 @@ export function createSessionClientInteractionApi(
             return { didMaterialize: false, result: { type: 'no_pending' } };
         }
         const materializedLocalId = materializeResult.message?.localId ?? materializeResult.localId ?? null;
+        // Older Home versions can rejoin a claim this publisher is already holding.
+        if (materializedLocalId && claimCustodyLocalIds.includes(materializedLocalId)) {
+            return { didMaterialize: false, result: { type: 'no_pending' } };
+        }
         const materializedMessageWithLocalId =
             materializeResult.message && !materializeResult.message.localId && materializedLocalId
                 ? { ...materializeResult.message, localId: materializedLocalId }

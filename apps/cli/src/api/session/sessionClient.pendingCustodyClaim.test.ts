@@ -193,6 +193,14 @@ describe('ApiSessionClient Pending custody before a claim', () => {
             const settlement = client.observeProviderInputSettlement({ kind: 'accepted', localId, userMessageSeq: null });
             await started.promise;
             pendingVersion = 8;
+            if (committed) {
+                // A fresh claim can ask Home to select the next input. The first
+                // input's exact acknowledgement is still owned by its settlement.
+                await expect(client.reconcilePendingProviderInputCustodyBeforeMaterialization({ beforeClaim: true }))
+                    .resolves.toBe(true);
+                expect(pendingListReads).toBe(1);
+                expect(client.hasPendingProviderInput(localId)).toBe(true);
+            }
             // A Home version can arrive while the exact ACK is outstanding, including the terminal push.
             const observed = client.reconcilePendingProviderInputCustodyBeforeMaterialization({ pushedPendingVersion: 8 });
             await new Promise<void>(resolve => setImmediate(resolve));

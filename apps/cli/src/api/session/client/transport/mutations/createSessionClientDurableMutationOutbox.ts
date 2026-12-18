@@ -45,6 +45,7 @@ import {
     type SessionClientDurableMutationDeadLetterEntry,
     type SessionClientDurableMutationPersistenceContext,
 } from './sessionClientDurableMutationPersistence';
+import { isRecoveredHistoryTranscriptObservationProvenance } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
 import { deliverSessionEndMutation, resetSessionEndDeliverySlotsForTests } from './deliverSessionEndMutation';
 import { deliverSessionTurnMutation, SessionTurnPublicationRejectedError, type UnsupportedSessionTurnMutationDiagnostic } from './deliverSessionTurnMutation';
 import {
@@ -100,7 +101,40 @@ type TranscriptMessageBatchCommittedObserver = (rows: readonly Readonly<{
     createdAt: number;
 }>[]) => void | Promise<void>;
 
+export type AcceptedPendingSettlementAttempt =
+    | Readonly<{ status: 'finished' }>
+    | Readonly<{ status: 'retry'; afterMs: number }>
+    | Readonly<{ status: 'await_turn' }>;
+
+type AcceptedPendingSettlement = Readonly<{
+    localId: string;
+    signal: AbortSignal;
+    readPrerequisite: (reconnecting?: boolean) => 'connection' | Readonly<{ turnId: string }> | null;
+    deliver: (attempt: number) => Promise<AcceptedPendingSettlementAttempt>;
+}>;
+
+type LiveAcceptedPendingSettlement = Readonly<{
+    kind: 'accepted_pending_settlement';
+    mutationId: string;
+    payload: AcceptedPendingSettlement;
+    attempts: number;
+    nextAttemptAt: number;
+    finish: (error?: unknown) => void;
+}>;
+
+type OutboxMutation = QueuedSessionClientDurableMutation | LiveAcceptedPendingSettlement;
+
+function isDurableMutation(mutation: OutboxMutation): mutation is QueuedSessionClientDurableMutation {
+    return mutation.kind !== 'accepted_pending_settlement';
+}
+
+function isRequiredTurnBegin(mutation: OutboxMutation, turnId: string | undefined): boolean {
+    return turnId !== undefined && mutation.kind === 'session_turn_mutation'
+        && mutation.payload.action === 'begin' && mutation.payload.turnId === turnId;
+}
+
 type GenericSessionClientDurableMutationOutbox = Readonly<{
+    enqueueAcceptedPendingSettlement(operation: AcceptedPendingSettlement): Promise<void>;
     enqueueAgentStateRequestSettlement(mutation: AgentStateRequestSettlementMutationV1, onPersisted?: () => void): Promise<Readonly<{ persisted: boolean; delivered: boolean }>>;
     enqueueSessionTurnMutation(mutation: SessionTurnMutationV1, options?: Readonly<{ awaitDelivery?: boolean; onPersisted?: () => void }>): Promise<void>;
     enqueueSessionEnd(mutation: SessionEndMutationV1): Promise<void>;
@@ -356,14 +390,14 @@ function isTranscriptDeliveryMutation(mutation: QueuedSessionClientDurableMutati
 }
 
 function isRuntimeActivityMutation(
-    mutation: QueuedSessionClientDurableMutation,
+    mutation: OutboxMutation,
 ): mutation is Extract<QueuedSessionClientDurableMutation, { kind: 'registered_session_state_field' }> {
     return mutation.kind === 'registered_session_state_field' && mutation.payload.fieldId === 'runtime.activity';
 }
 
 function assertVoiceAgentTranscriptTurnCompatible(
     mutation: QueuedSessionClientDurableMutation,
-    queued: readonly QueuedSessionClientDurableMutation[],
+    queued: readonly OutboxMutation[],
 ): void {
     if (mutation.kind !== 'voice_agent_transcript_turn') return;
     const existing = queued.find((candidate) => (
@@ -440,7 +474,7 @@ function readTranscriptUpdatedAt(mutation: QueuedSessionClientDurableMutation): 
 
 function assertTranscriptCoalescingCompatible(
     mutation: QueuedSessionClientDurableMutation,
-    queued: readonly QueuedSessionClientDurableMutation[],
+    queued: readonly OutboxMutation[],
 ): void {
     if (mutation.kind !== 'transcript_message_append') return;
     const nextCoalesceKey = readTranscriptCoalesceKey(mutation);
@@ -633,7 +667,7 @@ function readRuntimeActivitySettlement(
 }
 
 function registeredFieldValuesEqual(
-    left: QueuedSessionClientDurableMutation,
+    left: OutboxMutation,
     right: QueuedSessionClientDurableMutation,
 ): boolean {
     return left.kind === 'registered_session_state_field'
@@ -698,7 +732,8 @@ function createSessionAuthPause(error: unknown, env: NodeJS.ProcessEnv): Session
     };
 }
 
-function readQueuedMutationCoalesceKey(mutation: QueuedSessionClientDurableMutation): string | null {
+function readQueuedMutationCoalesceKey(mutation: OutboxMutation): string | null {
+    if (!isDurableMutation(mutation)) return null;
     const transcriptKey = readTranscriptCoalesceKey(mutation);
     if (transcriptKey) return transcriptKey;
     if (mutation.kind === 'voice_agent_transcript_turn') return mutation.mutationId;
@@ -717,7 +752,7 @@ function readCapabilityBlockKey(mutation: QueuedSessionClientDurableMutation): s
 }
 
 function isSessionTurnMutationParkedForReleasedServer(
-    mutation: QueuedSessionClientDurableMutation,
+    mutation: OutboxMutation,
     serverContractMode: SessionSyncPendingInputServerContractResult['mode'] | null,
 ): boolean {
     return mutation.kind === 'session_turn_mutation'
@@ -766,15 +801,15 @@ type QueuedMutationOwnershipReplacement = Readonly<{
     survivingMutationId: string;
 }>;
 
-type QueuedMutationMergeResult = Readonly<{
-    mutations: QueuedSessionClientDurableMutation[];
+type QueuedMutationMergeResult<Mutation extends OutboxMutation> = Readonly<{
+    mutations: Mutation[];
     replacements: QueuedMutationOwnershipReplacement[];
 }>;
 
-function mergeQueuedSessionClientDurableMutationsWithOwnership(
-    earlier: readonly QueuedSessionClientDurableMutation[],
-    later: readonly QueuedSessionClientDurableMutation[],
-): QueuedMutationMergeResult {
+function mergeQueuedSessionClientDurableMutationsWithOwnership<Mutation extends OutboxMutation>(
+    earlier: readonly Mutation[],
+    later: readonly Mutation[],
+): QueuedMutationMergeResult<Mutation> {
     const merged = [...earlier];
     const replacements: QueuedMutationOwnershipReplacement[] = [];
     for (const mutation of later) {
@@ -789,7 +824,9 @@ function mergeQueuedSessionClientDurableMutationsWithOwnership(
             continue;
         }
         const existing = merged[existingIndex]!;
-        const surviving = resolveCoalescedMutation(existing, mutation);
+        const surviving = isDurableMutation(existing) && isDurableMutation(mutation)
+            ? (resolveCoalescedMutation(existing, mutation) === existing ? existing : mutation)
+            : mutation;
         merged[existingIndex] = surviving;
         const superseded = surviving === existing ? mutation : existing;
         if (superseded.mutationId !== surviving.mutationId) {
@@ -828,6 +865,9 @@ function createGenericSessionClientDurableMutationOutbox(
             return await reopened;
         };
         return {
+            enqueueAcceptedPendingSettlement: async (operation) => {
+                await (await resolveReopened())?.enqueueAcceptedPendingSettlement(operation);
+            },
             enqueueAgentStateRequestSettlement: async (mutation, onPersisted) => (
                 await (await resolveReopened())?.enqueueAgentStateRequestSettlement(mutation, onPersisted)
                 ?? { persisted: false, delivered: false }
@@ -1001,6 +1041,12 @@ function createGenericSessionClientDurableMutationOutbox(
     };
 
     return {
+        enqueueAcceptedPendingSettlement: async (operation) => {
+            if (handleClosed) return;
+            await sharedEntry.outbox.enqueueAcceptedPendingSettlement({
+                ...operation, signal: AbortSignal.any([operation.signal, deliveryWaitAbort.signal]),
+            });
+        },
         enqueueAgentStateRequestSettlement: async (mutation, onPersisted) => {
             if (handleClosed) return { persisted: false, delivered: false };
             return await sharedEntry.outbox.enqueueAgentStateRequestSettlement(mutation, onPersisted);
@@ -1066,6 +1112,7 @@ function createGenericSessionClientDurableMutationOutbox(
 export type RuntimeSessionTurnMutationV1 = Exclude<SessionTurnMutationV1, Readonly<{ action: 'end_session' }>>;
 
 export type RuntimeSessionClientDurableMutationOutbox = Readonly<{
+    enqueueAcceptedPendingSettlement(operation: AcceptedPendingSettlement): Promise<void>;
     enqueueAgentStateRequestSettlement(mutation: AgentStateRequestSettlementMutationV1, onPersisted?: () => void): Promise<Readonly<{ persisted: boolean; delivered: boolean }>>;
     enqueueSessionTurnMutation(mutation: RuntimeSessionTurnMutationV1, options?: Readonly<{ awaitDelivery?: boolean; onPersisted?: () => void }>): Promise<void>;
     enqueueSessionEnd(mutation: SessionEndMutationV1): Promise<void>;
@@ -1149,6 +1196,7 @@ export function createRuntimeSessionClientDurableMutationOutbox(params: Readonly
         runtimeActivitySupportControlled: true,
     });
     return {
+        enqueueAcceptedPendingSettlement: (operation) => journal.enqueueAcceptedPendingSettlement(operation),
         async enqueueAgentStateRequestSettlement(mutation, onPersisted) {
             const queued = { kind: 'agent_state_request_settlement' as const, mutationId: mutation.mutationId,
                 payload: mutation, createdAt: Date.now(), attempts: 0, nextAttemptAt: 0 };
@@ -1357,8 +1405,8 @@ function createGenericSessionClientDurableMutationOutboxInstance(
      * longer owns and must not resurrect its durable state.
      */
     let durableWritesSealed = false;
-    let mutations: QueuedSessionClientDurableMutation[] = [];
-    let inFlightMutations: QueuedSessionClientDurableMutation[] = [];
+    let mutations: OutboxMutation[] = [];
+    let inFlightMutations: OutboxMutation[] = [];
     let flushInFlight: Promise<void> | null = null;
     let completedFlush = false;
     let persistInFlight: Promise<void> = Promise.resolve();
@@ -1465,7 +1513,7 @@ function createGenericSessionClientDurableMutationOutboxInstance(
 
     function reportPersistentlyBlockingMutation(
         mutation: QueuedSessionClientDurableMutation,
-        blockedMutations: readonly QueuedSessionClientDurableMutation[],
+        blockedMutations: readonly OutboxMutation[],
     ): void {
         // A mutation that can be dead-lettered eventually clears the queue head on its own.
         // Every durable_required mutation is retried forever with head-of-line custody, so it is
@@ -1525,10 +1573,7 @@ function createGenericSessionClientDurableMutationOutboxInstance(
     }
 
     function readQueuedRuntimeActivityCustody(): RuntimeActivitySnapshotTail['custody'] {
-        const activity = mutations.find((mutation) => (
-            mutation.kind === 'registered_session_state_field'
-            && mutation.payload.fieldId === 'runtime.activity'
-        ));
+        const activity = mutations.find(isRuntimeActivityMutation);
         return activity ? readRuntimeActivityCustody(activity) : null;
     }
 
@@ -1570,7 +1615,7 @@ function createGenericSessionClientDurableMutationOutboxInstance(
     }
 
     function isRegisteredFieldMutationForField(
-        mutation: QueuedSessionClientDurableMutation,
+        mutation: OutboxMutation,
         fieldId: string,
     ): boolean {
         return mutation.kind === 'registered_session_state_field'
@@ -1672,7 +1717,7 @@ function createGenericSessionClientDurableMutationOutboxInstance(
                 !isRegisteredFieldMutationForField(queued, initialMutation.fieldId)
             ));
             mutations = mergeQueuedSessionClientDurableMutations(
-                withoutPersistedField,
+                withoutPersistedField.filter(isDurableMutation),
                 [assignRegisteredFieldAdmissionOrder(createQueuedRegisteredSessionStateFieldMutation(initialMutation))],
             );
             initialSnapshotChangedQueue = true;
@@ -1740,7 +1785,8 @@ function createGenericSessionClientDurableMutationOutboxInstance(
     function pruneDurableFailedMutationReasonsForQueuedDependents(reason: string): void {
         const result = pruneDurableFailedMutationReasons({
             reasons: durableFailedMutationReasons,
-            queued: mergeQueuedSessionClientDurableMutations(inFlightMutations, mutations),
+            queued: mergeQueuedSessionClientDurableMutationsWithOwnership(inFlightMutations, mutations)
+                .mutations.filter(isDurableMutation),
             maxRetainedPrerequisites: resolveSessionClientDurableMutationReferencedPrerequisiteMaxEntries(env),
         });
         durableFailedMutationReasons = result.reasons;
@@ -1756,12 +1802,12 @@ function createGenericSessionClientDurableMutationOutboxInstance(
 
     /** The sole durable-state writer for this outbox; sealed by `close()`. */
     async function saveDurableOutboxState(
-        committed: readonly QueuedSessionClientDurableMutation[],
+        committed: readonly OutboxMutation[],
     ): Promise<void> {
         if (durableWritesSealed) return;
         await saveSessionClientDurableMutationOutbox(
             params.sessionId,
-            committed,
+            committed.filter(isDurableMutation),
             params.persistenceContext,
         );
     }
@@ -1772,10 +1818,10 @@ function createGenericSessionClientDurableMutationOutboxInstance(
             .catch(() => undefined)
             .then(async () => {
                 await saveDurableOutboxState(
-                    mergeQueuedSessionClientDurableMutations(
+                    mergeQueuedSessionClientDurableMutationsWithOwnership(
                         inFlightMutations,
                         mutations,
-                    ),
+                    ).mutations,
                 );
             });
         persistInFlight = nextPersist;
@@ -1843,9 +1889,9 @@ function createGenericSessionClientDurableMutationOutboxInstance(
     }
 
     function mergeLiveQueuedMutations(
-        earlier: readonly QueuedSessionClientDurableMutation[],
-        later: readonly QueuedSessionClientDurableMutation[],
-    ): QueuedSessionClientDurableMutation[] {
+        earlier: readonly OutboxMutation[],
+        later: readonly OutboxMutation[],
+    ): OutboxMutation[] {
         const result = mergeQueuedSessionClientDurableMutationsWithOwnership(earlier, later);
         applyRegisteredFieldOwnershipReplacements(result.replacements);
         return result.mutations;
@@ -1925,10 +1971,18 @@ function createGenericSessionClientDurableMutationOutboxInstance(
         retryTimer = null;
     }
 
+    function holdsOrderedLane(mutation: QueuedSessionClientDurableMutation): boolean {
+        return !isRuntimeActivityMutation(mutation)
+            && !(mutation.kind === 'transcript_message_append'
+                && isRecoveredHistoryTranscriptObservationProvenance(mutation.payload.provenance)
+                && readSessionClientDurableMutationDependencies(mutation).length === 0)
+            && (!mutation.paused || isTranscriptDeliveryMutation(mutation));
+    }
+
     function resolveNextRetryAt(now: number): number | null {
-        let transcriptNextAttemptAt = Number.POSITIVE_INFINITY;
-        let orderedHeadAttemptAt: number | null = null;
-        let activityNextAttemptAt = Number.POSITIVE_INFINITY;
+        let nextRetryAt = Number.POSITIVE_INFINITY;
+        let hasOrderedHead = false;
+        let requiredTurnBegin: string | undefined;
         for (const mutation of mutations) {
             if (isSessionTurnMutationParkedForReleasedServer(
                 mutation,
@@ -1940,24 +1994,31 @@ function createGenericSessionClientDurableMutationOutboxInstance(
             if (isRuntimeActivityMutation(mutation)) {
                 if (params.runtimeActivitySupportControlled
                     && !supportsRuntimeActivityV2(sessionSyncPendingInputServerContractResult)) continue;
-                activityNextAttemptAt = Math.min(activityNextAttemptAt, nextAttemptAt);
-                continue;
+            } else {
+                if (hasOrderedHead && !isRequiredTurnBegin(mutation, requiredTurnBegin)) continue;
+                requiredTurnBegin = undefined;
+                if (!isDurableMutation(mutation)) {
+                    if (mutation.payload.signal.aborted) continue;
+                    hasOrderedHead = true;
+                    const prerequisite = mutation.payload.readPrerequisite();
+                    if (prerequisite !== null) {
+                        if (prerequisite !== 'connection') requiredTurnBegin = prerequisite.turnId;
+                        continue;
+                    }
+                } else {
+                    hasOrderedHead = holdsOrderedLane(mutation);
+                }
             }
-            if (orderedHeadAttemptAt !== null) continue;
-            if (isTranscriptDeliveryMutation(mutation)) {
-                transcriptNextAttemptAt = Math.min(transcriptNextAttemptAt, nextAttemptAt);
-                continue;
-            }
-            orderedHeadAttemptAt = nextAttemptAt;
+            nextRetryAt = Math.min(nextRetryAt, nextAttemptAt);
         }
-        const nextAttemptAt = Math.min(orderedHeadAttemptAt ?? transcriptNextAttemptAt, activityNextAttemptAt);
-        return Number.isFinite(nextAttemptAt) ? nextAttemptAt : null;
+        return Number.isFinite(nextRetryAt) ? nextRetryAt : null;
     }
 
     function scheduleRetry(): void {
         if (closed || retryTimer || mutations.length === 0) return;
         const now = Date.now();
-        const nextAttemptAt = resolveNextRetryAt(now) ?? now;
+        const nextAttemptAt = resolveNextRetryAt(now);
+        if (nextAttemptAt === null) return;
         const delayMs = Math.max(0, nextAttemptAt - now);
         retryTimer = setTimeout(() => {
             retryTimer = null;
@@ -2273,7 +2334,7 @@ function createGenericSessionClientDurableMutationOutboxInstance(
             let didChange = loadedMutationsNeedPersist;
             loadedMutationsNeedPersist = false;
             let shouldRequestReconnect = false;
-            const remaining: QueuedSessionClientDurableMutation[] = [];
+            const remaining: OutboxMutation[] = [];
             const batch = mutations;
             mutations = [];
             inFlightMutations = batch;
@@ -2285,13 +2346,14 @@ function createGenericSessionClientDurableMutationOutboxInstance(
             const batchMutationIds = new Set(
                 batch.map((mutation) => mutation.mutationId),
             );
-            const dependencyCyclesByMutationId = findSessionClientDurableMutationDependencyCycles(batch);
+            const dependencyCyclesByMutationId = findSessionClientDurableMutationDependencyCycles(batch.filter(isDurableMutation));
             const capabilityBlockedKeys = new Set<string>();
             const mutationsPendingDurableRemoval: QueuedSessionClientDurableMutation[] = [];
             const registeredFieldSettlementsPendingDurableCut: PendingRegisteredFieldSettlement[] = [];
             let runtimeActivitySettlementPendingDurableCut: RuntimeActivitySnapshotTail['settlement'] = null;
             let runtimeActivityRetirementPendingDurableCut: number | null = null;
             let earlierOrderedMutationBlocked = false;
+            let requiredTurnBegin: string | undefined;
             // Outcomes Home already returned for later members of a transcript run sent with an
             // earlier row; each is settled when the loop reaches that row, in order.
             // Per-flush delivery timing: each awaited socket/HTTP delivery is one round trip.
@@ -2301,7 +2363,7 @@ function createGenericSessionClientDurableMutationOutboxInstance(
                 outcome: DurableMutationDeliveryOutcome;
                 attemptedAt: number;
             }>>();
-            const isReadyTranscriptRunMember = (candidate: QueuedSessionClientDurableMutation): candidate is TranscriptAppendMutation => (
+            const isReadyTranscriptRunMember = (candidate: OutboxMutation): candidate is TranscriptAppendMutation => (
                 candidate.kind === 'transcript_message_append'
                 && readSessionClientDurableMutationDependencies(candidate).length === 0
                 && !candidate.paused
@@ -2348,9 +2410,52 @@ function createGenericSessionClientDurableMutationOutboxInstance(
             };
             for (let index = 0; index < batch.length; index += 1) {
                 let mutation = batch[index];
+                if (!isDurableMutation(mutation) && mutation.payload.signal.aborted) {
+                    mutation.finish();
+                    refreshInFlightMutations(index + 1);
+                    continue;
+                }
                 // Activity is independent; every other successor retains the blocked head's ordering.
                 if (earlierOrderedMutationBlocked && !isRuntimeActivityMutation(mutation)) {
-                    remaining.push(mutation);
+                    if (!isRequiredTurnBegin(mutation, requiredTurnBegin)) {
+                        remaining.push(mutation);
+                        continue;
+                    }
+                    requiredTurnBegin = undefined;
+                }
+                if (!isDurableMutation(mutation)) {
+                    const reconnecting = reason === 'connect';
+                    const prerequisite = mutation.payload.readPrerequisite(reconnecting);
+                    if (prerequisite !== null) {
+                        if (prerequisite !== 'connection') requiredTurnBegin = prerequisite.turnId;
+                        remaining.push(mutation);
+                        earlierOrderedMutationBlocked = true;
+                    } else if (reason !== 'connect' && mutation.nextAttemptAt > now) {
+                        remaining.push(mutation);
+                        earlierOrderedMutationBlocked = true;
+                    } else {
+                        try {
+                            const operation = mutation.payload;
+                            const result = await withSessionClientDurableMutationDeliverySlot(async () =>
+                                operation.signal.aborted
+                                    ? { status: 'finished' as const }
+                                    : await operation.deliver(mutation.attempts + 1));
+                            if (result.status === 'finished' || operation.signal.aborted) {
+                                mutation.finish();
+                            } else {
+                                if (result.status === 'await_turn') {
+                                    const next = operation.readPrerequisite();
+                                    if (next !== null && next !== 'connection') requiredTurnBegin = next.turnId;
+                                }
+                                remaining.push({ ...mutation, attempts: mutation.attempts + 1,
+                                    nextAttemptAt: result.status === 'retry' ? Date.now() + result.afterMs : 0 });
+                                earlierOrderedMutationBlocked = true;
+                            }
+                        } catch (error) {
+                            mutation.finish(error);
+                        }
+                    }
+                    refreshInFlightMutations(index + 1);
                     continue;
                 }
                 const dependencyCycleMutationIds = dependencyCyclesByMutationId.get(mutation.mutationId);
@@ -2462,6 +2567,7 @@ function createGenericSessionClientDurableMutationOutboxInstance(
                 if (mutation.paused) {
                     const resumeAtMs = mutation.paused.resumeAtMs ?? Number.POSITIVE_INFINITY;
                     if (reason === 'flush' || resumeAtMs > now) {
+                        if (holdsOrderedLane(mutation)) earlierOrderedMutationBlocked = true;
                         remaining.push(mutation);
                         refreshInFlightMutations(index + 1);
                         continue;
@@ -2479,13 +2585,10 @@ function createGenericSessionClientDurableMutationOutboxInstance(
                     && reason !== 'connection_contract'
                     && mutation.nextAttemptAt > now
                 ) {
-                    if (isTranscriptDeliveryMutation(mutation) || isRuntimeActivityMutation(mutation)) {
-                        remaining.push(mutation);
-                        refreshInFlightMutations(index + 1);
-                        continue;
+                    if (holdsOrderedLane(mutation)) {
+                        earlierOrderedMutationBlocked = true;
                     }
                     remaining.push(mutation);
-                    earlierOrderedMutationBlocked = true;
                     refreshInFlightMutations(index + 1);
                     continue;
                 }
@@ -2854,14 +2957,14 @@ function createGenericSessionClientDurableMutationOutboxInstance(
                 assertVoiceAgentTranscriptTurnCompatible(mutation, mutations);
                 assertVoiceAgentTranscriptTurnCompatible(mutation, inFlightMutations);
                 if (mutation.kind === 'registered_session_state_field') {
-                    const existing = mergeQueuedSessionClientDurableMutations(
+                    const existing = mergeQueuedSessionClientDurableMutationsWithOwnership(
                         inFlightMutations,
                         mutations,
-                    ).find((candidate) => (
+                    ).mutations.find((candidate) => (
                         readQueuedMutationCoalesceKey(candidate) === readQueuedMutationCoalesceKey(mutation)
                         && registeredFieldValuesEqual(candidate, mutation)
                     ));
-                    if (existing) {
+                    if (existing?.kind === 'registered_session_state_field') {
                         admittedMutation = existing;
                         reusedDurableCustody = true;
                         const settlementGroup = registeredFieldSettlements.get(mutation.mutationId);
@@ -3031,6 +3134,39 @@ function createGenericSessionClientDurableMutationOutboxInstance(
     }
 
     return {
+        async enqueueAcceptedPendingSettlement(operation) {
+            await ready;
+            if (closed || operation.signal.aborted) return;
+            const settled = new Promise<void>((resolve, reject) => {
+                const finish = (error?: unknown) => {
+                    operation.signal.removeEventListener('abort', onAbort);
+                    if (error === undefined) resolve();
+                    else reject(error);
+                };
+                const onAbort = () => {
+                    finish();
+                    void flush('enqueue').catch(error => logger.infoFile('[API] Failed to retire canceled Pending settlement', {
+                        sessionId: params.sessionId, localId: operation.localId, error: serializeAxiosErrorForLog(error),
+                    }));
+                };
+                const admission = persistInFlight.catch(() => undefined).then(() => {
+                    if (closed || operation.signal.aborted) { finish(); return; }
+                    mutations.push({
+                        kind: 'accepted_pending_settlement', mutationId: `accepted-pending-settlement:${operation.localId}`,
+                        payload: operation, attempts: 0, nextAttemptAt: 0, finish,
+                    });
+                    operation.signal.addEventListener('abort', onAbort, { once: true });
+                    void flush('enqueue').catch(error => logger.infoFile('[API] Accepted Pending settlement outbox flush failed', {
+                        sessionId: params.sessionId,
+                        localId: operation.localId,
+                        error: serializeAxiosErrorForLog(error),
+                    }));
+                });
+                persistInFlight = admission;
+                void admission.catch(finish);
+            });
+            await settled;
+        },
         async enqueueAgentStateRequestSettlement(mutation, onPersisted) {
             if (mutation.sessionId !== params.sessionId) throw new Error('Request settlement belongs to another Session');
             return await enqueue({ kind: 'agent_state_request_settlement', mutationId: mutation.mutationId,
@@ -3128,6 +3264,9 @@ function createGenericSessionClientDurableMutationOutboxInstance(
         isDrained,
         async close() {
             closed = true;
+            for (const mutation of mutations) {
+                if (!isDurableMutation(mutation)) mutation.finish();
+            }
             for (const mutationId of [...awaitedDeliveryListeners.keys()]) notifyAwaitedDelivery(mutationId);
             clearRetryTimer();
             await ready;

@@ -85,6 +85,7 @@ function selectFifoCandidate(ordered: readonly PendingInvocationCandidate[]): Pe
 function selectExactAction(
     row: PendingInvocationCandidate,
     foregroundState: PendingClaimForegroundState,
+    explicitActionsOnly = false,
 ): PendingProviderInvocationSelection | null {
     if (row.deliveryState !== null && row.deliveryState !== undefined) return null;
     let action: PendingRequestedActionV1;
@@ -93,6 +94,7 @@ function selectExactAction(
     } catch {
         return null;
     }
+    if (explicitActionsOnly && action.kind !== 'send_now' && action.kind !== 'steer_now') return null;
     if (action.kind === 'recover_execution_run') {
         return foregroundState === 'ready' ? { localId: row.localId, providerAction: 'send' } : null;
     }
@@ -136,12 +138,15 @@ export function selectPendingProviderInvocation(params: Readonly<{
     deliveryTiming: PendingClaimDeliveryTiming;
     readRuntimeActivity: () => 'idle' | 'active' | 'unknown';
     steerPipelineOpen?: boolean;
+    explicitActionsOnly?: boolean;
 }>): PendingProviderInvocationSelection {
     // The final Team refusal remains visible for the original input but cannot
     // fence independent fresh input after regrant. Never re-dispatch that row.
     const ordered = params.rows.filter(row => row.deliveryState !== 'blocked'
         || row.deliveryBlockedReason !== 'team_access_removed').sort(compareRows);
-    if (ordered.length === 0) return { deferredReason: 'no_pending' };
+    if (ordered.length === 0) {
+        return { deferredReason: params.explicitActionsOnly ? 'waiting_for_predecessor' : 'no_pending' };
+    }
     const steerPipelineOpen = params.steerPipelineOpen === true;
     if (ordered[0]!.deliveryState === 'delivering' && !steerPipelineOpen) {
         return { deferredReason: 'waiting_for_predecessor' };
@@ -151,12 +156,12 @@ export function selectPendingProviderInvocation(params: Readonly<{
     // bypass ordinary or blocked predecessors; any unresolved delivering claim is rejoined before
     // this selector and remains a hard predecessor above, except for the steer pipeline.
     for (const row of ordered) {
-        const exactAction = selectExactAction(row, params.foregroundState);
+        const exactAction = selectExactAction(row, params.foregroundState, params.explicitActionsOnly);
         if (!exactAction) continue;
         if (steerPipelineOpen && 'providerAction' in exactAction && exactAction.providerAction !== 'steer') break;
         return exactAction;
     }
-    if (steerPipelineOpen) return { deferredReason: 'waiting_for_predecessor' };
+    if (steerPipelineOpen || params.explicitActionsOnly) return { deferredReason: 'waiting_for_predecessor' };
 
     const candidate = selectFifoCandidate(ordered);
     if (candidate.deliveryState !== null && candidate.deliveryState !== undefined) {

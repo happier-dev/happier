@@ -18,7 +18,7 @@ import { emitSocketWithAck } from '@/session/transport/shared/socketAck';
 import { resolveSessionMessageAdmissionTimeoutMs } from '@/session/transport/shared/sessionTimeouts';
 import { ACCEPTED_PENDING_SETTLEMENT_EVENT_V1, AcceptedPendingSettlementRequestV1Schema, AcceptedPendingSettlementResponseV1Schema } from '@happier-dev/protocol/sessions/pending/acceptedPendingSettlementV1';
 import { normalizePendingDeliveryBlockedReason } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
-import { normalizePendingDeliveryStatusV1, parsePendingDeliveryStatusV1, type PendingDeliveryFailureV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
+import { PendingClaimCustodySchema, type PendingClaimCustody, normalizePendingDeliveryStatusV1, parsePendingDeliveryStatusV1, type PendingDeliveryFailureV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { normalizePendingRequestedActionV1, PendingRequestedActionV1Schema, PendingResetStartSetInputV1Schema, SessionPendingActionSetResultV1Schema, type PendingRequestedActionV1, type PendingResetStartBindingV1, type PendingResetStartSetInputV1, type SessionPendingActionSetResultV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { PendingProviderActionSchema } from '@happier-dev/protocol/sessions/pending/pendingProviderAction';
 import { SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -403,8 +403,7 @@ type PendingMaterializePayload = Readonly<{
     foregroundState?: PendingClaimForegroundState;
     expectedRuntimeActivityRevision?: number;
     retainedContext?: RetainedPendingContextV1;
-    custodyLocalIds?: readonly string[];
-}>;
+}> & PendingClaimCustody;
 
 export type PendingQueueDeliveryBlockedReason = PendingDeliveryBlockedReason;
 
@@ -490,6 +489,7 @@ function readPendingMaterializePayload(payload: unknown): PendingMaterializePayl
         throw new Error('Invalid pending queue materialize session id');
     }
     const pendingVersion = record.pendingVersion;
+    const custody = PendingClaimCustodySchema.safeParse(record);
     return {
         sid: record.sid,
         ...(typeof pendingVersion === 'number' && Number.isSafeInteger(pendingVersion) && pendingVersion >= 0
@@ -502,10 +502,7 @@ function readPendingMaterializePayload(payload: unknown): PendingMaterializePayl
         ...(record.foregroundState === 'ready' || record.foregroundState === 'active_steerable' || record.foregroundState === 'active_unsteerable'
             ? { foregroundState: record.foregroundState }
             : {}),
-        ...(Array.isArray(record.custodyLocalIds) && record.custodyLocalIds.length > 0
-            && record.custodyLocalIds.every(localId => readPendingLocalId(localId) === localId)
-            ? { custodyLocalIds: record.custodyLocalIds as string[] }
-            : {}),
+        ...(custody.success ? custody.data : {}),
     };
 }
 
@@ -1685,8 +1682,7 @@ async function tryMaterializeNextViaSocket(params: {
     foregroundState?: PendingClaimForegroundState;
     expectedRuntimeActivityRevision?: number;
     retainedContext?: RetainedPendingContextV1;
-    custodyLocalIds?: readonly string[];
-}): Promise<PendingQueueSocketMaterializeResult> {
+} & PendingClaimCustody): Promise<PendingQueueSocketMaterializeResult> {
     try {
         const rawAck = await emitSocketWithAck<Record<string, unknown>>({
             socket: createPendingMaterializeAckSocket(params.socket),
@@ -1701,6 +1697,7 @@ async function tryMaterializeNextViaSocket(params: {
                 ...(params.foregroundState ? { foregroundState: params.foregroundState } : {}),
                 ...(params.retainedContext ? { retainedContext: params.retainedContext } : {}),
                 ...(params.custodyLocalIds?.length ? { custodyLocalIds: params.custodyLocalIds } : {}),
+                ...(params.acceptedCustodyLocalIds?.length ? { acceptedCustodyLocalIds: params.acceptedCustodyLocalIds } : {}),
                 ...(typeof params.expectedRuntimeActivityRevision === 'number'
                     ? { expectedRuntimeActivityRevision: params.expectedRuntimeActivityRevision }
                     : {}),
@@ -1863,8 +1860,7 @@ export async function materializeNextPendingQueueV2Message(params: {
     foregroundState?: PendingClaimForegroundState;
     expectedRuntimeActivityRevision?: number;
     retainedContext?: RetainedPendingContextV1;
-    custodyLocalIds?: readonly string[];
-}): Promise<PendingQueueMaterializeNextResult> {
+} & PendingClaimCustody): Promise<PendingQueueMaterializeNextResult> {
     const requiresBoundSessionSocket = Boolean(params.deliveryStateOptIn);
     const socketRes = params.socket.connected
         ? await tryMaterializeNextViaSocket({
@@ -1878,6 +1874,7 @@ export async function materializeNextPendingQueueV2Message(params: {
             expectedRuntimeActivityRevision: params.expectedRuntimeActivityRevision,
             retainedContext: params.retainedContext,
             custodyLocalIds: params.custodyLocalIds,
+            acceptedCustodyLocalIds: params.acceptedCustodyLocalIds,
         })
         : null;
     let res: PendingQueueSocketMaterializeResult | PendingQueueHttpMaterializeResult;

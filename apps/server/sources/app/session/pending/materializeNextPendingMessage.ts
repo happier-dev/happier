@@ -19,6 +19,8 @@ import {
 import { readEncryptionFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { decideRuntimeIdleAdmission, readSessionRuntimeActivityProjectionForPendingDrain } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
 import { isStoredContentKindAllowedForSessionByStoragePolicy, type SessionStoredContentKind } from '@happier-dev/protocol/encryption/storagePolicyDecisions';
+import type { PendingClaimCustody } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
+import { PendingProviderActionSchema } from '@happier-dev/protocol/sessions/pending/pendingProviderAction';
 import { normalizePendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { pendingDeliveryStatusToPersistence } from './pendingDeliveryPersistence';
 import { type SessionMessageRole } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
@@ -406,8 +408,7 @@ type MaterializeNextPendingMessageParams = Readonly<{
     targetExecutionRunId?: string | null;
     expectedSidechainId?: string | null;
     retainedContext?: RetainedPendingContextV1;
-    custodyLocalIds?: readonly string[];
-}>;
+}> & PendingClaimCustody;
 
 export async function materializeNextPendingMessage(
     params: MaterializeNextPendingMessageParams,
@@ -596,8 +597,17 @@ async function materializePendingTargetInTx(
                 select: { localId: true, messageRole: true, content: true, requestedAction: true, providerAction: true, inputAdmissionReceipt: true, status: true, deliveryState: true, deliveryBlockedReason: true, position: true, createdAt: true, updatedAt: true },
             });
 
+            const acceptedCustody = params.targetExecutionRunId === null && params.retainedContext === undefined
+                && params.acceptedCustodyLocalIds?.length ? new Set(params.acceptedCustodyLocalIds) : null;
+            const acceptedDelivering = acceptedCustody ? pendingCandidates.filter(row => row.deliveryState === 'delivering'
+                && acceptedCustody.has(row.localId) && PendingProviderActionSchema.safeParse(row.providerAction).success) : [];
+            // Live acceptance can advance explicit actions. Automatic delivery still
+            // waits for settlement, except for the existing native steer pipeline.
+            const explicitActionsOnly = acceptedDelivering.some(row => foregroundState !== 'active_steerable'
+                || row.providerAction !== 'steer');
+            const ignoredProviderPredecessors = new Set([...retainedContextLocalIds, ...acceptedDelivering.map(row => row.localId)]);
             const { steerPipelineOpen, heldSteerLocalIds } = readPendingSteerCustody(
-                pendingCandidates.filter(row => !retainedContextLocalIds.includes(row.localId)), foregroundState,
+                pendingCandidates.filter(row => !ignoredProviderPredecessors.has(row.localId)), foregroundState,
                 params.custodyLocalIds ?? []);
             // Return a lost claim before offering more work. While steerable, the
             // runner already owns any held steers and needs only the unheld claim.
@@ -611,7 +621,7 @@ async function materializePendingTargetInTx(
                 noopDeliveryState,
                 targetExecutionRunId: params.targetExecutionRunId,
                 expectedSidechainId: params.expectedSidechainId,
-                retainedContextLocalIds: [...retainedContextLocalIds, ...heldSteerLocalIds],
+                retainedContextLocalIds: [...ignoredProviderPredecessors, ...heldSteerLocalIds],
             }) : null;
             if (rejoin) return rejoin;
 
@@ -627,7 +637,7 @@ async function materializePendingTargetInTx(
                 // later questions. The provider predecessor policy handles
                 // unavailable Follow wakes and unclaimed exact Run refusals.
                 rows: pendingCandidates.filter(row => {
-                    if (retainedContextLocalIds.includes(row.localId)) return false;
+                    if (ignoredProviderPredecessors.has(row.localId)) return false;
                     if (isUnavailablePendingProviderPredecessor(params.targetExecutionRunId, row)) return false;
                     if (row.deliveryState !== 'blocked' || row.deliveryBlockedReason !== 'session_input_target_unavailable') return true;
                     const receipt = readStoredSessionInputAdmissionReceipt(row.inputAdmissionReceipt);
@@ -638,6 +648,7 @@ async function materializePendingTargetInTx(
                 foregroundState,
                 deliveryTiming,
                 steerPipelineOpen,
+                explicitActionsOnly,
                 readRuntimeActivity: () => {
                     if (params.targetExecutionRunId !== null) return foregroundState === "ready" ? "idle" : "active";
                     const projection = readSessionRuntimeActivityProjectionForPendingDrain(sessionBefore);

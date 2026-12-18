@@ -6,6 +6,7 @@ import { ProviderErrorV1Schema } from '../../providers/errors.js';
 import { ConnectedServiceUxDiagnosticCurrentV1Schema, type ConnectedServiceUxDiagnosticV1 } from '../../connect/connectedServiceUxDiagnostics.js';
 import type { PendingDeliveryBlockedReason } from './pendingDeliveryBlockedReason.js';
 import { normalizePendingDeliveryBlockedReason } from './pendingDeliveryBlockedReason.js';
+import { PendingLocalIdSchema } from '../pending/pendingLocalId.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 
@@ -306,3 +307,17 @@ export function isPendingDeliveryStatusTransitionAllowedV1(
 export function doesPendingDeliveryOwnTranscriptV1(status: Pick<PendingDeliveryStatusV1, 'status'>): boolean {
     return status.status !== 'delivering' && status.status !== 'external_handoff';
 }
+
+export type PendingClaimCustody = Readonly<{
+  custodyLocalIds?: readonly string[];
+  acceptedCustodyLocalIds?: readonly string[];
+}>;
+
+export const PendingClaimCustodySchema = lazyZodSchema(() => z.object({
+  custodyLocalIds: z.optional(z.array(PendingLocalIdSchema)),
+  acceptedCustodyLocalIds: z.optional(z.array(PendingLocalIdSchema)),
+}).check(z.refine(({ custodyLocalIds, acceptedCustodyLocalIds }) => {
+  if (!acceptedCustodyLocalIds?.length) return true;
+  const held = new Set(custodyLocalIds);
+  return acceptedCustodyLocalIds.every(localId => held.has(localId));
+}, { path: ['acceptedCustodyLocalIds'], message: 'Accepted localIds must be held by the claiming publisher' })));

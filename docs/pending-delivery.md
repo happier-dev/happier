@@ -217,6 +217,18 @@ close-time write supplies no replay proof, so replacement keeps the uncertainty
 guard. This development correction requires the composed CLI/daemon replay on
 the loaded runtime; source tests alone do not certify it.
 
+## Explicit actions during live settlement (0.3 development)
+
+On an ordinary Machine-hosted Session claim, the current publisher can include
+`acceptedCustodyLocalIds`, a subset of its existing `custodyLocalIds`. Each item
+is an exact held input with observed provider acceptance and a live settlement.
+Home can grant the next explicit action without considering that accepted item
+an unresolved predecessor. Automatic delivery still waits for settlement, with
+the existing native steer pipeline. The hint does not retire a Pending row.
+Inherited or unknown claims, retained context and exact Run input use their
+existing recovery. Older servers can ignore the optional field and rejoin the
+held row; the publisher keeps its existing settlement without invoking it again.
+
 ## First-input admission and storage failures (development)
 
 Main-runner input is committed to the transcript at receiver admission, before

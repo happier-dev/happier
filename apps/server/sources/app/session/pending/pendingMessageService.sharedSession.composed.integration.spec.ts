@@ -4776,10 +4776,12 @@ describe("pendingMessageService (shared sessions)", () => {
     });
 
     it.each([
-        { lost: 'A', secondSteer: false },
-        { lost: 'A', secondSteer: true },
-        { lost: 'B', secondSteer: true },
-    ] as const)('rejoins a lost claim for steer $lost (second steer: $secondSteer)', async ({ lost, secondSteer }) => {
+        { lost: 'A', secondSteer: false, requestedAction: 'steer_if_active' },
+        { lost: 'A', secondSteer: true, requestedAction: 'send_now' },
+        { lost: 'A', secondSteer: true, requestedAction: 'steer_if_active' },
+        { lost: 'B', secondSteer: true, requestedAction: 'steer_if_active' },
+    ] as const)('rejoins a lost claim for $requestedAction $lost (second input: $secondSteer)', async ({ lost, secondSteer, requestedAction }) => {
+        const providerAction = requestedAction === 'send_now' ? 'interrupt_and_send' : 'steer';
         harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' });
         const owner = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: 'plain' } });
         const session = await createSession(owner.id);
@@ -4844,7 +4846,7 @@ describe("pendingMessageService (shared sessions)", () => {
                     const send = async (label: string) => {
                         const localId = `lost-steer-${label}-${randomUUID()}`;
                         const result = await executor.execute('session.message.send', { sessionId: session.id,
-                            localId, message: `Steer ${label}`, reply: 'none', requestedAction: { v: 1, kind: 'steer_if_active' } },
+                            localId, message: `Steer ${label}`, reply: 'none', requestedAction: { v: 1, kind: requestedAction } },
                         { surface: 'cli', authority: 'present_user', defaultSessionId: session.id, actionCaller: { kind: 'host' } });
                         if (!result.ok || !result.result || typeof result.result !== 'object' || !('status' in result.result) || result.result.status !== 'accepted') {
                             throw new Error(JSON.stringify({ result, httpRequests }));
@@ -4866,23 +4868,35 @@ describe("pendingMessageService (shared sessions)", () => {
                         }
                         return response;
                     } });
-                    const claim = (custodyLocalIds: readonly string[] = []) => materializeNextPendingQueueV2Message({
+                    const claim = (custodyLocalIds: readonly string[] = [], acceptedCustodyLocalIds?: readonly string[]) => {
+                        const custody = { custodyLocalIds, acceptedCustodyLocalIds };
+                        return materializeNextPendingQueueV2Message({
                         token: credentials.token, sessionId: session.id, socket: runner, deliveryStateOptIn: true,
                         deliveryTiming: 'after_foreground_ready', foregroundState: 'active_steerable',
-                        expectedRuntimeActivityRevision: publisher.activity.projection.runtimeActivityRevision, custodyLocalIds,
-                    });
+                        expectedRuntimeActivityRevision: publisher.activity.projection.runtimeActivityRevision, ...custody,
+                        });
+                    };
                     if (lost === 'A') await expect(claim()).rejects.toThrow('Claim committed but the reply was lost');
                     const first = await claim();
-                    expect(first).toMatchObject({ didMaterialize: true, message: { localId: a, providerAction: 'steer' } });
+                    expect(first).toMatchObject({ didMaterialize: true, message: { localId: a, providerAction } });
                     if (!first.message) throw new Error('Missing returned steer custody');
                     // The successful claim is the runner's only source of held custody.
                     const held = [first.message.localId];
                     if (lost === 'B') await expect(claim(held)).rejects.toThrow('Claim committed but the reply was lost');
                     await expect(db.sessionPendingMessage.findUniqueOrThrow({
                         where: { sessionId_localId: { sessionId: session.id, localId: lostLocalId } },
-                    })).resolves.toMatchObject({ deliveryState: 'delivering', providerAction: 'steer' });
+                    })).resolves.toMatchObject({ deliveryState: 'delivering', providerAction });
+                    if (requestedAction === 'send_now') {
+                        await expect(claim(held)).resolves.toMatchObject({ didMaterialize: true, message: { localId: a } });
+                        await expect(claim(held, [a])).resolves.toMatchObject({
+                            didMaterialize: true, message: { localId: b, providerAction: 'interrupt_and_send' },
+                            custodyDeliveryStatuses: [{ localId: a, deliveryStatus: { status: 'delivering', detail: 'awaiting_acceptance' } }],
+                        });
+                        await expect(db.sessionMessage.count({ where: { sessionId: session.id, localId: a } })).resolves.toBe(0);
+                        return;
+                    }
                     const next = await claim(held);
-                    if (b) expect(next).toMatchObject({ didMaterialize: true, message: { localId: b, providerAction: 'steer' } });
+                    if (b) expect(next).toMatchObject({ didMaterialize: true, message: { localId: b, providerAction } });
                     else expect(next).toMatchObject({ didMaterialize: false });
                 });
             } finally {
@@ -4890,6 +4904,42 @@ describe("pendingMessageService (shared sessions)", () => {
                 restore();
             }
         }, { authentication: 'real' });
+    });
+
+    it("claims a second Send Now only after the publisher witnesses acceptance of its first claim", async () => {
+        const owner = await createAccount("accepted-send-now-owner");
+        const session = await createSession(owner.id);
+        const scope = { actorUserId: owner.id, sessionId: session.id };
+        const first = `first-${randomUUID()}`;
+        const second = `second-${randomUUID()}`;
+        const enqueue = (localId: string, kind: "send_now" | "steer_if_active") => enqueuePendingMessage({
+            ...scope, localId, ciphertext: "ciphertext", requestedAction: { v: 1, kind },
+        });
+        await expect(enqueue(first, "send_now")).resolves.toMatchObject({ ok: true });
+        const claim = { ...scope, foregroundState: "active_steerable" as const };
+        await expect(materializeNextPendingMessage(claim)).resolves.toMatchObject({
+            ok: true, didMaterialize: true, message: { localId: first, providerAction: "interrupt_and_send" },
+        });
+        const witnessedClaim = { ...claim, custodyLocalIds: [first], acceptedCustodyLocalIds: [first] };
+        const automatic = `automatic-${randomUUID()}`;
+        await expect(enqueue(automatic, "steer_if_active")).resolves.toMatchObject({ ok: true });
+        await expect(materializeNextPendingMessage(witnessedClaim)).resolves.toMatchObject({
+            ok: true, didMaterialize: false, deferredReason: 'waiting_for_predecessor',
+        });
+        await expect(enqueue(second, "send_now")).resolves.toMatchObject({ ok: true });
+        await expect(materializeNextPendingMessage({ ...claim, custodyLocalIds: [first] })).resolves.toMatchObject({
+            ok: true, didMaterialize: true, message: { localId: first },
+        });
+        await expect(materializeNextPendingMessage(witnessedClaim)).resolves.toMatchObject({
+            ok: true, didMaterialize: true, message: { localId: second, providerAction: "interrupt_and_send" },
+        });
+        await expect(db.sessionMessage.count({ where: { sessionId: session.id, localId: first } })).resolves.toBe(0);
+
+        const queued = `queued-${randomUUID()}`;
+        await expect(enqueuePendingMessage({ ...scope, localId: queued, ciphertext: "ciphertext" })).resolves.toMatchObject({ ok: true });
+        await expect(materializeNextPendingMessage({
+            ...scope, custodyLocalIds: [first, second], acceptedCustodyLocalIds: [first, second],
+        })).resolves.toMatchObject({ ok: true, didMaterialize: false, deferredReason: 'waiting_for_predecessor' });
     });
 
     it("pipelines steer claims behind unresolved steer claims while the foreground turn is steerable", async () => {

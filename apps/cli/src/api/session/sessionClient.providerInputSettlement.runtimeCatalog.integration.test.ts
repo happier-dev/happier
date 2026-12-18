@@ -1,12 +1,14 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createJiti } from 'jiti';
-import { dirname, resolve } from 'node:path';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { AgentSessionRuntime, AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createNativeAgentSessionOperations } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession';
 import { createNativeAgentSessionPublications } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionPublications';
 
-import { createTestApiSessionClient } from '@/testkit/backends/createTestApiSessionClient';
+import { createTestApiSessionClient as createAccountTestClient } from '@/testkit/backends/createTestApiSessionClient';
 import axios from 'axios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -45,10 +47,22 @@ import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import { createExecutionRunPendingInputConsumer } from '@/agent/runtime/bridges/executionRun/pending/executionRunPendingInputConsumer';
 import { resolveProviderPromptWithReplaySeed } from '@/agent/runtime/replaySeed/replaySeedV1';
 import { createDeferred } from '@/testkit/async/deferred';
+import { reloadConfiguration } from '@/configuration';
 import { DEFAULT_MANAGED_CONNECTION_POLICY } from '@happier-dev/connection-supervisor';
 
 let sessionSocketStub: ApiSessionSocketStub | null = null;
 let userSocketStub: ApiSessionSocketStub | null = null;
+let signalConnection: (() => Promise<void> | void) | undefined;
+let journalDirectory: string;
+const clients = new Set<ApiSessionClient>();
+
+function createTestApiSessionClient(...args: Parameters<typeof createAccountTestClient>): ApiSessionClient {
+  const client = createAccountTestClient(...args);
+  clients.add(client);
+  client.once('local-closed', () => clients.delete(client));
+  return client;
+}
+
 const resolveAcceptedMock = vi.hoisted(() => vi.fn());
 const resolveAcceptedExecutionRunMock = vi.hoisted(() => vi.fn());
 const blockDeliveryMock = vi.hoisted(() => vi.fn());
@@ -90,6 +104,7 @@ vi.mock('@happier-dev/connection-supervisor', async (importOriginal) => ({
     getState: () => ({ phase: 'online' }),
     start: async () => {
       params.createTransport();
+      signalConnection = params.onConnected;
       await params.onConnected?.();
     },
     stop: async () => {},
@@ -125,6 +140,16 @@ function markMaterializedProviderInput(client: ApiSessionClient, localId: string
     materializationRuntime: { markPendingQueueMaterializedLocalId(inputId: string): void };
   };
   fixture.materializationRuntime.markPendingQueueMaterializedLocalId(localId);
+}
+
+// The journal can still be loading from disk while the retry clock is frozen.
+async function waitForSettlementAttempt(readAttempts: () => number, expected: number): Promise<void> {
+  const startedAt = performance.now();
+  while (readAttempts() < expected && performance.now() - startedAt < 5_000) {
+    await new Promise<void>(resolve => setImmediate(resolve));
+  }
+  await new Promise<void>(resolve => setImmediate(resolve));
+  expect(readAttempts()).toBe(expected);
 }
 
 // Load the real plugin boundary during collection so source transforms do not consume the behavior deadline.
@@ -221,7 +246,11 @@ describe('ApiSessionClient provider-input settlement', () => {
       expect(effectReleased).toBe(true);
     } finally { acknowledge(); controller.abort(); await client.close(); }
   });
-  beforeEach(() => {
+  beforeEach(async () => {
+    signalConnection = undefined;
+    journalDirectory = await mkdtemp(join(tmpdir(), 'happier-provider-settlement-'));
+    vi.stubEnv('HAPPIER_HOME_DIR', journalDirectory);
+    reloadConfiguration();
     // HTTP is the real rejoin boundary: these fixtures start with no persisted copy of their input.
     vi.spyOn(axios, 'get').mockImplementation(async (url) => {
       const path = new URL(String(url)).pathname;
@@ -232,8 +261,16 @@ describe('ApiSessionClient provider-input settlement', () => {
       throw new Error(`Unexpected HTTP GET in provider-input settlement fixture: ${path}`);
     });
   });
-  afterEach(() => {
+  afterEach(async () => {
     vi.useRealTimers();
+    try {
+      await Promise.all([...clients].map(client => client.close()));
+    } finally {
+      clients.clear();
+      vi.unstubAllEnvs();
+      reloadConfiguration();
+      await rm(journalDirectory, { recursive: true, force: true });
+    }
     vi.restoreAllMocks();
     resolveAcceptedMock.mockReset();
     resolveAcceptedExecutionRunMock.mockReset();
@@ -2106,9 +2143,13 @@ describe('ApiSessionClient provider-input settlement', () => {
     resolveAcceptedMock.mockImplementation(transport.resolveAcceptedPendingQueueV2Delivery);
     const infoFile = vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
     // Only the timer clock is fake: the Turn publication drain may do real I/O.
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     let attempts = 0;
     sessionSocketStub = createApiSessionSocketStub({ connected: true, emitWithAck: (event, payload) => {
+      if (event === 'session-turn-mutation') {
+        const mutation = payload as { observedAt: number };
+        return { ok: true, receipt: { ...mutation, decision: 'applied', appliedAt: mutation.observedAt } };
+      }
       if (event !== 'pending-delivery-accepted-v1') return resolveApiSessionSocketDefaultAck(event, payload);
       attempts += 1;
       return attempts <= pendingAnswers
@@ -2126,8 +2167,8 @@ describe('ApiSessionClient provider-input settlement', () => {
       userMessageSeq: null, providerTurnId: 'host-turn', providerDeliveryKind: 'newTurn', acceptedAtMs: 10 });
     // No clock advance: the prerequisite is this client's own queued Turn
     // publication, so the retry follows its drain rather than a timer.
-    const startedAt = Date.now();
-    while (attempts < 2 && Date.now() - startedAt < 30_000) await new Promise(resolve => setImmediate(resolve));
+    const startedAt = performance.now();
+    while (attempts < 2 && performance.now() - startedAt < 30_000) await new Promise(resolve => setImmediate(resolve));
     expect(attempts).toBe(2);
     const scheduledRetries = () => infoFile.mock.calls.filter(([message]) => message === '[pendingQueue] provider-input settlement retry scheduled').length;
     if (pendingAnswers === 1) expect(scheduledRetries()).toBe(0);
@@ -2144,15 +2185,16 @@ describe('ApiSessionClient provider-input settlement', () => {
     await client.close();
   });
 
-  it('settles on the delivery of its own Turn begin when that begin is queued only after the first pending answer', async () => {
+  it.each([false, true])('settles after a late Turn begin (transient relay failure first: %s)', async (transientFailureFirst) => {
     // Live order (P03-SEND-PATH): provider acceptance settles while the accepted lifecycle
     // still holds this Turn's begin; a drain of already-queued Turn writes finds nothing.
     const transport = await vi.importActual<typeof import('./pendingQueueV2Transport')>('./pendingQueueV2Transport');
     resolveAcceptedMock.mockImplementation(transport.resolveAcceptedPendingQueueV2Delivery);
     const infoFile = vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     let attempts = 0;
     let beginPublished = false;
+    const transientRetryMs = 30_000;
     // Home model: the accepted settlement waits until the exact Turn row exists.
     sessionSocketStub = createApiSessionSocketStub({ connected: true, emitWithAck: (event, payload) => {
       if (event === 'session-turn-mutation') {
@@ -2163,6 +2205,9 @@ describe('ApiSessionClient provider-input settlement', () => {
       }
       if (event !== 'pending-delivery-accepted-v1') return resolveApiSessionSocketDefaultAck(event, payload);
       attempts += 1;
+      if (transientFailureFirst && attempts === 1) {
+        return { ok: false, error: 'transaction-unavailable', retryAfterMs: transientRetryMs };
+      }
       return beginPublished
         ? { ok: true, didResolve: true, pendingCount: 0, pendingBlockedCount: 0, pendingVersion: 3,
           message: { id: 'late-input', seq: 44, localId: 'late-local', content: null, createdAt: 10, updatedAt: 10 } }
@@ -2173,28 +2218,84 @@ describe('ApiSessionClient provider-input settlement', () => {
     markMaterializedProviderInput(client, 'late-local');
     const settlement = client.observeProviderInputSettlement({ kind: 'accepted', localId: 'late-local',
       userMessageSeq: null, providerTurnId: 'late-turn', providerDeliveryKind: 'newTurn', acceptedAtMs: 10 });
-    const startedAt = Date.now();
-    while (attempts < 1 && Date.now() - startedAt < 30_000) await new Promise(resolve => setImmediate(resolve));
+    const scheduledRetries = () => infoFile.mock.calls.filter(([message]) => message === '[pendingQueue] provider-input settlement retry scheduled').length;
+    await waitForSettlementAttempt(() => attempts, 1);
+    if (transientFailureFirst) {
+      await vi.advanceTimersByTimeAsync(transientRetryMs);
+      await waitForSettlementAttempt(() => attempts, 2);
+    }
+    const startedAt = performance.now();
+    const attemptsBeforeBegin = attempts;
     for (let turn = 0; turn < 20; turn += 1) await new Promise(resolve => setImmediate(resolve));
     // The lifecycle now admits this Turn's begin.
     await client.enqueueSessionTurnMutation({ v: 1, sessionId: 's1', mutationId: 'late-begin', action: 'begin',
       turnId: 'late-turn', agentId: 'codex', observedAt: 20 });
     // No clock advance: the retry follows the begin's own delivery, not the 1 s timer.
-    while (client.hasPendingProviderInput('late-local') && Date.now() - startedAt < 30_000) {
+    while (client.hasPendingProviderInput('late-local') && performance.now() - startedAt < 30_000) {
       await new Promise(resolve => setImmediate(resolve));
     }
-    const scheduledRetries = infoFile.mock.calls.filter(([message]) => message === '[pendingQueue] provider-input settlement retry scheduled').length;
-    expect({ beginPublished, attempts, scheduledRetries, pending: client.hasPendingProviderInput('late-local') })
-      .toEqual({ beginPublished: true, attempts: 2, scheduledRetries: 0, pending: false });
+    expect({ beginPublished, attempts, scheduledRetries: scheduledRetries(), pending: client.hasPendingProviderInput('late-local') })
+      .toEqual({ beginPublished: true, attempts: attemptsBeforeBegin + 1, scheduledRetries: attemptsBeforeBegin - 1, pending: false });
     await settlement;
     expect(client.getCommittedUserMessageSeq('late-local')).toBe(44);
     await client.close();
   });
 
+  it('publishes an accepted follow-up between earlier and later queued Turn observations', async () => {
+    const transport = await vi.importActual<typeof import('./pendingQueueV2Transport')>('./pendingQueueV2Transport');
+    resolveAcceptedMock.mockImplementation(transport.resolveAcceptedPendingQueueV2Delivery);
+    const earlierOffered = createDeferred<void>();
+    const releaseEarlier = createDeferred<void>();
+    const published: string[] = [];
+    const localId = 'ordered-follow-up';
+    sessionSocketStub = createApiSessionSocketStub({ connected: true, emitWithAck: async (event, payload) => {
+      if (event === 'session-turn-mutation') {
+        const mutation = payload as { turnId: string; observedAt: number };
+        if (mutation.turnId === 'earlier-turn') {
+          earlierOffered.resolve();
+          await releaseEarlier.promise;
+        }
+        published.push(mutation.turnId);
+        return { ok: true, receipt: { ...mutation, decision: 'applied', appliedAt: mutation.observedAt } };
+      }
+      if (event === 'pending-delivery-accepted-v1') {
+        published.push(localId);
+        return { ok: true, didResolve: true, pendingCount: 0, pendingBlockedCount: 0, pendingVersion: 3,
+          message: { id: localId, seq: 44, localId, content: null, createdAt: 10, updatedAt: 10 } };
+      }
+      return resolveApiSessionSocketDefaultAck(event, payload);
+    } });
+    userSocketStub = createApiSessionSocketStub({ connected: true });
+    const client = createTestApiSessionClient(ApiSessionClient, 'tok', createPlainSessionFixture({ id: 's1' }));
+    const begin = (turnId: string) => client.enqueueSessionTurnMutation({
+      v: 1, sessionId: 's1', mutationId: turnId, action: 'begin', turnId, agentId: 'codex', observedAt: 5,
+    });
+    try {
+      await begin('published-turn');
+      await client.awaitTurnPublication('published-turn', new AbortController().signal);
+      published.length = 0;
+      await begin('earlier-turn');
+      await earlierOffered.promise;
+      markMaterializedProviderInput(client, localId);
+      const settlement = client.observeProviderInputSettlement({ kind: 'accepted', localId, userMessageSeq: null,
+        providerTurnId: 'published-turn', providerDeliveryKind: 'steer', acceptedAtMs: 10 });
+      await begin('later-turn');
+      client.onUserMessage(() => {});
+      expect(published).toEqual([]);
+      releaseEarlier.resolve();
+      await settlement;
+      await client.awaitTurnPublication('later-turn', new AbortController().signal);
+      expect(published).toEqual(['earlier-turn', localId, 'later-turn']);
+    } finally {
+      releaseEarlier.resolve();
+      await client.close();
+    }
+  });
+
   it.each([1, 1_250, 60_001])('preserves the server settlement retry delay (%s ms) and accepts exact committed replay', async (retryAfterMs) => {
     const infoFileSpy = vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
     const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {});
-    vi.useFakeTimers();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     resolveAcceptedMock
       .mockRejectedValueOnce(new PendingQueueAcceptedSettlementError(
         'transaction-unavailable',
@@ -2217,15 +2318,13 @@ describe('ApiSessionClient provider-input settlement', () => {
       localId: 'accepted-local',
       userMessageSeq: 43,
     });
-    await vi.advanceTimersByTimeAsync(0);
-
-    expect(resolveAcceptedMock).toHaveBeenCalledTimes(1);
+    await waitForSettlementAttempt(() => resolveAcceptedMock.mock.calls.length, 1);
     expect(client.hasPendingProviderInput('accepted-local')).toBe(true);
     await vi.advanceTimersByTimeAsync(retryAfterMs - 1);
     expect(resolveAcceptedMock).toHaveBeenCalledTimes(1);
 
     await vi.advanceTimersByTimeAsync(1);
-    expect(resolveAcceptedMock).toHaveBeenCalledTimes(2);
+    await waitForSettlementAttempt(() => resolveAcceptedMock.mock.calls.length, 2);
     expect(client.hasPendingProviderInput('accepted-local')).toBe(false);
     expect(client.getCommittedUserMessageSeq('accepted-local')).toBe(43);
     expect(resolveAcceptedMock.mock.calls[0][0].acceptedDelivery).toBeUndefined();
@@ -2349,7 +2448,7 @@ describe('ApiSessionClient provider-input settlement', () => {
   });
 
   it('retries repeated transient settlement failures without requiring an explicit wake', async () => {
-    vi.useFakeTimers();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     const ackResponseLoss = new SocketAckError({
       code: 'socket_ack_timeout',
       event: 'pending-delivery-accepted-v1',
@@ -2372,15 +2471,15 @@ describe('ApiSessionClient provider-input settlement', () => {
       localId: 'response-lost-local',
       userMessageSeq: 43,
     });
+    await waitForSettlementAttempt(() => resolveAcceptedMock.mock.calls.length, 1);
     await vi.advanceTimersByTimeAsync(1_000);
-
-    expect(resolveAcceptedMock).toHaveBeenCalledTimes(2);
+    await waitForSettlementAttempt(() => resolveAcceptedMock.mock.calls.length, 2);
     expect(client.hasPendingProviderInput('response-lost-local')).toBe(true);
 
     sessionSocketStub.trigger('session-turn-updated', { status: 'completed' });
     await vi.advanceTimersByTimeAsync(60_000);
 
-    expect(resolveAcceptedMock).toHaveBeenCalledTimes(3);
+    await waitForSettlementAttempt(() => resolveAcceptedMock.mock.calls.length, 3);
     expect(client.hasPendingProviderInput('response-lost-local')).toBe(false);
     client.wakePendingMaterialization();
     await vi.advanceTimersByTimeAsync(0);
@@ -2422,9 +2521,9 @@ describe('ApiSessionClient provider-input settlement', () => {
     userSocketStub = createApiSessionSocketStub({ connected: true });
     const client = createTestApiSessionClient(ApiSessionClient, 'tok', createPlainSessionFixture({ id: 's1' }));
     markMaterializedProviderInput(client, 'accepted-before-internal');
-    vi.useFakeTimers();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     const settlement = client.observeProviderInputSettlement({ kind: 'accepted', localId: 'accepted-before-internal', userMessageSeq: null });
-    await vi.advanceTimersByTimeAsync(0);
+    await waitForSettlementAttempt(() => settlementRequests, 1);
     expect(client.hasPendingProviderInput('accepted-before-internal')).toBe(true);
     if (closeDuringRetry) {
       await client.close();
@@ -2434,8 +2533,10 @@ describe('ApiSessionClient provider-input settlement', () => {
       expect(sendSessionMessageMock).not.toHaveBeenCalled();
       return;
     }
-    await vi.advanceTimersByTimeAsync(2_000);
-    expect(settlementRequests).toBe(3);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await waitForSettlementAttempt(() => settlementRequests, 2);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await waitForSettlementAttempt(() => settlementRequests, 3);
     // The boolean reports pre-provider rejection retirement, not accepted settlement.
     await expect(settlement).resolves.toBe(false);
     expect(client.hasPendingProviderInput('accepted-before-internal')).toBe(false);
@@ -2446,7 +2547,7 @@ describe('ApiSessionClient provider-input settlement', () => {
   });
 
   it('abandons the accepted settlement retry when the session connection epoch changes', async () => {
-    vi.useFakeTimers();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     resolveAcceptedMock
       .mockRejectedValueOnce(new PendingQueueAcceptedSettlementError('transaction-unavailable', 1_250))
       .mockResolvedValueOnce({ didResolve: true });
@@ -2461,8 +2562,7 @@ describe('ApiSessionClient provider-input settlement', () => {
       localId: 'epoch-fenced-local',
       userMessageSeq: 43,
     });
-    await vi.advanceTimersByTimeAsync(0);
-    expect(resolveAcceptedMock).toHaveBeenCalledTimes(1);
+    await waitForSettlementAttempt(() => resolveAcceptedMock.mock.calls.length, 1);
 
     (client as any).sessionConnectionEpoch += 1;
     await vi.advanceTimersByTimeAsync(1_250);
@@ -2506,6 +2606,10 @@ describe('ApiSessionClient provider-input settlement', () => {
   });
 
   it('re-drives exact provider acceptance after reconnect when acceptance arrived while disconnected', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({
+      features: { sharing: { pendingQueueV2: { enabled: true } } },
+      capabilities: {},
+    }));
     resolveAcceptedMock.mockResolvedValueOnce({
       didResolve: true,
       pendingQueueState: { known: true, pendingCount: 0, pendingBlockedCount: 0, pendingVersion: 3 },
@@ -2513,7 +2617,10 @@ describe('ApiSessionClient provider-input settlement', () => {
     });
     sessionSocketStub = createApiSessionSocketStub({ connected: true, emitWithAckResult: { ok: true } });
     userSocketStub = createApiSessionSocketStub({ connected: true, emitWithAckResult: { ok: true } });
-    const client = createTestApiSessionClient(ApiSessionClient, 'tok', createPlainSessionFixture({ id: 's1' }));
+    const fixture = createPlainSessionFixture({ id: 's1' });
+    const client = createTestApiSessionClient(ApiSessionClient, 'tok', {
+      ...fixture, metadata: { ...fixture.metadata, machineId: 'publisher-machine' },
+    });
     (client as any).materializationRuntime.markPendingQueueMaterializedLocalId('accepted-while-disconnected');
 
     sessionSocketStub.connected = false;
@@ -2530,8 +2637,8 @@ describe('ApiSessionClient provider-input settlement', () => {
     expect(client.hasPendingProviderInput('accepted-while-disconnected')).toBe(true);
 
     sessionSocketStub.connected = true;
-    (client as any).sessionConnectionEpoch += 1;
-    (client as any).reofferAcceptedProviderInputSettlementsAfterConnection();
+    expect(signalConnection).toBeDefined();
+    await signalConnection?.();
     await vi.waitFor(() => expect(resolveAcceptedMock).toHaveBeenCalledTimes(1));
     expect(client.hasPendingProviderInput('accepted-while-disconnected')).toBe(false);
     expect(client.getCommittedUserMessageSeq('accepted-while-disconnected')).toBe(45);
