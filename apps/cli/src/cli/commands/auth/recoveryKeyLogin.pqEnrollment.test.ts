@@ -42,10 +42,11 @@ describe('CLI recovery-key login PQ enrollment', () => {
     { description: 'enrolls before persisting dataKey credentials', refusesEnrollment: false, refusesLogout: false },
     { description: 'repairs unverified enrollment before persisting dataKey credentials', refusesEnrollment: false, refusesLogout: false, existingVerifier: true },
     { description: 'preserves a conflicting recipient refusal', refusesEnrollment: true, refusesLogout: false, existingVerifier: true },
+    { description: 'presents a terminal enrollment conflict in JSON', refusesEnrollment: true, refusesLogout: false, terminalConflict: true },
     { description: 'preserves a Home refusal to enroll', refusesEnrollment: true, refusesLogout: false },
     { description: 'preserves enrollment success when sign-out fails', refusesEnrollment: false, refusesLogout: true },
     { description: 'preserves a typed enrollment refusal when sign-out fails', refusesEnrollment: true, refusesLogout: true },
-  ])('$description', async ({ refusesEnrollment, refusesLogout, existingVerifier }) => {
+  ])('$description', async ({ refusesEnrollment, refusesLogout, existingVerifier, terminalConflict }) => {
     const secret = randomBytes(32);
     const accountId = 'acc-recovery-login-pq';
     const homeId = 'srv_recovery_login_pq';
@@ -147,11 +148,12 @@ describe('CLI recovery-key login PQ enrollment', () => {
         patchOps.push(body.operation);
         expect(config.headers.get('Authorization')).toBe(`Bearer ${enrollmentToken}`);
         if (body.operation === 'prepare_pq_enrollment') {
-          return refusesEnrollment && !existingVerifier
+          return refusesEnrollment && !existingVerifier && !terminalConflict
             ? reply(403, { error: 'present_user_required' })
             : reply(200, { status: 'ready', ...facts });
         }
         expect(body.operation).toBe('enroll_pq');
+        if (terminalConflict) return reply(409, { error: 'account_pq_enrollment_conflict' });
         if (existingVerifier && refusesEnrollment) {
           return reply(409, { error: 'recipient_key_unavailable', reason: 'encryption_inconsistent' });
         }
@@ -177,12 +179,21 @@ describe('CLI recovery-key login PQ enrollment', () => {
     expect(signOutWarning).toBe(refusesLogout);
 
     if (refusesEnrollment) {
-      expect(JSON.parse(chunks.join(''))).toMatchObject({ ok: false, error: {
-        ...(existingVerifier ? { code: 'recipient_key_unavailable', status: 409, reason: 'encryption_inconsistent' }
-          : { code: 'present_user_required', status: 403 }),
-        phase: 'account_pq_enrollment',
-      } });
-      expect(patchOps).toEqual(existingVerifier ? ['prepare_pq_enrollment', 'enroll_pq'] : ['prepare_pq_enrollment']);
+      const result = JSON.parse(chunks.join(''));
+      if (terminalConflict) {
+        expect(result).toMatchObject({ ok: false, error: {
+          code: 'account_pq_enrollment_conflict', phase: 'account_pq_enrollment',
+        } });
+        expect(result.error).not.toHaveProperty('status');
+        expect(patchOps).toEqual(['prepare_pq_enrollment', 'enroll_pq', 'prepare_pq_enrollment']);
+      } else {
+        expect(result).toMatchObject({ ok: false, error: {
+          ...(existingVerifier ? { code: 'recipient_key_unavailable', status: 409, reason: 'encryption_inconsistent' }
+            : { code: 'present_user_required', status: 403 }),
+          phase: 'account_pq_enrollment',
+        } });
+        expect(patchOps).toEqual(existingVerifier ? ['prepare_pq_enrollment', 'enroll_pq'] : ['prepare_pq_enrollment']);
+      }
       expect(writeDataKey).not.toHaveBeenCalled();
       return;
     }
