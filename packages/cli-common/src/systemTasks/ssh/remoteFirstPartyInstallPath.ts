@@ -246,6 +246,9 @@ function buildFreshManagedGuestCliPromotionCommand(params: Readonly<{
     'absent() { test ! -e "$1" && test ! -L "$1"; }',
     `test ! -L ${quote(shimDir)} || exit 2`,
     ...absentPaths.map(path => `absent ${quote(path)} || exit 2`),
+    // Executable mode does not prove that the native loader can resolve its libraries.
+    // Qualify before publishing; the SEA version fast path does not start the CLI graph.
+    `${binary} --version > /dev/null || exit $?`,
     ...(params.tracePromotion ? [`printf '%s\\n' ${PROMOTION_BRANCH_PREFIX}shell || :`] : []),
     // Sealed source archives can have 0555 directories and 0444 files. Apply the same
     // published modes as the runtime installer, batching only entries that need a change.

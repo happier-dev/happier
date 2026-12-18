@@ -161,10 +161,10 @@ it(nativeDockerTest, async () => {
     assert.equal((await fixture.claimHomeOwner(account)).result.status, 'claimed');
     assert.ok(fixture.guestHomeCaCertificatePath, 'The native guest needs the real fixture Home public CA');
     const homeCaBytes = (await readFile(fixture.guestHomeCaCertificatePath)).toString('base64');
-    // The provider's ordinary reviewed setup installs public OS trust and the
-    // third-party Agent fixture before real bootstrap and enrollment.
+    // The reviewed setup supplies the native Node payload's libatomic prerequisite,
+    // public OS trust and the third-party Agent fixture before real enrollment.
     const selectors = { runtime: 'docker', configuration: { kind: 'image', image,
-      setupScript: `printf '%s' '${homeCaBytes}' | base64 -d > /usr/local/share/ca-certificates/happier-fixture.crt && update-ca-certificates && printf '%s' '${vendorBytes}' | base64 -d > /usr/local/bin/journey-claude && chmod 0755 /usr/local/bin/journey-claude` } };
+      setupScript: `apt-get update && apt-get install -y --no-install-recommends libatomic1 && printf '%s' '${homeCaBytes}' | base64 -d > /usr/local/share/ca-certificates/happier-fixture.crt && update-ca-certificates && printf '%s' '${vendorBytes}' | base64 -d > /usr/local/bin/journey-claude && chmod 0755 /usr/local/bin/journey-claude` } };
     const controller = await fixture.enrollDaemon(account);
     ui = await connectUiPersonActionClient({ serverUrl: fixture.server.baseUrl, accountSecret: account.auth.accountSigningSeed });
     const homeId = fixture.serverId;
