@@ -7,6 +7,7 @@ import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lig
 import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
 import { createSessionMessage } from '@/app/session/sessionWriteService';
 import { registerSessionListingRoutes } from './registerSessionListingRoutes';
+import { registerSessionReadBatchRoute } from './registerSessionReadBatchRoute';
 import { sessionPendingRoutes } from './pendingRoutes';
 
 describe('Session hot routes SQL cost cuts (SQLite integration)', () => {
@@ -66,6 +67,58 @@ describe('Session hot routes SQL cost cuts (SQLite integration)', () => {
             console.info('PENDING_READ_SQL', JSON.stringify({ ordinary, stale }));
             expect(ordinary).toMatchObject({ session: 1, keys: 0, tx: 0 });
             expect(stale).toMatchObject({ session: 2, keys: 1, tx: 1 });
+        });
+    });
+
+    it('skips Team membership reads for legacy detail admission while retaining Team transcript access', async () => {
+        const account = () => db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const owner = await account();
+        const member = await account();
+        const session = await db.session.create({ data: {
+            accountId: owner.id, tag: randomUUID(), encryptionMode: 'plain', metadataLayoutVersion: 1,
+            metadata: JSON.stringify({ v: 1 }), ownerMetadata: JSON.stringify({ t: 'plain', v: { v: 1 } }),
+        } });
+        const team = await db.team.create({ data: { name: randomUUID() } });
+        await db.teamMembership.create({ data: {
+            teamId: team.id, accountId: member.id, role: 'member', sessionAccessStartsAt: null,
+        } });
+        await db.sessionGrant.create({ data: {
+            principalKind: 'team', teamId: team.id, sessionId: session.id, accessLevel: 'view', effectiveAt: new Date(),
+        } });
+
+        await withAuthenticatedTestApp(app => {
+            registerSessionListingRoutes(app);
+            registerSessionReadBatchRoute(app);
+        }, async app => {
+            const headers = { 'x-test-user-id': member.id, 'x-happier-account-stored-content-protocol': '4' };
+            const read = async (accountId: string, query = '') => {
+                const { result, summary } = await captureSqlTelemetry(() => app.inject({
+                    method: 'GET', url: `/v2/sessions/${session.id}${query}`, headers: { ...headers, 'x-test-user-id': accountId },
+                }));
+                const memberships = summary?.sqlFingerprints
+                    ?.filter(entry => entry.verb === 'SELECT' && entry.table === 'TeamMembership')
+                    .reduce((count, entry) => count + entry.count, 0);
+                return { status: result.statusCode, memberships, sql: summary?.sqlCount, orm: summary?.ormCount };
+            };
+            const runtime = await read(owner.id, '?projection=runtime-snapshot');
+            const denied = await read(member.id);
+            const effective = await read(member.id, '?accessProjectionVersion=1');
+            const combined = await app.inject({ method: 'POST', url: '/v2/sessions/read-batch', headers,
+                payload: { sessionIds: [session.id], includeTurns: false, includeMessages: true } });
+            expect(combined.statusCode, combined.body).toBe(200);
+            expect(combined.json().results).toMatchObject([{ detail: { status: 404 }, messages: { status: 200 } }]);
+            await db.sessionGrant.create({ data: {
+                principalKind: 'account', sessionId: session.id, createdByAccountId: owner.id, accountId: member.id, accessLevel: 'view',
+            } });
+            const direct = await read(member.id);
+            console.info('DETAIL_MEMBERSHIP_SQL', JSON.stringify({ runtime, denied, effective, direct }));
+            expect(effective.status).toBe(200);
+            expect({ runtime, denied, direct }).toMatchObject({
+                runtime: { status: 200, memberships: 0 },
+                denied: { status: 404, memberships: 0 },
+                // Admitted viewer detail still resolves the Team grant's recipients for collaborator facts.
+                direct: { status: 200, memberships: 1 },
+            });
         });
     });
 

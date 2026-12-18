@@ -1260,10 +1260,14 @@ export async function readSessionDetails(input: SessionDetailInput & Readonly<{ 
                 const ruleRows = omitViewer || input.includePrivateRuleProjection === false ? null
                     : await readAccountFollowRuleProjectionRowsInTx(tx, { accountId: userId, authentication });
                 const result = new Map<string, SessionDetailCapture>();
-                const rows = await findV2SessionDetailRowsInTx(tx, { ...input, omitViewer,
-                    ...await readSessionAccessProjectionContextInTx(tx, [userId]),
+                // A shared transcript read can use Team grants even when detail itself is owner/direct only.
+                const includeTranscriptAccess = !runtimeManagedSubtree && Boolean(input.turnResults || snapshot?.transcriptAccess);
+                const accessContext: SessionAccessProjectionContext = accessMode === 'legacy_owner_or_direct' && !includeTranscriptAccess
+                    ? { mode: accessMode }
+                    : await readSessionAccessProjectionContextInTx(tx, [userId]);
+                const rows = await findV2SessionDetailRowsInTx(tx, { ...input, omitViewer, ...accessContext,
                     sessionIds: managedIds ? batch.filter(id => managedIds.has(id)) : batch });
-                const combined = !runtimeManagedSubtree && (input.turnResults || snapshot?.transcriptAccess)
+                const combined = includeTranscriptAccess
                     ? await resolveSessionAccessCapabilitiesForRowsInTx(tx, { accountId: userId, authentication }, rows,
                         [{ accessMode }, { capability: 'readTranscript' }]) : undefined;
                 const admissions = runtimeManagedSubtree
