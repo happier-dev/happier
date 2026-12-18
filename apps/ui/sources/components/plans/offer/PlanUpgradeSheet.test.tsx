@@ -6,6 +6,8 @@ import type { AccountLimitsV1, PlanDefinitionV1 } from '@happier-dev/protocol';
 
 import { renderScreen } from '@/dev/testkit';
 import { ModalChromeHost } from '@/dev/testkit/harness/modalChromeHost';
+import { SheetDismissProvider } from '@/modal/components/card/sheetDragDismiss';
+import type { CustomModalChromeConfig } from '@/modal/types';
 import { t } from '@/text';
 
 import { buildPlanLadder } from '../planSurfaceCopy';
@@ -73,20 +75,30 @@ describe('PlanUpgradeSheet', () => {
         expect(checkout.cancel).toHaveBeenCalledTimes(1);
     });
 
-    it('says Beta full where the primary stood for a full plan and never opens its checkout', async () => {
+    it('keeps how it bills and the legal links beside the button on a phone sheet, before and during checkout', async () => {
         const columns = ladder(null);
-        const current = columns.find((column) => column.current)!;
-        const target = { ...columns.find((column) => column.id === 'pro')!, full: true };
-        const onConfirm = vi.fn(async (): Promise<CheckoutOpenResult> => 'opened');
+        const published: { chrome: CustomModalChromeConfig | null } = { chrome: null };
         const screen = await renderScreen(
-            <ModalChromeHost>{(setChrome) => (
-                <PlanUpgradeSheet checkout={checkout} setChrome={setChrome} onClose={vi.fn()} current={current} target={target} billedBy={null} onConfirm={onConfirm} />
-            )}</ModalChromeHost>,
+            <SheetDismissProvider isBottomSheet onDismiss={null}>
+                <ModalChromeHost onChrome={(chrome) => { published.chrome = chrome; }}>{(setChrome) => (
+                    <PlanUpgradeSheet checkout={checkout} setChrome={setChrome} onClose={vi.fn()} billedBy={null} onConfirm={async () => 'opened'}
+                        current={columns.find((column) => column.current)!} target={columns.find((column) => column.id === 'pro')!} />
+                )}</ModalChromeHost>
+            </SheetDismissProvider>,
         );
-        expect(screen.findAllByTestId('plan-upgrade-confirm')).toHaveLength(0);
-        expect(screen.findHostByTestId('plan-upgrade-full')).not.toBeNull();
-        expect(screen.getTextContent()).toContain(t('planSurface.planFull'));
-        expect(onConfirm).not.toHaveBeenCalled();
+        // The sheet's body scrolls under its footer, so only the footer is always in view.
+        const footerLegalLinks = async () => {
+            const chrome = published.chrome;
+            const footer = await renderScreen(<SheetDismissProvider isBottomSheet onDismiss={null}>{chrome?.kind === 'card' ? chrome.footer : null}</SheetDismissProvider>);
+            const found = ['purchase-legal-terms', 'purchase-legal-privacy'].map((id) => footer.findAllByTestId(id).length > 0);
+            await footer.unmount();
+            return found;
+        };
+        expect(await footerLegalLinks()).toEqual([true, true]);
+        await act(async () => { await screen.pressByTestIdAsync('plan-upgrade-confirm'); });
+        expect(screen.findHostByTestId('plan-upgrade-check-again')).not.toBeNull();
+        expect(await footerLegalLinks()).toEqual([true, true]);
+        await screen.unmount();
     });
 
     it('states what a switch replaces instead of an amount it cannot know, and keeps the sheet open with the reason when checkout fails', async () => {

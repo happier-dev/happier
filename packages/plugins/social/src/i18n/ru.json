@@ -332,7 +332,7 @@
   "plugins.social.settings.networks.description": "Что поддерживает каждая соцсеть и откуда отправляются её публикации. Откройте нужную, чтобы подключить аккаунт.",
   "plugins.social.settings.approval": "Подтверждение",
   "plugins.social.settings.approval.row": "Прежде чем агент опубликует",
-  "plugins.social.settings.approval.row.detail": "Публикация и ответы по умолчанию запрашивают подтверждение. Измените, как запрашивают Действия, в настройках действий.",
+  "plugins.social.settings.approval.row.detail": "Публикация и ответы по умолчанию запрашивают подтверждение.",
   "plugins.social.settings.approval.open": "Настройки действий",
   "plugins.social.settings.posts": "Публикации",
   "plugins.social.settings.posts.row": "Очередь, опубликованные публикации и ответы",

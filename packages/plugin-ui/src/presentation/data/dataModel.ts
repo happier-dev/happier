@@ -342,7 +342,9 @@ function resolveHappierSeriesScale(
   }
   // An empty/zero bar rests at the baseline; flat lines still retain their centered fallback.
   if (options.variant === 'bar' && min === 0 && max === 0) max = 1 / coordinateUnit;
-  const yAt = (value: number) => options.height * (1 - (resolveHappierDataDomainFraction(value, min, max) ?? 0.5));
+  // A fixed domain may leave out the fill's zero baseline: what lies outside it rests on the nearer edge of the plot.
+  const yAt = (value: number) => options.height
+    * (1 - (resolveHappierDataDomainFraction(Math.min(max, Math.max(min, value)), min, max) ?? 0.5));
   return { valuesByBucket, min, max, yAt };
 }
 

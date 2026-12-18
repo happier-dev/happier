@@ -332,7 +332,7 @@
   "plugins.social.settings.networks.description": "Ce que chaque réseau prend en charge et d’où partent ses publications. Ouvre-en un pour connecter un compte.",
   "plugins.social.settings.approval": "Approbation",
   "plugins.social.settings.approval.row": "Avant qu’un agent ne publie",
-  "plugins.social.settings.approval.row.detail": "Publier et répondre demandent une approbation par défaut. Modifie la façon dont les actions demandent dans les réglages des actions.",
+  "plugins.social.settings.approval.row.detail": "Publier et répondre demandent une approbation par défaut.",
   "plugins.social.settings.approval.open": "Réglages des actions",
   "plugins.social.settings.posts": "Publications",
   "plugins.social.settings.posts.row": "File d’attente, publications publiées et réponses",

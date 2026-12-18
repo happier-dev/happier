@@ -424,9 +424,8 @@ export function SocialSettingsPage(
           )}
           subtitle={t(
             'plugins.social.settings.approval.row.detail',
-            'Posting and replying ask for approval by default. Change how Actions ask in Action settings.',
+            'Posting and replying ask for approval by default.',
           )}
-          subtitleNumberOfLines={2}
           detail={t('plugins.social.settings.approval.open', 'Action settings')}
           showChevron
           onPress={intents.openActionSettings}

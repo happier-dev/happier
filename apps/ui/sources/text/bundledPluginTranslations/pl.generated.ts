@@ -4365,7 +4365,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.settings.approval": "Zatwierdzanie",
   "plugins.social.settings.approval.open": "Ustawienia Akcji",
   "plugins.social.settings.approval.row": "Zanim agent opublikuje",
-  "plugins.social.settings.approval.row.detail": "Publikowanie i odpowiadanie domyślnie wymagają zatwierdzenia. Sposób pytania przez Akcje zmienisz w Ustawieniach Akcji.",
+  "plugins.social.settings.approval.row.detail": "Publikowanie i odpowiadanie domyślnie wymagają zatwierdzenia.",
   "plugins.social.settings.bluesky.connect": "Połącz za pomocą swojego uchwytu",
   "plugins.social.settings.bluesky.connect.detail": "Happier prosi o Twój uchwyt, hasło aplikacji i, tylko jeśli używasz własnego PDS, jego serwer. Pozostają w Połączonych kontach tego konta; agenci nigdy ich nie widzą.",
   "plugins.social.settings.bluesky.password": "Utwórz hasło aplikacji",

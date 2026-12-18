@@ -332,7 +332,7 @@
   "plugins.social.settings.networks.description": "每个平台支持的功能，以及其帖子从哪里发出。打开其中一个即可连接账户。",
   "plugins.social.settings.approval": "批准",
   "plugins.social.settings.approval.row": "代理发布之前",
-  "plugins.social.settings.approval.row.detail": "发布和回复默认需要批准。可在操作设置中更改操作的询问方式。",
+  "plugins.social.settings.approval.row.detail": "发布和回复默认需要批准。",
   "plugins.social.settings.approval.open": "操作设置",
   "plugins.social.settings.posts": "帖子",
   "plugins.social.settings.posts.row": "队列、已发布的帖子和回复",

@@ -4365,7 +4365,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.settings.approval": "Подтверждение",
   "plugins.social.settings.approval.open": "Настройки действий",
   "plugins.social.settings.approval.row": "Прежде чем агент опубликует",
-  "plugins.social.settings.approval.row.detail": "Публикация и ответы по умолчанию запрашивают подтверждение. Измените, как запрашивают Действия, в настройках действий.",
+  "plugins.social.settings.approval.row.detail": "Публикация и ответы по умолчанию запрашивают подтверждение.",
   "plugins.social.settings.bluesky.connect": "Подключитесь по имени пользователя",
   "plugins.social.settings.bluesky.connect.detail": "Happier запросит ваше имя пользователя, пароль приложения и, только если вы используете собственный PDS, его сервер. Они хранятся в Подключённых аккаунтах этой учётной записи; агенты их не видят.",
   "plugins.social.settings.bluesky.password": "Создайте пароль приложения",

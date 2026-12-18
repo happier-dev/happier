@@ -4365,7 +4365,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.settings.approval": "承認",
   "plugins.social.settings.approval.open": "アクション設定",
   "plugins.social.settings.approval.row": "エージェントが投稿する前",
-  "plugins.social.settings.approval.row.detail": "投稿と返信は、デフォルトで承認を求めます。アクションが承認を求める方法は「アクション設定」で変更できます。",
+  "plugins.social.settings.approval.row.detail": "投稿と返信は、デフォルトで承認を求めます。",
   "plugins.social.settings.bluesky.connect": "ハンドルで接続",
   "plugins.social.settings.bluesky.connect.detail": "Happier はハンドルとアプリパスワードを尋ね、独自の PDS を運用している場合のみ、そのサーバーも尋ねます。これらはこのアカウントの接続済みアカウントに保存され、エージェントが目にすることはありません。",
   "plugins.social.settings.bluesky.password": "アプリパスワードを作成",

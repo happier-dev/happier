@@ -202,7 +202,9 @@ describe('Team › Seats', () => {
     const screen = await renderScreen(<TeamSeatsScreen serverId={serverId} teamId="team-1" />);
 
     await vi.waitFor(() => expect(ids(screen)).toContain('team-seats-with-team'));
-    expect(ids(screen)).toContain('team-seats-checkout-note');
+    // Beta full stands where the purchase would be, not as a note under an empty button row.
+    expect(ids(screen)).toContain('team-seats-full');
+    expect(ids(screen)).not.toContain('team-seats-checkout-note');
     expect(screen.getTextContent()).toContain('planSurface.planFull');
     expect(ids(screen)).not.toContain('team-seats-checkout');
     expect(harness.requestsFor('/v1/teams/team-1/billing/checkout')).toHaveLength(0);

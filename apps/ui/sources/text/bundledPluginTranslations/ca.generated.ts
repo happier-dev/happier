@@ -4365,7 +4365,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.settings.approval": "Aprovació",
   "plugins.social.settings.approval.open": "Ajustos d’accions",
   "plugins.social.settings.approval.row": "Abans que un agent publiqui",
-  "plugins.social.settings.approval.row.detail": "Publicar i respondre demanen aprovació per defecte. Canvia com demanen les accions als ajustos d’accions.",
+  "plugins.social.settings.approval.row.detail": "Publicar i respondre demanen aprovació per defecte.",
   "plugins.social.settings.bluesky.connect": "Connecta amb el teu identificador",
   "plugins.social.settings.bluesky.connect.detail": "Happier et demana l’identificador, la contrasenya d’aplicació i, només si tens el teu propi PDS, el seu servidor. Es queden als comptes connectats d’aquest compte; els agents mai no els veuen.",
   "plugins.social.settings.bluesky.password": "Crea una contrasenya d’aplicació",

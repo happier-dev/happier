@@ -255,41 +255,50 @@ export function HomeEconomicsAlerts(
   }
   const rows = alertRows(analysis.read.period, onOpenAccounts);
   if (rows.length === 0) {
+    if (costCoverageNotice && !analysis.refreshFailed) return <>{costCoverageNotice}</>;
     return (
-      <ItemGroup testID="home-economics-alerts">
-        {notice}
-        {costCoverageNotice ?? <SurfaceStateCard kind="empty"
-          iconName="check-circle"
-          testID="home-economics-alerts-clear"
-          title={t('homeGovernance.economics.alertsClearTitle', {
-            month: month.label,
-          })}
-        />}
-      </ItemGroup>
+      <>
+        {costCoverageNotice}
+        <ItemGroup testID="home-economics-alerts">
+          {notice}
+          {costCoverageNotice ? null : (
+            <SurfaceStateCard kind="empty"
+              iconName="check-circle"
+              testID="home-economics-alerts-clear"
+              title={t('homeGovernance.economics.alertsClearTitle', {
+                month: month.label,
+              })}
+            />
+          )}
+        </ItemGroup>
+      </>
     );
   }
+  // The notice stands above the section on the page's column, as it does over the month's statement.
   return (
-    <ItemGroup testID="home-economics-alerts" {...header}>
-      {notice}
+    <>
       {costCoverageNotice}
-      {rows.map((row) => (
-        <Item
-          key={row.id}
-          testID={`home-economics-alert:${row.id}`}
-          icon={
-            <Icon
-              name="warning"
-              color={theme.colors.state.warning.foreground}
-            />
-          }
-          title={row.title}
-          subtitle={row.body}
-          subtitleLines={0}
-          {...(row.onPress
-            ? { onPress: row.onPress }
-            : { mode: 'info' as const, showChevron: false })}
-        />
-      ))}
-    </ItemGroup>
+      <ItemGroup testID="home-economics-alerts" {...header}>
+        {notice}
+        {rows.map((row) => (
+          <Item
+            key={row.id}
+            testID={`home-economics-alert:${row.id}`}
+            icon={
+              <Icon
+                name="warning"
+                color={theme.colors.state.warning.foreground}
+              />
+            }
+            title={row.title}
+            subtitle={row.body}
+            subtitleLines={0}
+            {...(row.onPress
+              ? { onPress: row.onPress }
+              : { mode: 'info' as const, showChevron: false })}
+          />
+        ))}
+      </ItemGroup>
+    </>
   );
 }

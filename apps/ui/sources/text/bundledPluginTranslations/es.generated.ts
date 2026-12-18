@@ -4365,7 +4365,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.settings.approval": "Aprobación",
   "plugins.social.settings.approval.open": "Ajustes de Acciones",
   "plugins.social.settings.approval.row": "Antes de que un agente publique",
-  "plugins.social.settings.approval.row.detail": "Publicar y responder piden aprobación de forma predeterminada. Cambia cómo preguntan las Acciones en los ajustes de Acciones.",
+  "plugins.social.settings.approval.row.detail": "Publicar y responder piden aprobación de forma predeterminada.",
   "plugins.social.settings.bluesky.connect": "Conectar con tu usuario",
   "plugins.social.settings.bluesky.connect.detail": "Happier te pide tu usuario, la contraseña de aplicación y, solo si usas tu propio PDS, su servidor. Se guardan en las Cuentas conectadas de esta cuenta; los agentes nunca los ven.",
   "plugins.social.settings.bluesky.password": "Crea una contraseña de aplicación",

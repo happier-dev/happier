@@ -4365,7 +4365,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.settings.approval": "核准",
   "plugins.social.settings.approval.open": "動作設定",
   "plugins.social.settings.approval.row": "代理程式發佈之前",
-  "plugins.social.settings.approval.row.detail": "發佈與回覆預設都會要求核准。你可以在動作設定中變更動作的詢問方式。",
+  "plugins.social.settings.approval.row.detail": "發佈與回覆預設都會要求核准。",
   "plugins.social.settings.bluesky.connect": "使用你的帳號代碼連線",
   "plugins.social.settings.bluesky.connect.detail": "Happier 會要求你提供帳號代碼、應用程式密碼，以及（僅在你自行架設 PDS 時）其伺服器。這些資訊會保存在此帳戶的已連線帳戶中；代理程式永遠看不到。",
   "plugins.social.settings.bluesky.password": "建立應用程式密碼",

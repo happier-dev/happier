@@ -243,15 +243,19 @@ export const PlanLadder = React.memo(function PlanLadder(
                 unit={t('planSurface.perMemberMonth')}
               />
               {yearlyOffered && props.team.seatPrice ? <Text style={styles.cellLine}>{t('planInterval.billedMonthly')}</Text> : null}
-              {/* A paid Team bills every active member (teamSeats.ts); Team Free is the separate unpaid tier. */}
-              <Text style={[styles.cellLine, styles.audience]}>
-                {props.team.seatPrice
-                  ? t('planSurface.teamAllSeatsBilled')
-                  : t('planSurface.teamFreeLine', { count: props.team.freeSeats })}
-              </Text>
-              {props.team.seatPrice && props.team.full ? (
-                <Text style={styles.cellLine} testID="plan-ladder-team-full">{t('planSurface.planFull')}</Text>
-              ) : null}
+              {/* A paid Team bills every active member (teamSeats.ts); Team Free is the separate unpaid tier. Side by
+                  side, the line keeps the plans' two-line audience block so every column's facts start on one row, and a
+                  full Team says so inside it. */}
+              <View style={[styles.audience, props.compact ? null : styles.audienceSide]}>
+                <Text style={styles.cellLine}>
+                  {props.team.seatPrice
+                    ? t('planSurface.teamAllSeatsBilled')
+                    : t('planSurface.teamFreeLine', { count: props.team.freeSeats })}
+                </Text>
+                {props.team.seatPrice && props.team.full ? (
+                  <Text style={styles.cellLine} testID="plan-ladder-team-full">{t('planSurface.planFull')}</Text>
+                ) : null}
+              </View>
             </View>
             {props.team.seatPrice && props.team.freeSeats > 0 ? (
               <HappierMetadata

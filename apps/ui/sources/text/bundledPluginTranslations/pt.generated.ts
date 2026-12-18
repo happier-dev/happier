@@ -4365,7 +4365,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.settings.approval": "Aprovação",
   "plugins.social.settings.approval.open": "Configurações de Ações",
   "plugins.social.settings.approval.row": "Antes de um agente publicar",
-  "plugins.social.settings.approval.row.detail": "Publicar e responder pedem aprovação por padrão. Altere como as Ações pedem nas configurações de Ações.",
+  "plugins.social.settings.approval.row.detail": "Publicar e responder pedem aprovação por padrão.",
   "plugins.social.settings.bluesky.connect": "Conecte com seu handle",
   "plugins.social.settings.bluesky.connect.detail": "O Happier pede seu handle, a senha de app e, somente se você mantém seu próprio PDS, o servidor dele. Eles ficam nas Contas conectadas desta conta; os agentes nunca os veem.",
   "plugins.social.settings.bluesky.password": "Crie uma senha de app",

@@ -4365,7 +4365,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.settings.approval": "Approbation",
   "plugins.social.settings.approval.open": "Réglages des actions",
   "plugins.social.settings.approval.row": "Avant qu’un agent ne publie",
-  "plugins.social.settings.approval.row.detail": "Publier et répondre demandent une approbation par défaut. Modifie la façon dont les actions demandent dans les réglages des actions.",
+  "plugins.social.settings.approval.row.detail": "Publier et répondre demandent une approbation par défaut.",
   "plugins.social.settings.bluesky.connect": "Se connecter avec ton identifiant",
   "plugins.social.settings.bluesky.connect.detail": "Happier demande ton identifiant, le mot de passe d’application et, uniquement si tu héberges ton propre PDS, son serveur. Ils restent dans les Comptes connectés de ce compte ; les agents ne les voient jamais.",
   "plugins.social.settings.bluesky.password": "Créer un mot de passe d’application",

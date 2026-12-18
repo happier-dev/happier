@@ -5,6 +5,7 @@ import { TEAM_BILLING_CHECKOUT_OPEN_ACTION_ID_V1, TeamBillingCheckoutOpenedV1Sch
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
+import { Text } from '@/components/ui/text/Text';
 import { supportsHostedCheckout } from '@/sync/domains/purchases/purchaseFlow';
 import { isTeamActionApprovalPendingError, runTeamAction } from '@/sync/ops/teams/teamActionClient';
 import { t } from '@/text';
@@ -74,7 +75,8 @@ export function useTeamSeatsCheckout(context: TeamSectionContext, onSettled?: ()
 
 /**
  * The way into hosted seat checkout (lab `ts2Seats-F`): one compact button at the end of the page, with the
- * line that says what happens there beside it. A Team on Team Free moves to Team; a paid Team adds seats.
+ * line that says what happens there beside it. A Team on Team Free moves to Team; a paid Team adds seats. When the
+ * Home's Team plan is full it says Beta full where the button would be, as the plan ladder and upgrade sheet do.
  */
 export function TeamSeatsCheckout({ context, teamFree, price, checkoutAvailable, full, reload }: Readonly<{
     context: TeamSectionContext;
@@ -91,7 +93,7 @@ export function TeamSeatsCheckout({ context, teamFree, price, checkoutAvailable,
     return (
         <SectionButtonRow
             footnote={checkout.failure ?? (checkout.awaitingPayment ? t('planSurface.checkoutPendingTitle')
-                : full ? t('planSurface.planFull') : price ? t('teams.seats.checkoutHelp', { price }) : null)}
+                : full ? null : price ? t('teams.seats.checkoutHelp', { price }) : null)}
             footnoteTone={checkout.failure ? 'danger' : 'secondary'}
             footnoteTestID="team-seats-checkout-note"
         >
@@ -102,6 +104,8 @@ export function TeamSeatsCheckout({ context, teamFree, price, checkoutAvailable,
                     <RoundButton size="small" display="inverted" title={t('planSurface.cancel')}
                         disabled={checkout.busy} onPress={checkout.dismiss} />
                 </>
+            ) : full ? (
+                <Text variant="meta" emphasis="semiBold" testID="team-seats-full">{t('planSurface.planFull')}</Text>
             ) : checkoutAvailable ? (
                 <RoundButton testID="team-seats-checkout" size="small"
                     title={teamFree ? t('teams.seats.moveToTeam') : t('teams.seats.checkout')}

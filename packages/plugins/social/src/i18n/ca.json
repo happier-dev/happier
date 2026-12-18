@@ -332,7 +332,7 @@
   "plugins.social.settings.networks.description": "Què admet cada xarxa i des d’on s’envien les seves publicacions. Obre’n una per connectar un compte.",
   "plugins.social.settings.approval": "Aprovació",
   "plugins.social.settings.approval.row": "Abans que un agent publiqui",
-  "plugins.social.settings.approval.row.detail": "Publicar i respondre demanen aprovació per defecte. Canvia com demanen les accions als ajustos d’accions.",
+  "plugins.social.settings.approval.row.detail": "Publicar i respondre demanen aprovació per defecte.",
   "plugins.social.settings.approval.open": "Ajustos d’accions",
   "plugins.social.settings.posts": "Publicacions",
   "plugins.social.settings.posts.row": "Cua, publicacions publicades i respostes",

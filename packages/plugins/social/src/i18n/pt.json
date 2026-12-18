@@ -332,7 +332,7 @@
   "plugins.social.settings.networks.description": "O que cada rede oferece e de onde suas publicações são enviadas. Abra uma para conectar uma conta.",
   "plugins.social.settings.approval": "Aprovação",
   "plugins.social.settings.approval.row": "Antes de um agente publicar",
-  "plugins.social.settings.approval.row.detail": "Publicar e responder pedem aprovação por padrão. Altere como as Ações pedem nas configurações de Ações.",
+  "plugins.social.settings.approval.row.detail": "Publicar e responder pedem aprovação por padrão.",
   "plugins.social.settings.approval.open": "Configurações de Ações",
   "plugins.social.settings.posts": "Publicações",
   "plugins.social.settings.posts.row": "Fila, publicações publicadas e respostas",

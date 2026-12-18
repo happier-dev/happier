@@ -332,7 +332,7 @@
   "plugins.social.settings.networks.description": "Co obsługuje każda sieć i skąd wysyłane są jej posty. Otwórz jedną, aby połączyć konto.",
   "plugins.social.settings.approval": "Zatwierdzanie",
   "plugins.social.settings.approval.row": "Zanim agent opublikuje",
-  "plugins.social.settings.approval.row.detail": "Publikowanie i odpowiadanie domyślnie wymagają zatwierdzenia. Sposób pytania przez Akcje zmienisz w Ustawieniach Akcji.",
+  "plugins.social.settings.approval.row.detail": "Publikowanie i odpowiadanie domyślnie wymagają zatwierdzenia.",
   "plugins.social.settings.approval.open": "Ustawienia Akcji",
   "plugins.social.settings.posts": "Posty",
   "plugins.social.settings.posts.row": "Kolejka, opublikowane posty i odpowiedzi",

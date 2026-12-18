@@ -332,7 +332,7 @@
   "plugins.social.settings.networks.description": "各ネットワークが対応する機能と、投稿の送信元です。開くとアカウントを接続できます。",
   "plugins.social.settings.approval": "承認",
   "plugins.social.settings.approval.row": "エージェントが投稿する前",
-  "plugins.social.settings.approval.row.detail": "投稿と返信は、デフォルトで承認を求めます。アクションが承認を求める方法は「アクション設定」で変更できます。",
+  "plugins.social.settings.approval.row.detail": "投稿と返信は、デフォルトで承認を求めます。",
   "plugins.social.settings.approval.open": "アクション設定",
   "plugins.social.settings.posts": "投稿",
   "plugins.social.settings.posts.row": "キュー、公開済みの投稿、返信",

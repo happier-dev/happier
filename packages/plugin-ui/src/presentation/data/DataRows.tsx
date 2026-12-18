@@ -282,11 +282,12 @@ export function HappierDataTable(props: HappierDataRowsProps) {
   const enclosed = onBodyEdge || enclosingSheet !== null;
   const palette = useOptionalHappierUiPalette() ?? resolveHappierUiPalette(props.theme);
   const sheetStyle = useHappierPageSheetFrameStyle(enclosed ? null : palette);
-  // The text keeps a row's inset from the edge it stands against: its own, or that of the framed sheet around it, whose
-  // rows each inset themselves. A widget body has already inset what it holds.
+  // The text keeps a row's inset from the edge it stands against: its own, or that of the section's sheet around it, whose
+  // rows each inset themselves: a framed one, or a flat one that reaches into the margin by that inset. A widget body and
+  // an author's open area have already placed what they hold.
   const sheetInsetPx = onBodyEdge ? 0
     : enclosingSheet === null ? HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx
-      : enclosingSheet.framed === true ? enclosingSheet.rowInsetPx : 0;
+      : enclosingSheet.framed === true || enclosingSheet.flushRows === true ? enclosingSheet.rowInsetPx : 0;
   const pending = pendingRowIndexes(props);
   const proportionIndex = props.columns.findIndex((column) => column.proportion === true);
   // A marks column draws the row's trail in its own cell; otherwise the trail follows the name.

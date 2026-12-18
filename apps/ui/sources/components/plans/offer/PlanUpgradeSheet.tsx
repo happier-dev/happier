@@ -175,18 +175,18 @@ function PlanUpgradeBody(props: CustomModalInjectedProps & PlanUpgradeInput) {
   } : null;
   const asksInterval = !samePlan && Boolean(target.yearlyPrice) && price !== null;
 
-  // A phone sheet's footer holds only its actions, so the billing line and the legal links close the body there.
+  // How it bills and the legal links stand by the button in every layout: in a phone's scrolled body they began out of view.
   const phoneSheet = useIsBottomSheet();
   const purchaseNote = React.useMemo(() => (
     <View style={styles.footerNote} testID="plan-upgrade-purchase-note">
-      <Text variant="meta" style={styles.secondary}>
+      <Text variant="meta" style={[styles.secondary, phoneSheet ? styles.centered : null]}>
         {pending ? t('planSurface.checkoutPendingNote')
           : !props.billedBy ? t('planSurface.billedMonthlyCancel')
             : interval === 'year' ? t('planInterval.billingLine', { by: props.billedBy }) : t('planSurface.billingLine', { by: props.billedBy })}
       </Text>
-      <PurchaseLegalFinePrint />
+      <PurchaseLegalFinePrint align={phoneSheet ? 'center' : 'start'} />
     </View>
-  ), [interval, pending, props.billedBy]);
+  ), [interval, pending, phoneSheet, props.billedBy]);
   const confirm = React.useCallback(async () => {
     setBusy(true);
     setError(null);
@@ -228,16 +228,19 @@ function PlanUpgradeBody(props: CustomModalInjectedProps & PlanUpgradeInput) {
       dimensions: { size: 'md' },
       footer: (
         <ModalCardFooterActions
-          {...(phoneSheet ? {} : { lead: purchaseNote })}
+          lead={purchaseNote}
+          // Not now only closes the sheet, as a phone's X does; stopping an open checkout stays an action everywhere.
+          {...(pending ? {} : { cancel: { title: t('planSurface.notNow'), onPress: onClose, testID: 'plan-upgrade-not-now' } })}
         >
-          {/* The way out stands beside the primary, the note keeps the footer's start (flow footer). */}
-          <RoundButton
-            size="small"
-            display="inverted"
-            title={pending ? t('planSurface.cancel') : t('planSurface.notNow')}
-            onPress={pending ? checkout.cancel : onClose}
-            testID="plan-upgrade-not-now"
-          />
+          {pending ? (
+            <RoundButton
+              size="small"
+              display="inverted"
+              title={t('planSurface.cancel')}
+              onPress={checkout.cancel}
+              testID="plan-upgrade-not-now"
+            />
+          ) : null}
           {pending ? (
             <RoundButton
               size="small"
@@ -246,9 +249,6 @@ function PlanUpgradeBody(props: CustomModalInjectedProps & PlanUpgradeInput) {
               loading={busy}
               onPress={() => void checkAgain()}
             />
-          ) : target.full && !samePlan ? (
-            // A full plan takes no new subscriptions: it says so where its purchase would be, as the ladder does.
-            <Text variant="meta" emphasis="semiBold" testID="plan-upgrade-full">{t('planSurface.planFull')}</Text>
           ) : estimateFailed && loadSwitchEstimate ? (
             <RoundButton
               size="small"
@@ -282,7 +282,6 @@ function PlanUpgradeBody(props: CustomModalInjectedProps & PlanUpgradeInput) {
     needsEstimate,
     onClose,
     pending,
-    phoneSheet,
     purchaseNote,
     samePlan,
     setChrome,
@@ -319,7 +318,6 @@ function PlanUpgradeBody(props: CustomModalInjectedProps & PlanUpgradeInput) {
           </View>
         ) : null}
         {failure}
-        {phoneSheet ? purchaseNote : null}
       </View>
     );
   }
@@ -390,7 +388,6 @@ function PlanUpgradeBody(props: CustomModalInjectedProps & PlanUpgradeInput) {
         />
       ) : null}
       {failure}
-      {phoneSheet ? purchaseNote : null}
     </View>
   );
 }
@@ -581,6 +578,9 @@ const styles = StyleSheet.create((theme) => ({
   },
   secondary: {
     color: theme.colors.text.secondary,
+  },
+  centered: {
+    textAlign: 'center',
   },
   footerNote: {
     gap: theme.space.s2,

@@ -277,7 +277,7 @@ export function OfferSheet(props: OfferSheetProps) {
             footer: (
                 <View style={phoneSheet && (hosted || step === 'pending') ? styles.phoneFooter : undefined}>
                     <ModalCardFooterActions
-                        {...(phoneSheet ? {} : { lead: purchaseNote(billingNote) })}
+                        lead={purchaseNote(billingNote, phoneSheet)}
                     >
                         {step === 'pending' ? (
                             <RoundButton title={t('planSurface.cancel')} size="small" display="inverted" onPress={() => {
@@ -332,7 +332,7 @@ export function OfferSheet(props: OfferSheetProps) {
     );
 
     if (step === 'pending') {
-        return <View style={[styles.body, { paddingHorizontal: gutter }]} testID="supporter-pending">{pack}{error ? <Text style={styles.error} testID="supporter-offer-error" accessibilityRole="alert" accessibilityLiveRegion="polite">{error}</Text> : null}{phoneSheet ? purchaseNote(billingNote) : null}</View>;
+        return <View style={[styles.body, { paddingHorizontal: gutter }]} testID="supporter-pending">{pack}{error ? <Text style={styles.error} testID="supporter-offer-error" accessibilityRole="alert" accessibilityLiveRegion="polite">{error}</Text> : null}</View>;
     }
 
     return (
@@ -409,18 +409,17 @@ export function OfferSheet(props: OfferSheetProps) {
                     )
                 ) : null}
                 {error ? <Text style={styles.error} testID="supporter-offer-error" accessibilityRole="alert" accessibilityLiveRegion="polite">{error}</Text> : null}
-                {phoneSheet ? purchaseNote(billingNote) : null}
             </View>
         </View>
     );
 }
 
-/** How the purchase bills (when it renews or is one payment) and the legal links: on every way to pay. */
-function purchaseNote(billingNote: string | null) {
+/** How the purchase bills (when it renews or is one payment) and the legal links: by the button, on every way to pay. */
+function purchaseNote(billingNote: string | null, centered: boolean) {
     return (
         <View style={styles.footerNote} testID="supporter-purchase-note">
-            {billingNote ? <Text variant="meta" style={styles.secondary}>{billingNote}</Text> : null}
-            <PurchaseLegalFinePrint />
+            {billingNote ? <Text variant="meta" style={[styles.secondary, centered ? styles.centered : null]}>{billingNote}</Text> : null}
+            <PurchaseLegalFinePrint align={centered ? 'center' : 'start'} />
         </View>
     );
 }
@@ -451,6 +450,9 @@ const styles = StyleSheet.create((theme) => ({
         justifyContent: 'center',
         columnGap: theme.space.s8,
         rowGap: theme.space.s4,
+    },
+    centered: {
+        textAlign: 'center',
     },
     footerNote: {
         gap: theme.space.s2,

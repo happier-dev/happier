@@ -332,7 +332,7 @@
   "plugins.social.settings.networks.description": "Was jedes Netzwerk unterstützt und von wo seine Posts gesendet werden. Öffne eines, um ein Konto zu verbinden.",
   "plugins.social.settings.approval": "Freigabe",
   "plugins.social.settings.approval.row": "Bevor ein Agent postet",
-  "plugins.social.settings.approval.row.detail": "Posten und Antworten fragen standardmäßig nach Freigabe. Ändere in den Aktionseinstellungen, wie Aktionen nachfragen.",
+  "plugins.social.settings.approval.row.detail": "Posten und Antworten fragen standardmäßig nach Freigabe.",
   "plugins.social.settings.approval.open": "Aktionseinstellungen",
   "plugins.social.settings.posts": "Posts",
   "plugins.social.settings.posts.row": "Warteschlange, veröffentlichte Posts und Antworten",

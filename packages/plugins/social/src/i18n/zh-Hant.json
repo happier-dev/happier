@@ -332,7 +332,7 @@
   "plugins.social.settings.networks.description": "每個網路平台支援的功能，以及貼文的傳送來源。開啟其中一個即可連線帳戶。",
   "plugins.social.settings.approval": "核准",
   "plugins.social.settings.approval.row": "代理程式發佈之前",
-  "plugins.social.settings.approval.row.detail": "發佈與回覆預設都會要求核准。你可以在動作設定中變更動作的詢問方式。",
+  "plugins.social.settings.approval.row.detail": "發佈與回覆預設都會要求核准。",
   "plugins.social.settings.approval.open": "動作設定",
   "plugins.social.settings.posts": "貼文",
   "plugins.social.settings.posts.row": "佇列、已發佈的貼文與回覆",

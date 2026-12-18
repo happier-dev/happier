@@ -4365,7 +4365,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.settings.approval": "批准",
   "plugins.social.settings.approval.open": "操作设置",
   "plugins.social.settings.approval.row": "代理发布之前",
-  "plugins.social.settings.approval.row.detail": "发布和回复默认需要批准。可在操作设置中更改操作的询问方式。",
+  "plugins.social.settings.approval.row.detail": "发布和回复默认需要批准。",
   "plugins.social.settings.bluesky.connect": "使用你的用户名连接",
   "plugins.social.settings.bluesky.connect.detail": "Happier 会询问你的用户名、应用专用密码，以及（仅当你运行自己的 PDS 时）其服务器。它们保存在此账户的已连接账户中；代理永远看不到它们。",
   "plugins.social.settings.bluesky.password": "创建应用专用密码",

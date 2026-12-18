@@ -332,7 +332,7 @@
   "plugins.social.settings.networks.description": "Cosa supporta ogni rete e da dove vengono inviati i suoi post. Aprine una per collegare un account.",
   "plugins.social.settings.approval": "Approvazione",
   "plugins.social.settings.approval.row": "Prima che un agente pubblichi",
-  "plugins.social.settings.approval.row.detail": "Pubblicare e rispondere chiedono l’approvazione per impostazione predefinita. Cambia come chiedono le azioni in Impostazioni azioni.",
+  "plugins.social.settings.approval.row.detail": "Pubblicare e rispondere chiedono l’approvazione per impostazione predefinita.",
   "plugins.social.settings.approval.open": "Impostazioni azioni",
   "plugins.social.settings.posts": "Post",
   "plugins.social.settings.posts.row": "Coda, post pubblicati e risposte",

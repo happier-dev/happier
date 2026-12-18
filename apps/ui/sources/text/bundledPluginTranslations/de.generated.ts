@@ -4365,7 +4365,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.settings.approval": "Freigabe",
   "plugins.social.settings.approval.open": "Aktionseinstellungen",
   "plugins.social.settings.approval.row": "Bevor ein Agent postet",
-  "plugins.social.settings.approval.row.detail": "Posten und Antworten fragen standardmäßig nach Freigabe. Ändere in den Aktionseinstellungen, wie Aktionen nachfragen.",
+  "plugins.social.settings.approval.row.detail": "Posten und Antworten fragen standardmäßig nach Freigabe.",
   "plugins.social.settings.bluesky.connect": "Mit deinem Handle verbinden",
   "plugins.social.settings.bluesky.connect.detail": "Happier fragt nach deinem Handle, dem App-Passwort und nur falls du einen eigenen PDS betreibst, nach dessen Server. Sie bleiben in den Verbundenen Konten dieses Accounts; Agenten sehen sie nie.",
   "plugins.social.settings.bluesky.password": "App-Passwort erstellen",

@@ -334,7 +334,7 @@
   "plugins.social.settings.networks.description": "What each network supports and where its posts are sent from. Open one to connect an account.",
   "plugins.social.settings.approval": "Approval",
   "plugins.social.settings.approval.row": "Before an agent posts",
-  "plugins.social.settings.approval.row.detail": "Posting and replying ask for approval by default. Change how Actions ask in Action settings.",
+  "plugins.social.settings.approval.row.detail": "Posting and replying ask for approval by default.",
   "plugins.social.settings.approval.open": "Action settings",
   "plugins.social.settings.posts": "Posts",
   "plugins.social.settings.posts.row": "Queue, published posts and replies",

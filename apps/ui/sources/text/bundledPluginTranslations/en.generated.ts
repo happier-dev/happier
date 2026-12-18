@@ -4371,7 +4371,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.settings.approval": "Approval",
   "plugins.social.settings.approval.open": "Action settings",
   "plugins.social.settings.approval.row": "Before an agent posts",
-  "plugins.social.settings.approval.row.detail": "Posting and replying ask for approval by default. Change how Actions ask in Action settings.",
+  "plugins.social.settings.approval.row.detail": "Posting and replying ask for approval by default.",
   "plugins.social.settings.bluesky.connect": "Connect with your handle",
   "plugins.social.settings.bluesky.connect.detail": "Happier asks for your handle, the app password and, only if you run your own PDS, its server. They stay in this Account’s Connected Accounts; agents never see them.",
   "plugins.social.settings.bluesky.password": "Create an app password",
