@@ -331,10 +331,15 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                 controllerMachineId: openedEnvironment.environment.controllerMachineId };
             const reviewTitle = summary ? { summary } : {};
             if (request.actionId === DEPLOYMENT_ROLLBACK_ACTION_ID_V1 && 'deploymentId' in request.input) {
-                const retained = retainedSource ?? await host.readReceipt({ environmentId: request.input.environmentId,
-                    deploymentId: request.input.deploymentId, context: request.context });
-                const serving = scope.activeDeploymentId ? await host.readReceipt({ environmentId: request.input.environmentId,
-                    deploymentId: scope.activeDeploymentId, context: request.context }) : null;
+                const receiptRequest = { environmentId: request.input.environmentId, context: request.context };
+                const [selectedOutcome, servingOutcome] = await Promise.allSettled([
+                    retainedSource ?? host.readReceipt({ ...receiptRequest, deploymentId: request.input.deploymentId }),
+                    scope.activeDeploymentId ? host.readReceipt({ ...receiptRequest, deploymentId: scope.activeDeploymentId }) : null,
+                ]);
+                if (selectedOutcome.status === 'rejected') throw selectedOutcome.reason;
+                if (servingOutcome.status === 'rejected') throw servingOutcome.reason;
+                const retained = selectedOutcome.value;
+                const serving = servingOutcome.value;
                 if (!retained.content.sourceIntent || (serving && !serving.content.sourceIntent)) return failure('deployment_conflict');
                 const revision = projectDeploymentReviewRevisionV1(retained.content);
                 const servingRevision = serving && projectDeploymentReviewRevisionV1(serving.content);

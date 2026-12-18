@@ -3158,6 +3158,9 @@ describe('installed deployment storage and target composition', () => {
                 const servingSource = { ...rootSourceIntent, sha: 'b'.repeat(40) };
                 const serving = { ...receipt, id: 'serving-deployment', contentArtifactId: 'serving-content' };
                 let servingReceiptReads = 0;
+                let measuringPreparedRollback = false;
+                let selectedReceiptReads = 0;
+                let readsOverlapped = false;
                 if (scenario === 'rollback retained platform') {
                     row.targetLink.activeDeploymentId = serving.id;
                     put(serving.contentArtifactId, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DeploymentPlatformContentV1Schema.parse({
@@ -3168,6 +3171,12 @@ describe('installed deployment storage and target composition', () => {
                     const path = new URL(request.url!).pathname;
                     const header = [receipt, serving].find(item => path.endsWith(`/receipts/${item.id}`));
                     if (header === serving) servingReceiptReads++;
+                    if (header === receipt && measuringPreparedRollback) {
+                        selectedReceiptReads++;
+                        const servingBefore = servingReceiptReads;
+                        await new Promise<void>(resolve => setImmediate(resolve));
+                        readsOverlapped = servingReceiptReads > servingBefore;
+                    }
                     return header ? { status: 200, data: DeploymentReceiptGetResultV1Schema.parse({ ok: true, deployment: header }) } : readHttp(request);
                 });
                 // Activation advances the Link while the protected receipt keeps
@@ -3212,6 +3221,17 @@ describe('installed deployment storage and target composition', () => {
                         providerResourceId: row.content.providerIdentity?.providerResourceId,
                         data: 'keep',
                     } });
+                    measuringPreparedRollback = true;
+                    const servingBefore = servingReceiptReads;
+                    const reopened = await deps.prepareDeploymentAction({ actionId: 'deployments.rollback',
+                        input: prepared.input, context: ownerContext });
+                    measuringPreparedRollback = false;
+                    expect(reopened).toMatchObject({ preview: { platformRollback: {
+                        revision: { kind: 'repository', sha: rootSourceIntent.sha },
+                        replaces: { deploymentId: serving.id, revision: { kind: 'repository', sha: servingSource.sha } },
+                    } } });
+                    expect({ selected: selectedReceiptReads, serving: servingReceiptReads - servingBefore, readsOverlapped })
+                        .toEqual({ selected: 1, serving: 1, readsOverlapped: true });
                     const builtSha = 'c'.repeat(40);
                     const pages = { ...platformCandidate, sourceIntent: servingSource, sourceMethod: 'gitIntegration',
                         platform: { ...platformCandidate.platform,
