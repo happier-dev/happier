@@ -156,15 +156,16 @@ describe('createSettingsDomain scoped account settings', () => {
         expect(getState().settings.analyticsOptOut).toBe(settingsDefaults.analyticsOptOut);
         expect(store.has('settings')).toBe(false);
         expect(store.has('pending-settings')).toBe(false);
-        expect(loadAccountSettings(scopeA)).toMatchObject({
+        const accountCache = loadAccountSettings(scopeA);
+        expect(accountCache).toMatchObject({
             settings: expect.objectContaining({
                 lastUsedAgent: 'codex',
                 mobileWorkspaceExperienceV1: 'classic',
                 terminalConnectLegacySecretExportEnabled: true,
-                analyticsOptOut: settingsDefaults.analyticsOptOut,
             }),
             version: null,
         });
+        expect(accountCache.settings).not.toHaveProperty('analyticsOptOut');
         expect(loadPendingAccountSettings(scopeA)).toEqual({ analyticsOptOut: true, viewInline: true });
     });
 
@@ -199,13 +200,14 @@ describe('createSettingsDomain scoped account settings', () => {
         expect(getState().settings.analyticsOptOut).toBe(settingsDefaults.analyticsOptOut);
         expect(store.has('settings')).toBe(false);
         expect(store.has('pending-settings')).toBe(false);
-        expect(loadAccountSettings(scopeA)).toMatchObject({
+        const accountCache = loadAccountSettings(scopeA);
+        expect(accountCache).toMatchObject({
             settings: expect.objectContaining({
                 lastUsedAgent: 'codex',
-                analyticsOptOut: settingsDefaults.analyticsOptOut,
             }),
             version: null,
         });
+        expect(accountCache.settings).not.toHaveProperty('analyticsOptOut');
     });
 
     it('ignores older remote settings only within the same scope', () => {
