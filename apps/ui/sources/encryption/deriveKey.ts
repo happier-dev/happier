@@ -1,3 +1,4 @@
+import { keyTreeChildLabel, keyTreeRootLabel } from '@happier-dev/protocol/crypto/keyDerivation';
 import { hmac_sha512 } from "./hmac_sha512";
 import { encodeUTF8 } from "./text";
 
@@ -7,7 +8,7 @@ export type KeyTreeState = {
 };
 
 export async function deriveSecretKeyTreeRoot(seed: Uint8Array, usage: string): Promise<KeyTreeState> {
-    const I = await hmac_sha512(encodeUTF8(usage + ' Master Seed'), seed);
+    const I = await hmac_sha512(encodeUTF8(keyTreeRootLabel(usage)), seed);
     return {
         key: I.slice(0, 32),
         chainCode: I.slice(32)
@@ -15,15 +16,7 @@ export async function deriveSecretKeyTreeRoot(seed: Uint8Array, usage: string): 
 }
 
 export async function deriveSecretKeyTreeChild(chainCode: Uint8Array, index: string): Promise<KeyTreeState> {
-
-    // Prepare data: prepend 0x00 separator directly into a single Uint8Array without intermediate JS array spread.
-    const encoded = encodeUTF8(index);
-    const data = new Uint8Array(1 + encoded.byteLength);
-    data[0] = 0x0;
-    data.set(encoded, 1);
-
-    // Derive key
-    const I = await hmac_sha512(chainCode, data);
+    const I = await hmac_sha512(chainCode, encodeUTF8(keyTreeChildLabel(index)));
     return {
         // NOTE:
         // Use `slice()` to force a compact copy. Some native crypto bindings are picky about

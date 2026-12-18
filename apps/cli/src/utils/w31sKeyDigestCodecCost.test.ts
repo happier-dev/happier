@@ -30,6 +30,9 @@ describe('W31-S CLI key-derivation, canonical JSON, and media base64 cost contra
 
     describe('utils/deriveKey', () => {
         it('matches reference HMAC-SHA512 key tree byte-for-byte with 0 per-call TextEncoder and Array.slice allocations', async () => {
+            const master = new Uint8Array(32).map((_, i) => (i * 11 + 5) & 0xff);
+            const path = ['seg-0', 'seg-1', 'unicode-αβγ', 'seg-3', 'seg-4', 'seg-5', 'seg-6', 'seg-7'];
+
             const OrigTextEncoder = globalThis.TextEncoder;
             let encoderConstructs = 0;
             vi.stubGlobal('TextEncoder', class CountingTextEncoder extends OrigTextEncoder {
@@ -38,17 +41,22 @@ describe('W31-S CLI key-derivation, canonical JSON, and media base64 cost contra
                     encoderConstructs += 1;
                 }
             });
+            // Count only the derivations. The test runner and reference assertions also use arrays.
             const arraySliceSpy = vi.spyOn(Array.prototype, 'slice');
-
-            const master = new Uint8Array(32).map((_, i) => (i * 11 + 5) & 0xff);
-            const path = ['seg-0', 'seg-1', 'unicode-αβγ', 'seg-3', 'seg-4', 'seg-5', 'seg-6', 'seg-7'];
-
             const root = await deriveSecretKeyTreeRoot(master, 'happier-usage-é');
+            const child = await deriveSecretKeyTreeChild(root.chainCode, 'unicode-αβγ');
+            const derived = await deriveKey(master, 'happier-usage-é', path);
+            const empty = await deriveKey(master, 'empty-path', []);
+            const arraySlices = arraySliceSpy.mock.calls.length;
+            arraySliceSpy.mockRestore();
+            vi.unstubAllGlobals();
+
+            expect(encoderConstructs).toBe(0);
+            expect(arraySlices).toBe(0);
             const expectedRoot = new Uint8Array(createHmac('sha512', Buffer.from('happier-usage-é Master Seed', 'utf8')).update(master).digest());
             expect(root.key).toEqual(expectedRoot.slice(0, 32));
             expect(root.chainCode).toEqual(expectedRoot.slice(32));
 
-            const child = await deriveSecretKeyTreeChild(root.chainCode, 'unicode-αβγ');
             const expectedChild = new Uint8Array(
                 createHmac('sha512', root.chainCode)
                     .update(Buffer.concat([Buffer.from([0]), Buffer.from('unicode-αβγ', 'utf8')]))
@@ -57,12 +65,8 @@ describe('W31-S CLI key-derivation, canonical JSON, and media base64 cost contra
             expect(child.key).toEqual(expectedChild.slice(0, 32));
             expect(child.chainCode).toEqual(expectedChild.slice(32));
 
-            const derived = await deriveKey(master, 'happier-usage-é', path);
             expect(derived).toEqual(referenceDeriveKey(master, 'happier-usage-é', path));
-            expect(await deriveKey(master, 'empty-path', [])).toEqual(referenceDeriveKey(master, 'empty-path', []));
-
-            expect(encoderConstructs).toBe(0);
-            expect(arraySliceSpy).toHaveBeenCalledTimes(0);
+            expect(empty).toEqual(referenceDeriveKey(master, 'empty-path', []));
         });
     });
 

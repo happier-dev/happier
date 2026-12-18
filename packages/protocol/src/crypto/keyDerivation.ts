@@ -13,17 +13,22 @@ function hmacSha512(key: Uint8Array, data: Uint8Array): Uint8Array {
 
 type KeyTreeState = Readonly<{ key: Uint8Array; chainCode: Uint8Array }>;
 
+// Adapters encode these labels as UTF-8 before their platform HMAC.
+export function keyTreeRootLabel(usage: string): string {
+  return `${usage} Master Seed`;
+}
+
+export function keyTreeChildLabel(index: string): string {
+  return `\0${index}`;
+}
+
 function deriveSecretKeyTreeRoot(seed: Uint8Array, usage: string): KeyTreeState {
-  const I = hmacSha512(encodeUtf8(`${usage} Master Seed`), seed);
+  const I = hmacSha512(encodeUtf8(keyTreeRootLabel(usage)), seed);
   return { key: I.slice(0, 32), chainCode: I.slice(32) };
 }
 
 function deriveSecretKeyTreeChild(chainCode: Uint8Array, index: string): KeyTreeState {
-  const indexBytes = encodeUtf8(index);
-  const data = new Uint8Array(1 + indexBytes.length);
-  data[0] = 0;
-  data.set(indexBytes, 1);
-  const I = hmacSha512(chainCode, data);
+  const I = hmacSha512(chainCode, encodeUtf8(keyTreeChildLabel(index)));
   return { key: I.slice(0, 32), chainCode: I.slice(32) };
 }
 
