@@ -1,8 +1,10 @@
 import { MACHINE_PRESENCE_EVENTS_PROJECTION_V1 } from '@happier-dev/protocol/machines/machinePresenceTransitionsV1';
 import tweetnacl from 'tweetnacl';
-import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
+import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
 import { MachinePublishedRowWireV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
-import { MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
+import { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
+import { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { sealMachineInstallationKeySelfBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { db } from "@/storage/db";
 import { eventRouter } from "@/app/events/eventRouter";
@@ -118,6 +120,49 @@ describe("machinesRoutes (AccountChange integration)", () => {
             expect(compact.headers.etag).not.toBe(incumbent.headers.etag);
             expect((await app.inject({ method: "GET", url: compactUrl,
                 headers: { ...headers, "if-none-match": compact.headers.etag! } })).statusCode).toBe(304);
+        });
+    });
+
+    it.each(["plain", "e2ee"] as const)("omits display and daemon bodies from exact %s Machine bootstrap reads", async encryptionMode => {
+        const owner = await db.account.create({ data: { encryptionMode,
+            ...(encryptionMode === "e2ee" ? createSignedAccountContentBinding() : {}) } });
+        const other = await db.account.create({ data: { encryptionMode: "plain" } });
+        const installationPublicKey = Uint8Array.from(tweetnacl.sign.keyPair().publicKey);
+        const selfBinding = encryptionMode === "e2ee" ? sealMachineInstallationKeySelfBindingV1({
+            target: { homeId: "home", accountId: owner.id, machineId: "exact", installationId: "current", installationPublicKey },
+            contentRoot: tweetnacl.randomBytes(32), randomBytes: tweetnacl.randomBytes,
+        }) : undefined;
+        const dataEncryptionKey = encryptionMode === "plain" ? Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, "base64")
+            : sealEncryptedDataKeyEnvelopeV1({ purpose: "machine", suite: "legacy", dataKey: tweetnacl.randomBytes(32),
+                recipientPublicKey: owner.contentPublicKey!, randomBytes: tweetnacl.randomBytes });
+        const content = (length: number) => encryptionMode === "plain"
+            ? encodePlainMachineStoredContent({ value: "x".repeat(length) }) : Buffer.alloc(length, 1).toString("base64");
+        const machine = await db.machine.create({ data: { id: "exact", installationId: "current", installationPublicKey,
+            ...(selfBinding ? { installationKeySelfBindingV1: Buffer.from(selfBinding, "base64") } : {}),
+            accountId: owner.id, active: true, metadata: content(1024), daemonState: content(4096), dataEncryptionKey } });
+        await withAuthenticatedTestApp(machinesRoutes, async app => {
+            const read = (userId: string, withClass: boolean, compact: boolean) => app.inject({
+                method: "GET", url: `/v1/machines/${machine.id}`,
+                headers: { "x-test-user-id": userId, "x-happier-account-stored-content-protocol": "4",
+                    ...(withClass ? { [MACHINE_ACCESS_CLASS_HTTP_HEADER_V1]: "1" } : {}),
+                    ...(compact ? { accept: MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 } : {}) },
+            });
+            expect((await read(other.id, true, true)).statusCode).toBe(404);
+            for (const withClass of [false, true]) {
+                const full = await read(owner.id, withClass, false);
+                const compact = await read(owner.id, withClass, true);
+                expect(full.statusCode).toBe(200);
+                expect(compact.statusCode).toBe(200);
+                const { installationKeySelfBindingV1, ...row } = MachinePublishedRowWireV1Schema.parse(full.json().machine);
+                expect(installationKeySelfBindingV1).toBe(selfBinding);
+                expect(row).toMatchObject({ metadata: machine.metadata, daemonState: machine.daemonState,
+                    installationId: machine.installationId, installationPublicKey: Buffer.from(installationPublicKey).toString("base64"),
+                    dataEncryptionKey: Buffer.from(dataEncryptionKey).toString("base64"), access: { accessState: "ready" } });
+                console.info("Exact Machine bootstrap bytes", { encryptionMode, withClass,
+                    full: full.rawPayload.byteLength, compact: compact.rawPayload.byteLength });
+                expect(MachinePublishedRowWireV1Schema.parse(compact.json().machine)).toEqual({ ...row, metadata: null, daemonState: null });
+                expect(compact.rawPayload.byteLength).toBeLessThan(full.rawPayload.byteLength);
+            }
         });
     });
 

@@ -5,6 +5,7 @@ import type { StoredCredentials } from '@/persistence';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { MachineContentKeyUnavailableError } from './machineDataEncryptionKey';
 
 type MachineReadOptions = Readonly<{ signal?: AbortSignal; authorization?: ExternalActionExecutionAuthorizationV1; effectActionId?: string; includeAccessClass?: boolean }>;
@@ -57,6 +58,7 @@ async function readPublishedMachineObservation(machineId: string, credentials: S
       `${http?.serverHttpBaseUrl ?? resolveServerHttpBaseUrl()}${path}`,
       {
         headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
+          ...(qualifyLegacyOwnerOnly ? { Accept: MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 } : {}),
           ...(options?.includeAccessClass ? { [MACHINE_ACCESS_CLASS_HTTP_HEADER_V1]: '1' } : {}), ...(requesterHeaders ?? { Authorization: `Bearer ${credentials!.token}` }) },
         ...(options?.signal ? { signal: options.signal } : {}),
       },

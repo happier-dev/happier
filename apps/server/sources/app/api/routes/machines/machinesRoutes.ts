@@ -1425,7 +1425,8 @@ export function machinesRoutes(app: Fastify) {
         }
     }, async (request, reply) => {
         const { id } = request.params;
-        const projection = readMachineProjection(request);
+        const projection = readMachineProjection(request)
+            ?? (request.headers.accept === MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 ? 'actionBootstrap' : undefined);
         const result = await inReadSnapshot(async tx => (await readRequestedMachineProjectionsInTx(tx, request, [id], projection, true))[0] ?? null);
 
         if (!result) {

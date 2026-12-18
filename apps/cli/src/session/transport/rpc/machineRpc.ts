@@ -1,4 +1,5 @@
 import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
+import { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { cliRequestOrigin } from '@/api/client/requestOrigin';
 import { readSessionStopChildTargetV1 } from '@happier-dev/protocol/actions/sessionFolders';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
@@ -376,6 +377,7 @@ async function resolveMachineRpcContentCodec(params: Readonly<{
   }
   const headers = {
         ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
+        Accept: MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1,
         ...(params.includeAccessClass ? { [MACHINE_ACCESS_CLASS_HTTP_HEADER_V1]: '1' } : {}),
         ...(referenceHeaders || (requesterHeaders?.ok ? requesterHeaders.headers
           : !handoffRootTargetBootstrap && params.externalAction && externalAuthorization && externalTarget && (!moveChildRead || params.deploymentArchiveExecution || params.deploymentSetupExecution)

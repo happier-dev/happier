@@ -1,4 +1,6 @@
 import { randomBytes } from 'node:crypto';
+import { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 } from '@happier-dev/protocol/machines/machineReadBatchV1';
+import { MachinePublishedRowWireV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { encryptSecretStringForAccount } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
@@ -17,6 +19,27 @@ import { writeStoredCredentialsForServerId } from '@/persistence';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); resetActiveAccountSettingsSnapshotForTests(); });
+
+it('qualifies the exact host installation from a compact Machine read and refuses a substituted installation', async () => {
+  const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'requester' })).toString('base64url')}.signature`,
+    encryption: null, credentialProvenance: 'stored_session' as const };
+  const fixture = await createProjectSessionRuntimeFixture({ serverId: 'owner-profile', serverUrl: 'https://session-home.test',
+    homeServerIdentityId: 'srv_canonical-owner-home', credentials });
+  const { attribution, serverHttpBaseUrl, homeServerIdentityId } = fixture.bootstrap;
+  const url = `${serverHttpBaseUrl}/v1/machines/${attribution.machineId}`;
+  const published = MachinePublishedRowWireV1Schema.parse((await axios.get<{ machine: unknown }>(url)).data.machine);
+  for (const installationId of [attribution.installationId, 'another-installation']) {
+    vi.mocked(axios.get).mockResolvedValueOnce({ status: 200, data: { machine: {
+      ...published, installationId, metadata: null, daemonState: null,
+    } } });
+  }
+  const read = () => readHostAccountExecutionIdentity({ credentials, catalogCredentials: credentials, kind: 'agent',
+    machineId: attribution.machineId, hostHomeServerIdentityId: homeServerIdentityId, serverHttpBaseUrl, isCurrent: fixture.isHomeCurrent });
+  expect(await read()).toMatchObject({ kind: 'isolated', separationRequired: false });
+  expect(await read()).toEqual({ kind: 'unknown', reason: 'requester_authority_unavailable' });
+  expect(axios.get).toHaveBeenLastCalledWith(url,
+    expect.objectContaining({ headers: expect.objectContaining({ Accept: MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 }) }));
+});
 
 it.each([
   'owner', 'guestUse', 'foreignSession', 'foreignAccount', 'foreignHome', 'retainedBirth',
