@@ -134,7 +134,7 @@ describe('terminal auth wait bound', () => {
         try {
             await expect(doAuth()).resolves.toBeNull();
             const text = output.text();
-            expect(text).toContain('Scan this QR code');
+            expect(text).toMatch(/https:\/\/happier\.dev\/appstore[^]*https:\/\/happier\.dev\/playstore[^]*Scan this QR code/u);
             expect(text).toContain('- [|] Waiting for authentication');
             expect(clear).not.toHaveBeenCalled();
         } finally {

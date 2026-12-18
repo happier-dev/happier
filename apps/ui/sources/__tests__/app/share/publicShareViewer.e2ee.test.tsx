@@ -48,6 +48,7 @@ vi.mock('@/sync/encryption/publicShareEncryption', () => ({
 
 vi.mock('@/auth/context/AuthContext', () => ({
     useAuth: () => ({ credentials: { token: 'auth-token' } }),
+    useOptionalAuth: () => ({ isAuthenticated: true }),
 }));
 
 

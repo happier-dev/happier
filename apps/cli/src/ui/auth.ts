@@ -22,6 +22,7 @@ import { logger } from './logger';
 import { projectSafeAuthError } from '@/cli/commands/auth/errorDiagnostic';
 import { ensureDaemonRunningForSessionCommand, shouldAutoStartDaemonAfterAuth } from '@/daemon/ensureDaemon';
 import { buildConfigureServerLinks, buildTerminalConnectLinks } from '@happier-dev/cli-common/links';
+import { HAPPIER_APP_STORE_SHORT_URL, HAPPIER_GOOGLE_PLAY_SHORT_URL } from '@happier-dev/protocol/server/urls';
 import { createStepPrinter } from '@happier-dev/cli-common/output';
 import { tailscaleServeHttpsUrlForInternalServerUrl } from '@/integrations/tailscale/tailscaleServe';
 import { TailscaleCommandError } from '@happier-dev/cli-common/tailscale';
@@ -247,7 +248,7 @@ export async function doAuth(options: Readonly<{
     }
     const authRuntimeOrigin = acquiredRuntime.runtime.runtimeOrigin;
     try {
-    const featuresSnapshot = await fetchServerFeaturesSnapshot({
+    const featuresSnapshot = acquiredRuntime.publicFeaturesSnapshot ?? await fetchServerFeaturesSnapshot({
         serverUrl: authRuntimeOrigin,
         ...(options.signal ? { signal: options.signal } : {}),
     });
@@ -406,6 +407,7 @@ function buildInteractiveTerminalConnectLinks(params: InteractiveTerminalAuthCon
         ? buildTerminalConnectLinks({
             ...common,
             homeConnectionDescriptor: params.target.descriptor,
+            machineName: initialMachineMetadata.host,
         })
         : buildTerminalConnectLinks({
             ...common,
@@ -465,10 +467,7 @@ async function doBothAuth(params: InteractiveTerminalAuthContext): Promise<Termi
     }
 
     console.log('Mobile (recommended)');
-    (await import('./qrcode')).displayQRCode(terminalLinks.mobileUrl, { title: 'Scan this QR code with your Happier mobile app:' });
-    console.log('\nMobile pairing link:');
-    console.log(terminalLinks.mobileUrl);
-    console.log('');
+    await printTerminalMobilePairing(terminalLinks.mobileUrl);
 
     console.log('Web (fallback)');
     console.log('Open this URL in a browser where you are signed in to Happier:');
@@ -529,6 +528,16 @@ async function selectAuthenticationMethod(signal?: AbortSignal): Promise<AuthMet
     });
 }
 
+async function printTerminalMobilePairing(mobileUrl: string): Promise<void> {
+    console.log('Get Happier on your phone first:');
+    console.log(`App Store: ${HAPPIER_APP_STORE_SHORT_URL}  Google Play: ${HAPPIER_GOOGLE_PLAY_SHORT_URL}`);
+    console.log('');
+    (await import('./qrcode')).displayQRCode(mobileUrl, { title: 'Scan this QR code with your Happier mobile app:' });
+    console.log('\nMobile pairing link:');
+    console.log(mobileUrl);
+    console.log('');
+}
+
 /**
  * Handle mobile authentication flow
  */
@@ -569,11 +578,7 @@ async function doMobileAuth(params: InteractiveTerminalAuthContext): Promise<Ter
         printMobileLinkMissingServerUrlHint({ serverUrl: configuration.serverUrl, kind: 'terminalConnect' });
     }
 
-    (await import('./qrcode')).displayQRCode(terminalLinks.mobileUrl, { title: 'Scan this QR code with your Happier mobile app:' });
-
-    console.log('\nMobile pairing link:');
-    console.log(terminalLinks.mobileUrl);
-    console.log('');
+    await printTerminalMobilePairing(terminalLinks.mobileUrl);
     console.log('Prefer a browser? Cancel and run this command again, then choose Web browser.');
 
     return await waitForAuthentication(params);
@@ -1013,10 +1018,12 @@ async function authAndPrepareMachineIfNeeded(
         return { credentials, ...await ensureMachineIdForCredentials(credentials) };
     }
 
-    if (credentials && opts.requireAccountMaterial === true) {
+    if (credentials && (opts.requireAccountMaterial === true || machineRegistrationMode === 'immediate')) {
         const authenticatedCredentials = credentials;
-        const target = await resolveCurrentCliHomeTarget();
-        const acquired = target.descriptor
+        const target = opts.requireAccountMaterial === true
+            ? await resolveCurrentCliHomeTarget()
+            : await resolveCurrentCliHomeTarget().catch(() => null);
+        const acquired = target?.descriptor
             ? await acquireTerminalAuthEnrollmentRuntime(target.descriptor, target.preferredTransport, opts.signal)
             : null;
         if (acquired && !acquired.ok) {
@@ -1024,7 +1031,7 @@ async function authAndPrepareMachineIfNeeded(
         }
         try {
             const runtimeOrigin = acquired?.runtime.runtimeOrigin ?? resolveServerHttpBaseUrl();
-            if (acquired) {
+            if (target && acquired) {
                 const snapshot = await fetchServerFeaturesSnapshot({
                     serverUrl: runtimeOrigin,
                     token: authenticatedCredentials.token,
@@ -1032,21 +1039,28 @@ async function authAndPrepareMachineIfNeeded(
                 });
                 verifyTerminalAuthEnrollmentRuntime({ target, runtime: acquired.runtime, snapshot });
             }
-            const mode = await readAccountEncryptionModeOnce({
-                credentials: authenticatedCredentials,
-                request: async () => {
-                    const response = await fetchWithCredentialRedirectRefusal(`${runtimeOrigin.replace(/\/+$/u, '')}/v1/account/encryption`, {
-                        headers: { Authorization: `Bearer ${authenticatedCredentials.token}` },
-                        ...(opts.signal ? { signal: opts.signal } : {}),
-                    });
-                    return { status: response.status, data: await response.json().catch(() => null) };
-                },
-            });
-            if (mode.kind !== 'resolved') {
-                throw new Error('Selected Home encryption mode is unavailable');
+            if (opts.requireAccountMaterial === true) {
+                const mode = await readAccountEncryptionModeOnce({
+                    credentials: authenticatedCredentials,
+                    request: async () => {
+                        const response = await fetchWithCredentialRedirectRefusal(`${runtimeOrigin.replace(/\/+$/u, '')}/v1/account/encryption`, {
+                            headers: { Authorization: `Bearer ${authenticatedCredentials.token}` },
+                            ...(opts.signal ? { signal: opts.signal } : {}),
+                        });
+                        return { status: response.status, data: await response.json().catch(() => null) };
+                    },
+                });
+                if (mode.kind !== 'resolved') {
+                    throw new Error('Selected Home encryption mode is unavailable');
+                }
+                accountMaterialRecoveryRequired = mode.mode === 'e2ee'
+                    && !hasUsableAccountSettingsEncryptionMaterial(authenticatedCredentials);
             }
-            accountMaterialRecoveryRequired = mode.mode === 'e2ee'
-                && !hasUsableAccountSettingsEncryptionMaterial(authenticatedCredentials);
+            if (!accountMaterialRecoveryRequired && machineRegistrationMode === 'immediate') {
+                machineSetup = await registerMachineWithAuthenticatedHomeRuntime({
+                    credentials: authenticatedCredentials, runtimeOrigin,
+                });
+            }
         } finally {
             if (acquired) await acquired.close();
         }
@@ -1078,47 +1092,8 @@ async function authAndPrepareMachineIfNeeded(
             throw new Error('Authentication failed or was cancelled');
         }
         credentials = authResult;
-    } else {
-        logger.debug('[AUTH] Using existing credentials');
-        const authenticatedCredentials = credentials;
-        if (machineRegistrationMode === 'deferred-to-daemon-runtime') {
-            machineSetup = await ensureMachineIdForCredentials(authenticatedCredentials);
-        } else {
-            const target = await resolveCurrentCliHomeTarget().catch(() => null);
-            if (target?.descriptor) {
-                const acquired = await acquireTerminalAuthEnrollmentRuntime(
-                    target.descriptor,
-                    target.preferredTransport,
-                    opts.signal,
-                );
-                if (!acquired.ok) {
-                    throw new Error('Unable to reach the selected Home through an authenticated enrollment carrier');
-                }
-                try {
-                    const snapshot = await fetchServerFeaturesSnapshot({
-                        serverUrl: acquired.runtime.runtimeOrigin,
-                        token: authenticatedCredentials.token,
-                        ...(opts.signal ? { signal: opts.signal } : {}),
-                    });
-                    verifyTerminalAuthEnrollmentRuntime({
-                        target,
-                        runtime: acquired.runtime,
-                        snapshot,
-                    });
-                    machineSetup = await registerMachineWithAuthenticatedHomeRuntime({
-                        credentials: authenticatedCredentials,
-                        runtimeOrigin: acquired.runtime.runtimeOrigin,
-                    });
-                } finally {
-                    await acquired.close();
-                }
-            } else {
-                machineSetup = await registerMachineWithAuthenticatedHomeRuntime({
-                    credentials: authenticatedCredentials,
-                    runtimeOrigin: resolveServerHttpBaseUrl(),
-                });
-            }
-        }
+    } else if (machineRegistrationMode === 'deferred-to-daemon-runtime') {
+        machineSetup = await ensureMachineIdForCredentials(credentials);
     }
 
     if (!machineSetup) {

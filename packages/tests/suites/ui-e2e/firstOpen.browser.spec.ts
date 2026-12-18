@@ -3,6 +3,7 @@ import { parseRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import { createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1, projectSessionSharedMetadataV1 } from '@happier-dev/protocol';
 import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { AccountEncryptionModeResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
+import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { randomUUID } from 'node:crypto';
 import { encryptLegacyBase64 } from '../../src/testkit/messageCrypto';
 import { createSessionWithCiphertexts } from '../../src/testkit/sessions';
@@ -10,12 +11,18 @@ import { resolveCanonicalServerIdForUi } from '../../src/testkit/uiE2e/sessionFo
 import { sessionListOccurrenceId } from '../../src/testkit/uiE2e/sessionListRowTestId';
 import { setUiFeatureToggle } from '../../src/testkit/uiE2e/setUiFeatureToggle';
 import { writeUsageEvent } from '../../src/testkit/usageAnalytics';
-import { expect, test, type Page, type Request } from '@playwright/test';
+import { expect, test, type Page, type Request, type Response, type WebSocket } from '@playwright/test';
+import { HomeConnectionDescriptorV1Schema, type HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
+import { createHomeQrReverseInviteV2, encodeHomeQrInviteV2Payload, parseHomeQrInviteV2Payload, parseHomeQrPairingStatusV2 } from '@happier-dev/protocol/crypto/qrProvisioningV2';
+import { HAPPIER_APP_STORE_SHORT_URL, HAPPIER_GOOGLE_PLAY_SHORT_URL } from '@happier-dev/protocol/server/urls';
 import { parseTerminalConnectLinkV4Parameters } from '@happier-dev/protocol/auth/terminalConnectLinkV4';
-import { writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { ensureQaUiUrlHasHmrDisabled, resolveQaUiUrl } from '../../../../scripts/qa/resolveQaUiUrl.mjs';
+import { reserveAvailablePort } from '../../src/testkit/network/reserveAvailablePort';
+import { ensureAccountReadyForConnect } from '../../src/testkit/uiE2e/ensureAccountReadyForConnect';
+import { startTestDaemon } from '../../src/testkit/daemon/daemon';
 import { resolveTestDbProvider, startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { resolveUiWebBeforeAllTimeoutMs, startUiWeb, type StartedUiWeb } from '../../src/testkit/process/uiWeb';
 import { createRunDirs } from '../../src/testkit/runDir';
@@ -35,7 +42,8 @@ test.use({
     ...secretBearingBrowserCapturePolicy,
     storageState: { cookies: [], origins: [] },
     viewport: { width: 1440, height: 900 },
-    launchOptions: { args: ['--enable-unsafe-swiftshader'] },
+    // The fake camera is a browser boundary: it gives the account scanner a live stream; codes come from the detector stub.
+    launchOptions: { args: ['--enable-unsafe-swiftshader', '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] },
 });
 test.describe.configure({ timeout: 120_000 });
 
@@ -61,10 +69,13 @@ test.beforeAll(async () => {
         return;
     }
     test.setTimeout(resolveUiWebBeforeAllTimeoutMs(uiEnv));
+    const port = await reserveAvailablePort();
     server = await startServerLight({
         testDir,
+        port,
         dbProvider: resolveTestDbProvider(process.env, { fallbackProvider: 'sqlite' }),
         extraEnv: {
+            HAPPIER_PUBLIC_SERVER_URL: `http://127.0.0.1:${port}`,
             AUTH_ANONYMOUS_SIGNUP_ENABLED: '1',
             HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: '1',
             HAPPIER_FEATURE_AUTH_PAIRING__DESKTOP_QR_MOBILE_SCAN_ENABLED: '1',
@@ -121,9 +132,13 @@ async function waitForWelcomeMethods(page: Page) {
     await expect(welcome.getByTestId('welcome-auth-loading')).toBeHidden({ timeout: 60_000 });
 }
 
-async function revealRecoveryKey(page: Page): Promise<string> {
-    await openApp(page, '/settings/account');
+async function revealRecoveryKey(
+    page: Page,
+    openSettings = (device: Page) => openApp(device, '/settings/account'),
+): Promise<string> {
+    await openSettings(page);
     const reveal = page.getByTestId('settings-account-recovery-key-reveal');
+    await expect(reveal).toBeVisible({ timeout: 60_000 });
     await reveal.press('Enter');
     await page.getByTestId('web-modal-confirm').click();
     await expect(reveal).toHaveAttribute('aria-label', 'Hide recovery key');
@@ -158,6 +173,35 @@ function countRequests(page: Page, path: string, method: string) {
     return {
         value: () => count,
         stop: () => page.off('request', observe),
+    };
+}
+
+function observeConnectResponses(page: Page) {
+    const paths = new Set([
+        '/v1/features',
+        '/v1/features/authenticated',
+        '/v1/auth',
+        '/v1/auth/request/status',
+        '/v1/auth/response',
+        '/v1/auth/pairing/start',
+        '/v1/auth/pairing/status',
+        '/v1/auth/account/response',
+        '/v2/auth/account/request',
+        '/v1/account/encryption/currentness',
+    ]);
+    const results = new Map<string, number>();
+    const onResponse = (response: Response) => {
+        const path = new URL(response.url()).pathname;
+        if (!paths.has(path)) return;
+        const key = `${response.request().method()} ${path} ${response.status()}`;
+        results.set(key, (results.get(key) ?? 0) + 1);
+    };
+    page.on('response', onResponse);
+    return {
+        report() {
+            if (process.env.HAPPIER_FIRST_OPEN_CAPTURE_DIR) console.log('Connect responses', Object.fromEntries(results));
+        },
+        stop() { page.off('response', onResponse); },
     };
 }
 
@@ -640,28 +684,177 @@ test('firstOpen.05 ship journey | My work and Sessions', async ({ page, browser 
     });
 });
 
-test('firstOpen.F13.terminal reads the CLI request at Accept and stops URL-only legacy links before transport', async ({ page }, testInfo) => {
-    await page.emulateMedia({ reducedMotion: 'reduce' });
-    await openApp(page);
-    await page.getByTestId('welcome-primary-start').click();
-    await expectHome(page);
+test('firstOpen.F13.terminal | firstOpen.06 ship journey connects a Machine and phone to the same Home', async ({ page, browser }, testInfo) => {
+    test.setTimeout(420_000);
     const serverUrl = server?.baseUrl ?? new URL(uiBaseUrl).searchParams.get('server');
     if (!serverUrl) throw new Error('The terminal replay needs the selected Home');
-    const cli = await startCliAuthLoginForTerminalConnect({
-        testDir: testInfo.outputPath('terminal'),
-        cliHomeDir: testInfo.outputPath(join('terminal', 'cli-home')),
-        serverUrl, webappUrl: uiBaseUrl,
-        waitForConnectUrlReady: false,
-        env: { ...process.env, CI: '1', HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1', HAPPIER_VARIANT: 'dev' },
-    });
+    const homeAppUrl = (pathname: string) => {
+        const url = new URL(pathname, uiBaseUrl);
+        for (const [key, value] of new URL(uiBaseUrl).searchParams) {
+            if (!url.searchParams.has(key)) url.searchParams.set(key, value);
+        }
+        url.searchParams.set('server', serverUrl);
+        return url;
+    };
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await gotoCommittedWithRetries(page, homeAppUrl('/').href);
+    await waitForWelcomeMethods(page);
+    const [signup] = await Promise.all([
+        page.waitForResponse(response => response.url() === new URL('/v1/auth', serverUrl).href
+            && response.request().method() === 'POST' && response.ok(), { timeout: 60_000 }),
+        page.getByTestId('welcome-primary-start').click(),
+    ]);
+    const { token } = await signup.json();
+    if (typeof token !== 'string') throw new Error('The terminal replay did not receive a fixture Account bearer');
     const reads = countRequests(page, '/v1/auth/request/status', 'GET');
     const approvals = countRequests(page, '/v1/auth/response', 'POST');
-    const observe = () => ({ reads: reads.value(), approvals: approvals.value() });
-    const openLink = async (href: string) => {
-        // Navigation diagnostics must not reveal the CLI's pairing proof.
-        await page.goto(href, { waitUntil: 'commit' }).catch(() => { throw new Error('Could not open the terminal link'); });
-    };
+    let daemon: Awaited<ReturnType<typeof startTestDaemon>> | undefined;
+    let stopCli: (() => Promise<void>) | undefined;
+    let failed = false;
     try {
+        await ensureAccountReadyForConnect({ page, clickCreateAccount: false });
+        await expect.poll(async () => {
+            const currentness = await fetch(new URL('/v1/account/encryption/currentness', serverUrl), {
+                headers: { authorization: `Bearer ${token}` },
+            });
+            if (!currentness.ok) return false;
+            const account = await currentness.json();
+            return account.mode === 'e2ee' && Boolean(account.signedXWingRecipient);
+        }, { message: 'The fixture Account has enrolled its signing key', timeout: 60_000 }).toBe(true);
+        const cliEnv = { ...process.env, CI: '1', HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1', HAPPIER_VARIANT: 'dev' };
+        const features = await fetch(new URL('/v1/features', serverUrl));
+        const descriptor = HomeConnectionDescriptorV1Schema.safeParse((await features.json()).homeConnectionDescriptor);
+        if (!descriptor.success) throw new Error('The fixture Home did not publish an enrollment descriptor');
+        const startCli = (label: string, useDefaultAuthMethod = false, form: 'descriptor' | 'url-only' = 'descriptor') => startCliAuthLoginForTerminalConnect({
+            testDir: testInfo.outputPath(label),
+            cliHomeDir: testInfo.outputPath(join(label, 'cli-home')),
+            serverUrl, webappUrl: uiBaseUrl,
+            waitForConnectUrlReady: false,
+            useDefaultAuthMethod,
+            ...(form === 'descriptor' ? { homeConnectionDescriptor: descriptor.data } : {}),
+            env: cliEnv,
+        });
+        const expectTerminalHome = async (target: Page, destination = '/') => {
+            await expect.poll(() => new URL(target.url()).pathname).toBe(destination);
+            await expect(target.getByTestId('home-hub').or(target.getByTestId('session-getting-started-setup-primary-card')).filter({ visible: true }).first())
+                .toBeVisible({ timeout: 60_000 });
+        };
+        const expectTerminal = expect.configure({ timeout: 60_000 });
+        const openLink = async (href: string, receiver = page) => {
+            const link = homeAppUrl('/terminal/connect');
+            link.hash = new URL(href).hash;
+            // Navigation diagnostics must not reveal the CLI's pairing proof.
+            await receiver.goto(link.href, { waitUntil: 'commit' }).catch(() => { throw new Error('Could not open the terminal link'); });
+        };
+        for (const method of ['default', 'web'] as const) {
+            await test.step(`cold signed-in Connect from unseeded CLI ${method}`, async () => {
+                await expectTerminalHome(page);
+                const probe = await startCli(`terminal-cold-${method}`, method === 'default', 'url-only');
+                stopCli = probe.stop;
+                const params = new URLSearchParams(new URL(probe.connectUrl).hash.slice(1));
+                if (params.has('v4') || !params.has('key') || !params.has('serverIdentityId')) {
+                    throw new Error('Unseeded CLI did not emit an identity-bearing URL-only link');
+                }
+                const entryResponses = observeConnectResponses(page);
+                let pageErrors = 0;
+                const onPageError = () => { pageErrors += 1; };
+                page.on('pageerror', onPageError);
+                const readsBefore = reads.value();
+                try {
+                    await openLink(probe.connectUrl);
+                    const accept = page.getByTestId('terminal-connect-approve');
+                    await expectTerminal(accept).toBeEnabled();
+                    await page.getByTestId('terminal-connect-details').click();
+                    await page.getByTestId('terminal-connect-how-back').click();
+                    await expectTerminal(accept).toBeEnabled();
+                    await page.getByTestId('terminal-connect-reject').click();
+                    await page.getByTestId('terminal-connect-go-home').click();
+                    await expectTerminalHome(page);
+                    expect(reads.value() - readsBefore).toBe(1);
+                    expect(approvals.value()).toBe(0);
+                } catch (error) {
+                    const testIds = [
+                        'app-boot-loading', 'launch-curtain', 'workspace-account-restoring',
+                        'terminal-connect-surface', 'terminal-connect-approve', 'terminal-connect-details',
+                        'terminal-connect-sign-in', 'terminal-connect-next', 'terminal-connect-go-home',
+                    ];
+                    const visible = await Promise.all(testIds.map(id => page.getByTestId(id).first().isVisible().catch(() => false)));
+                    console.log('Cold terminal entry', {
+                        method, onConnectRoute: new URL(page.url()).pathname === '/terminal/connect',
+                        visible: testIds.filter((_, index) => visible[index]), pageErrors,
+                    });
+                    entryResponses.report();
+                    throw error;
+                } finally {
+                    page.off('pageerror', onPageError);
+                    entryResponses.stop();
+                }
+                await probe.stop();
+                stopCli = undefined;
+            });
+        }
+        const probeReads = reads.value();
+        const observe = () => ({ reads: reads.value() - probeReads, approvals: approvals.value() });
+        const cli = await startCli('terminal', true);
+        stopCli = cli.stop;
+        const expectPhoneHome = async (receiver: Page) => {
+            await expectTerminal(receiver).toHaveURL(url => url.pathname === '/home');
+            await expectHome(receiver);
+            await expectTerminal(homeComposer(receiver).filter({ visible: true })).toHaveCount(1);
+        };
+        const recoverToPhoneHome = async (receiver: Page, href: string) => {
+            const status = countRequests(receiver, '/v1/auth/request/status', 'GET');
+            const approval = countRequests(receiver, '/v1/auth/response', 'POST');
+            try {
+                await openLink(href, receiver);
+                await receiver.getByTestId('terminal-connect-go-home').click();
+                await expectPhoneHome(receiver);
+                expect(status.value()).toBe(0);
+                expect(approval.value()).toBe(0);
+            } finally {
+                status.stop();
+                approval.stop();
+            }
+        };
+        const acceptWithoutRepeatingDetails = async (receiver: Page) => {
+            const accept = receiver.getByTestId('terminal-connect-approve');
+            await expectTerminal(accept).toBeEnabled();
+            const currentness = countRequests(receiver, '/v1/account/encryption/currentness', 'GET');
+            const publicFeatures = countRequests(receiver, '/v1/features', 'GET');
+            const accountFeatures = countRequests(receiver, '/v1/features/authenticated', 'GET');
+            const homeHost = new URL(serverUrl).host;
+            let homeSocketOpens = 0;
+            const onSocket = (socket: WebSocket) => {
+                const url = new URL(socket.url());
+                if (url.host === homeHost && /^\/v1\/updates\/?$/.test(url.pathname)) homeSocketOpens += 1;
+            };
+            receiver.on('websocket', onSocket);
+            try {
+                const [approved] = await Promise.all([
+                    receiver.waitForResponse(response => new URL(response.url()).pathname === '/v1/auth/response'
+                        && response.request().method() === 'POST'),
+                    accept.click(),
+                ]);
+                expect(currentness.value(), 'additional currentness reads after Accept').toBe(0);
+                expect(publicFeatures.value() + accountFeatures.value(), 'additional features reads after Accept').toBe(0);
+                expect(homeSocketOpens, 'additional Home WebSocket opens after Accept').toBe(0);
+                return approved;
+            } finally {
+                currentness.stop();
+                publicFeatures.stop();
+                accountFeatures.stop();
+                receiver.off('websocket', onSocket);
+            }
+        };
+        await test.step('firstOpen.06.F7 | the CLI prints both stores before the pairing QR and web fallback', async () => {
+            const output = await readFile(cli.proc.stdoutPath, 'utf8');
+            const apple = output.indexOf(HAPPIER_APP_STORE_SHORT_URL);
+            const google = output.indexOf(HAPPIER_GOOGLE_PLAY_SHORT_URL);
+            const pairing = output.indexOf('Scan this QR code');
+            const fallback = output.indexOf('Web (fallback)');
+            expect(apple >= 0 && google >= 0 && Math.max(apple, google) < pairing && pairing < fallback).toBe(true);
+            expect(output.slice(pairing, fallback).includes('[redacted QR row]')).toBe(true);
+        });
         const legacy = new URL(cli.connectUrl);
         const params = new URLSearchParams(legacy.hash.slice(1));
         const envelope = parseTerminalConnectLinkV4Parameters(params);
@@ -672,33 +865,307 @@ test('firstOpen.F13.terminal reads the CLI request at Accept and stops URL-only 
             params.set('pairingSecret', envelope.pairing.secretB64Url);
             params.set('createdAt', String(envelope.pairing.createdAtMs));
             params.set('expiresAt', String(envelope.pairing.expiresAtMs));
+            params.set('serverIdentityId', envelope.homeConnectionDescriptor.homeServerIdentityId);
         }
+        const expired = new URL(legacy);
+        const expiredParams = new URLSearchParams(params);
+        expiredParams.set('createdAt', '1');
+        expiredParams.set('expiresAt', '2');
+        expired.hash = expiredParams.toString();
+        const malformed = new URL(legacy);
+        malformed.hash = 'v4=malformed';
         params.delete('serverIdentityId');
         params.delete('supportsTokenOnly');
         legacy.hash = params.toString();
         await openLink(legacy.href);
-        await expect(page.getByTestId('terminal-connect-next')).toBeVisible();
-        await expect(page.getByText('Update required', { exact: true })).toBeVisible();
+        await expectTerminal(page.getByTestId('terminal-connect-next')).toBeVisible();
+        await expectTerminal(page.getByText('This link is from an older Happier', { exact: true })).toBeVisible();
+        await openLink(expired.href);
+        await expectTerminal(page.getByText('This link has expired', { exact: true })).toBeVisible();
+        await openLink(malformed.href);
+        await expectTerminal(page.getByTestId('terminal-connect-go-home')).toBeVisible();
+        await expect(page.getByTestId('terminal-connect-approve')).toHaveCount(0);
         expect(observe()).toEqual({ reads: 0, approvals: 0 });
+        await test.step('Go to Home recovers an empty Account on a 390px phone', async () => {
+            await page.setViewportSize({ width: 390, height: 844 });
+            await recoverToPhoneHome(page, malformed.href);
+            await page.setViewportSize({ width: 1440, height: 900 });
+        });
 
         await openLink(cli.connectUrl);
         const approve = page.getByTestId('terminal-connect-approve');
-        await expect(approve).toBeEnabled();
-        expect(observe()).toEqual({ reads: 0, approvals: 0 });
-        const status = page.waitForResponse(response => response.request().method() === 'GET'
-            && new URL(response.url()).pathname === '/v1/auth/request/status');
-        await approve.click();
-        expect(await (await status).json()).toMatchObject({ status: 'pending', supportsV2: true });
-        await expect(page.getByTestId('terminal-connect-continue')).toBeVisible();
-        expect(observe()).toEqual({ reads: 1, approvals: 1 });
+        await expectTerminal(approve).toBeEnabled();
+        expect(envelope?.machineName).toBeTruthy();
+        await expectTerminal(page.getByText('The terminal name comes from this link.')).toBeVisible();
+        expect(observe()).toEqual({ reads: 1, approvals: 0 });
+        const approved = await acceptWithoutRepeatingDetails(page);
+        expect(approved.status()).toBe(200);
+        expect(await approved.json()).toMatchObject({ installationBinding: 'stored', machineId: expect.any(String) });
+        await expectTerminalHome(page);
+        await expect(page.getByTestId('terminal-connect-continue')).toHaveCount(0);
         await cli.waitForSuccess();
-        await page.getByTestId('terminal-connect-continue').click();
-        await expect.poll(() => new URL(page.url()).pathname).toBe('/');
         expect(observe()).toEqual({ reads: 1, approvals: 1 });
+
+        await test.step('firstOpen.06.F1 | the Machine control settles after the CLI registers', async () => {
+            const machine = page.getByTestId('agent-input-machine-chip');
+            await expectTerminal(machine).toHaveAccessibleName('Joining');
+            await expect(machine).toBeEnabled();
+            const draft = page.getByTestId('hub-composer.intent').getByTestId('new-session-composer-input');
+            const restingComposer = page.getByTestId('hub-composer.open');
+            if (await restingComposer.isVisible()) await restingComposer.click();
+            await draft.fill('A draft while the Machine joins');
+            await expectTerminal(machine).toHaveAccessibleName('Joining');
+            daemon = await startTestDaemon({
+                testDir: testInfo.outputPath('terminal-daemon'),
+                happyHomeDir: testInfo.outputPath(join('terminal', 'cli-home')),
+                env: { ...cliEnv, HAPPIER_SERVER_URL: serverUrl, HAPPIER_WEBAPP_URL: uiBaseUrl, HAPPIER_DISABLE_CAFFEINATE: '1' },
+                requireMachineControlReady: true,
+            });
+            await expectTerminal(machine).toBeVisible();
+            await expectTerminal(machine).not.toHaveAccessibleName('Joining');
+            expect(observe()).toEqual({ reads: 1, approvals: 1 });
+        });
+
+        await test.step('firstOpen.06.F2 | the consumed terminal link presents Used', async () => {
+            await openLink(cli.connectUrl);
+            await expectTerminal(page.getByTestId('terminal-connect-go-home')).toBeVisible();
+            await expectTerminal(page.getByText('This link was already used', { exact: true })).toBeVisible();
+            await expect(approve).toHaveCount(0);
+            expect(observe()).toEqual({ reads: 2, approvals: 1 });
+        });
+
+        await test.step('firstOpen.06.F4 | terminal paste presents the same Used state on the scanner', async () => {
+            await test.step('opening the terminal scanner on the selected Home', async () => {
+                await gotoCommittedWithRetries(page, homeAppUrl('/scan/terminal').href);
+                await expectTerminal(page).toHaveURL(url => url.pathname === '/scan/terminal');
+            });
+            await test.step('waiting for the scanner sheet and choosing paste', async () => {
+                await expectTerminal(page.getByTestId('scan-terminal-wizard')).toBeVisible();
+                const enterUrl = page.getByTestId('scan-terminal-enter-url');
+                await expectTerminal(enterUrl).toBeVisible();
+                await enterUrl.click();
+            });
+            const input = page.getByTestId('restore-pairing-link-input');
+            await input.pressSequentially(cli.connectUrl.charAt(0));
+            await input.fill(cli.connectUrl).catch(() => {
+                throw new Error('Could not paste the terminal link');
+            });
+            await page.getByTestId('restore-pairing-link-submit').click();
+            await expectTerminal(page.getByTestId('terminal-connect-go-home')).toBeVisible();
+            await expectTerminal(page.getByText('This link was already used', { exact: true })).toBeVisible();
+            await expect(approve).toHaveCount(0);
+            expect(new URL(page.url()).pathname).toBe('/scan/terminal');
+            expect(observe()).toEqual({ reads: 3, approvals: 1 });
+        });
+        await page.getByTestId('terminal-connect-go-home').click();
+        await expectTerminalHome(page);
+        await test.step('firstOpen.06.F3 | in-app sign-in resumes both supported terminal link forms', async () => {
+            const recoveryKey = await test.step('reading the recovery key from mounted Account settings', () =>
+                revealRecoveryKey(page, openAccountSettingsFromHome));
+            for (const form of ['descriptor', 'url-only'] as const) {
+                const fresh = await browser.newContext({ reducedMotion: 'reduce' });
+                let nextCli: Awaited<ReturnType<typeof startCli>> | undefined;
+                let stage = 'starting CLI';
+                try {
+                    nextCli = await startCli(`terminal-signed-out-${form}`, false, form);
+                    const signedOut = await fresh.newPage();
+                    const status = countRequests(signedOut, '/v1/auth/request/status', 'GET');
+                    const consent = countRequests(signedOut, '/v1/auth/response', 'POST');
+                    const href = nextCli.connectUrl;
+                    const params = new URLSearchParams(new URL(href).hash.slice(1));
+                    const isDescriptor = Boolean(parseTerminalConnectLinkV4Parameters(params));
+                    if (form === 'url-only') {
+                        if (isDescriptor || !params.has('key') || !params.has('serverIdentityId')) {
+                            throw new Error('The CLI did not emit an identity-bearing URL-only link');
+                        }
+                    } else {
+                        if (!isDescriptor) throw new Error('The CLI did not emit a descriptor link');
+                        stage = 'reopening a used link';
+                        await openLink(cli.connectUrl, signedOut);
+                        await expectTerminal(signedOut.getByTestId('terminal-connect-go-home')).toBeVisible();
+                        await expect(signedOut.getByTestId('terminal-connect-sign-in')).toHaveCount(0);
+                        expect(status.value()).toBe(1);
+                    }
+                    const readsBefore = status.value();
+                    stage = 'admitting the terminal link';
+                    await openLink(href, signedOut);
+                    const signIn = signedOut.getByTestId('terminal-connect-sign-in');
+                    await expectTerminal(signIn).toBeEnabled();
+                    const linkNameHint = signedOut.getByText('The terminal name comes from this link.');
+                    if (form === 'descriptor') {
+                        await expectTerminal(linkNameHint).toBeVisible();
+                    } else {
+                        await expect(linkNameHint).toHaveCount(0);
+                    }
+                    await signIn.click();
+                    expect(status.value()).toBe(readsBefore + 1);
+                    expect(consent.value()).toBe(0);
+                    stage = 'restoring the Account';
+                    await test.step(`restoring the Account from the ${form} sign-in sheet`, async () => {
+                        await openRecoveryKeyWay(signedOut);
+                        await signedOut.getByTestId('restore-manual-secret-input').fill(recoveryKey);
+                        await signedOut.getByTestId('restore-manual-submit').click();
+                    });
+                    stage = 'approving the admitted request';
+                    expect((await acceptWithoutRepeatingDetails(signedOut)).status()).toBe(200);
+                    await expectTerminalHome(signedOut);
+                    await nextCli.waitForSuccess();
+                    expect(status.value()).toBe(readsBefore + 1);
+                    expect(consent.value()).toBe(1);
+                } catch {
+                    throw new Error(`The ${form} sign-in journey failed while ${stage}`);
+                } finally {
+                    await Promise.all([nextCli?.stop(), fresh.close()]);
+                }
+            }
+        });
+
+        await test.step('firstOpen.06.F6 | a fresh phone joins the same Account', async () => {
+            const original = await readOriginalAccountId(serverUrl, token);
+            await expectTerminal(page).toHaveURL(url => url.pathname === '/settings/account');
+            await page.goBack();
+            await expectTerminal(page).toHaveURL(url => url.pathname === '/settings');
+            await page.getByTestId('settings-add-your-phone-shortcut.action').click();
+            await expectTerminal(page).toHaveURL(/\/settings\/add-phone(?:\?|$)/);
+            const pairingCode = page.getByTestId('add-phone-qr');
+            const appStore = page.getByTestId('add-phone-app-store');
+            const googlePlay = page.getByTestId('add-phone-google-play');
+            await expectTerminal(appStore).toBeVisible();
+            await expectTerminal(googlePlay).toBeVisible();
+            await expectTerminal(pairingCode).toHaveAttribute('aria-label', /\S/);
+            await expectTerminal(page.getByTestId('add-phone-copy-link')).toBeEnabled();
+            await expectTerminal(page.getByTestId('add-phone-cancel')).toBeEnabled();
+            const [apple, google, pairing] = await Promise.all([
+                appStore.boundingBox(), googlePlay.boundingBox(), pairingCode.boundingBox(),
+            ]);
+            if (!apple || !google || !pairing) throw new Error('The store and pairing codes must be measurable');
+            expect(Math.max(apple.y + apple.height, google.y + google.height)).toBeLessThan(pairing.y);
+            await test.step('DG-10 | the waiting line is inside the code card and the actions are centered below', async () => {
+                const panel = page.getByTestId('add-phone-panel');
+                const scan = panel.getByTestId('add-phone-scan-step');
+                const card = scan.getByTestId('add-phone-code-card');
+                const originalViewport = page.viewportSize();
+                const looks = process.env.HAPPIER_FIRST_OPEN_CAPTURE_DIR ? connectLooks : [connectLooks[0], connectLooks[2]];
+                try {
+                    for (const { look, viewport, colorScheme } of looks) {
+                        await page.setViewportSize(viewport);
+                        await page.emulateMedia({ colorScheme });
+                        const [head, title, code, qr, status, copy, cancel] = await Promise.all([
+                            panel.getByTestId('connect-family-head').boundingBox(),
+                            panel.getByTestId('add-phone-title').boundingBox(),
+                            card.boundingBox(),
+                            card.getByTestId('add-phone-qr').boundingBox(),
+                            card.getByTestId('add-phone-status').boundingBox(),
+                            scan.getByTestId('add-phone-copy-link').boundingBox(),
+                            scan.getByTestId('add-phone-cancel').boundingBox(),
+                        ]);
+                        if (!head || !title || !code || !qr || !status || !copy || !cancel) {
+                            throw new Error('The phone heading, code card and actions must be measurable');
+                        }
+                        expect(head.y + head.height).toBeLessThan(title.y);
+                        expect(title.y + title.height).toBeLessThan(code.y);
+                        expect(qr.y + qr.height).toBeLessThan(status.y);
+                        expect(status.y + status.height).toBeLessThan(code.y + code.height);
+                        expect(copy.y).toBeGreaterThan(code.y + code.height);
+                        const actionsLeft = Math.min(copy.x, cancel.x);
+                        const actionsRight = Math.max(copy.x + copy.width, cancel.x + cancel.width);
+                        expect(Math.abs((actionsLeft + actionsRight) / 2 - (code.x + code.width / 2))).toBeLessThan(2);
+                        if (viewport.width === 390) {
+                            expect(Math.abs(cancel.x - copy.x)).toBeLessThan(2);
+                            expect(Math.abs(cancel.width - copy.width)).toBeLessThan(2);
+                            expect(cancel.y).toBeGreaterThan(copy.y + copy.height);
+                        } else {
+                            expect(Math.abs(cancel.y - copy.y)).toBeLessThan(2);
+                            expect(cancel.x).toBeGreaterThan(copy.x + copy.width);
+                        }
+                        await captureConnectFrame(page, 'add-phone-steps', look);
+                    }
+                } finally {
+                    if (originalViewport) await page.setViewportSize(originalViewport);
+                    await page.emulateMedia({ colorScheme: null });
+                }
+            });
+            const phoneLink = await test.step('reading the ready phone link from Settings', async () => {
+                await page.getByTestId('add-phone-pairing-link-details').click();
+                const link = (await page.getByTestId('add-phone-pairing-link-value').inputValue()).trim();
+                if (!link) throw new Error('The Home-displayed pairing link is empty');
+                return link;
+            });
+
+            const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' });
+            let restrictedCli: Awaited<ReturnType<typeof startCli>> | undefined;
+            let stage = 'pairing through the Home-displayed code';
+            try {
+                const joining = await phone.newPage();
+                await joining.bringToFront();
+                await test.step('authorizing the phone from the link form', async () => {
+                    await gotoCommittedWithRetries(joining, homeAppUrl('/restore?view=link').href);
+                    const authorization = joining.waitForResponse(async response => {
+                        if (new URL(response.url()).pathname !== '/v2/auth/account/request' || !response.ok()) return false;
+                        const result: { state?: unknown } = await response.json();
+                        return result.state === 'authorized';
+                    }, { timeout: 60_000 });
+                    authorization.catch(() => {});
+                    const input = joining.getByTestId('restore-pairing-link-input');
+                    await input.fill(phoneLink);
+                    await authorization;
+                    await expect.poll(() => new URL(joining.url()).pathname, { timeout: 60_000 }).toBe('/');
+                });
+                stage = 'opening Home from the enrolled phone';
+                await test.step(stage, async () => {
+                    await joining.getByTestId('phone-launcher-button').filter({ visible: true }).click();
+                    await joining.getByTestId('phone-launcher-home').click();
+                    await expectPhoneHome(joining);
+                });
+                stage = 'reconnecting the enrolled phone to Home';
+                const paired = await test.step(stage, async () => {
+                    const accountId = await reloadPhoneAndReadAccountId(joining, serverUrl);
+                    await expectPhoneHome(joining);
+                    return accountId;
+                });
+                if (!original || original !== paired) throw new Error('The phone opened a different Account');
+                stage = 'recovering to Home from a malformed terminal link on the enrolled phone';
+                await test.step(stage, () => recoverToPhoneHome(joining, malformed.href));
+                await test.step('firstOpen.06.F1 | a paired credential returns to Home with the Team restriction notice', async () => {
+                    stage = 'approving a terminal with the paired credential';
+                    restrictedCli = await startCli('terminal-restricted-team');
+                    await openLink(restrictedCli.connectUrl, joining);
+                    const notice = joining.getByTestId('current-session-presentation-notice')
+                        .filter({ hasText: /team that requires a specific sign-in method/i });
+                    const receipt = await acceptWithoutRepeatingDetails(joining);
+                    expect(receipt.status()).toBe(200);
+                    expect(await receipt.json()).toMatchObject({ unattendedTeamAccess: 'authentication_evidence_unavailable' });
+                    await expectTerminal(notice).toBeVisible();
+                    await expectTerminalHome(joining, '/home');
+                    await restrictedCli.waitForSuccess();
+                });
+            } catch {
+                // Playwright's input call log can contain the single-use pairing link.
+                throw new Error(`The fresh phone failed while ${stage}`);
+            } finally {
+                await Promise.all([restrictedCli?.stop(), phone.close()]);
+            }
+        });
+    } catch (error) {
+        failed = true;
+        throw error;
     } finally {
         reads.stop();
         approvals.stop();
-        await cli.stop();
+        const cleanup = await Promise.allSettled([stopCli?.(), daemon?.stop()]);
+        try {
+            const headers = { authorization: `Bearer ${token}`, 'content-type': 'application/json' };
+            const deletion = await fetch(new URL('/v1/auth/account/delete', serverUrl), {
+                method: 'POST', headers, body: JSON.stringify({ confirmation: 'DELETE' }),
+            });
+            const profile = await fetch(new URL('/v1/account/profile', serverUrl), { headers });
+            if (deletion.status !== 200 || profile.status !== 401 || cleanup.some(result => result.status === 'rejected')) {
+                throw new Error(`Fixture teardown reported Account deletion ${deletion.status} and profile readback ${profile.status}`);
+            }
+        } catch (error) {
+            if (!failed) throw error;
+            console.error('First-open terminal fixture cleanup failed');
+        }
     }
 });
 
@@ -806,35 +1273,90 @@ test('firstOpen.01.F1.rest produces zero Home planet draws over 60 seconds with 
     expect((await drawCount()) - before).toBe(0);
 });
 
+async function readOriginalAccountId(homeUrl: string, token: string): Promise<string> {
+    const profile = await fetch(new URL('/v1/account/profile?projection=self', homeUrl), {
+        headers: { authorization: `Bearer ${token}` },
+    });
+    if (!profile.ok) throw new Error('The disposable Account profile could not be read');
+    return AccountProfileSchema.parse(await profile.json()).id;
+}
+
+async function reloadPhoneAndReadAccountId(page: Page, homeUrl: string): Promise<string> {
+    const home = new URL(homeUrl);
+    const [profile] = await Promise.all([
+        page.waitForResponse(response => {
+            const url = new URL(response.url());
+            return url.origin === home.origin && url.pathname === '/v1/account/profile'
+                && response.request().method() === 'GET' && response.ok();
+        }, { timeout: 60_000 }),
+        page.reload({ waitUntil: 'commit' }),
+    ]);
+    return AccountProfileSchema.parse(await profile.json()).id;
+}
+
+async function openAccountSettingsFromHome(page: Page) {
+    await page.bringToFront();
+    await page.getByTestId('app-rail-account')
+        .or(page.getByTestId('main-header-account-avatar')).filter({ visible: true }).click();
+    await page.getByTestId('connection-popover-settings').click();
+    await page.getByTestId('settings-overview-account')
+        .or(page.getByTestId('settings-catalog-page-item.account')).filter({ visible: true }).click();
+}
+
+async function openAccountScannerFromSettings(page: Page) {
+    await page.getByTestId('settings-account-add-device').click();
+    await page.getByTestId('settings-account-link-new-device').click();
+    await expect(page.getByTestId('scan-account-wizard')).toBeVisible();
+}
+
 test('firstOpen.F2.approve | firstOpen.03.F2 confirms the new device before approving it and lands it on the same Account', async ({ page, browser }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
     await openApp(page);
+    await waitForWelcomeMethods(page);
     await page.getByTestId('welcome-primary-start').click();
     await expectHome(page);
 
+    const network = observeConnectResponses(page);
     const requesterContext = await browser.newContext();
-    let stage = 'showing the requester QR';
+    let stage = 'opening the pairing link form before creating the requester';
+    let requester: Page | undefined;
+    let requesterNetwork: ReturnType<typeof observeConnectResponses> | undefined;
+    let sawAdded = false;
+    let sawApproved = false;
     try {
-        const requester = await requesterContext.newPage();
-        await openApp(requester);
-        await requester.bringToFront();
-        await waitForWelcomeMethods(requester);
-        await requester.getByTestId('welcome-scan-existing-home').click();
-        const qr = requester.getByTestId('restore-requester-qr');
+        await openApp(page, '/restore?view=link');
+        const input = page.getByTestId('restore-pairing-link-input');
+        await expect(input).toBeVisible({ timeout: 60_000 });
+        stage = 'showing the requester QR';
+        const requesterPage = await requesterContext.newPage();
+        requester = requesterPage;
+        requesterNetwork = observeConnectResponses(requesterPage);
+        await openApp(requesterPage);
+        await requesterPage.bringToFront();
+        await waitForWelcomeMethods(requesterPage);
+        await requesterPage.getByTestId('welcome-scan-existing-home').click();
+        const qr = requesterPage.getByTestId('restore-requester-qr');
         await expect(qr).toBeVisible();
 
         stage = 'disclosing the requester link';
-        await requester.getByTestId('restore-requester-link-details').click();
-        const link = (await requester.getByTestId('restore-requester-link-value').inputValue()).trim();
+        await requesterPage.getByTestId('restore-requester-link-details').click();
+        const link = (await requesterPage.getByTestId('restore-requester-link-value').inputValue()).trim();
         if (!link) throw new Error('Pairing link is empty');
 
         const rendezvous = countRequests(page, '/v1/auth/pairing/start', 'POST');
         const approval = countRequests(page, '/v1/auth/account/response', 'POST');
         try {
-            stage = 'landing on the signed-in device confirmation';
-            await openApp(page, '/restore?view=link');
+            stage = 'entering the requester link on the mounted form';
             await page.bringToFront();
-            await page.getByTestId('restore-pairing-link-input').fill(link);
-            const confirm = page.getByText(/^Add .+ to your Account on .+\?$/);
+            // Type the first character so this exercises Continue independently of the embedded paste shortcut.
+            await input.pressSequentially(link.slice(0, 1));
+            await input.fill(link);
+            stage = 'submitting the pairing link';
+            const submit = page.getByTestId('restore-pairing-link-submit');
+            await expect(submit).toBeEnabled();
+            await submit.click();
+            stage = 'landing on the signed-in device confirmation';
+            const confirm = page.getByTestId('restore-requester-approval-title').filter({ hasText: /^Add .+\?$/ });
             const approve = page.getByTestId('restore-enrollment-approve');
             await expect(confirm).toBeVisible();
             await expect(approve).toBeEnabled();
@@ -842,38 +1364,346 @@ test('firstOpen.F2.approve | firstOpen.03.F2 confirms the new device before appr
             expect(rendezvous.value()).toBe(0);
             expect(approval.value()).toBe(0);
 
-            stage = 'returning the approver to Home with one Added notice';
-            await approve.click();
+            stage = 'pressing Add and observing both acknowledgments';
+            const added = page.getByTestId('current-session-presentation-notice')
+                .filter({ hasText: /was added\. It is in Devices\.$/ });
+            await Promise.all([
+                expect(added).toHaveCount(1, { timeout: 45_000 }).then(() => { sawAdded = true; }),
+                expect(requesterPage.getByTestId('restore-requester-approved'))
+                    .toHaveText('Approved', { timeout: 45_000 }).then(() => { sawApproved = true; }),
+                approve.click().then(() => requesterPage.bringToFront()),
+            ]);
+            stage = 'returning the approver to Home';
             await expectHome(page);
-            await expect(page.getByTestId('current-session-presentation-notice')
-                .filter({ hasText: 'The new device was added to this Home.' })).toHaveCount(1);
-
-            stage = 'showing Approved';
-            await requester.bringToFront();
-            await expect(requester.getByTestId('restore-requester-approved')).toHaveText('Approved', { timeout: 45_000 });
             stage = 'checking the approver write counts';
             expect(rendezvous.value()).toBe(1);
             expect(approval.value()).toBe(1);
             stage = 'reaching Home after approval';
-            await expectHome(requester);
+            await expectHome(requesterPage);
         } finally {
             rendezvous.stop();
             approval.stop();
         }
+        const readAccountId = async (device: Page) => {
+            await openAccountSettingsFromHome(device);
+            return device.getByTestId('settings-account-id').innerText({ timeout: 60_000 });
+        };
+        stage = 'reading the approver Account in Settings';
+        const original = await readAccountId(page);
+        stage = 'reading the requester Account in Settings';
+        const paired = await readAccountId(requesterPage);
         stage = 'checking both devices opened the same Account';
-        await Promise.all([openApp(page, '/settings/account'), openApp(requester, '/settings/account')]);
-        const [original, paired] = await Promise.all([
-            page.getByTestId('settings-account-id').innerText(),
-            requester.getByTestId('settings-account-id').innerText(),
-        ]);
         if (!original || paired !== original) throw new Error('Pairing opened a different Account');
     } catch {
         // Never attach the QR bearer or the Playwright call log for credential-bearing input.
-        throw new Error(`Pairing stopped while ${stage}`);
+        network.report();
+        requesterNetwork?.report();
+        await Promise.allSettled([
+            captureConnectFrame(page, 'failed-f2-approver', 'desktop'),
+            requester && captureConnectFrame(requester, 'failed-f2-requester', 'desktop'),
+        ]);
+        throw new Error(`Pairing stopped while ${stage} (Added seen: ${sawAdded}, Approved seen: ${sawApproved})`);
     } finally {
+        network.stop();
+        requesterNetwork?.stop();
         await requesterContext.close();
     }
 });
+
+const connectLooks = [
+    { look: 'dl', viewport: { width: 1440, height: 900 }, colorScheme: 'light' },
+    { look: 'dd', viewport: { width: 1440, height: 900 }, colorScheme: 'dark' },
+    { look: 'pl', viewport: { width: 390, height: 844 }, colorScheme: 'light' },
+    { look: 'pd', viewport: { width: 390, height: 844 }, colorScheme: 'dark' },
+] as const;
+
+/**
+ * Building captures for the connect family: mask secret QR codes and links on the approving or inviting device. Off unless
+ * HAPPIER_FIRST_OPEN_CAPTURE_DIR names a folder, so the spec stays a journey test.
+ */
+async function captureConnectFrame(page: Page, scene: string, look: string) {
+    const dir = process.env.HAPPIER_FIRST_OPEN_CAPTURE_DIR;
+    if (!dir) return;
+    await mkdir(dir, { recursive: true });
+    await page.waitForTimeout(600);
+    await page.screenshot({
+        path: join(dir, `${scene}-${look}.jpg`), type: 'jpeg', quality: 82, animations: 'disabled',
+        mask: [page.getByTestId('restore-pairing-link-input'), page.getByTestId('restore-requester-qr'),
+            page.getByTestId('restore-requester-link-value'), page.getByTestId('add-phone-qr'),
+            page.getByTestId('add-phone-pairing-link-value')],
+    });
+}
+
+for (const { look, viewport, colorScheme } of connectLooks) {
+    test(`firstOpen.06.F5 approves a new device by scan, direct resume and paste, and names each problem (${look})`, async ({ browser }) => {
+        test.setTimeout(300_000);
+        const approverContext = await browser.newContext({ viewport, colorScheme, reducedMotion: 'reduce', permissions: ['camera'] });
+        const requesterContext = await browser.newContext();
+        let stage = 'signing up the approver';
+        let lastPage: Page | undefined;
+        let network: ReturnType<typeof observeConnectResponses> | undefined;
+        try {
+            // The detector is the camera's decoder: it reads the one code the journey shows it, then nothing.
+            await approverContext.addInitScript(() => {
+                const scope = globalThis as typeof globalThis & { firstOpenScanValue?: string; BarcodeDetector?: unknown };
+                scope.BarcodeDetector = class {
+                    static async getSupportedFormats() { return ['qr_code']; }
+                    async detect() {
+                        const rawValue = scope.firstOpenScanValue;
+                        if (!rawValue) return [];
+                        scope.firstOpenScanValue = undefined;
+                        return [{ rawValue, format: 'qr_code', boundingBox: { x: 40, y: 40, width: 160, height: 160 },
+                            cornerPoints: [{ x: 40, y: 40 }, { x: 200, y: 40 }, { x: 200, y: 200 }, { x: 40, y: 200 }] }];
+                    }
+                };
+            });
+            const page = await approverContext.newPage();
+            lastPage = page;
+            network = observeConnectResponses(page);
+            await openApp(page);
+            await waitForWelcomeMethods(page);
+            await page.getByTestId('welcome-primary-start').click();
+            await expectHome(page);
+
+            stage = 'showing the requester code';
+            const requester = await requesterContext.newPage();
+            await openApp(requester);
+            await waitForWelcomeMethods(requester);
+            await requester.getByTestId('welcome-scan-existing-home').click();
+            await expect(requester.getByTestId('restore-requester-qr')).toBeVisible();
+            await requester.getByTestId('restore-requester-link-details').click();
+            const link = (await requester.getByTestId('restore-requester-link-value').inputValue()).trim();
+            if (!link) throw new Error('Pairing link is empty');
+
+            const rendezvous = countRequests(page, '/v1/auth/pairing/start', 'POST');
+            const approvalPath = '/v1/auth/account/response';
+            const approval = countRequests(page, approvalPath, 'POST');
+            const waitForApprovalResponse = () => page.waitForResponse(response =>
+                response.request().method() === 'POST' && new URL(response.url()).pathname === approvalPath);
+            const question = page.getByTestId('restore-requester-approval-title').filter({ hasText: /^Add .+\?$/ });
+            const approve = page.getByTestId('restore-enrollment-approve');
+            const notice = page.getByTestId('current-session-presentation-notice');
+            try {
+                stage = 'opening the account scanner';
+                await openAccountSettingsFromHome(page);
+                await openAccountScannerFromSettings(page);
+                await captureConnectFrame(page, 'scan', look);
+                stage = 'feeding the requester code to the scanner';
+                await page.evaluate(value => {
+                    (globalThis as typeof globalThis & { firstOpenScanValue?: string }).firstOpenScanValue = value;
+                }, link);
+                stage = 'showing the scanned code confirmation';
+                await expect(question).toBeVisible({ timeout: 30_000 });
+                await expect(approve).toBeEnabled();
+                expect(rendezvous.value()).toBe(0);
+                expect(approval.value()).toBe(0);
+                const name = (await question.innerText()).replace(/^Add (.+)\?$/, '$1');
+                await captureConnectFrame(page, 'device-question', look);
+
+                stage = 'declining the code';
+                await page.getByTestId('restore-enrollment-cancel').click();
+                const declined = notice.filter({ hasText: /wasn’t added\./ });
+                await expect(declined).toHaveCount(1);
+                const openAgain = declined.getByTestId('current-session-presentation-notice-action');
+                // The notice host keeps its action available while hovered.
+                await openAgain.hover();
+                await captureConnectFrame(page, 'device-not-added', look);
+                expect(rendezvous.value()).toBe(0);
+                expect(approval.value()).toBe(0);
+                stage = 'pressing Open again';
+                await openAgain.click();
+                stage = 'showing the question after Open again';
+                await expect(question).toBeVisible();
+
+                stage = 'losing the Home on Add';
+                await page.route('**/v1/auth/pairing/start', route => route.abort('failed'));
+                await approve.click();
+                await expect(page.getByTestId('restore-requester-approval-title')).toHaveText(/^Can’t reach /);
+                await expect(page.getByTestId('restore-enrollment-retry')).toBeVisible();
+                await captureConnectFrame(page, 'device-unreachable', look);
+                await page.unroute('**/v1/auth/pairing/start');
+
+                stage = 'adding on Try again';
+                let release!: () => void;
+                const held = new Promise<void>(resolve => { release = resolve; });
+                await page.route('**/v1/auth/pairing/start', async route => { await held; await route.continue(); });
+                // Only a requested row has a label. Pending and refusal responses keep their original wire shape.
+                let rewroteRequestedLabel = false;
+                await page.route('**/v1/auth/pairing/status**', async route => {
+                    if (route.request().method() !== 'GET') return route.fallback();
+                    const response = await route.fetch();
+                    const status = response.ok() ? parseHomeQrPairingStatusV2(await response.json()) : null;
+                    if (status?.state !== 'requested') return route.fulfill({ response });
+                    await route.fulfill({ response, json: { ...status, requestedDeviceLabel: 'Rewritten laptop' } });
+                    rewroteRequestedLabel = true;
+                });
+                stage = 'pressing Try again';
+                await page.getByTestId('restore-enrollment-retry').click();
+                stage = 'showing the disabled Adding action';
+                await expect(page.getByTestId('restore-enrollment-adding')).toBeDisabled();
+                await expect(page.getByTestId('restore-enrollment-cancel')).toHaveCount(0);
+                await captureConnectFrame(page, 'device-adding', look);
+                stage = 'showing the Added notice and requester Approved after Try again';
+                const added = notice.filter({ hasText: /was added\. It is in Devices\.$/ });
+                const [addedText, , accepted] = await Promise.all([
+                    expect(added).toHaveCount(1, { timeout: 45_000 }).then(() => added.innerText()),
+                    expect(requester.getByTestId('restore-requester-approved'))
+                        .toHaveText('Approved', { timeout: 45_000 }),
+                    waitForApprovalResponse(),
+                    Promise.resolve().then(release),
+                ]);
+                expect(accepted.status()).toBe(200);
+                expect(rewroteRequestedLabel).toBe(true);
+                expect(addedText.toLowerCase()).toContain(name.toLowerCase());
+                expect(addedText).not.toContain('Rewritten laptop');
+                await captureConnectFrame(page, 'device-added', look);
+                await page.unroute('**/v1/auth/pairing/start');
+                await page.unroute('**/v1/auth/pairing/status**');
+                expect(approval.value()).toBe(1);
+
+                stage = 'pasting the used code';
+                await openAccountScannerFromSettings(page);
+                await page.getByTestId('scan-account-enter-url').click();
+                await expect(page.getByTestId('restore-pairing-link-input')).toBeVisible();
+                await captureConnectFrame(page, 'device-paste', look);
+                await page.getByTestId('restore-pairing-link-input').fill(link);
+                await page.getByTestId('restore-pairing-link-submit').click();
+                await expect(question).toBeVisible();
+                expect(approval.value()).toBe(1);
+                const [used] = await Promise.all([waitForApprovalResponse(), approve.click()]);
+                expect(used.status()).toBe(409);
+                expect(await used.json()).toEqual({ error: 'already_completed' });
+                await expect(page.getByTestId('restore-requester-approval-title')).toHaveText('This phone was already added');
+                await expect(page.getByTestId('restore-enrollment-open-devices')).toBeVisible();
+                await expect(page.getByTestId('restore-enrollment-go-home')).toBeVisible();
+                await captureConnectFrame(page, 'device-already-added', look);
+                expect(approval.value()).toBe(2);
+
+                stage = 'presenting a code for another Home';
+                const inputLink = new URL(link);
+                const inputInvite = parseHomeQrInviteV2Payload(inputLink.searchParams.get('payload') ?? '', { nowMs: Date.now() });
+                if (!inputInvite) throw new Error('Requester invite could not be inspected');
+                const issueCodeForHome = async (home: HomeConnectionDescriptorV1) => {
+                    const { invite } = await createHomeQrReverseInviteV2({
+                        home,
+                        recipientProfile: 'box-bundle',
+                        nowMs: Date.now(),
+                        requestedDeviceLabel: 'Marta’s phone',
+                    });
+                    const inviteLink = new URL(inputLink);
+                    inviteLink.searchParams.set('payload', encodeHomeQrInviteV2Payload(invite));
+                    return inviteLink.href;
+                };
+                const submitCode = async (code: string, label: string) => {
+                    stage = `returning Home before ${label}`;
+                    await page.getByTestId('restore-enrollment-go-home').click();
+                    const homePath = viewport.width === 390 ? '/home' : '/';
+                    await expect(page).toHaveURL(url => url.pathname === homePath);
+                    await expectHome(page);
+                    stage = `opening Account settings before ${label}`;
+                    if (homePath === '/home') {
+                        // This standalone Home does not render the phone tab shell's Account control.
+                        await openApp(page, '/settings/account');
+                    } else {
+                        await openAccountSettingsFromHome(page);
+                    }
+                    stage = `opening the scanner before ${label}`;
+                    await openAccountScannerFromSettings(page);
+                    stage = `opening the paste form before ${label}`;
+                    await page.getByTestId('scan-account-enter-url').click();
+                    stage = `pasting and submitting ${label}`;
+                    const input = page.getByTestId('restore-pairing-link-input');
+                    await expect(input).toBeVisible();
+                    await input.fill(code);
+                    await page.getByTestId('restore-pairing-link-submit').click();
+                };
+                const wrongHomeCode = await issueCodeForHome({ ...inputInvite.home, homeServerIdentityId: 'srv_connect_other_home' });
+                const startsBeforeWrongHome = rendezvous.value();
+                await submitCode(wrongHomeCode, 'the wrong-Home code');
+                stage = 'presenting the typed wrong-Home refusal';
+                await expect(page.getByTestId('restore-requester-approval-title')).toHaveText('This code is for another Home');
+                await expect(approve).toHaveCount(0);
+                await expect(page.getByTestId('restore-enrollment-go-home')).toBeVisible();
+                expect(rendezvous.value()).toBe(startsBeforeWrongHome);
+                expect(approval.value()).toBe(2);
+                await captureConnectFrame(page, 'device-wrong-home', look);
+
+                stage = 'presenting a typed refusal from the Home';
+                await submitCode(await issueCodeForHome(inputInvite.home), 'the present-user refusal fixture');
+                stage = 'presenting the typed present-user refusal';
+                await expect(question).toBeVisible();
+                const startPath = '**/v1/auth/pairing/start';
+                const startsBeforeRefusal = rendezvous.value();
+                await page.route(startPath, route => route.request().method() === 'POST'
+                    ? route.fulfill({ status: 403, json: { error: 'present_user_required' },
+                        headers: { 'access-control-allow-origin': new URL(uiBaseUrl).origin } })
+                    : route.fallback());
+                try {
+                    await approve.click();
+                    await expect(page.getByTestId('restore-requester-approval-title')).toHaveText('Marta’s phone wasn’t added.');
+                    await expect(page.getByTestId('restore-enrollment-go-home')).toBeVisible();
+                    await expect(page.getByTestId('restore-enrollment-retry')).toHaveCount(0);
+                    expect(rendezvous.value()).toBe(startsBeforeRefusal + 1);
+                    expect(approval.value()).toBe(2);
+                    await captureConnectFrame(page, 'device-refused', look);
+                } finally {
+                    await page.unroute(startPath);
+                }
+            } finally {
+                rendezvous.stop();
+                approval.stop();
+            }
+
+            stage = 'pasting an expired code';
+            const later = await approverContext.newPage();
+            lastPage = later;
+            await openApp(later);
+            await expectHome(later);
+            await openAccountSettingsFromHome(later);
+            await openAccountScannerFromSettings(later);
+            await later.clock.install();
+            await later.getByTestId('scan-account-enter-url').click();
+            await later.clock.setSystemTime(Date.now() + 2 * 60 * 60_000);
+            const expiredRendezvous = countRequests(later, '/v1/auth/pairing/start', 'POST');
+            try {
+                await later.getByTestId('restore-pairing-link-input').fill(link);
+                await later.getByTestId('restore-pairing-link-submit').click();
+                await expect(later.getByTestId('restore-requester-approval-title')).toHaveText('This code has expired');
+                await expect(later.getByTestId('restore-enrollment-approve')).toHaveCount(0);
+                await expect(later.getByTestId('restore-enrollment-scan-new')).toBeVisible();
+                await captureConnectFrame(later, 'device-expired', look);
+                expect(expiredRendezvous.value()).toBe(0);
+            } finally {
+                expiredRendezvous.stop();
+            }
+        } catch {
+            // Never attach the code, its link or the Playwright call log for credential-bearing input; the masked
+            // approver frame is the only picture kept.
+            network?.report();
+            if (lastPage) await captureConnectFrame(lastPage, `failed-${stage.replace(/\W+/g, '-')}`, look).catch(() => undefined);
+            let witness = '';
+            if (lastPage && !lastPage.isClosed()) {
+                const path = new URL(lastPage.url()).pathname;
+                const route = path === '/' || path === '/home' ? 'home'
+                    : path.startsWith('/settings') ? 'settings'
+                    : path === '/scan/account' ? 'scanner' : 'other';
+                const [home, avatar, scanner, paste, problem] = await Promise.all([
+                    lastPage.getByTestId('home-hub').isVisible().catch(() => false),
+                    lastPage.getByTestId('main-header-account-avatar').filter({ visible: true }).count().catch(() => 0),
+                    lastPage.getByTestId('scan-account-wizard').isVisible().catch(() => false),
+                    lastPage.getByTestId('restore-pairing-link-input').isVisible().catch(() => false),
+                    lastPage.getByTestId('restore-requester-approval-title').isVisible().catch(() => false),
+                ]);
+                witness = ` (route=${route}, home=${home}, avatar=${avatar}, scanner=${scanner}, paste=${paste}, problem=${problem})`;
+            }
+            throw new Error(`New-device approval stopped while ${stage}${witness}`);
+        } finally {
+            network?.stop();
+            await requesterContext.close();
+            await approverContext.close();
+        }
+    });
+}
 
 test('firstOpen.F3.newAccountWay | firstOpen.03.F3 leaves approval and provisions one new Account', async ({ page }) => {
     await openApp(page);

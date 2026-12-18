@@ -50,11 +50,11 @@ export async function completeTerminalAuthRequestInTx(tx: Tx, input: Readonly<{
     const { publicKeyHex, responseKind, restricted, requestedUnattendedAccess, submittedInstallationBinding,
         bindingHomeId, requestHomeEnv, isTerminalAuthExpired } = input;
     const capturesApprovalEpoch = requestedUnattendedAccess || restricted || input.signInMethod === "managed_pairing";
-    const approved = (hasEvidenceSnapshot: boolean, bindingStored: boolean) => {
+    const approved = (hasEvidenceSnapshot: boolean, storedBinding: MachineInstallationBindingV1 | null) => {
         const receipt: TerminalApprovalSuccess = {
             success: true,
             ...(requestedUnattendedAccess && !hasEvidenceSnapshot ? { unattendedTeamAccess: "authentication_evidence_unavailable" as const } : {}),
-            ...(bindingStored ? { installationBinding: "stored" as const } : {}),
+            ...(storedBinding ? { installationBinding: "stored" as const, machineId: storedBinding.machineId } : {}),
         };
         return { status: "success", receipt } as const;
     };
@@ -124,7 +124,8 @@ export async function completeTerminalAuthRequestInTx(tx: Tx, input: Readonly<{
         return authRequest.response === input.response
             && authRequest.responseAccountId === input.accountId
             && existingAuthorized === capturesApprovalEpoch
-            ? approved(authRequest.authenticationEvidence !== null, authRequest.installationBinding !== null)
+            ? approved(authRequest.authenticationEvidence !== null, authRequest.installationBinding === null
+                ? null : MachineInstallationBindingV1Schema.parse(authRequest.installationBinding))
             : { status: "already_completed" } as const;
     }
     const evidence = requestedUnattendedAccess
@@ -159,7 +160,7 @@ export async function completeTerminalAuthRequestInTx(tx: Tx, input: Readonly<{
             method: input.signInMethod ?? (authRequest.deploymentAppEnrollment ? "deployment_app" : "terminal_pairing"),
             notify: true,
         });
-        return approved(evidenceSnapshot !== null, installationBinding !== null);
+        return approved(evidenceSnapshot !== null, installationBinding);
     }
     const raced = await tx.terminalAuthRequest.findUnique({
         where: { id: authRequest.id },
@@ -168,7 +169,8 @@ export async function completeTerminalAuthRequestInTx(tx: Tx, input: Readonly<{
     return raced?.response === input.response
         && raced.responseAccountId === input.accountId
         && (raced.approvalTokenEpoch !== null) === capturesApprovalEpoch
-        ? approved(raced.authenticationEvidence !== null, raced.installationBinding !== null)
+        ? approved(raced.authenticationEvidence !== null, raced.installationBinding === null
+            ? null : MachineInstallationBindingV1Schema.parse(raced.installationBinding))
         : { status: "already_completed" } as const;
 }
 

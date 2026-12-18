@@ -16,7 +16,7 @@ import {
 } from '@/components/hub/homeArrival';
 import { HorizontalSafeAreaRoot } from '@/components/navigation/safeArea/HorizontalSafeArea';
 import { WizardAuthReturnRouteContext } from '@/components/onboarding/state/wizardResume';
-import { useArrivalFade } from '@/components/onboarding/unauthShell/useArrivalFade';
+import { useArrivalFade, WelcomeArrivalFadeContext } from '@/components/onboarding/unauthShell/useArrivalFade';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { UpdatesSummaryProvider } from '@/updates/updatesSummaryContext';
 import { useRouteContextBridge, type RouteContextBridge } from '@/utils/navigation/routeContextBridge';
@@ -125,11 +125,13 @@ export function WelcomeHost({ children }: React.PropsWithChildren) {
                     {page.bridge(
                         <WizardAuthReturnRouteContext.Provider value={page.authReturn}>
                             <UpdatesSummaryProvider enabled={false}>
-                                <HorizontalSafeAreaRoot>
-                                    <React.Suspense fallback={null}>
-                                        <LazyPreAuthOnboardingWizardEntry recovery={page.recovery} onRecoveryBack={page.onRecoveryBack} />
-                                    </React.Suspense>
-                                </HorizontalSafeAreaRoot>
+                                <WelcomeArrivalFadeContext.Provider value>
+                                    <HorizontalSafeAreaRoot>
+                                        <React.Suspense fallback={null}>
+                                            <LazyPreAuthOnboardingWizardEntry recovery={page.recovery} onRecoveryBack={page.onRecoveryBack} />
+                                        </React.Suspense>
+                                    </HorizontalSafeAreaRoot>
+                                </WelcomeArrivalFadeContext.Provider>
                             </UpdatesSummaryProvider>
                         </WizardAuthReturnRouteContext.Provider>,
                     )}

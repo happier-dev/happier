@@ -24,6 +24,7 @@ export type TerminalConnectDescriptorTarget = Readonly<{
   publicKeyB64Url: string;
   pairing: TerminalConnectPairingContext;
   supportsTokenOnly?: boolean;
+  machineName?: string;
 }>;
 
 export type TerminalConnectUrlOnlyCompatibilityTarget = Readonly<{
@@ -172,6 +173,7 @@ export function buildTerminalConnectLinks(
       supportsTokenOnly: params.supportsTokenOnly === true,
     },
     homeConnectionDescriptor: params.homeConnectionDescriptor,
+    ...(params.machineName ? { machineName: params.machineName } : {}),
   });
   const opaqueParameter = `v4=${payload}`;
 

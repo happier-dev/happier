@@ -23,6 +23,7 @@ vi.mock('@/auth/context/AuthContext', () => ({
     useAuth: () => ({
         loginWithCredentials: vi.fn(async () => {}),
     }),
+    useOptionalAuth: () => null,
 }));
 
 describe('/mtls (restore required)', () => {

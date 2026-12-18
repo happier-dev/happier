@@ -109,17 +109,14 @@ describe('TerminalConnectScreen unauthenticated redirect', () => {
         const screen = await renderTerminalRoute(Screen, null);
         await act(async () => {});
 
-        expect(modalAlertAsyncMock).toHaveBeenCalledWith(
-            'connect.updateRequiredTitle',
-            'connect.legacyPairingUpdateRequiredBody',
-            expect.any(Array),
-        );
+        expect(screen.getTextContent()).toContain('terminal.olderLinkTitle');
+        expect(modalAlertAsyncMock).not.toHaveBeenCalled();
         expect((await import('@/sync/domains/pending/pendingTerminalConnect')).getPendingTerminalConnect()).toBeNull();
         expect(replaceMock).not.toHaveBeenCalled();
         expect(screen.findByTestId('terminal-connect-approve')).toBeNull();
     });
 
-    it('retains a strict V4 target without redirecting authentication through a different active Home', async () => {
+    it('does not retain an unavailable strict V4 target or redirect authentication', async () => {
         await activateServer('http://localhost:53288');
         const link = createV4Link('http://127.0.0.1:3005', 'srv_loopback_home');
         setWindowLocation(link.href);
@@ -135,11 +132,7 @@ describe('TerminalConnectScreen unauthenticated redirect', () => {
         expect(JSON.stringify(screen.tree.toJSON())).toContain('welcome.serverUnavailableTitle');
         expect(JSON.stringify(screen.tree.toJSON())).toContain('welcome.serverUnavailableBody');
         await activateServer('http://127.0.0.1:3005');
-        await vi.waitFor(() => expect(getPendingTerminalConnect()).toMatchObject({
-            serverUrl: 'http://127.0.0.1:3005',
-            serverIdentityId: 'srv_loopback_home',
-            homeConnectionDescriptor: link.descriptor,
-        }));
+        expect(getPendingTerminalConnect()).toBeNull();
     });
 
 });

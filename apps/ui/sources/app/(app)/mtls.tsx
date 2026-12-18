@@ -7,8 +7,11 @@ import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useAuth } from '@/auth/context/AuthContext';
 import { createAuthenticationFailure } from '@/auth/flows/authenticationFailure';
 import { authenticationErrorMessage } from '@/auth/flows/authenticationErrorMessage';
+import { readHomeEnrollmentTransportFailure } from '@/auth/enrollment/homeEnrollmentTransport';
 import { createServerFetchAtEndpoint, readHomeTransportFailure } from '@/sync/http/client';
-import { Modal } from '@/modal';
+import { classifyEndpointResponse } from '@/sync/runtime/connectivity/classifyEndpointResponse';
+import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { resolveHomeDisplayName } from '@/components/settings/server/homeDisplayName';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
@@ -16,9 +19,7 @@ import { createAccountServiceReturn } from '@/auth/accountDirectory/accountDirec
 import { acquireAccountServiceAuthTransport } from '@/auth/accountDirectory/accountDirectoryAuthClient';
 import { ExactHomeDestinationNotice } from '@/components/account/auth/ExactHomeDestinationNotice';
 import { useExactHomeDestination } from '@/components/account/auth/useExactHomeDestination';
-import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { AuthRouteStepFrame } from '@/components/onboarding/ui/AuthRouteStepFrame';
-import { StepMark } from '@/components/onboarding/unauthShell/StepMark';
+import { ConnectFamilyFrame } from '@/components/connectFamily/ConnectFamilyFrame';
 import {
     presentFirstKeyCredentialLifecycle,
 } from '@/components/account/presentFirstKeyCredentialLifecycle';
@@ -26,13 +27,59 @@ import { teamSignInReturnPath } from '@/components/teams/entry/teamSignInHome';
 import { resolvePostAuthLanding } from '@/components/onboarding/state/resolvePostAuthLanding';
 import { admitInternalRouteHref, tryAdmitInternalRouteHref } from '@/utils/path/routeUtils';
 
-type CertificateFailure = Readonly<{
-    returnTo: string;
-} & (
+type CertificateProblem =
     | { kind: 'refused'; cause: ReturnType<typeof createAuthenticationFailure>; serverUrl: string }
-    | { kind: 'unavailable'; code: NonNullable<ReturnType<typeof readHomeTransportFailure>> }
-    | { kind: 'failed' }
-)>;
+    | { kind: 'unavailable'; code: NonNullable<ReturnType<typeof readHomeTransportFailure>> | 'iroh_transport_unavailable' | 'http_unavailable'; serverId?: string }
+    | { kind: 'unverified-home'; code: 'no_approved_application_origin' | 'iroh_transport_failed_closed'; serverId?: string }
+    | { kind: 'invalid-link' | 'e2ee-required' | 'terms_acceptance_required' | 'restore-required' | 'failed' };
+
+type CertificateFailure = Readonly<CertificateProblem & { returnTo: string }>;
+
+function readCertificateClaimFailure(response: Response, body: unknown, serverId: string, serverUrl: string): CertificateProblem {
+    const code = body !== null && typeof body === 'object' && 'error' in body ? body.error : undefined;
+    if (response.status === 401 && code === 'invalid-code') return { kind: 'invalid-link' };
+    if (response.status === 403 && (code === 'e2ee-required' || code === 'terms_acceptance_required')) return { kind: code };
+    if (response.status === 409 && code === 'restore-required') return { kind: code };
+    if (response.status === 503 || classifyEndpointResponse(response, false)?.status === 'retry_later') {
+        return { kind: 'unavailable', code: 'http_unavailable', serverId };
+    }
+    const denial = createAuthenticationFailure(response.status, body);
+    if (denial.code) return { kind: 'refused', cause: denial, serverUrl };
+    return { kind: 'failed' };
+}
+
+function certificateProblemCopy(problem: CertificateProblem): { title: string; subtitle: string } {
+    const home = 'serverId' in problem && problem.serverId ? resolveHomeDisplayName(getServerProfileById(problem.serverId)) : null;
+    switch (problem.kind) {
+        case 'unavailable':
+            return {
+                title: home ? t('welcome.homeUnreachableTitle', { home }) : t('welcome.serverUnavailableTitle'),
+                subtitle: t('connectedServices.errors.accountAuthenticationUnavailable'),
+            };
+        case 'unverified-home':
+            return {
+                title: t('welcome.homeSignInRefusedTitle'),
+                subtitle: t('errors.homeAddressNotConfirmed', { home: home ?? t('settingsAccount.thisHome') }),
+            };
+        case 'refused':
+            return problem.cause.code === 'not-eligible'
+                ? { title: t('welcome.certificateRejectedTitle'), subtitle: t('welcome.certificateRejectedBody') }
+                : {
+                    title: t('welcome.homeSignInRefusedTitle'),
+                    subtitle: authenticationErrorMessage(problem.cause, problem.serverUrl) ?? t('errors.permissionDenied'),
+                };
+        case 'invalid-link':
+            return { title: t('terminal.invalidConnectionLink'), subtitle: t('connectedServices.errors.accountAuthenticationRestartRequired') };
+        case 'e2ee-required':
+            return { title: t('settingsAccount.requireE2eeNeedsEncryptionTitle'), subtitle: t('settingsAccount.encryptionRequiredByHome') };
+        case 'terms_acceptance_required':
+            return { title: t('settings.termsOfService'), subtitle: t('settingsAccount.nativePassword.cloudTermsRequired') };
+        case 'restore-required':
+            return { title: t('settingsAccount.restoreRequiredTitle'), subtitle: t('settingsAccount.restoreRequiredBody') };
+        case 'failed':
+            return { title: t('common.error'), subtitle: t('errors.operationFailed') };
+    }
+}
 
 export default function MtlsCallbackScreen() {
     const { loginWithCredentials, refreshFromActiveServer } = useAuth();
@@ -48,13 +95,14 @@ export default function MtlsCallbackScreen() {
         (async () => {
             let closeTransport = async () => {};
             let failureReturnTo = '/';
+            let attemptedServerId: string | undefined;
             try {
                 const error = typeof params.error === 'string' ? params.error.trim().toLowerCase() : '';
+                const pendingState = await TokenStorage.readPendingExternalAuthContinuationState();
+                if (!mounted) return;
+                const pending = pendingState.value;
                 if (error === 'account-disabled') {
-                    const state = await TokenStorage.readPendingExternalAuthContinuationState();
-                    const pending = state.value;
-                    if (!mounted) return;
-                    if (!state.serverMismatch && pending?.provider === 'mtls' && pending.serverUrl
+                    if (!pendingState.serverMismatch && pending?.provider === 'mtls' && pending.serverUrl
                         && await TokenStorage.isPendingExternalAuthContinuationCurrent(pending)) {
                         if (!mounted) return;
                         setFailure({
@@ -67,10 +115,7 @@ export default function MtlsCallbackScreen() {
                     }
                 }
                 if (error === 'restore_required') {
-                    const state = await TokenStorage.readPendingExternalAuthContinuationState();
-                    const pending = state.value;
-                    if (!mounted) return;
-                    if (!state.serverMismatch && pending?.provider === 'mtls' && pending.accountContinuation
+                    if (!pendingState.serverMismatch && pending?.provider === 'mtls' && pending.accountContinuation
                         && pending.serverUrl && await TokenStorage.isPendingExternalAuthContinuationCurrent(pending)) {
                         const destination = createAccountServiceReturn(pending.accountContinuation);
                         if (!destination) return;
@@ -86,16 +131,14 @@ export default function MtlsCallbackScreen() {
                     return;
                 }
 
-                const pendingState = await TokenStorage.readPendingExternalAuthContinuationState();
-                const pending = pendingState.value;
                 const serverId = String(pending?.serverId ?? '').trim();
                 const serverUrl = String(pending?.serverUrl ?? '').trim().replace(/\/+$/, '');
                 if (pendingState.serverMismatch || pending?.provider !== 'mtls' || !serverId || !serverUrl) {
-                    await Modal.alert(t('common.error'), t('errors.operationFailed'));
-                    router.replace('/');
+                    if (mounted) setFailure({ kind: 'invalid-link', returnTo: '/' });
                     return;
                 }
                 const target = { serverId, serverUrl };
+                attemptedServerId = serverId;
                 let continuationPending = pending;
                 failureReturnTo = pending.teamContinuation
                     ? teamSignInReturnPath({
@@ -111,23 +154,21 @@ export default function MtlsCallbackScreen() {
                     : callbackAdmissionReference === '';
                 if (!admissionReferenceMatches) {
                     await TokenStorage.clearPendingExternalAuth(target);
-                    await Modal.alert(t('common.error'), t('errors.operationFailed'));
-                    router.replace(admitInternalRouteHref(failureReturnTo));
+                    if (mounted) setFailure({ kind: 'invalid-link', returnTo: failureReturnTo });
                     return;
                 }
-                const ownsContinuation = async () => mounted && !controller.signal.aborted
-                    && await TokenStorage.isPendingExternalAuthContinuationCurrent(continuationPending);
+                const ownsContinuation = async () => mounted
+                    && await TokenStorage.isPendingExternalAuthContinuationCurrent(continuationPending) && mounted;
                 if (!await ownsContinuation()) {
+                    if (!mounted) return;
                     await TokenStorage.clearPendingExternalAuth(target);
-                    await Modal.alert(t('common.error'), t('errors.operationFailed'));
-                    router.replace(admitInternalRouteHref(failureReturnTo));
+                    if (mounted) setFailure({ kind: 'invalid-link', returnTo: failureReturnTo });
                     return;
                 }
                 const code = typeof params.code === 'string' ? params.code : '';
                 if (!code.trim()) {
                     await TokenStorage.clearPendingExternalAuth(target);
-                    await Modal.alert(t('common.error'), t('errors.operationFailed'));
-                    router.replace(admitInternalRouteHref(failureReturnTo));
+                    if (mounted) setFailure({ kind: 'invalid-link', returnTo: failureReturnTo });
                     return;
                 }
                 const acquired = pending.accountContinuation
@@ -135,129 +176,129 @@ export default function MtlsCallbackScreen() {
                         canonicalServerUrl: serverUrl })
                     : null;
                 if (acquired) closeTransport = acquired.close;
-                if (!mounted || controller.signal.aborted) return;
+                if (!mounted) return;
                 const requestAtTarget = createServerFetchAtEndpoint({ endpointUrl: serverUrl, serverId,
                     ...acquired?.transport, runtimeOrigin: acquired?.transport.runtimeOrigin ?? undefined });
 
-                const timeoutMs = 15000;
-                const timer = setTimeout(() => controller.abort(), timeoutMs);
-                try {
-                    const res = await requestAtTarget(
-                        '/v1/auth/mtls/claim',
-                        {
-                            method: 'POST',
-                            headers: { 'content-type': 'application/json' },
-                            body: JSON.stringify({
-                                code,
-                                ...(pending.teamContinuation
-                                    ? { admissionReference: pending.teamContinuation.admissionReference }
-                                    : {}),
-                            }),
-                            signal: controller.signal,
-                        },
-                        { includeAuth: false },
+                const res = await requestAtTarget(
+                    '/v1/auth/mtls/claim',
+                    {
+                        method: 'POST',
+                        headers: { 'content-type': 'application/json' },
+                        body: JSON.stringify({
+                            code,
+                            ...(pending.teamContinuation
+                                ? { admissionReference: pending.teamContinuation.admissionReference }
+                                : {}),
+                        }),
+                        signal: controller.signal,
+                    },
+                    { includeAuth: false },
+                );
+                const { json, bodyFailure } = await res.json().then(
+                    json => ({ json, bodyFailure: null }),
+                    (error: unknown): { json: null; bodyFailure: ReturnType<typeof readHomeTransportFailure> } => ({
+                        json: null,
+                        bodyFailure: readHomeTransportFailure(error),
+                    }),
+                );
+                if (!await ownsContinuation()) return;
+                if (!res.ok || !json || typeof json.token !== 'string'
+                    || (pending.teamContinuation && json.teamId !== pending.teamContinuation.teamId)) {
+                    await TokenStorage.clearPendingExternalAuth(target);
+                    if (!mounted) return;
+                    let problem: CertificateProblem;
+                    if (bodyFailure) problem = { kind: 'unavailable', code: bodyFailure, serverId };
+                    else if (!res.ok) problem = readCertificateClaimFailure(res, json, serverId, serverUrl);
+                    else problem = { kind: typeof json?.token === 'string' ? 'invalid-link' : 'failed' };
+                    setFailure({ ...problem, returnTo: failureReturnTo });
+                    return;
+                }
+
+                let retainPostAuthInvitation = false;
+                if (json.teamInvitationContinuation !== undefined) {
+                    const parsed = TeamInvitationPostAuthContinuationV1Schema.safeParse(
+                        json.teamInvitationContinuation,
                     );
-                    const json = await res.json().catch(() => null);
-                    if (!await ownsContinuation()) return;
-                    if (!res.ok || !json || typeof json.token !== 'string'
-                        || (pending.teamContinuation && json.teamId !== pending.teamContinuation.teamId)) {
+                    if (!pending.teamContinuation
+                        || !parsed.success
+                        || parsed.data.teamId !== pending.teamContinuation.teamId) {
                         await TokenStorage.clearPendingExternalAuth(target);
-                        if (!mounted) return;
-                        const denial = createAuthenticationFailure(res.status, json);
-                        if (denial.code) {
-                            setFailure({ kind: 'refused', cause: denial, serverUrl, returnTo: failureReturnTo });
-                        } else {
-                            await Modal.alert(t('common.error'), authenticationErrorMessage(denial, serverUrl) ?? t('errors.operationFailed'));
-                            router.replace(admitInternalRouteHref(failureReturnTo));
-                        }
+                        if (mounted) setFailure({ kind: 'invalid-link', returnTo: failureReturnTo });
                         return;
                     }
-
-                    let retainPostAuthInvitation = false;
-                    if (json.teamInvitationContinuation !== undefined) {
-                        const parsed = TeamInvitationPostAuthContinuationV1Schema.safeParse(
-                            json.teamInvitationContinuation,
-                        );
-                        if (!pending.teamContinuation
-                            || !parsed.success
-                            || parsed.data.teamId !== pending.teamContinuation.teamId) {
-                            await TokenStorage.clearPendingExternalAuth(target);
-                            await Modal.alert(t('common.error'), t('errors.operationFailed'));
-                            router.replace(admitInternalRouteHref(failureReturnTo));
-                            return;
-                        }
-                        const updatedPending = await TokenStorage.recordTeamInvitationPostAuthContinuation(
-                            continuationPending,
-                            parsed.data,
-                            target,
-                        );
-                        if (!updatedPending) {
-                            await TokenStorage.clearPendingExternalAuth(target);
-                            await Modal.alert(t('common.error'), t('errors.operationFailed'));
-                            router.replace(admitInternalRouteHref(failureReturnTo));
-                            return;
-                        }
-                        continuationPending = updatedPending;
-                        retainPostAuthInvitation = true;
+                    const updatedPending = await TokenStorage.recordTeamInvitationPostAuthContinuation(
+                        continuationPending,
+                        parsed.data,
+                        target,
+                    );
+                    if (!mounted) return;
+                    if (!updatedPending) {
+                        await TokenStorage.clearPendingExternalAuth(target);
+                        if (mounted) setFailure({ kind: 'failed', returnTo: failureReturnTo });
+                        return;
                     }
-                    if (!await ownsContinuation()) return;
-
-                    const token = String(json.token);
-                    const finishCredentialCustody = async () => {
-                        if (!await ownsContinuation()) return;
-                        if (!retainPostAuthInvitation) {
-                            await TokenStorage.clearPendingExternalAuth(target);
-                        }
-                        if (!mounted) return;
-                        if (pending.accountContinuation) {
-                            const destination = createAccountServiceReturn(pending.accountContinuation);
-                            if (!destination) throw new Error('Invalid Home authentication return');
-                            if (!await TokenStorage.recordAccountDirectoryOAuthReturn({
-                                ...pending.accountContinuation,
-                                authenticatedHome: {
-                                    homeServerIdentityId: pending.accountContinuation.homeServerIdentityId,
-                                    credentials: { token },
-                                },
-                            }, { expectedCredentialTokenDigest: pending.accountContinuation.credentialTokenDigest })) {
-                                throw new Error('Account Service credential custody changed');
-                            }
-                            resolvePostAuthLanding({ replace: replaceAdmitted, continuation: admitInternalRouteHref(destination) });
-                            return;
-                        }
-                        const arrive = () => {
-                            if (!mounted) return;
-                            resolvePostAuthLanding({
-                                replace: replaceAdmitted,
-                                revealHome: router.replace,
-                                teamContinuation: pending.teamContinuation ? teamSignInReturnPath({
-                                    teamId: pending.teamContinuation.destination.teamId,
-                                    carrier: pending.teamContinuation.homeServerIdentityId,
-                                    postAuthInvitation: retainPostAuthInvitation,
-                                }) : undefined,
-                                returnTo: pending.returnTo,
-                            });
-                        };
-                        if (pending.teamContinuation) {
-                            arrive();
-                            return;
-                        }
-                        await continueToHome(serverId, arrive);
-                    };
-                    await presentFirstKeyCredentialLifecycle({
-                        run: async () =>
-                            await loginWithCredentials({ token }, { target, signInMethodId: 'mtls' }),
-                        onCompleted: finishCredentialCustody,
-                        onFinishCompleted: finishCredentialCustody,
-                    });
-                } finally {
-                    clearTimeout(timer);
+                    continuationPending = updatedPending;
+                    retainPostAuthInvitation = true;
                 }
+
+                const token = String(json.token);
+                const finishCredentialCustody = async () => {
+                    if (!await ownsContinuation()) return;
+                    if (!retainPostAuthInvitation) {
+                        await TokenStorage.clearPendingExternalAuth(target);
+                    }
+                    if (!mounted) return;
+                    if (pending.accountContinuation) {
+                        const destination = createAccountServiceReturn(pending.accountContinuation);
+                        if (!destination) throw new Error('Invalid Home authentication return');
+                        if (!await TokenStorage.recordAccountDirectoryOAuthReturn({
+                            ...pending.accountContinuation,
+                            authenticatedHome: {
+                                homeServerIdentityId: pending.accountContinuation.homeServerIdentityId,
+                                credentials: { token },
+                            },
+                        }, { expectedCredentialTokenDigest: pending.accountContinuation.credentialTokenDigest })) {
+                            throw new Error('Account Service credential custody changed');
+                        }
+                        resolvePostAuthLanding({ replace: replaceAdmitted, continuation: admitInternalRouteHref(destination) });
+                        return;
+                    }
+                    const arrive = () => {
+                        if (!mounted) return;
+                        resolvePostAuthLanding({
+                            replace: replaceAdmitted,
+                            revealHome: router.replace,
+                            teamContinuation: pending.teamContinuation ? teamSignInReturnPath({
+                                teamId: pending.teamContinuation.destination.teamId,
+                                carrier: pending.teamContinuation.homeServerIdentityId,
+                                postAuthInvitation: retainPostAuthInvitation,
+                            }) : undefined,
+                            returnTo: pending.returnTo,
+                        });
+                    };
+                    if (pending.teamContinuation) {
+                        arrive();
+                        return;
+                    }
+                    await continueToHome(serverId, arrive);
+                };
+                await presentFirstKeyCredentialLifecycle({
+                    run: async () =>
+                        await loginWithCredentials({ token }, { target, signInMethodId: 'mtls' }),
+                    onCompleted: finishCredentialCustody,
+                    onFinishCompleted: finishCredentialCustody,
+                });
             } catch (error) {
                 if (!mounted) return;
-                const code = readHomeTransportFailure(error);
-                setFailure(code
-                    ? { kind: 'unavailable', code, returnTo: failureReturnTo }
-                    : { kind: 'failed', returnTo: failureReturnTo });
+                const enrollmentFailure = readHomeEnrollmentTransportFailure(error);
+                const destination = { returnTo: failureReturnTo, serverId: attemptedServerId };
+                if (enrollmentFailure === 'iroh_transport_failed_closed' || enrollmentFailure === 'no_approved_application_origin') {
+                    setFailure({ ...destination, kind: 'unverified-home', code: enrollmentFailure });
+                } else {
+                    const code = enrollmentFailure ?? readHomeTransportFailure(error);
+                    setFailure(code ? { ...destination, kind: 'unavailable', code } : { ...destination, kind: 'failed' });
+                }
             } finally {
                 fireAndForget(closeTransport(), { tag: 'mtls.closeTransport' });
             }
@@ -268,40 +309,35 @@ export default function MtlsCallbackScreen() {
         };
     }, [continueToHome, loginWithCredentials, params.admissionReference, params.code, params.error, replaceAdmitted]);
 
+    // The connect family with a certificate key at the end of the line: one quiet line while the Home checks it, and a
+    // refusal or an unreachable Home as the family's problem, its typed cause said as the Home said it.
     if (failure) {
         const leave = () => router.replace(admitInternalRouteHref(failure.returnTo));
+        const { title, subtitle } = certificateProblemCopy(failure);
+        const goHome = { testID: 'mtls-callback-go-home', label: t('terminal.goToHome'), onPress: () => router.replace('/') };
+        // Try again goes back to the sign-in this return came from. With none to go back to, Home is the one way on.
+        const canRetry = failure.returnTo !== '/';
         return (
-            <AuthRouteStepFrame testID="mtls-callback-outcome" bodyOwnsHeading title={t('welcome.signInWithCertificate')} onBack={leave}>
-                <SurfaceStateCard
-                    testID="mtls-callback-problem"
-                    kind={failure.kind === 'unavailable' ? 'unavailable' : 'error'}
-                    layout="inline"
-                    title={t(failure.kind === 'unavailable'
-                        ? 'welcome.serverUnavailableTitle'
-                        : failure.kind === 'refused' ? 'welcome.certificateRejectedTitle' : 'common.error')}
-                    reason={failure.kind === 'refused'
-                        ? authenticationErrorMessage(failure.cause, failure.serverUrl) ?? t('welcome.certificateRejectedBody')
-                        : failure.kind === 'failed' ? t('errors.operationFailed') : undefined}
-                    diagnosticCode={failure.kind === 'refused' ? failure.cause.code : failure.kind === 'unavailable' ? failure.code : undefined}
-                    accessibilitySemantics="status"
-                />
-            </AuthRouteStepFrame>
+            <ConnectFamilyFrame
+                testID="mtls-callback-problem"
+                end="key"
+                phase="problem"
+                problem
+                title={title}
+                subtitle={subtitle}
+                primary={canRetry
+                    ? { testID: 'mtls-callback-retry', label: t('surfaceState.tryAgain'), onPress: leave, iconName: null }
+                    : { ...goHome, iconName: null }}
+                secondary={canRetry ? goHome : undefined}
+            />
         );
     }
 
     if (homeDestination.kind === 'blocked') return (
-        <AuthRouteStepFrame
-            testID="mtls-callback-home"
-            title={t('welcome.signInWithCertificate')}
-            mark={<StepMark iconName="shield-check" />}
-        >
+        <ConnectFamilyFrame testID="mtls-callback-home" end="key" phase="problem" title={t('welcome.signInWithCertificate')}>
             <ExactHomeDestinationNotice state={homeDestination} testID="mtls-callback-destination" />
-        </AuthRouteStepFrame>
+        </ConnectFamilyFrame>
     );
 
-    return (
-        <AuthRouteStepFrame testID="mtls-callback-pending" bodyOwnsHeading title={t('welcome.signInWithCertificate')}>
-            <SurfaceStateCard kind="loading" layout="inline" title={t('welcome.signInWithCertificate')} accessibilitySemantics="status" />
-        </AuthRouteStepFrame>
-    );
+    return <ConnectFamilyFrame testID="mtls-callback-pending" end="key" phase="checking" title={t('welcome.signingInWithCertificate')} />;
 }

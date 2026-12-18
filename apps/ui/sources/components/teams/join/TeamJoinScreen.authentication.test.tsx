@@ -163,7 +163,10 @@ it.each(['none', 'retry', 'new_invitation'] as const)('reaches the admitted prof
         expect(home.requestsFor('/v1/team-invitations/accept')).toEqual([
             expect.objectContaining({ serverId, token: credentials.token }),
         ]);
-        expect(home.requestsFor('/v1/account/profile')).toEqual(expect.arrayContaining([
+        const profileReads = home.requests.filter(request =>
+            request.method === 'GET' && new URL(request.path, request.serverUrl).pathname === '/v1/account/profile',
+        );
+        expect(profileReads).toEqual(expect.arrayContaining([
             expect.objectContaining({ serverId, token: credentials.token }),
         ]));
     } finally {
@@ -304,7 +307,7 @@ it.each([
     const origin = `https://${method.replaceAll('_', '-')}-join.test`;
     const mode = method === 'key_challenge' ? 'keyed' : 'keyless';
     const serverId = await home.addHome({ name: 'Acme', serverUrl: origin,
-        serverIdentityId: identity, accountId: null, teamsEnabled: true });
+        serverIdentityId: identity, accountId: null, accountEncryptionMode: 'plain', teamsEnabled: true });
     await setServerProfileIdentityForUrl(origin, identity);
     await setActiveServerId(identity, { scope: 'device' });
     const initialCredentials = offHome ? { token: createAccountTokenForTests('other-account', { currentAccount: true }) } : null;
@@ -400,12 +403,18 @@ it.each([
     await waitForHomeGovernance(() => expect(screen.findByTestId('team-auth-entry-admission-complete-action'), screen.getTextContent()).not.toBeNull());
     if (offHome) {
         expect(screen.findByTestId('team-auth-entry-admission-complete-name-field'), screen.getTextContent()).not.toBeNull();
-        expect(home.requestsFor('/v1/account/profile')).toEqual(expect.arrayContaining([
+        const profileReads = home.requests.filter(request =>
+            request.method === 'GET' && new URL(request.path, request.serverUrl).pathname === '/v1/account/profile',
+        );
+        expect(profileReads).toEqual(expect.arrayContaining([
             expect.objectContaining({ serverId, token: credentials.token }),
         ]));
         expect(home.requestsFor('/v1/team-invitations/accept')).toHaveLength(0);
     }
-    expect(await TokenStorage.getCredentialsForServerUrl(origin, { serverId: identity })).toEqual(credentials);
+    const storedCredentials = await TokenStorage.getCredentialsForServerUrl(origin, { serverId: identity });
+    expect(storedCredentials).toEqual(method === 'key_challenge'
+        ? { ...credentials, secret: expect.any(String), custody: 'historical' }
+        : credentials);
     expect(home.requestsFor(authPath).map(request => request.input)).toEqual([
         expect.objectContaining({ admission: { kind: 'team_invitation', token } }),
     ]);

@@ -2,12 +2,16 @@ import {
     AccountCompletionError,
     DirectHomeQrCompletionError,
     InvalidAccountCompletionTargetError,
+    PresentUserApprovalRequiredError,
     type DirectHomeQrCompletionAdapters,
 } from '@happier-dev/cli-common/homeEnrollment';
 
+import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
+
 import { completeTrustedHomeQrPairingRequest, InvalidTrustedHomeQrRequestError } from '@/auth/pairing/completeTrustedHomeQrPairingRequest';
 import { pairingConsume, pairingStatus, type PairingCallTarget, type PairingStatus } from '@/sync/api/account/apiPairingAuth';
-import { isRuntimeActive } from '@/utils/runtime/isRuntimeActive';
+import { runVisibleQrPoll, waitForQrPollOrVisibilityChange } from '@/auth/flows/qrWait';
+import { isRuntimeActive, waitForRuntimeActive } from '@/utils/runtime/isRuntimeActive';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 
 async function withPairingRequestDeadline<T>(signal: AbortSignal, timeoutMs: number, run: (signal: AbortSignal) => Promise<T>): Promise<T> {
@@ -19,16 +23,6 @@ async function withPairingRequestDeadline<T>(signal: AbortSignal, timeoutMs: num
         clearTimeout(timer);
         cancellation.dispose();
     }
-}
-
-function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
-    if (signal.aborted) return Promise.reject(Object.assign(new Error('cancelled'), { name: 'AbortError' }));
-    return new Promise((resolve, reject) => {
-        const timer = setTimeout(done, ms);
-        function done() { signal.removeEventListener('abort', abort); resolve(); }
-        function abort() { clearTimeout(timer); signal.removeEventListener('abort', abort); reject(Object.assign(new Error('cancelled'), { name: 'AbortError' })); }
-        signal.addEventListener('abort', abort, { once: true });
-    });
 }
 
 /**
@@ -48,11 +42,13 @@ export function createTrustedHomeQrCompletionAdapters(params: Readonly<{
     const { target } = params;
     return {
         now: Date.now,
+        waitForPollVisibility: signal => isRuntimeActive() ? undefined : waitForRuntimeActive(signal),
         poll: async ({ pairId, signal, timeoutMs }) => {
-            if (!isRuntimeActive()) return { ok: false, reason: 'transient', status: 0 };
-            const result = await withPairingRequestDeadline(signal, timeoutMs,
-                requestSignal => pairingStatus({ pairId }, target, { signal: requestSignal }));
+            const result = await runVisibleQrPoll(
+                requestSignal => pairingStatus({ pairId }, target, { signal: requestSignal }), Date.now() + timeoutMs, signal);
+            if (!result) return null;
             if (result.ok) { params.onStatus?.(result.data); return { ok: true, status: result.data }; }
+            if (result.reason === 'present_user_required') throw new PresentUserApprovalRequiredError();
             if (result.reason === 'not_found') return { ok: false, reason: 'not_found', status: result.status };
             if (result.reason === 'http_error' && (result.status === 0 || result.status === 408 || result.status === 429 || result.status >= 500)) return { ok: false, reason: 'transient', status: result.status };
             return { ok: false, reason: 'invalid', status: result.status };
@@ -74,6 +70,10 @@ export function createTrustedHomeQrCompletionAdapters(params: Readonly<{
                     signal,
                 });
             } catch (error) {
+                if (error instanceof PresentUserApprovalRequiredError) throw error;
+                if (error instanceof PairingContentRelinkRequiredError) {
+                    throw new DirectHomeQrCompletionError('invalid', { cause: error });
+                }
                 if (error instanceof InvalidTrustedHomeQrRequestError || error instanceof InvalidAccountCompletionTargetError) {
                     throw new DirectHomeQrCompletionError('invalid');
                 }
@@ -84,7 +84,9 @@ export function createTrustedHomeQrCompletionAdapters(params: Readonly<{
                 throw new DirectHomeQrCompletionError('failed');
             }
         },
-        sleep: abortableSleep,
+        sleep: async (ms, signal) => {
+            if (!await waitForQrPollOrVisibilityChange(true, ms, signal)) throw signal.reason;
+        },
         close: target.close,
     };
 }

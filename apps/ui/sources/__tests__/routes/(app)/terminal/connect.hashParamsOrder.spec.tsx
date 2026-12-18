@@ -58,10 +58,10 @@ describe('TerminalConnectScreen hash parsing', () => {
 
         const textContent = screen.getTextContent();
         expect(textContent).toContain('terminal.invalidConnectionLink');
-        expect(textContent.split('terminal.invalidConnectionLinkDescription')).toHaveLength(2);
+        expect(textContent.split('terminal.incompleteLinkBody')).toHaveLength(2);
     });
 
-    it('restores key from pending terminal connect when hash is empty (dev strict-mode remount safety)', async () => {
+    it('does not consent to an incomplete retained request', async () => {
         const { upsertAndActivateServer } = await import('@/sync/domains/server/serverRuntime');
         await upsertAndActivateServer({ serverUrl: 'https://example.test', source: 'manual' });
         const { setPendingTerminalConnect } = await import('@/sync/domains/pending/pendingTerminalConnect');
@@ -86,10 +86,10 @@ describe('TerminalConnectScreen hash parsing', () => {
         const screen = await renderTerminalRoute(Screen);
         await act(async () => {});
 
-        expect(screen.findByTestId('terminal-connect-approve')).toBeTruthy();
+        expect(screen.findByTestId('terminal-connect-approve')).toBeNull();
     });
 
-    it('parses key from the query string when hash is empty', async () => {
+    it('does not consent to an incomplete query-string request', async () => {
         globalWindow.window = {
             location: {
                 hash: '',
@@ -105,13 +105,14 @@ describe('TerminalConnectScreen hash parsing', () => {
         const screen = await renderTerminalRoute(Screen);
         await act(async () => {});
 
-        expect(screen.findByTestId('terminal-connect-approve')).toBeTruthy();
+        expect(screen.findByTestId('terminal-connect-approve')).toBeNull();
     });
 
     it('parses key from bootstrapped sessionStorage when the hash was stripped before router init', async () => {
 
         const storage = new Map<string, string>();
-        storage.set(TERMINAL_CONNECT_WEB_BOOTSTRAP_STORAGE_KEY, '#server=https%3A%2F%2Fexample.test&key=abcdefghijklmnop');
+        storage.set(TERMINAL_CONNECT_WEB_BOOTSTRAP_STORAGE_KEY, '#server=https%3A%2F%2Fexample.test&key=abcdefghijklmnop'
+            + '&pairingSecret=AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE&createdAt=1000&expiresAt=61000');
 
         globalWindow.window = {
             location: {
@@ -133,9 +134,8 @@ describe('TerminalConnectScreen hash parsing', () => {
         const screen = await renderTerminalRoute(Screen);
         await act(async () => {});
 
-        expect(screen.findByTestId('terminal-connect-approve')).toBeTruthy();
+        expect(screen.findByTestId('terminal-connect-approve')).toBeNull();
         expect(storage.has(TERMINAL_CONNECT_WEB_BOOTSTRAP_STORAGE_KEY)).toBe(false);
-        // Anonymous legacy links cannot prove resumable Home identity for scrubbing.
-        expect(globalWindow.window?.history.replaceState).not.toHaveBeenCalled();
+        expect(screen.getTextContent()).toContain('terminal.olderLinkTitle');
     });
 });

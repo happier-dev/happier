@@ -7,9 +7,11 @@ import { listServerProfiles, resolveServerProfileScopeIdForIdentifier } from '@/
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import type { MachinePresence } from '@/sync/store/domains/machines';
 import { isMachineOnline } from '@/utils/sessions/machineUtils';
-import { readMachineActivity } from '@/sync/domains/machines/machineActivity';
+import { isMachineActivityPlaceholder, readMachineActivity, readMachinePresenceAnswer, subscribeMachineActivity } from '@/sync/domains/machines/machineActivity';
 import { useMachinePresenceSnapshot } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { useHasMachineForGettingStartedGuidance } from '@/components/sessions/guidance/useHasMachineForGettingStartedGuidance';
+import { useServerScopedMachineRecordSelection } from '@/sync/store/hooks';
+import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 
 /**
  * The computers already on the list when a wait began. It is the only arrival boundary: a
@@ -26,6 +28,7 @@ export type AwaitedMachineArrivalBaseline = Readonly<{
 export type AwaitedMachineArrivalInput = Readonly<{
     serverUrl?: string | null;
     serverId?: string | null;
+    machineId?: string;
     enabled?: boolean;
     baseline?: AwaitedMachineArrivalBaseline | null;
     onBaselineCaptured?: (baseline: AwaitedMachineArrivalBaseline) => void;
@@ -121,10 +124,27 @@ function resolveArrival(
 const EMPTY_PRESENCE_SCOPE = Object.freeze({ machinePresenceByServerId: Object.freeze([]) });
 
 export function useAwaitedMachineArrival(input: AwaitedMachineArrivalInput = {}): AwaitedMachineArrivalSnapshot {
-    const enabled = input.enabled !== false;
+    const machineId = input.machineId;
+    const enabled = input.enabled !== false && !machineId;
     const serverUrl = normalizeServerScope(input.serverUrl);
     const explicitId = normalizeServerScope(input.serverId);
     const serverId = React.useMemo(() => explicitId || resolveServerProfileIdForUrl(serverUrl), [explicitId, serverUrl]);
+    const exactTargets = React.useMemo(() => input.enabled !== false && serverId && machineId
+        ? [{ serverId, machineId }] : [], [input.enabled, machineId, serverId]);
+    const exactMachine = useServerScopedMachineRecordSelection(exactTargets, state => {
+        const target = exactTargets[0];
+        const record = target ? resolveServerScopedMachine(state, target.serverId, target.machineId) : null;
+        // A pushed activity hint can precede the record and its Home-owned presence protocol.
+        return record && !isMachineActivityPlaceholder(record) ? record : null;
+    });
+    const subscribeExactPresence = React.useCallback((listener: () => void) =>
+        exactMachine ? subscribeMachineActivity(exactMachine, listener) : () => {}, [exactMachine]);
+    const readExactArrival = React.useCallback(() => {
+        if (!exactMachine || exactMachine.revokedAt || !readMachinePresenceAnswer(exactMachine)) return null;
+        // Registration stamps a recent activeAt even before the daemon connects.
+        return readMachineActivity(exactMachine).active ? exactMachine : null;
+    }, [exactMachine]);
+    const exactArrival = React.useSyncExternalStore(subscribeExactPresence, readExactArrival, readExactArrival);
     const readsActiveServer = enabled && serverId === null && !serverUrl;
     const allMachines = useActiveMachineFacts(readsActiveServer);
     const machineListByServerId = useMachineListByServerId(true, 'facts', enabled && serverId !== null);
@@ -170,9 +190,9 @@ export function useAwaitedMachineArrival(input: AwaitedMachineArrivalInput = {})
     const readMachines = React.useCallback(() => snapshot ? machines : EMPTY_MACHINES, [machines, snapshot]);
     const readArrival = React.useCallback(() => snapshot ? resolveArrival(machines, snapshot, presenceById) : null,
         [machines, snapshot, presenceById]);
-    const targets = React.useMemo(() => snapshot && (serverId || !serverUrl) ? [{ serverId }] : [],
-        [snapshot, serverId, serverUrl]);
-    const arrived = useMachinePresenceSnapshot(readMachines, readArrival, targets);
+    const targets = React.useMemo(() => snapshot && (serverId || !serverUrl) ? [{ serverId }] : [], [snapshot, serverId, serverUrl]);
+    const unnamedArrival = useMachinePresenceSnapshot(readMachines, readArrival, targets);
+    const arrived = machineId ? exactArrival : unnamedArrival;
     // Equal answers keep one identity so a change in an unrelated Home's list does not
     // re-render the wait's consumers.
     return React.useMemo<AwaitedMachineArrivalSnapshot>(

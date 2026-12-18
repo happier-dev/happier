@@ -1,5 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createWriteStream } from 'node:fs';
+import { Transform, type Readable, type Writable } from 'node:stream';
+import { StringDecoder } from 'node:string_decoder';
 
 import { resolveNpmCommandInvocation, resolvePnpmCommandInvocation, type CommandInvocation } from './commands';
 import { collectDescendantPids, terminateProcessTreeByPid } from './processTree';
@@ -312,6 +314,33 @@ export async function runLoggedCommand(params: RunLoggedCommandParams): Promise<
   await runLoggedCommandWithOutcome(params);
 }
 
+function pipeLoggedOutput(
+  source: Readable | null,
+  destination: Writable,
+  mapLine?: (line: string) => string,
+): void {
+  if (!mapLine) {
+    source?.pipe(destination);
+    return;
+  }
+  const decoder = new StringDecoder('utf8');
+  let pending = '';
+  const mapped = new Transform({
+    transform(chunk: Buffer, _encoding, done) {
+      const lines = (pending + decoder.write(chunk)).split('\n');
+      pending = lines.pop() ?? '';
+      for (const line of lines) this.push(mapLine(line) + '\n');
+      done();
+    },
+    flush(done) {
+      const line = pending + decoder.end();
+      if (line) this.push(mapLine(line));
+      done();
+    },
+  });
+  source?.pipe(mapped).pipe(destination);
+}
+
 export function spawnLoggedProcess(params: {
   command: string;
   args: string[];
@@ -319,6 +348,7 @@ export function spawnLoggedProcess(params: {
   env?: NodeJS.ProcessEnv;
   stdoutPath: string;
   stderrPath: string;
+  mapOutputLine?: (line: string, channel: 'stdout' | 'stderr') => string;
   cleanupDescendantsOnExit?: boolean;
   cleanup?: () => void | Promise<void>;
   onDescendantObserved?: (pid: number) => void;
@@ -396,8 +426,9 @@ export function spawnLoggedProcess(params: {
     pollDescendants();
   }
 
-  child.stdout?.pipe(stdout);
-  child.stderr?.pipe(stderr);
+  const mapOutputLine = params.mapOutputLine;
+  pipeLoggedOutput(child.stdout, stdout, mapOutputLine && ((line) => mapOutputLine(line, 'stdout')));
+  pipeLoggedOutput(child.stderr, stderr, mapOutputLine && ((line) => mapOutputLine(line, 'stderr')));
 
   const stopDescendantPolling = () => {
     descendantPollerActive = false;

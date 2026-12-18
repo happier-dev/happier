@@ -49,6 +49,14 @@ it.each(['page', 'modal'] as const)('shows both phone steps and keeps Copy and C
         expect(code?.props.accessibilityRole).not.toBe('image');
         expect(screen.findByTestId('phone-copy-link')?.props.disabled).toBe(true);
         expect(screen.findByTestId('phone-cancel')?.props.disabled).toBe(true);
+        const scan = screen.findByTestId('phone-scan-step');
+        expect(scan).not.toBeNull();
+        for (const testID of ['phone-copy-link', 'phone-cancel']) {
+            expect(scan?.findAll(node => node.props.testID === testID).length, testID).toBeGreaterThan(0);
+        }
+        const codeCard = screen.findByTestId('phone-code-card');
+        expect(codeCard?.findAll(node => node.props.testID === 'phone-status').length).toBeGreaterThan(0);
+        expect(codeCard?.findAll(node => node.props.testID === 'phone-copy-link')).toHaveLength(0);
     } finally {
         await screen.unmount();
     }

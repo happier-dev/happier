@@ -3,6 +3,7 @@ import { interpolatePlanetPose, type GlyphPlanetGeometry } from '@happier-dev/br
 
 import { easeInOutCubic } from '@/components/ui/motion/stepMotion/stepMotionChoreography';
 import { readReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
 /**
  * The one owner of "Home is ready", and of the way there from Welcome.
@@ -68,12 +69,40 @@ export type HomeArrival =
     }>;
 
 const NONE: HomeArrival = { phase: 'none' };
+type HomeArrivalMove = Extract<HomeArrival, { phase: 'moving' }>;
 const listeners = new Set<() => void>();
 let arrival: HomeArrival = NONE;
 let stepMotionPending = false;
 let presentedHomes = 0;
 let readWelcomePlanet: (() => GlyphPlanetGeometry | null) | null = null;
+let startWelcomeWordsFade: (() => Animation | undefined) | null = null;
+let preparedMove: { move: HomeArrivalMove; words: Animation; frame: number } | null = null;
 let welcomeInFront = false;
+
+export type HomeMachineArrival = Readonly<{ machineId: string; scope: ServerAccountScopeLifetime }>;
+let machineArrival: HomeMachineArrival | null = null;
+let machineArrivalRetirement: ReturnType<ServerAccountScopeLifetime['onRetire']> | undefined;
+
+export function settleHomeMachineArrival(expected: HomeMachineArrival): void {
+    if (machineArrival !== expected) return;
+    machineArrival = null;
+    machineArrivalRetirement?.dispose();
+    machineArrivalRetirement = undefined;
+    publish();
+}
+
+export function beginHomeMachineArrival(next: HomeMachineArrival): void {
+    machineArrivalRetirement?.dispose();
+    machineArrival = next;
+    machineArrivalRetirement = next.scope.onRetire(() => settleHomeMachineArrival(next));
+    publish();
+}
+
+const readHomeMachineArrival = () => machineArrival;
+
+export function useHomeMachineArrival(): HomeMachineArrival | null {
+    return React.useSyncExternalStore(subscribeHomeArrival, readHomeMachineArrival, readHomeMachineArrival);
+}
 
 function publish(): void {
     for (const listener of listeners) listener();
@@ -81,6 +110,11 @@ function publish(): void {
 
 function setArrival(next: HomeArrival): void {
     if (arrival === next) return;
+    if (next.phase !== 'moving' && preparedMove) {
+        cancelAnimationFrame(preparedMove.frame);
+        preparedMove.words.cancel();
+        preparedMove = null;
+    }
     arrival = next;
     publish();
 }
@@ -138,19 +172,31 @@ const glideTo = (from: GlyphPlanetGeometry, to: HomePlanetPlace): HomeArrivalPla
 
 /** Home measured its hero again: the move under way ends there, for both canvases at once. */
 export function retargetHomeArrival(to: HomePlanetPlace | null): void {
-    if (arrival.phase !== 'moving' || !arrival.planet || !to) return;
-    const next = glideTo(arrival.planet.from, to);
-    const { x, y, to: last } = arrival.planet;
+    const moving = arrival.phase === 'moving' ? arrival : preparedMove?.move;
+    if (!moving?.planet || !to) return;
+    const next = glideTo(moving.planet.from, to);
+    const { x, y, to: last } = moving.planet;
     if (next.x === x && next.y === y && next.to.cx === last.cx && next.to.cy === last.cy && next.to.R === last.R) return;
-    setArrival({ ...arrival, planet: next });
+    const retargeted = { ...moving, planet: next };
+    if (arrival.phase === 'moving') setArrival(retargeted);
+    else if (preparedMove) preparedMove.move = retargeted;
 }
 
 /** Starts the move. A destination that is not Home (or shows no planet) is dissolved into, without a glide. */
 export function moveHomeArrival(to: HomePlanetPlace | null): void {
-    if (arrival.phase !== 'waiting' && arrival.phase !== 'failed') return;
+    if (preparedMove || (arrival.phase !== 'waiting' && arrival.phase !== 'failed')) return;
     const reduced = readReducedMotionPreference();
     const from = to && !reduced ? readWelcomePlanet?.() ?? null : null;
-    const poised: HomeArrival = { phase: 'moving', epoch: null, reduced, planet: from && to ? glideTo(from, to) : null };
+    const poised: HomeArrivalMove = { phase: 'moving', epoch: null, reduced, planet: from && to ? glideTo(from, to) : null };
+    const words = reduced ? undefined : startWelcomeWordsFade?.();
+    if (words) {
+        // Give WebKit a paint to commit the opacity animation before revealing Home and focusing its composer.
+        const pending = { move: poised, words, frame: requestAnimationFrame(() => {
+            pending.frame = requestAnimationFrame(() => setArrival({ ...pending.move, epoch: performance.now() }));
+        }) };
+        preparedMove = pending;
+        return;
+    }
     setArrival(poised);
     // Words, page and planet start together, on the frame after this commit, however long that took.
     requestAnimationFrame(() => {
@@ -178,6 +224,12 @@ export function whenHomeArrivalEnds(): Promise<void> {
 export function registerWelcomePlanet(read: () => GlyphPlanetGeometry | null): () => void {
     readWelcomePlanet = read;
     return () => { if (readWelcomePlanet === read) readWelcomePlanet = null; };
+}
+
+/** The retained Welcome panel starts its web words fade before Home's move is published. */
+export function registerWelcomeWordsFade(start: () => Animation | undefined): () => void {
+    startWelcomeWordsFade = start;
+    return () => { if (startWelcomeWordsFade === start) startWelcomeWordsFade = null; };
 }
 
 /** A separate sign-in route still hands over through the step stage (`revealFirstArrivalHome`). */

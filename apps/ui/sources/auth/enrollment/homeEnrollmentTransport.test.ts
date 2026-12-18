@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { resolveHomeEnrollmentTransport } from './homeEnrollmentTransport';
+import { buildEstablishedHomeTransportDescriptor, resolveHomeEnrollmentTransport } from './homeEnrollmentTransport';
 
 import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import { Platform } from 'react-native';
@@ -21,6 +21,20 @@ vi.mock('react-native', async () => {
 });
 
 describe('resolveHomeEnrollmentTransport', () => {
+    it('admits an established URL-only loopback Home before anonymous terminal status', async () => {
+        Platform.OS = 'web';
+        vi.stubGlobal('location', new URL('http://127.0.0.1:45437/terminal/connect'));
+        const descriptor = buildEstablishedHomeTransportDescriptor({
+            canonicalServerUrl: 'http://127.0.0.1:41757', homeServerIdentityId: 'srv_home_b',
+        });
+        expect(descriptor).not.toBeNull();
+        const result = await resolveHomeEnrollmentTransport(descriptor!);
+        expect(result).toMatchObject({ ok: true });
+        if (!result.ok) return;
+        await result.transport.createRequest({ credentials: null })('/v1/auth/request/status?publicKey=test', {}, { includeAuth: false });
+        expect(network).toHaveBeenCalledWith('http://127.0.0.1:41757/v1/auth/request/status?publicKey=test', expect.anything());
+        await result.transport.close();
+    });
     beforeEach(() => {
         Platform.OS = 'ios';
         ensureHomeTunnel.mockReset();

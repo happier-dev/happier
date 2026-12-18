@@ -8,7 +8,10 @@ const LOCALE_DATE_TIME_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({
     second: '2-digit',
 });
 import { PAIRING_CONTENT_RELINK_REQUIRED, type PairingProvisioningFailure } from '@happier-dev/protocol/crypto/pairingProvisioning';
+import type { PresentUserApprovalRequiredError } from '@happier-dev/cli-common/homeEnrollment';
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
+
+import type { ReversePairingHomeFailure } from './resolveReversePairingHome';
 
 export type HomeEnrollmentPresentationPhase =
     | 'generating'
@@ -22,11 +25,13 @@ export type HomeEnrollmentPresentationPhase =
     | 'code_generation_failed'
     | 'update_required'
     | 'succeeded'
-    | 'partial_commit';
+    | 'partial_commit'
+    | 'no_target';
 
 export type HomeEnrollmentPresentationModel = Readonly<{
     phase: HomeEnrollmentPresentationPhase;
     primaryTranslationKey:
+        | 'approvals.decisionAuthorityError'
         | 'common.loading'
         | 'common.success'
         | 'connect.addPhoneQrInstructions'
@@ -45,6 +50,8 @@ export type HomeEnrollmentPresentationModel = Readonly<{
         | 'connect.requesterDeviceRequestInvalidBody'
         | 'connect.requesterDeviceRetryBody'
         | 'connect.requesterDeviceWrongHomeBody'
+        | 'connect.requesterHomeRequired'
+        | 'connect.restoreWithSecretKeyInstead'
         | 'connect.scanComputerQrInstructions'
         | 'connect.scanComputerQrUnavailableBody'
         | 'connect.securingCredentials'
@@ -52,8 +59,10 @@ export type HomeEnrollmentPresentationModel = Readonly<{
         | 'connect.unsupportedEnrollmentResponseBody'
         | 'connect.updateRequiredBody'
         | 'connect.wrongHomeBody'
+        | 'errors.homeAddressMismatchTitle'
         | 'errors.operationFailed'
-        | 'terminal.invalidConnectionLinkDescription';
+        | 'terminal.invalidConnectionLinkDescription'
+        | 'welcome.serverUnavailableTitle';
     contextualFacts: 'none' | 'target' | 'target_and_expiry' | 'target_and_requester';
     /**
      * The one way forward this state offers. `retry` returns the scanner to the same code;
@@ -68,9 +77,14 @@ export type HomeEnrollmentScannerResult =
     | 'succeeded'
     | 'partial_commit'
     | 'retryable_error'
+    /** The Home this device approves for did not answer: no transport, or its features could not be read. */
+    | 'home_unreachable'
     | 'expired'
     | 'invalid_request'
     | 'already_requested'
+    | 'invalid_proposed_expiry'
+    | 'pair_id_conflict'
+    | PresentUserApprovalRequiredError['code']
     | 'rejected'
     | 'wrong_target'
     | 'malformed_response'
@@ -86,11 +100,12 @@ type HomeEnrollmentPresentationSource =
     }>
     | Readonly<{
         kind: 'requester_display';
-        phase: 'generating' | 'ready' | 'adding' | 'retryable_error' | 'expired' | 'invalid' | 'rejected' | 'pairing_disabled' | 'code_generation_failed' | 'update_required' | 'succeeded';
+        phase: 'generating' | 'ready' | 'adding' | 'retryable_error' | 'expired' | 'invalid' | 'no_target' | 'rejected' | 'pairing_disabled' | 'code_generation_failed' | 'update_required' | 'succeeded';
         partialCommit?: boolean;
         failure?: Exclude<PairingProvisioningFailure, 'expired'> | typeof PAIRING_CONTENT_RELINK_REQUIRED;
         canRetryRetainedHome?: boolean;
     }>
+    | Readonly<{ kind: 'requester_display'; phase: 'target_failure'; reason: ReversePairingHomeFailure }>
     | Readonly<{
         kind: 'scanner';
         phase: 'idle' | 'requesting' | 'securing';
@@ -102,6 +117,15 @@ type HomeEnrollmentPresentationSource =
         canRetryRetainedHome?: boolean;
         result?: HomeEnrollmentScannerResult;
     }>;
+
+const UNUSABLE_REQUESTER_CODE: HomeEnrollmentPresentationModel = {
+    phase: 'invalid_request',
+    primaryTranslationKey: 'connect.requesterDeviceRequestInvalidBody',
+    contextualFacts: 'target',
+    recoveryAction: 'scan_new_code',
+    liveRegion: 'assertive',
+    activity: false,
+};
 
 const TERMINAL_SCANNER_PRESENTATIONS: Readonly<Record<HomeEnrollmentScannerResult, HomeEnrollmentPresentationModel>> = {
     succeeded: {
@@ -128,6 +152,14 @@ const TERMINAL_SCANNER_PRESENTATIONS: Readonly<Record<HomeEnrollmentScannerResul
         liveRegion: 'polite',
         activity: false,
     },
+    home_unreachable: {
+        phase: 'retryable_error',
+        primaryTranslationKey: 'connect.homeEnrollmentRetryBody',
+        contextualFacts: 'target',
+        recoveryAction: 'retry',
+        liveRegion: 'polite',
+        activity: false,
+    },
     expired: {
         phase: 'expired',
         primaryTranslationKey: 'connect.pairingQrExpired',
@@ -136,6 +168,8 @@ const TERMINAL_SCANNER_PRESENTATIONS: Readonly<Record<HomeEnrollmentScannerResul
         liveRegion: 'assertive',
         activity: false,
     },
+    invalid_proposed_expiry: UNUSABLE_REQUESTER_CODE,
+    pair_id_conflict: UNUSABLE_REQUESTER_CODE,
     invalid_request: {
         phase: 'invalid_request',
         primaryTranslationKey: 'terminal.invalidConnectionLinkDescription',
@@ -157,6 +191,14 @@ const TERMINAL_SCANNER_PRESENTATIONS: Readonly<Record<HomeEnrollmentScannerResul
         primaryTranslationKey: 'connect.pairingRejectedBody',
         contextualFacts: 'target',
         recoveryAction: 'retry',
+        liveRegion: 'assertive',
+        activity: false,
+    },
+    present_user_required: {
+        phase: 'invalid_request',
+        primaryTranslationKey: 'approvals.decisionAuthorityError',
+        contextualFacts: 'target',
+        recoveryAction: 'none',
         liveRegion: 'assertive',
         activity: false,
     },
@@ -230,11 +272,52 @@ const APPROVER_SCANNER_TRANSLATION_KEYS: Readonly<Partial<Record<
 >>> = {
     succeeded: 'connect.requesterDeviceAddedBody',
     retryable_error: 'connect.requesterDeviceRetryBody',
+    home_unreachable: 'connect.requesterDeviceRetryBody',
     wrong_target: 'connect.requesterDeviceWrongHomeBody',
     expired: 'connect.requesterDeviceQrExpiredBody',
     invalid_request: 'connect.requesterDeviceRequestInvalidBody',
     already_requested: 'connect.requesterDeviceRequestInvalidBody',
+    [PAIRING_CONTENT_RELINK_REQUIRED]: 'connect.restoreWithSecretKeyInstead',
 };
+
+/**
+ * The problem a requester-displayed approval ends in, and its one way on besides Go to Home. Expired, already added,
+ * another Home and an unreachable Home have their own words; an approval that did not finish can be tried again; the
+ * Home's typed refusals keep their cause (the presentation's sentence) and offer a new scan only for a code that
+ * cannot be used.
+ */
+export type RequesterApprovalProblem = Readonly<{
+    kind: 'expired' | 'already_added' | 'wrong_home' | 'unreachable' | 'unfinished' | 'refused';
+    next: 'scan_again' | 'open_devices' | 'try_again' | null;
+}>;
+
+export function resolveRequesterApprovalProblem(result: HomeEnrollmentScannerResult): RequesterApprovalProblem | null {
+    switch (result) {
+        case 'succeeded': return null;
+        case 'expired': return { kind: 'expired', next: 'scan_again' };
+        case 'already_requested': return { kind: 'already_added', next: 'open_devices' };
+        case 'wrong_target': return { kind: 'wrong_home', next: null };
+        case 'home_unreachable': return { kind: 'unreachable', next: 'try_again' };
+        case 'retryable_error':
+        case 'malformed_response':
+            return { kind: 'unfinished', next: 'try_again' };
+        case 'partial_commit':
+            return { kind: 'unfinished', next: null };
+        // A code this approval cannot use: the new device shows a new one.
+        case 'invalid_request':
+        case 'invalid_proposed_expiry':
+        case 'pair_id_conflict':
+        case 'unknown_pairing_envelope':
+        case 'wrong_pairing_transcript':
+            return { kind: 'refused', next: 'scan_again' };
+        case 'rejected':
+        case 'present_user_required':
+        case PAIRING_CONTENT_RELINK_REQUIRED:
+        case 'legacy_pairing':
+        case 'update_required':
+            return { kind: 'refused', next: null };
+    }
+}
 
 /**
  * Replace an unusable code by the route it came in. A pasted link is replaced by pasting
@@ -291,6 +374,17 @@ export function resolveHomeEnrollmentPresentation(
     }
 
     if (source.kind === 'requester_display') {
+        if (source.phase === 'target_failure') {
+            return source.reason === 'identity_conflict'
+                ? {
+                    phase: 'invalid_request', primaryTranslationKey: 'errors.homeAddressMismatchTitle', contextualFacts: 'target',
+                    recoveryAction: 'none', liveRegion: 'assertive', activity: false,
+                }
+                : {
+                    phase: 'retryable_error', primaryTranslationKey: 'welcome.serverUnavailableTitle', contextualFacts: 'target',
+                    recoveryAction: 'retry', liveRegion: 'polite', activity: false,
+                };
+        }
         if (source.phase === 'generating') {
             return {
                 phase: 'generating', primaryTranslationKey: 'common.loading', contextualFacts: 'none',
@@ -329,6 +423,12 @@ export function resolveHomeEnrollmentPresentation(
         if (source.phase === 'update_required') return TERMINAL_SCANNER_PRESENTATIONS.update_required;
         if (source.phase === 'rejected') {
             return { ...TERMINAL_SCANNER_PRESENTATIONS.rejected, recoveryAction: 'create_new_qr' };
+        }
+        if (source.phase === 'no_target') {
+            return {
+                phase: 'no_target', primaryTranslationKey: 'connect.requesterHomeRequired', contextualFacts: 'none',
+                recoveryAction: 'none', liveRegion: 'polite', activity: false,
+            };
         }
         if (source.phase === 'invalid') {
             if (source.failure) {
@@ -410,6 +510,13 @@ export function formatHomeEnrollmentTargetLabel(descriptor: HomeConnectionDescri
 
 export function formatEnrollmentExpiry(expiresAtMs: number): string {
     return formatWithCachedDateTimeFormatter(expiresAtMs, undefined, LOCALE_DATE_TIME_OPTIONS);
+}
+
+const LOCALE_TIME_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({ hour: 'numeric', minute: '2-digit' });
+
+/** When a code stops working, as the time of day ("Its code works until 15:31"). */
+export function formatEnrollmentExpiryTime(expiresAtMs: number): string {
+    return formatWithCachedDateTimeFormatter(expiresAtMs, undefined, LOCALE_TIME_OPTIONS);
 }
 
 /**

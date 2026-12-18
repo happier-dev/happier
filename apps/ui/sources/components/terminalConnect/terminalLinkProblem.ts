@@ -2,45 +2,81 @@ import type { TerminalConnectHomeFailure, TerminalConnectLinkState } from '@/aut
 import type { ImperativeRouter } from 'expo-router';
 import { t } from '@/text';
 import { homeConnectFailureMessage } from '@/components/homes/add/homeConnectPresentation';
+import { MACHINES_RAIL_ROOT } from '@/components/machines/page/machinePageHref';
 
 import type { TerminalConnectSurfaceState } from './TerminalConnectSurface';
 
-/** The signed-out restore step opened on its link field, where a pasted terminal link continues. */
 export const RESTORE_LINK_ENTRY_HREF = '/restore?view=link';
 const SCAN_TERMINAL_HREF = '/scan/terminal';
 
-/**
- * A terminal link that cannot be used says why, once, and offers the one way forward: a new link
- * from the terminal. Signed out that is the welcome pane's link field; signed in, the terminal
- * scanner (which also takes a pasted link). Both terminal routes present a dead link through this.
- */
 export function terminalLinkProblemMessage(params: Readonly<{
-    linkState: Exclude<TerminalConnectLinkState, 'ready'> | 'unavailable';
+    linkState: TerminalConnectLinkState | 'native_direct' | 'refused';
     homeFailure?: TerminalConnectHomeFailure | null;
     serverUrl?: string;
+    code?: string;
+    reason?: string;
     signedIn: boolean;
     navigate: ImperativeRouter['replace'];
+    onRetry?: () => void;
+    onScan?: () => void;
+    onHome: () => void;
 }>): TerminalConnectSurfaceState {
-    const copy = params.linkState === 'update_required'
-        ? { title: t('connect.updateRequiredTitle'), description: t('connect.legacyPairingUpdateRequiredBody') }
-        : params.linkState === 'expired'
-            ? { title: t('modals.authRequestExpired'), description: t('modals.authRequestExpiredDescription') }
-            : params.linkState === 'unavailable'
-                ? {
+    const linkState = params.linkState === 'refused' && params.code === 'iroh_transport_unavailable'
+        ? 'unavailable' : params.linkState;
+    const retry = linkState === 'unavailable' ? params.onRetry : undefined;
+    const copy = (() => {
+        switch (linkState) {
+            case 'update_required':
+                return { title: t('terminal.olderLinkTitle'), description: t('terminal.olderLinkBody') };
+            case 'expired':
+                return { title: t('modals.authRequestExpired'), description: t('modals.authRequestExpiredDescription') };
+            case 'unavailable':
+                return {
                     title: t('welcome.serverUnavailableTitle'),
                     description: (params.homeFailure && homeConnectFailureMessage(params.homeFailure))
                         || t('welcome.serverUnavailableBody', { serverUrl: params.serverUrl ?? '' }),
-                }
-                : { title: t('terminal.invalidConnectionLink'), description: t('terminal.invalidConnectionLinkDescription') };
-    const href = params.signedIn ? SCAN_TERMINAL_HREF : RESTORE_LINK_ENTRY_HREF;
+                };
+            case 'used':
+                return { title: t('terminal.linkUsed'), description: t('modals.terminalConnectionAlreadyUsedDescription') };
+            case 'gone':
+                return { title: t('terminal.linkGone'), description: t('modals.authRequestExpiredDescription') };
+            case 'declined':
+                return { title: t('terminal.connectDeclined') };
+            case 'native_direct':
+                return { title: t('terminal.nativeDirectTitle'), description: t('terminal.nativeDirectBody') };
+            case 'refused':
+                return {
+                    title: t('modals.failedToConnectTerminal'),
+                    description: params.code === 'encryption_inconsistent'
+                        || (params.code === 'recipient_key_unavailable' && params.reason === 'encryption_inconsistent')
+                        ? t('connect.pairingApproverRelinkRequiredBody')
+                        : params.code === 'plain_pairing_disabled' ? t('modals.terminalPlainPairingDisabled') : undefined,
+                };
+            case 'invalid':
+                return { title: t('terminal.invalidConnectionLink'), description: t('terminal.incompleteLinkBody') };
+        }
+    })();
+    // A used link was already spent on a machine: signed in, the way on is that machine in Machines. Every other problem
+    // keeps its one recovery (retry, or a new link to scan or paste), named for what it gives back.
+    const openMachines = linkState === 'used' && params.signedIn;
     return {
         kind: 'message',
         ...copy,
         tone: 'critical',
         action: {
             testID: 'terminal-connect-next',
-            label: params.signedIn ? t('connect.scanNewQr') : t('connect.enterUrlManually'),
-            onPress: () => params.navigate(href),
+            label: retry ? t('common.retry') : openMachines ? t('terminal.openMachines')
+                : params.linkState === 'native_direct' ? t('terminal.scanCode')
+                : !params.signedIn ? t('connect.enterUrlManually')
+                : params.linkState === 'expired' || params.linkState === 'gone' ? t('terminal.useNewLink')
+                : params.linkState === 'invalid' ? t('terminal.scanCode') : t('connect.scanNewQr'),
+            onPress: retry ?? (openMachines ? () => params.navigate(MACHINES_RAIL_ROOT) : undefined) ?? params.onScan
+                ?? (() => params.navigate(params.signedIn ? SCAN_TERMINAL_HREF : RESTORE_LINK_ENTRY_HREF)),
+        },
+        secondaryAction: {
+            testID: 'terminal-connect-go-home',
+            label: t('terminal.goToHome'),
+            onPress: params.onHome,
         },
     };
 }

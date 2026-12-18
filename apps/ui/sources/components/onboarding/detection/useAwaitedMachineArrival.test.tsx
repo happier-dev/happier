@@ -45,6 +45,58 @@ async function applyMachine(machine: Parameters<typeof createMachineFixture>[0],
 }
 
 describe('useAwaitedMachineArrival', () => {
+    it('settles only for the approved Machine on its scoped Home, including one online before mount', async () => {
+        const previousState = storage.getState();
+        const home = await upsertServerProfile({ serverUrl: 'https://arrival-approval.example.test', name: 'Approval' });
+        const other = await upsertServerProfile({ serverUrl: 'https://arrival-foreign.example.test', name: 'Foreign' });
+        try {
+            const initialProps = { machineId: 'approved' };
+            const hook = await renderHook(({ machineId }: typeof initialProps) => useAwaitedMachineArrival({
+                serverId: home.id, machineId,
+            }), { initialProps });
+            await applyMachine({ id: 'approved', active: true, activeAt: Date.now() }, other.id);
+            await applyMachine({ id: 'unrelated', active: true, activeAt: Date.now() }, home.id);
+            expect(hook.getCurrent().status).toBe('waiting');
+            await applyMachine({ id: 'approved', active: true, activeAt: Date.now() }, home.id);
+            expect(hook.getCurrent().machine?.id).toBe('approved');
+            await hook.rerender({ machineId: 'unrelated' });
+            expect(hook.getCurrent().machine?.id).toBe('unrelated');
+            await hook.unmount();
+        } finally {
+            storage.setState(previousState);
+            await removeServerProfile(home.id);
+            await removeServerProfile(other.id);
+        }
+    });
+    it('waits through an inactive Machine activity hint before its exact record arrives', async () => {
+        const previousState = storage.getState();
+        const home = await upsertServerProfile({ serverUrl: 'https://arrival-activity.example.test', name: 'Activity' });
+        const machineId = 'approved-with-delayed-daemon';
+        const activeAt = Date.now();
+        try {
+            const hook = await renderHook(() => useAwaitedMachineArrival({ serverId: home.id, machineId }));
+            await act(async () => {
+                storage.getState().applyMachineActivityUpdates([{ id: machineId, active: false, activeAt }], { sourceServerId: home.id });
+            });
+            expect(hook.getCurrent().status).toBe('waiting');
+
+            // A record can be visible before the census supplies the presence protocol.
+            await applyMachine({ id: machineId, seq: 1, active: false, activeAt }, home.id);
+            expect(hook.getCurrent().status).toBe('waiting');
+
+            await applyMachine({ id: machineId, active: false, activeAt, presenceProtocolVersion: 1 }, home.id);
+            expect(hook.getCurrent().status).toBe('waiting');
+
+            await act(async () => {
+                storage.getState().applyMachineActivityUpdates([{ id: machineId, active: true, activeAt: activeAt + 1 }], { sourceServerId: home.id });
+            });
+            expect(hook.getCurrent().machine?.id).toBe(machineId);
+            await hook.unmount();
+        } finally {
+            storage.setState(previousState);
+            await removeServerProfile(home.id);
+        }
+    });
     it('accepts a fresh supplied baseline for a second wait on the same Home and ignores revoked arrivals', async () => {
         const previousState = storage.getState();
         try {

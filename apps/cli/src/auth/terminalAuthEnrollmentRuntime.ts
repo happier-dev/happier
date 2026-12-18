@@ -15,13 +15,14 @@ import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol';
 import { readHomeEnrollmentCarrierFailure, type HomeEnrollmentCarrierFailure } from '@happier-dev/protocol/ssh/commandFailure';
 import type { ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
 import { borrowServerHttpRuntimeHomeTunnel } from '@/api/client/serverHttpBaseUrl';
-import { observeServerFeaturesSnapshot, readServerIdentityIdFromFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import { observeServerFeaturesSnapshot, readServerIdentityIdFromFeaturesSnapshot, type CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import type { TerminalAuthEnrollmentRuntime } from './terminalAuthEnrollmentClient';
 
 export type AcquiredTerminalAuthEnrollmentRuntime =
   | Readonly<{
       ok: true;
       runtime: TerminalAuthEnrollmentRuntime;
+      publicFeaturesSnapshot?: CliServerFeaturesSnapshot;
       close(): Promise<void>;
     }>
   | Readonly<{
@@ -46,11 +47,11 @@ const DEFAULT_DEPS: TerminalAuthEnrollmentRuntimeDeps = {
  * origin proves the descriptor's Home from public features before one can be sent.
  * An Iroh carrier needs no such read: its pinned EndpointId already proved the Home.
  */
-async function readDeclaredHttpsHomeRefusal(
+async function observeDeclaredHttpsHome(
   runtimeOrigin: string,
   descriptor: HomeConnectionDescriptorV1,
   signal?: AbortSignal,
-): Promise<HomeCarrierPolicyError | null> {
+): Promise<HomeCarrierPolicyError | CliServerFeaturesSnapshot> {
   const snapshot = await observeServerFeaturesSnapshot({
     serverUrl: runtimeOrigin,
     ...(signal ? { signal } : {}),
@@ -60,7 +61,7 @@ async function readDeclaredHttpsHomeRefusal(
     snapshot.status === 'error' ? { status: snapshot.httpStatus, authCategory: snapshot.reason === 'response_status' ? 'http_error'
       : snapshot.reason === 'timeout' ? 'deadline_elapsed' : snapshot.transportCategory ?? 'network_error' } : {});
   return identity === descriptor.homeServerIdentityId
-    ? null
+    ? snapshot
     : new HomeCarrierPolicyError('identity_mismatch', 'Declared HTTPS origin does not report the selected Home');
 }
 
@@ -137,21 +138,22 @@ export async function acquireTerminalAuthEnrollmentRuntime(
 
   if (result.kind === 'https') {
     const irohAttempt = irohFailureReason ? { outcome: 'unavailable' as const, reason: irohFailureReason } : undefined;
-    const refusal = await readDeclaredHttpsHomeRefusal(result.runtimeOrigin, descriptor, signal).catch(async (error: unknown) => {
+    const observation = await observeDeclaredHttpsHome(result.runtimeOrigin, descriptor, signal).catch(async (error: unknown) => {
       await shutdownCreatedSession().catch(() => undefined);
       throw error;
     });
-    if (refusal) {
+    if (observation instanceof HomeCarrierPolicyError) {
       await shutdownCreatedSession().catch(() => undefined);
       return {
         ok: false,
-        reason: refusal.code === 'unavailable' ? 'unavailable' : 'fail_closed',
-        error: refusal,
-        carrierFailure: { attemptedCarrier: 'https', reason: refusal.code, ...(irohAttempt ? { irohAttempt } : {}) },
+        reason: observation.code === 'unavailable' ? 'unavailable' : 'fail_closed',
+        error: observation,
+        carrierFailure: { attemptedCarrier: 'https', reason: observation.code, ...(irohAttempt ? { irohAttempt } : {}) },
       };
     }
     return {
       ok: true,
+      publicFeaturesSnapshot: observation,
       runtime: {
         runtimeOrigin: result.runtimeOrigin,
         carrier: 'https',

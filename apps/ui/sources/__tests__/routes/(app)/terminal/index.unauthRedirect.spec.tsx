@@ -80,7 +80,7 @@ describe('TerminalScreen unauthenticated redirect', () => {
         standardCleanup();
     });
 
-    it('retains a strict V4 target without redirecting authentication through a different active Home', async () => {
+    it('does not retain an unavailable strict V4 target or redirect authentication', async () => {
         await activateServer('http://localhost:53288');
         const link = createV4Params('http://127.0.0.1:3005', 'srv_loopback_home');
         searchParamsValue = link.params;
@@ -94,11 +94,7 @@ describe('TerminalScreen unauthenticated redirect', () => {
         expect(JSON.stringify(screen.tree.toJSON())).toContain('welcome.serverUnavailableBody');
         await activateServer('http://127.0.0.1:3005');
         const { getPendingTerminalConnect } = await import('@/sync/domains/pending/pendingTerminalConnect');
-        expect(getPendingTerminalConnect()).toMatchObject({
-            serverUrl: 'http://127.0.0.1:3005',
-            serverIdentityId: 'srv_loopback_home',
-            homeConnectionDescriptor: link.descriptor,
-        });
+        expect(getPendingTerminalConnect()).toBeNull();
     });
 
     it('uses the real compatibility admission to prompt for an update without persisting approval', async () => {
@@ -116,8 +112,8 @@ describe('TerminalScreen unauthenticated redirect', () => {
 
         // The update prompt is the page's own link-problem surface, not a dialog over the route.
         const rendered = JSON.stringify(screen.tree.toJSON());
-        expect(rendered).toContain('connect.updateRequiredTitle');
-        expect(rendered).toContain('connect.legacyPairingUpdateRequiredBody');
+        expect(rendered).toContain('terminal.olderLinkTitle');
+        expect(rendered).toContain('terminal.olderLinkBody');
         expect(modalAlertAsyncMock).not.toHaveBeenCalled();
         await activateServer('https://example.test');
         const { getPendingTerminalConnect } = await import('@/sync/domains/pending/pendingTerminalConnect');

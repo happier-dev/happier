@@ -24,7 +24,7 @@ const INVITE = {
 describe('classifyPairingLink', () => {
     it('recognizes an expired Home QR without returning its credentials', () => {
         const link = buildHomeQrInviteDeepLink({ invite: { ...INVITE, issuedAtMs: 1000, expiresAtMs: 2000 } });
-        expect(classifyPairingLink(link)).toEqual({ kind: 'expired_home_qr_invite' });
+        expect(classifyPairingLink(link)).toEqual({ kind: 'expired_home_qr_invite', direction: 'trusted_home_displays' });
         expect(classifyPairingLink(link, { expectedInvite: {
             homeServerIdentityId: 'srv_another_home', direction: 'trusted_home_displays',
         } })).toEqual({ kind: 'unknown' });

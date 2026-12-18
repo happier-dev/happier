@@ -3,6 +3,8 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { renderScreen } from '@/dev/testkit';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import {
     installScanRouteCommonModuleMocks,
 } from './scanRouteTestHelpers';
@@ -12,8 +14,6 @@ import {
 
 const routerBackSpy = vi.fn();
 const routerReplaceSpy = vi.fn();
-const promptSpy = vi.fn(async (..._args: unknown[]) => null as string | null);
-const alertAsyncSpy = vi.fn(async (..._args: unknown[]) => undefined);
 const scannedTerminalKey = Buffer.alloc(32, 1).toString('base64url');
 const pastedTerminalKey = Buffer.alloc(32, 2).toString('base64url');
 const home = {
@@ -47,15 +47,6 @@ installScanRouteCommonModuleMocks({
             },
         }).module;
     },
-    modal: async () => {
-        const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
-        return createModalModuleMock({
-            spies: {
-                prompt: (...args: unknown[]) => promptSpy(...args),
-                alertAsync: (...args: unknown[]) => alertAsyncSpy(...args),
-            },
-        }).module;
-    },
 });
 
 let lastScannerProps: any = null;
@@ -71,62 +62,77 @@ vi.mock('@/components/qr/QrCodeScannerView', () => ({
 
 // The scanner's connection warning reads the app's auth owner; load it after the module mocks above.
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
-const { clearPendingTerminalConnect, getPendingTerminalConnect } = await import('@/sync/domains/pending/pendingTerminalConnect');
+const { clearTerminalConnectPresentation } = await import('@/auth/terminal/terminalConnectContinuation');
 const { adoptHomeProfile, getActiveServerId, removeServerProfile, setActiveServerId } = await import('@/sync/domains/server/serverProfiles');
 const { buildTerminalConnectDeepLink } = await import('@/utils/path/terminalConnectUrl');
 
-function buildScannerLink(publicKeyB64Url: string) {
-    const createdAtMs = Date.now();
+function buildScannerLink(publicKeyB64Url: string, expired = false) {
+    const createdAtMs = Date.now() - (expired ? 120_000 : 0);
     return buildTerminalConnectDeepLink({ publicKeyB64Url, serverUrl: home.canonicalServerUrl,
         homeConnectionDescriptor: home,
-        pairing: { secretB64Url: Buffer.alloc(32, 3).toString('base64url'), createdAtMs, expiresAtMs: createdAtMs + 60_000 },
+        pairing: { secretB64Url: Buffer.alloc(32, 3).toString('base64url'),
+            createdAtMs, expiresAtMs: createdAtMs + 60_000 },
     });
 }
 
-function renderScanRoute(element: React.ReactElement) {
-    return renderScreen(<InjectedAuthProvider credentials={null}>{element}</InjectedAuthProvider>);
+function renderScanRoute(element: React.ReactElement, options?: Readonly<{ signedIn?: boolean }>) {
+    return renderScreen(<InjectedAuthProvider credentials={null} authenticatedDisplay={options?.signedIn}>{element}</InjectedAuthProvider>);
 }
 
 describe('/scan/terminal', () => {
     let originalProfileId: string;
     let scannerProfileId: string;
+    let terminalStatus: 'pending' | 'authorized';
     beforeEach(async () => {
         routerBackSpy.mockClear();
         routerReplaceSpy.mockClear();
-        promptSpy.mockClear();
-        alertAsyncSpy.mockClear();
-        clearPendingTerminalConnect();
+        clearTerminalConnectPresentation();
         lastScannerProps = null;
+        terminalStatus = 'pending';
+        setRuntimeFetch(async (input, init) => {
+            const url = new URL(String(input));
+            if (url.origin !== home.canonicalServerUrl) return new Response(null, { status: 404 });
+            if (url.pathname === '/v1/features') {
+                return Response.json(createRootLayoutFeaturesResponse({
+                    capabilities: { serverIdentity: { serverIdentityId: home.homeServerIdentityId } },
+                }));
+            }
+            if (url.pathname === '/v1/auth/request/status' && init?.method === 'GET') {
+                return Response.json({ status: terminalStatus, supportsV2: true });
+            }
+            return new Response(null, { status: 404 });
+        });
         originalProfileId = getActiveServerId();
         const profile = await adoptHomeProfile({ descriptor: home, source: 'manual', descriptorAuthority: 'current_connection_observation' });
         scannerProfileId = profile.id;
         await setActiveServerId(scannerProfileId, { scope: 'device' });
     });
     afterEach(async () => {
-        clearPendingTerminalConnect();
+        resetRuntimeFetch();
+        clearTerminalConnectPresentation();
         await setActiveServerId(originalProfileId, { scope: 'device' });
         await removeServerProfile(scannerProfileId);
     });
 
-    it('renders the terminal scan wizard shell, whose Back leaves through the safe fallback', async () => {
+    it('asks in the connect family sheet, whose close leaves through the safe fallback', async () => {
         const { default: Screen } = await import('@/app/(app)/scan/terminal');
 
-        const screen = await renderScanRoute(<Screen />);
+        const screen = await renderScanRoute(<Screen />, { signedIn: true });
 
         expect(screen.findByTestId('scan-terminal-wizard')).not.toBeNull();
         expect(lastScannerProps?.embedded).toBe(true);
         expect(lastScannerProps?.permissionRequiredMessage).toBe('modals.cameraPermissionsRequiredToConnectTerminal');
 
-        await screen.pressByTestIdAsync('scan-terminal-wizard-back');
+        await screen.pressByTestIdAsync('scan-terminal-wizard-close');
 
         expect(routerReplaceSpy).toHaveBeenCalledWith('/');
         expect(routerBackSpy).not.toHaveBeenCalled();
     });
 
-    it('keeps scanned terminal links in pending storage and opens approval', async () => {
+    it('shows sign-in for a valid scanned terminal link in the scanner sheet', async () => {
         const { default: Screen } = await import('@/app/(app)/scan/terminal');
 
-        await renderScanRoute(<Screen />);
+        const screen = await renderScanRoute(<Screen />);
 
         expect(typeof lastScannerProps?.onScan).toBe('function');
 
@@ -134,30 +140,35 @@ describe('/scan/terminal', () => {
             await lastScannerProps.onScan(buildScannerLink(scannedTerminalKey));
         });
 
-        expect(getPendingTerminalConnect()).toMatchObject({ publicKeyB64Url: scannedTerminalKey,
-            serverUrl: home.canonicalServerUrl, serverIdentityId: home.homeServerIdentityId });
-        expect(routerReplaceSpy.mock.calls).toEqual([['/terminal']]);
+        expect(screen.findByTestId('terminal-connect-surface')).not.toBeNull();
+        expect(screen.findByTestId('terminal-connect-sign-in')).not.toBeNull();
+        expect(screen.findByTestId('scan-terminal-wizard')).toBeNull();
     });
 
-    it('rejects scanned account URLs from the terminal scanner', async () => {
+    it.each([
+        ['an account URL', (): string => 'happier:///account?abc123', 'terminal.invalidConnectionLink'],
+        ['an expired terminal URL', (): string => buildScannerLink(scannedTerminalKey, true), 'modals.authRequestExpired'],
+    ] as const)('shows the specific in-place problem for %s and offers another scan', async (_label, link, problem) => {
         const { default: Screen } = await import('@/app/(app)/scan/terminal');
 
-        await renderScanRoute(<Screen />);
+        const screen = await renderScanRoute(<Screen />);
 
         expect(typeof lastScannerProps?.onScan).toBe('function');
 
         await act(async () => {
-            await lastScannerProps.onScan('happier:///account?abc123');
+            await lastScannerProps.onScan(link());
         });
 
-        expect(alertAsyncSpy).toHaveBeenCalledTimes(1);
-        expect(alertAsyncSpy).toHaveBeenCalledWith('common.error', 'modals.invalidAuthUrl', [{ text: 'common.ok' }]);
-        expect(getPendingTerminalConnect()).toBeNull();
-        expect(routerReplaceSpy).not.toHaveBeenCalled();
+        expect(screen.findByTestId('terminal-connect-surface')).not.toBeNull();
+        expect(screen.getTextContent()).toContain(problem);
+        expect(screen.findByTestId('terminal-connect-sign-in')).toBeNull();
+        await screen.pressByTestIdAsync('terminal-connect-next');
+        expect(screen.findByTestId('scan-terminal-wizard')).not.toBeNull();
     });
 
-    it('submits a pasted terminal link through the shared scan processor', async () => {
+    it('shows Used in the same sheet when the pasted terminal link was consumed', async () => {
         const { default: Screen } = await import('@/app/(app)/scan/terminal');
+        terminalStatus = 'authorized';
 
         const screen = await renderScanRoute(<Screen />);
         await screen.pressByTestIdAsync('scan-terminal-enter-url');
@@ -174,22 +185,8 @@ describe('/scan/terminal', () => {
             await submit.props.action();
         });
 
-        expect(promptSpy).not.toHaveBeenCalled();
-        expect(getPendingTerminalConnect()).toMatchObject({ publicKeyB64Url: pastedTerminalKey,
-            serverUrl: home.canonicalServerUrl, serverIdentityId: home.homeServerIdentityId });
-        expect(routerReplaceSpy.mock.calls).toEqual([['/terminal']]);
-    });
-
-    it('uses safe fallback navigation when cancelling without history', async () => {
-        const { default: Screen } = await import('@/app/(app)/scan/terminal');
-
-        await renderScanRoute(<Screen />);
-
-        await act(async () => {
-            await lastScannerProps.onCancel();
-        });
-
-        expect(routerReplaceSpy).toHaveBeenCalledWith('/');
-        expect(routerBackSpy).not.toHaveBeenCalled();
+        expect(screen.findByTestId('terminal-connect-surface')).not.toBeNull();
+        expect(screen.getTextContent()).toContain('terminal.linkUsed');
+        expect(screen.findByTestId('terminal-connect-sign-in')).toBeNull();
     });
 });

@@ -3,6 +3,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { TerminalConnectSurface } from './TerminalConnectSurface';
 
+const navigation = vi.hoisted(() => ({ focused: true }));
+vi.mock('expo-router/build/react-navigation/native/index', async () => {
+    const { createReactNavigationNativeMock } = await import('@/dev/testkit/mocks/reactNavigation');
+    return { ...createReactNavigationNativeMock(), useIsFocused: () => navigation.focused };
+});
+
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
     return createReactNativeWebMock();
@@ -16,7 +22,10 @@ vi.mock('@/text', async () => {
     return createTextModuleMock({ translate: (key) => key });
 });
 
-afterEach(standardCleanup);
+afterEach(() => {
+    navigation.focused = true;
+    standardCleanup();
+});
 
 describe('terminal pairing storage disclosure', () => {
     it('discloses server-readable storage instead of E2EE for a plain Account', async () => {
@@ -29,29 +38,24 @@ describe('terminal pairing storage disclosure', () => {
             onReject: vi.fn(),
         };
         const screen = await renderScreen(<TerminalConnectSurface state={state} />);
+        await screen.pressByTestIdAsync('terminal-connect-details');
         const content = screen.getTextContent();
-        expect(content).toContain('terminal.plaintextStorage');
+        expect(content).toContain('terminal.plaintextStorageDescription');
         expect(content).toContain(state.homeUrl);
-        expect(content).not.toContain('terminal.endToEndEncrypted');
-        expect(content).not.toContain('terminal.securityFooterDevice');
+        expect(content).not.toContain('terminal.encryptedSessionContent');
     });
 
-    it.each([
-        { storageMode: 'e2ee' as const, consequence: 'terminal.securityFooterDevice' },
-        { storageMode: 'plain' as const, consequence: 'terminal.plaintextStorageDescription' },
-        { storageMode: null, consequence: 'terminal.linkProcessedOnDevice' },
-    ])('says one consequence for $storageMode', async ({ storageMode, consequence }) => {
+    it('discloses encryption for the target E2EE Account', async () => {
         const screen = await renderScreen(<TerminalConnectSurface state={{
             kind: 'approval',
             isLoading: false,
-            storageMode,
+            storageMode: 'e2ee',
             homeUrl: 'https://target-home.example.test',
             onApprove: vi.fn(),
             onReject: vi.fn(),
         }} />);
-        const content = screen.getTextContent();
-        const consequences = ['terminal.securityFooterDevice', 'terminal.plaintextStorageDescription', 'terminal.linkProcessedOnDevice'];
-        expect(consequences.filter((key) => content.includes(key))).toEqual([consequence]);
+        expect(screen.getTextContent()).toContain('terminal.encryptedSessionContent');
+        expect(screen.getTextContent()).not.toContain('terminal.linkNameHint');
     });
 
     it('keeps approval unavailable until the target Account mode is known', async () => {
@@ -65,21 +69,36 @@ describe('terminal pairing storage disclosure', () => {
         };
         const screen = await renderScreen(<TerminalConnectSurface state={state} />);
         expect(screen.findByTestId('terminal-connect-approve')?.props.disabled).toBe(true);
-        expect(screen.getTextContent()).not.toContain('terminal.endToEndEncrypted');
+        expect(screen.getTextContent()).not.toContain('terminal.encryptedSessionContent');
+    });
+
+    it('explains the sealed key in place of the question for an E2EE Account, and Back returns to it', async () => {
+        const screen = await renderScreen(<TerminalConnectSurface state={{
+            kind: 'approval',
+            isLoading: false,
+            storageMode: 'e2ee',
+            machineName: 'devbox',
+            homeUrl: 'https://target-home.example.test',
+            onApprove: vi.fn(),
+            onReject: vi.fn(),
+        }} />);
+        expect(screen.getTextContent()).toContain('terminal.linkNameHint');
+        await screen.pressByTestIdAsync('terminal-connect-details');
+        const how = screen.getTextContent();
+        expect(how).toContain('terminal.howSealedTitle');
+        expect(how).toContain('terminal.howSealedHome');
+        expect(how).toContain('terminal.howMachine');
+        expect(how).toContain('https://target-home.example.test');
+        expect(screen.findByTestId('terminal-connect-approve')).toBeNull();
+
+        await screen.pressByTestIdAsync('terminal-connect-how-back');
+        expect(screen.findByTestId('terminal-connect-approve')).not.toBeNull();
+        expect(screen.getTextContent()).not.toContain('terminal.howSealedTitle');
     });
 });
 
 describe('terminal connect frame', () => {
     const message = { kind: 'message' as const, title: 'terminal.connectTerminal', loading: true };
-
-    it('leaves the successful connection step only after Continue', async () => {
-        const onContinue = vi.fn();
-        const screen = await renderScreen(<TerminalConnectSurface state={{ kind: 'connected', onContinue }} />);
-        expect(screen.findByTestId('terminal-connect-approve')).toBeNull();
-        expect(onContinue).not.toHaveBeenCalled();
-        await screen.pressByTestIdAsync('terminal-connect-continue');
-        expect(onContinue).toHaveBeenCalledOnce();
-    });
 
     it('keeps a signed-out terminal link in the welcome split workflow pane', async () => {
         const screen = await renderScreen(<TerminalConnectSurface testID="terminal-connect" state={message} />);
@@ -88,23 +107,42 @@ describe('terminal connect frame', () => {
         expect(screen.findByTestId('terminal-connect-title')).not.toBeNull();
     });
 
-    it('shows the focused approval card once signed in', async () => {
+    it('attributes the suggested Machine name before signing in', async () => {
+        const screen = await renderScreen(<TerminalConnectSurface state={{
+            kind: 'sign-in',
+            machineName: 'devbox',
+            action: { testID: 'sign-in', label: 'Sign in', onPress: vi.fn() },
+        }} />);
+        expect(screen.getTextContent()).toContain('terminal.linkNameHint');
+    });
+
+    it('keeps the active standalone web approval visible before navigator focus is reported', async () => {
+        navigation.focused = false;
         const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+        const onApprove = vi.fn();
         const screen = await renderScreen(
             <InjectedAuthProvider credentials={{ token: 'signed-in-token', secret: 'secret' }}>
-                <TerminalConnectSurface testID="terminal-connect" state={message} />
+                <TerminalConnectSurface testID="terminal-connect" state={{
+                    kind: 'approval',
+                    isLoading: false,
+                    storageMode: 'e2ee',
+                    homeUrl: 'https://target-home.example.test',
+                    onApprove,
+                    onReject: vi.fn(),
+                }} />
             </InjectedAuthProvider>,
         );
-        expect(screen.findByTestId('unauth-shell-workflow-pane')).toBeNull();
-        expect(screen.findByTestId('terminal-connect')).not.toBeNull();
+        expect(screen.findByTestId('terminal-connect-approve')).not.toBeNull();
+        await screen.pressByTestIdAsync('terminal-connect-approve');
+        expect(onApprove).toHaveBeenCalledOnce();
     });
 });
 
 describe('terminal link problems', () => {
-    async function renderProblem(linkState: 'invalid' | 'expired' | 'update_required', signedIn: boolean) {
+    async function renderProblem(linkState: 'invalid' | 'expired' | 'update_required' | 'used', signedIn: boolean) {
         const { terminalLinkProblemMessage } = await import('./terminalLinkProblem');
         const navigate = vi.fn();
-        const state = terminalLinkProblemMessage({ linkState, signedIn, navigate });
+        const state = terminalLinkProblemMessage({ linkState, signedIn, navigate, onHome: vi.fn() });
         const surface = <TerminalConnectSurface testID="terminal-connect" state={state} />;
         if (!signedIn) return { screen: await renderScreen(surface), navigate };
         const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
@@ -127,17 +165,45 @@ describe('terminal link problems', () => {
 
     it('sends a signed-in person to scan a new terminal code', async () => {
         const { screen, navigate } = await renderProblem('expired', true);
-        expect(screen.getTextContent()).toContain('connect.scanNewQr');
+        expect(screen.getTextContent()).toContain('terminal.useNewLink');
         await screen.findByTestId('terminal-connect-next')!.props.onPress?.();
         expect(navigate).toHaveBeenCalledWith('/scan/terminal');
+    });
+
+    it('announces a signed-in problem in the shared state card under the picture, said once, with its ways on kept', async () => {
+        const { screen } = await renderProblem('expired', true);
+        const problem = screen.findByTestId('terminal-connect-state');
+        expect(problem?.props.role).toBe('status');
+        expect(problem?.props['aria-live']).toBe('polite');
+        const title = screen.findByTestId('terminal-connect-title');
+        expect(title?.props.children).toBe('modals.authRequestExpired');
+        expect(title?.props.accessibilityRole).toBe('header');
+        expect(screen.getTextContent().match(/modals\.authRequestExpired(?!Description)/gu)).toHaveLength(1);
+        expect(screen.getTextContent().match(/modals\.authRequestExpiredDescription/gu)).toHaveLength(1);
+        // The sheet's head keeps the family picture, so the card adds no mark of its own.
+        expect(screen.findByTestId('terminal-connect-state-icon')).toBeNull();
+        expect(screen.findByTestId('terminal-connect-state-scene')).toBeNull();
+        expect(screen.findByTestId('terminal-connect-next')).not.toBeNull();
+        expect(screen.getTextContent()).toContain('terminal.goToHome');
+    });
+
+    it('opens Machines for a link already spent on a machine, and a new link signed out', async () => {
+        const signedIn = await renderProblem('used', true);
+        expect(signedIn.screen.getTextContent()).toContain('terminal.openMachines');
+        await signedIn.screen.findByTestId('terminal-connect-next')!.props.onPress?.();
+        expect(signedIn.navigate).toHaveBeenCalledWith('/machines');
+        await signedIn.screen.unmount();
+        const signedOut = await renderProblem('used', false);
+        await signedOut.screen.findByTestId('terminal-connect-next')!.props.onPress?.();
+        expect(signedOut.navigate).toHaveBeenCalledWith('/restore?view=link');
     });
 
     it('names each problem by its own cause', async () => {
         const titles = await Promise.all((['invalid', 'expired', 'update_required'] as const).map(async (linkState) => {
             const { terminalLinkProblemMessage } = await import('./terminalLinkProblem');
-            const state = terminalLinkProblemMessage({ linkState, signedIn: false, navigate: vi.fn() });
+            const state = terminalLinkProblemMessage({ linkState, signedIn: false, navigate: vi.fn(), onHome: vi.fn() });
             return state.kind === 'message' ? state.title : null;
         }));
-        expect(titles).toEqual(['terminal.invalidConnectionLink', 'modals.authRequestExpired', 'connect.updateRequiredTitle']);
+        expect(titles).toEqual(['terminal.invalidConnectionLink', 'modals.authRequestExpired', 'terminal.olderLinkTitle']);
     });
 });

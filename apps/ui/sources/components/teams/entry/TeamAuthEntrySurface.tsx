@@ -45,13 +45,13 @@ import {
 } from '@/components/teams/entry/teamAuthenticationFailure';
 import { resolveTeamJoinPresentation } from '@/components/teams/join/teamJoinOutcome';
 import { describeTeamInvitationPreviewRefusal, TeamInvitationPreviewDetails } from '@/components/teams/join/TeamInvitationPreviewDetails';
-import { TeamInvitationJoinActions, TeamInvitationOffer } from '@/components/teams/entry/TeamInvitationOffer';
+import { TeamInvitationJoinActions, TeamInvitationOffer, teamInvitationOfferTitle } from '@/components/teams/entry/TeamInvitationOffer';
 import { TeamJoinedCard, type OpenJoinedTeam } from '@/components/teams/join/TeamJoinedCard';
 import { useTeamInvitationPreview, type TeamInvitationPreviewState } from '@/hooks/teams/useTeamInvitationPreview';
 import { useFeatureDecision } from '@/hooks/server/useFeatureDecision';
 import { resolveFeatureAvailabilityArm } from '@/hooks/server/resolveFeatureAvailabilityArm';
-import { UnauthenticatedRouteShell } from '@/components/onboarding/unauthShell';
-import { StepMark } from '@/components/onboarding/unauthShell/StepMark';
+import { ConnectFamilyHead } from '@/components/connectFamily/ConnectFamilyHead';
+import { ConnectFamilyFrame } from '@/components/connectFamily/ConnectFamilyFrame';
 import { UnauthenticatedRouteStep } from '@/components/onboarding/ui/AuthRouteStepFrame';
 import { TEAM_ENTRY_LOGO_SIZE, TeamEntryIdentity, type TeamEntryLogo } from '@/components/teams/entry/TeamEntryIdentity';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -675,6 +675,9 @@ export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(pro
         && (accountServiceEntry.status === 'unavailable' || accountServiceEntry.status === 'unsupported');
 
     let content: React.ReactNode;
+    // The surface's one heading is the frame's title in every ready state (an open invitation's question, the join's
+    // outcome, else "Continue to <Team>"), so a join, a retry or a new destination never remounts it.
+    let frameTitle: string | undefined;
     if (loadState.kind === 'ready') {
         const { projection } = loadState;
         const teamName = projection.team.name;
@@ -1004,12 +1007,14 @@ export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(pro
                 accessibilitySemantics="status"
             />
         ) : null;
+        frameTitle = offeredInvitation
+            ? teamInvitationOfferTitle(offeredInvitation.preview, teamName)
+            : completedAdmission
+                ? resolveTeamJoinPresentation(completedAdmission.result, teamName).title
+                : t('teams.entry.heading', { team: teamName });
         content = offeredInvitation ? (
             <TeamInvitationOffer
                 testID="team-auth-entry-ready"
-                teamId={projection.team.teamId}
-                teamName={teamName}
-                logo={projection.team.logo ?? null}
                 previewState={offeredInvitation}
                 homeLabel={homeDisplayName ?? t('common.homeProductName')}
                 headerNotice={signInServiceNotice}
@@ -1027,9 +1032,7 @@ export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(pro
                     teamId={projection.team.teamId}
                     teamName={teamName}
                     logo={projection.team.logo ?? null}
-                    heading={completedAdmission
-                        ? resolveTeamJoinPresentation(completedAdmission.result, teamName).title
-                        : undefined}
+                    heading={null}
                 >
                     {completedAdmission || !homeDisplayName || (meetingSignInRule && accountLabel) ? null : (
                         <Text style={styles.subtitle}>
@@ -1134,7 +1137,7 @@ export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(pro
                 stepId={`team-auth-entry:${loadState.kind}`}
                 testID={testID}
                 status
-                mark={<StepMark iconName={named?.glyph ?? (isIncompatible ? 'arrows-clockwise' : isOffline ? 'wifi-slash' : 'link')} />}
+                mark={<ConnectFamilyHead end="team" phase="problem" />}
                 title={named?.title ?? (updateRequired
                     ? t('teams.join.updateRequiredTitle')
                     : isOffline
@@ -1150,14 +1153,21 @@ export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(pro
         );
     }
 
+    // One frame for loading, the offer and its outcome, so the body never remounts between them: the welcome step
+    // signed out, the family sheet signed in, with the Team at the end of the line.
     return (
-        <UnauthenticatedRouteShell
-            testID="team-auth-entry-shell"
+        <ConnectFamilyFrame
+            end="team"
+            phase={completedAdmission ? 'joined' : 'ready'}
+            testID="team-auth-entry-frame"
             stepId={`team-auth-entry:${completedAdmission ? 'admission-complete' : loadState.kind}`}
+            shellTestID="team-auth-entry-shell"
+            title={frameTitle}
+            titleTestID="team-auth-entry-heading"
             onBack={props.onBack}
         >
             {content}
-        </UnauthenticatedRouteShell>
+        </ConnectFamilyFrame>
     );
 });
 

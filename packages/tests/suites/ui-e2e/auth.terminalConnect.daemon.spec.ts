@@ -501,7 +501,6 @@ test.describe('ui e2e: auth + terminal connect', () => {
       stage = 'approving and returning from Connect';
       await loggedOutPage.getByTestId('terminal-connect-approve').click();
       await cliLogin.waitForSuccess();
-      await loggedOutPage.getByTestId('terminal-connect-continue').click();
       await expect(loggedOutPage).not.toHaveURL(/\/terminal(?:\/connect)?(?:\?|$)/);
     } catch {
       throw new Error(`Terminal Connect witness stopped while ${stage}`);

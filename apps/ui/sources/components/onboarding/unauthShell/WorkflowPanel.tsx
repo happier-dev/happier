@@ -12,9 +12,9 @@ import { ESCAPE_LAYER_PRIORITIES, useEscapeLayer } from '@/keyboard/escape';
 import { useModalCardDimensions } from '@/modal/components/card/useModalCardDimensions';
 import { useNativeBackLayerBackHandler } from '@/components/ui/overlays/NativeBackLayerBoundary';
 
-import { HOME_ARRIVAL_WORDS_LEAVE, useHomeArrival } from '@/components/hub/homeArrival';
+import { useHomeArrival } from '@/components/hub/homeArrival';
 import { BrandWordmark } from './BrandWordmark';
-import { useArrivalFade } from './useArrivalFade';
+import { useArrivalWordsFade } from './useArrivalFade';
 import { WelcomeFooterLinks } from './WelcomeFooterLinks';
 import { STEP_ROW_BUTTON_PX, StepBackContext, StepRowBackButton, UNAUTH_BACK_TEST_ID, useStepBackSlot, WIDE_STEP_COLUMN_PX, WideStepColumnContext } from './stepBack';
 
@@ -161,7 +161,7 @@ export const WorkflowPanel = React.memo(function WorkflowPanel(props: WorkflowPa
     const pane = React.useRef<View>(null);
     const arrival = useHomeArrival();
     const moving = arrival.phase === 'moving' ? arrival : null;
-    const wordsOpacity = useArrivalFade(pane, moving && !moving.reduced ? HOME_ARRIVAL_WORDS_LEAVE : null, moving?.epoch);
+    const wordsOpacity = useArrivalWordsFade(pane, moving);
     const readWebChrome = React.useCallback((scope?: 'shell') => {
         const root = pane.current;
         if (typeof HTMLElement === 'undefined' || !(root instanceof HTMLElement)) return [];

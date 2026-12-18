@@ -11,7 +11,7 @@ export function resolveHomeConnectLink(link: ClassifiedPairingLink): string | nu
         case 'home_qr_invite':
             return buildHomeQrInviteRestoreRoutePath(link.rawLink, 'add_home');
         case 'expired_home_qr_invite':
-            return buildExpiredHomeQrRestoreRoutePath('add_home');
+            return buildExpiredHomeQrRestoreRoutePath('add_home', link.direction);
         case 'team_join':
         case 'source_setup':
             return link.path;

@@ -10,11 +10,13 @@ import { isDesktopHost } from '@/utils/platform/desktopHost';
 export async function focusTerminalConnectHome(params: Readonly<{
     descriptor: HomeConnectionDescriptorV1;
     refreshAuth: () => Promise<void>;
+    onProfileReady: (serverUrl: string) => void;
 }>) {
     // A pairing link cannot replace an established Home's authoritative descriptor.
     const profile = await adoptHomeProfile({
         descriptor: params.descriptor, source: 'qr', descriptorAuthority: 'advisory', preserveUserLabel: true,
     });
+    params.onProfileReady(profile.serverUrl);
     const switched = await setActiveServerAndSwitch({
         serverId: profile.id,
         scope: resolveRoutineServerSelectionScope(Platform.OS, isDesktopHost()),

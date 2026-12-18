@@ -370,7 +370,7 @@ describe('doAuth (non-interactive)', { concurrent: false }, () => {
     const envScope = createEnvKeyScope(envKeys);
     const restoreTty = setStdioTtyForTest({ stdin: false, stdout: false });
     const output = captureConsoleLogAndMuteStdout();
-    displayQRCodeMock.mockClear();
+    displayQRCodeMock.mockImplementationOnce(() => console.log("[pairing QR]"));
     fetchServerFeaturesSnapshotMock.mockClear();
 
     try {
@@ -403,6 +403,7 @@ describe('doAuth (non-interactive)', { concurrent: false }, () => {
       expect(out).toContain('Authenticated pairing v3 is required.');
       expect(out.toLowerCase()).toContain('already have a happier account on another device');
       expect(out).toContain('webapp.example.test/terminal/connect#key=');
+      expect(out).toMatch(/https:\/\/happier\.dev\/appstore[^]*https:\/\/happier\.dev\/playstore[^]*\[pairing QR\]/u);
       expect(out).toContain('happier://terminal?');
       expect(displayQRCodeMock).toHaveBeenCalledTimes(1);
       expect(displayQRCodeMock).toHaveBeenCalledWith(expect.stringContaining(
@@ -1006,7 +1007,7 @@ describe('doAuth (non-interactive)', { concurrent: false }, () => {
     const envScope = createEnvKeyScope(envKeys);
     const restoreTty = setStdioTtyForTest({ stdin: false, stdout: false });
     const output = captureConsoleLogAndMuteStdout();
-    displayQRCodeMock.mockClear();
+    displayQRCodeMock.mockImplementationOnce(() => console.log("[pairing QR]"));
 
     try {
       envScope.patch({
@@ -1023,6 +1024,7 @@ describe('doAuth (non-interactive)', { concurrent: false }, () => {
       expect(displayQRCodeMock).toHaveBeenCalledTimes(1);
       const out = output.logs.join('\n');
       expect(out).toContain('Connect this computer');
+      expect(out).toMatch(/https:\/\/happier\.dev\/appstore[^]*https:\/\/happier\.dev\/playstore[^]*\[pairing QR\]/u);
       expect(out).toContain('happier://terminal?');
       expect(out).not.toContain('webapp.example.test/terminal/connect#key=');
     } finally {

@@ -67,6 +67,7 @@ export function resolveSavedHomeForTerminalLink(parsed: ParsedTerminalConnectUrl
 export async function resolveTerminalApprovalTarget(params: Readonly<{
     parsed: ParsedTerminalConnectUrl;
     allowLoopbackServerOverride: boolean;
+    admittedProfile?: ServerProfile;
 }>): Promise<TerminalApprovalTarget> {
     const focusedEndpointUrl = canonicalizeServerUrl(getActiveServerUrl());
     const expectedServerIdentityId = params.parsed.serverIdentityId ?? '';
@@ -83,7 +84,7 @@ export async function resolveTerminalApprovalTarget(params: Readonly<{
         || focusedEndpointUrl;
     if (!requestedEndpointUrl) throw new Error('Terminal pairing requires an explicit target server');
 
-    const profile = findSignedInProfileForTerminalLink({
+    const profile = params.admittedProfile ?? findSignedInProfileForTerminalLink({
         expectedServerIdentityId,
         endpointUrl: requestedEndpointUrl,
     });
@@ -121,7 +122,7 @@ export async function resolveTerminalApprovalTarget(params: Readonly<{
         const targetsActiveRuntimeOrigin = Boolean(active?.runtimeOrigin)
             && createServerUrlComparableKey(endpointUrl) === createServerUrlComparableKey(active?.runtimeOrigin ?? '');
         if (!targetsEstablishedEndpoint && !targetsActiveRuntimeOrigin
-            && resolveSavedHomeForTerminalLink(params.parsed)?.id === profile.id) {
+            && (params.admittedProfile ?? resolveSavedHomeForTerminalLink(params.parsed))?.id === profile.id) {
             endpointUrl = establishedEndpointUrl;
             targetsEstablishedEndpoint = true;
         }

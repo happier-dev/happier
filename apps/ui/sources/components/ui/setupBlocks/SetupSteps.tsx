@@ -51,6 +51,8 @@ export function SetupSteps(
     steps: readonly SetupStep[];
     plain?: boolean;
     variant?: HappierSetupStepsVariant;
+    /** `centre`: a centred sheet's steps (number and title on one line, detail and body centred beneath). */
+    align?: 'centre';
     testID?: string;
   }>,
 ) {
@@ -76,7 +78,7 @@ export function SetupSteps(
           step.title
         )
       }
-      renderDetail={(detail) => <Text style={styles.detail}>{detail}</Text>}
+      renderDetail={(detail) => <Text style={[styles.detail, props.align === 'centre' ? styles.centred : null]}>{detail}</Text>}
       renderMeta={(meta) => <Text style={styles.meta}>{meta}</Text>}
     />
   );
@@ -105,6 +107,9 @@ const styles = StyleSheet.create((theme) => ({
     ...happierPageTextMetrics('rowDescription'),
     marginTop: theme.space.s2,
     color: theme.colors.text.secondary,
+  },
+  centred: {
+    textAlign: 'center',
   },
   meta: {
     ...Typography.default(),

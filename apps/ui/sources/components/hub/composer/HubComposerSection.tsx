@@ -25,7 +25,8 @@ import { t } from '@/text';
 import { useDestinationVisibility } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { useOptionalScreenIsFocused } from '@/utils/navigation/useOptionalScreenIsFocused';
 
-import { readHomeArrival, useHomeArrivalPhase, whenHomeArrivalEnds, type HomeArrival } from '../homeArrival';
+import { readHomeArrival, useHomeArrivalPhase, useHomeMachineArrival, whenHomeArrivalEnds, type HomeArrival, type HomeMachineArrival } from '../homeArrival';
+import { HomeJoiningMachinePlacement } from './HomeJoiningMachinePlacement';
 import { HubComposerSuggestions, type HomeComposerSuggestionFill } from './suggestions/HubComposerSuggestions';
 
 /**
@@ -62,6 +63,8 @@ export const HubComposerSection = React.memo(function HubComposerSection(props: 
     const destinationVisible = useDestinationVisibility();
     const screenFocused = useOptionalScreenIsFocused();
     const docked = useNewSessionShellHost()?.visible === true;
+    const pending = useHomeMachineArrival();
+    const focused = destinationVisible && screenFocused;
     // Measured while the composer stands here, so the place it leaves keeps its height.
     const composerHeight = React.useRef<number | undefined>(undefined);
     // Home shares the ordinary draft with /new. A retained pane releases its composer, including its local
@@ -73,7 +76,7 @@ export const HubComposerSection = React.memo(function HubComposerSection(props: 
         <React.Activity mode={screenFocused ? 'visible' : 'hidden'}>
             {docked
                 ? <HubComposerHeld {...props} height={composerHeight.current} />
-                : <HubComposerSectionContent {...props} composerHeight={composerHeight} />}
+                : <HubComposerSectionContent {...props} composerHeight={composerHeight} machineArrival={focused ? pending : null} />}
         </React.Activity>
     );
 });
@@ -188,7 +191,10 @@ function HubComposerClosed(props: Readonly<{ draftId: string | null; onOpen: () 
     );
 }
 
-function HubComposerSectionContent(props: HubComposerSectionProps & Readonly<{ composerHeight: React.MutableRefObject<number | undefined> }>) {
+function HubComposerSectionContent(props: HubComposerSectionProps & Readonly<{
+    composerHeight: React.MutableRefObject<number | undefined>;
+    machineArrival: HomeMachineArrival | null;
+}>) {
     const { host, markDemanded } = useNewSessionEmbeddedHostState();
     const draftId = typeof host.params.draftId === 'string' ? host.params.draftId : null;
     const setHostParams = host.setParams;
@@ -232,24 +238,26 @@ function HubComposerSectionContent(props: HubComposerSectionProps & Readonly<{ c
             }}
             testID="hub-composer.intent"
         >
-            <NewSessionEmbeddedHostProvider host={host}>
-                {!editorPresented ? <HubComposerClosed key={draftId} draftId={draftId} onOpen={open} onBlur={blur} /> : null}
-                {host.demanded ? (
-                    <View style={editorPresented ? undefined : styles.pendingEditor}
-                        pointerEvents={editorPresented ? 'auto' : 'none'}
-                        accessibilityElementsHidden={!editorPresented}
-                        importantForAccessibility={editorPresented ? 'auto' : 'no-hide-descendants'}>
-                        <React.Suspense fallback={null}>
-                            <ComposerBannerCollapseProvider key={draftId ?? 'home-composer'}>
-                                {/* One composer is measured at a time: the resting one leaves its place as the editor takes it. */}
-                                <AtmosphereBandBoundary.Provider value={editorPresented ? boundary : null}>
-                                    <NewSessionScreenEntry presentation="embedded" onDraftPresented={onDraftPresented} />
-                                </AtmosphereBandBoundary.Provider>
-                            </ComposerBannerCollapseProvider>
-                        </React.Suspense>
-                    </View>
-                ) : null}
-            </NewSessionEmbeddedHostProvider>
+            <HomeJoiningMachinePlacement pending={props.machineArrival} showControls={markDemanded}>
+                <NewSessionEmbeddedHostProvider host={host}>
+                    {!editorPresented ? <HubComposerClosed key={draftId} draftId={draftId} onOpen={open} onBlur={blur} /> : null}
+                    {host.demanded ? (
+                        <View style={editorPresented ? undefined : styles.pendingEditor}
+                            pointerEvents={editorPresented ? 'auto' : 'none'}
+                            accessibilityElementsHidden={!editorPresented}
+                            importantForAccessibility={editorPresented ? 'auto' : 'no-hide-descendants'}>
+                            <React.Suspense fallback={null}>
+                                <ComposerBannerCollapseProvider key={draftId ?? 'home-composer'}>
+                                    {/* One composer is measured at a time: the resting one leaves its place as the editor takes it. */}
+                                    <AtmosphereBandBoundary.Provider value={editorPresented ? boundary : null}>
+                                        <NewSessionScreenEntry presentation="embedded" onDraftPresented={onDraftPresented} />
+                                    </AtmosphereBandBoundary.Provider>
+                                </ComposerBannerCollapseProvider>
+                            </React.Suspense>
+                        </View>
+                    ) : null}
+                </NewSessionEmbeddedHostProvider>
+            </HomeJoiningMachinePlacement>
         </View>
     );
     return <HubComposerStack {...props} composer={composer} onFill={fill} />;

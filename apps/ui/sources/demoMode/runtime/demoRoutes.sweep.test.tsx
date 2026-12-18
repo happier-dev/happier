@@ -60,7 +60,9 @@ vi.mock('expo-router', async () => {
         },
     };
 });
-vi.mock('react-native', async () => vi.importActual<typeof import('react-native-web')>('react-native-web'));
+vi.mock('react-native', async () =>
+    (await import('@/dev/testkit/render/measureWebLayout')).createReactNativeWebLayoutMock(),
+);
 vi.mock('react-native-gesture-handler', async () => {
     const { createGestureHandlerMock } = await import('@/dev/testkit/mocks/gestureHandler');
     const { View } = await vi.importActual<typeof import('react-native-web')>('react-native-web');
@@ -396,9 +398,12 @@ function rendersRouteControls(route: string, body: Element, content: string): bo
             return has('bot-template-invalid-route');
         case 'workflows/edit':
             return has('workflow-edit-invalid');
+        case 'mtls':
+            // No certificate sign-in is pending in the Demo: the callback says so in its problem state, with Home as its way on.
+            return has('mtls-callback-problem') && has('mtls-callback-go-home');
         case 'terminal':
         case 'terminal/connect':
-            return has('terminal-connect-surface-head') && has('terminal-connect-next');
+            return has('terminal-connect-surface-title') && has('terminal-connect-next');
         case 'changelog':
             return body.querySelector('[data-testid^="changelog-ask-happier-"]') !== null;
         case 'settings/appearance/themes/export':
@@ -502,8 +507,6 @@ function rendersRouteControls(route: string, body: Element, content: string): bo
 }
 
 const webPortalTestIds: Readonly<Partial<Record<string, string>>> = {
-    'scan/account': 'scan-account-wizard-card',
-    'scan/terminal': 'scan-terminal-wizard-card',
     // The recovery is Welcome's page: the root layout's host draws it outside the route outlet.
     'auth/password/recover': 'welcome-host',
     'direct/browse': 'external-sessions-browse:modal',

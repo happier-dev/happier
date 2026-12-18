@@ -1,32 +1,33 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { StyleSheet } from 'react-native-unistyles';
 
 import { WelcomeActionCard } from '@/components/onboarding/preAuth/WelcomeActionCard';
-import {
-  TeamEntryIdentity,
-  type TeamEntryLogo,
-} from '@/components/teams/entry/TeamEntryIdentity';
+import type { TeamInvitationPreviewV1 } from '@happier-dev/protocol/teams';
 import {
   TeamInvitationFactsLine,
   TeamInvitationPreviewDetails,
 } from '@/components/teams/join/TeamInvitationPreviewDetails';
-import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import type { TeamInvitationPreviewState } from '@/hooks/teams/useTeamInvitationPreview';
 import { t } from '@/text';
 
+/** The offer's question: who invited them to which Team. The connect family frame asks it. */
+export function teamInvitationOfferTitle(preview: TeamInvitationPreviewV1, teamName: string): string {
+  return preview.inviterLabel !== null
+    ? t('teams.join.invitedYouTo', { name: preview.inviterLabel, team: teamName })
+    : t('teams.join.invitedToTeam', { team: teamName });
+}
+
 /**
- * An invitation the Home says is still open, read as the offer itself: who invited them to which
- * Team, one facts line, what the role means, then who they are and the way to join. The entry
- * surface owns loading the preview and admission; this view only draws an already-read offer.
+ * An invitation the Home says is still open, read as the offer itself under the connect family's
+ * question (`teamInvitationOfferTitle`): one facts line, what the role means, then who they are and
+ * the way to join. The entry surface owns loading the preview, the frame and admission; this view
+ * only draws an already-read offer.
  */
 export const TeamInvitationOffer = React.memo(function TeamInvitationOffer(
   props: Readonly<{
     testID: string;
-    teamId: string;
-    teamName: string;
-    logo: TeamEntryLogo;
     previewState: Extract<TeamInvitationPreviewState, { kind: 'ready' }>;
     homeLabel: string;
     /** Extra lines under the facts line inside the identity header (the sign-in service origin). */
@@ -42,7 +43,6 @@ export const TeamInvitationOffer = React.memo(function TeamInvitationOffer(
     actions: React.ReactNode;
   }>,
 ) {
-  const { theme } = useUnistyles();
   const preview = props.previewState.preview;
   // Who they are and where the invitation went: the signed-in Account, or the invited address and status.
   const identityLine =
@@ -65,29 +65,10 @@ export const TeamInvitationOffer = React.memo(function TeamInvitationOffer(
           .join(' ')) || null;
   return (
     <View testID={props.testID} style={styles.content}>
-      <TeamEntryIdentity
-        testIDPrefix="team-auth-entry"
-        teamId={props.teamId}
-        teamName={props.teamName}
-        logo={props.logo}
-        heading={
-          preview.inviterLabel !== null
-            ? t('teams.join.invitedYouTo', {
-                name: preview.inviterLabel,
-                team: props.teamName,
-              })
-            : t('teams.join.invitedToTeam', { team: props.teamName })
-        }
-        inviterLabel={preview.inviterLabel ?? null}
-      >
-        <View style={styles.offerFacts}>
-          <TeamInvitationFactsLine
-            preview={preview}
-            homeLabel={props.homeLabel}
-          />
-        </View>
+      <View>
+        <TeamInvitationFactsLine preview={preview} homeLabel={props.homeLabel} />
         {props.headerNotice}
-      </TeamEntryIdentity>
+      </View>
       {props.status ?? (
         <>
           <TeamInvitationPreviewDetails
@@ -97,11 +78,6 @@ export const TeamInvitationOffer = React.memo(function TeamInvitationOffer(
           <View testID="team-auth-entry-offer-foot" style={styles.offerFoot}>
             {identityLine ? (
               <View style={styles.offerIdentity}>
-                <Icon
-                  name="person"
-                  size={15}
-                  color={theme.colors.text.secondary}
-                />
                 <Text
                   testID={
                     props.signedIn
@@ -171,9 +147,6 @@ const styles = StyleSheet.create((theme) => ({
     width: '100%',
     gap: 22,
   },
-  offerFacts: {
-    marginTop: theme.space.s10,
-  },
   offerFoot: {
     marginTop: theme.space.s10,
     paddingTop: theme.space.s20,
@@ -181,13 +154,12 @@ const styles = StyleSheet.create((theme) => ({
     borderTopColor: theme.colors.border.default,
     gap: theme.space.s16,
   },
+  // Centred under the connect family question, like the facts line above it.
   offerIdentity: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: theme.space.s8,
+    alignItems: 'center',
   },
   offerIdentityText: {
-    flex: 1,
     color: theme.colors.text.secondary,
+    textAlign: 'center',
   },
 }));

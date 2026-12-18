@@ -58,6 +58,8 @@ export function UnauthenticatedRouteStep(props: Omit<RouteStepProps, 'title'> & 
     shellTestID?: string;
     /** The shell's step identity when it differs from the step's testID. */
     stepId?: string;
+    /** The heading's test id, when a surface's heading keeps its own across steps. */
+    titleTestID?: string;
     /**
      * A link's terminal answer arriving after a check: announced as a status and drawn as a problem step (lower over
      * the planet, its mark over the heading, Back drawn as the "Back to Happier" pill).
@@ -109,6 +111,7 @@ export function UnauthenticatedRouteStep(props: Omit<RouteStepProps, 'title'> & 
             title={props.title}
             subtitle={props.subtitle}
             subtitleTestID={props.subtitleTestID}
+            titleTestID={props.titleTestID}
             context={props.context}
             mark={props.mark}
             // A dead end with nothing left to do here leaves through the pill; one with its own action keeps Back,

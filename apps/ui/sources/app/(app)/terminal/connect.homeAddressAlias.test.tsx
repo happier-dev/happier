@@ -1,3 +1,4 @@
+import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 // @vitest-environment jsdom
 import * as React from 'react';
 import { act } from 'react-test-renderer';
@@ -170,9 +171,10 @@ describe('a computer link that carries another address', () => {
         vi.mocked(Modal.alertAsync).mockClear();
     });
 
-    /** The person presses Approve whenever the app offers it, as they would, until this link's approval is sent. */
-    async function approveWhileOffered(screen: Awaited<ReturnType<typeof openApp>>, sentBefore = 0) {
-        for (let press = 0; press < 2 && approvals().length === sentBefore && screen.findByTestId('terminal-connect-approve'); press += 1) {
+    /** The person presses Approve whenever the app offers it, as they would. */
+    async function approveWhileOffered(screen: Awaited<ReturnType<typeof openApp>>) {
+        const previousApprovals = approvals().length;
+        for (let press = 0; press < 2 && approvals().length === previousApprovals && screen.findByTestId('terminal-connect-approve'); press += 1) {
             await screen.pressByTestIdAsync('terminal-connect-approve');
             await settle();
         }
@@ -219,6 +221,30 @@ describe('a computer link that carries another address', () => {
         await screen.unmount();
     });
 
+    it('keeps the mounted approval ready after the same authenticated credential is republished', async () => {
+        await startApp({ [TRUSTED]: OWN, [LINK]: OWN });
+        window.history.replaceState(null, '', printedLink(TRUSTED, OWN));
+        const renderRoute = (current: typeof credentials) => (
+            <InjectedAuthProvider credentials={current}><TerminalConnectScreen /></InjectedAuthProvider>
+        );
+        const screen = await renderScreen(renderRoute(credentials));
+        await vi.waitFor(() => {
+            const approval = screen.findByTestId('terminal-connect-approve');
+            expect(approval).not.toBeNull();
+            expect(approval?.props.disabled).toBeFalsy();
+        });
+        const statusReads = () => sent.filter(request => request.path === '/v1/auth/request/status');
+        expect(statusReads()).toHaveLength(1);
+        expect(approvals()).toHaveLength(0);
+        await screen.update(renderRoute({ ...credentials }));
+        await settle();
+        expect(screen.findByTestId('terminal-connect-approve')).not.toBeNull();
+        expect(screen.findByTestId('terminal-connect-approve')?.props.disabled).toBeFalsy();
+        expect(statusReads()).toHaveLength(1);
+        expect(approvals()).toHaveLength(0);
+        await screen.unmount();
+    });
+
     it('approves a second link for the own Home\'s other address after the first one', async () => {
         await startApp({ [TRUSTED]: OWN, [LINK]: OWN });
         let screen = await openApp(printedLink(LINK, OWN));
@@ -227,10 +253,25 @@ describe('a computer link that carries another address', () => {
         await screen.unmount();
         screen = await openApp(printedLink(LINK, OWN, SECOND_KEY));
         await settle();
-        await approveWhileOffered(screen, 1);
+        await approveWhileOffered(screen);
         expect(approvals().map(request => request.origin), JSON.stringify(state(screen))).toEqual([TRUSTED, TRUSTED]);
         expect(confirmSpy).not.toHaveBeenCalled();
         expect(sent.filter(request => request.origin === LINK)).toEqual([]);
+        await screen.unmount();
+    });
+
+    it.each(['signed in', 'signed out'] as const)('leaves the saved Home unchanged when an unknown address reports a different identity (%s)', async entry => {
+        await startApp({ [TRUSTED]: OWN, [LINK]: OTHER });
+        const savedHomes = profiles.listServerProfiles().map(home => home.id);
+        const screen = await openApp(printedLink(LINK, 'srv_unrecognized_home'), entry === 'signed in' ? credentials : null);
+        await settle();
+        expect(sent.some(request => request.origin === LINK && request.path === '/v1/features')).toBe(true);
+        expect(profiles.listServerProfiles().map(home => home.id)).toEqual(savedHomes);
+        expect(profiles.getActiveServerSnapshot().serverUrl).toBe(TRUSTED);
+        expect(screen.findByTestId('terminal-connect-approve')).toBeNull();
+        expect(screen.findByTestId('terminal-connect-sign-in')).toBeNull();
+        expect(approvals()).toEqual([]);
+        expect(sent.filter(request => request.path === '/v1/auth/request/status')).toEqual([]);
         await screen.unmount();
     });
 
@@ -239,10 +280,9 @@ describe('a computer link that carries another address', () => {
         const screen = await openApp(printedLink(LINK, OWN));
         await settle();
         await approveWhileOffered(screen);
-        expect(approvals().filter(request => request.origin === LINK), JSON.stringify(state(screen))).toEqual([]);
-        expect(bearerTo(LINK, credentials.token)).toEqual([]);
-        // Not a silent landing on Home: the approval, its result or a reason is still on screen.
-        expect(window.location.pathname, JSON.stringify(state(screen))).toBe('/terminal/connect');
+        expect(approvals().map(request => request.origin), JSON.stringify(state(screen))).toEqual([TRUSTED]);
+        expect(sent.filter(request => request.origin === LINK)).toEqual([]);
+        expect(window.location.pathname).toBe('/');
         await screen.unmount();
     });
 
@@ -295,7 +335,7 @@ describe('a computer link that carries another address', () => {
         // The next link opens the app as it was left: the device's credential owner restores whichever Home is active.
         screen = await openApp(printedLink(LINK, OTHER, SECOND_KEY), profiles.getActiveServerSnapshot().serverUrl === LINK ? otherCredentials : credentials);
         await settle();
-        await approveWhileOffered(screen, 1);
+        await approveWhileOffered(screen);
         expect(approvals().map(request => request.origin), JSON.stringify(state(screen))).toEqual([LINK, LINK]);
         expect(confirmSpy.mock.calls.length).toBe(questionsForFirst);
         expect(bearerTo(LINK, credentials.token)).toEqual([]);

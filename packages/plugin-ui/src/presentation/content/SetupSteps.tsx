@@ -12,6 +12,7 @@ import {
   HAPPIER_STEP_PROGRESS_GLYPH_TONE,
   HappierStep,
   HappierStepCancelledMark,
+  HappierStepMarkerView,
   type HappierStepProgress,
 } from './Step.js';
 
@@ -65,6 +66,8 @@ export type HappierSetupStepsProps = Readonly<{
   /** A numbered list of instructions: sentences, no step titles. */
   plain?: boolean;
   variant?: HappierSetupStepsVariant;
+  /** A question flow's numbered steps, with their detail and body centred below the title. */
+  align?: 'centre';
   testID?: string;
   theme: HappierUiTheme;
   /** Draws a settled state's glyph (done: check, failed: close, waiting: waiting) in the given tone and size. */
@@ -309,6 +312,31 @@ export function HappierSetupSteps(props: HappierSetupStepsProps) {
                 {renderTitle(step, state)}
               </View>
               {step.meta ? renderMeta(step.meta) : null}
+            </View>
+          );
+        })}
+      </View>
+    );
+  }
+
+  if (props.align === 'centre') {
+    return (
+      <View testID={props.testID} style={{ gap: HAPPIER_SPACE_STEPS.s24 }} accessibilityRole="list">
+        {props.steps.map((step, index) => {
+          const state = step.state ?? 'upcoming';
+          return (
+            <View key={step.key} testID={step.testID} style={{ alignItems: 'center', alignSelf: 'stretch' }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: HAPPIER_SPACE_STEPS.s10, maxWidth: '100%' }}>
+                <HappierStepMarkerView marker={{ kind: 'number', value: index + 1 }} numberState={state}
+                  stateGlyph={isGlyphState(state) ? renderGlyph(state) : undefined} theme={theme} />
+                <View style={{ flexShrink: 1, minWidth: 0 }}>
+                  {renderTitle(step, state) ?? <HappierText style={[bodyStyle, { color: theme.colors.text, fontWeight: FONT_WEIGHT.semiBold }]}>{step.title}</HappierText>}
+                </View>
+              </View>
+              {step.detail ? renderDetail(step.detail) : null}
+              {step.body ? (
+                <View style={{ marginTop: HAPPIER_SPACE_STEPS.s12, alignSelf: 'stretch', alignItems: 'center' }}>{step.body}</View>
+              ) : null}
             </View>
           );
         })}

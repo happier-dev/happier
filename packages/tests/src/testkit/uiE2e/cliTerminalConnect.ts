@@ -1,3 +1,4 @@
+import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { resolve as resolvePath } from 'node:path';
 
@@ -24,18 +25,12 @@ import { expandLoopbackBaseUrlCandidates } from '../network/loopbackBaseUrl';
 
 const DEFAULT_TERMINAL_CONNECT_URL_TIMEOUT_MS = 180_000;
 const TERMINAL_CONNECT_URL_PATTERN = /https?:\/\/[^\s)]+\/terminal\/connect#(?:key|v4)=[^\s]+/;
-const TERMINAL_CONNECT_KEY_PATTERN = /([#&](?:key|pairingSecret|v4)=)[^&\s]+/gu;
+const TERMINAL_CONNECT_KEY_PATTERN = /([?#&](?:key|pairingSecret|v4)=)[^&\s]+/gu;
+const TERMINAL_CONNECT_QR_ROW_PATTERN = /^.*[▀▄█].*$/gmu;
 
 function redactTerminalConnectKeys(text: string): string {
-  return text.replace(TERMINAL_CONNECT_KEY_PATTERN, '$1[redacted]');
-}
-
-async function redactTerminalConnectKeysInFile(path: string): Promise<void> {
-  const raw = await readFile(path, 'utf8').catch(() => null);
-  if (raw === null) return;
-  const redacted = redactTerminalConnectKeys(raw);
-  if (redacted === raw) return;
-  await writeFile(path, redacted, 'utf8');
+  return text.replace(TERMINAL_CONNECT_KEY_PATTERN, '$1[redacted]')
+    .replace(TERMINAL_CONNECT_QR_ROW_PATTERN, '[redacted QR row]');
 }
 
 function redactTerminalConnectError(error: unknown): Error {
@@ -60,9 +55,7 @@ function normalizeUrl(raw: string): string {
 
 function looksLikeCliTerminalConnectCommand(command: string): boolean {
   const normalized = command.replaceAll('\\', '/');
-  return normalized.includes('auth login')
-    && normalized.includes('--no-open')
-    && normalized.includes('--method web');
+  return normalized.includes('auth login') && normalized.includes('--no-open');
 }
 
 function deriveServerIdFromUrl(url: string): string {
@@ -86,6 +79,7 @@ async function ensureActiveServerSelection(params: Readonly<{
   cliHomeDir: string;
   serverUrl: string;
   webappUrl: string;
+  homeConnectionDescriptor?: HomeConnectionDescriptorV1;
 }>): Promise<void> {
   const serverId = deriveServerIdFromUrl(params.serverUrl);
   const settingsPath = resolvePath(params.cliHomeDir, 'settings.json');
@@ -102,6 +96,7 @@ async function ensureActiveServerSelection(params: Readonly<{
       name: serverId,
       serverUrl: params.serverUrl,
       webappUrl: params.webappUrl,
+      ...(params.homeConnectionDescriptor ? { homeConnectionDescriptor: params.homeConnectionDescriptor, homeConnectionDescriptorAuthority: 'exact' } : {}),
       createdAt: 0,
       updatedAt: Date.now(),
       lastUsedAt: Date.now(),
@@ -209,8 +204,8 @@ async function describeCliLoginExit(proc: SpawnedProcess, code: number | null, s
   const [stdout, stderr] = await Promise.all([readLogTail(proc.stdoutPath), readLogTail(proc.stderrPath)]);
   return new Error([
     `CLI auth login exited with ${detail}`,
-    `stdoutTail=${JSON.stringify(redactTerminalConnectKeys(stdout))}`,
-    `stderrTail=${JSON.stringify(redactTerminalConnectKeys(stderr))}`,
+    `stdoutTail=${JSON.stringify(stdout)}`,
+    `stderrTail=${JSON.stringify(stderr)}`,
   ].join(' | '));
 }
 
@@ -250,6 +245,8 @@ export async function startCliAuthLoginForTerminalConnect(params: Readonly<{
   connectUrlTimeoutMs?: number;
   waitForConnectUrlReady?: boolean;
   forceLogin?: false;
+  useDefaultAuthMethod?: boolean;
+  homeConnectionDescriptor?: HomeConnectionDescriptorV1;
   env: NodeJS.ProcessEnv;
   cliLaunchSpec?: CliTestLaunchSpec;
 }>): Promise<StartedCliTerminalConnect> {
@@ -279,6 +276,7 @@ export async function startCliAuthLoginForTerminalConnect(params: Readonly<{
     cliHomeDir: params.cliHomeDir,
     serverUrl: params.serverUrl,
     webappUrl: params.webappUrl,
+    homeConnectionDescriptor: params.homeConnectionDescriptor,
   });
 
   const processEnv = sanitizeCliTestEnv({
@@ -288,14 +286,22 @@ export async function startCliAuthLoginForTerminalConnect(params: Readonly<{
 
   const stdoutPath = resolvePath(params.testDir, 'cli.auth.login.stdout.log');
   const stderrPath = resolvePath(params.testDir, 'cli.auth.login.stderr.log');
+  const captured: { connectUrl: string | null } = { connectUrl: null };
 
   const proc = spawnLoggedProcess({
     command: cliLaunchSpec.command,
-    args: [...cliLaunchSpec.args, 'auth', 'login', ...(params.forceLogin === false ? [] : ['--force']), '--no-open', '--method', 'web'],
+    args: [
+      ...cliLaunchSpec.args,
+      'auth', 'login',
+      ...(params.forceLogin === false ? [] : ['--force']),
+      '--no-open',
+      ...(params.useDefaultAuthMethod ? [] : ['--method', 'web']),
+    ],
     cwd: cliLaunchSpec.cwd ?? repoRootDir(),
     env: {
       ...processEnv,
       CI: '1',
+      ...(params.useDefaultAuthMethod ? { HAPPIER_AUTH_METHOD: '' } : {}),
       HAPPIER_SESSION_AUTOSTART_DAEMON: '0',
       HAPPIER_HOME_DIR: params.cliHomeDir,
       HAPPIER_SERVER_URL: params.serverUrl,
@@ -303,6 +309,10 @@ export async function startCliAuthLoginForTerminalConnect(params: Readonly<{
     },
     stdoutPath,
     stderrPath,
+    mapOutputLine: (line, channel) => {
+      if (channel === 'stdout') captured.connectUrl ??= extractTerminalConnectUrl(line);
+      return redactTerminalConnectKeys(line);
+    },
   });
 
   await registerProcessOwnershipLease({
@@ -318,9 +328,10 @@ export async function startCliAuthLoginForTerminalConnect(params: Readonly<{
     },
   });
 
-  let connectUrl: string | null = null;
+  let connectUrl: string;
   try {
-    const match = await waitForRegexInFile({
+    // Let diagnostics observe the durable projection before returning the in-memory link.
+    await waitForRegexInFile({
       path: stdoutPath,
       regex: TERMINAL_CONNECT_URL_PATTERN,
       timeoutMs: params.connectUrlTimeoutMs ?? DEFAULT_TERMINAL_CONNECT_URL_TIMEOUT_MS,
@@ -331,28 +342,19 @@ export async function startCliAuthLoginForTerminalConnect(params: Readonly<{
         missingMatch: () => describeCliLoginExit(proc, proc.child.exitCode, proc.child.signalCode),
       },
     });
-    connectUrl = extractTerminalConnectUrl(match.input ?? '') ?? normalizeUrl(match[0] ?? '');
+    if (!captured.connectUrl) {
+      throw new Error('Failed to extract terminal connect URL from CLI stdout');
+    }
     connectUrl = normalizeTerminalConnectUrlForBrowser({
-      connectUrl,
+      connectUrl: captured.connectUrl,
       webappUrl: params.webappUrl,
     });
-    await redactTerminalConnectKeysInFile(stdoutPath);
     if (params.waitForConnectUrlReady !== false) {
       connectUrl = await waitForTerminalConnectUrlReady(connectUrl, sanitizedEnv);
     }
   } catch (e) {
     await proc.stop().catch(() => {});
-    await Promise.all([
-      redactTerminalConnectKeysInFile(stdoutPath),
-      redactTerminalConnectKeysInFile(stderrPath),
-    ]);
     throw redactTerminalConnectError(e);
-  }
-
-  if (!connectUrl) {
-    const tail = redactTerminalConnectKeys(await readLogTail(stdoutPath));
-    await proc.stop().catch(() => {});
-    throw new Error(`Failed to extract terminal connect URL from CLI stdout | stdoutTail=${JSON.stringify(tail)}`);
   }
 
   return {
@@ -360,10 +362,6 @@ export async function startCliAuthLoginForTerminalConnect(params: Readonly<{
     proc,
     waitForSuccess: async () => {
       const { code, signal } = await waitForExit(proc, resolveCliTerminalConnectSuccessTimeoutMs(params.env));
-      await Promise.all([
-        redactTerminalConnectKeysInFile(stdoutPath),
-        redactTerminalConnectKeysInFile(stderrPath),
-      ]);
       if (code === 0) {
         await ensureActiveServerSelection({
           cliHomeDir: params.cliHomeDir,
@@ -376,10 +374,6 @@ export async function startCliAuthLoginForTerminalConnect(params: Readonly<{
     },
     stop: async () => {
       await proc.stop().catch(() => {});
-      await Promise.all([
-        redactTerminalConnectKeysInFile(stdoutPath),
-        redactTerminalConnectKeysInFile(stderrPath),
-      ]);
     },
   };
 }

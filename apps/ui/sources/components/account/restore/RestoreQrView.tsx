@@ -271,20 +271,22 @@ export const RestoreQrView = React.memo(function RestoreQrView(props: RestoreQrV
     React.useLayoutEffect(() => () => approvalPaint.current?.(), []);
     const openGenerationRef = React.useRef(0);
     const handledProfileIdRef = React.useRef<string | null>(null);
-    const presentation = resolveHomeEnrollmentPresentation({
-        kind: 'requester_display',
-        phase: pairing.phase,
-        ...(pairing.phase === 'retryable_error' ? { partialCommit: pairing.partialCommit !== null } : {}),
-        ...(pairing.phase === 'invalid' ? { failure: pairing.reason } : {}),
-        canRetryRetainedHome: reversePairing.canRetryRetainedHome,
-    });
+    const presentation = resolveHomeEnrollmentPresentation(pairing.phase === 'target_failure'
+        ? { kind: 'requester_display', phase: pairing.phase, reason: pairing.reason }
+        : {
+            kind: 'requester_display',
+            phase: pairing.phase,
+            ...(pairing.phase === 'retryable_error' ? { partialCommit: pairing.partialCommit !== null } : {}),
+            ...(pairing.phase === 'invalid' ? { failure: pairing.reason } : {}),
+            canRetryRetainedHome: reversePairing.canRetryRetainedHome,
+        });
     // Once adoption succeeds, leaving is safe: the Home is already retained. Keeping the
     // removal guard active during the explicit open would also block the intentional route
     // replacement after a successful exact-profile switch.
     const claimOwnsNavigation = presentation.phase === 'verifying'
         || presentation.phase === 'adding';
     const showEmbeddedActions = embedded && (approvalVisible || (!claimOwnsNavigation && pairing.phase !== 'succeeded'));
-    const chooseHome = showEmbeddedActions && !props.targetProfileId && !props.repairAccountId && !approvalVisible ? {
+    const chooseHome = showEmbeddedActions && presentation.phase === 'no_target' && !props.repairAccountId ? {
         testID: 'restore-choose-home',
         label: t('connect.addPhoneChooseHomeTitle'),
         onPress: () => router.push('/server'),

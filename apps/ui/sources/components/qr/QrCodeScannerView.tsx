@@ -171,6 +171,8 @@ export interface QrCodeScannerViewProps {
     /** Leaves the scanner. Omitted when the host already draws the way back (the welcome pane's chevron). */
     onCancel?: () => void;
     footer?: React.ReactNode;
+    /** The live line under a hosted window ("Looking for a code…"): shown only while the camera is looking. */
+    liveStatus?: React.ReactNode;
     testIDPrefix: string;
     /**
      * When true, suppresses the view's own title/subtitle chrome so callers can render
@@ -375,7 +377,7 @@ export const QrCodeScannerView = React.memo(function QrCodeScannerView(props: Qr
         );
     }
 
-    return (
+    const preview = (
         <View
             testID={`${props.testIDPrefix}-preview`}
             style={[
@@ -442,4 +444,5 @@ export const QrCodeScannerView = React.memo(function QrCodeScannerView(props: Qr
             {footer}
         </View>
     );
+    return props.liveStatus ? <>{preview}{props.liveStatus}</> : preview;
 });

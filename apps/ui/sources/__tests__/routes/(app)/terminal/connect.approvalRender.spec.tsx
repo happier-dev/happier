@@ -67,30 +67,32 @@ describe('TerminalConnectScreen approval render', () => {
         }
     });
 
+    const expiredLink = 'key=' + 'A'.repeat(43)
+        + '&server=https%3A%2F%2Fexample.test&serverIdentityId=srv_example'
+        + '&pairingSecret=AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE&createdAt=1&expiresAt=2';
+
     it('uses router pairing parameters before browser history reaches the terminal route', async () => {
         const location = globalWindow.window!.location;
-        routeHash = location.hash.slice(1);
+        routeHash = expiredLink;
         Object.assign(location, { href: 'tauri://localhost/', pathname: '/', hash: '' });
         const Screen = (await import('@/app/(app)/terminal/connect')).default;
 
         const screen = await renderScreen(<Screen />);
         await act(async () => {});
 
-        expect(screen.findByTestId('terminal-connect-approve')).toBeTruthy();
-        expect(screen.findByTestId('terminal-connect-reject')).toBeTruthy();
+        expect(screen.getTextContent()).toContain('modals.authRequestExpired');
+        expect(screen.findByTestId('terminal-connect-approve')).toBeNull();
     });
 
     it('replaces the displayed request when a second desktop link arrives on the same route', async () => {
-        routeHash = globalWindow.window!.location.hash.slice(1);
+        routeHash = expiredLink;
         const Screen = (await import('@/app/(app)/terminal/connect')).default;
         const screen = await renderScreen(<Screen />);
-        expect(screen.findByTestId('terminal-connect-approve')).toBeTruthy();
-        expect(screen.getTextContent()).toContain('127.0.0.1:29785');
-        routeHash = `key=${'B'.repeat(43)}&server=https%3A%2F%2Fother-home.example.test`;
+        expect(screen.getTextContent()).toContain('modals.authRequestExpired');
+        routeHash = 'v4=malformed';
         await screen.update(<Screen />);
-        expect(screen.findByTestId('terminal-connect-approve')).toBeTruthy();
-        expect(screen.getTextContent()).toContain('other-home.example.test');
-        expect(screen.getTextContent()).not.toContain('127.0.0.1:29785');
+        expect(screen.getTextContent()).toContain('terminal.invalidConnectionLink');
+        expect(screen.getTextContent()).not.toContain('modals.authRequestExpired');
     });
 
 });

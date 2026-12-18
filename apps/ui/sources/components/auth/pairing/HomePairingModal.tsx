@@ -36,6 +36,8 @@ export function showHomePairingModal(purpose: HomePairingPurpose = 'phone', targ
             header: 'none',
             title: purpose === 'phone' ? t('settings.addYourPhone') : t('homeSetup.installComputerTitle'),
             dimensions: { width: HOME_PAIRING_MODAL_WIDTH_PX },
+            // Adding a phone is a flow sheet: a phone gets it as a bottom sheet, its head and close drawn by the panel.
+            ...(purpose === 'phone' ? { phonePresentation: 'sheet' as const } : {}),
         },
     });
 }

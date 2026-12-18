@@ -1,17 +1,10 @@
 import { AccountRecipientKeyUnavailableResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
-import { TerminalApprovalSuccessSchema } from '@happier-dev/protocol/auth/terminalApproval';
+import { TerminalApprovalSuccessSchema, TerminalAuthRequestStatusSchema, type TerminalAuthRequestStatus } from '@happier-dev/protocol/auth/terminalApproval';
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import type { TerminalProvisioningV2Response } from '@happier-dev/protocol/crypto/terminalProvisioningV2';
 import type { MachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
 import type { HomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollmentTransport';
-
-interface AuthRequestStatus {
-    status: 'not_found' | 'pending' | 'authorized';
-    supportsV2: boolean;
-    /** The terminal's pairing-transcript installation facts, relayed unverified by the Home. */
-    installationBindingCandidate?: unknown;
-}
 
 export type AuthApproveResult = 'approved' | 'approved_without_team_access' | 'already_authorized' | 'not_found';
 
@@ -21,7 +14,7 @@ type AuthRequestFetcher = (
     options?: { includeAuth: boolean },
 ) => Promise<Response>;
 
-async function readAuthRequestStatus(fetchAt: AuthRequestFetcher, publicKeyBase64: string, signal?: AbortSignal): Promise<AuthRequestStatus> {
+export async function readAuthRequestStatus(fetchAt: AuthRequestFetcher, publicKeyBase64: string, signal?: AbortSignal): Promise<TerminalAuthRequestStatus> {
     const statusResponse = await fetchAt(`/v1/auth/request/status?publicKey=${encodeURIComponent(publicKeyBase64)}`, {
         method: 'GET',
         signal,
@@ -29,7 +22,16 @@ async function readAuthRequestStatus(fetchAt: AuthRequestFetcher, publicKeyBase6
     if (!statusResponse.ok) {
         throw new Error(`Failed to check auth status: ${statusResponse.status}`);
     }
-    return await statusResponse.json() as AuthRequestStatus;
+    return TerminalAuthRequestStatusSchema.parse(await statusResponse.json());
+}
+
+export type AdmittedTerminalAuthRequest = Readonly<Pick<TerminalAuthRequestStatus, 'installationBindingCandidate'>>;
+export type AuthApproveOutcome = Readonly<{ status: AuthApproveResult; machineId?: string }>;
+
+export class TerminalApprovalRefusal extends Error {
+    constructor(readonly code: string, readonly reason?: string) {
+        super(code);
+    }
 }
 
 type AuthApprovePayload = Readonly<{
@@ -45,6 +47,7 @@ type AuthApprovePayload = Readonly<{
         installationBinding: MachineInstallationBindingV1;
         accountMlDsa65PublicKey?: Uint8Array;
     }> | null>;
+    admittedRequest?: AdmittedTerminalAuthRequest;
     signal?: AbortSignal;
 }>;
 
@@ -61,20 +64,18 @@ export type AuthApproveWithTransportParams = AuthApprovePayload & Readonly<{
 async function authApproveWithRequest(
     fetchAt: AuthRequestFetcher,
     params: AuthApprovePayload,
-): Promise<AuthApproveResult> {
+): Promise<AuthApproveOutcome> {
     params.signal?.throwIfAborted();
     const publicKeyBase64 = params.publicKeyBase64.trim();
     if (!publicKeyBase64) {
         throw new Error('Failed to approve auth request: missing public key');
     }
 
-    const statusData = await readAuthRequestStatus(fetchAt, publicKeyBase64, params.signal);
+    const statusData = params.admittedRequest ?? await readAuthRequestStatus(fetchAt, publicKeyBase64, params.signal);
     params.signal?.throwIfAborted();
-    if (statusData.status === 'not_found') {
-        return 'not_found';
-    }
-    if (statusData.status === 'authorized') {
-        return 'already_authorized';
+    if ('status' in statusData) {
+        if (statusData.status === 'not_found') return { status: 'not_found' };
+        if (statusData.status === 'authorized') return { status: 'already_authorized' };
     }
 
     const installationApproval = statusData.installationBindingCandidate !== undefined && params.prepareInstallationApproval
@@ -101,24 +102,32 @@ async function authApproveWithRequest(
         }),
     }, { includeAuth: false });
     if (!response.ok) {
+        if (response.status === 404) return { status: 'not_found' };
+        const failure: unknown = await response.json().catch(() => null);
         if (response.status === 409) {
-            const recipientRefusal = AccountRecipientKeyUnavailableResponseSchema.safeParse(await response.json().catch(() => null));
+            const recipientRefusal = AccountRecipientKeyUnavailableResponseSchema.safeParse(failure);
             if (recipientRefusal.success && recipientRefusal.data.reason === 'encryption_inconsistent') {
                 throw new PairingContentRelinkRequiredError();
             }
         }
+        if (failure && typeof failure === 'object' && 'error' in failure && typeof failure.error === 'string') {
+            throw new TerminalApprovalRefusal(failure.error,
+                'reason' in failure && typeof failure.reason === 'string' ? failure.reason : undefined);
+        }
         throw new Error(`Failed to approve auth request: ${response.status}`);
     }
     const receipt = TerminalApprovalSuccessSchema.safeParse(await response.json().catch(() => null));
-    return receipt.success && receipt.data.unattendedTeamAccess === 'authentication_evidence_unavailable'
-        ? 'approved_without_team_access'
-        : 'approved';
+    return {
+        status: receipt.data?.unattendedTeamAccess === 'authentication_evidence_unavailable'
+            ? 'approved_without_team_access' : 'approved',
+        ...(receipt.data?.machineId ? { machineId: receipt.data.machineId } : {}),
+    };
 }
 
 /** Approve through the already-resolved canonical Home transport. */
 export async function authApproveWithTransport(
     params: AuthApproveWithTransportParams,
-): Promise<AuthApproveResult> {
+): Promise<AuthApproveOutcome> {
     return await authApproveWithRequest(
         params.transport.createRequest({ credentials: null }),
         params,
@@ -137,5 +146,5 @@ export async function authApproveAtEndpoint(params: AuthApproveAtEndpointParams)
         ...(params.serverId ? { serverId: params.serverId } : {}),
         credentials: null,
     });
-    return await authApproveWithRequest(fetchAt, params);
+    return (await authApproveWithRequest(fetchAt, params)).status;
 }

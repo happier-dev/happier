@@ -443,12 +443,13 @@ describe('authAndSetupMachineIfNeeded (machine id binding)', () => {
       writeFileSync(join(serverDir, 'access.key'), JSON.stringify({ token: makeJwtWithSub('acct-iroh') }), 'utf8');
 
       const { authAndSetupMachineIfNeeded } = await import('./auth');
-      await expect(authAndSetupMachineIfNeeded({ callerIntent: 'setup-managed' })).resolves.toMatchObject({
+      await expect(authAndSetupMachineIfNeeded({ callerIntent: 'setup-managed', requireAccountMaterial: true })).resolves.toMatchObject({
         credentials: { token: expect.any(String) },
         machineId: expect.any(String),
       });
 
       expect(homeBoundary.events).toEqual(['register', 'close']);
+      expect(homeBoundary.requests.filter(({ path }) => path === '/v1/features/authenticated')).toHaveLength(1);
       expect(homeBoundary.activeTunnel).toBe(false);
     } finally {
       const { logger } = await import('./logger');
@@ -785,6 +786,7 @@ describe('authAndSetupMachineIfNeeded (machine id binding)', () => {
         await vi.waitFor(() => {
           expect(output.logs.some((line) => line.includes('/terminal/connect#'))).toBe(true);
         });
+        expect(homeBoundary.requests.filter(({ path }) => path === '/v1/features')).toHaveLength(1);
         const link = output.logs.find((line) => line.includes('/terminal/connect#'));
         if (!link) throw new Error('Expected exact-Home material-recovery link');
         const envelope = parseTerminalConnectLinkV4Parameters(new URL(link).hash.slice(1));

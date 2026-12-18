@@ -223,14 +223,17 @@ const styles = StyleSheet.create((theme) => ({
     block: {
         gap: theme.space.s12,
     },
+    // The facts and the role's meaning read as the subtitle of the connect family question above them.
     facts: {
         color: theme.colors.text.secondary,
+        textAlign: 'center',
     },
     factsLead: {
         color: theme.colors.text.primary,
     },
     meaning: {
         color: theme.colors.text.secondary,
+        textAlign: 'center',
     },
     notice: {
         flexDirection: 'row',
@@ -245,6 +248,7 @@ const styles = StyleSheet.create((theme) => ({
         fontSize: 14,
         lineHeight: 20,
         color: theme.colors.text.secondary,
+        textAlign: 'center',
     },
     refreshFailure: {
         gap: theme.space.s6,

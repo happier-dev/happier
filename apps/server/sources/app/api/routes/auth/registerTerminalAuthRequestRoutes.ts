@@ -8,7 +8,7 @@ import { AccountPqCurrentBindingProofSchema } from "@happier-dev/protocol/crypto
 import { MachineAccessClassV1Schema } from "@happier-dev/protocol/machines/machineAccessV1";
 import { readCurrentAccountPqBindingInTx } from "@/app/encryption/accountContentKeyAdmission";
 import { acquireAccountSessionOwnerMetadataFenceInTx } from "@/app/encryption/accountSessionOwnerMetadataFence";
-import { TerminalApprovalSuccessSchema } from "@happier-dev/protocol/auth/terminalApproval";
+import { TerminalApprovalSuccessSchema, TerminalAuthRequestStatusSchema } from "@happier-dev/protocol/auth/terminalApproval";
 import { AccountRecipientKeyUnavailableResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { db } from "@/storage/db";
 import { AccountSignInMissingError, auth } from "@/app/auth/auth";
@@ -16,10 +16,7 @@ import { debug } from "@/utils/logging/log";
 import { type Fastify } from "../../types";
 import { terminalAuthRequestExpiresAt, type TerminalAuthRequestPolicy } from "./terminalAuthRequestPolicy";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
-import {
-    PresentUserRequiredResponseSchema,
-    requirePairingPresentUserSignIn,
-} from "@/app/api/utils/requirePresentUser";
+import { PresentUserRequiredResponseSchema } from "@/app/api/utils/requirePresentUser";
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { inspectProvisioningResponseKind } from "./provisioningResponsePolicy";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
@@ -263,11 +260,7 @@ export function registerTerminalAuthRequestRoutes(
                 publicKey: z.string(),
             }),
             response: {
-                200: z.object({
-                    status: z.enum(['not_found', 'pending', 'authorized']),
-                    supportsV2: z.boolean(),
-                    installationBindingCandidate: z.optional(z.unknown()),
-                })
+                200: TerminalAuthRequestStatusSchema,
             }
         }
     }, async (request, reply) => {
@@ -472,7 +465,7 @@ export function registerTerminalAuthRequestRoutes(
     // Approve auth request
     app.post('/v1/auth/response', {
         config: { rateLimit: resolveApiHotEndpointRateLimit(process.env, "auth.terminalRequest.complete") },
-        preHandler: [app.authenticate, requirePairingPresentUserSignIn],
+        preHandler: app.authenticate,
         schema: {
             body: z.strictObject({
                 response: z.string(),

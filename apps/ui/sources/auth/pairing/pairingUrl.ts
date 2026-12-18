@@ -125,13 +125,13 @@ export function parseHomeQrInviteDeepLink(rawLink: string, expected?: Readonly<{
     return result?.kind === 'valid' ? { invite: result.invite } : null;
 }
 
-export function inspectHomeQrInviteDeepLink(rawLink: string, expected?: Readonly<{ homeServerIdentityId: string; direction: HomeQrInviteV2['direction'] }>): Readonly<{ kind: 'valid'; invite: HomeQrInviteV2 }> | Readonly<{ kind: 'expired' }> | null {
+export function inspectHomeQrInviteDeepLink(rawLink: string, expected?: Readonly<{ homeServerIdentityId: string; direction: HomeQrInviteV2['direction'] }>): Readonly<{ kind: 'valid'; invite: HomeQrInviteV2 }> | Readonly<{ kind: 'expired'; direction: HomeQrInviteV2['direction'] }> | null {
     const result = inspectHomeQrPairLink(rawLink, isAcceptedHappierUrlProtocol);
     if (!result) return null;
     const homeServerIdentityId = result.kind === 'valid' ? result.invite.home.homeServerIdentityId : result.homeServerIdentityId;
     const direction = result.kind === 'valid' ? result.invite.direction : result.direction;
     if (expected && (homeServerIdentityId !== expected.homeServerIdentityId || direction !== expected.direction)) return null;
-    return result.kind === 'valid' ? result : { kind: 'expired' };
+    return result.kind === 'valid' ? result : { kind: 'expired', direction };
 }
 
 /**
@@ -145,8 +145,9 @@ export function consumeHomeQrInviteRestoreHandoff(handle: string): string | null
     return pending.rawLink;
 }
 
-export function buildExpiredHomeQrRestoreRoutePath(entryIntent: HomeQrEntryIntent): `/restore?${string}` {
-    return `/restore?${EXPIRED_HOME_QR_RESTORE_ROUTE_PARAM}=1&${HOME_QR_ENTRY_INTENT_ROUTE_PARAM}=${entryIntent}`;
+/** The route learns which way the expired code ran: a new device's is a problem of its question, not of restoring here. */
+export function buildExpiredHomeQrRestoreRoutePath(entryIntent: HomeQrEntryIntent, direction: HomeQrInviteV2['direction']): `/restore?${string}` {
+    return `/restore?${EXPIRED_HOME_QR_RESTORE_ROUTE_PARAM}=${direction}&${HOME_QR_ENTRY_INTENT_ROUTE_PARAM}=${entryIntent}`;
 }
 
 /** Route a validated V2 invite to the canonical restore controller via one in-memory handoff. */
@@ -157,7 +158,7 @@ export function buildHomeQrInviteRestoreRoutePath(
     const link = String(rawLink ?? '').trim();
     const result = inspectHomeQrInviteDeepLink(link);
     if (!result) return null;
-    if (result.kind === 'expired') return buildExpiredHomeQrRestoreRoutePath(entryIntent);
+    if (result.kind === 'expired') return buildExpiredHomeQrRestoreRoutePath(entryIntent, result.direction);
     const handle = `home-qr-${randomUUID()}`;
     pendingHomeQrInviteRestoreHandoff = { handle, rawLink: link };
     return `/restore?${HOME_QR_INVITE_RESTORE_ROUTE_PARAM}=${handle}&${HOME_QR_ENTRY_INTENT_ROUTE_PARAM}=${entryIntent}`;

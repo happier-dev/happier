@@ -57,8 +57,8 @@ installScanRouteCommonModuleMocks({
 
 // The scanner's connection warning reads the app's auth owner; load it after the module mocks above.
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
-function renderScanRoute(element: React.ReactElement) {
-    return renderScreen(<InjectedAuthProvider credentials={null}>{element}</InjectedAuthProvider>);
+function renderScanRoute(element: React.ReactElement, options?: Readonly<{ signedIn?: boolean }>) {
+    return renderScreen(<InjectedAuthProvider credentials={null} authenticatedDisplay={options?.signedIn}>{element}</InjectedAuthProvider>);
 }
 
 describe('/scan/account', () => {
@@ -72,16 +72,16 @@ describe('/scan/account', () => {
         lastScannerProps = null;
     });
 
-    it('renders the account scan wizard shell, whose Back leaves through the safe fallback', async () => {
+    it('asks in the connect family sheet, whose close leaves through the safe fallback', async () => {
         const { default: Screen } = await import('@/app/(app)/scan/account');
 
-        const screen = await renderScanRoute(<Screen />);
+        const screen = await renderScanRoute(<Screen />, { signedIn: true });
 
         expect(screen.findByTestId('scan-account-wizard')).not.toBeNull();
         expect(lastScannerProps?.embedded).toBe(true);
         expect(lastScannerProps?.permissionRequiredMessage).toBe('modals.cameraPermissionsRequiredToScanQr');
 
-        await screen.pressByTestIdAsync('scan-account-wizard-back');
+        await screen.pressByTestIdAsync('scan-account-wizard-close');
 
         expect(routerReplaceSpy).toHaveBeenCalledWith('/');
         expect(routerBackSpy).not.toHaveBeenCalled();
@@ -165,29 +165,58 @@ describe('/scan/account', () => {
         expect(route).not.toContain(encodeURIComponent(inviteLink));
     });
 
+    it.each(['scan', 'paste'] as const)('gives its place to a new device’s question when its code arrives by %s', async (entry) => {
+        const { buildHomeQrInviteDeepLink } = await import('@/auth/pairing/pairingUrl');
+        const { encodeBase64 } = await import('@/encryption/base64');
+        const inviteLink = buildHomeQrInviteDeepLink({
+            invite: {
+                v: 2,
+                intent: 'home_device',
+                direction: 'requester_displays',
+                pairId: 'pair-requester-code',
+                requesterKeyCommitmentBase64Url: encodeBase64(new Uint8Array(32).fill(8), 'base64url'),
+                home: {
+                    v: 1,
+                    homeServerIdentityId: 'srv_home_b',
+                    canonicalServerUrl: 'https://home-b.test',
+                    revision: 1,
+                    endpoints: [{ kind: 'https', url: 'https://home-b.test' }],
+                },
+                qrSecretBase64Url: encodeBase64(new Uint8Array(32).fill(12), 'base64url'),
+                issuedAtMs: Date.now(),
+                expiresAtMs: Date.now() + 60_000,
+            },
+        });
+        const { default: Screen } = await import('@/app/(app)/scan/account');
+        const screen = await renderScanRoute(<Screen />, { signedIn: true });
+
+        if (entry === 'scan') {
+            await act(async () => { await lastScannerProps.onScan(inviteLink); });
+        } else {
+            await screen.pressByTestIdAsync('scan-account-enter-url');
+            await act(async () => { screen.changeTextByTestId('restore-pairing-link-input', inviteLink); });
+            await act(async () => { await screen.findByTestId('restore-pairing-link-submit')!.props.action(); });
+        }
+
+        // Replaced, so answering the question closes to where the person was instead of a stopped camera.
+        expect(routerPushSpy).not.toHaveBeenCalled();
+        expect(String(routerReplaceSpy.mock.calls[0]?.[0] ?? '')).toMatch(/^\/restore\?pairingHandoff=[A-Za-z0-9_-]+&entryIntent=add_home$/u);
+    });
+
     it('returns to the camera from the pairing link form without leaving the route', async () => {
         const { default: Screen } = await import('@/app/(app)/scan/account');
 
-        const screen = await renderScanRoute(<Screen />);
+        const screen = await renderScanRoute(<Screen />, { signedIn: true });
         await screen.pressByTestIdAsync('scan-account-enter-url');
+        // Pasting asks its own family question; the form under it draws no second heading.
+        expect(screen.findByTestId('scan-account-wizard-title')?.props.children).toBe('connect.pasteDeviceLinkTitle');
+        expect(screen.getTextContent()).not.toContain('connect.enterUrlManually');
         await screen.pressByTestIdAsync('restore-pairing-link-back');
+        expect(screen.findByTestId('scan-account-wizard-title')?.props.children).toBe('connect.linkNewDeviceTitle');
 
         expect(screen.findAllByTestId('pairing-link-entry-form')).toHaveLength(0);
         expect(screen.findAllByType('QrCodeScannerView' as never).length).toBeGreaterThan(0);
         expect(routerBackSpy).not.toHaveBeenCalled();
         expect(routerReplaceSpy).not.toHaveBeenCalled();
-    });
-
-    it('uses safe fallback navigation when cancelling without history', async () => {
-        const { default: Screen } = await import('@/app/(app)/scan/account');
-
-        await renderScanRoute(<Screen />);
-
-        await act(async () => {
-            await lastScannerProps.onCancel();
-        });
-
-        expect(routerReplaceSpy).toHaveBeenCalledWith('/');
-        expect(routerBackSpy).not.toHaveBeenCalled();
     });
 });

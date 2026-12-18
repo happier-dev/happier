@@ -1,40 +1,34 @@
 import * as React from 'react';
-import { useNavigation, useRouter } from 'expo-router';
 
-import { WizardModalShell } from '@/components/onboarding/ui/WizardModalShell';
 import { ScanAuthQrScreen } from '@/components/qr/ScanAuthQrScreen';
+import { TerminalConnectRouteBody } from '@/components/terminalConnect/TerminalConnectRouteBody';
+import type { TerminalConnectPresentation } from '@/auth/terminal/terminalConnectContinuation';
+import type { ParsedTerminalConnectUrl } from '@/utils/path/terminalConnectUrl';
 import { t } from '@/text';
-import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 
 export default function ScanTerminalQrScreen() {
-    const router = useRouter();
-    const navigation = useNavigation();
-    const handleBack = React.useCallback(() => {
-        safeRouterBack({ router, navigation, fallbackHref: '/' });
-    }, [navigation, router]);
+    const [entry, setEntry] = React.useState<{
+        presentation: TerminalConnectPresentation;
+        request: ParsedTerminalConnectUrl | null;
+    } | null>(null);
+    if (entry) {
+        return <TerminalConnectRouteBody request={entry.request} initialPresentation={entry.presentation} onScan={() => setEntry(null)} />;
+    }
 
     return (
-        <WizardModalShell
-            testID="scan-terminal-wizard"
-            stepIndex={0}
-            stepCount={1}
-            title={t('modals.authenticateTerminal')}
-            subtitle={t('connect.scanQrCodeOnDevice')}
-            onBack={handleBack}
-            showSkip={false}
-        >
-            <ScanAuthQrScreen
-                allowedUrlKind="terminal"
-                fallbackHref="/"
-                testIDPrefix="scan-terminal"
-                title={t('modals.authenticateTerminal')}
-                subtitle={t('connect.scanQrCodeOnDevice')}
-                permissionRequiredMessage={t('modals.cameraPermissionsRequiredToConnectTerminal')}
-                manualEntryTitle={t('modals.authenticateTerminal')}
-                manualEntryDescription={t('modals.pasteUrlFromTerminal')}
-                manualEntryPlaceholder={t('connect.terminalUrlPlaceholder')}
-                manualEntrySubmitText={t('common.authenticate')}
-            />
-        </WizardModalShell>
+        // The machine stays faint until a code is read; the Connect sheet then takes its place.
+        <ScanAuthQrScreen
+            allowedUrlKind="terminal"
+            onTerminalPresentation={(presentation, request) => setEntry({ presentation, request })}
+            fallbackHref="/"
+            testIDPrefix="scan-terminal"
+            end="machine"
+            title={t('terminal.scanTitle')}
+            subtitle={t('terminal.scanBody')}
+            pasteTitle={t('terminal.pasteTitle')}
+            permissionRequiredMessage={t('modals.cameraPermissionsRequiredToConnectTerminal')}
+            manualEntryPlaceholder={t('connect.terminalUrlPlaceholder')}
+            manualEntrySubmitText={t('common.authenticate')}
+        />
     );
 }

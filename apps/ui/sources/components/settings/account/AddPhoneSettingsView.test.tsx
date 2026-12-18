@@ -8,7 +8,7 @@ import { type HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/acco
 
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
-import { flushHookEffects, installBrowserClipboardBoundary, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, flushHookEffects, installBrowserClipboardBoundary, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
@@ -26,6 +26,11 @@ vi.mock('@shopify/react-native-skia', async () =>
 
 installTokenStorageWebPlatformMocks();
 installAccountCommonModuleMocks({
+    text: async () => {
+        const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
+        return createTextModuleMock({ translate: (key, params) =>
+            key === 'homeSetup.homeUnreachableTitle' ? `${key}:${params?.home}` : key });
+    },
     modal: async () => {
         const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
         return createModalModuleMock({ spies: modalMocks, renderCustomModals: true }).module;
@@ -69,6 +74,7 @@ let beforeStart: (() => void) | null = null;
 let statusReply: (() => HttpReply) | null = null;
 let currentnessReads = 0;
 let currentnessGate: Promise<void> | null = null;
+let authenticatedFeatureReply: Promise<Response> | null = null;
 let releaseCurrentness: (() => void) | null = null;
 const pairId = 'pair-add-phone';
 
@@ -88,6 +94,7 @@ const request: NonNullable<Parameters<typeof setRuntimeFetch>[0]> = async (input
     if (!home) throw new Error('Unexpected Add Phone fixture Home');
     const path = url.pathname;
     if (path === '/v1/features' || path === '/v1/features/authenticated') {
+        if (path === '/v1/features/authenticated' && authenticatedFeatureReply) return authenticatedFeatureReply;
         const features = featureReplies.get(url.origin);
         if (!features) throw new Error('Add Phone fixture features were not installed');
         return Response.json(features);
@@ -222,6 +229,7 @@ describe('AddPhoneSettingsView', () => {
         pairingStatusResponse = null;
         accountApprovalResponse = { status: 200, body: { success: true } };
         beforeStart = null;
+        authenticatedFeatureReply = null;
         statusReply = null;
         currentnessReads = 0;
         currentnessGate = null;
@@ -260,6 +268,39 @@ describe('AddPhoneSettingsView', () => {
         expect(screen.findByTestId('home-pairing-modal-qr') === null).toBe(true);
     });
 
+    it.each([
+        { shell: 'page', reachable: true },
+        { shell: 'modal', reachable: true },
+        { shell: 'page', reachable: false },
+        { shell: 'modal', reachable: false },
+    ])('names preparation and retains the task title when ready or names an unreachable Home in the $shell shell, reachable=$reachable', async ({ shell, reachable }) => {
+        const { Modal, ModalProvider } = await import('@/modal');
+        const { showHomePairingModal } = await import('@/components/auth/pairing/HomePairingModal');
+        const reply = createDeferred<Response>();
+        authenticatedFeatureReply = reply.promise;
+        const prefix = shell === 'page' ? 'add-phone' : 'home-pairing-modal';
+        try {
+            const screen = await renderAuthenticated(shell === 'page' ? <AddPhoneSettingsView /> : <ModalProvider>{null}</ModalProvider>);
+            if (shell === 'modal') await act(async () => showHomePairingModal('phone', focusedHome.profileId));
+            await waitForHomeGovernance(() => expect(screen.findByTestId(`${prefix}-steps`)).not.toBeNull());
+            expect(screen.findByTestId(`${prefix}-title`)?.props.children).toBe('homeSetup.makingCode');
+            expect(screen.getTextContent().split('homeSetup.makingCode')).toHaveLength(2);
+            if (reachable) {
+                reply.resolve(Response.json(featureReplies.get(new URL(focusedHome.serverUrl).origin)));
+                await waitForHomeGovernance(() => expect(screen.findByTestId(`${prefix}-qr`)?.props.accessibilityLabel).toBeDefined());
+            } else {
+                reply.resolve(Response.json({}, { status: 503 }));
+                await waitForHomeGovernance(() => expect(screen.findByTestId(`${prefix}-invalid-request`)).not.toBeNull());
+            }
+            expect(screen.findByTestId(`${prefix}-title`)?.props.children).toBe(
+                reachable ? 'settings.addYourPhone' : 'homeSetup.homeUnreachableTitle:Focused Home',
+            );
+        } finally {
+            reply.resolve(Response.json({}, { status: 503 }));
+            if (shell === 'modal') await act(async () => Modal.hideAll());
+        }
+    });
+
     it('renders a pairing QR code after starting a session', async () => {
         const screen = await renderPhone();
         const invite = readInvite(screen);
@@ -272,12 +313,15 @@ describe('AddPhoneSettingsView', () => {
     it('pairs against the selected saved Home without changing the focused Home', async () => {
         const background = await saveHome({ name: 'Home B' });
         const screen = await renderPhone();
+        const transport = vi.spyOn(await import('@/auth/enrollment/homeEnrollmentTransport'), 'resolveHomeEnrollmentTransport');
+        onTestFinished(() => { transport.mockRestore(); });
         pairingRequests.length = 0;
         await screen.pressByTestIdAsync(`add-phone-home-profile-${background.profileId}`);
         await waitForHomeGovernance(() => expect(requestsFor('/v1/auth/pairing/start').length).toBe(1));
         const start = requestsFor('/v1/auth/pairing/start')[0];
         expect({ serverId: start?.serverId, authenticated: start?.authenticatedForTarget })
             .toEqual({ serverId: background.profileId, authenticated: true });
+        expect(transport.mock.calls.filter(([descriptor]) => descriptor.homeServerIdentityId === background.serverIdentityId)).toHaveLength(1);
         expect(getActiveServerSnapshot().serverId).toBe(focusedHome.serverIdentityId);
         expect(screen.getTextContent().includes('connect.addPhoneChooseHomeFooter')).toBe(true);
     });
@@ -287,7 +331,7 @@ describe('AddPhoneSettingsView', () => {
         const screen = await renderPhone();
         await waitForHomeGovernance(() => expect(screen.findByTestId('add-phone-expired') !== null).toBe(true));
         expect(screen.findAllByTestId('add-phone-qr').length).toBe(0);
-        expect(screen.getTextContent().includes('connect.pairingQrExpired')).toBe(true);
+        expect(screen.getTextContent().includes('homeSetup.codeExpiredTitle')).toBe(true);
         expect(screen.findByTestId('add-phone-generate')?.props.disabled).toBe(false);
         expect(requestsFor('/v1/auth/pairing/start').length).toBe(1);
     });
@@ -415,6 +459,15 @@ describe('AddPhoneSettingsView', () => {
         expect(screen.findByTestId('add-phone-generate')?.props.disabled).toBe(false);
         expect(screen.findByTestId('add-phone-approve') === null).toBe(true);
         expect(screen.findByTestId('add-phone-reject') === null).toBe(true);
+    });
+
+    it('keeps the Home’s approval refusal visible on the Home-displayed phone code', async () => {
+        accountApprovalResponse = { status: 403, body: { error: 'present_user_required' } };
+        const screen = await renderPhone();
+        await requestPhone(screen);
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('approvals.decisionAuthorityError'));
+        expect(screen.findByTestId('add-phone-qr')).toBeNull();
+        expect(screen.findByTestId('add-phone-complete')).toBeNull();
     });
 
     it('omits only the QR image and keeps the exact link behind disclosure when the invite exceeds QR capacity', async () => {

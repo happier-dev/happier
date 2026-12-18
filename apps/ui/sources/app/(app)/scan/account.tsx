@@ -1,40 +1,23 @@
 import * as React from 'react';
-import { useNavigation, useRouter } from 'expo-router';
 
-import { WizardModalShell } from '@/components/onboarding/ui/WizardModalShell';
 import { ScanAuthQrScreen } from '@/components/qr/ScanAuthQrScreen';
 import { t } from '@/text';
-import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 
 export default function ScanAccountQrScreen() {
-    const router = useRouter();
-    const navigation = useNavigation();
-    const handleBack = React.useCallback(() => {
-        safeRouterBack({ router, navigation, fallbackHref: '/' });
-    }, [navigation, router]);
-
     return (
-        <WizardModalShell
-            testID="scan-account-wizard"
-            stepIndex={0}
-            stepCount={1}
+        // Approving a new device asks the connect family's question, the phone still faint at the end of the line.
+        <ScanAuthQrScreen
+            allowedUrlKind="account"
+            homeQrEntryIntent="add_home"
+            fallbackHref="/"
+            testIDPrefix="scan-account"
+            end="phone"
             title={t('connect.linkNewDeviceTitle')}
             subtitle={t('connect.linkNewDeviceSubtitle')}
-            onBack={handleBack}
-            showSkip={false}
-        >
-            <ScanAuthQrScreen
-                allowedUrlKind="account"
-                homeQrEntryIntent="add_home"
-                fallbackHref="/"
-                testIDPrefix="scan-account"
-                title={t('connect.linkNewDeviceTitle')}
-                subtitle={t('connect.linkNewDeviceSubtitle')}
-                permissionRequiredMessage={t('modals.cameraPermissionsRequiredToScanQr')}
-                manualEntryTitle={t('connect.enterUrlManually')}
-                manualEntryPlaceholder={t('connect.accountUrlPlaceholder')}
-                manualEntrySubmitText={t('common.continue')}
-            />
-        </WizardModalShell>
+            pasteTitle={t('connect.pasteDeviceLinkTitle')}
+            permissionRequiredMessage={t('modals.cameraPermissionsRequiredToScanQr')}
+            manualEntryPlaceholder={t('connect.accountUrlPlaceholder')}
+            manualEntrySubmitText={t('common.continue')}
+        />
     );
 }

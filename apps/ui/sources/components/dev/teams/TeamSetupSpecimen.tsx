@@ -10,7 +10,8 @@ import { WelcomeActionList, type WelcomeActionAdmission } from '@/components/onb
 import { TeamSectionPageHeader } from '@/components/settings/teams/TeamSection';
 import { TeamReadFailureRows } from '@/components/settings/teams/TeamReadFailureRows';
 import { TeamNewMembersSourcesView } from '@/components/settings/teams/newMembers/TeamNewMembersSources';
-import { TeamInvitationJoinActions, TeamInvitationOffer } from '@/components/teams/entry/TeamInvitationOffer';
+import { TeamInvitationJoinActions, TeamInvitationOffer, teamInvitationOfferTitle } from '@/components/teams/entry/TeamInvitationOffer';
+import { ConnectFamilyFrame } from '@/components/connectFamily/ConnectFamilyFrame';
 import { TeamSetupHeader, TeamSetupPageView } from '@/components/teams/setup/TeamSetupScreen';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -108,12 +109,16 @@ const INVITATION = {
 
 function InvitationFrame() {
   return (
-    <UnauthenticatedRouteShell testID="team-setup-specimen-invitation" stepId="team-auth-entry:ready" onBack={noop}>
+    <ConnectFamilyFrame
+      end="team"
+      phase="ready"
+      testID="team-setup-specimen-invitation"
+      stepId="team-auth-entry:ready"
+      title={teamInvitationOfferTitle(INVITATION.preview, TEAM.name)}
+      onBack={noop}
+    >
       <TeamInvitationOffer
         testID="team-auth-entry-ready"
-        teamId={TEAM.id}
-        teamName={TEAM.name}
-        logo={null}
         previewState={INVITATION}
         homeLabel="Acme"
         signedIn
@@ -131,7 +136,7 @@ function InvitationFrame() {
           </WelcomeActionList>
         )}
       />
-    </UnauthenticatedRouteShell>
+    </ConnectFamilyFrame>
   );
 }
 

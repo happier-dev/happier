@@ -75,7 +75,8 @@ describe('terminal connect preauth target', () => {
                 revision: 1,
                 endpoints: [{ kind: 'iroh', endpointId: 'b'.repeat(64) }],
             },
-        })).toEqual({ pendingServerUrl: 'http://localhost:3010', canNavigateToAuth: false });
+        })).toEqual({ pendingServerUrl: 'http://localhost:3010', canNavigateToAuth: false,
+            transportFailure: 'iroh_transport_unavailable' });
     });
 
     it('preserves the URL-only loopback policy', async () => {

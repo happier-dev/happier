@@ -5,12 +5,12 @@ import { resolveHomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollment
 import { authQRStart, type HomeQrEnrollmentTarget, type QRAuthKeyPair } from '@/auth/flows/qrStart';
 import { authQRWait, runVisibleQrPoll, waitForQrPollOrVisibilityChange } from '@/auth/flows/qrWait';
 import { buildRenderableHomeQrInviteDeepLink } from '@/auth/pairing/pairingUrl';
-import { resolveReversePairingHome } from '@/auth/pairing/resolveReversePairingHome';
+import { resolveReversePairingHome, type ReversePairingHomeFailure } from '@/auth/pairing/resolveReversePairingHome';
 import { isDataKeyAuthCredentials, isRotatedContentAuthCredentials, needsPairingContentRelink, TokenStorage } from '@/auth/storage/tokenStorage';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { pairingRequest } from '@/sync/api/account/apiPairingAuth';
-import { observeAuthenticatedServerFeaturesFresh, probeServerFeaturesAtUrl, type ServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
+import { isServerFeaturesProbeRetryable, observeAuthenticatedServerFeaturesFresh, probeServerFeaturesAtUrl, type ServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import {
     adoptHomeProfileWithCredentials,
     finalizeRetainedHomeProfileAdoption,
@@ -31,6 +31,9 @@ import { admitDirectHomeQrV2 } from '@happier-dev/cli-common/homeEnrollment';
 
 export type ReversePairingPresentation =
     | Readonly<{ phase: 'generating' }>
+    /** No saved Home matches the requested target: the person picks one before a code can exist. */
+    | Readonly<{ phase: 'no_target' }>
+    | Readonly<{ phase: 'target_failure'; reason: ReversePairingHomeFailure; descriptor?: HomeConnectionDescriptorV1 }>
     | Readonly<{ phase: 'ready'; invite: HomeQrInviteV2; link: string; qrAvailable: boolean; descriptor: HomeConnectionDescriptorV1 }>
     | Readonly<{ phase: 'adding'; descriptor: HomeConnectionDescriptorV1; expiresAtMs: number }>
     | Readonly<{ phase: 'succeeded'; descriptor: HomeConnectionDescriptorV1; profileId: string }>
@@ -50,6 +53,10 @@ type ReverseAttempt = {
     authorityClaimed: boolean;
     presentationAttached: boolean;
 };
+
+function readTargetProbeFailure(snapshot: ServerFeaturesSnapshot): ReversePairingHomeFailure | undefined {
+    return snapshot.status === 'error' && snapshot.reason !== 'response_status' ? snapshot.reason : undefined;
+}
 
 function isTransientStatus(status: number): boolean {
     return status === 0 || status === 408 || status === 429 || status >= 500;
@@ -150,7 +157,7 @@ export function useReversePairingSession(params: Readonly<{
             // are deliberately not enrollment authority.
             const profile = params.targetProfileId ? getServerProfileById(params.targetProfileId) : null;
             if (!profile) {
-                publish(attempt, { phase: 'invalid' });
+                publish(attempt, { phase: 'no_target' });
                 return;
             }
             const repairAccountId = params.repairAccountId;
@@ -170,8 +177,12 @@ export function useReversePairingSession(params: Readonly<{
                     signal: attempt.controller.signal,
                 });
                 if (!isCurrent(attempt)) return;
-                if (publicDiscovery.status === 'error' && isTransientStatus(publicDiscovery.httpStatus ?? 0)
-                    && publicDiscovery.reason !== 'identity_conflict') {
+                const failure = readTargetProbeFailure(publicDiscovery);
+                if (failure) {
+                    publish(attempt, { phase: 'target_failure', reason: failure });
+                    return;
+                }
+                if (isServerFeaturesProbeRetryable(publicDiscovery)) {
                     publish(attempt, { phase: 'retryable_error', partialCommit: null });
                     return;
                 }
@@ -182,8 +193,14 @@ export function useReversePairingSession(params: Readonly<{
                     });
                 }
             }
+            if (admission && 'reason' in admission) {
+                publish(attempt, { phase: 'target_failure', reason: admission.reason });
+                return;
+            }
             if (!admission) {
-                publish(attempt, { phase: 'invalid' });
+                // A Home that answered but offers no credentialless request for this device has
+                // this sign-in way off; any other refusal stays an invalid target.
+                publish(attempt, publicDiscovery?.status === 'ready' ? { phase: 'pairing_disabled' } : { phase: 'invalid' });
                 return;
             }
             const { descriptor } = admission;
@@ -207,8 +224,17 @@ export function useReversePairingSession(params: Readonly<{
                 signal: attempt.controller.signal,
             });
             if (!isCurrent(attempt)) return;
-            if (featureSnapshot.status !== 'ready' || featureSnapshot.serverIdentityId !== descriptor.homeServerIdentityId) {
+            const failure = readTargetProbeFailure(featureSnapshot);
+            if (failure) {
+                publish(attempt, { phase: 'target_failure', reason: failure, descriptor });
+                return;
+            }
+            if (featureSnapshot.status !== 'ready') {
                 publish(attempt, { phase: 'invalid', descriptor });
+                return;
+            }
+            if (featureSnapshot.serverIdentityId !== descriptor.homeServerIdentityId) {
+                publish(attempt, { phase: 'target_failure', reason: 'identity_conflict', descriptor });
                 return;
             }
             if (admitDirectHomeQrV2(featureSnapshot.features).kind !== 'admitted') {

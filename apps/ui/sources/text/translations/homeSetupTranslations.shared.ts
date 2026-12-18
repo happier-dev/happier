@@ -16,11 +16,11 @@ export type HomeSetupTranslation = Readonly<{
     phoneAddMachineSubtitle: string;
     phoneAddMachineAction: string;
     thisHome: string;
-    pairingPhoneTitle: string;
-    pairingPhoneBody: (params: Readonly<{ home: string }>) => string;
     pairingPhoneStepInstall: string;
     pairingPhoneStepScan: string;
-    pairingPhoneStepJoin: string;
+    pairingPhoneStepInstallDetail: string;
+    codeExpiredTitle: string;
+    phoneJoinedBody: string;
     pairingComputerTitle: string;
     pairingComputerBody: (params: Readonly<{ home: string }>) => string;
     pairingComputerStepInstall: string;
@@ -40,7 +40,9 @@ export type HomeSetupTranslation = Readonly<{
     waitingForPhone: string;
     waitingForComputer: string;
     newCodeIn: (params: Readonly<{ time: string }>) => string;
+    waitingForPhoneNewCodeIn: (params: Readonly<{ time: string }>) => string;
     makingCode: string;
+    homeUnreachableTitle: (params: Readonly<{ home: string }>) => string;
     addingDevice: (params: Readonly<{ device: string }>) => string;
     deviceJoined: (params: Readonly<{ device: string; home: string }>) => string;
     codeFailed: string;
@@ -83,11 +85,11 @@ export const homeSetupTranslationsEnglish = { en: {
         phoneAddMachineSubtitle: 'Set up a machine or dev box to run your agents.',
         phoneAddMachineAction: 'Add',
         thisHome: 'this Home',
-        pairingPhoneTitle: 'Scan with your phone',
-        pairingPhoneBody: ({ home }) => `Point your phone’s camera at the code. Happier opens and joins ${home}.`,
         pairingPhoneStepInstall: 'Get Happier on your phone',
         pairingPhoneStepScan: 'Scan this with the Happier app',
-        pairingPhoneStepJoin: 'Keep this open: your phone joins as soon as it scans.',
+        pairingPhoneStepInstallDetail: 'Skip this if it’s already there.',
+        codeExpiredTitle: 'This code expired',
+        phoneJoinedBody: 'Open Happier on it; your Sessions are already there.',
         pairingComputerTitle: 'Join from another machine',
         pairingComputerBody: ({ home }) => `Send this link to your other machine. Opening it in Happier joins ${home}.`,
         pairingComputerStepInstall: 'Get the desktop app on the other machine.',
@@ -107,7 +109,9 @@ export const homeSetupTranslationsEnglish = { en: {
         waitingForPhone: 'Waiting for your phone…',
         waitingForComputer: 'Waiting for your machine…',
         newCodeIn: ({ time }) => `New code in ${time}`,
+        waitingForPhoneNewCodeIn: ({ time }) => `Waiting for your phone · new code in ${time}`,
         makingCode: 'Making a code…',
+        homeUnreachableTitle: ({ home }) => `Can’t reach ${home}`,
         addingDevice: ({ device }) => `Adding ${device}…`,
         deviceJoined: ({ device, home }) => `${device} joined ${home}`,
         codeFailed: 'Couldn’t make a code for this Home.',

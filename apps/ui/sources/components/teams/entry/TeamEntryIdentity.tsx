@@ -27,8 +27,9 @@ export function TeamEntryIdentity(props: Readonly<{
     /**
      * Replaces "Continue to <Team>" when the step says what happened instead
      * (an invitation names who invited the person). It still names the Team once.
+     * `null` when the host draws the heading (the connect family question's title).
      */
-    heading?: string;
+    heading?: string | null;
     /**
      * The Home's display label for whoever invited this person. Only its monogram
      * is drawn, on the mark's corner: the preview carries no photo, and the label
@@ -39,7 +40,7 @@ export function TeamEntryIdentity(props: Readonly<{
     children?: React.ReactNode;
 }>) {
     const { testIDPrefix, teamName } = props;
-    const heading = props.heading ?? t('teams.entry.heading', { team: teamName });
+    const heading = props.heading === null ? null : props.heading ?? t('teams.entry.heading', { team: teamName });
     const inviterLabel = props.inviterLabel?.trim() || null;
     return (
         <>
@@ -65,15 +66,17 @@ export function TeamEntryIdentity(props: Readonly<{
                 </View>
             </View>
             <View>
-                <Text
-                    testID={`${testIDPrefix}-heading`}
-                    accessibilityRole="header"
-                    accessibilityLabel={heading}
-                    role="heading"
-                    style={styles.heading}
-                >
-                    {heading}
-                </Text>
+                {heading === null ? null : (
+                    <Text
+                        testID={`${testIDPrefix}-heading`}
+                        accessibilityRole="header"
+                        accessibilityLabel={heading}
+                        role="heading"
+                        style={styles.heading}
+                    >
+                        {heading}
+                    </Text>
+                )}
                 {props.children}
             </View>
         </>

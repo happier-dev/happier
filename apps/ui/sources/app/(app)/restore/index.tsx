@@ -5,6 +5,7 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 
 import { RestoreIndexEmbedded } from '@/components/onboarding/restore/RestoreIndexEmbedded';
 import { AuthRouteStepFrame } from '@/components/onboarding/ui/AuthRouteStepFrame';
+import { RestoreScanComputerQrView } from '@/components/account/restore/RestoreScanComputerQrView';
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 import { t } from '@/text';
 import { LEGACY_PAIRING_UPDATE_REQUIRED_RESTORE_ROUTE_PARAM } from '@/auth/pairing/legacyPairingUpdateRequiredRoute';
@@ -49,11 +50,14 @@ export default function RestoreIndex() {
         intent: HomeQrEntryIntent;
         link: string | null;
     } | null>(null);
-    const [inviteDirection, setInviteDirection] = React.useState<HomeQrInviteV2['direction'] | null>(null);
+    // The direction of the link handed to this route. It picks the page before the body mounts.
+    const [routedInviteDirection, setRoutedInviteDirection] = React.useState<HomeQrInviteV2['direction'] | null>(null);
+    // A new device's code scanned or pasted on this route: asked about on the same sheet as a handed-over one.
+    const [inPlaceRequesterLink, setInPlaceRequesterLink] = React.useState<string | null>(null);
     const currentRoutedInvite = routedInvite && routedInvite.handle === routedPairingHandoff && routedInvite.intent === routedEntryIntent
         ? routedInvite
         : null;
-    const initialPairingLink = navigationLock ? navigationLock.pairingLink : currentRoutedInvite?.link ?? null;
+    const initialPairingLink = navigationLock ? navigationLock.pairingLink : inPlaceRequesterLink ?? currentRoutedInvite?.link ?? null;
     const onNavigationLockChange = React.useCallback((locked: boolean) => {
         setNavigationLock(locked ? { entryIntent, pairingLink: initialPairingLink } : null);
     }, [entryIntent, initialPairingLink]);
@@ -66,13 +70,13 @@ export default function RestoreIndex() {
         setRoutedInvite((current) => current?.handle === routedPairingHandoff && current.intent === routedEntryIntent
             ? current
             : { handle: routedPairingHandoff, intent: routedEntryIntent, link });
-        if (link) setInviteDirection(parseHomeQrInviteDeepLink(link)?.invite.direction ?? null);
+        setRoutedInviteDirection(link ? parseHomeQrInviteDeepLink(link)?.invite.direction ?? null : null);
     }, [awaitingRoutedInvite, routedPairingHandoff, routedEntryIntent]);
-    // A reverse-direction invite makes this device the approver: it links the new
-    // device to its Home rather than adding or restoring a Home here. The routed
-    // link seeds the chrome; the embedded scanner then reports the direction of the
-    // invite it is actually processing (including one scanned or pasted in place).
-    const approvesRequesterDevice = inviteDirection === 'requester_displays';
+    const expiredPairing = params[EXPIRED_HOME_QR_RESTORE_ROUTE_PARAM];
+    // A requester-displayed code makes this device the approver: it adds the new device to its Home rather than
+    // adding or restoring a Home here, so the page is that device's question and nothing else.
+    const asksRequesterQuestion = inPlaceRequesterLink !== null || routedInviteDirection === 'requester_displays'
+        || expiredPairing === 'requester_displays';
     // `view=link` (a dead terminal link's "Enter URL manually") opens on the link field.
     const requestedView = Array.isArray(params.view) ? params.view[0] : params.view;
     const restoreRedirectReason = Array.isArray(params.reason) ? params.reason[0] : params.reason;
@@ -92,47 +96,47 @@ export default function RestoreIndex() {
             ? legacyPairingUpdateRequiredParam[0]
             : legacyPairingUpdateRequiredParam
     ) === '1';
-    const expiredPairing = params[EXPIRED_HOME_QR_RESTORE_ROUTE_PARAM] === '1';
     return (
         <View
             testID="unauth-shell-route-restore"
             style={{ flex: 1 }}
         >
-            <AuthRouteStepFrame
-                routeBack
-                testID="restore-wizard"
-                progress={approvesRequesterDevice ? undefined : { index: 1, count: 3 }}
-                title={t(
-                    approvesRequesterDevice
-                        ? 'connect.approveNewDeviceTitle'
-                        : entryIntent === 'add_home'
-                            ? 'setupOnboarding.addHomeTitle'
-                            : 'setupOnboarding.authRestoreTitle',
-                )}
-                subtitle={t(
-                    approvesRequesterDevice
-                        ? 'connect.approveNewDeviceSubtitle'
-                        : entryIntent === 'add_home'
-                            ? 'setupOnboarding.addHomeSubtitle'
-                            : 'setupOnboarding.authRestoreSubtitle',
-                )}
-                onBack={handleBack}
-                backDisabled={navigationLocked}
-                // Signing in here, each way titles itself; approving a device or adding a Home keeps the route's title.
-                bodyOwnsHeading={entryIntent === 'enter_home' && !approvesRequesterDevice}
-            >
-                <View testID="restore-route-content">
-                    {awaitingRoutedInvite ? null : <RestoreIndexEmbedded
-                        entryIntent={entryIntent}
-                        initialView={hasProviderRestoreRedirect ? 'qr' : requestedView === 'link' ? 'paste' : undefined}
-                        onBack={handleBack}
-                        initialPairingLink={initialPairingLink}
-                        initialResult={legacyPairingUpdateRequired ? 'legacy_pairing' : expiredPairing ? 'expired' : undefined}
-                        onNavigationLockChange={onNavigationLockChange}
-                        onInviteDirectionChange={setInviteDirection}
-                    />}
-                </View>
-            </AuthRouteStepFrame>
+            {/* A handed-over link is read before either page draws, so the wrong one never shows for a frame. */}
+            {awaitingRoutedInvite ? null : asksRequesterQuestion ? (
+                // A new device's code: its question on the connect family sheet, the phone at the end of the line. The
+                // view draws the sheet itself through every state (ask, Adding, a problem) and closes back from it.
+                <RestoreScanComputerQrView
+                    entryIntent={entryIntent}
+                    initialPairingLink={initialPairingLink}
+                    initialResult={expiredPairing === 'requester_displays' && !initialPairingLink ? 'expired_requester' : undefined}
+                    onBack={handleBack}
+                    onNavigationLockChange={onNavigationLockChange}
+                />
+            ) : (
+                <AuthRouteStepFrame
+                    routeBack
+                    testID="restore-wizard"
+                    progress={{ index: 1, count: 3 }}
+                    title={t(entryIntent === 'add_home' ? 'setupOnboarding.addHomeTitle' : 'setupOnboarding.authRestoreTitle')}
+                    subtitle={t(entryIntent === 'add_home' ? 'setupOnboarding.addHomeSubtitle' : 'setupOnboarding.authRestoreSubtitle')}
+                    onBack={handleBack}
+                    backDisabled={navigationLocked}
+                    // Signing in here, each way titles itself; adding a Home keeps the route's title.
+                    bodyOwnsHeading={entryIntent === 'enter_home'}
+                >
+                    <View testID="restore-route-content">
+                        <RestoreIndexEmbedded
+                            entryIntent={entryIntent}
+                            initialView={hasProviderRestoreRedirect ? 'qr' : requestedView === 'link' ? 'paste' : undefined}
+                            onBack={handleBack}
+                            initialPairingLink={initialPairingLink}
+                            initialResult={legacyPairingUpdateRequired ? 'legacy_pairing' : expiredPairing === 'trusted_home_displays' ? 'expired' : undefined}
+                            onNavigationLockChange={onNavigationLockChange}
+                            onRequesterInvite={setInPlaceRequesterLink}
+                        />
+                    </View>
+                </AuthRouteStepFrame>
+            )}
         </View>
     );
 }

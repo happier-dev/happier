@@ -2,8 +2,7 @@ import { router, useLocalSearchParams } from 'expo-router';
 import * as React from 'react';
 
 import { useAuth } from '@/auth/context/AuthContext';
-import { AuthRouteStepFrame } from '@/components/onboarding/ui/AuthRouteStepFrame';
-import { StepMark } from '@/components/onboarding/unauthShell/StepMark';
+import { ConnectFamilyFrame } from '@/components/connectFamily/ConnectFamilyFrame';
 import { t } from '@/text';
 
 export default function LegacyAccountRoute() {
@@ -28,17 +27,24 @@ export default function LegacyAccountRoute() {
     }, [decision]);
 
     if (decision.kind === 'redirect') return null;
-    return <AuthRouteStepFrame
+    // The connect family's problem state: an older account link can't add this device any more, with one way on.
+    return <ConnectFamilyFrame
         testID="legacy-account-qr"
-        status
-        mark={<StepMark iconName="key" />}
+        signedIn={auth.isAuthenticated}
+        end="phone"
+        phase="problem"
+        problem
         title={t('connect.updateRequiredTitle')}
         subtitle={t('connect.legacyAccountQrUnavailable')}
-        onBack={() => router.replace(auth.isAuthenticated ? '/settings/account' : '/')}
-        primary={{
+        onBack={() => router.replace('/')}
+        primary={auth.isAuthenticated ? {
             testID: 'legacy-account-create-new-qr',
-            label: t(auth.isAuthenticated ? 'connect.generateNewQrCode' : 'connect.scanNewQr'),
-            onPress: () => router.replace(auth.isAuthenticated ? '/settings/add-phone' : '/restore'),
+            label: t('connect.generateNewQrCode'),
+            onPress: () => router.replace('/settings/add-phone'),
+        } : {
+            testID: 'legacy-account-create-new-qr',
+            label: t('connect.scanNewQr'),
+            onPress: () => router.replace('/restore'),
         }}
-    >{null}</AuthRouteStepFrame>;
+    />;
 }

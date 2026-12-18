@@ -1,0 +1,90 @@
+import * as React from 'react';
+import { useAuth } from '@/auth/context/AuthContext';
+import { useDestinationRouter } from '@/components/appShell/workspace/DestinationInstanceHost';
+import { useTerminalConnectContinuation } from '@/hooks/session/useTerminalConnectContinuation';
+import { clearTerminalConnectPresentation, type TerminalConnectPresentation } from '@/auth/terminal/terminalConnectContinuation';
+import type { ParsedTerminalConnectUrl } from '@/utils/path/terminalConnectUrl';
+import { t } from '@/text';
+import { useConnectFamilyGoHome } from '@/components/connectFamily/useConnectFamilyGoHome';
+import { TerminalConnectSurface } from './TerminalConnectSurface';
+import { terminalLinkProblemMessage } from './terminalLinkProblem';
+
+const testID = 'terminal-connect-surface';
+
+export function TerminalConnectNativeOpenRecovery() {
+    const router = useDestinationRouter();
+    const revealHome = useConnectFamilyGoHome();
+    return <TerminalConnectSurface testID={testID} state={terminalLinkProblemMessage({
+        linkState: 'native_direct',
+        signedIn: true,
+        navigate: router.replace,
+        onHome: revealHome,
+    })} />;
+}
+
+export function TerminalConnectRouteBody(props: Readonly<{
+    request: ParsedTerminalConnectUrl | null;
+    inputReady?: boolean;
+    allowRetained?: boolean;
+    allowLoopbackServerOverride?: boolean;
+    onCaptured?: () => void;
+    initialPresentation?: TerminalConnectPresentation;
+    onScan?: () => void;
+}>) {
+    const router = useDestinationRouter();
+    const auth = useAuth();
+    const [declined, setDeclined] = React.useState(false);
+    const revealHome = useConnectFamilyGoHome();
+    const goHome = () => {
+        clearTerminalConnectPresentation();
+        revealHome();
+    };
+    const connection = useTerminalConnectContinuation({
+        ...props, replace: router.replace, revealHome, onReject: () => setDeclined(true),
+    });
+    const admission = connection.presentation;
+    const details = connection.approvalDetails;
+    const approvalProblem = connection.problem ?? (details.kind === 'error' ? details.problem : null);
+    const problem = declined ? { kind: 'declined' as const } : approvalProblem ?? admission;
+    if (problem && problem.kind !== 'ready') {
+        return <TerminalConnectSurface testID={testID} state={terminalLinkProblemMessage({
+            linkState: problem.kind,
+            signedIn: auth.isAuthenticated,
+            navigate: router.replace,
+            homeFailure: 'homeFailure' in problem ? problem.homeFailure : undefined,
+            serverUrl: 'serverUrl' in problem ? problem.serverUrl : admission?.kind === 'ready' ? admission.serverUrl : undefined,
+            code: 'code' in problem ? problem.code : undefined,
+            reason: 'reason' in problem ? problem.reason : undefined,
+            onScan: props.onScan ? () => {
+                clearTerminalConnectPresentation();
+                props.onScan?.();
+            } : undefined,
+            onHome: goHome,
+            onRetry: approvalProblem ? connection.retryApprovalDetails : connection.retryPresentation,
+        })} />;
+    }
+
+    if (!admission || admission.kind !== 'ready') {
+        return <TerminalConnectSurface testID={testID} state={{ kind: 'message', title: t('terminal.checkingLink'), loading: true }} />;
+    }
+
+    if (!auth.isAuthenticated || details.kind === 'needs_sign_in') {
+        return <TerminalConnectSurface testID={testID} state={{
+            kind: 'sign-in',
+            action: connection.signInAction,
+            machineName: admission.request.machineName,
+        }} />;
+    }
+    if (details.kind !== 'ready') {
+        return <TerminalConnectSurface testID={testID} state={{ kind: 'message', title: t('terminal.checkingLink'), loading: true }} />;
+    }
+    return <TerminalConnectSurface testID={testID} state={{
+        kind: 'approval',
+        isLoading: connection.isLoading,
+        storageMode: details.storageMode,
+        homeUrl: details.homeUrl,
+        machineName: admission.request.machineName,
+        onApprove: connection.approve,
+        onReject: connection.reject,
+    }} />;
+}

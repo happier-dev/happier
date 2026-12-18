@@ -1,5 +1,6 @@
 import * as React from 'react';
-import { useRouter } from 'expo-router';
+import { useRouter, type Href } from 'expo-router';
+import type { HomeQrInviteV2 } from '@happier-dev/protocol/crypto/qrProvisioningV2';
 
 import { classifyPairingLink } from '@/auth/pairing/classifyPairingLink';
 import { buildExpiredHomeQrRestoreRoutePath, buildHomeQrInviteRestoreRoutePath } from '@/auth/pairing/pairingUrl';
@@ -21,19 +22,22 @@ type UseScannedAuthUrlProcessorOptions = UseScannedAuthUrlProcessorCallbacks & (
         homeQrEntryIntent: HomeQrEntryIntent;
         /** Offered from the account-connect guidance only when provided. */
         onShowQrInstead?: () => void;
+        /** How a new device's question opens: a scanner that is done once it read the code gives its place to it. */
+        navigateToApproval?: (href: Href) => void;
     }>
     | Readonly<{
         allowedUrlKind: 'terminal';
         homeQrEntryIntent?: never;
         onShowQrInstead?: never;
         navigateToApproval?: NonNullable<Parameters<typeof useConnectTerminal>[0]>['navigateToApproval'];
+        onPresentation?: NonNullable<Parameters<typeof useConnectTerminal>[0]>['onPresentation'];
         onApprovalOpened?: () => void;
     }>
 );
 
 export function useScannedAuthUrlProcessor(options: UseScannedAuthUrlProcessorOptions) {
     const router = useRouter();
-    const terminalConnect = useConnectTerminal(options);
+    const terminalConnect = useConnectTerminal(options.allowedUrlKind === 'terminal' ? options : undefined);
 
     const processAuthUrl = React.useCallback(async (rawUrl: string) => {
         const url = String(rawUrl ?? '').trim();
@@ -45,26 +49,24 @@ export function useScannedAuthUrlProcessor(options: UseScannedAuthUrlProcessorOp
         };
 
         try {
-            // Classification is owned by classifyPairingLink; this surface owns only
-            // which kinds it admits (`allowedUrlKind`) and where each one goes.
+            if (options.allowedUrlKind === 'terminal') return await terminalConnect.connectWithUrl(url);
             const link = classifyPairingLink(url);
+            const openPairing = (direction: HomeQrInviteV2['direction'], href: Href) => {
+                (direction === 'requester_displays' ? options.navigateToApproval ?? router.push : router.push)(href);
+            };
             switch (link.kind) {
                 case 'home_qr_invite': {
-                    if (options.allowedUrlKind !== 'account') return await rejectAsInvalid();
                     const restorePath = buildHomeQrInviteRestoreRoutePath(link.rawLink, options.homeQrEntryIntent);
                     if (!restorePath) return await rejectAsInvalid();
-                    router.push(restorePath);
+                    openPairing(link.invite.direction, restorePath);
                     return true;
                 }
                 case 'expired_home_qr_invite':
-                    if (options.allowedUrlKind !== 'account') return await rejectAsInvalid();
-                    router.push(buildExpiredHomeQrRestoreRoutePath(options.homeQrEntryIntent));
+                    openPairing(link.direction, buildExpiredHomeQrRestoreRoutePath(options.homeQrEntryIntent, link.direction));
                     return true;
                 case 'terminal_connect':
-                    if (options.allowedUrlKind !== 'terminal') return await rejectAsInvalid();
-                    return await terminalConnect.openApproval(link.terminal);
+                    return await rejectAsInvalid();
                 case 'account_connect': {
-                    if (options.allowedUrlKind !== 'account') return await rejectAsInvalid();
                     const onShowQrInstead = options.onShowQrInstead;
                     const action = await promptAccountConnectApprovalRequired({ showQr: Boolean(onShowQrInstead) });
                     if (action !== 'showQr' || !onShowQrInstead) return false;
@@ -74,7 +76,6 @@ export function useScannedAuthUrlProcessor(options: UseScannedAuthUrlProcessorOp
                 case 'team_join':
                 case 'source_setup':
                     // A Team join link joins a Home through its Team; the join screen owns the rest.
-                    if (options.allowedUrlKind !== 'account') return await rejectAsInvalid();
                     router.push(link.path);
                     return true;
                 case 'legacy_pairing':

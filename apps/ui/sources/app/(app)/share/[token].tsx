@@ -2,12 +2,9 @@ import { readAccountNameFromLegacyProfileV1 } from '@happier-dev/protocol/accoun
 import type { SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { View } from 'react-native';
-import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { t } from '@/text';
-import { ItemList } from '@/components/ui/lists/ItemList';
-import { ItemGroup } from '@/components/ui/lists/ItemGroup';
-import { Item } from '@/components/ui/lists/Item';
 import { Avatar } from '@/components/ui/avatar/Avatar';
 import { decryptDataKeyFromPublicShare } from '@/sync/encryption/publicShareEncryption';
 import { AES256Encryption } from '@/sync/encryption/encryptor';
@@ -28,6 +25,9 @@ import { PaneHeader } from '@/components/appShell/panes/PaneHeader';
 import { PaneHeaderScrollScope } from '@/components/appShell/panes/paneHeaderScroll';
 import type { Message } from "@happier-dev/session-core/messages";
 import { readHomeTransportFailure, serverFetch } from '@/sync/http/client';
+import { isDemoRuntimeInstalled } from '@/sync/domains/state/demoRuntimeInstallation';
+import { isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
+import { runtimeFetch } from '@/utils/system/runtimeFetch';
 import type { TranscriptOlderPageLoadResult } from "@happier-dev/session-core/messages";
 import type { Metadata } from '@happier-dev/session-core/state';
 import type { AgentState } from '@happier-dev/session-core/state';
@@ -40,12 +40,14 @@ import { readStoredSessionRawRecord } from '@/sync/runtime/readStoredSessionCont
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
 import { useHeaderHeight } from '@/utils/platform/responsive';
-import { Icon } from '@/components/ui/icons/Icon';
 import { formatAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import { readSessionTitleInMetadata } from '@happier-dev/protocol/sessions/metadata/sessionTitle';
-import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { ConnectFamilyFrame } from '@/components/connectFamily/ConnectFamilyFrame';
+import { useConnectFamilyGoHome } from '@/components/connectFamily/useConnectFamilyGoHome';
+import { resolveHomeNameOrHost } from '@/components/settings/server/homeDisplayName';
+import { getActiveServerSnapshot, getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 
-const SHARE_SCREEN_OPTIONS = { headerShown: false } as const;
 
 type ShareOwner = {
     name?: string | null;
@@ -113,10 +115,17 @@ type PublicShareDataset = Readonly<{
 }>;
 
 type PublicShareProblem =
-    | Readonly<{ kind: 'error' | 'gone' | 'transcript_unavailable' | 'metadata_privacy_upgrade_required'; reason: string }>
+    | Readonly<{ kind: 'gone' }>
+    | Readonly<{ kind: 'error' | 'transcript_unavailable' | 'metadata_privacy_upgrade_required'; reason: string }>
     | Readonly<{ kind: 'unavailable'; code: NonNullable<ReturnType<typeof readHomeTransportFailure>> }>;
 
 const PUBLIC_SHARE_MESSAGES_ACCESS_TOKEN_HEADER = 'x-public-share-messages-access-token';
+
+function fetchPublicShare(path: string, headers: HeadersInit): Promise<Response> {
+    const init = { method: 'GET', headers };
+    if (isDemoRuntimeInstalled()) return runtimeFetch(path, init);
+    return serverFetch(path, init, { includeAuth: false, retry: 'none' });
+}
 
 export function resolvePublicShareTokenParam(
     routeToken: string | null | undefined,
@@ -281,6 +290,7 @@ export default memo(function PublicShareViewerScreen() {
     const { token } = useLocalSearchParams<{ token: string }>();
     const { credentials } = useAuth();
     const router = useRouter();
+    const leaveHome = useConnectFamilyGoHome();
     const { theme } = useUnistyles();
     const safeArea = useChromeSafeAreaInsets();
     const headerHeight = useHeaderHeight();
@@ -314,7 +324,7 @@ export default memo(function PublicShareViewerScreen() {
         if (!requestedTokenParam) {
             setConsentInfo(null);
             setDataset(null);
-            setProblem({ kind: 'error', reason: t('errors.invalidShareLink') });
+            setProblem({ kind: 'gone' });
             setIsLoading(false);
             return;
         }
@@ -322,6 +332,45 @@ export default memo(function PublicShareViewerScreen() {
         setIsLoading(true);
         setConsentInfo(null);
         setDataset(null);
+
+        const read = async (path: string, headers: HeadersInit): Promise<Response | null> => {
+            let response: Response;
+            try {
+                response = await fetchPublicShare(path, headers);
+            } catch (cause) {
+                const code = readHomeTransportFailure(cause);
+                if (!code) throw cause;
+                if (isCurrentLoad()) {
+                    setProblem({ kind: 'unavailable', code });
+                    setIsLoading(false);
+                }
+                return null;
+            }
+
+            if (!isCurrentLoad()) return null;
+            if (response.ok) return response;
+
+            // Transcript refusals also use 404, so look for a typed cause before falling back to status.
+            const data = await response.json().catch(() => null);
+            if (!isCurrentLoad()) return null;
+            if (response.status === 409 && data?.code === 'metadata_privacy_upgrade_required') {
+                setProblem({ kind: 'metadata_privacy_upgrade_required', reason: t('shareSheet.publicLink.ownerUpdateRequiredDescription') });
+            } else if (data?.code === 'session_transcript_unavailable') {
+                setProblem({ kind: 'transcript_unavailable', reason: t('externalSessions.sharingTranscriptUnavailable') });
+            } else if (response.status === 403 && data?.requiresConsent === true) {
+                const consent = data as PublicShareConsentResponse;
+                const owner = consent.owner
+                    ? { ...consent.owner, name: readAccountNameFromLegacyProfileV1(consent.owner) }
+                    : null;
+                setConsentInfo({ ...consent, owner });
+            } else if (response.status === 404 || response.status === 410 || isDemoUnavailable(data)) {
+                setProblem({ kind: 'gone' });
+            } else {
+                setProblem({ kind: 'error', reason: t('errors.operationFailed') });
+            }
+            setIsLoading(false);
+            return null;
+        };
 
         try {
             const path = withConsent
@@ -333,37 +382,8 @@ export default memo(function PublicShareViewerScreen() {
                 headers['Authorization'] = authHeader;
             }
 
-            const response = await serverFetch(path, { method: 'GET', headers }, { includeAuth: false, retry: 'none' });
-            if (!isCurrentLoad()) return;
-            if (!response.ok) {
-                const data = await response.json().catch((cause: unknown) => {
-                    if (cause instanceof SyntaxError) return null;
-                    throw cause;
-                });
-                if (!isCurrentLoad()) return;
-                if (response.status === 409 && data?.code === 'metadata_privacy_upgrade_required') {
-                    setProblem({ kind: 'metadata_privacy_upgrade_required', reason: t('shareSheet.publicLink.ownerUpdateRequiredDescription') });
-                    setIsLoading(false);
-                    return;
-                }
-                if (data?.code === 'session_transcript_unavailable') {
-                    setProblem({ kind: 'transcript_unavailable', reason: t('externalSessions.sharingTranscriptUnavailable') });
-                    setIsLoading(false);
-                    return;
-                }
-                if (response.status === 403) {
-                    if (data?.requiresConsent) {
-                        const consent = data as PublicShareConsentResponse;
-                        setConsentInfo({ ...consent, owner: consent.owner ? { ...consent.owner,
-                            name: readAccountNameFromLegacyProfileV1(consent.owner) } : null });
-                        setIsLoading(false);
-                        return;
-                    }
-                }
-                setProblem({ kind: 'gone', reason: t('session.sharing.shareNotFound') });
-                setIsLoading(false);
-                return;
-            }
+            const response = await read(path, headers);
+            if (!response || !isCurrentLoad()) return;
 
             const data = (await response.json()) as PublicShareResponse;
             data.owner = { ...data.owner, name: readAccountNameFromLegacyProfileV1(data.owner) };
@@ -377,13 +397,8 @@ export default memo(function PublicShareViewerScreen() {
             if (typeof data.messagesAccessToken === 'string' && data.messagesAccessToken.trim().length > 0) {
                 messagesHeaders[PUBLIC_SHARE_MESSAGES_ACCESS_TOKEN_HEADER] = data.messagesAccessToken;
             }
-            const messagesResponse = await serverFetch(messagesPath, { method: 'GET', headers: messagesHeaders }, { includeAuth: false, retry: 'none' });
-            if (!isCurrentLoad()) return;
-            if (!messagesResponse.ok) {
-                setProblem({ kind: 'error', reason: t('errors.operationFailed') });
-                setIsLoading(false);
-                return;
-            }
+            const messagesResponse = await read(messagesPath, messagesHeaders);
+            if (!messagesResponse || !isCurrentLoad()) return;
             const messagesData = (await messagesResponse.json()) as PublicShareMessagesResponse;
             if (!isCurrentLoad()) return;
             const shareMessages = Array.isArray(messagesData.messages) ? messagesData.messages : null;
@@ -492,12 +507,9 @@ export default memo(function PublicShareViewerScreen() {
                 setIsLoading(false);
                 return;
             }
-        } catch (cause) {
+        } catch {
             if (!isCurrentLoad()) return;
-            const failure = readHomeTransportFailure(cause);
-            setProblem(failure
-                ? { kind: 'unavailable', code: failure }
-                : { kind: 'error', reason: t('errors.operationFailed') });
+            setProblem({ kind: 'error', reason: t('errors.operationFailed') });
             setIsLoading(false);
         }
     }, [authHeader, tokenParam]);
@@ -530,15 +542,11 @@ export default memo(function PublicShareViewerScreen() {
             && loadGenerationRef.current === current.loadGeneration
         );
         try {
-            const response = await serverFetch(
-                buildPublicShareMessagesPath({
-                    token: current.tokenParam,
-                    withConsent: consentedRef.current,
-                    beforeSeq: current.nextBeforeSeq,
-                }),
-                { method: 'GET', headers },
-                { includeAuth: false, retry: 'none' },
-            );
+            const response = await fetchPublicShare(buildPublicShareMessagesPath({
+                token: current.tokenParam,
+                withConsent: consentedRef.current,
+                beforeSeq: current.nextBeforeSeq,
+            }), headers);
             if (!isCurrentDataset()) {
                 return { loaded: 0, hasMore: true, status: 'not_ready' };
             }
@@ -607,22 +615,22 @@ export default memo(function PublicShareViewerScreen() {
         );
     }
 
+    // The connect family with the shared link at the end of the line: consent is its question, and a link that leads
+    // nowhere is its problem, with one way on and Go to Home.
     if (problem) {
-        const goHome = { label: t('teams.entry.returnToHappier'), onPress: () => router.replace('/') };
+        const goHome = { testID: 'public-share-go-home', label: t('terminal.goToHome'), onPress: leaveHome };
+        const retry = { testID: 'public-share-retry', label: t('surfaceState.tryAgain'), onPress: () => { void load(consentedRef.current); }, iconName: null };
         if (problem.kind === 'unavailable') {
             return (
-                <SurfaceStateCard
+                <ConnectFamilyFrame
                     testID="public-share-home-unavailable"
-                    kind="unavailable"
-                    title={t('welcome.serverUnavailableTitle')}
-                    diagnosticCode={problem.code}
-                    accessibilitySemantics="status"
-                    action={{
-                        testID: 'public-share-retry',
-                        label: t('common.retry'),
-                        onPress: () => { void load(consentedRef.current); },
-                    }}
-                    secondaryAction={goHome}
+                    end="link"
+                    phase="problem"
+                    problem
+                    title={t('welcome.homeUnreachableTitle', { home: resolveHomeNameOrHost(getServerProfileById(getActiveServerSnapshot().serverId)) })}
+                    subtitle={t('session.sharing.shareNotCheckedBody')}
+                    primary={retry}
+                    secondary={goHome}
                 />
             );
         }
@@ -630,14 +638,19 @@ export default memo(function PublicShareViewerScreen() {
             ? t('shareSheet.publicLink.ownerUpdateRequired')
             : problem.kind === 'transcript_unavailable'
                 ? t('externalSessions.sharingTranscriptUnavailableTitle')
-                : problem.kind === 'gone' ? problem.reason : t('common.error');
+                : problem.kind === 'gone' ? t('session.sharing.shareNotFound') : t('common.error');
+        // The owner's update finishes on its own; every other answer is final for this link.
+        const canRetry = problem.kind === 'metadata_privacy_upgrade_required';
         return (
-            <SurfaceStateCard
-                kind={problem.kind === 'metadata_privacy_upgrade_required' ? 'warning' : 'error'}
+            <ConnectFamilyFrame
+                testID="public-share-problem"
+                end="link"
+                phase="problem"
+                problem
                 title={title}
-                reason={problem.kind === 'gone' ? undefined : problem.reason}
-                accessibilitySemantics="status"
-                action={goHome}
+                subtitle={problem.kind === 'gone' ? t('session.sharing.shareNotFoundBody') : problem.reason}
+                primary={canRetry ? retry : { ...goHome, iconName: null }}
+                secondary={canRetry ? goHome : undefined}
             />
         );
     }
@@ -645,31 +658,15 @@ export default memo(function PublicShareViewerScreen() {
     if (consentInfo?.requiresConsent) {
         const ownerName = (consentInfo.owner ? formatAccountDisplayName(consentInfo.owner) : null) ?? t('status.unknown');
         return (
-            <ItemList presentation="grouped" style={{ paddingTop: 0 }}>
-                <ItemGroup title={t('session.sharing.consentRequired')}>
-                    <Item
-                        title={t('session.sharing.sharedBy', { name: ownerName })}
-                        icon={<Icon name="person" size={29} color={theme.colors.accent.blue} />}
-                        showChevron={false}
-                    />
-                    <Item
-                        title={t('session.sharing.consentDescription')}
-                        showChevron={false}
-                    />
-                </ItemGroup>
-                <ItemGroup>
-                    <Item
-                        title={t('session.sharing.acceptAndView')}
-                        icon={<Icon name="check-circle" size={29} color={theme.colors.state.success.foreground} />}
-                        onPress={() => load(true)}
-                    />
-                    <Item
-                        title={t('common.cancel')}
-                        icon={<Icon name="x-circle" size={29} color={theme.colors.state.danger.foreground} />}
-                        onPress={() => router.back()}
-                    />
-                </ItemGroup>
-            </ItemList>
+            <ConnectFamilyFrame
+                testID="public-share-consent"
+                end="link"
+                phase="ready"
+                title={t('session.sharing.sharedBy', { name: ownerName })}
+                subtitle={t('session.sharing.consentDescription')}
+                primary={{ testID: 'public-share-accept', label: t('session.sharing.acceptAndView'), onPress: () => { void load(true); } }}
+                secondary={{ testID: 'public-share-cancel', label: t('common.cancel'), onPress: () => safeRouterBack({ router, fallbackHref: '/' }) }}
+            />
         );
     }
 
@@ -683,7 +680,6 @@ export default memo(function PublicShareViewerScreen() {
 
     return (
         <>
-            <Stack.Screen options={SHARE_SCREEN_OPTIONS} />
             <View style={{ flex: 1 }}>
                 <PaneHeaderScrollScope>
                 <View style={{ position: 'absolute', top: 0, left: 0, right: 0, zIndex: 1000 }}>

@@ -50,6 +50,8 @@ export const TerminalConnectLinkV4EnvelopeSchema = lazyZodSchema(() => z.strictO
   publicKeyB64Url: canonicalBase64UrlBytesSchema(32),
   pairing: TerminalConnectPairingContextV3Schema,
   homeConnectionDescriptor: HomeConnectionDescriptorV1Schema,
+  /** Display text supplied by the link author. It does not identify a Machine. */
+  machineName: z.optional(z.string()),
 }).check(z.superRefine((value, context) => {
   if (value.pairing.homeServerIdentityId !== value.homeConnectionDescriptor.homeServerIdentityId) {
     context.addIssue({

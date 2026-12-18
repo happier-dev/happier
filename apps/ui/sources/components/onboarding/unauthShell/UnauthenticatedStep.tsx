@@ -41,6 +41,8 @@ export type UnauthenticatedStepProps = Readonly<{
   /** Actions under the body: the primary button, a quiet escape. */
   footer?: React.ReactNode;
   testID?: string;
+  /** The heading's test id when a surface's heading keeps its own across steps; defaults to `<testID>-title`. */
+  titleTestID?: string;
 }>;
 
 /**
@@ -132,7 +134,7 @@ export function UnauthenticatedStep(props: UnauthenticatedStepProps) {
             context={props.context}
             mark={props.mark}
             problem={props.problem != null}
-            testID={props.testID ? `${props.testID}-title` : undefined}
+            testID={props.titleTestID ?? (props.testID ? `${props.testID}-title` : undefined)}
           />
         ) : null}
         {body}

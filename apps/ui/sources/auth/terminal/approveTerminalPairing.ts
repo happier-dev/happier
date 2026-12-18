@@ -9,7 +9,7 @@ import {
 import { isLegacyAuthCredentials, readAccountE2eeCustody, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { parseToken } from '@/utils/auth/parseToken';
-import { authApproveWithTransport, type AuthApproveResult } from '@/auth/flows/approve';
+import { authApproveWithTransport, type AdmittedTerminalAuthRequest, type AuthApproveOutcome, type AuthApproveResult } from '@/auth/flows/approve';
 import type { HomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollmentTransport';
 import { fetchAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
 import { isRuntimeFeatureEnabled } from '@/sync/domains/features/featureDecisionInputs';
@@ -30,12 +30,6 @@ export async function resolveTerminalPairingCurrentness(params: Readonly<{
         request: async (path, init) => await fetchAt(path, { ...init, ...(params.signal ? { signal: params.signal } : {}) }, { includeAuth: false }),
     });
     return currentness;
-}
-
-export async function resolveTerminalPairingStorageMode(
-    params: Parameters<typeof resolveTerminalPairingCurrentness>[0],
-): Promise<'plain' | 'e2ee'> {
-    return (await resolveTerminalPairingCurrentness(params)).mode;
 }
 
 /**
@@ -78,16 +72,26 @@ function prepareInstallationApproval(params: Readonly<{
     };
 }
 
-export async function approveTerminalPairing(params: Readonly<{
+type ApproveTerminalPairingParams = Readonly<{
     target: HomeEnrollmentTransport;
     requesterPublicKey: Uint8Array;
     pairingContext: Readonly<{ secret: Uint8Array; createdAtMs: number; expiresAtMs: number }>;
     targetCredentials: AuthCredentials;
     supportsTokenOnly: boolean;
     signal?: AbortSignal;
-}>): Promise<AuthApproveResult | 'plain_pairing_disabled'> {
+}>;
+
+export function approveTerminalPairing(params: ApproveTerminalPairingParams & {
+    admittedRequest: AdmittedTerminalAuthRequest;
+    currentness: AccountEncryptionCurrentnessResponse;
+}): Promise<AuthApproveOutcome | 'plain_pairing_disabled'>;
+export function approveTerminalPairing(params: ApproveTerminalPairingParams): Promise<AuthApproveResult | 'plain_pairing_disabled'>;
+export async function approveTerminalPairing(params: ApproveTerminalPairingParams & (
+    | { admittedRequest: AdmittedTerminalAuthRequest; currentness: AccountEncryptionCurrentnessResponse }
+    | { admittedRequest?: undefined }
+)): Promise<AuthApproveOutcome | AuthApproveResult | 'plain_pairing_disabled'> {
     params.signal?.throwIfAborted();
-    const currentness = await resolveTerminalPairingCurrentness(params);
+    const currentness = params.admittedRequest ? params.currentness : await resolveTerminalPairingCurrentness(params);
     const material = await resolveTerminalProvisioningMaterial(params.targetCredentials, currentness);
     if (material.type === 'tokenOnly') {
         if (!params.supportsTokenOnly) {
@@ -96,7 +100,6 @@ export async function approveTerminalPairing(params: Readonly<{
         const plaintextStorageEnabled = await isRuntimeFeatureEnabled({
             featureId: 'encryption.plaintextStorage',
             scope: { scopeKind: 'spawn' as const, serverId: params.target.homeServerIdentityId },
-            force: true,
         });
         if (!plaintextStorageEnabled) {
             return 'plain_pairing_disabled';
@@ -110,7 +113,7 @@ export async function approveTerminalPairing(params: Readonly<{
     };
     try {
         params.signal?.throwIfAborted();
-        return await authApproveWithTransport({
+        const result = await authApproveWithTransport({
             transport: params.target,
             token: params.targetCredentials.token,
             publicKeyBase64: encodeBase64(params.requesterPublicKey),
@@ -129,7 +132,9 @@ export async function approveTerminalPairing(params: Readonly<{
                 terminalPublicKey: params.requesterPublicKey,
             }),
             signal: params.signal,
+            ...(params.admittedRequest ? { admittedRequest: params.admittedRequest } : {}),
         });
+        return params.admittedRequest ? result : result.status;
     } finally {
         if (material.type === 'rotatedContent') material.contentRoot.fill(0);
     }

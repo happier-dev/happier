@@ -23,6 +23,54 @@ it('reports a failed CLI startup before the terminal link instead of waiting for
   }
 });
 
+it('keeps pending pairing material in memory while writing only redacted CLI logs', async () => {
+  const testDir = await mkdtemp(join(tmpdir(), 'terminal-connect-pending-log-'));
+  const script = join(testDir, 'pending-login.mjs');
+  const serverUrl = 'http://127.0.0.1:12345';
+  const terminalKey = 'fixture-pending-terminal-key';
+  const pairingSecret = 'fixture-pending-pairing-secret';
+  const urlPrefix = `${serverUrl}/terminal/connect#key=${terminalKey}&pairingSecret=`;
+  const urlSuffix = `${pairingSecret}&serverIdentityId=fixture-home`;
+  const connectUrl = urlPrefix + urlSuffix;
+  const qrRow = '▀▄█▀▄';
+  const diagnosticMarker = 'fixture CLI awaiting approval';
+  await writeFile(script, [
+    `process.stderr.write(${JSON.stringify(urlPrefix)});`,
+    'setImmediate(() => {',
+    `  process.stderr.write(${JSON.stringify(urlSuffix + '\n')});`,
+    `  console.error(${JSON.stringify(qrRow)});`,
+    `  console.error(${JSON.stringify(diagnosticMarker)});`,
+    `  console.log(${JSON.stringify(connectUrl)});`,
+    '});',
+    'setInterval(() => {}, 1_000);',
+  ].join('\n'));
+
+  let login: Awaited<ReturnType<typeof startCliAuthLoginForTerminalConnect>> | undefined;
+  try {
+    const activeLogin = await startCliAuthLoginForTerminalConnect({
+      testDir, cliHomeDir: join(testDir, 'home'), serverUrl, webappUrl: serverUrl,
+      waitForConnectUrlReady: false, env: process.env, cliLaunchSpec: { command: process.execPath, args: [script] },
+    });
+    login = activeLogin;
+    expect(login.connectUrl).toBe(connectUrl);
+
+    await expect.poll(() => readFile(activeLogin.proc.stderrPath, 'utf8')).toContain(diagnosticMarker);
+    const [stdout, stderr] = await Promise.all([
+      readFile(login.proc.stdoutPath, 'utf8'),
+      readFile(login.proc.stderrPath, 'utf8'),
+    ]);
+    for (const log of [stdout, stderr]) {
+      expect(log).toContain('serverIdentityId=fixture-home');
+      expect(log.includes(terminalKey) || log.includes(pairingSecret)).toBe(false);
+    }
+    expect(stderr.includes(qrRow)).toBe(false);
+    expect(login.proc.child.exitCode).toBeNull();
+  } finally {
+    await login?.stop();
+    await rm(testDir, { recursive: true, force: true });
+  }
+});
+
 it('keeps pairing material available to approval while removing it from failed-login diagnostics and logs', async () => {
   const testDir = await mkdtemp(join(tmpdir(), 'terminal-connect-redaction-'));
   const script = join(testDir, 'failed-login.mjs');

@@ -18,6 +18,7 @@ import {
     type RestoreScanComputerQrViewProps,
 } from '@/components/account/restore/RestoreScanComputerQrView';
 import type { HomeQrEntryIntent } from '@/auth/pairing/homeQrEntryIntent';
+import { useOpenRequesterApprovalRoute } from '@/components/account/restore/useOpenRequesterApprovalRoute';
 
 import { resolveRequestedQrTargetProfileId, resolveReverseQrTargetProfileId, useLoginLeadsWithLink } from './loginWays';
 import { UnauthenticatedStepHeading } from '@/components/onboarding/unauthShell/UnauthenticatedStep';
@@ -44,7 +45,8 @@ export type RestoreIndexEmbeddedProps = Readonly<{
     initialResult?: RestoreScanComputerQrViewProps['initialResult'];
     onNavigationLockChange?: (locked: boolean) => void;
     onOpenLostAccess?: () => void;
-    onInviteDirectionChange?: RestoreScanComputerQrViewProps['onInviteDirectionChange'];
+    /** Takes a new device's code scanned or pasted here; by default it opens on the restore route's own sheet. */
+    onRequesterInvite?: RestoreScanComputerQrViewProps['onRequesterInvite'];
 }>;
 
 export const RestoreIndexEmbedded = React.memo(function RestoreIndexEmbedded(props: RestoreIndexEmbeddedProps) {
@@ -118,6 +120,10 @@ export const RestoreIndexEmbedded = React.memo(function RestoreIndexEmbedded(pro
     const openScanner = canUseScanner ? () => openWay('scanner') : undefined;
     const openQr = reverseTargetProfileId ? () => openWay('qr') : undefined;
 
+    // A new device's code is asked about on the restore route's family sheet, the same page a scanner hands it to.
+    const openRequesterApprovalRoute = useOpenRequesterApprovalRoute(props.entryIntent);
+    const openRequesterInvite = props.onRequesterInvite ?? openRequesterApprovalRoute;
+
     // The embedded scanner remains the owner of scanned and pasted link enrollment.
     const submitPastedPairingLink = async (link: string) => {
         openWay('scanner', link);
@@ -180,7 +186,7 @@ export const RestoreIndexEmbedded = React.memo(function RestoreIndexEmbedded(pro
             onOpenPairingLinkEntry={openPasteEntry}
             onShowQrInstead={openQr}
             onNavigationLockChange={props.onNavigationLockChange}
-            onInviteDirectionChange={props.onInviteDirectionChange}
+            onRequesterInvite={openRequesterInvite}
         />
     );
 

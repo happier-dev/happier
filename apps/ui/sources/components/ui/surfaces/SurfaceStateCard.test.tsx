@@ -653,6 +653,14 @@ describe('SurfaceStateCard pane-state composition', () => {
         expect(glyph(line, 'globe')).toBe(1);
     });
 
+    it('draws neither glyph nor scene where its container already draws the picture', async () => {
+        const { SurfaceStateCard } = await import('./SurfaceStateCard');
+        const screen = await renderScreen(<SurfaceStateCard testID="pictured" kind="error" size="page" icon={null} title="Link expired" reason="Run it again." />);
+        expect(screen.findByTestId('pictured-icon')).toBeNull();
+        expect(screen.findByTestId('pictured-scene')).toBeNull();
+        expect(screen.getTextContent()).toContain('Link expired');
+    });
+
     it('gives a failure that fills a sized surface the failed scene by default; an unsized, line or inline one keeps its glyph', async () => {
         const { SurfaceStateCard } = await import('./SurfaceStateCard');
         const hasScene = (screen: Awaited<ReturnType<typeof renderScreen>>) => screen.findAllHostsByTestId('scene-planet').length > 0;

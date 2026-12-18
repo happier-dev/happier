@@ -39,15 +39,15 @@ describe('TerminalScreen legacy deep-link fallback', () => {
         localSearchParamsMock.mockReturnValue({ server: 'https://example.test' });
     });
 
-    it('uses legacy fallback when exactly one unknown search param key is present', async () => {
+    it('does not offer consent for a bare legacy key', async () => {
         localSearchParamsMock.mockReturnValue({ abcdefghijklmnop: '' });
         const Screen = (await import('@/app/(app)/terminal/index')).default;
 
         const screen = await renderTerminalRoute(Screen);
         await act(async () => {});
 
-        expect(screen.findByTestId('terminal-connect-surface-card')).toBeTruthy();
-        expect(screen.findByTestId('terminal-connect-approve')).toBeTruthy();
+        expect(screen.findByTestId('terminal-connect-surface')).toBeTruthy();
+        expect(screen.findByTestId('terminal-connect-approve')).toBeNull();
     });
 
     it('rejects partial authenticated-pairing parameters through the canonical parser', async () => {

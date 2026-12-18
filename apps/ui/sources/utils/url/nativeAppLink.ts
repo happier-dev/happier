@@ -11,7 +11,7 @@ function resolvePairingSystemPath(path: string): string {
     switch (link.kind) {
         case 'legacy_pairing': return LEGACY_PAIRING_UPDATE_REQUIRED_RESTORE_ROUTE_PATH;
         case 'home_qr_invite': return buildHomeQrInviteRestoreRoutePath(link.rawLink, 'enter_home') ?? path;
-        case 'expired_home_qr_invite': return buildExpiredHomeQrRestoreRoutePath('enter_home');
+        case 'expired_home_qr_invite': return buildExpiredHomeQrRestoreRoutePath('enter_home', link.direction);
         case 'account_connect': return buildAccountConnectRoutePath(link);
         case 'source_setup': return link.path;
         case 'terminal_connect':

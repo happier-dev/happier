@@ -1,9 +1,10 @@
 import * as React from 'react';
+import { setTimeout as wait } from 'node:timers/promises';
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance, type Mock } from 'vitest';
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { act } from 'react-test-renderer';
 import { AccountEncryptionMigrateRequestSchema, createAccountEncryptionMigrateRequestBindingDigestV1 } from '@happier-dev/protocol/account/encryptionMigrate';
-import { renderScreen } from '@/dev/testkit';
+import { createDeferred, renderScreen } from '@/dev/testkit';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -68,6 +69,7 @@ let home: Readonly<{ id: string; serverUrl: string }>;
 let token: string;
 let claimResponse: unknown;
 let claimStatus: number;
+let claimGate: Promise<void> | null;
 let failRecovery = false;
 let request: ReturnType<typeof vi.fn<typeof import('@/utils/system/runtimeFetch')['runtimeFetch']>>;
 let clearCustody: MockInstance<typeof import('@/auth/storage/tokenStorage')['TokenStorage']['clearPendingExternalAuth']>;
@@ -87,11 +89,13 @@ beforeEach(async () => {
     token = fixture.token;
     claimResponse = { token };
     claimStatus = 200;
+    claimGate = null;
     request = vi.fn(async (input, init) => {
         const url = new URL(String(input));
         if (url.pathname === '/health' || url.pathname === '/v1/auth/ping') return json({});
         if (url.pathname === '/v1/auth/mtls/claim') {
             expect(url.origin).toBe(home.serverUrl);
+            await claimGate;
             return json(claimResponse, claimStatus);
         }
         if (url.pathname === '/v1/features' || url.pathname === '/v1/features/authenticated') {
@@ -115,7 +119,7 @@ beforeEach(async () => {
     home = await adoptHomeProfile({ descriptor: { ...fixture.home.connectionDescriptor,
         homeServerIdentityId: 'srv_home_a', canonicalServerUrl: 'https://api.example.test',
         endpoints: [{ kind: 'https', url: 'https://api.example.test' }],
-    }, source: 'account-directory', descriptorAuthority: 'current_connection_observation' });
+    }, source: 'account-directory', descriptorAuthority: 'current_connection_observation', suggestedName: 'Fathom Studio' });
     homes.push(home);
     const other = await adoptHomeProfile({ descriptor: { ...fixture.home.connectionDescriptor,
         canonicalServerUrl: 'https://other.example.test', endpoints: [{ kind: 'https', url: 'https://other.example.test' }],
@@ -181,7 +185,12 @@ function claimCalls() {
     return request.mock.calls.filter(([url]) => new URL(String(url)).pathname === '/v1/auth/mtls/claim');
 }
 async function assertRefused(destination: string) {
-    await vi.waitFor(() => expect(boundary.replace).toHaveBeenCalledWith(destination));
+    // A refused callback is the family's problem state, never an alert; Retry returns to the exact sign-in it came from.
+    await vi.waitFor(() => expect(screen?.findByTestId('mtls-callback-problem') ?? null).not.toBeNull());
+    expect(Modal.alert).not.toHaveBeenCalled();
+    expect(boundary.replace).not.toHaveBeenCalled();
+    await screen?.pressByTestIdAsync('mtls-callback-retry');
+    expect(boundary.replace).toHaveBeenCalledWith(destination);
     expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id })).toBeNull();
     expect((await TokenStorage.readPendingExternalAuthContinuationState()).value).toBeNull();
     expect(login).not.toHaveBeenCalled();
@@ -189,8 +198,9 @@ async function assertRefused(destination: string) {
 }
 
 describe('MtlsCallbackScreen', () => {
-    it('uses runtimeFetch via serverFetch (not global fetch) to claim the mtls token', async () => {
+    it('claims the mTLS token through runtimeFetch and focuses the authenticated Home before landing', async () => {
         const globalFetch = vi.spyOn(globalThis, 'fetch');
+        expect(getActiveServerUrl()).toBe('https://other.example.test');
         await mountRoute();
         await vi.waitFor(() => expect(boundary.replace).toHaveBeenCalledWith('/setup/wizard'));
         expect(claimCalls()).toHaveLength(1);
@@ -200,36 +210,116 @@ describe('MtlsCallbackScreen', () => {
         expect(clearCustody).toHaveBeenCalledWith({ serverId: home.id, serverUrl: home.serverUrl });
         expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id })).toEqual({ token });
         expect((await TokenStorage.readPendingExternalAuthContinuationState()).value).toBeNull();
-        expect(getActiveServerUrl()).toBe('https://other.example.test');
+        expect(getActiveServerUrl()).toBe(home.serverUrl);
+    });
+    it('finishes certificate sign-in when the Home takes longer than 15 seconds to answer', async () => {
+        const release = createDeferred<void>();
+        claimGate = release.promise;
+        const mounting = mountRoute();
+        try {
+            await vi.waitFor(() => expect(claimCalls()).toHaveLength(1));
+            await wait(16_000);
+            expect(claimCalls()[0]?.[1]?.signal?.aborted).toBe(false);
+            expect(boundary.replace).not.toHaveBeenCalled();
+        } finally {
+            release.resolve();
+            await mounting;
+        }
+        await vi.waitFor(() => expect(boundary.replace).toHaveBeenCalledWith('/setup/wizard'));
+        expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id })).toEqual({ token });
+        expect((await TokenStorage.readPendingExternalAuthContinuationState()).value).toBeNull();
+        expect(claimCalls()).toHaveLength(1);
     });
     it('carries the Home’s certificate refusal to the shared problem state', async () => {
         claimResponse = { error: 'account-disabled' };
         claimStatus = 403;
         await mountRoute();
         await vi.waitFor(() => expect(screen?.findByTestId('mtls-callback-problem') ?? null).not.toBeNull());
+        expect(screen?.getTextContent()).toContain('welcome.homeSignInRefusedTitle');
         expect(screen?.getTextContent()).toContain('errors.accountDisabled');
         expect(login).not.toHaveBeenCalled();
         expect(boundary.replace).not.toHaveBeenCalled();
         expect((await TokenStorage.readPendingExternalAuthContinuationState()).value).toBeNull();
     });
-    it('shows an unreachable Home after a failed certificate claim without resending the code', async () => {
+    it.each(['request', 'response body'])('shows an unreachable Home after a network failure in the claim %s', async (step) => {
         const answer = request.getMockImplementation();
         request.mockImplementation(async (input, init) => {
-            if (new URL(String(input)).pathname === '/v1/auth/mtls/claim') throw new TypeError('Failed to fetch');
+            if (new URL(String(input)).pathname === '/v1/auth/mtls/claim') {
+                const error = new TypeError('Failed to fetch');
+                if (step === 'request') throw error;
+                return new Response(new ReadableStream({ start: controller => controller.error(error) }));
+            }
             if (!answer) throw new Error('Missing fixture Home');
             return answer(input, init);
         });
         await mountRoute();
-        await vi.waitFor(() => expect(screen?.getTextContent()).toContain('welcome.serverUnavailableTitle'));
+        await vi.waitFor(() => expect(screen?.findByTestId('mtls-callback-problem') ?? null).not.toBeNull());
+        expect(screen?.getTextContent()).toContain('welcome.homeUnreachableTitle(home=Fathom Studio)');
+        expect(screen?.getTextContent()).toContain('connectedServices.errors.accountAuthenticationUnavailable');
         expect(claimCalls()).toHaveLength(1);
         expect(boundary.replace).not.toHaveBeenCalled();
         expect(login).not.toHaveBeenCalled();
+        if (step === 'response body') {
+            expect((await TokenStorage.readPendingExternalAuthContinuationState()).value).toBeNull();
+        }
+    });
+
+    it.each([
+        [401, 'invalid-code', 'terminal.invalidConnectionLink', 'connectedServices.errors.accountAuthenticationRestartRequired'],
+        [403, 'e2ee-required', 'settingsAccount.requireE2eeNeedsEncryptionTitle', 'settingsAccount.encryptionRequiredByHome'],
+        [403, 'terms_acceptance_required', 'settings.termsOfService', 'settingsAccount.nativePassword.cloudTermsRequired'],
+        [409, 'restore-required', 'settingsAccount.restoreRequiredTitle', 'settingsAccount.restoreRequiredBody'],
+        [503, 'unavailable', 'welcome.homeUnreachableTitle(home=Fathom Studio)', 'connectedServices.errors.accountAuthenticationUnavailable'],
+        [500, 'unexpected', 'common.error', 'errors.operationFailed'],
+    ])('presents the certificate claim outcome for HTTP %i %s', async (status, error, title, body) => {
+        claimStatus = status;
+        claimResponse = { error };
+        await mountRoute();
+        await assertRefused('/setup/wizard');
+        expect(screen?.getTextContent()).toContain(title);
+        expect(screen?.getTextContent()).toContain(body);
+        expect(claimCalls()).toHaveLength(1);
+    });
+
+    it('shows the named Home as unreachable when the Account Service cannot use its carrier', async () => {
+        const fixture = createDirectoryHttpFixture();
+        const homeIdentity = 'srv_home_a';
+        await adoptHomeProfile({ descriptor: { ...fixture.home.connectionDescriptor,
+            homeServerIdentityId: homeIdentity, canonicalServerUrl: home.serverUrl,
+            revision: fixture.home.connectionDescriptor.revision + 1,
+            endpoints: [{ kind: 'iroh', endpointId: 'a'.repeat(64) }],
+        }, source: 'account-directory', descriptorAuthority: 'current_connection_observation' });
+        storage.setState(state => ({ localSettings: { ...state.localSettings, homeApplicationCarrierEligibility: 'standard_only' } }));
+        const target = { serverId: homeIdentity, serverUrl: home.serverUrl };
+        expect(await TokenStorage.setPendingExternalAuth({ provider: 'mtls', ...target, returnTo: '/setup/wizard', accountContinuation: {
+            endpoint: fixture.service.endpointUrl, canonicalServerUrl: fixture.service.endpointUrl,
+            serverIdentityId: fixture.service.serverIdentityId, homeServerIdentityId: homeIdentity,
+            entryIntent: { kind: 'enter', target: { kind: 'explicit', homeServerIdentityId: homeIdentity } },
+            returnTo: '/setup/wizard', credentialTokenDigest: 'A'.repeat(43),
+        } }, target)).toBe(true);
+        await mountRoute();
+        await vi.waitFor(() => expect(screen?.findByTestId('mtls-callback-problem') ?? null).not.toBeNull());
+        expect(screen?.getTextContent()).toContain('welcome.homeUnreachableTitle(home=Fathom Studio)');
+        expect(claimCalls()).toHaveLength(0);
+        expect(login).not.toHaveBeenCalled();
+    });
+
+    it('offers only Go to Home when there is no sign-in to return to', async () => {
+        expect(await TokenStorage.clearPendingExternalAuth({ serverId: home.id, serverUrl: home.serverUrl })).toBe(true);
+        await mountRoute();
+        await vi.waitFor(() => expect(screen?.findByTestId('mtls-callback-problem') ?? null).not.toBeNull());
+        expect(screen?.getTextContent()).toContain('terminal.invalidConnectionLink');
+        expect(screen?.findByTestId('mtls-callback-retry')).toBeNull();
+        await screen?.pressByTestIdAsync('mtls-callback-go-home');
+        expect(boundary.replace).toHaveBeenCalledWith('/');
+        expect(claimCalls()).toHaveLength(0);
     });
 
     it('rejects an unexpected Team admission reference on an ordinary Home callback', async () => {
         boundary.params.admissionReference = 'mtls-admission-1';
         await mountRoute();
         await assertRefused('/setup/wizard');
+        expect(screen?.getTextContent()).toContain('terminal.invalidConnectionLink');
         expect(claimCalls()).toHaveLength(0);
     });
     it('claims and completes the exact Team mTLS continuation', async () => {

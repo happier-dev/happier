@@ -56,6 +56,7 @@ const { disconnectActiveServerConnection } = await import('@/sync/runtime/orches
 const { parseHomeQrInviteDeepLink } = await import('@/auth/pairing/pairingUrl');
 const { AuthProvider } = await import('@/auth/context/AuthContext');
 const { RestoreQrView } = await import('./RestoreQrView');
+const { RestoreIndexEmbedded } = await import('@/components/onboarding/restore/RestoreIndexEmbedded');
 const { default: RestoreShowQrRoute } = await import('@/app/(app)/restore/show-qr');
 const { fetchAndApplyProfile } = await import('@/sync/engine/account/syncAccount');
 const { profileDefaults } = await import('@/sync/domains/profiles/profile');
@@ -165,6 +166,28 @@ afterEach(async () => {
 });
 
 describe('Requested Approve step from a fresh browser tab', () => {
+    it('offers Home selection when the requested Home was removed from this device', async () => {
+        await homes.addHome({
+            name: 'Other saved Home', serverUrl: 'https://other-home.test', accountId: null,
+        });
+
+        const screen = await renderScreen(
+            <AuthProvider initialCredentials={null}>
+                <RestoreIndexEmbedded
+                    entryIntent="enter_home"
+                    initialView="qr"
+                    reverseTargetProfileId="removed-home-profile"
+                    onBack={() => {}}
+                />
+            </AuthProvider>,
+        );
+
+        await vi.waitFor(() => expect(screen.findByTestId('restore-requester-status')).not.toBeNull());
+        expect(screen.findByTestId('restore-choose-home')).not.toBeNull();
+        expect(readRenderedQrLink(screen)).toBeUndefined();
+        expect(registerCount).toBe(0);
+    });
+
     it('reopens the selected Home Account Profile after requester approval', async ({ onTestFailed }) => {
         const phases = new Set<string>();
         onTestFailed(() => { console.info(`Fresh-tab QR handoffs: ${[...phases].join(' → ')}`); });

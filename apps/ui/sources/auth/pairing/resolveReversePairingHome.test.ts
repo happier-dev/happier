@@ -23,9 +23,16 @@ describe('requester QR Home admission', () => {
         })).toEqual({ descriptor, requiresAuthenticatedObservation: true });
     });
 
-    it('refuses a different origin or a conflicting pinned identity', () => {
+    it('refuses a different origin for an otherwise consistent observation', () => {
         const discovery = { serverIdentityId: identity, descriptor };
         expect(resolveReversePairingHome({ ...profile, serverUrl: 'https://other.example.test' }, discovery)).toBeNull();
-        expect(resolveReversePairingHome({ ...profile, serverIdentityId: 'srv_other_home' }, discovery)).toBeNull();
+    });
+
+    it('reports an identity conflict even when the responding Home publishes no descriptor', () => {
+        const pinnedProfile = { ...profile, serverIdentityId: 'srv_expected_home' };
+        expect(resolveReversePairingHome(pinnedProfile, { serverIdentityId: identity }))
+            .toEqual({ reason: 'identity_conflict' });
+        expect(resolveReversePairingHome(pinnedProfile, { serverIdentityId: identity, descriptor }))
+            .toEqual({ reason: 'identity_conflict' });
     });
 });

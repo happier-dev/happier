@@ -292,6 +292,9 @@ export function createRootStackRouteOptions(newSessionPresentationMode: NewSessi
         'terminal/connect': options.hiddenHeader,
         'terminal/index': options.hiddenHeader,
         'scan/terminal': options.hiddenHeader,
+        // A shared Session link and a certificate's return ask on the connect family's frame; the transcript heads itself.
+        'share/[token]': options.hiddenHeader,
+        mtls: options.hiddenHeader,
         'scan/account': options.hiddenHeader,
         'homes/sign-in': options.hiddenHeader,
         'restore/index': options.hiddenHeader,

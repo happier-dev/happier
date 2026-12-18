@@ -1,5 +1,7 @@
 import * as React from 'react';
-import { Animated, Easing, Platform, type View } from 'react-native';
+import { Animated, Easing, Platform } from 'react-native';
+
+import { HOME_ARRIVAL_WORDS_LEAVE, registerWelcomeWordsFade, type HomeArrival } from '@/components/hub/homeArrival';
 
 const ease = Easing.inOut(Easing.quad);
 // The two quadratic halves of the native easing, using Béziers with a linear time axis.
@@ -9,10 +11,31 @@ const webKeyframes: Keyframe[] = [
     { opacity: 0 },
 ];
 
+type Fade = Readonly<{ delayMs: number; durationMs: number; holdMs?: number }>;
+
+function startWebArrivalFade(element: unknown, { delayMs, durationMs, holdMs = 0 }: Fade): Animation | undefined {
+    if (typeof HTMLElement === 'undefined' || !(element instanceof HTMLElement) || !element.animate) return;
+    return element.animate(webKeyframes, { delay: delayMs, duration: durationMs, endDelay: holdMs, fill: 'both' });
+}
+
+export const WelcomeArrivalFadeContext = React.createContext(false);
+
+export function useArrivalWordsFade(
+    target: React.RefObject<unknown>,
+    moving: Extract<HomeArrival, { phase: 'moving' }> | null,
+): Animated.Value | number {
+    const inWelcomeHost = React.useContext(WelcomeArrivalFadeContext);
+    const prepareOnWeb = Platform.OS === 'web' && inWelcomeHost;
+    React.useLayoutEffect(() => {
+        if (prepareOnWeb) return registerWelcomeWordsFade(() => startWebArrivalFade(target.current, HOME_ARRIVAL_WORDS_LEAVE));
+    }, [prepareOnWeb, target]);
+    return useArrivalFade(target, !prepareOnWeb && moving && !moving.reduced ? HOME_ARRIVAL_WORDS_LEAVE : null, moving?.epoch);
+}
+
 /** Fades a part of Welcome out while Home arrives. `null` leaves it visible. */
 export function useArrivalFade(
-    target: React.RefObject<View | null>,
-    fade: Readonly<{ delayMs: number; durationMs: number; holdMs?: number }> | null,
+    target: React.RefObject<unknown>,
+    fade: Fade | null,
     epoch?: number | null,
     onFinished?: () => void,
 ): Animated.Value | number {
@@ -25,12 +48,11 @@ export function useArrivalFade(
     React.useLayoutEffect(() => {
         if (!ready || delayMs === undefined || durationMs === undefined) return;
         if (opacity === null) {
-            const element = target.current;
-            if (typeof HTMLElement === 'undefined' || !(element instanceof HTMLElement) || !element.animate) {
+            const animation = startWebArrivalFade(target.current, { delayMs, durationMs, holdMs });
+            if (!animation) {
                 onFinished?.();
                 return;
             }
-            const animation = element.animate(webKeyframes, { delay: delayMs, duration: durationMs, endDelay: holdMs, fill: 'both' });
             animation.onfinish = onFinished ?? null;
             return () => {
                 animation.onfinish = null;

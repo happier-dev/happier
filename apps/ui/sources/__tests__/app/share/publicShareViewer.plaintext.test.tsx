@@ -70,6 +70,7 @@ vi.mock('@/sync/encryption/publicShareEncryption', () => ({
 let authCredentials: { token: string } | null;
 vi.mock('@/auth/context/AuthContext', () => ({
     useAuth: () => ({ credentials: authCredentials }),
+    useOptionalAuth: () => ({ isAuthenticated: authCredentials != null }),
 }));
 
 
@@ -136,6 +137,57 @@ describe('PublicShareViewerScreen (plaintext)', () => {
         expect(transcriptListSpy).not.toHaveBeenCalled();
         expect(decryptDataKeyFromPublicShareSpy).not.toHaveBeenCalled();
         expect(serverFetchSpy).toHaveBeenCalledTimes(1);
+
+        // The owner's app finishes the update, so this link can be read again without opening it again.
+        serverFetchSpy.mockResolvedValueOnce(Response.json({ error: 'gone' }, { status: 404 }));
+        await screen.pressByTestIdAsync('public-share-retry');
+        expect(serverFetchSpy).toHaveBeenCalledTimes(2);
+        // A link that no longer works has nothing to retry: Home is the one way on.
+        expect(screen.getTextContent()).toContain('session.sharing.shareNotFoundBody');
+        expect(screen.findByTestId('public-share-retry')).toBeNull();
+        expect(screen.findByTestId('public-share-go-home')).not.toBeNull();
+    });
+
+    it.each([
+        { status: 404, outcome: 'session.sharing.shareNotFound' },
+        { status: 410, outcome: 'session.sharing.shareNotFound' },
+        { status: 200, outcome: 'errors.operationFailed' },
+    ])('keeps $outcome for HTTP $status when its body cannot be read', async ({ status, outcome }) => {
+        const body = new ReadableStream({
+            start(controller) { controller.error(new TypeError('Failed to fetch')); },
+        });
+        serverFetchSpy.mockResolvedValueOnce(new Response(body, { status }));
+        const screen = await renderScreen(React.createElement(PublicShareViewerScreen));
+        try {
+            await flushHookEffects();
+            expect(screen.getTextContent()).toContain(outcome);
+            expect(screen.findByTestId('public-share-home-unavailable')).toBeNull();
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it.each([
+        {
+            status: 404,
+            body: { error: 'Transcript unavailable', code: 'session_transcript_unavailable' },
+            outcome: 'externalSessions.sharingTranscriptUnavailable',
+        },
+        {
+            status: 503,
+            body: { error: 'Service unavailable' },
+            outcome: 'errors.operationFailed',
+        },
+    ])('keeps $outcome for an HTTP $status refusal', async ({ status, body, outcome }) => {
+        serverFetchSpy.mockResolvedValueOnce(Response.json(body, { status }));
+        const screen = await renderScreen(React.createElement(PublicShareViewerScreen));
+        try {
+            await flushHookEffects();
+            expect(screen.getTextContent()).toContain(outcome);
+            expect(screen.findByTestId('public-share-home-unavailable')).toBeNull();
+        } finally {
+            await screen.unmount();
+        }
     });
 
     it('offers Retry for an unavailable Home and replays the share read', async () => {

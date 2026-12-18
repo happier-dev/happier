@@ -4,6 +4,7 @@ import { encodeTerminalConnectLinkV4Payload, parseTerminalConnectLinkV4Parameter
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { canonicalizeServerUrl } from '@/sync/domains/server/url/serverUrlCanonical';
 import { resolveEffectiveServerUrlOverride } from '@/sync/domains/server/url/serverUrlOverridePolicy';
+import type { HomeEnrollmentTransport, HomeEnrollmentTransportFailureReason } from '@/auth/enrollment/homeEnrollmentTransport';
 
 export type ParsedTerminalConnectUrl = Readonly<{
     wireVersion?: 4;
@@ -17,6 +18,7 @@ export type ParsedTerminalConnectUrl = Readonly<{
     }>;
     supportsTokenOnly?: true;
     homeConnectionDescriptor?: HomeConnectionDescriptorV1;
+    machineName?: string;
     compatibility?: Readonly<{
         provenance: 'cli-v0.2.11-preview.2-url-only-v3';
         admission: 'update_required';
@@ -28,6 +30,7 @@ export type TerminalConnectRouteParams = Readonly<Record<string, string | string
 export type TerminalConnectPreAuthTargetDecision = Readonly<{
     pendingServerUrl: string;
     canNavigateToAuth: boolean;
+    transportFailure?: HomeEnrollmentTransportFailureReason;
 }>;
 
 export async function resolveTerminalConnectPreAuthTarget(params: Readonly<{
@@ -35,6 +38,7 @@ export async function resolveTerminalConnectPreAuthTarget(params: Readonly<{
     activeServerUrl: string | null | undefined;
     homeConnectionDescriptor?: HomeConnectionDescriptorV1;
     allowLegacyLoopbackOverride?: boolean;
+    onTransport?: (transport: HomeEnrollmentTransport) => Promise<void>;
 }>): Promise<TerminalConnectPreAuthTargetDecision | null> {
     const activeServerUrl = canonicalizeServerUrl(String(params.activeServerUrl ?? ''));
     const descriptorServerUrl = params.homeConnectionDescriptor
@@ -44,9 +48,16 @@ export async function resolveTerminalConnectPreAuthTarget(params: Readonly<{
         // Canonical Home identity is custody, not the carrier this device uses.
         const { resolveHomeEnrollmentTransport } = await import('@/auth/enrollment/homeEnrollmentTransport');
         const resolution = await resolveHomeEnrollmentTransport(params.homeConnectionDescriptor);
-        if (resolution.ok) await resolution.transport.close();
+        if (resolution.ok) {
+            try {
+                await params.onTransport?.(resolution.transport);
+            } finally {
+                await resolution.transport.close().catch(() => {});
+            }
+        }
         return descriptorServerUrl
-            ? { pendingServerUrl: descriptorServerUrl, canNavigateToAuth: resolution.ok }
+            ? { pendingServerUrl: descriptorServerUrl, canNavigateToAuth: resolution.ok,
+                ...(!resolution.ok ? { transportFailure: resolution.reason } : {}) }
             : null;
     }
     const requestedServerUrl = descriptorServerUrl
@@ -79,6 +90,7 @@ function parseTerminalConnectParameters(params: URLSearchParams): ParsedTerminal
             },
             ...(envelope.pairing.supportsTokenOnly ? { supportsTokenOnly: true } : {}),
             homeConnectionDescriptor: envelope.homeConnectionDescriptor,
+            ...(envelope.machineName ? { machineName: envelope.machineName } : {}),
         };
     }
 
@@ -216,6 +228,7 @@ function buildTerminalConnectV4Payload(params: Readonly<{
     pairing?: ParsedTerminalConnectUrl['pairing'];
     supportsTokenOnly?: boolean;
     homeConnectionDescriptor: HomeConnectionDescriptorV1;
+    machineName?: string;
 }>): string {
     if (!params.pairing) throw new Error('Terminal connect V4 requires authenticated pairing context');
     return encodeTerminalConnectLinkV4Payload({
@@ -228,6 +241,7 @@ function buildTerminalConnectV4Payload(params: Readonly<{
             supportsTokenOnly: params.supportsTokenOnly === true,
         },
         homeConnectionDescriptor: params.homeConnectionDescriptor,
+        ...(params.machineName ? { machineName: params.machineName } : {}),
     });
 }
 
@@ -238,6 +252,7 @@ export function buildTerminalConnectDeepLink(params: Readonly<{
     supportsTokenOnly?: boolean;
     serverIdentityId?: string;
     homeConnectionDescriptor?: HomeConnectionDescriptorV1;
+    machineName?: string;
 }>): string {
     const terminalPrefix = `${resolveAppUrlScheme()}://terminal?`;
     const publicKeyB64Url = String(params.publicKeyB64Url ?? '').trim();
@@ -261,6 +276,7 @@ export function buildTerminalConnectWebHref(params: Readonly<{
     supportsTokenOnly?: boolean;
     serverIdentityId?: string;
     homeConnectionDescriptor?: HomeConnectionDescriptorV1;
+    machineName?: string;
 }>): `${typeof TERMINAL_CONNECT_WEB_PATH}#${string}` {
     const publicKeyB64Url = String(params.publicKeyB64Url ?? '').trim();
     if (params.homeConnectionDescriptor) {
@@ -333,6 +349,15 @@ const TERMINAL_CONNECT_ROUTE_PARAM_NAMES = new Set([
     'expiresAt',
     'supportsTokenOnly',
 ]);
+
+export function hasTerminalConnectWebQueryInput(search: string): boolean {
+    const names = new URLSearchParams(search).keys();
+    for (const name of names) {
+        // The general Home selector can appear without a terminal request.
+        if (name !== 'server' && TERMINAL_CONNECT_ROUTE_PARAM_NAMES.has(name)) return true;
+    }
+    return false;
+}
 
 function readFirstRouteParam(value: string | string[] | undefined): string {
     return typeof value === 'string'

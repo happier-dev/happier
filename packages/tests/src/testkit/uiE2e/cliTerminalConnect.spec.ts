@@ -35,11 +35,13 @@ vi.mock('../process/spawnProcess', () => ({
         cwd: string;
         stdoutPath: string;
         stderrPath: string;
+        mapOutputLine: (line: string, channel: 'stdout' | 'stderr') => string;
     }) => {
         lastSpawnCommand = params.command;
         lastSpawnArgs = params.args;
         lastSpawnCwd = params.cwd;
-        writeFileSync(params.stdoutPath, terminalConnectStdout, 'utf8');
+        const stdout = terminalConnectStdout.split('\n').map((line) => params.mapOutputLine(line, 'stdout')).join('\n');
+        writeFileSync(params.stdoutPath, stdout, 'utf8');
         writeFileSync(params.stderrPath, '', 'utf8');
         const child = new EventEmitter() as EventEmitter & {
             exitCode: number | null;

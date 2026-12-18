@@ -1,9 +1,8 @@
 import * as React from 'react';
 import { Platform } from 'react-native';
-import { captureTerminalConnect } from '@/auth/terminal/terminalConnectContinuation';
 import { getPendingTerminalConnect } from '@/sync/domains/pending/pendingTerminalConnect';
 import { consumeTerminalConnectWebBootstrapHash } from '@/utils/path/terminalConnectWebBootstrap';
-import { parseTerminalConnectUrl, TERMINAL_CONNECT_WEB_PATH, type ParsedTerminalConnectUrl } from '@/utils/path/terminalConnectUrl';
+import { hasTerminalConnectWebQueryInput, parseTerminalConnectUrl, TERMINAL_CONNECT_WEB_PATH, type ParsedTerminalConnectUrl } from '@/utils/path/terminalConnectUrl';
 import { usePendingTerminalConnect } from './usePendingTerminalConnect';
 
 function scrubResumableRequest(request: ParsedTerminalConnectUrl) {
@@ -19,23 +18,25 @@ function scrubResumableRequest(request: ParsedTerminalConnectUrl) {
 
 /** Web-only input/bootstrap adapter. Continuation and approval have no browser-location dependency. */
 export function useTerminalConnectWebRequest(routeHash: string | undefined) {
-    const processedRouteHashRef = React.useRef<string | undefined>(undefined);
+    const processedInputRef = React.useRef<string | undefined>(undefined);
     const [request, setRequest] = React.useState<ParsedTerminalConnectUrl | null>(null);
     const [hashProcessed, setHashProcessed] = React.useState(false);
-    const pending = usePendingTerminalConnect(hashProcessed && request === null && !routeHash && !processedRouteHashRef.current);
+    const pending = usePendingTerminalConnect(hashProcessed && request === null && !routeHash && !processedInputRef.current);
     React.useEffect(() => {
         if (Platform.OS !== 'web' || typeof window === 'undefined') return;
-        if (hashProcessed && (!routeHash || processedRouteHashRef.current === routeHash)) return;
-        processedRouteHashRef.current = routeHash || window.location.hash || undefined;
+        if (hashProcessed && (!routeHash || processedInputRef.current === routeHash)) return;
+        const search = window.location.search;
+        processedInputRef.current = routeHash || window.location.hash
+            || (hasTerminalConnectWebQueryInput(search) ? search : undefined);
         let sourceUrl = routeHash
             ? new URL(`${TERMINAL_CONNECT_WEB_PATH}#${routeHash}`, window.location.href).href
             : window.location.href;
         let parsed = parseTerminalConnectUrl(sourceUrl);
-        if (!parsed) {
+        if (!parsed && !processedInputRef.current) {
             try {
                 const hash = window.sessionStorage ? consumeTerminalConnectWebBootstrapHash(window.sessionStorage) : null;
                 if (hash) {
-                    processedRouteHashRef.current = hash;
+                    processedInputRef.current = hash;
                     sourceUrl = new URL(`${TERMINAL_CONNECT_WEB_PATH}${hash.startsWith('#') ? hash : `#${hash}`}`, window.location.href).href;
                     parsed = parseTerminalConnectUrl(sourceUrl);
                 }
@@ -43,15 +44,12 @@ export function useTerminalConnectWebRequest(routeHash: string | undefined) {
                 // The visible URL remains authoritative when browser storage is unavailable.
             }
         }
-        if (parsed) {
-            if (parsed.compatibility?.admission !== 'update_required') captureTerminalConnect(parsed);
-            scrubResumableRequest(parsed);
-        }
+        if (parsed) scrubResumableRequest(parsed);
         setRequest(parsed);
         setHashProcessed(true);
     }, [hashProcessed, routeHash]);
     const scrubIfResumable = React.useCallback(() => {
         if (request) scrubResumableRequest(request);
     }, [request]);
-    return { request: request ?? pending, hashProcessed, scrubIfResumable };
+    return { request: request ?? pending, hashProcessed, scrubIfResumable, hasDirectInput: Boolean(request || processedInputRef.current || routeHash) };
 }

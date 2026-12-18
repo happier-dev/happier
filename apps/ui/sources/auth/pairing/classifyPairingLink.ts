@@ -7,7 +7,7 @@ import { parseProjectSourceSetupLink, type ProjectSourceSetupLink } from '@/comp
 
 export type ClassifiedPairingLink =
     | Readonly<{ kind: 'home_qr_invite'; rawLink: string; invite: HomeQrInviteV2 }>
-    | Readonly<{ kind: 'expired_home_qr_invite' }>
+    | Readonly<{ kind: 'expired_home_qr_invite'; direction: HomeQrInviteV2['direction'] }>
     | Readonly<{ kind: 'legacy_pairing' }>
     | Readonly<{ kind: 'account_connect'; publicKeyB64Url: string }>
     | Readonly<{ kind: 'terminal_connect'; terminal: ParsedTerminalConnectUrl }>
@@ -40,7 +40,7 @@ export function classifyPairingLink(
     if (!rawLink) return UNKNOWN;
 
     const invite = inspectHomeQrInviteDeepLink(rawLink, options?.expectedInvite);
-    if (invite?.kind === 'expired') return { kind: 'expired_home_qr_invite' };
+    if (invite?.kind === 'expired') return { kind: 'expired_home_qr_invite', direction: invite.direction };
     if (invite?.kind === 'valid') return { kind: 'home_qr_invite', rawLink, invite: invite.invite };
     if (options?.expectedInvite) return UNKNOWN;
 

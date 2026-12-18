@@ -63,6 +63,7 @@ import { homeChildTitle, homeHubSectionTitle } from './homeHubSectionTitles';
 import { HOME_HUB_ATTENTION_SECTION_ID, HOME_HUB_COMPOSER_SECTION_ID, HOME_HUB_SETUP_SECTION_ID, HomeHubReadingColumn, HomeHubSectionList, resolveHomeHubCardPresentation, resolveHomeHubFirstRunLeadId } from './HomeHubSectionList';
 import { WidgetMachineAddRecoveryContext } from '@/components/widgets/surface/WidgetMachineNotice';
 import type { HubComposerSuggestionsPresentation } from './composer/HubComposerSection';
+import { HomeJoiningMachineWatch } from './composer/HomeJoiningMachinePlacement';
 import { HubWidgetSection } from './HubWidgetSection';
 import { HomeBotFaces } from './HomeBotFaces';
 import { readHomeHubCardSizeV1, type HomeHubSection } from './layout/homeHubLayout';
@@ -83,7 +84,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import { useAtmosphere } from '@/components/atmosphere/useAtmosphere';
 import { atmosphereStageStore, useAtmospherePictureShown, useAtmosphereSending, useAtmosphereSendDissolving } from '@/components/atmosphere/atmosphereStage';
 import { HomePlanet, homePlanetFootFade, useHomePlanetGeometry } from '@/components/atmosphere/HomePlanet';
-import { isHomeArrivalMotionPending, isHomeArrivalSettled, moveHomeArrival, presentReadyHome, retargetHomeArrival, subscribeHomeArrival, useHomeArrivalPhase, type HomePlanetPlace } from './homeArrival';
+import { isHomeArrivalMotionPending, isHomeArrivalSettled, moveHomeArrival, presentReadyHome, retargetHomeArrival, settleHomeMachineArrival, subscribeHomeArrival, useHomeArrivalPhase, useHomeMachineArrival, type HomeMachineArrival, type HomePlanetPlace } from './homeArrival';
 import { useHomeGlyphArrival } from '@/components/ui/motion/stepMotion/StepMotionStage';
 import { StepMotionLayer } from '@/components/ui/motion/stepMotion/StepMotionLayer';
 import { usePersonalHomeBootstrapCovered } from '@/components/personalHome/bootstrap/PersonalHomeBootstrapGate';
@@ -458,12 +459,26 @@ function HomeNewRowTarget(props: Readonly<{
  */
 export const HomeHub = React.memo(function HomeHub({ launchPathname }: Readonly<{ launchPathname?: string }>) {
     const presented = useLayoutPresentationActive();
+    const focused = useIsFocused();
+    const pending = useHomeMachineArrival();
+    const visible = presented && focused;
+    const observed = React.useRef<HomeMachineArrival | null>(null);
+    React.useEffect(() => {
+        if (visible) observed.current = pending;
+        else if (observed.current) {
+            settleHomeMachineArrival(observed.current);
+            observed.current = null;
+        }
+    }, [pending, visible]);
     // The destination owner already hides parked Home. Suspend its Effects and
     // subscriptions too, retaining the composer, customization and scroll state.
-    return <React.Activity mode={presented ? 'visible' : 'hidden'}><HomeHubContent launchPathname={launchPathname} /></React.Activity>;
+    return <React.Activity mode={presented ? 'visible' : 'hidden'}>
+        {visible && pending ? <HomeJoiningMachineWatch pending={pending} /> : null}
+        <HomeHubContent launchPathname={launchPathname} joining={visible && pending !== null} />
+    </React.Activity>;
 });
 
-const HomeHubContent = React.memo(function HomeHubContent({ launchPathname }: Readonly<{ launchPathname?: string }>) {
+const HomeHubContent = React.memo(function HomeHubContent({ launchPathname, joining }: Readonly<{ launchPathname?: string; joining: boolean }>) {
     const [machineSetupOpen, setMachineSetupOpen] = React.useState(false);
     const observedGuidance = useSessionGettingStartedGuidanceBaseModel();
     const homeUnavailable = useActiveHomeUnavailable();
@@ -477,7 +492,7 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname }: Re
     if (arriving && !aheadOfGuidance) setAheadOfGuidance(true);
     if (!arriving && aheadOfGuidance && guidanceKind !== 'loading' && guidanceKind !== 'start_daemon') setAheadOfGuidance(false);
     const hubLeads = aheadOfGuidance && (guidanceKind === 'loading' || (guidanceKind === 'start_daemon' && shownAhead.current));
-    const guidance = { ...observedGuidance, kind: hubLeads ? 'connect_machine' as const : guidanceKind };
+    const guidance = { ...observedGuidance, kind: hubLeads || joining ? 'connect_machine' as const : guidanceKind };
     const greeting = useReturningGreeting();
     const title = useHomeGreeting();
     const localChrome = React.useContext(WorkspaceLocalChromeContext);

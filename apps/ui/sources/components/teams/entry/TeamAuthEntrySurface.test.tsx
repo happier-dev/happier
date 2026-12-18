@@ -267,8 +267,9 @@ describe('TeamAuthEntrySurface', () => {
             .find((node) => 'showMobileWordmark' in node.props);
         expect(shell?.props.showMobileWordmark).toBe(true);
         const heading = screen.findByTestId('team-auth-entry-heading');
-        expect(heading?.props.role).toBe('heading');
-        expect(heading?.props.accessibilityLabel).toContain('A very long Team name');
+        // The heading is the connect family question's title: announced as a header with the Team's full name.
+        expect(heading?.props.accessibilityRole).toBe('header');
+        expect(heading?.props.children).toContain('A very long Team name');
         expect(heading?.props.numberOfLines).toBeUndefined();
         expect(screen.findByTestId('team-auth-entry-logo')?.props.accessibilityElementsHidden).toBe(true);
         expect(screen.findAllByTestId('team-auth-entry-account-label')).toHaveLength(0);

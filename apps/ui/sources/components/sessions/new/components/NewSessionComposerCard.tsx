@@ -32,6 +32,8 @@ import { useNewSessionEmbeddedHost, useNewSessionHostNavigation } from '../navig
 import { router as appRouter, type Href } from 'expo-router';
 import { useNewSessionBackgroundLaunchStatus } from './useNewSessionBackgroundLaunchStatus';
 import type { GlassSurfaceGroup } from '@/components/ui/glass/glassMaterial';
+import { HomeJoiningMachine } from '@/components/hub/composer/HomeJoiningMachinePlacement';
+import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 
 const isEmptyComposerText = (text: string): boolean => text.length === 0;
 const EMPTY_COMPOSER_DECORATIONS: ReadonlyArray<never> = [];
@@ -67,6 +69,10 @@ export function NewSessionComposerCard(input: Readonly<{
     const props = React.useMemo(() => renderComposerHeader
         ? { ...input.panelProps, statusTrailingActions: undefined }
         : input.panelProps, [input.panelProps, renderComposerHeader]);
+    const joiningMachine = React.useContext(HomeJoiningMachine);
+    const joiningMachineLabel = joiningMachine && (!props.targetServerId
+        || resolveServerProfileScopeIdForIdentifier(props.targetServerId) === joiningMachine.scope.scope.serverId)
+        ? t('terminal.machineJoining') : null;
     const embedded = input.layout === 'embedded';
     const atmosphereBoundary = useAtmosphereBandBoundary();
     useAtmosphereSendSignal(!embedded && props.isCreating);
@@ -330,7 +336,7 @@ export function NewSessionComposerCard(input: Readonly<{
                         collapseEmptyStatusRow={composerHeader !== null}
                         statusCard={props.managedRun ? <NewSessionManagedRunSlot presentation={props.managedRun} /> : undefined}
                         showStatusPermissionMode={false}
-                        machineName={props.machineName}
+                        machineName={joiningMachineLabel ?? props.machineName}
                         machinePopover={props.machinePopover}
                         onMachineClick={undefined}
                         currentPath={props.selectedPath}

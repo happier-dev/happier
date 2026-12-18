@@ -1,3 +1,4 @@
+import { isPresentUserApprovalRefusal, type PresentUserApprovalRequiredError } from '@happier-dev/cli-common/homeEnrollment';
 import type { ServerFetch } from '@/sync/http/client';
 import type { HomeQrEnrollmentTarget } from '@/auth/flows/qrStart';
 import { parseHomeQrPairingStatusV2, type HomeQrPairingStatusV2, type HomeQrConsumeIntent } from '@happier-dev/protocol/crypto/qrProvisioningV2';
@@ -23,11 +24,11 @@ export type PairingConsumeResult =
 
 export type PairingStartResult =
     | Readonly<{ ok: true; data: PairingStartResponse }>
-    | Readonly<{ ok: false; reason: 'pair_id_conflict' | 'invalid_target' | 'http_error'; status: number }>;
+    | Readonly<{ ok: false; reason: 'pair_id_conflict' | 'invalid_proposed_expiry' | PresentUserApprovalRequiredError['code'] | 'invalid_target' | 'http_error'; status: number }>;
 
 export type PairingStatusResult =
     | Readonly<{ ok: true; data: PairingStatus }>
-    | Readonly<{ ok: false; reason: 'not_found' | 'invalid_target' | 'invalid_response' | 'http_error'; status: number }>;
+    | Readonly<{ ok: false; reason: 'not_found' | PresentUserApprovalRequiredError['code'] | 'invalid_target' | 'invalid_response' | 'http_error'; status: number }>;
 
 /**
  * Explicit Home endpoint for pairing calls. When supplied, requests are bound to that
@@ -103,10 +104,15 @@ export async function pairingStart(
         { includeAuth: true },
     );
     if (!res.ok) {
-        if (res.status === 409) {
+        if (res.status === 400 || res.status === 403 || res.status === 409) {
             const json = await safeReadJson(res);
-            if (isRecord(json) && hasExactKeys(json, ['error']) && json.error === 'pair_id_conflict') {
-                return { ok: false, reason: 'pair_id_conflict', status: 409 };
+            if (isPresentUserApprovalRefusal(res.status, json)) {
+                return { ok: false, reason: 'present_user_required', status: res.status };
+            }
+            if (isRecord(json) && hasExactKeys(json, ['error'])
+                && ((res.status === 400 && json.error === 'invalid_proposed_expiry')
+                    || (res.status === 409 && json.error === 'pair_id_conflict'))) {
+                return { ok: false, reason: json.error, status: res.status };
             }
         }
         return { ok: false, reason: 'http_error', status: res.status };
@@ -136,6 +142,9 @@ export async function pairingStatus(
     if (!res.ok) {
         if (res.status === 404) {
             return { ok: false, reason: 'not_found', status: 404 };
+        }
+        if (res.status === 403 && isPresentUserApprovalRefusal(res.status, await safeReadJson(res))) {
+            return { ok: false, reason: 'present_user_required', status: res.status };
         }
         return { ok: false, reason: 'http_error', status: res.status };
     }

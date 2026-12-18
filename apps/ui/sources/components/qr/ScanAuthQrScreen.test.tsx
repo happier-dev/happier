@@ -45,7 +45,8 @@ function renderScanner(credentials: AuthCredentials | null = null) {
         title="Scan"
         subtitle="Scan a Home QR"
         permissionRequiredMessage="Camera permission required"
-        manualEntryTitle="Enter link"
+        end="phone"
+        pasteTitle="Paste the link"
         manualEntrySubmitText="Continue"
         testIDPrefix="auth-qr"
     /></InjectedAuthProvider>);

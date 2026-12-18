@@ -14,6 +14,9 @@ describe('root route identity ownership', () => {
     it('leaves the dev navigator to own its child chrome, without another outer bar', () => {
         expect(createRootStackRouteOptions('auto')['dev']).toMatchObject({ headerShown: false });
     });
+    it.each(['share/[token]', 'mtls'] as const)('draws no outer bar over the connect family frame of %s', (name) => {
+        expect(createRootStackRouteOptions('auto')[name]).toMatchObject({ headerShown: false });
+    });
     it.each([
         ['session/[id]/info', 'sessionInfo.title'],
         ['session/[id]/log', 'sessionLog.title'],

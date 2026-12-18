@@ -46,7 +46,11 @@ export type DirectHomeQrLifecycleAdapters = Readonly<{
     | Readonly<{ ok: true; pairId: string; expiresAt: string }>
     | Readonly<{ ok: false; status: number }>
   >;
+  /** Yields only when foreground polling is suspended. */
+  waitForPollVisibility?(signal: AbortSignal): Promise<void> | undefined;
+  /** Null means the read was interrupted by the host lifecycle. */
   poll(input: Readonly<{ pairId: string; signal: AbortSignal; timeoutMs: number }>): Promise<
+    | null
     | Readonly<{ ok: true; status: unknown }>
     | Readonly<{ ok: false; reason: 'not_found' | 'invalid' | 'transient'; status: number }>
   >;
@@ -76,7 +80,7 @@ export type DirectHomeQrLifecycleAdapters = Readonly<{
 /** The adapters the approver completion loop needs once a pairing row exists. */
 export type DirectHomeQrCompletionAdapters = Pick<
   DirectHomeQrLifecycleAdapters,
-  'now' | 'poll' | 'consume' | 'complete' | 'sleep' | 'close'
+  'now' | 'waitForPollVisibility' | 'poll' | 'consume' | 'complete' | 'sleep' | 'close'
 >;
 
 export type DirectHomeQrCompletionRun = Readonly<{
@@ -301,7 +305,13 @@ export function runDirectHomeQrCompletion(input: Readonly<{
         if (adapters.now() >= expiresAtMs) return { kind: 'expired' };
         let result: Awaited<ReturnType<DirectHomeQrCompletionAdapters['poll']>>;
         try {
-          result = await adapters.poll({
+          const foreground = adapters.waitForPollVisibility?.(controller.signal);
+          if (foreground) {
+            await foreground;
+            transientFailures = 0;
+            if (!controller.signal.aborted && adapters.now() >= expiresAtMs) return { kind: 'expired' };
+          }
+          result = controller.signal.aborted ? null : await adapters.poll({
             pairId,
             signal: controller.signal,
             timeoutMs: Math.max(1, expiresAtMs - adapters.now()),
@@ -316,7 +326,8 @@ export function runDirectHomeQrCompletion(input: Readonly<{
           if (cancellation.ok && cancellation.outcome === 'cancelled') return { kind: 'cancelled' };
           if (!cancellation.ok) return { kind: 'failed', status: 0 };
         }
-        if (cancelled) return { kind: 'cancelled' };
+        if (cancelled || controller.signal.aborted) return { kind: 'cancelled' };
+        if (result === null) continue;
         if (!result.ok) {
           if (result.reason === 'not_found') return { kind: 'expired' };
           if (result.reason !== 'transient') {

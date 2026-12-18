@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { formatPairingCountdown, resolveHomeEnrollmentPresentation } from './pairingPresentation';
+import { formatPairingCountdown, resolveHomeEnrollmentPresentation, resolveRequesterApprovalProblem } from './pairingPresentation';
 
 type PresentationSource = Parameters<typeof resolveHomeEnrollmentPresentation>[0];
 
@@ -34,7 +34,7 @@ describe('resolveHomeEnrollmentPresentation', () => {
                 ? { idle: 'ready', requesting: 'verifying', securing: 'adding' }[source.phase]
                 : source.kind === 'requester_display' && source.phase === 'invalid'
                     ? 'invalid_request'
-                    : source.kind === 'requester_display' && source.partialCommit
+                    : source.kind === 'requester_display' && source.phase === 'retryable_error' && source.partialCommit
                         ? 'partial_commit'
                         : source.phase;
             expect({ source, phase }).toEqual({ source, phase: expected });
@@ -189,5 +189,25 @@ describe('formatPairingCountdown', () => {
 
     it('reads 0:00 once the invite has expired', () => {
         expect(formatPairingCountdown(5_000, 9_000)).toBe('0:00');
+    });
+});
+
+describe('resolveRequesterApprovalProblem', () => {
+    it('gives each requester approval outcome its own problem and one way on', () => {
+        expect(resolveRequesterApprovalProblem('succeeded')).toBeNull();
+        expect(resolveRequesterApprovalProblem('expired')).toEqual({ kind: 'expired', next: 'scan_again' });
+        expect(resolveRequesterApprovalProblem('wrong_target')).toEqual({ kind: 'wrong_home', next: null });
+        expect(resolveRequesterApprovalProblem('home_unreachable')).toEqual({ kind: 'unreachable', next: 'try_again' });
+        expect(resolveRequesterApprovalProblem('retryable_error')).toEqual({ kind: 'unfinished', next: 'try_again' });
+        // The Home's typed refusals keep their own cause; only a bad code offers a new scan.
+        expect(resolveRequesterApprovalProblem('rejected')).toEqual({ kind: 'refused', next: null });
+        expect(resolveRequesterApprovalProblem('present_user_required')).toEqual({ kind: 'refused', next: null });
+        expect(resolveRequesterApprovalProblem('invalid_request')).toEqual({ kind: 'refused', next: 'scan_again' });
+        expect(resolveRequesterApprovalProblem('update_required')).toEqual({ kind: 'refused', next: null });
+    });
+
+    it('presents an unreachable Home as a retryable problem distinct from an unfinished approval', () => {
+        const unreachable = resolveHomeEnrollmentPresentation({ kind: 'scanner', phase: 'idle', direction: 'requester_displays', result: 'home_unreachable' });
+        expect(unreachable).toMatchObject({ phase: 'retryable_error', recoveryAction: 'retry', activity: false });
     });
 });

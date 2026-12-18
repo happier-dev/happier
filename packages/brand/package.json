@@ -47,6 +47,10 @@
     "./glyph-raster": {
       "types": "./glyph-raster.d.mts",
       "default": "./glyph-raster.mjs"
+    },
+    "./dot-icons": {
+      "types": "./dot-icons.d.mts",
+      "default": "./dot-icons.mjs"
     }
   },
   "files": [
@@ -64,6 +68,8 @@
     "glyph-palette.d.mts",
     "glyph-palette.mjs",
     "glyph-mark.mjs",
+    "dot-icons.mjs",
+    "dot-icons.d.mts",
     "glyph-field.mjs",
     "atmosphere.mjs",
     "atmosphere.d.mts",
@@ -73,7 +79,7 @@
   ],
   "scripts": {
     "test": "../../apps/stack/bin/hstack-exec --script=test:local",
-    "test:local": "node --test planet.test.mjs atmosphere.test.mjs planet-moments.test.mjs planet-placement.test.mjs glyph-scene.test.mjs glyph-raster.test.mjs scripts/parityAssertions.test.mjs",
+    "test:local": "node --test planet.test.mjs atmosphere.test.mjs planet-moments.test.mjs planet-placement.test.mjs glyph-scene.test.mjs glyph-raster.test.mjs dot-icons.test.mjs scripts/parityAssertions.test.mjs",
     "build": "node ../../scripts/workspaces/buildTypeScriptPackageDist.mjs -p tsconfig.json",
     "prepack": "node ../../scripts/workspaces/buildTypeScriptPackageDist.mjs -p tsconfig.json",
     "typecheck": "../../apps/stack/bin/hstack-exec --script=typecheck:local",

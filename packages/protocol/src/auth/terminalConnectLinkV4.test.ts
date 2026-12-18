@@ -56,6 +56,13 @@ describe('terminal connect link V4', () => {
     expect(parseTerminalConnectLinkV4Parameters(`v4=${payload}&key=legacy-downgrade`)).toBeNull();
   });
 
+  it('round-trips an optional display label without changing the credential destination', () => {
+    const namedLink = { ...LINK_V4, machineName: 'devbox-ams' };
+
+    expect(decodeTerminalConnectLinkV4Payload(encodeTerminalConnectLinkV4Payload(namedLink))).toEqual(namedLink);
+    expect(readTerminalConnectLinkV4CredentialDestination(namedLink)).toEqual(readTerminalConnectLinkV4CredentialDestination(LINK_V4));
+  });
+
   it('rejects a V3 pairing destination that does not match the descriptor identity', () => {
     const mismatched = {
       ...LINK_V4,

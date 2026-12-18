@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { PresentUserApprovalRequiredError } from '@happier-dev/cli-common/homeEnrollment';
+import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { StartPairingForHomeResult, StartedHomePairing, HomePairingFailureCause } from '@/auth/pairing/startPairingForHome';
 import type { PairingCallTarget, PairingStatus } from '@/sync/api/account/apiPairingAuth';
@@ -26,7 +28,8 @@ export type PairingPresentation =
  * - `home_refused`: the Home turned the code down.
  * - `unexpected`: anything else.
  */
-export type PairingFailureCause = HomePairingFailureCause | ActionExecuteFailure;
+export type PairingFailureCause = HomePairingFailureCause | ActionExecuteFailure
+    | PresentUserApprovalRequiredError['code'] | PairingContentRelinkRequiredError['code'];
 type StartedLifecycle = StartedHomePairing;
 
 /**
@@ -151,6 +154,12 @@ export function usePairingSession(params: Readonly<{
                 else if (outcome.kind === 'invalid_request') { resetPresentation(false); setFailureCause('home_refused'); setCompletionState('invalid_request'); }
                 else if (outcome.kind === 'failed') { resetPresentation(false); setFailureCause('home_refused'); setCompletionState('completion_failed'); }
                 else if (outcome.kind === 'cancelled') { resetPresentation(false); setCompletionState('idle'); }
+            }, (error: unknown) => {
+                if (!isCurrent() || activeRef.current?.lifecycle !== started) return;
+                activeRef.current = null;
+                resetPresentation(false);
+                fail(error instanceof PresentUserApprovalRequiredError || error instanceof PairingContentRelinkRequiredError
+                    ? error.code : 'unexpected');
             });
             return { ok: true };
         } catch (error) {

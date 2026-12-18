@@ -14,7 +14,7 @@ import {
     tagMachineInstallationPairingCandidateV1,
     verifyMachineInstallationBindingV1,
 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
-import { approveTerminalPairing } from './approveTerminalPairing';
+import { approveTerminalPairing, resolveTerminalPairingCurrentness } from './approveTerminalPairing';
 
 function jsonResponse(body: unknown, status = 200): Response {
     return new Response(JSON.stringify(body), {
@@ -66,11 +66,15 @@ describe('approveTerminalPairing transport ownership', () => {
         expect(request.mock.calls.some(([path]) => path === '/v1/auth/response')).toBe(false);
     });
 
-    it.each([false, true])('submits approval only for the current E2EE key through the resolved Home transport (obsolete=%s)', async (obsolete) => {
+    it.each([
+        { obsolete: false, admitted: false },
+        { obsolete: true, admitted: false },
+        { obsolete: false, admitted: true },
+    ])('submits approval through the resolved Home transport ($obsolete, $admitted)', async ({ obsolete, admitted }) => {
         const request = vi.fn()
-            .mockResolvedValueOnce(jsonResponse({ mode: 'e2ee', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(tweetnacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(obsolete ? 4 : 3)).publicKey), updatedAt: 0 }))
-            .mockResolvedValueOnce(jsonResponse({ status: 'pending', supportsV2: true }))
-            .mockResolvedValueOnce(jsonResponse({ success: true }));
+            .mockResolvedValueOnce(jsonResponse({ mode: 'e2ee', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(tweetnacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(obsolete ? 4 : 3)).publicKey), updatedAt: 0 }));
+        if (!admitted) request.mockResolvedValueOnce(jsonResponse({ status: 'pending', supportsV2: true }));
+        request.mockResolvedValueOnce(jsonResponse({ success: true }));
         const createRequest = vi.fn(() => request);
         const transport = {
             descriptor: {
@@ -95,7 +99,7 @@ describe('approveTerminalPairing transport ownership', () => {
         const machineKey = new Uint8Array(32).fill(3);
         const publicKey = tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey;
 
-        const approval = approveTerminalPairing({
+        const approvalParams = {
             target: transport,
             requesterPublicKey: tweetnacl.box.keyPair().publicKey,
             pairingContext: {
@@ -112,18 +116,24 @@ describe('approveTerminalPairing transport ownership', () => {
                 },
             },
             supportsTokenOnly: false,
-        });
+        };
+        const approval = admitted
+            ? approveTerminalPairing({
+                ...approvalParams, admittedRequest: {},
+                currentness: await resolveTerminalPairingCurrentness(approvalParams),
+            })
+            : approveTerminalPairing(approvalParams);
         if (obsolete) {
             await expect(approval).rejects.toThrow(/current Account content key/);
             expect(request.mock.calls.map((call) => call[0])).toEqual(['/v1/account/encryption/currentness']);
             return;
         }
-        await expect(approval).resolves.toBe('approved');
+        await expect(approval).resolves.toEqual(admitted ? { status: 'approved' } : 'approved');
 
         expect(createRequest).toHaveBeenCalledWith({ credentials: null });
         expect(request.mock.calls.map((call) => call[0])).toEqual([
             '/v1/account/encryption/currentness',
-            expect.stringContaining('/v1/auth/request/status?publicKey='),
+            ...(admitted ? [] : [expect.stringContaining('/v1/auth/request/status?publicKey=')]),
             '/v1/auth/response',
         ]);
     });

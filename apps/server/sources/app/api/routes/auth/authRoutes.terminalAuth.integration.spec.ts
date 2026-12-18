@@ -18,6 +18,7 @@ import { authRoutes } from "./authRoutes";
 import { enableAuthentication } from "../../utils/enableAuthentication";
 import { createAppCloseTracker } from "../../testkit/appLifecycle";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { deriveAccountMlDsa65PublicKey } from "@happier-dev/protocol/crypto/accountMlDsa65";
 import { deriveEd25519KeyPair } from "@happier-dev/protocol/crypto/ed25519";
 import { deriveAccountSigningSeedV2 } from "@happier-dev/protocol/crypto/keyDerivation";
@@ -133,6 +134,7 @@ describe("authRoutes (terminal auth request) (integration)", () => {
         await db.terminalAuthRequest.deleteMany();
         await db.team.deleteMany();
         await db.accountIdentity.deleteMany();
+        await db.machine.deleteMany();
         await db.$transaction([db.artifact.deleteMany(), db.account.deleteMany()]);
     });
 
@@ -604,6 +606,48 @@ describe("authRoutes (terminal auth request) (integration)", () => {
         });
 
         await app.close();
+    });
+
+    it("admits a Full Machine once inside approval and refuses an installation without Full custody", async () => {
+        const account = await db.account.create({ data: { publicKey: randomBytes(32).toString("hex"), encryptionMode: "plain" } });
+        const token = await auth.createToken(account.id, undefined, { signIn: "new", signInMethod: "key_challenge",
+            kind: "account", authority: "present_user" });
+        const signIn = await db.accountSignIn.findFirstOrThrow({ where: { accountId: account.id } });
+        const machine = await db.machine.create({ data: { id: randomBytes(16).toString("hex"), accountId: account.id,
+            signInId: signIn.id, accessClass: "full", metadata: "{}" } });
+        const { publicKeyBase64, publicKeyRaw } = createTerminalKeypair();
+        const app = createTestApp();
+        authRoutes(app);
+        await app.ready();
+        const opened = await app.inject({ method: "POST", url: "/v1/auth/request",
+            payload: { publicKey: publicKeyBase64, supportsV2: true } });
+        expect(opened.statusCode).toBe(200);
+        const approve = () => app.inject({ method: "POST", url: "/v1/auth/response",
+            headers: { authorization: `Bearer ${token}` },
+            payload: { publicKey: publicKeyBase64, responseKind: "tokenOnly",
+                response: createTerminalProvisioningResponse({ kind: "tokenOnly", recipientPublicKey: publicKeyRaw }) } });
+
+        const admissionReads: boolean[] = [];
+        const stop = observeSqliteRequests({ before: query => {
+            if (query.model === "Machine" && query.action === "findFirst"
+                && (query.args as { where?: { accessClass?: unknown } })?.where?.accessClass === "full") {
+                admissionReads.push(query.transactionId !== undefined);
+            }
+        } });
+        try {
+            await db.machine.update({ where: { id: machine.id }, data: { accessClass: "restricted" } });
+            const refused = await approve();
+            expect(refused.statusCode, refused.body).toBe(403);
+            expect(refused.json()).toEqual({ error: "present_user_required" });
+            expect(admissionReads).toEqual([true]);
+
+            await db.machine.update({ where: { id: machine.id }, data: { accessClass: "full" } });
+            const approved = await approve();
+            expect(approved.statusCode, approved.body).toBe(200);
+            expect(admissionReads).toEqual([true, true]);
+        } finally {
+            stop();
+        }
     });
 
     it("copies approved credential evidence to the exact terminal request and revalidates it at claim", async () => {
@@ -1328,7 +1372,11 @@ describe("authRoutes (terminal auth request) (integration)", () => {
         }
         const approved = await respond(binding);
         expect(approved.statusCode, approved.body).toBe(200);
-        expect(approved.json()).toEqual({ success: true, installationBinding: "stored" });
+        const approvalReceipt = { success: true, installationBinding: "stored", machineId: "machine-paired" };
+        expect(approved.json()).toEqual(approvalReceipt);
+        const repeated = await respond(binding);
+        expect(repeated.statusCode).toBe(200);
+        expect(repeated.json()).toEqual(approvalReceipt);
         const claimed = await app.inject({
             method: "POST", url: "/v1/auth/request/claim",
             payload: { publicKey: terminal.publicKeyBase64, claimSecret: encodeBase64Url(claimSecret) },

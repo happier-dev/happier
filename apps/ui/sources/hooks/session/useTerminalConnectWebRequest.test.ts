@@ -98,12 +98,14 @@ it('resumes a scrubbed terminal request when its Account hydrates after a browse
     });
     expect(suppliedEntryRequests.every(key => key === undefined || key === suppliedKey)).toBe(true);
     expect(suppliedEntry.getCurrent().request?.publicKeyB64Url).toBe(suppliedKey);
-    expect(pending.getPendingTerminalConnect()?.publicKeyB64Url).toBe(suppliedKey);
+    expect(suppliedEntry.getCurrent().hasDirectInput).toBe(true);
+    expect(pending.getPendingTerminalConnect()).toEqual(request);
 
     const { bootstrapTerminalConnectWebHash } = await import('@/utils/path/terminalConnectWebBootstrap');
-    for (const source of ['route', 'visible', 'bootstrap'] as const) {
+    for (const source of ['route', 'visible', 'query', 'bootstrap'] as const) {
         pending.setPendingTerminalConnect(request);
-        const url = new URL('https://app.happier.dev/terminal/connect#v4=malformed');
+        const url = new URL(source === 'query' ? 'https://app.happier.dev/terminal/connect?v4=malformed'
+            : 'https://app.happier.dev/terminal/connect#v4=malformed');
         browser.window.history.replaceState(null, '', source === 'route' ? url.pathname : url.href);
         if (source === 'bootstrap') bootstrapTerminalConnectWebHash({
             url, sessionStorage: browser.window.sessionStorage, history: browser.window.history,

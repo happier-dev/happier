@@ -1,162 +1,222 @@
 import { Platform } from 'react-native';
+import type { TerminalAuthRequestStatus } from '@happier-dev/protocol/auth/terminalApproval';
+import { readAuthRequestStatus, TerminalApprovalRefusal, type AdmittedTerminalAuthRequest } from '@/auth/flows/approve';
+import { readHomeTransportFailure } from '@/sync/http/client';
+import { buildEstablishedHomeTransportDescriptor, resolveHomeEnrollmentTransport, type HomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollmentTransport';
+import { resolveSavedHomeForTerminalLink } from './resolveTerminalApprovalTarget';
 import { focusTerminalConnectHome } from './focusTerminalConnectHome';
 import { clearPendingTerminalConnect, getPendingTerminalConnect, setPendingTerminalConnect } from '@/sync/domains/pending/pendingTerminalConnect';
 import { isTerminalPairingExpired } from '@/sync/domains/pending/pendingTerminalConnect.shared';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
-import { getActiveServerUrl, resolveUniqueServerProfileByUrl } from '@/sync/domains/server/serverProfiles';
-import { resolveSavedHomeForTerminalLink } from './resolveTerminalApprovalTarget';
+import { getActiveServerUrl, resolveUniqueServerProfileByUrl, buildHomeConnectionDescriptorForProfile, type ServerProfile } from '@/sync/domains/server/serverProfiles';
 import { normalizeServerUrl, setActiveServerAndSwitch } from '@/sync/domains/server/activeServerSwitch';
 import { shouldSwitchToServerUrl } from '@/sync/domains/server/url/serverUrlOverridePolicy';
 import { resolveRoutineServerSelectionScope } from '@/sync/domains/server/selection/serverSelectionScope';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { connectHomeAtAddress, type ConnectHomeAtAddressResult } from '@/sync/ops/home/connectHomeAtAddress';
-import { confirmCanonicalHomeUrl, confirmInsecureHomeHttp, homeConnectFailureMessage } from '@/components/homes/add/homeConnectPresentation';
+import { confirmCanonicalHomeUrl, confirmInsecureHomeHttp } from '@/components/homes/add/homeConnectPresentation';
 import { Modal } from '@/modal';
 import { t } from '@/text';
-import { resolveTerminalConnectPreAuthTarget, type ParsedTerminalConnectUrl, type TerminalConnectPreAuthTargetDecision } from '@/utils/path/terminalConnectUrl';
-import { promptLegacyPairingUpdateRequired } from '@/auth/pairing/legacyPairingUpdateRequired';
+import { decodeBase64, encodeBase64 } from '@/encryption/base64';
+import { resolveTerminalConnectPreAuthTarget, type ParsedTerminalConnectUrl } from '@/utils/path/terminalConnectUrl';
 
 export type TerminalConnectHomeFailure = Exclude<ConnectHomeAtAddressResult, { kind: 'connected' | 'declined' }>;
-
-export type TerminalConnectLinkState = 'ready' | 'invalid' | 'expired' | 'update_required';
-
-/** Parsing owns shape; terminal admission owns the request's issued expiry at each new entry/action. */
-export function resolveTerminalConnectLinkState(request: ParsedTerminalConnectUrl | null): TerminalConnectLinkState {
-    if (!request) return 'invalid';
-    if (request.compatibility?.admission === 'update_required') return 'update_required';
-    if (request.pairing && isTerminalPairingExpired(request.pairing)) return 'expired';
-    return 'ready';
-}
-
-export type TerminalConnectEntryResult = 'opened' | 'expired' | 'update_required' | 'unavailable' | 'declined';
-
-/** Opening a pasted link retains custody and navigates without approving or putting secrets in history. */
-export async function openTerminalConnectApproval(request: ParsedTerminalConnectUrl, options: Readonly<{
-    navigate: (href: ReturnType<typeof terminalConnectResumeHref> | '/scan/terminal') => void;
+export type TerminalConnectProblem = Readonly<{
+    kind: 'invalid' | 'expired' | 'update_required' | 'unavailable' | 'declined' | 'used' | 'gone';
+    homeFailure?: TerminalConnectHomeFailure;
+    serverUrl?: string;
+    code?: string;
+    reason?: string;
+}>;
+export type TerminalConnectLinkState = TerminalConnectProblem['kind'];
+export type UsableTerminalConnectRequest = ParsedTerminalConnectUrl & Required<Pick<ParsedTerminalConnectUrl, 'pairing' | 'serverIdentityId'>>;
+export type AdmittedTerminalConnect = Readonly<{
+    kind: 'ready';
+    request: UsableTerminalConnectRequest;
+    admittedRequest: AdmittedTerminalAuthRequest;
+    admittedProfile?: ServerProfile;
+    serverUrl: string;
+}>;
+export type TerminalConnectPresentation = AdmittedTerminalConnect | TerminalConnectProblem;
+export type TerminalConnectEntryOptions = Readonly<{
     refreshAuth: () => Promise<void>;
     isAuthenticated: boolean;
-    onHomeFailure?: (failure: TerminalConnectHomeFailure) => void;
-}>): Promise<TerminalConnectEntryResult> {
-    const state = resolveTerminalConnectLinkState(request);
-    if (state === 'expired') return state;
-    if (state === 'update_required') {
-        if (await promptLegacyPairingUpdateRequired() === 'scan_new_qr') options.navigate('/scan/terminal');
-        return 'update_required';
+    allowLoopbackServerOverride?: boolean;
+    onCaptured?: () => void;
+}>;
+
+function isPairingKey(value: string): boolean {
+    try {
+        const decoded = decodeBase64(value, 'base64url');
+        return decoded.length === 32 && encodeBase64(decoded, 'base64url') === value;
+    } catch {
+        return false;
     }
-    const target = await prepareTerminalConnect(request);
-    if (!target?.canNavigateToAuth) {
-        Modal.alert(t('welcome.serverUnavailableTitle'), t('welcome.serverUnavailableBody', { serverUrl: target?.pendingServerUrl ?? '' }));
-        return 'unavailable';
-    }
-    const signedInServerUrl = getActiveServerUrl();
-    if (options.isAuthenticated && shouldSwitchToServerUrl({ targetServerUrl: target.pendingServerUrl, activeServerUrl: signedInServerUrl })) {
-        if (!await confirmTerminalConnectHomeSwitch(target.pendingServerUrl, signedInServerUrl)) return 'declined';
-    }
-    const serverUrl = await focusTerminalConnectTarget({
-        request, serverUrl: target.pendingServerUrl, refreshAuth: options.refreshAuth, onHomeFailure: options.onHomeFailure,
-    });
-    if (serverUrl) options.navigate(terminalConnectResumeHref());
-    return serverUrl ? 'opened' : 'declined';
 }
 
-export async function confirmTerminalConnectHomeSwitch(serverUrl: string, signedInServerUrl: string): Promise<boolean> {
-    const accepted = await Modal.confirm(
-        t('terminal.connectTerminal'),
-        t('terminal.switchServerToConnectTerminal', { serverUrl, signedInServerUrl }),
-        { confirmText: t('server.switchToServer') },
-    );
-    if (!accepted) clearPendingTerminalConnect();
-    return accepted;
+/** Decide admission once per presentation, including the anonymous answer on the entry carrier. */
+export async function resolveTerminalConnectLinkState(
+    request: ParsedTerminalConnectUrl | null,
+    options: TerminalConnectEntryOptions,
+): Promise<TerminalConnectPresentation> {
+    if (request?.compatibility?.admission === 'update_required') return { kind: 'update_required' };
+    if (!request?.pairing || !request.serverIdentityId || !isPairingKey(request.publicKeyB64Url)
+        || !isPairingKey(request.pairing.secretB64Url)) return { kind: 'invalid' };
+    if (isTerminalPairingExpired(request.pairing)) return { kind: 'expired' };
+
+    const usable = { ...request, pairing: request.pairing, serverIdentityId: request.serverIdentityId };
+    const activeServerUrl = getActiveServerUrl();
+    const readStatus = (transport: HomeEnrollmentTransport) =>
+        readAuthRequestStatus(transport.createRequest({ credentials: null }), encodeBase64(decodeBase64(request.publicKeyB64Url, 'base64url')));
+    let unavailable: TerminalConnectProblem = { kind: 'unavailable' };
+    try {
+        let status: TerminalAuthRequestStatus | undefined;
+        let profile = resolveSavedHomeForTerminalLink(usable);
+        const target = await resolveTerminalConnectPreAuthTarget({
+            requestedServerUrl: profile?.serverUrl ?? request.serverUrl,
+            activeServerUrl,
+            homeConnectionDescriptor: request.homeConnectionDescriptor,
+            allowLegacyLoopbackOverride: options.allowLoopbackServerOverride,
+            onTransport: async transport => { status = await readStatus(transport); },
+        });
+        if (!target) return unavailable;
+        const serverUrl = target.pendingServerUrl;
+        unavailable = { kind: 'unavailable', serverUrl };
+        if (!target.canNavigateToAuth) {
+            // Keep the unresolved descriptor for the target Home without changing focus.
+            captureTerminalConnect(usable, serverUrl);
+            return { ...unavailable, code: target.transportFailure };
+        }
+
+        let descriptor = request.homeConnectionDescriptor;
+        if (!descriptor) {
+            profile ??= resolveUniqueServerProfileByUrl(serverUrl);
+            if (profile?.serverIdentityId && profile.serverIdentityId !== usable.serverIdentityId) {
+                return { ...unavailable, homeFailure: { kind: 'identity_mismatch', home: profile.name } };
+            }
+            if (!profile?.serverIdentityId) {
+                const connected = await connectHomeAtAddress({
+                    serverUrl, source: 'url', expectedServerIdentityId: usable.serverIdentityId,
+                    confirmInsecureHttp: confirmInsecureHomeHttp,
+                    confirmCanonicalUrl: confirmCanonicalHomeUrl,
+                });
+                if (connected.kind === 'declined') return { kind: connected.kind };
+                if (connected.kind !== 'connected') return { ...unavailable, homeFailure: connected };
+                profile = connected.profile;
+            }
+            descriptor = buildHomeConnectionDescriptorForProfile(profile) ?? buildEstablishedHomeTransportDescriptor({
+                canonicalServerUrl: profile.serverUrl, homeServerIdentityId: usable.serverIdentityId,
+            }) ?? undefined;
+        }
+        if (!status) {
+            if (!descriptor) return unavailable;
+            const resolution = await resolveHomeEnrollmentTransport(descriptor);
+            if (!resolution.ok) return { ...unavailable, code: resolution.reason };
+            const transport = resolution.transport;
+            status = await readStatus(transport).finally(() => transport.close().catch(() => {}));
+        }
+        if (status.status === 'authorized') return { kind: 'used' };
+        if (status.status === 'not_found') return { kind: 'gone' };
+        if (!status.supportsV2) return { kind: 'update_required' };
+
+        const targetHomeUrl = profile?.serverUrl ?? serverUrl;
+        const changingHome = shouldSwitchToServerUrl({ targetServerUrl: targetHomeUrl, activeServerUrl });
+        if (changingHome && options.isAuthenticated && !await Modal.confirm(
+            t('terminal.connectTerminal'),
+            t('terminal.switchServerToConnectTerminal', { serverUrl: targetHomeUrl, signedInServerUrl: activeServerUrl }),
+            { confirmText: t('server.switchToServer') },
+        )) return { kind: 'declined' };
+
+        let focusedUrl = targetHomeUrl;
+        if (request.homeConnectionDescriptor && (changingHome || !options.isAuthenticated)) {
+            const focused = await focusTerminalConnectHome({
+                descriptor: request.homeConnectionDescriptor, refreshAuth: options.refreshAuth,
+                onProfileReady: url => captureTerminalConnect(usable, url),
+            });
+            if (!focused) return unavailable;
+            focusedUrl = focused.serverUrl;
+        } else {
+            captureTerminalConnect(usable, focusedUrl);
+            if (profile && changingHome) {
+                const switched = await setActiveServerAndSwitch({
+                    serverId: profile.id,
+                    scope: resolveRoutineServerSelectionScope(Platform.OS, isDesktopHost()),
+                    refreshAuth: options.refreshAuth,
+                });
+                if (switched === 'blocked') return unavailable;
+            }
+        }
+        options.onCaptured?.();
+        return {
+            kind: 'ready',
+            request: { ...usable, serverUrl: focusedUrl },
+            admittedRequest: { installationBindingCandidate: status.installationBindingCandidate },
+            ...(profile ? { admittedProfile: profile } : {}),
+            serverUrl: focusedUrl,
+        };
+    } catch (error) {
+        if (error instanceof TerminalApprovalRefusal) {
+            return { ...unavailable, code: error.code, reason: error.reason };
+        }
+        return { ...unavailable, code: readHomeTransportFailure(error) ?? 'action_failed' };
+    }
 }
 
-/** Capture before discovery or navigation can unmount the input adapter. */
+/** Runtime custody follows the one pending presentation across scanner navigation and in-app sign-in. */
+let pendingPresentation: AdmittedTerminalConnect | null = null;
+let routeHandoff: Readonly<{ presentation: TerminalConnectPresentation; request: ParsedTerminalConnectUrl | null }> | null = null;
+
+export function retainTerminalConnectPresentation(presentation: AdmittedTerminalConnect): void {
+    pendingPresentation = presentation;
+}
+
+export function readTerminalConnectPresentation(request: ParsedTerminalConnectUrl): AdmittedTerminalConnect | null {
+    return pendingPresentation?.request.publicKeyB64Url === request.publicKeyB64Url
+        && pendingPresentation.request.serverIdentityId === request.serverIdentityId
+        && pendingPresentation.request.pairing.secretB64Url === request.pairing?.secretB64Url
+        ? pendingPresentation : null;
+}
+
+export function takeTerminalConnectRouteHandoff(): typeof routeHandoff {
+    const handoff = routeHandoff;
+    routeHandoff = null;
+    return handoff;
+}
+
+export function hasTerminalConnectRouteHandoff(): boolean {
+    return routeHandoff !== null;
+}
+
+export function clearTerminalConnectPresentation(): void {
+    pendingPresentation = null;
+    routeHandoff = null;
+    clearPendingTerminalConnect();
+}
+
+export async function openTerminalConnectApproval(request: ParsedTerminalConnectUrl | null, options: TerminalConnectEntryOptions & Readonly<{
+    navigate: (href: ReturnType<typeof terminalConnectResumeHref>) => void;
+    onPresentation?: (presentation: TerminalConnectPresentation, request: ParsedTerminalConnectUrl | null) => void;
+}>): Promise<void> {
+    const presentation = await resolveTerminalConnectLinkState(request, options);
+    if (presentation.kind === 'ready') retainTerminalConnectPresentation(presentation);
+    if (options.onPresentation) {
+        options.onPresentation(presentation, request);
+    } else {
+        routeHandoff = { presentation, request };
+        options.navigate(terminalConnectResumeHref());
+    }
+}
+
 export function captureTerminalConnect(request: ParsedTerminalConnectUrl, serverUrl?: string): void {
-    const pending = {
+    setPendingTerminalConnect({
         publicKeyB64Url: request.publicKeyB64Url,
         serverUrl: normalizeServerUrl(serverUrl ?? request.homeConnectionDescriptor?.canonicalServerUrl ?? request.serverUrl ?? getActiveServerUrl()),
         serverIdentityId: request.serverIdentityId ?? '',
         ...(request.pairing ? { pairing: request.pairing } : {}),
         ...(request.supportsTokenOnly ? { supportsTokenOnly: true as const } : {}),
         ...(request.homeConnectionDescriptor ? { homeConnectionDescriptor: request.homeConnectionDescriptor } : {}),
-    };
-    setPendingTerminalConnect(pending);
-}
-
-export async function prepareTerminalConnect(
-    request: ParsedTerminalConnectUrl,
-    allowLegacyLoopbackOverride = false,
-): Promise<TerminalConnectPreAuthTargetDecision | null> {
-    captureTerminalConnect(request);
-    // A link naming a Home this device saved goes to that Home's established address, not the one the link carries.
-    const target = await resolveTerminalConnectPreAuthTarget({
-        requestedServerUrl: resolveSavedHomeForTerminalLink(request)?.serverUrl ?? request.serverUrl,
-        activeServerUrl: getActiveServerUrl(),
-        ...(request.homeConnectionDescriptor ? { homeConnectionDescriptor: request.homeConnectionDescriptor } : {}),
-        allowLegacyLoopbackOverride,
+        ...(request.machineName ? { machineName: request.machineName } : {}),
     });
-    if (target) captureTerminalConnect(request, target.pendingServerUrl);
-    return target;
-}
-
-/** Routes, scanner sign-in and root resume share the same Home focus operation. */
-export async function focusTerminalConnectTarget(params: Readonly<{
-    request: ParsedTerminalConnectUrl;
-    serverUrl: string;
-    refreshAuth: () => Promise<void>;
-    onHomeFailure?: (failure: TerminalConnectHomeFailure) => void;
-}>): Promise<string | null> {
-    if (params.request.homeConnectionDescriptor) {
-        // Matching addresses do not establish the link's identity or transport.
-        // The existing adoption owner must install its advisory descriptor before sign-in too.
-        const profile = await focusTerminalConnectHome({ descriptor: params.request.homeConnectionDescriptor, refreshAuth: params.refreshAuth });
-        if (!profile) return null;
-        captureTerminalConnect(params.request, profile.serverUrl);
-        return profile.serverUrl;
-    }
-    const alreadyFocused = !shouldSwitchToServerUrl({ targetServerUrl: params.serverUrl, activeServerUrl: getActiveServerUrl() });
-    let profile = resolveUniqueServerProfileByUrl(params.serverUrl);
-    // A fresh browser can already point at this origin without having observed the Home.
-    // Run normal address admission before handing a bound request to sign-in on that Home.
-    if (alreadyFocused && (!params.request.serverIdentityId || profile?.serverIdentityId)) {
-        return params.serverUrl;
-    }
-    const reportFailure = (failure: TerminalConnectHomeFailure): null => {
-        // Another Home answers at the link's address: no retry can make this link valid.
-        if (failure.kind === 'identity_mismatch') clearPendingTerminalConnect();
-        if (params.onHomeFailure) {
-            params.onHomeFailure(failure);
-        } else {
-            Modal.alert(t('welcome.serverUnavailableTitle'), homeConnectFailureMessage(failure) ?? t('errors.operationFailed'));
-        }
-        return null;
-    };
-    // The link only claims its Home. The Home it focuses is the one verified at that address.
-    const expectedServerIdentityId = params.request.serverIdentityId?.trim() || undefined;
-    if (profile && !alreadyFocused && expectedServerIdentityId && profile.serverIdentityId
-        && profile.serverIdentityId !== expectedServerIdentityId) {
-        return reportFailure({ kind: 'identity_mismatch', home: profile.name });
-    }
-    if (!profile || alreadyFocused) {
-        const connected = await connectHomeAtAddress({
-            serverUrl: params.serverUrl, source: 'url',
-            ...(expectedServerIdentityId ? { expectedServerIdentityId } : {}),
-            confirmInsecureHttp: confirmInsecureHomeHttp, confirmCanonicalUrl: confirmCanonicalHomeUrl,
-        });
-        if (connected.kind === 'declined') {
-            clearPendingTerminalConnect();
-            return null;
-        }
-        if (connected.kind !== 'connected') return reportFailure(connected);
-        profile = connected.profile;
-    }
-    const switched = await setActiveServerAndSwitch({
-        serverId: profile.id,
-        scope: resolveRoutineServerSelectionScope(Platform.OS, isDesktopHost()),
-        refreshAuth: params.refreshAuth,
-    });
-    if (switched === 'blocked') return null;
-    captureTerminalConnect(params.request, profile.serverUrl);
-    return profile.serverUrl;
 }
 
 export function terminalConnectResumeHref(): '/terminal/connect' | '/terminal' {
@@ -168,7 +228,6 @@ export function resolveTerminalConnectPostAuthResume():
     | Readonly<{ kind: 'awaiting_account' }>
     | null {
     if (!getPendingTerminalConnect()) return null;
-    // The retained request can only resume on its Home Account after scope hydration.
     return getActiveServerAccountScope()
         ? { kind: 'ready', href: terminalConnectResumeHref() }
         : { kind: 'awaiting_account' };

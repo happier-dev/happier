@@ -42,13 +42,14 @@ function manifest(overrides: Record<string, unknown> = {}): ReleasedServerArtifa
   };
 }
 
-function fakeSpawnedProcess(stop = vi.fn(async () => {})): SpawnedProcess {
+function fakeSpawnedProcess(stop = vi.fn(async () => {})): ReturnType<typeof spawnLoggedProcess> {
   const child = new EventEmitter() as SpawnedProcess['child'];
   Object.assign(child, { pid: 4242, exitCode: null, signalCode: null, stdout: new EventEmitter(), stderr: new EventEmitter() });
   return {
     child,
     stdoutPath: '/tmp/released-server.stdout.log',
     stderrPath: '/tmp/released-server.stderr.log',
+    hasExitedAndFlushedLogs: () => false,
     stop,
   };
 }

@@ -9,11 +9,22 @@ import { createServerFetchAtEndpoint, type ServerFetch } from '@/sync/http/clien
 import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
 import { acquireEligibleHomeCarrier, readHomeApplicationCarrierEligibility } from '@/sync/runtime/homeCarrierPolicy';
 import type { IrohHomeTunnelVerification } from '@/sync/runtime/nativeIrohTunnels/types';
+import { HappyError } from '@/utils/errors/errors';
 
-export type HomeEnrollmentTransportFailureReason =
-    | 'no_approved_application_origin'
-    | 'iroh_transport_unavailable'
-    | 'iroh_transport_failed_closed';
+const HOME_ENROLLMENT_TRANSPORT_FAILURE_REASONS = [
+    'no_approved_application_origin',
+    'iroh_transport_unavailable',
+    'iroh_transport_failed_closed',
+] as const;
+
+export type HomeEnrollmentTransportFailureReason = typeof HOME_ENROLLMENT_TRANSPORT_FAILURE_REASONS[number];
+
+export function readHomeEnrollmentTransportFailure(error: unknown): HomeEnrollmentTransportFailureReason | undefined {
+    if (error instanceof HappyError) {
+        return HOME_ENROLLMENT_TRANSPORT_FAILURE_REASONS.find(reason => reason === error.code);
+    }
+    return undefined;
+}
 
 export type HomeEnrollmentTransport = Readonly<{
     descriptor: HomeConnectionDescriptorV1;

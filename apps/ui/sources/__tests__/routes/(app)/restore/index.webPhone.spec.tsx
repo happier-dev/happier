@@ -195,11 +195,12 @@ describe('/restore (web phone)', () => {
 
         expect(restoreRouteIngressState.scannerProps?.initialPairingLink).toBe(pairingLink);
         const chrome = screen.getTextContent();
-        expect(chrome).toContain('connect.approveNewDeviceTitle');
-        expect(chrome).toContain('connect.approveNewDeviceSubtitle');
+        // The view draws the whole question, so the route adds no title, lead or progress of its own.
         expect(chrome).not.toContain('connect.linkNewDeviceSubtitle');
         expect(chrome).not.toContain('setupOnboarding.addHomeTitle');
         expect(chrome).not.toContain('setupOnboarding.addHomeSubtitle');
+        expect(chrome).not.toContain('setupOnboarding.authRestoreTitle');
+        expect(chrome).not.toContain('setupOnboarding.authRestoreSubtitle');
         // Approving a device is not a step of the three-step Home setup.
         expect(screen.findByTestId('restore-wizard-progress')).toBeNull();
     });
@@ -247,28 +248,23 @@ describe('/restore (web phone)', () => {
         expect(restoreRouteIngressState.scannerProps?.entryIntent).toBe('enter_home');
     });
 
-    it('follows the invite direction the embedded scanner reports for an in-place scan', async () => {
+    it('asks a new device’s question on its own page when its code is scanned or pasted in place', async () => {
         vi.stubGlobal('navigator', { maxTouchPoints: 5, userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0)' } as any);
         restoreRouteIngressState.params = { entryIntent: 'add_home' };
 
         const screen = await renderSignedIn();
         expect(screen.getTextContent()).toContain('setupOnboarding.addHomeTitle');
         expect(screen.findByTestId('restore-wizard-progress')).not.toBeNull();
-        const reportDirection = restoreRouteIngressState.scannerProps?.onInviteDirectionChange;
-        expect(reportDirection).toBeInstanceOf(Function);
+        const takeRequesterInvite = restoreRouteIngressState.scannerProps?.onRequesterInvite;
+        expect(takeRequesterInvite).toBeInstanceOf(Function);
 
-        await act(async () => {
-            (reportDirection as (direction: string | null) => void)('requester_displays');
-        });
-        expect(screen.getTextContent()).toContain('connect.approveNewDeviceTitle');
+        await act(async () => { (takeRequesterInvite as (link: string) => void)('happier:///pair#new-device'); });
+
+        // The same page a handed-over code opens: the view alone, with the code, and nothing about adding a Home.
+        expect(restoreRouteIngressState.scannerProps?.initialPairingLink).toBe('happier:///pair#new-device');
+        expect(restoreRouteIngressState.scannerProps?.embedded).toBeFalsy();
         expect(screen.getTextContent()).not.toContain('setupOnboarding.addHomeTitle');
         expect(screen.findByTestId('restore-wizard-progress')).toBeNull();
-
-        await act(async () => {
-            (reportDirection as (direction: string | null) => void)(null);
-        });
-        expect(screen.getTextContent()).toContain('setupOnboarding.addHomeTitle');
-        expect(screen.getTextContent()).not.toContain('connect.approveNewDeviceTitle');
     });
 
     it.each(['missing', 'malformed'] as const)(

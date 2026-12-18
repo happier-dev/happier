@@ -8,6 +8,8 @@ import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/feature
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { clearTerminalConnectPresentation, takeTerminalConnectRouteHandoff } from '@/auth/terminal/terminalConnectContinuation';
+import { getPendingTerminalConnect } from '@/sync/domains/pending/pendingTerminalConnect';
 import { buildHomeQrInviteDeepLink } from '@/auth/pairing/pairingUrl';
 import { encodeBase64 } from '@/encryption/base64';
 import { adoptHomeProfile, getActiveServerId, setActiveServerId } from '@/sync/domains/server/serverProfiles';
@@ -17,7 +19,6 @@ import { createDirectoryHttpFixture } from '@/sync/ops/accountDirectory/accountD
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { RestoreScanComputerQrView } from './RestoreScanComputerQrView';
-import { t } from '@/text';
 
 installTokenStorageWebPlatformMocks();
 // The network boundary: every request the real HTTP client issues, keyed by observed origin and path.
@@ -25,7 +26,7 @@ const boundary = { request: vi.fn() };
 
 /** Non-secret binding to the Account credential a continuation was created under. */
 const ACCOUNT_CREDENTIAL_TOKEN_DIGEST = 'C0jknAf55a-WIBFlxj8xId4cq00hoNQDzcbt4__9tlM';
-const navigation = vi.hoisted(() => ({ push: vi.fn() }));
+const navigation = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn() }));
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: navigation }).module);
 vi.mock('expo-router/build/react-navigation/native/index', async () => (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
@@ -34,19 +35,30 @@ vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).creat
 
 let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
 let restore: (() => void) | undefined;
-afterEach(async () => { await screen?.unmount(); resetRuntimeFetch(); restore?.(); });
+afterEach(async () => {
+    await screen?.unmount();
+    clearTerminalConnectPresentation();
+    resetRuntimeFetch();
+    restore?.();
+    vi.unstubAllGlobals();
+});
 
-it.each(['valid', 'expired'] as const)('dispatches a %s pasted terminal link without enrollment or automatic approval', async state => {
+it.each(['valid', 'expired'] as const)('opens Terminal for a %s pasted link without enrollment or automatic approval', async state => {
     restore = installLocalStorageMock().restore;
     navigation.push.mockClear();
+    navigation.replace.mockClear();
     const fixture = createDirectoryHttpFixture();
     const descriptor = fixture.home.connectionDescriptor;
     const home = await adoptHomeProfile({ descriptor, source: 'qr', descriptorAuthority: 'current_connection_observation' });
     await setActiveServerId(home.id, { scope: 'device' });
-    const requests: string[] = [];
-    setRuntimeFetch(async (input) => {
-        const path = new URL(String(input)).pathname;
-        requests.push(path);
+    const authRequests: Array<{ origin: string; path: string; method: string; hasCredential: boolean }> = [];
+    setRuntimeFetch(async (input, init) => {
+        const { origin, pathname: path } = new URL(String(input));
+        if (path.includes('/auth/')) {
+            authRequests.push({ origin, path, method: init?.method ?? 'GET', hasCredential: new Headers(init?.headers).has('authorization') });
+            if (path === '/v1/auth/request/status') return Response.json({ status: 'pending', supportsV2: true });
+            return Response.json({ error: 'unexpected_request' }, { status: 500 });
+        }
         return new Response(JSON.stringify({ ...createRootLayoutFeaturesResponse({
             features: { auth: { pairing: { boundQrV2: { enabled: true }, desktopQrMobileScan: { enabled: true } } } },
             capabilities: { serverIdentity: { serverIdentityId: descriptor.homeServerIdentityId } },
@@ -59,28 +71,29 @@ it.each(['valid', 'expired'] as const)('dispatches a %s pasted terminal link wit
             homeServerIdentityId: descriptor.homeServerIdentityId, supportsTokenOnly: true },
         homeConnectionDescriptor: descriptor,
     });
-    const openPairingLinkEntry = vi.fn();
     screen = await renderScreen(<InjectedAuthProvider credentials={null}>
-        <RestoreScanComputerQrView embedded entryIntent="add_home" initialPairingLink={`happier://terminal?v4=${payload}`}
-            onOpenPairingLinkEntry={openPairingLinkEntry} />
+        <RestoreScanComputerQrView embedded entryIntent="add_home" initialPairingLink={`happier://terminal?v4=${payload}`} />
     </InjectedAuthProvider>);
-    const pending = await import('@/sync/domains/pending/pendingTerminalConnect');
+    await vi.waitFor(() => expect(navigation.push).toHaveBeenCalledWith('/terminal/connect'));
+    const handoff = takeTerminalConnectRouteHandoff();
+
     if (state === 'expired') {
-        // A pasted terminal link is a link, so its expiry is worded for links, not QR codes.
-        await vi.waitFor(() => expect(screen!.getTextContent()).toContain(t('modals.authRequestExpiredDescription')));
-        expect(screen!.getTextContent()).not.toContain(t('connect.pairingQrExpired'));
-        expect(navigation.push).not.toHaveBeenCalled();
-        expect(pending.getPendingTerminalConnect()).toBeNull();
-        // The same link can never work again: the one way on is a new link, not a retry of this one.
-        expect(screen!.findByTestId('restore-enrollment-retry')).toBeNull();
-        await screen!.pressByTestIdAsync('restore-enrollment-paste-new');
-        expect(openPairingLinkEntry).toHaveBeenCalledTimes(1);
+        expect(handoff?.presentation).toEqual({ kind: 'expired' });
+        expect(getPendingTerminalConnect()).toBeNull();
+        expect(authRequests).toEqual([]);
     } else {
-        await vi.waitFor(() => expect(navigation.push).toHaveBeenCalledWith('/terminal/connect'));
-        expect(pending.getPendingTerminalConnect()).toMatchObject({ homeConnectionDescriptor: descriptor, serverIdentityId: descriptor.homeServerIdentityId });
+        expect(handoff?.presentation).toMatchObject({
+            kind: 'ready',
+            request: { homeConnectionDescriptor: descriptor, serverIdentityId: descriptor.homeServerIdentityId },
+        });
+        expect(getPendingTerminalConnect()).toMatchObject({ homeConnectionDescriptor: descriptor, serverIdentityId: descriptor.homeServerIdentityId });
+        expect(authRequests).toEqual([{
+            origin: new URL(descriptor.canonicalServerUrl).origin,
+            path: '/v1/auth/request/status',
+            method: 'GET',
+            hasCredential: false,
+        }]);
     }
-    expect(requests.filter(path => path.includes('/auth/'))).toEqual([]);
-    pending.clearPendingTerminalConnect();
 });
 
 it('resumes no-Homes recovery only after exact QR credentials commit, without enrollment or focus', async () => {

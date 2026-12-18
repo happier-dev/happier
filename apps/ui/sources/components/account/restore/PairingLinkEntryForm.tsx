@@ -30,7 +30,8 @@ export type PairingLinkEntryFormProps = Readonly<{
      * account- and terminal-specific wording so link entry keeps each flow's voice
      * without a second entry surface.
      */
-    title?: string;
+    /** `null` when the host's question already titles the form (the connect family sheet): no heading, sentence or label. */
+    title?: string | null;
     fieldLabel?: string;
     description?: string;
     placeholder?: string;
@@ -45,6 +46,10 @@ const stylesheet = StyleSheet.create((theme) => ({
         alignSelf: 'center',
         paddingVertical: 28,
         gap: theme.space.s16,
+    },
+    // Under the host's question the form starts at the sheet's body edge.
+    hostTitled: {
+        paddingVertical: 0,
     },
     title: {
         ...Typography.variant('display'),
@@ -105,6 +110,7 @@ export const PairingLinkEntryForm = React.memo(function PairingLinkEntryForm(pro
     const description = props.description ?? t('connect.pairingLinkSecurityWarning');
     const fieldLabel = props.fieldLabel ?? t('connect.pairingLinkFieldLabel');
     const embedded = props.embedded === true;
+    const hostTitled = props.title === null;
     const submitButton = (
         <RoundButton
             testID="restore-pairing-link-submit"
@@ -118,7 +124,7 @@ export const PairingLinkEntryForm = React.memo(function PairingLinkEntryForm(pro
             ref={inputRef}
             testID="restore-pairing-link-input"
             accessibilityLabel={fieldLabel}
-            accessibilityLabelledBy={embedded ? undefined : LABEL_ID}
+            accessibilityLabelledBy={embedded || hostTitled ? undefined : LABEL_ID}
             accessibilityHint={description}
             placeholder={props.placeholder ?? t('connect.pairingLinkPlaceholder')}
             value={link}
@@ -168,11 +174,11 @@ export const PairingLinkEntryForm = React.memo(function PairingLinkEntryForm(pro
     }
 
     return (
-        <View testID="pairing-link-entry-form" style={styles.container}>
-            <Text style={styles.title}>{props.title ?? t('connect.enterUrlManually')}</Text>
-            <Text style={styles.description}>{description}</Text>
+        <View testID="pairing-link-entry-form" style={[styles.container, hostTitled ? styles.hostTitled : null]}>
+            {hostTitled ? null : <Text style={styles.title}>{props.title ?? t('connect.enterUrlManually')}</Text>}
+            {hostTitled ? null : <Text style={styles.description}>{description}</Text>}
             <StepFieldGroup>
-                <StepFieldLabel nativeID={LABEL_ID}>{fieldLabel}</StepFieldLabel>
+                {hostTitled ? null : <StepFieldLabel nativeID={LABEL_ID}>{fieldLabel}</StepFieldLabel>}
                 {field}
                 {help}
             </StepFieldGroup>

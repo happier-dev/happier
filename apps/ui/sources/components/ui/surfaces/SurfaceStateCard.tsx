@@ -191,7 +191,10 @@ type SurfaceStateCardProps = Readonly<{
     body?: React.ReactNode;
     /** Quiet context for the next action, after the domain summary. */
     actionCaption?: string;
-    /** Caller-owned glyph when a surface has a domain-specific icon. */
+    /**
+     * Caller-owned glyph when a surface has a domain-specific icon. `null` on a centred card: its container already
+     * draws the picture (a flow sheet's head), so the card draws no glyph or scene of its own.
+     */
     icon?: React.ReactNode;
     /** Override the per-kind default glyph. */
     iconName?: IconName;
@@ -302,7 +305,7 @@ export function SurfaceStateCard(input: SurfaceStateCardProps): React.ReactEleme
     const emptyScene = quietActions && reportedEmpty && props.kind === 'empty' && props.replacesContent
         ? 'firstRun' : undefined;
     // The demo's boundary keeps its calm glyph: it is not a failure, so it never draws the failed scene.
-    const scene = props.scene ?? emptyScene ?? (!demo && metrics && props.layout !== 'inline' && (props.kind === 'error' || props.kind === 'unavailable')
+    const scene = props.icon === null ? undefined : props.scene ?? emptyScene ?? (!demo && metrics && props.layout !== 'inline' && (props.kind === 'error' || props.kind === 'unavailable')
         ? HAPPIER_SURFACE_FAILURE_SCENE : undefined);
     const glyphSize = props.layout === 'inline' ? HAPPIER_STATE_LINE_METRICS.glyphPx : metrics?.glyphPx ?? 32;
     // Every kind shares the empty-state anatomy. The glyph stays calm in the secondary colour; the
@@ -314,7 +317,7 @@ export function SurfaceStateCard(input: SurfaceStateCardProps): React.ReactEleme
             color={theme.colors.text.secondary}
             animationEnabled={animationEnabled}
         />
-    ) : props.icon ?? (
+    ) : props.icon !== undefined ? props.icon : (
         <Icon
             name={props.iconName ?? kindIconName ?? DEFAULT_ICONS[props.kind]!}
             size={glyphSize}

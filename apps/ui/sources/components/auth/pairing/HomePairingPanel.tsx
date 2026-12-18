@@ -1,7 +1,8 @@
 import * as React from 'react';
 import { View, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_PAGE_METRICS, HappierPressable, happierPageTextMetrics, useHappierCopyFeedback } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_APP_STORE_SHORT_URL, HAPPIER_GOOGLE_PLAY_SHORT_URL } from '@happier-dev/protocol/server/urls';
 
 import { useAuth } from '@/auth/context/AuthContext';
 import {
@@ -12,30 +13,30 @@ import { PairingLinkDisclosure } from '@/components/auth/pairing/PairingLinkDisc
 import { resolveHomeDisplayName } from '@/components/settings/server/homeDisplayName';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { IconButton } from '@/components/ui/buttons/IconButton';
-import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { RoundButton, RoundButtonSizeScope } from '@/components/ui/buttons/RoundButton';
 import { CopiedPill } from '@/components/ui/copy/CopiedPill';
-import { useHappierCopyFeedback } from '@happier-dev/plugin-ui/presentation';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import {
-    HAPPIER_APP_STORE_SHORT_URL,
     HAPPIER_APP_STORE_URL,
     HAPPIER_DESKTOP_DOWNLOAD_URL,
-    HAPPIER_GOOGLE_PLAY_SHORT_URL,
     HAPPIER_GOOGLE_PLAY_URL,
 } from '@/constants/downloadUrls';
 import { QRCode } from '@/components/qr/QRCode';
-import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { Typography } from '@/constants/Typography';
 import { usePairingSession, type PairingContext, type PairingFailureCause, type PairingPresentation } from '@/hooks/auth/usePairingSession';
 import { Modal } from '@/modal';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
+import { ModalCardHeader } from '@/modal/components/card/ModalCardHeader';
+import { useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
+import { ConnectFamilyHead, type ConnectFamilyPhase } from '@/components/connectFamily/ConnectFamilyHead';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { t } from '@/text';
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
 import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
+import { useDeviceType } from '@/utils/platform/responsive';
 import { isTextSharingAvailable, shareTextSafe } from '@/utils/ui/shareText';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
@@ -147,6 +148,9 @@ export const HomePairingPanel = React.memo(function HomePairingPanel(props: Read
         targetProfileId: props.targetProfileId ?? null,
         onCompleted: props.onCompleted,
     });
+    // The phone panel's body and actions stand on the flow sheet's one gutter, as its question head does.
+    const flowGutter = useFlowSheetGutterPx();
+    const stackPhoneActions = useDeviceType() === 'phone';
     const [stopped, setStopped] = React.useState(false);
     const [cancelling, setCancelling] = React.useState(false);
     const [width, setWidth] = React.useState(0);
@@ -249,10 +253,17 @@ export const HomePairingPanel = React.memo(function HomePairingPanel(props: Read
 
     if (phone) {
         const actionableLink = cancelling ? null : link;
+        const head = resolvePhonePanelHead(state, homeName, enrollment.primaryTranslationKey);
+        const page = props.layout === 'page';
+        // The working states share one pair of steps. Terminal states use the outcome footer.
+        const working = state.kind === 'making' || state.kind === 'ready' || state.kind === 'adding';
+        const stepState = state.kind === 'adding' ? 'done' as const : undefined;
         const steps: readonly SetupStep[] = [
             {
                 key: 'install',
                 title: t('homeSetup.pairingPhoneStepInstall'),
+                detail: t('homeSetup.pairingPhoneStepInstallDetail'),
+                ...(stepState ? { state: stepState } : {}),
                 body: (
                     <View style={styles.stores}>
                         <StoreQr testID={`${prefix}-app-store`} store={t('homeSetup.appStore')}
@@ -264,27 +275,76 @@ export const HomePairingPanel = React.memo(function HomePairingPanel(props: Read
             },
             {
                 key: 'scan',
+                testID: `${prefix}-scan-step`,
                 title: t('homeSetup.pairingPhoneStepScan'),
-                body: <PairingCodeBlock testIDPrefix={prefix} state={state} homeName={homeName} />,
+                ...(stepState ? { state: stepState } : {}),
+                body: (
+                    <View style={styles.phoneScan}>
+                        <View testID={`${prefix}-code-card`} style={styles.codeTile}>
+                            <PairingCodeBlock testIDPrefix={prefix} state={state} homeName={homeName} />
+                            <View testID={`${prefix}-status`} accessibilityLiveRegion="polite" style={styles.tileStatus}>
+                                <PairingStatusLine
+                                    testIDPrefix={prefix}
+                                    state={state}
+                                    purpose={props.purpose}
+                                    homeName={homeName}
+                                    phaseBodyKey={enrollment.primaryTranslationKey}
+                                    centred
+                                    presentation="tile"
+                                    accent={theme.colors.accent.blue}
+                                    onNewCode={start}
+                                    starting={isStarting}
+                                />
+                            </View>
+                        </View>
+                        <RoundButtonSizeScope size="normal" presentation="uniform" fixed>
+                            <View style={[styles.phonePair, stackPhoneActions && styles.phonePairStacked]}>
+                                <View style={!stackPhoneActions && styles.phoneAction}>
+                                    <CopyLinkButton testIDPrefix={prefix} link={actionableLink} writeClipboard={writeClipboard} align="fill" />
+                                </View>
+                                <View style={!stackPhoneActions && styles.phoneAction}>
+                                    <RoundButton
+                                        testID={`${prefix}-cancel`}
+                                        display="ghost"
+                                        title={t('homeSetup.cancelCode')}
+                                        action={cancel}
+                                        disabled={!actionableLink}
+                                        loading={cancelling}
+                                    />
+                                </View>
+                            </View>
+                        </RoundButtonSizeScope>
+                    </View>
+                ),
             },
         ];
+        const outcome = working ? null : (
+            <PhonePanelOutcomeAction testIDPrefix={prefix} state={state} starting={isStarting} onNewCode={start}
+                onClose={props.onClose} />
+        );
         return (
-            <View testID={`${prefix}-panel`} style={[styles.root, props.layout === 'page' ? styles.rootPage : null, props.layout === 'modal' ? styles.rootModal : null]}>
-                {close}
-                {status}
-                <SetupSteps plain steps={steps} testID={`${prefix}-steps`} />
-                <ModalCardFooterActions>
-                    <CopyLinkButton testIDPrefix={prefix} link={actionableLink} writeClipboard={writeClipboard} />
-                    <RoundButton
-                        testID={`${prefix}-cancel`}
-                        display="secondary"
-                        title={t('homeSetup.cancelCode')}
-                        action={cancel}
-                        disabled={!actionableLink}
-                        loading={cancelling}
-                    />
-                </ModalCardFooterActions>
-                {props.layout === 'page' && link ? (
+            <View testID={`${prefix}-panel`} style={[styles.phoneRoot, page ? styles.phoneRootPage : null]}>
+                <ModalCardHeader
+                    presentation="question"
+                    testID={head.testID ? `${prefix}-${head.testID}` : undefined}
+                    top={<ConnectFamilyHead end="phone" phase={head.phase} />}
+                    title={head.title}
+                    subtitle={head.subtitle}
+                    titleTestID={`${prefix}-title`}
+                    onClose={props.onClose}
+                    closeButtonTestID={`${prefix}-close`}
+                />
+                {working ? (
+                    <View style={[styles.phoneBody, { paddingHorizontal: page ? 0 : flowGutter }]}>
+                        <SetupSteps align="centre" steps={steps} testID={`${prefix}-steps`} />
+                    </View>
+                ) : null}
+                {outcome ? (
+                    <View style={[styles.phoneFoot, { paddingHorizontal: page ? 0 : flowGutter }]}>
+                        <ModalCardFooterActions>{outcome}</ModalCardFooterActions>
+                    </View>
+                ) : null}
+                {page && link ? (
                     <PairingLinkDisclosure testIDPrefix={`${prefix}-pairing-link`} link={link} />
                 ) : null}
             </View>
@@ -372,11 +432,73 @@ function describePairingFailure(cause: PairingFailureCause, home: string): strin
         case 'signed_out': return t('homeSetup.codeFailedSignedOut', { home });
         case 'invite_too_large': return t('homeSetup.codeFailedTooLarge');
         case 'home_refused': return t('homeSetup.codeFailedRefused', { home });
+        case 'present_user_required': return t('approvals.decisionAuthorityError');
+        case 're_link_required': return t('connect.restoreWithSecretKeyInstead');
         case 'unexpected': return t('homeSetup.codeFailedUnexpected');
     }
 }
 
+type PhonePanelHead = Readonly<{ title: string; subtitle?: string; phase: ConnectFamilyPhase; testID?: string }>;
+
+function resolvePhonePanelHead(
+    state: PanelState,
+    home: string,
+    phaseBodyKey: HomeEnrollmentPresentationModel['primaryTranslationKey'],
+): PhonePanelHead {
+    switch (state.kind) {
+        case 'making':
+            return { title: t('homeSetup.makingCode'), phase: 'checking' };
+        case 'ready':
+        case 'stopped':
+            return { title: t('settings.addYourPhone'), phase: 'ready' };
+        case 'adding':
+            return { title: t('homeSetup.addingDevice', { device: state.device }), phase: 'running' };
+        case 'joined':
+            return { title: t('homeSetup.deviceJoined', { device: state.device, home }), subtitle: t('homeSetup.phoneJoinedBody'),
+                phase: 'joined', testID: 'complete' };
+        case 'expired':
+            return { title: t('homeSetup.codeExpiredTitle'), phase: 'problem', testID: 'expired' };
+        case 'failed':
+            return { title: state.cause === 'home_unreachable' ? t('homeSetup.homeUnreachableTitle', { home }) : t('homeSetup.codeFailed'),
+                ...(state.cause ? { subtitle: describePairingFailure(state.cause, home) } : {}),
+                phase: 'problem', testID: 'invalid-request' };
+        case 'updateRequired':
+            return { title: t('connect.updateRequiredTitle'), subtitle: t(phaseBodyKey), phase: 'problem', testID: 'update-required' };
+    }
+}
+
+/** The one way on once there is no code to scan: a new one, or Done after the phone joined. */
+function PhonePanelOutcomeAction(props: Readonly<{
+    testIDPrefix: string;
+    state: PanelState;
+    starting: boolean;
+    onNewCode: () => Promise<void>;
+    onClose?: () => void;
+}>) {
+    const prefix = props.testIDPrefix;
+    switch (props.state.kind) {
+        case 'joined':
+            return props.onClose ? <RoundButton testID={`${prefix}-done`} title={t('common.done')} onPress={props.onClose} /> : null;
+        case 'expired':
+        case 'stopped':
+        case 'failed':
+            return (
+                <RoundButton
+                    testID={`${prefix}-generate`}
+                    title={props.state.kind === 'failed' ? t('surfaceState.tryAgain') : t('homeSetup.newCode')}
+                    action={props.onNewCode}
+                    disabled={props.starting}
+                />
+            );
+        default:
+            return null;
+    }
+}
+
 const STORE_QR_PX = 72;
+
+/** Width shared by the code card and its two actions on a wide screen. */
+const PHONE_SCAN_MAX_WIDTH_PX = 320;
 
 /** A store listing as a small code the phone's camera opens, with the store's name under it. */
 function StoreQr(props: Readonly<{ testID: string; store: string; qrLink: string; listingUrl: string }>) {
@@ -569,15 +691,15 @@ function CopyLinkButton(props: Readonly<{
     testIDPrefix: string;
     link: string | null;
     writeClipboard: ReturnType<typeof useClipboardWrite>;
-    /** `start` inside a step, under its words; the default sits at the end of the panel's action row. */
-    align?: 'start' | 'end';
+    /** `start` inside a step, under its words; `fill` in a footer, as wide as the footer gives it; the default sits at the end of the panel's action row. */
+    align?: 'start' | 'end' | 'fill';
 }>) {
     const { theme } = useUnistyles();
     const feedback = useHappierCopyFeedback(4000);
     const link = props.link;
     const start = props.align === 'start';
     return (
-        <View style={[styles.copy, start ? styles.copyStart : null]}>
+        <View style={[styles.copy, start ? styles.copyStart : null, props.align === 'fill' ? styles.copyFill : null]}>
             <RoundButton
                 testID={`${props.testIDPrefix}-copy-link`}
                 size="small"
@@ -614,6 +736,8 @@ function PairingStatusLine(props: Readonly<{
     /** What the lifecycle owner says for this phase (the update requirement, the retry). */
     phaseBodyKey: HomeEnrollmentPresentationModel['primaryTranslationKey'];
     centred: boolean;
+    /** `tile`: under the phone code on its tile, the live line is one centred line that wraps only when it must. */
+    presentation?: 'tile';
     accent: string;
     starting: boolean;
     onNewCode: () => Promise<void>;
@@ -623,6 +747,14 @@ function PairingStatusLine(props: Readonly<{
     const { state } = props;
     switch (state.kind) {
         case 'ready':
+            if (props.presentation === 'tile') {
+                return (
+                    <View style={styles.statusTile}>
+                        <PairingCountdown testID={`${prefix}-countdown`} expiresAtMs={state.expiresAtMs} style={[styles.countdown, styles.tileLine]}
+                            formatLabel={(time) => t('homeSetup.waitingForPhoneNewCodeIn', { time })} />
+                    </View>
+                );
+            }
             // Two quiet lines, the countdown under the sentence: side by side they overflow a phone's step
             // column and the sentence broke mid-phrase.
             return (
@@ -641,7 +773,7 @@ function PairingStatusLine(props: Readonly<{
             return (
                 <View style={styles.statusRow}>
                     <ActivitySpinner size="small" color={theme.colors.text.secondary} />
-                    <Text style={styles.statusText}>{t('homeSetup.makingCode')}</Text>
+                    {props.presentation !== 'tile' ? <Text style={styles.statusText}>{t('homeSetup.makingCode')}</Text> : null}
                 </View>
             );
         case 'adding':
@@ -821,6 +953,52 @@ const styles = StyleSheet.create((theme) => ({
         flexDirection: 'row',
         gap: 14,
     },
+    phoneRoot: {
+        alignSelf: 'stretch',
+    },
+    phoneRootPage: {
+        paddingTop: theme.space.s4,
+    },
+    phoneBody: {
+        paddingTop: theme.space.s24,
+    },
+    phoneFoot: {
+        paddingTop: theme.space.s24,
+        paddingBottom: theme.space.s20,
+    },
+    phoneScan: {
+        width: '100%',
+        maxWidth: PHONE_SCAN_MAX_WIDTH_PX,
+        alignSelf: 'center',
+        gap: HAPPIER_PAGE_METRICS.sectionGapPx,
+    },
+    phonePair: {
+        flexDirection: 'row',
+        alignItems: 'flex-start',
+        gap: HAPPIER_PAGE_METRICS.actionGapPx,
+    },
+    phonePairStacked: {
+        flexDirection: 'column',
+        alignItems: 'stretch',
+    },
+    phoneAction: {
+        flex: 1,
+    },
+    tileStatus: {
+        alignSelf: 'stretch',
+        alignItems: 'center',
+    },
+    // The pairing code's tile: the hero of step 2, its live line under the code.
+    codeTile: {
+        alignSelf: 'stretch',
+        alignItems: 'center',
+        gap: theme.space.s12,
+        paddingVertical: theme.space.s20,
+        paddingHorizontal: theme.space.s16,
+        borderRadius: theme.borderRadius.lg,
+        borderWidth: StyleSheet.hairlineWidth,
+        borderColor: theme.colors.border.default,
+    },
     store: {
         alignItems: 'center',
         gap: theme.space.s6,
@@ -856,6 +1034,9 @@ const styles = StyleSheet.create((theme) => ({
     },
     copyStart: {
         alignItems: 'flex-start',
+    },
+    copyFill: {
+        alignItems: 'stretch',
     },
     copyWarningStart: {
         textAlign: 'left',
@@ -921,6 +1102,14 @@ const styles = StyleSheet.create((theme) => ({
     statusColumn: {
         gap: theme.space.s2,
     },
+    statusTile: {
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        alignItems: 'center',
+        justifyContent: 'center',
+        columnGap: theme.space.s6,
+        rowGap: theme.space.s2,
+    },
     // Under the sentence, past the pulse and the row's gap.
     underStatusText: {
         marginLeft: PAIRING_PULSE_SIZE_PX + theme.space.s10,
@@ -941,6 +1130,11 @@ const styles = StyleSheet.create((theme) => ({
         ...happierPageTextMetrics('meta'),
         color: theme.colors.text.primary,
         flexShrink: 1,
+    },
+    // The tile's whole sentence, which may wrap under the code.
+    tileLine: {
+        flexShrink: 1,
+        textAlign: 'center',
     },
     countdown: {
         ...Typography.default(),

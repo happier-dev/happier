@@ -1,7 +1,7 @@
 import { makeAuthorizedHomeQrResponseForTests } from '@/auth/flows/homeQrTokenResponse.testkit';
 import { randomFillSync } from 'node:crypto';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import {
     computeHomeQrBindingProofV2,
@@ -233,10 +233,39 @@ describe('useReversePairingSession', () => {
         expect(requestsFor('/v2/auth/account/request')).toEqual([]);
     });
 
-    it('does not acquire a carrier without an explicit known target profile', async () => {
+    it('settles a missing target as its own typed state without acquiring a carrier', async () => {
         const hook = await renderHook(() => useReversePairingSession({ enabled: true, targetProfileId: null }));
-        await vi.waitFor(() => expect(hook.getCurrent().presentation.phase).toBe('invalid'));
+        await vi.waitFor(() => expect(hook.getCurrent().presentation.phase).toBe('no_target'));
         expect(requests).toEqual([]);
+        await hook.unmount();
+    });
+
+    it('shows a retryable Home failure when the requested Home is unreachable', async () => {
+        http.features.mockRejectedValue(new TypeError('Failed to fetch'));
+        const hook = await mount();
+        await vi.waitFor(() => expect(hook.getCurrent().presentation.phase).not.toBe('generating'));
+        const outcome = hook.getCurrent().presentation;
+        assert(outcome.phase === 'target_failure', 'Expected a requester Home failure');
+        expect(outcome.reason).toBe('network');
+        expect(resolveHomeEnrollmentPresentation({ kind: 'requester_display', phase: outcome.phase, reason: outcome.reason }))
+            .toMatchObject({ primaryTranslationKey: 'welcome.serverUnavailableTitle', recoveryAction: 'retry' });
+        expect(requestsFor('/v2/auth/account/request')).toEqual([]);
+        expect(requestsFor('/v1/auth/pairing/request')).toEqual([]);
+        await hook.unmount();
+    });
+
+    it('shows a non-retryable Home failure when the requested Home answers with another identity', async () => {
+        features.capabilities.serverIdentity.serverIdentityId = 'srv_other_home';
+        http.features.mockImplementation(async () => json(200, features));
+        const hook = await mount();
+        await vi.waitFor(() => expect(hook.getCurrent().presentation.phase).not.toBe('generating'));
+        const outcome = hook.getCurrent().presentation;
+        assert(outcome.phase === 'target_failure', 'Expected a requester Home failure');
+        expect(outcome.reason).toBe('identity_conflict');
+        expect(resolveHomeEnrollmentPresentation({ kind: 'requester_display', phase: outcome.phase, reason: outcome.reason }))
+            .toMatchObject({ primaryTranslationKey: 'errors.homeAddressMismatchTitle', recoveryAction: 'none' });
+        expect(requestsFor('/v2/auth/account/request')).toEqual([]);
+        expect(requestsFor('/v1/auth/pairing/request')).toEqual([]);
         await hook.unmount();
     });
 
@@ -291,8 +320,9 @@ describe('useReversePairingSession', () => {
         const platformRandom = await import('@/platform/cryptoRandom');
         vi.spyOn(platformRandom, 'getRandomBytes').mockImplementation(() => { throw new Error('secure randomness unavailable'); });
         const hook = await mount();
-        await vi.waitFor(() => expect(hook.getCurrent().presentation.phase).toBe('code_generation_failed'));
-        expect(resolveHomeEnrollmentPresentation({ kind: 'requester_display', phase: hook.getCurrent().presentation.phase }))
+        const phase = 'code_generation_failed';
+        await vi.waitFor(() => expect(hook.getCurrent().presentation.phase).toBe(phase));
+        expect(resolveHomeEnrollmentPresentation({ kind: 'requester_display', phase }))
             .toMatchObject({ primaryTranslationKey: 'connect.requesterCodeUnavailableBody', recoveryAction: 'none' });
         expect(requestsFor('/v2/auth/account/request')).toEqual([]);
         await hook.unmount();
@@ -301,8 +331,9 @@ describe('useReversePairingSession', () => {
     it('reports disabled pairing for the exact Home that does not advertise bound QR v2', async () => {
         tryWriteServerEnabledBitInPlace(features, 'auth.pairing.boundQrV2', false);
         const hook = await mount();
-        await vi.waitFor(() => expect(hook.getCurrent().presentation.phase).toBe('pairing_disabled'));
-        const presentation = resolveHomeEnrollmentPresentation({ kind: 'requester_display', phase: hook.getCurrent().presentation.phase });
+        const phase = 'pairing_disabled';
+        await vi.waitFor(() => expect(hook.getCurrent().presentation.phase).toBe(phase));
+        const presentation = resolveHomeEnrollmentPresentation({ kind: 'requester_display', phase });
         expect(presentation.primaryTranslationKey).toBe('connect.scanComputerQrUnavailableBody');
         expect(presentation.recoveryAction).toBe('none');
         expect(requestsFor('/v2/auth/account/request')).toEqual([]);
@@ -346,8 +377,9 @@ describe('useReversePairingSession', () => {
         const hook = await mount();
         await vi.waitFor(() => expect(http.poll).toHaveBeenCalledOnce());
         await act(async () => heldResponses[0]!.resolve(json(200, { state: 'rejected' })));
-        await vi.waitFor(() => expect(hook.getCurrent().presentation).toEqual({ phase: 'rejected', descriptor }));
-        expect(resolveHomeEnrollmentPresentation({ kind: 'requester_display', phase: hook.getCurrent().presentation.phase }))
+        const phase = 'rejected';
+        await vi.waitFor(() => expect(hook.getCurrent().presentation).toEqual({ phase, descriptor }));
+        expect(resolveHomeEnrollmentPresentation({ kind: 'requester_display', phase }))
             .toMatchObject({ primaryTranslationKey: 'connect.pairingRejectedBody', recoveryAction: 'create_new_qr' });
         await expect(TokenStorage.getCredentialsForServerUrl(descriptor.canonicalServerUrl, { serverId: descriptor.homeServerIdentityId }))
             .resolves.toBeNull();
@@ -448,11 +480,15 @@ describe('useReversePairingSession', () => {
         try {
             await vi.waitFor(() => expect(http.poll).toHaveBeenCalledOnce());
             const invite = readyInvite(hook);
+            const signal = requestsFor('/v2/auth/account/request')[1]?.signal;
             await act(async () => heldResponses[0]!.resolve(await authorized(invite, 'immutable-home-token')));
             await vi.waitFor(() => expect(hook.getCurrent().presentation.phase).toBe('adding'));
             expect(hook.getCurrent().canCancel).toBe(false);
+            await act(async () => hook.getCurrent().cancel());
+            expect(hook.getCurrent().presentation.phase).toBe('adding');
             await expect(readCredentials()).resolves.toBeNull();
             await hook.unmount();
+            expect(signal?.aborted).toBe(false);
         } finally {
             await act(async () => adoptionMayProceed.resolve(undefined));
         }
