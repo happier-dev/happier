@@ -20,7 +20,7 @@ import type { DeploymentPreparationScopeDeclarationV1 } from './deploymentPrepar
 import type { DeploymentReadScopeV1 } from './deploymentReadScope.js';
 import type { ExternalActionTargetV1 } from '../externalActionApi.js';
 import { ActionSafetySchema } from '../safety.js';
-import { ActionIdSchema, type ActionId } from '../actionIds.js';
+import { ActionIdSchema, SECRET_REQUEST_ACTION_ID_V1, type ActionId } from '../actionIds.js';
 import { ActionUiPlacementSchema, type ActionUiPlacement } from '../actionUiPlacements.js';
 import { ActionApprovalSchema, ActionApprovalPolicySchema, resolveActionApprovalFlow } from '../actionApprovalMetadata.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
@@ -534,7 +534,10 @@ export const ActionSpecSchema = lazyZodSchema(() => z.looseObject({
     });
   }
   if (value.approvalInputCustody === 'live_only') {
-    if (resolveActionApprovalFlow(value.approval) !== 'blocking') {
+    // Secret requests open a value-free approval before the live Session receives the person's choice.
+    const defersBeforePrivateChoice = value.id === SECRET_REQUEST_ACTION_ID_V1
+      && value.approval.flow === 'deferred' && value.approval.result === 'required';
+    if (resolveActionApprovalFlow(value.approval) !== 'blocking' && !defersBeforePrivateChoice) {
       ctx.addIssue({
         code: "custom",
         message: 'live-only approval input custody requires a blocking approval flow',

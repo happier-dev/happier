@@ -247,7 +247,7 @@ function createMcpServerActionSpecsV1() {
       })),
       inputHints: { fields: [{ path: 'clientId', title: 'Client ID', widget: 'text' as const },
         { path: 'clientSecret', title: 'Client secret', widget: 'secret' as const },
-        { path: 'scopes', title: 'OAuth scopes', widget: 'text_list' as const }] },
+        { path: 'scopes', title: 'OAuth scopes', widget: 'text_list' as const, listSeparator: 'newline' as const }] },
       bindInput: (value: unknown) => { const input = readRecord(value); return { serverId: input.itemId,
         ...(input.stepUp === undefined ? {} : { stepUp: input.stepUp }),
         ...(input.scopes === undefined ? {} : { scopes: input.scopes }),

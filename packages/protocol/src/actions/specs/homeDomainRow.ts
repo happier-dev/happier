@@ -52,7 +52,7 @@ type HomeDomainActionRowInput<
   safety: 'safe' | 'danger';
   sideEffectClass: 'read' | 'write' | 'external' | 'danger';
   returnsContent?: PreNormalizedActionSpec['returnsContent'];
-  cliPath: readonly string[];
+  cliPath?: readonly string[];
   inputSchema: TInputSchema;
   /** Sealed effect grammar when the Action input describes authored plaintext. */
   wireInputSchema?: z.ZodMiniType;
@@ -145,11 +145,11 @@ export function homeDomainActionRow<
     // holder of an Account bearer may perform it.
     requiredAuthority: 'account_automation',
     executionPlacement: 'account',
-    cli: {
+    ...(spec.cliPath ? { cli: {
       commands: [{ path: [...spec.cliPath], visibility: 'canonical' }],
       acceptsServerId: true,
       requiresServerId: true,
-    },
+    } } : {}),
     ...(spec.sdkMethod || spec.voiceClientToolName || mcpToolName ? { bindings: {
       ...(spec.sdkMethod ? { sdkMethod: spec.sdkMethod } : {}),
       ...(spec.voiceClientToolName ? { voiceClientToolName: spec.voiceClientToolName } : {}),
@@ -161,7 +161,7 @@ export function homeDomainActionRow<
       voice: Boolean(spec.voiceClientToolName),
       agent: spec.agent ?? true,
       mcp: spec.mcp ?? (mcpToolName !== undefined),
-      cli: true,
+      cli: spec.cliPath !== undefined,
       rpc: false,
     },
     sideEffectClass: spec.sideEffectClass,

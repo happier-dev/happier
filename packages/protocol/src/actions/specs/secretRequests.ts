@@ -3,6 +3,7 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { SECRET_REQUEST_ACTION_ID_V1 } from '../actionIds.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import type { PreNormalizedActionSpec } from './definition.js';
+import { redactObservationInputPaths } from './observationRedaction.js';
 
 export const SecretRequestPublicInputV1Schema = lazyZodSchema(() => z.strictObject({
   purpose: z.string().check(z.trim(), z.minLength(1)),
@@ -27,8 +28,9 @@ export const SECRET_REQUEST_ACTION_SPECS_V1 = lazyActionSpecArray(() => [{
   title: 'Request a secret',
   description: 'Ask the person to provide a secret for commands in the current Session. Omit the value. Delivery returns a private file locator and the requested variable name.',
   safety: 'danger', approval: { flow: 'deferred', result: 'required' }, approvalPolicy: { agentDefault: 'authority' },
-  approvalInputCustody: 'live_only', sideEffectClass: 'write', requiredAuthority: 'account_automation',
-  executionPlacement: 'session', placements: [], surfaces: { ui: true, cli: true, agent: true, mcp: true, rpc: true, voice: false },
+  approvalInputCustody: 'live_only', projectObservationInput: redactObservationInputPaths('value'),
+  sideEffectClass: 'write', requiredAuthority: 'account_automation',
+  executionPlacement: 'session', placements: [], surfaces: { ui: true, cli: true, agent: true, mcp: true, rpc: false, voice: false },
   originalExecution: { daemonIngressSurfaces: ['cli', 'ui'], machineAdmission: 'requester_own_work' },
   bindings: { mcpToolName: 'secrets_request' },
   surfaceBindings: {

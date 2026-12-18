@@ -518,7 +518,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     description: 'Apply a supporter code on this device. Agents never take the code.',
     safety: 'safe',
     sideEffectClass: 'write',
-    approval: { result: 'none' },
+    approval: { result: 'none', flow: 'blocking' },
     placements: [],
     executionPlacement: 'client',
     requiredAuthority: 'account_automation',

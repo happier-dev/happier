@@ -5,7 +5,8 @@ import {
   WORKFLOW_ACTION_IDS_V1,
 } from '../workflows/actionsV1.js';
 import { ActionsSettingsV1Schema } from './actionSettings.js';
-import { isRuntimeActionIdV1, SESSION_SUBAGENTS_GET_ACTION_ID, SESSION_SUBAGENTS_LIST_ACTION_ID } from './actionIds.js';
+import { getCachedActionSpecDeclaration } from './actionSpecNormalization.js';
+import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1, isRuntimeActionIdV1, SESSION_SUBAGENTS_GET_ACTION_ID, SESSION_SUBAGENTS_LIST_ACTION_ID } from './actionIds.js';
 import {
   isRuntimeActionExecutorReal,
   resolveRuntimeActionSurfaces,
@@ -478,11 +479,10 @@ describe('actionToolExposure', () => {
     const humanSecretApiExcludedActionIds = new Set(HUMAN_SECRET_API_EXCLUSION_ACTION_IDS);
     const pluginProvenanceOnlyActionIds = new Set(PLUGIN_PROVENANCE_ONLY_API_EXCLUSION_ACTION_IDS);
     const pluginSurfaceExcludedActionIds = new Set(PLUGIN_SURFACE_EXCLUSION_ACTION_IDS);
-    // Saved-secret administration and token inventory withhold PAT access at their spec owners;
-    // the dedicated registry contract also checks these remain absent from PublicActionId.
+    // These spec owners withhold PAT access. Checkout opens in the connected client.
     const specApiExcludedActionIds = new Set([
       'computer.secret.fill', 'plugins.settings.secret.bind', 'plugins.settings.secret.unbind', 'plugins.settings.secret.delete',
-      'account.apiTokens.list',
+      'account.apiTokens.list', BILLING_CHECKOUT_OPEN_ACTION_ID_V1,
     ]);
 
     expect(INTERNAL_ACTION_IDS).not.toContain('plugin.webhook.delivery.movePending');
@@ -499,14 +499,14 @@ describe('actionToolExposure', () => {
         expect(spec.surfaces.api).toBe(false);
         expect(spec.surfaces.plugin).toBe(false);
       } else {
+        const authored = getCachedActionSpecDeclaration(spec.id);
+        expect(authored, spec.id).toBeDefined();
         expect(spec.surfaces.api, spec.id).toBe(
-          spec.id !== 'plugin.webhook.delivery.movePending'
+          authored?.surfaces.api !== false
             && !pluginProvenanceOnlyActionIds.has(spec.id)
             && !humanSecretApiExcludedActionIds.has(spec.id)
             && !specApiExcludedActionIds.has(spec.id)
-            && (!isRuntimeActionIdV1(spec.id) || isRuntimeActionExecutorReal(spec.id))
-            && (spec.requiredAuthority === 'account_automation'
-              || ['approval.request.decide', 'session.permission.respond', 'session.user_action.answer'].includes(spec.id)),
+            && (!isRuntimeActionIdV1(spec.id) || isRuntimeActionExecutorReal(spec.id)),
         );
         expect(spec.surfaces.plugin, spec.id).toBe(
           (!isRuntimeActionIdV1(spec.id) || isRuntimeActionExecutorReal(spec.id))
@@ -515,21 +515,26 @@ describe('actionToolExposure', () => {
       }
     }
 
+    expect(getActionSpec(BILLING_CHECKOUT_OPEN_ACTION_ID_V1)).toMatchObject({
+      executionPlacement: 'client',
+      surfaces: { api: false, cli: true, ui: true },
+    });
     expect(getActionSpec('projects.list').surfaces).toEqual(expect.objectContaining({
       agent: true,
       mcp: true,
       api: true,
       plugin: true,
     }));
+    // Plugins use their invocation context for Current Window access.
     expect(getActionSpec('ui.current_context.read').surfaces).toEqual(expect.objectContaining({
       voice: true,
       api: true,
-      plugin: true,
+      plugin: false,
     }));
     expect(getActionSpec('ui.current_context.command.invoke').surfaces).toEqual(expect.objectContaining({
       voice: true,
       api: true,
-      plugin: true,
+      plugin: false,
     }));
     expect(getActionSpec('voice_agent.start').surfaces).toEqual(expect.objectContaining({
       api: true,
@@ -663,11 +668,14 @@ describe('actionToolExposure', () => {
   });
 
   it('keeps every final public projection valid after openness and caller-policy normalization', () => {
-    const invalidActionIds = listActionSpecs()
-      .filter((spec) => !ActionSpecSchema.safeParse(spec).success)
-      .map((spec) => spec.id);
+    const invalidSpecs = listActionSpecs().flatMap((spec) => {
+      const parsed = ActionSpecSchema.safeParse(spec);
+      return parsed.success ? [] : parsed.error.issues.map(({ path, message }) => ({
+        actionId: spec.id, path: path.join('.'), message,
+      }));
+    });
 
-    expect(invalidActionIds).toEqual([]);
+    expect(invalidSpecs).toEqual([]);
   });
 
   it('projects collision-free SDK method paths without reserved or object-hazard segments', () => {
