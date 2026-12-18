@@ -45,6 +45,7 @@ export function useWidgetFrameValuesEntries(): Readonly<{
     id: `values${key}`,
     title: entry.label,
     ...(entry.accessibilityLabel ? { accessibilityLabel: entry.accessibilityLabel } : {}),
+    expanded: entry.expanded,
     icon: 'table',
     onPress: entry.onPress,
     ...(entry.testID ? { inlineTestID: entry.testID } : {}),

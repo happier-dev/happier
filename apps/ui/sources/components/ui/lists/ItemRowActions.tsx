@@ -241,6 +241,7 @@ function ItemRowActionsContent(props: ItemRowActionsContentProps & Readonly<{ co
                 })) : undefined,
                 disabled: action.disabled,
                 selected: action.selected,
+                expanded: action.expanded,
                 // Icon and words together: a destructive row is never ink text beside a rose glyph.
                 destructive: action.destructive,
             };

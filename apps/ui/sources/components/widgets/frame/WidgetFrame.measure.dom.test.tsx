@@ -4,6 +4,8 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
 import { useWidgetPresentation } from '@happier-dev/plugin-ui';
+import { HappierDataValuesMenuContext, StackedSeriesChart } from '@happier-dev/plugin-ui/presentation';
+import { useUnistyles } from 'react-native-unistyles';
 
 vi.mock('react-native', async () => vi.importActual<typeof import('react-native-web')>('react-native-web'));
 vi.mock('react-native-reanimated', async () => (await import('@/dev/testkit/mocks/reanimated')).createReanimatedWebHostsMock());
@@ -16,6 +18,8 @@ vi.mock('@/utils/web/reactDomCjs', async () => {
 
 import { WidgetFrame } from './WidgetFrame';
 import { useWidgetFrameBodySpareRoom } from './widgetFrameBody';
+import { useWidgetFrameValuesEntries } from './widgetFrameBodyActions';
+import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
 import { buildWidgetFrameStyleActions } from './widgetFrameMenu';
 import { readWidgetDescriptor } from '@/components/widgets/widgetCatalog';
@@ -444,6 +448,53 @@ it('watches the cell only while a body reads spare room, and lends that body the
         // The reader leaves (its read failed into a state body): the cell is no longer watched.
         await act(async () => root.render(render(false)));
         expect(layoutObserver.observed.has(node('daily.viewport'))).toBe(false);
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+
+it('announces the current disclosure state when reopening a widget’s exact values menu', async () => {
+    function ChartFrame() {
+        const values = useWidgetFrameValuesEntries();
+        const { theme } = useUnistyles();
+        const chartTheme = usePluginUiTheme(theme);
+        return <HappierDataValuesMenuContext.Provider value={values.lend}>
+            <ItemRowActions title="Daily usage" overflowOnly overflowTriggerTestID="usage-chart-menu"
+                actions={values.actions} renderOverflowSurface={({ children }) => <div>{children}</div>} />
+            <StackedSeriesChart theme={chartTheme} label="Daily tokens" variant="bar" width={480} size="full"
+                testID="usage-chart" valuesLabel="Exact values" valuesCollapseLabel="Hide values"
+                series={[{ id: 'tokens', label: 'Tokens', points: [{ id: 'a', x: 'Mon', y: 1234 }, { id: 'b', x: 'Tue', y: 21 }] }]} />
+        </HappierDataValuesMenuContext.Provider>;
+    }
+
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const click = async (control: HTMLElement) => {
+        await act(async () => { control.click(); });
+    };
+    const readValuesButton = () => container.querySelector<HTMLElement>('[data-testid^="values"]');
+    const readTable = () => container.querySelector('[data-testid="usage-chart-values"]');
+    try {
+        await act(async () => root.render(<ChartFrame />));
+        const menu = container.querySelector<HTMLElement>('[data-testid="usage-chart-menu"]')!;
+        await click(menu);
+        const closed = readValuesButton();
+        expect(closed?.textContent).toContain('Exact values');
+        expect(readTable()).toBeNull();
+        const collapsedState = closed?.getAttribute('aria-expanded');
+        await click(closed!);
+        await vi.waitFor(() => expect(readTable()?.textContent).toMatch(/1,?234/u));
+        await click(menu);
+        const opened = readValuesButton();
+        expect(opened?.textContent).toContain('Hide values');
+        const expandedState = opened?.getAttribute('aria-expanded');
+        await click(opened!);
+        await vi.waitFor(() => expect(readTable()).toBeNull());
+        await click(menu);
+        expect([collapsedState, expandedState, readValuesButton()?.getAttribute('aria-expanded')]).toEqual(['false', 'true', 'false']);
     } finally {
         await act(async () => root.unmount());
         container.remove();
