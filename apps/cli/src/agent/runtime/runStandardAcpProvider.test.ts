@@ -1279,6 +1279,39 @@ describe('runStandardAcpProvider', () => {
     expect(onDispose).toHaveBeenCalledTimes(1);
   });
 
+  it('rebinds providerInputConsumer on session swap', async () => {
+    const harness = createHarness();
+    const rebindConsumer = vi.fn();
+    harness.deps.createPermissionModeQueueStateFn = () => ({
+      messageQueue: { reset: () => undefined, size: () => 0 },
+      rebindSession: vi.fn(),
+      getCurrentPermissionMode: () => 'default',
+      setCurrentPermissionMode: () => undefined,
+      getCurrentPermissionModeUpdatedAt: () => 0,
+      setCurrentPermissionModeUpdatedAt: () => undefined,
+    });
+    harness.deps.createSessionProviderInputConsumerFn = () => ({
+      drainPending: vi.fn(async () => ({ materialized: 0, stoppedReason: 'no_pending' })),
+      closeProviderInputAdmissionAndWaitForDispatches: vi.fn(async () => undefined),
+      rebindSession: rebindConsumer,
+    });
+    const swappedSession = { ...harness.session, sessionId: 'swapped-real-session' };
+    harness.deps.initializeBackendRunSessionFn = async ({ onSessionSwap }: any) => {
+      await onSessionSwap(swappedSession);
+      return {
+        session: harness.session,
+        reconnectionHandle: null,
+        reportedSessionId: 'session-1',
+        attachedToExistingSession: false,
+      };
+    };
+
+    await runStandardAcpProvider(harness.opts, harness.config, harness.deps);
+
+    expect(rebindConsumer).toHaveBeenCalledTimes(1);
+    expect(rebindConsumer).toHaveBeenCalledWith(swappedSession);
+  });
+
   it('cancels pending permissions before backend resource cleanup on natural completion', async () => {
     const harness = createHarness();
 

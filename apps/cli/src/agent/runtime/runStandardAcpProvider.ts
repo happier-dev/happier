@@ -318,8 +318,10 @@ export async function runStandardAcpProvider(
   };
   let permissionHandler: ProviderEnforcedPermissionHandler;
   let rebindPermissionModeQueueSession: ((session: ApiSessionClient) => void) | null = null;
+  let rebindProviderInputConsumerSession: ((session: ApiSessionClient) => void) | null = null;
   let rebindOverrideSynchronizerSession: ((session: ApiSessionClient) => Promise<void>) | null = null;
   let pendingPermissionModeQueueSessionSwap: ApiSessionClient | null = null;
+  let pendingProviderInputConsumerSessionSwap: ApiSessionClient | null = null;
   // Used by the message-queue binding to optionally steer additional user input into an in-flight turn.
   // This is late-bound because the queue binding is initialized before the runtime is created.
   let runtimeForInFlightSteer: RuntimeForLoop | null = null;
@@ -345,6 +347,11 @@ export async function runStandardAcpProvider(
         rebindPermissionModeQueueSession(newSession);
       } else {
         pendingPermissionModeQueueSessionSwap = newSession;
+      }
+      if (rebindProviderInputConsumerSession) {
+        rebindProviderInputConsumerSession(newSession);
+      } else {
+        pendingProviderInputConsumerSessionSwap = newSession;
       }
       if (runtimeForInFlightSteer) {
         newSession.setSessionRuntimeControls?.(runtimeForInFlightSteer);
@@ -628,6 +635,13 @@ export async function runStandardAcpProvider(
       });
     },
   });
+  rebindProviderInputConsumerSession = (nextSession) => {
+    providerInputConsumer.rebindSession?.(nextSession);
+  };
+  if (pendingProviderInputConsumerSessionSwap) {
+    rebindProviderInputConsumerSession(pendingProviderInputConsumerSessionSwap);
+    pendingProviderInputConsumerSessionSwap = null;
+  }
   // Late-bound: termination handlers register after the runtime exists, and a runtime can
   // only observe its provider ending after it has started.
   let terminationHandlers: RunnerTerminationHandlerRegistration | null = null;

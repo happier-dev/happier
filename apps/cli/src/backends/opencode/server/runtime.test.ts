@@ -14687,4 +14687,113 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
       await runtime.reset();
     }
   });
+
+  it('classifies pre-POST skill resolution failures as pre-effect rejections and keeps publication cache invalidated after rejected-steer rollback', async () => {
+    const restoreEnv = withEnvForTest({
+      HAPPIER_OPENCODE_SERVER_STATUS_POLL_ENABLED: '0',
+    });
+    const client = createFakeClient();
+    const session = createFakeSession();
+    const availabilityEvents: boolean[] = [];
+    const runtime = createOpenCodeServerRuntime({
+      directory: '/tmp',
+      session,
+      messageBuffer: new MessageBuffer(),
+      mcpServers: {},
+      permissionHandler: createFakePermissionHandler() as unknown as ProviderEnforcedPermissionHandler,
+      onThinkingChange: vi.fn(),
+      onInFlightSteerAvailabilityChange: (available) => {
+        availabilityEvents.push(available);
+      },
+    }, {
+      createClient: async () => client as unknown as OpenCodeServerRuntimeClient,
+    });
+
+    await runtime.startOrLoad({});
+    runtime.beginTurn();
+    const promptPromise = (runtime as unknown as {
+      sendPromptWithMeta: (params: { text: string; localId: string }) => Promise<void>;
+    }).sendPromptWithMeta({ text: 'hello', localId: 'local-prepost-base' });
+    void promptPromise.catch(() => undefined);
+    await expect.poll(() => client.sessionPromptAsync.mock.calls.length).toBe(1);
+
+    try {
+      // Simulate pre-POST rejection (e.g., OpenCodeSkillIdentityError / marked pre-POST failure from client.ts).
+      const { OpenCodeSkillIdentityError } = await import('./client');
+      client.sessionPromptAsync.mockRejectedValueOnce(new OpenCodeSkillIdentityError());
+      const onProviderPromptRejected = vi.fn();
+      const err = await runtime.steerPrompt('steer with missing skill', {
+        localId: 'local-prepost-skill',
+        onProviderPromptRejected,
+      }).then(() => null, (e: unknown) => e);
+      expect(err).toBeInstanceOf(ProviderPromptSubmissionRejectedBeforeEffectError);
+      expect(onProviderPromptRejected).toHaveBeenCalledTimes(1);
+
+      // Even after rollback syncInFlightSteerState(), lastPublishedInFlightSteerState was cleared so
+      // a subsequent busy observation repairs any corrective bounce write.
+      const beforeCount = availabilityEvents.length;
+      await client.__emit({
+        directory: '/tmp',
+        payload: { type: 'session.status', properties: { sessionID: 'ses_1', status: { type: 'busy' } } },
+      });
+      await expect.poll(() => availabilityEvents.length).toBeGreaterThan(beforeCount);
+      expect(availabilityEvents.at(-1)).toBe(true);
+    } finally {
+      await runtime.cancel();
+      await promptPromise.catch(() => undefined);
+      await runtime.reset();
+      restoreEnv();
+    }
+  });
+
+  it('allows original completed reply to settle the turn when an uncertain steer never appeared in OpenCode history', async () => {
+    const restoreEnv = withEnvForTest({
+      HAPPIER_OPENCODE_SERVER_STATUS_POLL_ENABLED: '0',
+      HAPPIER_OPENCODE_SERVER_IDLE_WITHOUT_TERMINAL_ASSISTANT_TIMEOUT_MS: '5000',
+    });
+    const client = createFakeClient();
+    const session = createFakeSession();
+    const runtime = createOpenCodeServerRuntime({
+      directory: '/tmp',
+      session,
+      messageBuffer: new MessageBuffer(),
+      mcpServers: {},
+      permissionHandler: createFakePermissionHandler() as unknown as ProviderEnforcedPermissionHandler,
+      onThinkingChange: vi.fn(),
+    }, {
+      createClient: async () => client as unknown as OpenCodeServerRuntimeClient,
+    });
+
+    try {
+      await runtime.startOrLoad({});
+      runtime.beginTurn();
+      const promptPromise = (runtime as unknown as {
+        sendPromptWithMeta: (params: { text: string; localId: string }) => Promise<void>;
+      }).sendPromptWithMeta({ text: 'first step', localId: 'local-uncertain-idle-u1' });
+      void promptPromise.catch(() => undefined);
+      await expect.poll(() => client.sessionPromptAsync.mock.calls.length).toBe(1);
+      const u1MessageId = readOpenCodePromptAsyncCall(client, 0).messageId;
+
+      client.sessionPromptAsync.mockRejectedValueOnce(new Error('network error'));
+      await expect(runtime.steerPrompt('uncertain lost steer', { localId: 'local-uncertain-idle-u2' }))
+        .rejects.toBeInstanceOf(ProviderPromptSubmissionUnconfirmedError);
+
+      // Original reply completed; uncertain steer never appeared in history.
+      client.sessionMessagesList.mockResolvedValue([
+        { info: { id: u1MessageId, role: 'user', sessionID: 'ses_1', time: { created: 99 } }, parts: [{ type: 'text', text: 'first step' }] },
+        { info: { id: 'msg_a1', role: 'assistant', parentID: u1MessageId, sessionID: 'ses_1', finish: 'stop', time: { created: 100, completed: 110 } }, parts: [{ type: 'text', text: 'Original finished' }] },
+      ]);
+      await client.__emit({
+        directory: '/tmp',
+        payload: { type: 'session.idle', properties: { sessionID: 'ses_1' } },
+      });
+
+      await expect(promptPromise).resolves.toBeUndefined();
+      expect(sentAgentMessagesOfType(session, 'task_complete')).toHaveLength(1);
+    } finally {
+      await runtime.cancel().catch(() => {});
+      await runtime.reset().catch(() => {});
+      restoreEnv();
+    }
+  });
 });

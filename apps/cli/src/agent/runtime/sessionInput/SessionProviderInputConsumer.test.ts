@@ -1759,4 +1759,49 @@ describe('SessionProviderInputConsumer waitForNextInput', () => {
       .rejects.toBeInstanceOf(PendingQueueMaterializationAuthError);
     expect(materializeNextPendingMessageSafely).toHaveBeenCalledTimes(1);
   });
+
+  it('rebinds active-turn pending pump and waits from an offline stub to the real session on rebindSession', async () => {
+    const queue = new MessageQueue2<TestMode>(() => 'hash');
+    const stubMaterialize = vi.fn(async () => ({ type: 'deferred' as const, reason: 'supervisor_offline' as const }));
+    const realMaterialize = vi.fn(async () => {
+      queue.push('rebound-msg', { id: 'default' });
+      return { type: 'materialized' as const, localId: 'local-rebound-1', seq: 1, content: { type: 'text', text: 'rebound-msg' } };
+    });
+    const stubSession = {
+      materializeNextPendingMessageSafely: stubMaterialize,
+      waitForPendingEligibilityUpdate: vi.fn((signal?: AbortSignal) => new Promise<boolean>((resolve) => {
+        signal?.addEventListener('abort', () => resolve(false), { once: true });
+      })),
+    };
+    const realSession = {
+      materializeNextPendingMessageSafely: realMaterialize,
+      waitForPendingEligibilityUpdate: vi.fn(async () => false),
+    };
+
+    const consumer = createSessionProviderInputConsumer({
+      messageQueue: queue,
+      session: stubSession,
+    });
+
+    const pumpAbort = new AbortController();
+    const pumpPromise = consumer.pumpPendingWhileActive({
+      abortSignal: pumpAbort.signal,
+      logPrefix: '[test]',
+      reason: 'active-turn',
+    });
+
+    await vi.waitFor(() => {
+      expect(stubMaterialize).toHaveBeenCalledTimes(1);
+      expect(stubSession.waitForPendingEligibilityUpdate).toHaveBeenCalledTimes(1);
+    });
+
+    consumer.rebindSession?.(realSession);
+    await vi.waitFor(() => {
+      expect(realMaterialize).toHaveBeenCalledTimes(1);
+    });
+
+    pumpAbort.abort();
+    await pumpPromise;
+    expect(queue.size()).toBe(1);
+  });
 });

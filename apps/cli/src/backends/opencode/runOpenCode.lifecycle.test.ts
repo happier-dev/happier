@@ -579,6 +579,28 @@ describe('OpenCode runner lifecycle affinity', () => {
         });
       });
 
+      // If socket is already online when updateAgentState fails, recovery retries immediately without another metadata wake.
+      failNextAgentStateWrite = true;
+      (session as unknown as { isSessionSocketOnline?: () => boolean }).isSessionSocketOnline = () => true;
+      streams[0]!.send({
+        type: 'permission.asked',
+        data: {
+          id: 'perm_v2_ready_retry',
+          sessionID: 'ses_v2_recovery',
+          action: 'bash',
+          resources: ['ls'],
+          save: [],
+          metadata: {},
+        },
+      });
+      await vi.waitFor(() => {
+        expect(currentAgentState.capabilities).toMatchObject({
+          inFlightSteerSupported: true,
+          inFlightSteerAvailable: false,
+          inFlightSteerUnavailableReason: 'unsafe_window',
+        });
+      });
+
       await runtime.cancel();
       await promptPromise.catch(() => undefined);
     } finally {

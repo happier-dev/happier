@@ -53,6 +53,7 @@ export function createOpenCodeProviderConfig(opts: OpenCodeRunOptions): Standard
   let prepareLocalAttachment: (() => Promise<boolean>) | null = null;
   let unregisterAttachPreparation: (() => void) | null = null;
   let steerCapabilityRecoveryAbort: AbortController | null = null;
+  let capabilityLifecycleGeneration = 0;
   let mountRemoteUi = (): void => undefined;
   let unmountRemoteUi = async (): Promise<void> => undefined;
 
@@ -70,39 +71,114 @@ export function createOpenCodeProviderConfig(opts: OpenCodeRunOptions): Standard
   const publishOpenCodeSteerCapabilityWithRecovery = (
     targetSession: NonNullable<typeof currentSession>,
     runtime: NonNullable<typeof serverRuntime>,
+    retryAttempt = 0,
   ): void => {
+    const generation = capabilityLifecycleGeneration;
     cancelSteerCapabilityRecovery();
     void publishInFlightSteerCapability({
       session: targetSession,
       runtime,
       logPrefix: '[opencode]',
     }).then((published) => {
-      if (published || (currentRuntime && currentRuntime !== runtime) || (currentSession && currentSession !== targetSession)) {
+      if (
+        published
+        || generation !== capabilityLifecycleGeneration
+        || (currentRuntime && currentRuntime !== runtime)
+        || (currentSession && currentSession !== targetSession)
+      ) {
         return;
       }
       runtime.invalidatePublishedInFlightSteerState?.();
-      if (typeof targetSession.waitForMetadataUpdate !== 'function' || steerCapabilityRecoveryAbort) {
+      if (steerCapabilityRecoveryAbort) {
         return;
       }
       const controller = new AbortController();
       steerCapabilityRecoveryAbort = controller;
-      void targetSession.waitForMetadataUpdate(controller.signal).then(
-        (recovered) => {
+      const triggerRetry = (nextAttempt: number): void => {
+        if (steerCapabilityRecoveryAbort === controller) {
+          steerCapabilityRecoveryAbort = null;
+        }
+        if (
+          controller.signal.aborted
+          || generation !== capabilityLifecycleGeneration
+          || (currentRuntime && currentRuntime !== runtime)
+          || (currentSession && currentSession !== targetSession)
+        ) {
+          return;
+        }
+        publishOpenCodeSteerCapabilityWithRecovery(targetSession, runtime, nextAttempt);
+      };
+
+      const isAlreadyOnline = (targetSession as { isSessionSocketOnline?: () => boolean }).isSessionSocketOnline?.() === true;
+      if (isAlreadyOnline && retryAttempt < 1) {
+        const timer = setTimeout(() => {
+          controller.abort('retry-ready');
+          triggerRetry(retryAttempt + 1);
+        }, 100);
+        timer.unref?.();
+        controller.signal.addEventListener('abort', () => clearTimeout(timer), { once: true });
+        return;
+      }
+
+      const hasMetadataWait = typeof targetSession.waitForMetadataUpdate === 'function';
+      const subscribeConnection = (targetSession as {
+        subscribeToSessionConnectionState?: (listener: (state: { phase?: string }) => void) => () => void;
+      }).subscribeToSessionConnectionState;
+      if (!hasMetadataWait && typeof subscribeConnection !== 'function') {
+        if (steerCapabilityRecoveryAbort === controller) {
+          steerCapabilityRecoveryAbort = null;
+        }
+        return;
+      }
+
+      let settled = false;
+      let unsubscribeConnection: (() => void) | null = null;
+      const settleRecovery = (shouldRetry: boolean): void => {
+        if (settled) return;
+        settled = true;
+        unsubscribeConnection?.();
+        unsubscribeConnection = null;
+        if (!shouldRetry) {
           if (steerCapabilityRecoveryAbort === controller) {
             steerCapabilityRecoveryAbort = null;
           }
-          if (!recovered || controller.signal.aborted) return;
-          if ((currentRuntime && currentRuntime !== runtime) || (currentSession && currentSession !== targetSession)) {
-            return;
+          return;
+        }
+        try {
+          controller.abort('recovery-triggered');
+        } catch {
+          // ignore
+        }
+        if (steerCapabilityRecoveryAbort === controller) {
+          steerCapabilityRecoveryAbort = null;
+        }
+        if (
+          generation !== capabilityLifecycleGeneration
+          || (currentRuntime && currentRuntime !== runtime)
+          || (currentSession && currentSession !== targetSession)
+        ) {
+          return;
+        }
+        publishOpenCodeSteerCapabilityWithRecovery(targetSession, runtime, 0);
+      };
+
+      if (typeof subscribeConnection === 'function') {
+        unsubscribeConnection = subscribeConnection.call(targetSession, (state) => {
+          if (state?.phase === 'online') {
+            settleRecovery(true);
           }
-          publishOpenCodeSteerCapabilityWithRecovery(targetSession, runtime);
-        },
-        () => {
-          if (steerCapabilityRecoveryAbort === controller) {
-            steerCapabilityRecoveryAbort = null;
-          }
-        },
-      );
+        });
+        controller.signal.addEventListener('abort', () => {
+          unsubscribeConnection?.();
+          unsubscribeConnection = null;
+        }, { once: true });
+      }
+      if (hasMetadataWait) {
+        void targetSession.waitForMetadataUpdate(controller.signal).then(
+          (recovered) => settleRecovery(Boolean(recovered)),
+          () => settleRecovery(false),
+        );
+      }
     });
   };
   const localControl = createOpenCodeSharedLocalControl({
@@ -201,6 +277,7 @@ export function createOpenCodeProviderConfig(opts: OpenCodeRunOptions): Standard
       return serverRuntime;
     },
     onSessionSwap: async ({ session }) => {
+      capabilityLifecycleGeneration += 1;
       cancelSteerCapabilityRecovery();
       currentSession = session;
       registerAttachPreparation(session);
@@ -291,6 +368,7 @@ export function createOpenCodeProviderConfig(opts: OpenCodeRunOptions): Standard
       });
     },
     onAfterReset: () => {
+      capabilityLifecycleGeneration += 1;
       cancelSteerCapabilityRecovery();
       currentRuntime = null;
       // The runner restarts this same runtime; reset already releases its selected client.
@@ -302,6 +380,7 @@ export function createOpenCodeProviderConfig(opts: OpenCodeRunOptions): Standard
       lastPublishedOpenCodeSessionMetadata.managedServerLaunchFingerprint = null;
     },
     onDispose: async () => {
+      capabilityLifecycleGeneration += 1;
       cancelSteerCapabilityRecovery();
       unregisterAttachPreparation?.();
       unregisterAttachPreparation = null;
