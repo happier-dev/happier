@@ -2078,6 +2078,33 @@ describe('createAccountArtifactStore', () => {
     expect(mockGet.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual(['/v1/artifact-signed-in-links/lookup/join']);
     expect(mockPost).not.toHaveBeenCalled();
   });
+
+  it('joins a signed-in link with admitted requester headers and no installed bearer', async () => {
+    const mountedHome = 'http://127.0.0.1:24599/mounted/home';
+    const path = '/v1/artifact-signed-in-links/lookup/join';
+    const requesterHeaders = { 'x-happier-action-execution-authorization': 'signed-proof',
+      [requesterAccountEncryptionMode]: 'plain' as const };
+    const authorizationHeaders = vi.fn<ArtifactRequestAuthorizationHeaders>().mockResolvedValue(requesterHeaders);
+    const store = createAccountArtifactStore({ accountContent: { accountId: 'requester', encryption: null },
+      getAccountEncryptionMode: async () => 'plain' });
+    mockGet.mockResolvedValue({ status: 200, data: { subject: { kind: 'artifact', id: 'artifact-1' }, artifactId: 'artifact-1',
+      authorAccountId: 'author', recipientAccountId: 'requester', recipientContentKey: { status: 'unavailable', reason: 'plain_account' },
+      encryptionMode: 'plain', encryptedDataKey: null, keyDerivation: 'fragment_v1', isConsentRequired: false, networkOff: false,
+      content: { kind: 'artifact', header: encodePlainArtifactStoredContent({ title: 'Requester artifact' }),
+        body: encodePlainArtifactStoredContent({ body: 'Requester body' }), headerVersion: 1, bodyVersion: 1 } } });
+    mockPost.mockResolvedValue({ status: 200, data: { artifactId: 'artifact-1', ownerAccountId: 'author', access: 'view' } });
+
+    await expect(runWithServerHttpBaseUrl(mountedHome, () => store.joinSignedInLink({ input: { lookupId: 'lookup' } }, {
+      consumeSecret: async () => 'a'.repeat(43), authorizationHeaders,
+    }))).resolves.toEqual({ artifactId: 'artifact-1', authorAccountId: 'author', follow: true });
+
+    expect(authorizationHeaders).toHaveBeenNthCalledWith(1, { method: 'GET', path });
+    expect(authorizationHeaders).toHaveBeenNthCalledWith(2, { method: 'POST', path, body: {} });
+    expect(mockGet.mock.calls[0]?.[0]).toBe(`${mountedHome}${path}`);
+    expect(mockGet.mock.calls[0]?.[1].headers).toEqual(requesterHeaders);
+    expect(mockPost.mock.calls[0]).toEqual([`${mountedHome}${path}`, {}, expect.objectContaining({ headers: requesterHeaders })]);
+  });
+
   it.each(['legacy', 'dataKey'] as const)('joins an encrypted signed-in link with the real Account content key (%s credentials)', async credentialType => {
     const recoverySecret = new Uint8Array(randomBytes(32));
     const dataKeyPair = x25519.utils.randomSecretKey();

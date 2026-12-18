@@ -779,11 +779,11 @@ export function createAccountArtifactStore(params: Readonly<{
   const accessConfig = (signal?: AbortSignal) => ({ headers: headers(),
     ...(signal ? { signal } : {}), validateStatus: () => true });
   const authorizedArtifactRequestConfig = async (url: string,
-    method: 'GET' | 'POST' | 'PUT' | 'DELETE', signal?: AbortSignal,
-    authorizationHeaders?: ArtifactRequestAuthorizationHeaders, body?: unknown) => {
+    method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', signal?: AbortSignal,
+    authorizationHeaders?: ArtifactRequestAuthorizationHeaders, body?: unknown, authorizationPath?: string) => {
     const target = new URL(url);
     return { headers: authorizationHeaders ? await authorizationHeaders({ method,
-      path: `${target.pathname}${target.search}`, ...(body === undefined ? {} : { body }) }) : headers(),
+      path: authorizationPath ?? `${target.pathname}${target.search}`, ...(body === undefined ? {} : { body }) }) : headers(),
       ...(signal ? { signal } : {}), validateStatus: () => true };
   };
   const authorizedAccessConfig = (artifactId: string, leaf: string, method: 'GET' | 'POST' | 'PUT' | 'DELETE',
@@ -797,8 +797,8 @@ export function createAccountArtifactStore(params: Readonly<{
       await authorizedAccessConfig(artifactId, 'grants', 'GET', signal, authorizationHeaders))));
   const requestPublicLink = async (request: ArtifactPublicLinkRequestV1, authorizationHeaders?: ArtifactRequestAuthorizationHeaders) => {
     request.signal?.throwIfAborted();
-    const config = { ...accessConfig(request.signal), ...(authorizationHeaders ? { headers: await authorizationHeaders(request) } : {}) };
     const url = `${resolveServerHttpBaseUrl()}${request.path}`;
+    const config = await authorizedArtifactRequestConfig(url, request.method, request.signal, authorizationHeaders, request.body, request.path);
     const response = request.method === 'GET' ? await axios.get(url, config)
       : request.method === 'DELETE' ? await axios.delete(url, { ...config, data: request.body })
       : request.method === 'PATCH' ? await axios.patch(url, request.body, config) : await axios.post(url, request.body, config);
