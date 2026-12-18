@@ -1535,7 +1535,8 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         },
         persistPreparedContent: createOwnServerDomainContentWriter({ serverId: host.serverId,
             serverHttpBaseUrl: host.serverHttpBaseUrl, artifacts, headers }) };
-    const prepareContributedDomain = createContributedDomainActionsForHost({ ...domainHost, artifacts, target: contributedTarget });
+    const prepareContributedDomain = createContributedDomainActionsForHost({ ...domainHost, artifacts,
+        readEnvironmentMetadata, target: contributedTarget });
     const domainDnsActions = createDomainDnsActionsForHost(domainHost);
     const domainActions = createOwnServerDomainActions({ ...domainHost, retireProviderDomain: prepareContributedDomain.retire,
         settleProviderDomain: createDeploymentProviderDomainSettlementForHost({ ...domainHost, artifacts }) });

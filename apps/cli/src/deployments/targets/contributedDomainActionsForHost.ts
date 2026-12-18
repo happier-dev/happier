@@ -86,6 +86,8 @@ export function createDeploymentProviderDomainSettlementForHost(host: Pick<Nativ
 /** Platform placement is another consumer of the existing Domain record, reviewed child port and Artifact codec. */
 export function createContributedDomainActionsForHost(host: NativeHost & Readonly<{
     target: ReturnType<typeof createContributedDeploymentTargetForHost>;
+    readEnvironmentMetadata(request: Readonly<{ environmentId: string; context: ActionExecutorContext }>):
+        Promise<Pick<Awaited<ReturnType<NativeHost['readEnvironment']>>, 'environment'>>;
     artifacts: Pick<ReturnType<typeof createAccountArtifactStore>, 'readForUpdate'>;
 }>) {
     const settleProvider = createDeploymentProviderDomainSettlementForHost(host);
@@ -200,8 +202,8 @@ export function createContributedDomainActionsForHost(host: NativeHost & Readonl
             } else {
                 const prepared = add && 'content' in add ? await (async () => {
                     const { content: _content, ...metadata } = add;
-                    const environment = await host.readEnvironment({ environmentId: input.environmentId, context });
-                    return { ...metadata, ...await host.createContent(content, environment.environment.owner, context) };
+                    const { environment } = await host.readEnvironmentMetadata({ environmentId: input.environmentId, context });
+                    return { ...metadata, ...await host.createContent(content, environment.owner, context) };
                 })() : input;
                 accepted = await host.storage(actionId, { ...prepared, ...(add ? { provider: true, placements: [] } : {}) }, context);
             }

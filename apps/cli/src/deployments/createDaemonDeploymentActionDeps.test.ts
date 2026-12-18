@@ -2667,7 +2667,20 @@ describe('installed deployment storage and target composition', () => {
                 const acquireLease = async () => runtime.controller.tryAcquireRuntimeRegistry() ?? (() => { throw new Error('Retired Domain registry'); })();
                 const operations = createHostActionOperationRuntime({ machineId: 'machine-a', resolveAccountId: async () => 'owner',
                     generateOperationId: () => 'domain-operation' });
+                const countPrivateContextReads = () => vi.mocked(axios.get).mock.calls.filter(([url]) => {
+                    const path = new URL(url).pathname;
+                    return path === `/v1/artifacts/${environment.environment.contentArtifactId}`
+                        || path === `/v1/artifacts/${row.targetLink.contentArtifactId}`;
+                }).length;
+                const readsDuringAdd: number[] = [];
                 const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...deps,
+                    async deploymentAction(...args) {
+                        if (args[0] !== 'deployments.domains.add') return deps.deploymentAction!(...args);
+                        const before = countPrivateContextReads();
+                        const result = await deps.deploymentAction!(...args);
+                        readsDuringAdd.push(countPrivateContextReads() - before);
+                        return result;
+                    },
                     actionAutomations,
                     runActionOperation: operations.runActionOperation,
                     listContributedActionDefinitions: selection => listRuntimeContributedActionDefinitions(runtime.registry, selection),
@@ -2710,6 +2723,7 @@ describe('installed deployment storage and target composition', () => {
                 expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { ok: true, domain: { id: domain.id,
                     state: domainRemove ? 'removing' : domainState, revision: domainRemove ? 3 : 2,
                     ...(domainRemove ? { deletedAtMs: 2 } : {}) } } });
+                if (domainAdd) expect(readsDuringAdd, 'inline Domain persistence uses the Environment owner without opening private context again').toEqual([0]);
                 expect(JSON.stringify(result)).not.toContain('private-dns-token');
                 if (vercelActiveDomainAdd) expect(nativeDomainRequests).toEqual([
                     { method: 'POST', path: '/v10/projects/project/domains' },
