@@ -149,7 +149,8 @@ export function createActionOperationRpcHandlers(deps: Readonly<{
         if (projected) deps.store.project(projected);
         else deps.store.removeOwnerProjections(owner.actionIds, scope, request.operationId);
       }
-      await deps.runner.reconcileSessionBirth?.(scope, request.operationId).catch(() => undefined);
+      // A scoped miss cannot retire the owning Account's pending Session observer.
+      if (retained) await deps.runner.reconcileSessionBirth?.(scope, request.operationId).catch(() => undefined);
       const inspected = deps.store.get(scope, request.operationId);
       if (inspected?.domainRef?.kind === 'projectCommand') deps.onInspection?.(inspected);
       const domainOwner = projected && owner && deps.owner?.() === owner ? owner : null;

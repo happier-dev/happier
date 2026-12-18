@@ -9,6 +9,10 @@ import { ACTION_OPERATION_RPC_METHODS_V1, ACTION_OPERATION_RPC_METHODS_V2 } from
 import { createActionOperationRpcHandlers, registerActionOperationRpcHandlers } from './actionOperationRpcHandlers';
 import { createActionOperationStore } from './actionOperationStore';
 import { createActionOperationRunner } from './actionOperationRunner';
+import { createHostActionOperationRuntime } from './createHostActionOperationRuntime';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { createInstalledMachineRpcFixture } from '@/testkit/apiMachineTransport';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { authorizeMachineRpcRequest, verifyMachineRpcAdmissionCurrent } from '@/api/machine/machineRpcAuthorization';
 import { createDaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
@@ -648,14 +652,31 @@ describe('action operation observation RPC handlers', () => {
     } finally { release(); }
     await expect(pending).resolves.toMatchObject({ ok: true });
   });
-  it('keeps operation reads and Stop private to the verified guest actor, not the Machine custodian', async () => {
-    const store = createActionOperationStore();
+  it('keeps guest reads and Stop scoped and preserves the custodian’s pending Session recovery on a miss', async () => {
+    const runtime = createHostActionOperationRuntime({ machineId: 'machine', resolveAccountId: async () => 'alice',
+      generateOperationId: () => 'pending-birth' });
+    const { store, handlers } = runtime;
     for (const accountId of ['alice', 'bob', 'carol']) store.create({
       operationId: accountId, actionId: 'projects.script.run', title: accountId,
       scope: { accountId, machineId: 'machine' }, requestId: 'same-request', cancellation: 'unsupported', inputIdentity: '{}',
     });
-    const runner = createActionOperationRunner({ store, resolveAction: () => null });
-    const handlers = createActionOperationRpcHandlers({ store, runner, machineId: 'machine', resolveAccountId: async () => 'alice' });
+    // The native launch transport loses its reply. The creator can later observe the committed Session.
+    let reads = 0;
+    let launches = 0;
+    const input = { executionTarget: { serverId: 'home', machineId: 'machine' }, directory: { kind: 'managed' as const },
+      agentTarget: { kind: 'agent' as const, identity: { pluginId: 'acme.agent', localId: 'coding' } } };
+    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), sessionSpawnNew: async native => {
+      launches += 1;
+      native.context?.operationAcceptance?.observeSessionBirth?.(async () => ++reads === 1 ? null : {
+        type: 'success', disposition: 'rejoined', sessionId: 'recovered-session', executionTarget: input.executionTarget,
+        organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' },
+      });
+      return { type: 'pending', retryWithSameCreationKey: true, outcome: 'unknown' };
+    } });
+    await runtime.observeExecution({ actionId: 'session.spawn_new', input, actionRequestId: 'lost-birth-response',
+      execute: context => executor.execute('session.spawn_new', input, { ...context, surface: 'cli', authority: 'present_user',
+        presentUserConfirmation: { actionId: 'session.spawn_new' } }) });
+    expect(reads).toBe(1);
     const keys = tweetnacl.sign.keyPair();
     let current = true;
     // Only the Home HTTP boundary is replaced; installation signing, Machine admission,
@@ -663,7 +684,7 @@ describe('action operation observation RPC handlers', () => {
     const network = vi.spyOn(axios, 'post').mockImplementation(async () => ({ status: current ? 200 : 403,
       data: current ? { v: 1, ok: true } : { code: 'access_denied' }, statusText: '', headers: {}, config: { headers: new AxiosHeaders() } }));
     try {
-      const rpc = new RpcHandlerManager({ scopePrefix: 'machine', encryptionMode: 'plain',
+      const rpc = createInstalledMachineRpcFixture('machine', {
         authorizeRequest: request => authorizeMachineRpcRequest(request, { machineId: 'machine',
           resolveCustodianAccountId: async () => 'alice', resolveInstallationId: () => 'installation',
           verifyMachineAdmission: input => verifyMachineRpcAdmissionCurrent({ ...input,
@@ -675,13 +696,19 @@ describe('action operation observation RPC handlers', () => {
       const call = (method: string, params: unknown) => rpc.handleRequest({ method: `machine:${method}`, params, machineAdmission });
       for (const methods of [ACTION_OPERATION_RPC_METHODS_V1, ACTION_OPERATION_RPC_METHODS_V2]) {
         expect(await call(methods.get, { operationId: 'bob' })).toMatchObject({ kind: 'found', operation: { scope: { accountId: 'bob' } } });
-        for (const operationId of ['alice', 'carol']) {
+        for (const operationId of ['alice', 'carol', 'pending-birth']) {
           expect(await call(methods.get, { operationId, waitForTerminal: true })).toEqual({ kind: 'not_found' });
         }
         expect(await call(methods.list, {})).toMatchObject({ items: [
           { operationId: 'bob', scope: { accountId: 'bob' } },
         ] });
       }
+      expect(reads).toBe(1);
+      expect(await handlers.getV2({ operationId: 'pending-birth' })).toMatchObject({ kind: 'found', operation: {
+        state: 'succeeded', scope: { accountId: 'alice' }, domainRef: { kind: 'spawnAttempt', destinationSessionId: 'recovered-session' },
+      } });
+      expect(reads).toBe(2);
+      expect(launches).toBe(1);
       const requestIdentity = { actionId: 'projects.script.run', requestId: 'same-request' };
       expect(await call(ACTION_OPERATION_RPC_METHODS_V2.list, { requestIdentity })).toMatchObject({ items: [
         { operationId: 'bob', scope: { accountId: 'bob' } },
