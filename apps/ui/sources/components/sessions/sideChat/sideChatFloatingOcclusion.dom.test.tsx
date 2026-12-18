@@ -11,6 +11,15 @@ import * as entityDragDropHooks from '@/components/ui/treeDragDrop/entityDragDro
 import { SideChatFloatingFrame } from './SideChatFloatingFrame.web';
 import { sideChatFloatingDragLayer } from './sideChatPresentation';
 
+// The frame draws its resize grip with Icon. Under react-dom the shared setup's string stand-ins ('Icon', and
+// the real Icon's 'Svg'/'Path'/'View') each trip the casing warning, which the zero-console-error case below
+// would read as a hook error; a DOM element stands in for the glyph here.
+vi.mock('@/components/ui/icons/Icon', async () => ({
+    Icon: (props: Readonly<{ name: string }>) => <span data-icon={props.name} />,
+    ICON_SIZE: { xs: 14, sm: 16, md: 20, lg: 24, xl: 29 },
+    resolveHugeIconGlyph: (await import('@/components/ui/icons/resolveHugeIconGlyph')).resolveHugeIconGlyph,
+}));
+
 const SCOPE: EntityDragScopeV1 = { serverId: 'home', accountId: 'acct-1' };
 const SESSION_ITEM: EntityDragItemV1 = {
     kind: 'session',
@@ -147,7 +156,6 @@ describe('SideChatFloatingFrame DOM occlusion & inner drop contracts (DND-1)', (
                     rect={frameRect}
                     viewport={VIEWPORT}
                     order={10}
-                    collapsed={false}
                     minWidth={320}
                     minHeight={200}
                     headerHeight={40}
@@ -213,7 +221,7 @@ describe('SideChatFloatingFrame DOM occlusion & inner drop contracts (DND-1)', (
         }
     });
 
-    it('Case 5: withdrawn, collapsed, unmounted, and overlapping floating Side Chats obey geometry and z-order with 0 inner re-renders on focus', async () => {
+    it('Case 5: withdrawn, unmounted, and overlapping floating Side Chats obey geometry and z-order with 0 inner re-renders on focus', async () => {
         const runtime = entityDragDropHooks.useEntityDragDropRuntime();
         const disposeSource = runtime.registerSource({
             id: 'dom-session-source-c5',
@@ -250,7 +258,6 @@ describe('SideChatFloatingFrame DOM occlusion & inner drop contracts (DND-1)', (
         function Scene(props: Readonly<{
             showA: boolean;
             orderA: number;
-            collapsedA: boolean;
             withdrawnA: boolean;
             showB: boolean;
             orderB: number;
@@ -264,7 +271,6 @@ describe('SideChatFloatingFrame DOM occlusion & inner drop contracts (DND-1)', (
                             rect={rectA}
                             viewport={VIEWPORT}
                             order={props.orderA}
-                            collapsed={props.collapsedA}
                             withdrawn={props.withdrawnA}
                             minWidth={320}
                             minHeight={200}
@@ -274,14 +280,12 @@ describe('SideChatFloatingFrame DOM occlusion & inner drop contracts (DND-1)', (
                             onCommit={() => {}}
                         >
                             <div ref={headerA}>Header A</div>
-                            {!props.collapsedA ? (
-                                <FloatingInnerTarget
-                                    id="chat-a-composer"
-                                    bounds={composerA}
-                                    onExecute={chatAExec}
-                                    onRender={onRenderA}
-                                />
-                            ) : null}
+                            <FloatingInnerTarget
+                                id="chat-a-composer"
+                                bounds={composerA}
+                                onExecute={chatAExec}
+                                onRender={onRenderA}
+                            />
                         </SideChatFloatingFrame>
                     ) : null}
                     {props.showB ? (
@@ -289,7 +293,6 @@ describe('SideChatFloatingFrame DOM occlusion & inner drop contracts (DND-1)', (
                             rect={rectB}
                             viewport={VIEWPORT}
                             order={props.orderB}
-                            collapsed={false}
                             minWidth={320}
                             minHeight={200}
                             headerHeight={40}
@@ -312,7 +315,7 @@ describe('SideChatFloatingFrame DOM occlusion & inner drop contracts (DND-1)', (
         try {
             // 1. Overlapping floating Side Chats: A (order=10) under B (order=20)
             await act(async () => root.render(
-                <Scene showA orderA={10} collapsedA={false} withdrawnA={false} showB orderB={20} />,
+                <Scene showA orderA={10} withdrawnA={false} showB orderB={20} />,
             ));
             const rendersBeforeFocus = chatAComposerRenders;
 
@@ -327,7 +330,7 @@ describe('SideChatFloatingFrame DOM occlusion & inner drop contracts (DND-1)', (
 
             // 2. Focus/raise A to order=30: 0 extra re-renders of memoized inner composer AND A now wins!
             await act(async () => root.render(
-                <Scene showA orderA={30} collapsedA={false} withdrawnA={false} showB orderB={20} />,
+                <Scene showA orderA={30} withdrawnA={false} showB orderB={20} />,
             ));
             expect(chatAComposerRenders).toBe(rendersBeforeFocus);
 
@@ -336,33 +339,18 @@ describe('SideChatFloatingFrame DOM occlusion & inner drop contracts (DND-1)', (
             expect(runtime.getSnapshot().targetId).toBe('chat-a-composer');
             carry.cancel('done');
 
-            // 3. Collapse A (and unmount B): collapsed floating frame is bottom-anchored
-            // (y = rectA.y + rectA.height - headerHeight = 100 + 480 - 40 = 540, height = 40 -> y=540..580).
-            // Collapsed header (y=560) stays occluded; former top header (y=120) and body (y=260) hit background!
+            // 3. Withdrawn A (and unmount B): even header area (y=120) no longer occludes background!
             await act(async () => root.render(
-                <Scene showA orderA={30} collapsedA={true} withdrawnA={false} showB={false} orderB={20} />,
-            ));
-            carry = runtime.begin('dom-session-source-c5', 'pointer')!;
-            carry.move({ x: 250, y: 560 });
-            expect(runtime.getSnapshot().targetId).toBeNull();
-            carry.move({ x: 250, y: 120 });
-            expect(runtime.getSnapshot().targetId).toBe('bg-body-target');
-            carry.move({ x: 250, y: 260 });
-            expect(runtime.getSnapshot().targetId).toBe('bg-body-target');
-            carry.cancel('done');
-
-            // 4. Withdrawn A: even header area (y=120) no longer occludes background!
-            await act(async () => root.render(
-                <Scene showA orderA={30} collapsedA={false} withdrawnA={true} showB={false} orderB={20} />,
+                <Scene showA orderA={30} withdrawnA={true} showB={false} orderB={20} />,
             ));
             carry = runtime.begin('dom-session-source-c5', 'pointer')!;
             carry.move({ x: 250, y: 120 });
             expect(runtime.getSnapshot().targetId).toBe('bg-body-target');
             carry.cancel('done');
 
-            // 5. Unmounted A: background target reachable and executes cleanly!
+            // 4. Unmounted A: background target reachable and executes cleanly!
             await act(async () => root.render(
-                <Scene showA={false} orderA={30} collapsedA={false} withdrawnA={false} showB={false} orderB={20} />,
+                <Scene showA={false} orderA={30} withdrawnA={false} showB={false} orderB={20} />,
             ));
             carry = runtime.begin('dom-session-source-c5', 'pointer')!;
             carry.move({ x: 250, y: 120 });
@@ -433,7 +421,6 @@ describe('SideChatFloatingFrame DOM occlusion & inner drop contracts (DND-1)', (
                             rect={frameRect}
                             viewport={VIEWPORT}
                             order={props.order}
-                            collapsed={false}
                             minWidth={320}
                             minHeight={200}
                             headerHeight={40}

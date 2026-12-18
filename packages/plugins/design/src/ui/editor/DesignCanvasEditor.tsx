@@ -28,7 +28,7 @@ import {
 } from 'react';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { PluginUiContextEnrichmentV1, PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
-import { useFloatingWindowPointerGesture, usePublishCurrentUiContext } from '@happier-dev/plugin-ui';
+import { FloatingWindowResizeEdges, useFloatingWindowPointerGesture, usePublishCurrentUiContext, type FloatingWindowResizeEdge } from '@happier-dev/plugin-ui';
 import { PluginUiProvider } from '@happier-dev/plugin-ui/advanced';
 import type { DesignRepoSaveBasis } from '../../actions/designRepoContracts.js';
 import type {
@@ -2110,7 +2110,7 @@ function Rail({
   );
 }
 
-/** An unpinned rail: one compact floating panel (move by its bar, resize from the corner, Pin snaps it back). */
+/** An unpinned rail: one compact floating panel (move by its bar, resize from any edge or corner, Pin snaps it back). */
 function FloatingPanel(props: {
   title: string;
   rect: Rect;
@@ -2143,7 +2143,7 @@ function FloatingPanel(props: {
       props.onRect(rect);
     },
   });
-  const drag = (kind: 'move' | 'resize') => (event: React.PointerEvent<HTMLElement>) => {
+  const drag = (kind: 'move' | 'resize', edge?: FloatingWindowResizeEdge) => (event: React.PointerEvent<HTMLElement>) => {
     const panel = ref.current;
     const parent = panel?.parentElement;
     if (!panel || !parent) return;
@@ -2152,7 +2152,7 @@ function FloatingPanel(props: {
     const rect = { x: box.left - bounds.left, y: box.top - bounds.top, width: box.width, height: box.height };
     const availableRect = { x: 0, y: 0, width: bounds.width, height: bounds.height };
     const headerHeight = header.current?.getBoundingClientRect().height ?? 0;
-    if (gesture.start(event, kind, () => ({ rect, availableRect, headerHeight, minWidth: 200, minHeight: 180 }))) {
+    if (gesture.start(event, kind, () => ({ rect, availableRect, headerHeight, minWidth: 200, minHeight: 180 }), edge)) {
       boundsWidth.current = bounds.width;
     }
   };
@@ -2192,6 +2192,7 @@ function FloatingPanel(props: {
         </button>
       </div>
       <div className="body">{props.children}</div>
+      <FloatingWindowResizeEdges onResizeStart={(event, edge) => drag('resize', edge)(event)} />
       <span
         className="rsz"
         role="separator"

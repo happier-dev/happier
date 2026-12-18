@@ -1,10 +1,14 @@
 import * as React from 'react';
 import {
+  FloatingWindowResizeEdges,
   resolveFloatingWindowRect,
   useFloatingWindowPointerGesture,
+  type FloatingWindowResizeEdge,
   type FrameRect,
 } from '@happier-dev/plugin-ui/presentation';
+import { useUnistyles } from 'react-native-unistyles';
 
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 import {
   EntityDragDropLayerProvider,
@@ -56,6 +60,7 @@ function readDomElement(ref: React.RefObject<unknown>): Element | null {
 export const SideChatFloatingFrame = React.memo(function SideChatFloatingFrame(
   props: SideChatFloatingFrameProps,
 ): React.ReactNode {
+  const { theme } = useUnistyles();
   const frame = React.useRef<HTMLDivElement>(null);
   const lastPainted = React.useRef<PaintedGeometry | null>(null);
   const runtime = useEntityDragDropRuntime();
@@ -75,12 +80,9 @@ export const SideChatFloatingFrame = React.memo(function SideChatFloatingFrame(
   const rect = resolveFloatingWindowRect({ ...geometry, rect: props.rect });
   const geometryRef = React.useRef({ ...geometry, rect });
   geometryRef.current = { ...geometry, rect };
-  const paintedGeometry = (next: FrameRect): PaintedGeometry => props.collapsed
-    ? { ...next, y: next.y + next.height - props.headerHeight, height: props.headerHeight }
-    : next;
   const paint = (next: FrameRect) => {
     if (!frame.current) return;
-    lastPainted.current = paintDelta(frame.current, paintedGeometry(next), lastPainted.current);
+    lastPainted.current = paintDelta(frame.current, next, lastPainted.current);
   };
   const clearWillChange = () => {
     if (frame.current) frame.current.style.willChange = '';
@@ -98,7 +100,7 @@ export const SideChatFloatingFrame = React.memo(function SideChatFloatingFrame(
     },
   });
   // Focus can commit React work while the pointer is still moving.
-  const activeRect = paintedGeometry(gesture.activeRect ?? rect);
+  const activeRect = gesture.activeRect ?? rect;
   lastPainted.current = activeRect;
 
   React.useLayoutEffect(() => {
@@ -190,8 +192,8 @@ export const SideChatFloatingFrame = React.memo(function SideChatFloatingFrame(
     return () => animation.cancel();
   }, []);
 
-  function start(event: React.PointerEvent<HTMLElement>, kind: 'move' | 'resize') {
-    if (gesture.start(event, kind, () => geometryRef.current) && frame.current) {
+  function start(event: React.PointerEvent<HTMLElement>, kind: 'move' | 'resize', edge?: FloatingWindowResizeEdge) {
+    if (gesture.start(event, kind, () => geometryRef.current, edge) && frame.current) {
       frame.current.style.willChange = kind === 'move' ? 'transform' : 'width, height';
     }
   }
@@ -208,7 +210,7 @@ export const SideChatFloatingFrame = React.memo(function SideChatFloatingFrame(
     start(event, 'move');
   }
 
-  // Pointer moves from both the header and the captured resize grip bubble here, so each is handled once.
+  // Pointer moves from the header and every captured resize target bubble here, so each is handled once.
   return (
     <div
       ref={frame}
@@ -234,52 +236,57 @@ export const SideChatFloatingFrame = React.memo(function SideChatFloatingFrame(
       <EntityDragDropLayerProvider layer={floatingLayer}>
         {props.children}
       </EntityDragDropLayerProvider>
-      {!props.collapsed ? (
-        <button
-          type="button"
-          aria-label={t('sideChat.resize')}
-          onPointerDown={(event) => {
-            event.stopPropagation();
-            start(event, 'resize');
-          }}
-          onKeyDown={(event) => {
-            const step = props.headerHeight;
-            const deltaX =
-              event.key === 'ArrowLeft'
-                ? -step
-                : event.key === 'ArrowRight'
-                  ? step
-                  : 0;
-            const deltaY =
-              event.key === 'ArrowUp'
-                ? -step
-                : event.key === 'ArrowDown'
-                  ? step
-                  : 0;
-            if (!deltaX && !deltaY) return;
-            event.preventDefault();
-            const next = resolveFloatingWindowRect({
-              ...geometry,
-              rect,
-              gesture: { kind: 'resize', deltaX, deltaY },
-            });
-            if (sameFrameRect(rect, next)) return;
-            props.onCommit(next);
-          }}
-          style={{
-            position: 'absolute',
-            right: 0,
-            bottom: 0,
-            width: props.headerHeight / 2,
-            height: props.headerHeight / 2,
-            padding: 0,
-            background: 'transparent',
-            border: 0,
-            cursor: 'nwse-resize',
-            touchAction: 'none',
-          }}
-        />
-      ) : null}
+      {/* Every edge and corner resizes; the trailing-bottom grip shows where, and takes the arrow keys. */}
+      <FloatingWindowResizeEdges onResizeStart={(event, edge) => start(event, 'resize', edge)} />
+      <button
+        type="button"
+        aria-label={t('sideChat.resize')}
+        onPointerDown={(event) => {
+          event.stopPropagation();
+          start(event, 'resize');
+        }}
+        onKeyDown={(event) => {
+          const step = props.headerHeight;
+          const deltaX =
+            event.key === 'ArrowLeft'
+              ? -step
+              : event.key === 'ArrowRight'
+                ? step
+                : 0;
+          const deltaY =
+            event.key === 'ArrowUp'
+              ? -step
+              : event.key === 'ArrowDown'
+                ? step
+                : 0;
+          if (!deltaX && !deltaY) return;
+          event.preventDefault();
+          const next = resolveFloatingWindowRect({
+            ...geometry,
+            rect,
+            gesture: { kind: 'resize', deltaX, deltaY },
+          });
+          if (sameFrameRect(rect, next)) return;
+          props.onCommit(next);
+        }}
+        style={{
+          position: 'absolute',
+          right: 0,
+          bottom: 0,
+          width: props.headerHeight / 2,
+          height: props.headerHeight / 2,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          padding: 0,
+          background: 'transparent',
+          border: 0,
+          cursor: 'nwse-resize',
+          touchAction: 'none',
+        }}
+      >
+        <Icon name="resize" size={ICON_SIZE.xs} color={theme.colors.text.tertiary} />
+      </button>
     </div>
   );
 });

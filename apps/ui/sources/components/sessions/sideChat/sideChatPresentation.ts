@@ -109,41 +109,17 @@ export function createSideChatPresentation(
         }
     }
 
-    function dockedStackIndex(list: readonly SideChat[], sessionId: string): number {
-        let count = 0;
-        for (let i = 0; i < list.length; i += 1) {
-            const entry = list[i]!;
-            if (entry.address.sessionId === sessionId) return entry.placement === 'docked' ? count : -1;
-            if (entry.placement === 'docked') count += 1;
-        }
-        return -1;
-    }
-
     function notifyChangedWindows(prev: readonly SideChat[], next: readonly SideChat[]) {
         if (windowListeners.size === 0) return;
         const prevFrontId = prev.length > 0 ? prev[prev.length - 1]!.address.sessionId : null;
         const nextFrontId = next.length > 0 ? next[next.length - 1]!.address.sessionId : null;
-        const prevById = new Map<string, { entry: SideChat; dockedIndex: number }>();
-        let prevDocked = 0;
-        for (let i = 0; i < prev.length; i += 1) {
-            const entry = prev[i]!;
-            const isDocked = entry.placement === 'docked';
-            prevById.set(entry.address.sessionId, { entry, dockedIndex: isDocked ? prevDocked++ : -1 });
-        }
-        const nextById = new Map<string, { entry: SideChat; dockedIndex: number }>();
-        let nextDocked = 0;
-        for (let i = 0; i < next.length; i += 1) {
-            const entry = next[i]!;
-            const isDocked = entry.placement === 'docked';
-            nextById.set(entry.address.sessionId, { entry, dockedIndex: isDocked ? nextDocked++ : -1 });
-        }
+        const prevById = new Map(prev.map(entry => [entry.address.sessionId, entry]));
+        const nextById = new Map(next.map(entry => [entry.address.sessionId, entry]));
         for (const id of windowListeners.keys()) {
             const before = prevById.get(id);
             const after = nextById.get(id);
             const focusChanged = (prevFrontId === id) !== (nextFrontId === id);
-            if (before?.entry !== after?.entry || focusChanged || (before?.dockedIndex ?? -1) !== (after?.dockedIndex ?? -1)) {
-                notifyWindow(id);
-            }
+            if (before !== after || focusChanged) notifyWindow(id);
         }
     }
 

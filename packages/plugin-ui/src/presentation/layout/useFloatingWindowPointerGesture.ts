@@ -1,11 +1,12 @@
 import { useEffect, useRef, type PointerEvent } from 'react';
 
-import { resolveFloatingWindowRect, type FrameRect } from './floatingFrameGeometry.js';
+import { resolveFloatingWindowRect, type FloatingWindowResizeEdge, type FrameRect } from './floatingFrameGeometry.js';
 
 type FloatingWindowGeometry = Omit<Parameters<typeof resolveFloatingWindowRect>[0], 'gesture'>;
 type GestureKind = 'move' | 'resize';
 type PointerGesture = {
     kind: GestureKind;
+    edge?: FloatingWindowResizeEdge;
     pointerId: number;
     originX: number;
     originY: number;
@@ -46,6 +47,7 @@ export function useFloatingWindowPointerGesture(input: Readonly<{
             rect: gesture.start,
             gesture: {
                 kind: gesture.kind,
+                edge: gesture.edge,
                 deltaX: event.clientX - gesture.originX,
                 deltaY: event.clientY - gesture.originY,
             },
@@ -59,11 +61,17 @@ export function useFloatingWindowPointerGesture(input: Readonly<{
 
     return {
         activeRect: active.current?.latest,
-        start(event: PointerEvent<HTMLElement>, kind: GestureKind, readGeometry: () => FloatingWindowGeometry): boolean {
+        /** A resize without an edge starts from the trailing-bottom corner. */
+        start(
+            event: PointerEvent<HTMLElement>,
+            kind: GestureKind,
+            readGeometry: () => FloatingWindowGeometry,
+            edge?: FloatingWindowResizeEdge,
+        ): boolean {
             if (event.button !== 0 || !event.isPrimary || active.current) return false;
             const { rect } = readGeometry();
             active.current = {
-                kind, pointerId: event.pointerId, originX: event.clientX, originY: event.clientY,
+                kind, edge: kind === 'resize' ? edge : undefined, pointerId: event.pointerId, originX: event.clientX, originY: event.clientY,
                 start: rect, latest: rect, readGeometry,
             };
             try {

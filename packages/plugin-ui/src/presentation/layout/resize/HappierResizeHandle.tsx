@@ -8,7 +8,7 @@ import { HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE } from '../../../enviro
 const SEAM_HOVER = { widthPx: 1, opacity: 0.28 } as const;
 const SEAM_ACTIVE = { widthPx: 2, opacity: 0.46 } as const;
 // The web resize seam shares its inside edge with the pane's scrollbar.
-const WEB_EDGE_TARGET_PX = 8;
+export const HAPPIER_WEB_RESIZE_EDGE_TARGET_PX = 8;
 
 export function resolveResizablePaneNativeTouchTargetSize(): number | null {
     if (Platform.OS === 'web') return null;
@@ -71,15 +71,15 @@ export const HappierResizeHandle = React.memo((props: Readonly<{
     const edgeDirection = props.edge === 'start' ? 1 : -1;
     // The web hit zone sits entirely outside the pane. Keep the painted seam
     // at the boundary and the optional indicator in its original drawn box.
-    const seamOffset = edgeTarget ? edgeDirection * WEB_EDGE_TARGET_PX / 2 : 0;
-    const indicatorOffset = edgeTarget ? edgeDirection * (WEB_EDGE_TARGET_PX + visualHandleSize) / 2 : 0;
+    const seamOffset = edgeTarget ? edgeDirection * HAPPIER_WEB_RESIZE_EDGE_TARGET_PX / 2 : 0;
+    const indicatorOffset = edgeTarget ? edgeDirection * (HAPPIER_WEB_RESIZE_EDGE_TARGET_PX + visualHandleSize) / 2 : 0;
     const seamAlign = props.edge === undefined || web ? 'center' : props.edge === 'start' ? 'flex-start' : 'flex-end';
-    const startMargin = edgeTarget ? (props.edge === 'start' ? -WEB_EDGE_TARGET_PX : visualHandleSize) : -webCenteredExpansion;
-    const endMargin = edgeTarget ? (props.edge === 'end' ? -WEB_EDGE_TARGET_PX : visualHandleSize) : -webCenteredExpansion;
+    const startMargin = edgeTarget ? (props.edge === 'start' ? -HAPPIER_WEB_RESIZE_EDGE_TARGET_PX : visualHandleSize) : -webCenteredExpansion;
+    const endMargin = edgeTarget ? (props.edge === 'end' ? -HAPPIER_WEB_RESIZE_EDGE_TARGET_PX : visualHandleSize) : -webCenteredExpansion;
     const webTargetStyle = props.axis === 'x'
-        ? { ...(edgeTarget ? { width: WEB_EDGE_TARGET_PX } : { minWidth: HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE }),
+        ? { ...(edgeTarget ? { width: HAPPIER_WEB_RESIZE_EDGE_TARGET_PX } : { minWidth: HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE }),
             marginLeft: startMargin, marginRight: endMargin }
-        : { ...(edgeTarget ? { height: WEB_EDGE_TARGET_PX } : { minHeight: HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE }),
+        : { ...(edgeTarget ? { height: HAPPIER_WEB_RESIZE_EDGE_TARGET_PX } : { minHeight: HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE }),
             marginTop: startMargin, marginBottom: endMargin };
     // Native HitRects cannot extend beyond the pane parent. Expand only inward
     // from the owning edge so the full 44/48pt target remains reachable without

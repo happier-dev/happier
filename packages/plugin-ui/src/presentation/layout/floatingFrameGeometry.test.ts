@@ -163,6 +163,26 @@ describe('freeform floating window placement', () => {
         })).toEqual({ x: 150, y: 180, width: 310, height: 230 });
     });
 
+    it('resizes from any edge or corner, keeping the opposite edges where they were', () => {
+        const resize = (edge: 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw', deltaX: number, deltaY: number) =>
+            resolveFloatingWindowRect({ ...windowGeometry, gesture: { kind: 'resize', edge, deltaX, deltaY } });
+        // A side edge changes one axis only, whatever the pointer does on the other.
+        expect(resize('e', 60, 90)).toEqual({ x: 150, y: 180, width: 480, height: 400 });
+        expect(resize('s', 60, -50)).toEqual({ x: 150, y: 180, width: 420, height: 350 });
+        // The leading and top edges move the window so its right and bottom edges stay put.
+        expect(resize('w', -40, 90)).toEqual({ x: 110, y: 180, width: 460, height: 400 });
+        expect(resize('n', 30, 50)).toEqual({ x: 150, y: 230, width: 420, height: 350 });
+        expect(resize('nw', 20, -30)).toEqual({ x: 170, y: 150, width: 400, height: 430 });
+        expect(resize('sw', -10, 20)).toEqual({ x: 140, y: 180, width: 430, height: 420 });
+        expect(resize('ne', 10, 20)).toEqual({ x: 150, y: 200, width: 430, height: 380 });
+        // The layout floor holds from every side, and the anchored edge still stays put.
+        expect(resize('w', 400, 0)).toEqual({ x: 260, y: 180, width: 310, height: 400 });
+        expect(resize('n', 0, 400)).toEqual({ x: 150, y: 350, width: 420, height: 230 });
+        // Growing past the viewport's leading or top edge stops there, so the header stays reachable.
+        expect(resize('w', -400, 0)).toEqual({ x: 16, y: 180, width: 554, height: 400 });
+        expect(resize('n', 0, -400)).toEqual({ x: 150, y: 24, width: 420, height: 556 });
+    });
+
     it('keeps an oversized restored window reachable when the viewport shrinks', () => {
         const input = {
             ...windowGeometry,

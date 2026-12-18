@@ -2,8 +2,9 @@ export * from './components/index.js';
 export * from './data/index.public.js';
 export * from './hostApi/index.js';
 export { FloatingFrame, type FloatingFrameProps } from './components/FloatingFrame.js';
-export { resolveFloatingWindowRect } from './presentation/layout/floatingFrameGeometry.js';
+export { resolveFloatingWindowRect, type FloatingWindowResizeEdge } from './presentation/layout/floatingFrameGeometry.js';
 export { useFloatingWindowPointerGesture } from './presentation/layout/useFloatingWindowPointerGesture.js';
+export { FloatingWindowResizeEdges } from './presentation/layout/FloatingWindowResizeEdges.js';
 export {
     HAPPIER_BUTTON_METRICS,
     HAPPIER_FIELD_BOX_GEOMETRY,

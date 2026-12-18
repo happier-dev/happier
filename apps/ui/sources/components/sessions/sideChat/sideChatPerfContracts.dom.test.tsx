@@ -145,7 +145,6 @@ describe('Side Chats Anywhere perf & QA contracts', () => {
           rect={initialRect}
           viewport={viewport}
           order={order}
-          collapsed={false}
           minWidth={320}
           minHeight={200}
           headerHeight={40}

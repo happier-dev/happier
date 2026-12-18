@@ -181,7 +181,7 @@ describe("W49-B Side Chats Idle & Frame Cost Contracts", () => {
             const headerRef = React.useRef<HTMLDivElement>(null);
             return (
                 <SideChatFloatingFrame
-                    rect={initialRect} viewport={viewport} order={1} collapsed={false}
+                    rect={initialRect} viewport={viewport} order={1}
                     minWidth={320} minHeight={200} headerHeight={40}
                     dragRegionRef={headerRef} onFocus={() => {}} onCommit={onCommit}
                 >

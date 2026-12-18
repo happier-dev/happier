@@ -112,8 +112,10 @@ export {
   type FrameRect,
   type FloatingFrameMode,
   type FloatingFrameGeometry,
+  type FloatingWindowResizeEdge,
 } from './layout/floatingFrameGeometry.js';
 export { useFloatingWindowPointerGesture } from './layout/useFloatingWindowPointerGesture.js';
+export { FloatingWindowResizeEdges } from './layout/FloatingWindowResizeEdges.js';
 export {
   FloatingFrame,
   HAPPIER_FLOATING_FRAME_METRICS,

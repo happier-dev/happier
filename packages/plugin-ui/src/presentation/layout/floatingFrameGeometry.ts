@@ -37,6 +37,16 @@ function clamp(value: number, minimum: number, maximum: number): number {
     return Math.min(maximum, Math.max(minimum, value));
 }
 
+/** The edge or corner a freeform window is resized from, by compass point. */
+export type FloatingWindowResizeEdge = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw';
+export type FloatingWindowGesture = Readonly<{
+    kind: 'move' | 'resize';
+    /** The resize's edge; without one the window resizes from its trailing-bottom corner. A move ignores it. */
+    edge?: FloatingWindowResizeEdge;
+    deltaX: number;
+    deltaY: number;
+}>;
+
 /**
  * Move or resize a freeform window in its container's coordinate space. During a gesture, pass the
  * painted starting rect and the pointer's total translation. The caller measures the header and
@@ -49,25 +59,36 @@ export function resolveFloatingWindowRect(input: Readonly<{
     minWidth: number;
     minHeight: number;
     headerHeight: number;
-    gesture?: Readonly<{ kind: 'move' | 'resize'; deltaX: number; deltaY: number }>;
+    gesture?: FloatingWindowGesture;
 }>): FrameRect {
     const { rect, availableRect: bounds, gesture } = input;
     const move = gesture?.kind === 'move' ? gesture : undefined;
     const resize = gesture?.kind === 'resize' ? gesture : undefined;
-    const width = Math.max(input.minWidth, rect.width + (resize?.deltaX ?? 0));
+    const edge = resize?.edge ?? 'se';
+    const fromLeft = resize !== undefined && edge.endsWith('w');
+    const fromTop = resize !== undefined && edge.startsWith('n');
+    const deltaX = resize && edge !== 'n' && edge !== 's' ? resize.deltaX : 0;
+    const deltaY = resize && edge !== 'e' && edge !== 'w' ? resize.deltaY : 0;
+    const right = rect.x + rect.width;
+    const bottom = rect.y + rect.height;
+    // The leading and top edges keep the opposite edge put and stop at the space's own edge, where the header is.
+    const width = Math.max(input.minWidth, fromLeft ? Math.min(rect.width - deltaX, right - bounds.x) : rect.width + deltaX);
     // Never taller than the space it floats in: with the header moved to the top, the bottom resize control is on
     // screen. A space shorter than the layout floor wins over the floor for the same reason.
-    const height = Math.min(Math.max(0, bounds.height), Math.max(input.minHeight, rect.height + (resize?.deltaY ?? 0)));
+    const height = Math.min(Math.max(0, bounds.height), Math.max(input.minHeight,
+        fromTop ? Math.min(rect.height - deltaY, bottom - bounds.y) : rect.height + deltaY));
+    const x = fromLeft ? right - width : rect.x;
+    const y = fromTop ? bottom - height : rect.y;
     const rightAlignedX = bounds.x + bounds.width - width;
 
     // An oversized header can slide between its two edges so both ends remain reachable.
     return {
         x: clamp(
-            rect.x + (move?.deltaX ?? 0),
+            x + (move?.deltaX ?? 0),
             Math.min(bounds.x, rightAlignedX),
             Math.max(bounds.x, rightAlignedX),
         ),
-        y: clamp(rect.y + (move?.deltaY ?? 0), bounds.y, bounds.y + Math.max(0, bounds.height - input.headerHeight)),
+        y: clamp(y + (move?.deltaY ?? 0), bounds.y, bounds.y + Math.max(0, bounds.height - input.headerHeight)),
         width,
         height,
     };

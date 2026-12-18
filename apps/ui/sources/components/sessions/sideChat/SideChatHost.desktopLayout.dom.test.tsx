@@ -9,6 +9,7 @@ import { measureWebLayout } from '@/dev/testkit/render/measureWebLayout';
 import { storage } from '@/sync/domains/state/storageStore';
 import { DEFAULT_RIGHT_PREFERRED_PX } from '@/components/ui/panels/paneBreakpoints';
 import { t } from '@/text';
+import { useSessionComposerSeat } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 import { SIDE_CHAT_ACTION_IDS } from '@happier-dev/protocol/actions/sideChatActionIds';
 
 const desktopHostScope = vi.hoisted(() => ({ serverId: 'home', accountId: 'acct-1' }));
@@ -53,7 +54,6 @@ vi.mock('./SideChatDraft', () => ({
 vi.mock('@/components/sessions/panes/SessionInPane', () => ({
   SessionInPane: ({ sessionId }: { sessionId: string }) => <div data-testid={`transcript-${sessionId}`} />,
 }));
-vi.mock('@/components/sessions/presentation/sessionComposerPresentationTargets', () => ({ useSideChatBodyTakenOver: () => false }));
 vi.mock('@/sync/store/hooks', async importOriginal => {
   const lifetime = {
     scope: desktopHostScope,
@@ -93,6 +93,31 @@ function namedButton(container: ParentNode, name: string): HTMLButtonElement {
 
 function floatingFrame(container: ParentNode) {
   return namedButton(container, t('sideChat.resize')).parentElement!;
+}
+
+/**
+ * Every Side Chat bar, each checked to be its own in-flow item of the one stack anchored at the foot of the window,
+ * so the stack's layout gives every bar its own place.
+ */
+function collapsedBarSeats(container: ParentNode): HTMLElement[] {
+  const stack = container.querySelector<HTMLElement>('[data-testid="side-chat-bar-stack"]');
+  expect(stack, 'bottom bar stack').not.toBeNull();
+  const stackStyle = getComputedStyle(stack!);
+  expect(stackStyle.position).toBe('absolute');
+  expect(stackStyle.bottom).toMatch(/px$/);
+  expect(stackStyle.top === '' || stackStyle.top === 'auto').toBe(true);
+  const bars = [...container.querySelectorAll<HTMLElement>('[data-testid="side-chat-collapsed-bar"]')];
+  for (const bar of bars) {
+    expect(stack!.contains(bar)).toBe(true);
+    expect(isPositionedOutOfFlow(bar, stack!)).toBe(false);
+  }
+  return bars;
+}
+
+function collapsedBarSeat(container: ParentNode): HTMLElement {
+  const [seat] = collapsedBarSeats(container);
+  expect(seat, 'collapsed Side Chat bar').toBeDefined();
+  return seat!;
 }
 
 /**
@@ -418,14 +443,15 @@ describe('SideChatHost on a desktop window', () => {
       expect(after).toBe(frame);
       expect([after.style.transform, after.style.width, after.style.height]).toEqual(geometry);
       await act(async () => { namedButton(after, t('sideChat.minimize')).click(); });
-      const collapsed = host.container.querySelector<HTMLElement>('[data-testid="side-chat-window"]')!.parentElement!;
-      const expandedTop = Number.parseFloat(geometry[0]!.split(', ')[1]!);
-      const collapsedTop = Number.parseFloat(collapsed.style.transform.split(', ')[1]!);
-      expect(collapsedTop + Number.parseFloat(collapsed.style.height)).toBe(expandedTop + Number.parseFloat(geometry[2]!));
+      // Minimized, the window folds to its bar at the foot of the window, like the docked New Session composer,
+      // not where the card stood.
+      const collapsed = collapsedBarSeat(host.container);
+      expect(collapsed.closest('[style*="translate3d"]')).toBeNull();
       expect(host.container.querySelector('[data-testid="transcript-created"]')).toBeNull();
       await act(async () => { namedButton(collapsed, t('sideChat.restore')).click(); });
       await act(async () => { await vi.dynamicImportSettled(); });
-      expect([after.style.transform, after.style.width, after.style.height]).toEqual(geometry);
+      const restored = floatingFrame(host.container);
+      expect([restored.style.transform, restored.style.width, restored.style.height]).toEqual(geometry);
       expect(context!.presentation!.read()[0]).toMatchObject({ recordRef: { id: 'editor-1' } });
       const savedDevice = readSideChatDeviceState(scope);
       expect(savedDevice.placement).toBeUndefined();
@@ -465,6 +491,86 @@ describe('SideChatHost on a desktop window', () => {
       expect(reopened.container.querySelector('[data-testid="side-chat-docked"]')).toBe(dock);
       expect(dock.querySelector('[data-testid="transcript-created"]')).not.toBeNull();
     } finally { await reopened.dispose(); }
+  });
+
+  it('gives a minimized chat and a floating chat whose Session is open on the page their own bars in the stack', async () => {
+    getPersistenceStorage().set(deviceKey, JSON.stringify({ recents: [], rects: {}, placement: 'floating' }));
+    let context: React.ContextType<typeof SideChatContext> = null;
+    function CaptureContext() { context = React.useContext(SideChatContext); return null; }
+    // The page's own route composer for that Session: the real seat election hands the page the writable seat.
+    function SessionRouteOnPage(props: { sessionId: string | null }) {
+      const address = React.useMemo(() => props.sessionId ? { serverId: 'home', sessionId: props.sessionId } : null, [props.sessionId]);
+      useSessionComposerSeat(address, { placement: 'route', presented: true, focused: true });
+      return null;
+    }
+    let showPage: (sessionId: string | null) => void = () => {};
+    function Page() {
+      const [sessionId, setSessionId] = React.useState<string | null>(null);
+      showPage = setSessionId;
+      return <SessionRouteOnPage sessionId={sessionId} />;
+    }
+    const host = await renderDesktopHost(<><CaptureContext /><Page /></>);
+    try {
+      await act(async () => { context!.presentation!.open({ serverId: 'home', sessionId: 'minimized' }); });
+      await act(async () => { context!.presentation!.collapse('minimized'); });
+      await act(async () => { context!.presentation!.open({ serverId: 'home', sessionId: 'on-page' }); });
+      await act(async () => { await vi.dynamicImportSettled(); });
+      expect(collapsedBarSeats(host.container)).toHaveLength(1);
+      expect(host.container.querySelector('[data-testid="transcript-on-page"]')).not.toBeNull();
+
+      await act(async () => { showPage('on-page'); });
+      const bars = collapsedBarSeats(host.container);
+      expect(bars).toHaveLength(2);
+      expect(host.container.querySelector('[data-testid="transcript-on-page"]')).toBeNull();
+      // Each bar keeps a reachable restore of its own.
+      expect(bars.filter(bar => bar.querySelector(`[aria-label="${t('sideChat.restore')}"]`) !== null)).toHaveLength(1);
+      await act(async () => { namedButton(bars.find(bar => bar.querySelector(`[aria-label="${t('sideChat.restore')}"]`))!, t('sideChat.restore')).click(); });
+      expect(context!.presentation!.read().find(chat => chat.address.sessionId === 'minimized')?.collapsed).toBe(false);
+
+      await act(async () => { showPage(null); });
+      await act(async () => { await vi.dynamicImportSettled(); });
+      expect(host.container.querySelector('[data-testid="transcript-on-page"]')).not.toBeNull();
+    } finally {
+      await host.dispose();
+    }
+  });
+
+  it('folds a draft and its sibling windows into one bottom stack and restores each where it was', async () => {
+    getPersistenceStorage().set(deviceKey, JSON.stringify({ recents: [], rects: {}, placement: 'floating' }));
+    let context: React.ContextType<typeof SideChatContext> = null;
+    function CaptureContext() { context = React.useContext(SideChatContext); return null; }
+    const host = await renderDesktopHost(<CaptureContext />);
+    try {
+      await act(async () => { expect(context!.openDraft(scope, { params: { draftId: 'folded' } })).toBe(true); });
+      await act(async () => { await vi.dynamicImportSettled(); });
+      const input = host.container.querySelector('textarea')!;
+      input.value = 'Kept while folded';
+      const frame = floatingFrame(host.container);
+      const geometry = [frame.style.transform, frame.style.width, frame.style.height];
+
+      // A New Chat draft folds like a started Session: its bar takes the foot of the window and the draft stays.
+      await act(async () => { namedButton(frame, t('sideChat.minimize')).click(); });
+      const draftBar = collapsedBarSeat(host.container);
+      expect(host.container.querySelector('textarea')).toBe(input);
+      expect(input.value).toBe('Kept while folded');
+      const hidden = (node: HTMLElement | null): boolean =>
+        node !== null && (getComputedStyle(node).display === 'none' || hidden(node.parentElement));
+      expect(hidden(input)).toBe(true);
+
+      // A docked Session folded beside it stacks above the draft's bar rather than over it.
+      await act(async () => { context!.presentation!.open({ serverId: 'home', sessionId: 'docked-one' }); });
+      await act(async () => { context!.presentation!.place('docked-one', 'docked', { remember: false }); });
+      await act(async () => { context!.presentation!.collapse('docked-one'); });
+      expect(collapsedBarSeats(host.container)).toHaveLength(2);
+
+      await act(async () => { namedButton(draftBar, t('sideChat.restore')).click(); });
+      const restored = floatingFrame(host.container);
+      expect(restored.contains(input)).toBe(true);
+      expect(input.value).toBe('Kept while folded');
+      expect([restored.style.transform, restored.style.width, restored.style.height]).toEqual(geometry);
+    } finally {
+      await host.dispose();
+    }
   });
 });
 
