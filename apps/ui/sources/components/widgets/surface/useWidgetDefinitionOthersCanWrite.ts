@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { readArtifactAudienceFactsV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import type {
   WidgetDefinitionRefV1,
@@ -31,12 +32,15 @@ export function useWidgetDefinitionOthersCanWrite(
   definition: WidgetDefinitionV1 | null,
   openedRow?: DecryptedArtifact,
   accountLifetime?: ServerAccountScopeLifetime,
+  enabled = true,
 ): boolean | undefined {
-  const activeScope = useActiveServerAccountScope();
+  const presented = useLayoutPresentationActive();
+  const active = presented && enabled;
+  const activeScope = useActiveServerAccountScope(undefined, active && !accountLifetime);
   const scope = accountLifetime?.scope ?? activeScope;
-  const client = useArtifactActionsClient(scope);
+  const client = useArtifactActionsClient(active ? scope : null);
   const artifactId = reference.kind === 'artifact' ? reference.artifactId : '';
-  const stored = useArtifact(artifactId);
+  const stored = useArtifact(active && !openedRow ? artifactId : '');
   // The row the definition was opened from, under the surface's Home; direct callers on the current Home read the store.
   const artifact = openedRow ?? stored;
   const key =
@@ -62,6 +66,10 @@ export function useWidgetDefinitionOthersCanWrite(
   }> | null>(null);
   React.useEffect(() => {
     const current = row.current;
+    if (!active) {
+      setSettled(null);
+      return;
+    }
     if (!key || !client || !current) return;
     let live = true;
     let pending = inFlight.get(key);
@@ -97,6 +105,6 @@ export function useWidgetDefinitionOthersCanWrite(
     return () => {
       live = false;
     };
-  }, [artifactId, client, key, wake]);
+  }, [active, artifactId, client, key, wake]);
   return settled?.key === key ? settled.othersCanWrite : undefined;
 }

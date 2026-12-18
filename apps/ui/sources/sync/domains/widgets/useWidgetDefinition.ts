@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import type { WidgetDefinitionRefV1, WidgetDefinitionV1, WidgetSurfaceRefV1 } from '@happier-dev/protocol/widgets';
 import { useActiveServerAccountScopeLifetime, useArtifact } from '@/sync/domains/state/storage';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
@@ -22,18 +23,19 @@ export function useWidgetDefinition(scope: WidgetSurfaceRefV1, reference: Widget
     const lifetime = accountLifetime ?? activeLifetime;
     const viewer = lifetime?.scope ?? null;
     const artifactId = reference.kind === 'artifact' ? reference.artifactId : '';
-    const stored = useArtifact(artifactId);
     const currentHome = enabled && !!lifetime?.isCurrent() && !!viewer && areServerProfileIdentifiersEquivalent(viewer.serverId, scope.serverId);
     // The host identifies the viewer. The exact Artifact read decides which saved definitions they can open.
     const current = currentHome && (viewer.accountId === scope.accountId || areServerAccountScopesEqual(viewer, admittedViewer));
     // A surface of another Home reads the row through that Home's Account; this device's store holds the current Home's rows.
     const otherHome = !addressed && !!accountLifetime && !areServerAccountScopesEqual(accountLifetime.scope, activeLifetime?.scope);
-    const reads = !addressed && current && !!artifactId;
+    const presented = useLayoutPresentationActive();
+    const reads = presented && !addressed && current && !!artifactId;
+    const stored = useArtifact(reads && !otherHome ? artifactId : null);
     // One body hydration/publication owner serves Documents and exact saved definitions.
     // Its publication acknowledgement prevents our own row from restarting its read.
     // An addressed page already opened its row and keeps it current, so nothing is read or retained here.
     const body = useArtifactBody(addressed ? '' : artifactId, reads && !otherHome ? stored ?? null : null,
-        { readMissing: reads, ...(otherHome && accountLifetime ? { lifetime: accountLifetime, readPolicy: 'addressed' as const } : {}) });
+        { readMissing: reads, ...(reads && otherHome && accountLifetime ? { lifetime: accountLifetime, readPolicy: 'addressed' as const } : {}) });
     const artifact = addressed ? addressed.artifact : otherHome ? body.result?.artifact ?? null : stored;
     const opened = React.useMemo<MountedWidgetDefinitionV1>(() => {
         if (body.state === 'missing') return { definition: null, state: 'unavailable', reasonCode: 'widget_definition_not_found' };

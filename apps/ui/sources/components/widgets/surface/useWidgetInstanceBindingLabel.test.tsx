@@ -1,7 +1,10 @@
+import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import type { InputHints } from '@happier-dev/protocol/inputs';
-import { createSessionFixture, renderHook, standardCleanup } from '@/dev/testkit';
+import { createSessionFixture, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
+import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { storage } from '@/sync/domains/state/storage';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { isWidgetFollowingSurfaceSlot, useWidgetInstanceBindingLabel } from './useWidgetInstanceBindingLabel';
@@ -102,6 +105,41 @@ it('names declared Session pins and group followers by their exact Home-qualifie
   expect(hook.getCurrent()).toBeNull();
   await groupLabels.rerender();
   expect(readWidgetGroupHeaderBinding(context, { ...readings, labels: groupLabels.getCurrent() })?.value).toBe('happier');
+});
+
+it('opens the current checkout label after reveal without projecting workspace rows while covered', async () => {
+  const previous = storage.getState();
+  const scope = { serverId: 'home', accountId: 'widget-account' };
+  const ref = { id: 'checkout', serverId: 'home', machineId: 'machine', rootPath: '/release', createdAtMs: 1 };
+  const fields: InputHints['fields'] = [{ path: 'checkout', title: 'Checkout', widget: 'json', inputType: { hostType: 'workspace' } }];
+  const bindings = { checkout: { kind: 'value' as const, value: ref } };
+  let observed: string | null | undefined;
+  let rowsRead = 0;
+  function Widget() {
+    observed = useWidgetInstanceBindingLabel({ bindings }, { inputs: { fields } });
+    return null;
+  }
+  const scene = (active: boolean) => <PluginSurfaceFocusEligibilityProvider active={active}>
+    <Widget />
+  </PluginSurfaceFocusEligibilityProvider>;
+  const publish = (label: string) => {
+    const snapshot = createProjectAccountRowsFixture(scope, { workspaceRefs: [{ ...ref, label }] });
+    storage.setState({ profileScope: scope, projectAccountRows: { ...snapshot, get workspaceRefs() {
+      rowsRead += 1;
+      return snapshot.workspaceRefs;
+    } } });
+  };
+  publish('Original checkout');
+  const screen = await renderScreen(scene(true));
+  try {
+    expect(observed).toBe('Original checkout');
+    await screen.update(scene(false));
+    const before = rowsRead;
+    await act(async () => publish('Renamed checkout'));
+    expect(rowsRead - before).toBe(0);
+    await screen.update(scene(true));
+    expect(observed).toBe('Renamed checkout');
+  } finally { await screen.unmount(); storage.setState(previous, true); }
 });
 
 it('retains an installed descriptor explicit Session target even without field hints', async () => {

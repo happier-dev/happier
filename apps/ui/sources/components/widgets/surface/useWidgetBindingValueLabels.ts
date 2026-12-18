@@ -1,3 +1,4 @@
+import { EMPTY_STORAGE_SCOPE } from '@/sync/domains/state/storageSubscriptions';
 import * as React from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { VoiceTrackedSessionAddressV1Schema } from '@happier-dev/protocol/sessions/follow/voiceTrackedTargetsCompatibilityV1';
@@ -15,6 +16,7 @@ import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 
 import { describeWidgetBindingPinValue, summarizeWidgetBindingReadings, type WidgetBindingLabelField, type WidgetBindingReading, type WidgetBindingValueLabel, type WidgetBindingValueLabels } from './widgetBindingValueLabel';
@@ -26,6 +28,10 @@ const EMPTY_WIDGET_MACHINE_SCOPE = Object.freeze({
     machineListStatusByServerId: EMPTY_WIDGET_KEYS,
 });
 
+const WORKSPACE_SCOPE = Object.freeze({ projectAccountRows: true, profileScope: true } as const);
+const NO_SESSION_ADDRESSES = Object.freeze([]);
+const NO_NAMES: readonly (string | null)[] = Object.freeze([]);
+
 const sessionName = (source: SessionDisplayNameSource | null) => source ? getSessionName(source, source.serverId) : null;
 
 /** Live display words for declared pins; labels never become part of the stored binding. */
@@ -34,6 +40,7 @@ export function useWidgetBindingValueLabels(
     candidate: Pick<WidgetCandidate, 'inputs' | 'sessionInputPath'> | null | undefined,
     groupFields?: readonly WidgetBindingLabelField[],
 ): WidgetBindingValueLabels {
+    const presented = useLayoutPresentationActive();
     const isSessionVisible = useSessionRecordingVisibility();
     const entries = React.useMemo(() => {
         const fields = candidate?.inputs?.fields ?? [];
@@ -60,13 +67,13 @@ export function useWidgetBindingValueLabels(
     }, [bindings, candidate, groupFields]);
     const addresses = React.useMemo(() => entries.flatMap(entry => entry.session && isSessionVisible(entry.session) ? [entry.session] : []), [entries, isSessionVisible]);
     // The pinned Sessions are named from encrypted content: they demand it like visible list rows.
-    useSessionContentDemand(addresses, { tag: 'widgets.hydrateBoundSessions', hydrate: 'unsettled' });
-    const sessionNames = useSessionDisplayNameProjections(addresses, sessionName);
+    useSessionContentDemand(addresses, { tag: 'widgets.hydrateBoundSessions', hydrate: 'unsettled', active: presented, contentDemand: 'list-display' });
+    const sessionNames = useSessionDisplayNameProjections(presented ? addresses : NO_SESSION_ADDRESSES, sessionName);
     // Select the displayed words only: unrelated workspace changes do not invalidate these pins.
-    const workspaceNames = useStorage(useShallow(state => entries.map(entry => entry.workspace ? resolveWorkspaceDisplayPresentation({
+    const workspaceNames = useStorage(useShallow(state => !presented ? NO_NAMES : entries.map(entry => entry.workspace ? resolveWorkspaceDisplayPresentation({
         scope: entry.workspace, workspaceRefs: readProjectWorkspaceRefs(state), fallbackPathLabel: entry.workspace.rootPath,
         legacyLabel: entry.workspace.label,
-    }).displayTitle : null)));
+    }).displayTitle : null)), presented && entries.some(entry => entry.workspace !== null) ? WORKSPACE_SCOPE : EMPTY_STORAGE_SCOPE);
     const machineSubscriptionScope = React.useMemo(() => {
         const machineIds = new Set<string>();
         const homeKeys = new Set<string>();
@@ -87,13 +94,13 @@ export function useWidgetBindingValueLabels(
             machineListStatusByServerId: resolvedHomeKeys,
         };
     }, [entries]);
-    const machineNames = useStorage(useShallow(state => entries.map(entry => {
+    const machineNames = useStorage(useShallow(state => !presented ? NO_NAMES : entries.map(entry => {
         if (!entry.machine) return null;
         const machine = resolveServerScopedMachine(state, entry.machine.serverId, entry.machine.machineId);
         // The Home's list disambiguates near-identical names; the frame says the same name as that list.
         const inventory = state.machineListByServerId?.[entry.machine.serverId ?? getActiveServerSnapshot().serverId ?? ''] ?? undefined;
         return machine ? getMachineDisplayName(machine, inventory) : null;
-    })), machineSubscriptionScope);
+    })), presented ? machineSubscriptionScope : EMPTY_STORAGE_SCOPE);
     return React.useMemo(() => {
         let sessionIndex = 0;
         const labels: Record<string, WidgetBindingValueLabel> = Object.create(null);

@@ -494,8 +494,11 @@ describe('saved-group Gallery management', () => {
         expect(screen.getTextContent()).toContain(DRAFT.name);
         expect(screen.getTextContent()).not.toContain('Release room');
     });
-    it('renames the saved group through current Artifact revisions, duplicates independently, and refreshes after delete', async () => {
+    it('reconciles rename, duplicate and delete without listing saved groups again', async () => {
         const { screen, choose, account, executor, context, serverId } = await renderGallery();
+        const lists = () => harness.requests.filter(({ method, path }) => method === 'GET' && path.split('?')[0] === '/v1/artifacts').length;
+        const before = lists();
+        expect(before).toBeGreaterThan(0);
         expect(screen.findByTestId('gallery.detail.submit')?.props.disabled).toBe(true);
         modalBoundary.prompt.mockResolvedValue('  Release room  ');
         // Another writer changes an unrelated field at the real CAS boundary before Rename commits.
@@ -520,6 +523,7 @@ describe('saved-group Gallery management', () => {
         await vi.waitFor(() => expect(screen.findByTestId('gallery.entry.group-saved')).toBeNull());
         expect(harness.artifacts(serverId).read('saved')).toBeNull();
         expect(harness.artifacts(serverId).read(copyId)).not.toBeNull();
+        expect(lists() - before).toBe(0);
     });
 
     it('cancels naming without a write and retains management controls after refusal', async () => {

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { act } from 'react-test-renderer';
 import { MemoryDocBodyV1Schema } from '@happier-dev/protocol/prompts/library/memoryDocV1';
 import { artifactHtmlBundleFromBodyV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
+import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { ArtifactAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { buildWidgetDefinitionArtifactHeaderV1 } from '@happier-dev/protocol/widgets/widgetDefinitionArtifactV1';
 import {
@@ -205,6 +206,69 @@ describe('focused-Home artifact wake deduplication across direct artifact hooks'
             });
         } finally {
             await hook.unmount();
+        }
+    });
+
+    it('defers a covered widget roster read and shows the updated grant on reveal', async () => {
+        const serverId = await setupHome('Widget Home', 'https://widget-grant-cover.example');
+        const definition = WidgetDefinitionV1Schema.parse({
+            v: 1, id: 'widget-grant-cover', name: 'Shared widget',
+            sizeDeclaration: { sizes: ['medium'], defaultSize: 'medium' },
+            inputs: { fields: [] }, inputSchema: { type: 'object', additionalProperties: false },
+            provenance: { source: { kind: 'authored' } },
+            body: { kind: 'html', source: artifactHtmlBundleFromBodyV1('<main>Shared widget</main>'),
+                requestedCapabilities: { network: 'open', hostMethods: ['context'], actions: [] } },
+        });
+        const artifactId = definition.id;
+        const reference: WidgetDefinitionRefV1 = { kind: 'artifact', artifactId };
+        const header = buildWidgetDefinitionArtifactHeaderV1(definition);
+        storePlainArtifact(serverId, artifactId, definition.name, header, definition);
+        storage.getState().updateArtifact({
+            id: artifactId, title: definition.name, header: { ...header, title: definition.name }, rawHeader: header,
+            body: JSON.stringify(definition), isDecrypted: true, ownerAccountId: ACCOUNT_ID, access: 'owner',
+            publicAudience: 'none', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1,
+            createdAt: 1, updatedAt: 2,
+        });
+
+        const grantsPath = `/v1/artifacts/${artifactId}/access/grants`;
+        function answerRoster(accessLevel: 'edit' | 'view') {
+            harness.answer(serverId, `GET ${grantsPath}`, {
+                body: ArtifactAccessGrantsListResponseV1Schema.parse({
+                    artifactId, ownerAccountId: ACCOUNT_ID, access: 'owner', writtenByOthers: false,
+                    grants: [{ principal: { kind: 'team', teamId: 'studio' }, accessLevel,
+                        createdByAccountId: ACCOUNT_ID, createdAt: 1, display: { name: 'Studio' } }],
+                }),
+            });
+        }
+        answerRoster('edit');
+        let othersCanWrite: boolean | undefined;
+        function Widget() {
+            othersCanWrite = useWidgetDefinitionOthersCanWrite(reference, definition);
+            return null;
+        }
+        const scene = (active: boolean) => <PluginSurfaceFocusEligibilityProvider active={active}>
+            <Widget />
+        </PluginSurfaceFocusEligibilityProvider>;
+        const screen = await renderScreen(scene(true));
+        try {
+            await waitForHomeGovernance(() => {
+                expect(othersCanWrite).toBe(true);
+                expect(harness.requestsFor(grantsPath)).toHaveLength(1);
+            });
+            await screen.update(scene(false));
+            await act(async () => {
+                answerRoster('view');
+                publishHomeAccountChange(serverId, [artifactId], { feedPageConsumed: true, changeKinds: ['artifact'] });
+            });
+            await flushHookEffects();
+            expect(harness.requestsFor(grantsPath), 'reads while the widget is covered').toHaveLength(1);
+            await screen.update(scene(true));
+            await waitForHomeGovernance(() => {
+                expect(othersCanWrite).toBe(false);
+                expect(harness.requestsFor(grantsPath)).toHaveLength(2);
+            });
+        } finally {
+            await screen.unmount();
         }
     });
 

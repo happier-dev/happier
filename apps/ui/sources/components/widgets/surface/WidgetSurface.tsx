@@ -206,7 +206,7 @@ function AuthoredHtmlBody(props: WidgetSurfaceProps & Readonly<{
 
 function AuthoredInstanceBody(props: WidgetSurfaceProps): React.ReactElement {
     const opened = useWidgetDefinition(props.scope, props.instance.definition, props.enabled !== false, props.admittedViewer, props.addressed, props.accountLifetime);
-    const definitionOthersCanWrite = useWidgetDefinitionOthersCanWrite(props.instance.definition, opened.definition, opened.artifact, props.accountLifetime);
+    const definitionOthersCanWrite = useWidgetDefinitionOthersCanWrite(props.instance.definition, opened.definition, opened.artifact, props.accountLifetime, props.enabled !== false);
     React.useEffect(() => {
         props.onDefinitionRead?.(opened.state);
     }, [props.onDefinitionRead, opened.state]);

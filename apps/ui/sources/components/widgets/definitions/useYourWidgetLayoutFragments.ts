@@ -1,5 +1,10 @@
 import * as React from 'react';
-import type { WidgetLayoutFragmentSummaryV1 } from '@happier-dev/protocol/widgets';
+import {
+    buildWidgetLayoutFragmentArtifactHeaderV1,
+    readWidgetLayoutFragmentArtifactSummaryV1,
+    type WidgetLayoutFragmentSummaryV1,
+    type WidgetLayoutFragmentV1,
+} from '@happier-dev/protocol/widgets';
 import type { ItemAction } from '@/components/ui/lists/itemActions';
 import { Modal } from '@/modal';
 import { randomUUID } from '@/platform/randomUUID';
@@ -56,6 +61,22 @@ export function useYourWidgetLayoutFragments(account: WidgetCommandTarget | null
         const { signal } = controller;
         const cancellation = lifetime.onRetire(() => controller.abort());
         const current = () => !signal.aborted && lifetime.isCurrent() && mountedAccount.current === scope;
+        const reconcile = (id: string, saved?: WidgetLayoutFragmentV1, proposedName?: string) => {
+            const summary = saved && readWidgetLayoutFragmentArtifactSummaryV1(id, buildWidgetLayoutFragmentArtifactHeaderV1(saved));
+            setInventory(previous => {
+                if (!previous || !areServerAccountScopesEqual(previous, scope)) return previous;
+                const index = previous.fragments.findIndex(entry => entry.artifactId === id);
+                if (summary) {
+                    if (proposedName !== undefined && previous.fragments[index]?.name !== proposedName) return previous;
+                    const fragments = [...previous.fragments];
+                    if (index < 0) fragments.unshift(summary);
+                    else fragments[index] = summary;
+                    return { ...previous, fragments };
+                }
+                if (!saved && index >= 0) return { ...previous, fragments: previous.fragments.filter(entry => entry.artifactId !== id) };
+                return previous;
+            });
+        };
         const notify = (outcome: Readonly<{ kind: 'approvalPending' }> | Readonly<{ kind: 'refused'; errorCode: string }>) => {
             if (!current()) return;
             if (outcome.kind === 'approvalPending') {
@@ -74,7 +95,7 @@ export function useYourWidgetLayoutFragments(account: WidgetCommandTarget | null
                 // The canonical Action's Account approval policy owns destructive confirmation.
                 const deleted = await runWidgetDefinitionCommand('widgets.fragment.delete', { account: scope, artifactId }, scope, signal);
                 if (!current()) return;
-                if (deleted.kind === 'applied') refresh();
+                if (deleted.kind === 'applied') reconcile(deleted.result.artifactId);
                 else notify(deleted);
                 return;
             }
@@ -90,9 +111,7 @@ export function useYourWidgetLayoutFragments(account: WidgetCommandTarget | null
                 // An accepted approval owns its prepared copy. A later Duplicate is another intent,
                 // including after that request is rejected; only uncertain failures stay here.
                 if (copied.kind !== 'refused' && duplicateAttempts.get(artifactId) === attempt) duplicateAttempts.delete(artifactId);
-                if (copied.kind === 'applied') {
-                    refresh();
-                }
+                if (copied.kind === 'applied') reconcile(copied.result.fragment.id, copied.result.fragment);
                 else notify(copied);
                 return;
             }
@@ -109,7 +128,7 @@ export function useYourWidgetLayoutFragments(account: WidgetCommandTarget | null
             const renamed = await runWidgetDefinitionCommand('widgets.fragment.update',
                 { account: scope, artifactId, patch: { name: nextName } }, scope, signal);
             if (!current()) return;
-            if (renamed.kind === 'applied') refresh();
+            if (renamed.kind === 'applied') reconcile(artifactId, renamed.result.fragment, nextName);
             else if (renamed.kind === 'refused') {
                 // Roll back only this proposal; a newer rename or another Account must remain intact.
                 setInventory(previous => previous && areServerAccountScopesEqual(previous, scope)
