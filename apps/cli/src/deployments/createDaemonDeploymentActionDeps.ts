@@ -465,6 +465,9 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         if (!detail.ok) return refuse(detail.error);
         return detail;
     };
+    const narrowNativeReceipt = (receipt: DeploymentReceiptDetailV1) => ({
+        ...receipt, content: DeploymentOwnServerContentV1Schema.parse(receipt.content),
+    });
     const targetHostReaders = {
         async readRetentionHeaders(request: Parameters<NonNullable<OwnServerDeploymentTargetHostInput['readRetentionHeaders']>>[0]) {
             const [environment, loaded] = await Promise.all([
@@ -542,8 +545,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 } });
         },
         async readReceipt(request: Parameters<OwnServerDeploymentTargetHostInput['readReceipt']>[0]): ReturnType<OwnServerDeploymentTargetHostInput['readReceipt']> {
-            const receipt = await targetHostReaders.readAnyReceipt(request);
-            return { ...receipt, content: DeploymentOwnServerContentV1Schema.parse(receipt.content) };
+            return narrowNativeReceipt(await targetHostReaders.readAnyReceipt(request));
         },
     };
     const sendChild = async (job: DeploymentChildRpcV1, context: ActionExecutorContext, effectSignal = context.signal): Promise<unknown> => {
@@ -1332,6 +1334,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
     }
     const dispatchReceipt: NonNullable<Parameters<typeof createCliDeploymentActionDeps>[0]['dispatchReceipt']> = async request => {
         let providerTeardownReceipt: DeploymentReceiptDetailV1 | undefined;
+        let admittedTeardownReceipt: DeploymentReceiptDetailV1 | undefined;
         if (request.actionId === 'deployments.teardown') {
             let receipt = await targetHostReaders.readAnyReceipt({ environmentId: request.input.environmentId,
                 deploymentId: request.receipt.deploymentId, context: request.context });
@@ -1364,6 +1367,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             }
             if (DeploymentDataTeardownContentV1Schema.safeParse(receipt.content).success) return dataTeardown.execute(request, receipt);
             if (DeploymentProviderTeardownContentV1Schema.safeParse(receipt.content).success) providerTeardownReceipt = receipt;
+            admittedTeardownReceipt = receipt;
         }
         const environment = await readEnvironmentMetadata({ environmentId: request.input.environmentId, context: request.context });
         const link = environment.targetLinks.find(item => item.id === request.input.targetLinkId);
@@ -1413,7 +1417,9 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         }
         const openedEnvironment = await targetHostReaders.readEnvironment({ environmentId: request.input.environmentId,
             targetLinkId: request.input.targetLinkId, context: request.context }, environment);
-        return host.teardownBoundary ? injectedTeardown(request, openedEnvironment) : ownServerTeardown.execute(request, openedEnvironment);
+        const nativeReceipt = admittedTeardownReceipt ? narrowNativeReceipt(admittedTeardownReceipt) : undefined;
+        return host.teardownBoundary ? injectedTeardown(request, openedEnvironment, nativeReceipt)
+            : ownServerTeardown.execute(request, openedEnvironment, nativeReceipt);
     };
     const platformVariables = createPlatformVariablesForHost({ withTargetRole: contributedTarget.withTargetRole,
         readEnvironment: targetHostReaders.readEnvironment });

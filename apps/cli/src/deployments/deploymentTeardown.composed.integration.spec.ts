@@ -1184,11 +1184,14 @@ describe('deployment teardown through the canonical Action front door', () => {
             const completed = new Set<string>();
             const executions = new Map<string, number>();
             let lost = false;
+            let firstObservationReceiptReads: number | undefined;
+            const receiptReads = new Map<string, number>();
             // The remote target/route/filesystem/grant transports are the genuine
             // boundary. Receipt admission, Artifact custody, step sequencing and
             // installation-signed transitions remain the production composition.
             const boundary: DeploymentTeardownBoundary = {
                 async observe(request) {
+                    firstObservationReceiptReads ??= receiptReads.get(request.deploymentId) ?? 0;
                     return completed.has(request.step) ? { kind: 'proved', resources: request.resources.map(resource => ({
                         resourceId: resource.id, disposition: resource.disposition === 'retain' ? 'retained' : 'absent',
                     })) } : { kind: 'needed' };
@@ -1206,8 +1209,21 @@ describe('deployment teardown through the canonical Action front door', () => {
                 { id: 'shared-volume', machineId: home.machineId, kind: 'data', ownership: 'shared', disposition: 'retain' },
                 { id: 'owned-release', machineId: home.machineId, kind: 'release', ownership: 'owned', disposition: 'remove' },
             ]);
-            expect(await invoke('deployments.teardown', input)).toMatchObject({ ok: false, errorCode: 'outcome_unknown',
-                error: `${lostStep}: outcome_unknown` });
+            const requestBeforeSpy = axios.request;
+            const receiptObserver = vi.spyOn(axios, 'request').mockImplementation(async request => {
+                const path = new URL(request.url!, home.baseUrl).pathname;
+                const prefix = `/v1/deployments/receipts/`;
+                if (request.method === 'GET' && path.startsWith(prefix)) {
+                    const deploymentId = decodeURIComponent(path.slice(prefix.length));
+                    receiptReads.set(deploymentId, (receiptReads.get(deploymentId) ?? 0) + 1);
+                }
+                return requestBeforeSpy(request);
+            });
+            try {
+                expect(await invoke('deployments.teardown', input)).toMatchObject({ ok: false, errorCode: 'outcome_unknown',
+                    error: `${lostStep}: outcome_unknown` });
+                expect(firstObservationReceiptReads).toBe(1);
+            } finally { receiptObserver.mockRestore(); }
             await reload();
             expect(await invoke('deployments.teardown', input)).toMatchObject({ ok: false, errorCode: 'deployment_conflict' });
             const retry = await freshInput();

@@ -85,7 +85,8 @@ export function createDeploymentTeardownExecutor(host: Pick<OwnServerDeploymentT
     'serverId' | 'machineId' | 'readEnvironment' | 'readReceipt' | 'writeTransition'> & Readonly<{
         boundary?: DeploymentTeardownBoundary;
     }>) {
-    return async (request: DeploymentReceiptDispatchV1, openedEnvironment?: DeploymentEnvironmentDetailV1): Promise<Result> => {
+    return async (request: DeploymentReceiptDispatchV1, openedEnvironment?: DeploymentEnvironmentDetailV1,
+        admittedReceipt?: DeploymentReceiptDetailV1): Promise<Result> => {
         if (request.actionId !== 'deployments.teardown') return failure('unsupported_action');
         // The installed target must advertise actual owned-removal producers.
         // A missing producer cannot mark a receipt running or remove anything.
@@ -94,7 +95,7 @@ export function createDeploymentTeardownExecutor(host: Pick<OwnServerDeploymentT
         const read = () => host.readReceipt({ environmentId: request.input.environmentId,
             deploymentId: request.receipt.deploymentId, context: request.context });
         const [receiptResult, environmentResult] = await Promise.allSettled([
-            read(),
+            admittedReceipt ?? read(),
             openedEnvironment !== undefined
                 ? Promise.resolve(openedEnvironment)
                 : host.readEnvironment({ environmentId: request.input.environmentId,
@@ -124,10 +125,12 @@ export function createDeploymentTeardownExecutor(host: Pick<OwnServerDeploymentT
             deploymentRevision: receipt.deployment.revision, state: receipt.deployment.state,
             ...projectNativeCleanupWarnings(intent.proofs) });
         if (receipt.deployment.state === 'succeeded' || receipt.deployment.state === 'cancelled') return result();
-        const resumed = await resumeDeploymentTeardownReceiptForHost({ request, receipt, writeTransition: host.writeTransition });
-        if (resumed) {
-            if (!resumed.ok || 'kind' in resumed) return resumed;
-            receipt = { ...receipt, deployment: { ...receipt.deployment, state: resumed.state, revision: resumed.deploymentRevision } };
+        if (!admittedReceipt) {
+            const resumed = await resumeDeploymentTeardownReceiptForHost({ request, receipt, writeTransition: host.writeTransition });
+            if (resumed) {
+                if (!resumed.ok || 'kind' in resumed) return resumed;
+                receipt = { ...receipt, deployment: { ...receipt.deployment, state: resumed.state, revision: resumed.deploymentRevision } };
+            }
         }
         let observedProofs: DeploymentTeardownStepProofV1[] = [];
         const intentBasis = { ...intent, proofs: [] };
