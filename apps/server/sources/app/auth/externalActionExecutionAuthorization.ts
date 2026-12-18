@@ -7875,7 +7875,7 @@ export async function verifyExternalActionMachineRpcExecution(
         && firstInput.data.localId === buildSessionSpawnInitialInputLocalIdV1({ sessionCreationTag: spawnCreationTag })
         ? { sessionId: firstInput.data.sessionId, creationTag: spawnCreationTag } : null;
     const messageChildPurpose = prepareInputPurpose || spawnInputPurpose;
-    if (pendingEvent && binding.actionId !== 'session.message.send' && !transitionPurpose && !refineInputPurpose && !messageChildPurpose) return null;
+    if (pendingEvent && binding.actionId !== 'session.message.send' && !transitionPurpose && !refineInputPurpose && !messageChildPurpose) return refuse('effect_family');
     const projectPrepareReviewPurpose = isProjectPrepareReviewEffect(binding.actionId, execution.effectActionId)
         && binding.target.kind === 'machine' && binding.target.machineId === binding.machineId
         && execution.target.kind === 'machine' && execution.target.machineId === binding.machineId

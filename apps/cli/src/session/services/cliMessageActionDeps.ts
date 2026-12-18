@@ -742,6 +742,12 @@ export function createCliMessageActionDeps(
           ? { ...options, localActionContext: context }
           : options)
         : undefined;
+      // A person's approval of a plugin Action grants no Session input. When the
+      // root's requester is the installed Account, its input is ordinary Session
+      // input; another requester keeps the root and Home refuses it, typed.
+      const callerRoot = context?.externalActionExecutionAuthorization;
+      const inputRoot = pluginCaller && callerRoot && callerRoot.binding.actionId !== 'session.message.send'
+        && callerRoot.binding.accountId === callerRoot.binding.custodianAccountId ? undefined : callerRoot;
       if (protectedInputAdmission) {
         const [{ sendSessionMessage }, { resolveSessionMessageAdmissionTimeoutMs }] = await Promise.all([import("@/session/services/sendSessionMessage"), import("@/session/transport/shared/sessionTimeouts")]);
         const protectedResult = await sendSessionMessage({
@@ -752,7 +758,7 @@ export function createCliMessageActionDeps(
           ...(source?.recovery ? { recovery: source.recovery } : {}),
           ...(source?.recovery?.kind === 'emptyReply' ? { resumeInactiveSession: false } : {}),
           executionAuthority: context?.presentUserSessionSend ? 'present_user' : context?.authority,
-          ...(context?.externalActionExecutionAuthorization ? { callerInputAuthorization: context.externalActionExecutionAuthorization } : {}),
+          ...(inputRoot ? { callerInputAuthorization: inputRoot } : {}),
           credentials: params.credentials,
           idOrPrefix: sessionId,
           serverId: context?.serverId ?? params.serverId ?? configuration.activeServerId,
