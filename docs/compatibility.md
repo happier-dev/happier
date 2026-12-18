@@ -1543,6 +1543,15 @@ accept optional `presentation` copy. Definitions without it still parse. Update
 development Protocol, plugin SDK and UI readers together because earlier strict
 readers reject the field. The copy has no effect on input values or admission.
 
+## Workflow invocation Values reads (unreleased 0.3)
+
+The invocation-list Action accepts optional `invocationIds` to open several
+exact history records in one request. The storage route applies its existing
+Run access, private progress opening, and continuation rules. Requests that
+omit the option keep their earlier behavior. Update strict 0.3 Protocol and
+Action readers together before using the option. Stored records and the V1
+wire epoch keep their existing shapes.
+
 ## Workflow authoring discovery (unreleased 0.3)
 
 The existing Action discovery read accepts optional `purpose: 'workflow_step' |

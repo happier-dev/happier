@@ -67,7 +67,7 @@ afterEach(async () => {
 });
 
 describe('WorkflowStepIoInputPane hydrated Run values (D-C1)', () => {
-  it('lazily hydrates unpinned upstream producer outputs, captured inputs, and loop items for the selected occurrence', async () => {
+  it('opens the selected and previous producer bodies in one Values request', async () => {
     const scope = { serverId, accountId: 'input-values-account' };
 
     const definition = createWorkflowDefinitionFixture({
@@ -203,11 +203,27 @@ describe('WorkflowStepIoInputPane hydrated Run values (D-C1)', () => {
       recipients: [],
     });
 
+    type InvocationSelection = Readonly<{
+      operation?: string;
+      invocationId?: string;
+      invocationIds?: readonly string[];
+      progressEnvelopes?: boolean;
+    }>;
+    const selectedIds = (input: InvocationSelection) =>
+      input.invocationIds ?? (input.invocationId === undefined ? [] : [input.invocationId]);
     const openedBodyIds: string[] = [];
+    const progressRequests = () => home.requestsFor(route).filter(({ input: raw }) => {
+      const input = raw as InvocationSelection;
+      return input.operation === 'invocations.list' && input.progressEnvelopes === true;
+    });
+    const bodies = items.flatMap(item => [
+      { index: item.producerIndex, envelope: item.producerEnvelope },
+      { index: item.consumerIndex, envelope: item.consumerEnvelope },
+    ]);
     home.answer(serverId, route, {
       select: (raw) => {
-        const input = raw as { invocationId?: string; progressEnvelopes?: boolean };
-        if (!input.invocationId) {
+        const ids = selectedIds(raw as InvocationSelection);
+        if (ids.length === 0) {
           return {
             body: {
               invocations: [root, loop, ...items.flatMap((entry, item) => item === 2
@@ -217,31 +233,17 @@ describe('WorkflowStepIoInputPane hydrated Run values (D-C1)', () => {
             },
           };
         }
-        const producerMatch = items.find((entry) => entry.producerIndex.id === input.invocationId);
-        if (producerMatch) {
-          openedBodyIds.push(producerMatch.producerIndex.id);
-          return {
-            body: {
-              invocations: [producerMatch.producerIndex],
-              parentRevision: 2,
-              keyCensus,
-              progressEnvelopesByInvocationId: { [producerMatch.producerIndex.id]: producerMatch.producerEnvelope },
-            },
-          };
-        }
-        const consumerMatch = items.find((entry) => entry.consumerIndex.id === input.invocationId);
-        if (consumerMatch) {
-          openedBodyIds.push(consumerMatch.consumerIndex.id);
-          return {
-            body: {
-              invocations: [consumerMatch.consumerIndex],
-              parentRevision: 2,
-              keyCensus,
-              progressEnvelopesByInvocationId: { [consumerMatch.consumerIndex.id]: consumerMatch.consumerEnvelope },
-            },
-          };
-        }
-        throw new Error(`Unexpected invocation read: ${input.invocationId}`);
+        const selected = bodies.filter(body => ids.includes(body.index.id));
+        if (selected.length !== ids.length) throw new Error(`Unexpected invocation selection: ${ids.join(', ')}`);
+        openedBodyIds.push(...selected.map(body => body.index.id));
+        return {
+          body: {
+            invocations: selected.map(body => body.index),
+            parentRevision: 2,
+            keyCensus,
+            progressEnvelopesByInvocationId: Object.fromEntries(selected.map(body => [body.index.id, body.envelope])),
+          },
+        };
       },
     });
 
@@ -305,7 +307,7 @@ describe('WorkflowStepIoInputPane hydrated Run values (D-C1)', () => {
       await screen.pressByTestIdAsync('editor-step-io-tabs:input');
       await flushHookEffects({ cycles: 2, frames: 1 });
       // Schema mode must not eagerly open producer bodies.
-      expect(openedBodyIds.filter((id) => id.startsWith('producer-'))).toEqual([]);
+      expect(progressRequests()).toEqual([]);
 
       // Switch to Values mode: must hydrate unpinned producer-1, captured input, and loop item 1.
       await screen.pressByTestIdAsync('editor-step-io-input-mode:values');
@@ -319,6 +321,20 @@ describe('WorkflowStepIoInputPane hydrated Run values (D-C1)', () => {
       // The Values pane also displays the exact previous iteration's result.
       expect(openedBodyIds).toContain('producer-0');
       expect(openedBodyIds).not.toContain('producer-2');
+      const requests = progressRequests();
+      expect(requests).toHaveLength(1);
+      expect(requests[0]).toMatchObject({
+        serverId,
+        method: 'POST',
+        token: expect.any(String),
+        input: { runId },
+      });
+      // The consumer's previous loop iteration is also a readable producer.
+      expect([...selectedIds(requests[0]!.input as InvocationSelection)].sort()).toEqual([
+        items[0]!.consumerIndex.id,
+        items[0]!.producerIndex.id,
+        items[1]!.producerIndex.id,
+      ].sort());
 
       // The exact recorded Output uses the contract opened with the invocation.
       await screen.pressByTestIdAsync('editor-step-io-tabs:output');

@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { createDemoStory } from '@happier-dev/protocol/demo/story';
 import { ActionExecuteResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { WorkflowActivityListResultV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunStartResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { WorkflowActivityListResultV1Schema, WorkflowInvocationListResultV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunStartResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { createDemoBackend } from './demoBackend';
 import { registerDemoWorkflow } from './demoWorkflowRuntime';
 import { createTurnPlayer } from './turnPlayer';
@@ -36,4 +36,19 @@ it('runs the saved demo Workflow through the editor’s inline Run now request',
             metadataByRunId: { [runId]: { kind: 'available', value: { title: story.workflow.title } } },
         },
     });
+});
+
+it('opens only the exact requested Demo Workflow invocations', async () => {
+    const story = createDemoStory(0);
+    const backend = createDemoBackend('https://demo.invalid');
+    const clock = { now: () => 0, setTimeout, clearTimeout };
+    registerDemoWorkflow(backend, story, clock, createTurnPlayer(clock, true));
+    const { run, invocations } = story.workflow.runSteps.at(-1)!;
+    const leaf = invocations.invocations.find(index => index.parentRecordId !== null)!;
+    const result = ActionExecuteResultSchema.parse(await backend.dispatchAction('workflow.run.invocations.list',
+        { runId: run.id, invocationIds: [leaf.id, 'missing-invocation'], includeContent: true }, undefined, undefined));
+    if (!result.ok) throw new Error(result.errorCode ?? result.error);
+    const page = WorkflowInvocationListResultV1Schema.parse(result.result);
+    expect(page.invocations.map(index => index.id)).toEqual([leaf.id]);
+    expect(page.invocationDetails?.map(item => item.index.id)).toEqual([leaf.id]);
 });

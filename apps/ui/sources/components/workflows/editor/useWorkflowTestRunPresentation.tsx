@@ -374,10 +374,9 @@ export function useWorkflowInputProducerOutputs(input: Readonly<{
         if (!enabled || runId === null || !lifetime || !visible || !activelyViewed || toOpenRef.current.length === 0) return;
         const controller = new AbortController();
         const retirement = lifetime.onRetire(() => controller.abort());
-        for (const item of toOpenRef.current) {
-            void readWorkflowRunInvocationProgress({ runId, invocationId: item.id, accountLifetime: lifetime, signal: controller.signal })
-                .catch(error => { if (!controller.signal.aborted && lifetime.isCurrent()) onReadFailure?.(error); });
-        }
+        const invocationIds = toOpenRef.current.map(item => item.id);
+        void readWorkflowRunInvocationProgress({ runId, invocationIds, accountLifetime: lifetime, signal: controller.signal })
+            .catch(error => { if (!controller.signal.aborted && lifetime.isCurrent()) onReadFailure?.(error); });
         return () => { controller.abort(); retirement.dispose(); };
     }, [enabled, lifetime, onReadFailure, openSignature, readAttempt, runId, visible]);
 

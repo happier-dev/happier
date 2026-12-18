@@ -440,6 +440,7 @@ export type WorkflowsActionInputById = {
         parentRecordId?: null | string | undefined;
         parentRecordIds?: string[] | undefined;
         invocationId?: string | undefined;
+        invocationIds?: string[] | undefined;
         knownContentRevisions?: Record<string, string> | undefined;
         memberOrdinal?: string | undefined;
         lifecycles?: ('admitting' | 'cancel_requested' | 'cancelled' | 'completed' | 'failed' | 'needs_attention' | 'outcome_uncertain' | 'pending' | 'running' | 'skipped' | 'superseded' | 'waiting_for_approval' | 'waiting_for_capacity' | 'waiting_for_review')[] | undefined;

@@ -174,6 +174,104 @@ describe('workflow Run detail Actions through Account HTTP and native RPC', () =
         await expect(actions.listInvocations({ runId: 'run-1' })).rejects.toThrow();
     });
 
+    it.each([
+        { code: 'content_unavailable', failurePage: 'first page' },
+        { code: 'content_unavailable', failurePage: 'continuation' },
+        { code: 'invalid_input', failurePage: 'first page' },
+        { code: 'invalid_input', failurePage: 'continuation' },
+    ] as const)('retains readable exact progress when $code occurs on the $failurePage', async ({ code, failurePage }) => {
+        const { readWorkflowRunInvocationProgress } = await import('./workflowInvocationReads');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { workflowRunStoreKey } = await import('@/sync/store/domains/workflowRuns');
+        const accountLifetime = captureActiveServerAccountScopeLifetime();
+        if (!accountLifetime) throw new Error('Expected the active test Account');
+        const runId = 'progress-run';
+        const { accountId } = accountLifetime.scope;
+        const invocationIds = ['first-readable', 'unreadable', 'last-readable'];
+        const keyCensus = WorkflowRunRecipientCensusResponseV1Schema.parse({
+            runId, ownerAccountId: accountId, access: 'owner', encryptionMode: 'plain',
+            dataEncryptionKey: null, callerDataEncryptionKey: null, visibleTeamId: null, recipients: [],
+            ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null },
+        });
+        const rows = invocationIds.map((id, ordinal) => {
+            const index = createWorkflowInvocationIndexFixture({
+                id, runId, sequence: String(ordinal), memberOrdinal: String(ordinal), lifecycle: 'completed',
+            });
+            const envelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+                mode: 'plain',
+                binding: {
+                    v: 1, purpose: 'invocation_progress', accountId, runId, recordId: id,
+                    sequence: index.sequence, parentRecordId: index.parentRecordId,
+                    memberOrdinal: index.memberOrdinal, attempt: index.attempt,
+                },
+                progress: WorkflowProgressEnvelopeV1Schema.parse({
+                    kind: 'happier.workflow-progress.v1', blockKind: 'step', attempt: index.attempt,
+                    logicalInvocationRecordId: id, invocationPath: { blockId: id, scope: [] }, result: id,
+                }),
+            }));
+            return { index, envelope };
+        });
+        const unreadableMember = { status: 422, body: { error: code } };
+        const page = (row: typeof rows[number], nextCursor?: string) => ({
+            body: {
+                invocations: [row.index], parentRevision: 1, keyCensus,
+                progressEnvelopesByInvocationId: { [row.index.id]: row.envelope },
+                ...(nextCursor === undefined ? {} : { nextCursor }),
+            },
+        });
+        home.answer(serverId, route, { select: raw => {
+            const input = raw as { invocationId?: string; invocationIds?: string[]; cursor?: string };
+            if (input.invocationIds) {
+                if (failurePage === 'continuation' && input.cursor === undefined) return page(rows[0]!, 'progress-page-2');
+                return unreadableMember;
+            }
+            if (input.invocationId === 'unreadable') return unreadableMember;
+            const row = rows.find(row => row.index.id === input.invocationId);
+            if (!row) throw new Error('Expected an exact invocation selection');
+            return page(row);
+        } });
+
+        await expect(readWorkflowRunInvocationProgress({
+            runId, invocationIds, accountLifetime, signal: new AbortController().signal,
+        })).rejects.toMatchObject({ code, failureCause: { httpStatus: 422 } });
+        const facts = storage.getState().workflowRunInvocationsByRunId[workflowRunStoreKey(runId, accountLifetime.scope)]?.factsById;
+        expect(facts?.['first-readable']?.opened?.progress.result).toBe('first-readable');
+        expect(facts?.['last-readable']?.opened?.progress.result).toBe('last-readable');
+        expect(facts?.unreadable?.opened).toBeUndefined();
+
+        const requests = home.requestsFor(route);
+        expect(requests).toHaveLength(4);
+        for (const request of requests) {
+            expect(request).toMatchObject({ method: 'POST', serverId, token: expect.any(String),
+                input: { operation: 'invocations.list', runId, progressEnvelopes: true } });
+        }
+        expect(requests[0]!.input).toMatchObject({ invocationIds });
+        if (failurePage === 'continuation') {
+            expect(requests[1]!.input).toMatchObject({ invocationIds, cursor: 'progress-page-2' });
+        }
+        const individualIds = requests.flatMap(({ input }) => {
+            const { invocationId } = input as { invocationId?: string };
+            return invocationId === undefined ? [] : [invocationId];
+        });
+        expect(individualIds.sort()).toEqual(failurePage === 'continuation'
+            ? ['last-readable', 'unreadable'] : ['first-readable', 'last-readable', 'unreadable']);
+    });
+
+    it('does not split an exact progress request when the Run refuses access', async () => {
+        const { readWorkflowRunInvocationProgress } = await import('./workflowInvocationReads');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const accountLifetime = captureActiveServerAccountScopeLifetime();
+        if (!accountLifetime) throw new Error('Expected the active test Account');
+        home.answer(serverId, route, { status: 403, body: { error: 'run_access_denied' } });
+        const invocationIds = ['first', 'second'];
+        await expect(readWorkflowRunInvocationProgress({
+            runId: 'refused-run', invocationIds, accountLifetime, signal: new AbortController().signal,
+        })).rejects.toMatchObject({ code: 'run_access_denied' });
+        expect(home.requestsFor(route)).toEqual([
+            expect.objectContaining({ input: expect.objectContaining({ invocationIds }) }),
+        ]);
+    });
+
     it('W3-08: parses workflow.run.invocations.list output once (3x -> 1x) across protocol + UI while preserving injected-executor validation', async () => {
         const index = createWorkflowInvocationIndexFixture({ runId: 'run-1', id: 'inv-1', lifecycle: 'completed', contentRevision: '1' });
         const progress = WorkflowProgressEnvelopeV1Schema.parse({

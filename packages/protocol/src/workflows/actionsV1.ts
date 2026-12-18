@@ -743,6 +743,8 @@ export const WorkflowInvocationListRequestV1Schema = lazyZodSchema(() => z.stric
   parentRecordIds: z.optional(z.array(WorkflowInvocationRecordIdSchema).check(z.minLength(1))),
   /** Exact history record, including a superseded logical attempt. */
   invocationId: z.optional(WorkflowInvocationRecordIdSchema),
+  /** Exact history records, including superseded attempts. */
+  invocationIds: z.optional(z.array(WorkflowInvocationRecordIdSchema).check(z.minLength(1))),
   /** Run history omits records whose content revision the caller already holds. */
   knownContentRevisions: z.optional(z.record(WorkflowInvocationRecordIdSchema, WorkflowDecimalV1Schema)),
   /** Newest attempt of one direct-member slot. */
@@ -753,21 +755,24 @@ export const WorkflowInvocationListRequestV1Schema = lazyZodSchema(() => z.stric
   /** Open private progress beside the selected indices, without recovery-detail reads. */
   includeContent: z.optional(z.boolean()),
 }).check(z.superRefine((value, context) => {
+  const exactSelection = value.invocationId !== undefined || value.invocationIds !== undefined;
   if (value.knownProgressRevisions !== undefined && value.includeContent !== true) {
     context.addIssue({ code: "custom", path: ['knownProgressRevisions'], message: 'Known progress revisions require a content page' });
   }
   if (value.knownContentRevisions !== undefined && (value.parentRecordId !== undefined || value.parentRecordIds !== undefined
-    || value.invocationId !== undefined || value.memberOrdinal !== undefined || value.lifecycles !== undefined)) {
+    || exactSelection || value.memberOrdinal !== undefined || value.lifecycles !== undefined)) {
     context.addIssue({ code: "custom", path: ['knownContentRevisions'], message: 'Known revisions select unfiltered Run history' });
   }
   if (value.memberOrdinal !== undefined && value.parentRecordId === undefined) {
     context.addIssue({ code: "custom", path: ['memberOrdinal'], message: 'A member slot requires its parent' });
   }
-  if (value.parentRecordIds !== undefined && (value.parentRecordId !== undefined || value.invocationId !== undefined || value.memberOrdinal !== undefined)) {
+  if (value.parentRecordIds !== undefined && (value.parentRecordId !== undefined || value.memberOrdinal !== undefined)) {
     context.addIssue({ code: "custom", path: ['parentRecordIds'], message: 'Batched child history cannot select another window' });
   }
-  if (value.invocationId !== undefined && (value.parentRecordId !== undefined || value.memberOrdinal !== undefined || value.lifecycles !== undefined)) {
-    context.addIssue({ code: "custom", path: ['invocationId'], message: 'An exact record cannot select a member window or lifecycle' });
+  if (exactSelection && ((value.invocationId !== undefined && value.invocationIds !== undefined)
+    || value.parentRecordId !== undefined || value.parentRecordIds !== undefined || value.memberOrdinal !== undefined || value.lifecycles !== undefined)) {
+    context.addIssue({ code: "custom", path: [value.invocationIds === undefined ? 'invocationId' : 'invocationIds'],
+      message: 'An exact selection requires one invocation selector' });
   }
 })));
 export const WorkflowInvocationListResultV1Schema: z.ZodMiniObject<{

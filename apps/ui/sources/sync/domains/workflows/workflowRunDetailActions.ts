@@ -76,6 +76,7 @@ export function createWorkflowRunDetailActions(dependencies: Readonly<{
             cursor?: string;
             limit?: number;
             invocationId?: string;
+            invocationIds?: readonly string[];
             knownContentRevisions?: Readonly<Record<string, string>>;
             knownProgressRevisions?: Readonly<Record<string, string>>;
             parentRecordId?: string;
@@ -90,6 +91,7 @@ export function createWorkflowRunDetailActions(dependencies: Readonly<{
                     ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
                     ...(input.limit === undefined ? {} : { limit: input.limit }),
                     ...(input.invocationId === undefined ? {} : { invocationId: input.invocationId }),
+                    ...(input.invocationIds === undefined ? {} : { invocationIds: [...input.invocationIds] }),
                     ...(input.knownContentRevisions === undefined ? {} : { knownContentRevisions: input.knownContentRevisions }),
                     ...(input.knownProgressRevisions === undefined ? {} : { knownProgressRevisions: input.knownProgressRevisions }),
                     ...(input.parentRecordId === undefined ? {} : { parentRecordId: input.parentRecordId }),

@@ -136,6 +136,7 @@ export function registerDemoWorkflow(backend: DemoBackend, demo: DemoStory, cloc
         const { invocations, parentRevision } = record.step.invocations;
         const candidates = invocations.filter(index =>
             (!args.invocationId || args.invocationId === index.id)
+            && (!args.invocationIds || args.invocationIds.includes(index.id))
             && (args.parentRecordId === undefined || args.parentRecordId === index.parentRecordId)
             && (!args.parentRecordIds || index.parentRecordId !== null && args.parentRecordIds.includes(index.parentRecordId))
             && (!args.memberOrdinal || args.memberOrdinal === index.memberOrdinal)

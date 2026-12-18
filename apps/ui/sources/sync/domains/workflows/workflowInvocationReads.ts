@@ -3,6 +3,7 @@ import type { WorkflowInvocationListResultV1 } from '@happier-dev/protocol/workf
 import { storage } from '@/sync/domains/state/storageStore';
 import { workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
 
+import { WorkflowActionError } from './workflowActionError';
 import { createWorkflowRunDetailActions } from './workflowRunDetailActions';
 
 /** Retained facts own the revision frontier; requests keep no second cache. */
@@ -48,23 +49,65 @@ export async function refreshWorkflowRunInvocationHistory(input: Readonly<{
         invocations, invocationDetails, nextCursor: null, parentRevision, mode: 'delta' });
 }
 
-/** Open exactly the demanded historical attempt; recovery remains an explicit detail read. */
+type InvocationProgressSelection = Readonly<{ invocationId: string } | { invocationIds: readonly string[] }>;
+
+function canIsolateInvocationReadFailure(error: unknown): boolean {
+    if (!(error instanceof WorkflowActionError)) return false;
+    if (error.code === 'content_unavailable' || error.code === 'history_not_readable') return true;
+    // The storage route also reports a malformed or misbound sidecar as 422 invalid_input.
+    const cause = error.failureCause;
+    return error.code === 'invalid_input' && cause?.httpStatus === 422
+        && (!('workflowInputReason' in cause) || cause.workflowInputReason === undefined);
+}
+
+/** Open exactly the demanded historical attempts. Recovery remains an explicit detail read. */
 export async function readWorkflowRunInvocationProgress(input: Readonly<{
     runId: string;
-    invocationId: string;
     accountLifetime: ServerAccountScopeLifetime;
     signal: AbortSignal;
-}>): Promise<void> {
-    const { accountLifetime, signal, runId, invocationId } = input;
-    const page = await createWorkflowRunDetailActions({ accountLifetime }).listInvocations({ runId, invocationId, includeContent: true }, signal);
-    if (signal.aborted || !accountLifetime.isCurrent()) return;
-    const openedList = page.invocationDetails ?? [];
-    if (openedList.length > 0) {
-        storage.getState().upsertWorkflowRunInvocations({
-            scope: accountLifetime.scope,
-            runId,
-            invocations: openedList.map(opened => ({ ...opened.index, opened })),
-            parentRevision: page.parentRevision,
-        });
+}> & InvocationProgressSelection): Promise<void> {
+    const { accountLifetime, signal, runId, ...selection } = input;
+    const actions = createWorkflowRunDetailActions({ accountLifetime });
+    const isCurrent = () => !signal.aborted && accountLifetime.isCurrent();
+    const openedList: NonNullable<WorkflowInvocationListResultV1['invocationDetails']> = [];
+    let parentRevision = 0;
+
+    async function readPages(request: InvocationProgressSelection): Promise<void> {
+        let cursor: string | undefined;
+        do {
+            const page = await actions.listInvocations({
+                runId, ...request, includeContent: true, ...(cursor === undefined ? {} : { cursor }),
+            }, signal);
+            if (!isCurrent()) return;
+            openedList.push(...(page.invocationDetails ?? []));
+            parentRevision = Math.max(parentRevision, page.parentRevision);
+            cursor = page.nextCursor;
+        } while (cursor !== undefined);
+    }
+
+    try {
+        await readPages(selection);
+    } catch (error) {
+        if (!isCurrent()) return;
+        if (!('invocationIds' in selection) || selection.invocationIds.length < 2 || !canIsolateInvocationReadFailure(error)) {
+            throw error;
+        }
+        // A page can fail on one unreadable body. Isolate only the records
+        // whose exact progress has not already opened on a completed page.
+        const openedIds = new Set(openedList.map(opened => opened.index.id));
+        const remainingIds = selection.invocationIds.filter(id => !openedIds.has(id));
+        const outcomes = await Promise.allSettled(remainingIds.map(invocationId => readPages({ invocationId })));
+        const refusals = outcomes.filter(outcome => outcome.status === 'rejected');
+        const refusal = refusals.find(outcome => !canIsolateInvocationReadFailure(outcome.reason)) ?? refusals[0];
+        if (refusal) throw refusal.reason;
+    } finally {
+        if (isCurrent() && openedList.length > 0) {
+            storage.getState().upsertWorkflowRunInvocations({
+                scope: accountLifetime.scope,
+                runId,
+                invocations: openedList.map(opened => ({ ...opened.index, opened })),
+                parentRevision,
+            });
+        }
     }
 }
