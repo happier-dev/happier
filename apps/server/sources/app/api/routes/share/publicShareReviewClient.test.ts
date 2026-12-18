@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { deriveBoxPublicKeyFromSeed, openBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
 import { deriveMessageReactionEqualityTokenV1 } from '@happier-dev/protocol/expressions/reactionEqualityV1';
+import { COMPOSER_EXPRESSION_ATTACHMENT_V1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 import { encodePlainArtifactStoredContent, sealPublicShareDataKeyV1 } from '@happier-dev/protocol';
 import { decodeBase64, encodeBase64, openSessionDataKeyBundleV0, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol/sharing/public-viewer';
 import { loadPublicShareViewerContent } from './publicShareViewerClient';
@@ -109,6 +110,37 @@ describe('public share guest review client', () => {
             { id: 'a', replyTo: null, opened: { name: 'Ben', text: 'Looks good', pin: null } },
             { id: 'b', replyTo: 'a', opened: null },
         ] } });
+    });
+
+    it.each([false, true])('shows private pack labels in owner replies with encryption %s', async encrypted => {
+        const review = encrypted ? encryptedReview() : {
+            commentMode: 'open', commentVisibility: 'own_and_replies', sealedDiscussionKey: null, email: { mode: 'hidden' },
+        };
+        const expression = {
+            t: 'expression',
+            attachment: {
+                v: 1, instanceId: 'sticker-reply', attachment: COMPOSER_EXPRESSION_ATTACHMENT_V1, key: 'ship-it',
+                value: { kind: 'pack_asset', packId: 'fb0921df-edc8-4295-a66b-5ee8bbc26eb3', assetId: 'ship-it', version: '2', label: 'ship-it' },
+                presentation: { label: 'ship-it', typeLabel: 'Sticker' },
+            },
+        };
+        const parts = [[expression], [{ t: 'text', text: 'Ready ' }, expression, { t: 'text', text: ' now' }]];
+        const comments = await Promise.all(parts.map(async (body, index) => {
+            const value = { v: 1, parts: body, publicReview: { name: 'Owner' } };
+            const content = encrypted
+                ? { t: 'encrypted', c: encodeBase64(await sealSessionDataKeyBundleV0(value, reviewKey)) }
+                : { t: 'plain', v: value };
+            return { id: `reply-${index}`, replyTo: 'guest-thread', author: 'owner', content, mine: false, createdAt: index + 1 };
+        }));
+        const fetch = vi.fn<BrowserFetch>().mockResolvedValue(json({ ...review, comments, nextBeforeSeq: null }));
+
+        const result = await client(review, fetch, encrypted).list();
+
+        expect(result).toMatchObject({ ok: true, value: { comments: [
+            { id: 'reply-0', opened: { name: 'Owner', text: ':ship-it:', pin: null } },
+            { id: 'reply-1', opened: { name: 'Owner', text: 'Ready :ship-it: now', pin: null } },
+        ] } });
+        expect(fetch).toHaveBeenCalledTimes(1);
     });
 
     it('presents closed failures for a turned-off link, a revoked link and an unreachable Home', async () => {

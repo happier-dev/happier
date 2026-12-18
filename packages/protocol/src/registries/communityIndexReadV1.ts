@@ -65,3 +65,11 @@ export function readRegistryPublishedAssetReferenceV1(reference: Readonly<{ pack
   if (!slug.success || slug.data !== itemId || !version.success || version.data !== reference.version) return null;
   return { sourceId: publication?.sourceId ?? null, itemId: slug.data, version: version.data };
 }
+
+/** The exact published member path is shared by signed-in and anonymous readers. */
+export function readRegistryPublishedAssetMemberAddressV1(reference: Readonly<{ packId: string; version: string; assetId: string }>) {
+  const publication = readRegistryPublishedAssetReferenceV1(reference);
+  if (!publication || reference.assetId === '.' || reference.assetId === '..') return null;
+  const path = `${COMMUNITY_INDEX_HTTP_PATH_V1}/assets/${publication.itemId}/versions/${encodeURIComponent(publication.version)}/${encodeURIComponent(reference.assetId)}`;
+  return { ...publication, path };
+}

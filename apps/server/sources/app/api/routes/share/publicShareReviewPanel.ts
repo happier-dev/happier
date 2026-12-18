@@ -264,6 +264,32 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         });
         return [react, bar];
     }
+    // Keep an opened reply's contents through list-only redraws such as pin selection.
+    const renderedRichBodies = new WeakMap<NonNullable<PublicShareGuestComment['opened']>, HTMLParagraphElement>();
+    function commentBody(opened: PublicShareGuestComment['opened']): HTMLParagraphElement {
+        if (!opened?.parts) return element('p', {}, opened?.text ?? 'This comment can’t be opened with this link.');
+        const existing = renderedRichBodies.get(opened);
+        if (existing) return existing;
+        const body = element('p');
+        renderedRichBodies.set(opened, body);
+        for (const part of opened.parts) {
+            if (typeof part === 'string') {
+                body.append(part);
+                continue;
+            }
+            const fallback = document.createTextNode(part.fallback);
+            body.append(fallback);
+            void part.readImage(signal).then(src => {
+                if (!src || signal.aborted) return;
+                const image = element('img', { 'data-comment-sticker': '', alt: part.label, width: '72', height: '72' });
+                image.addEventListener('error', () => image.replaceWith(fallback), { once: true, signal });
+                fallback.replaceWith(image);
+                image.src = src;
+            });
+        }
+        return body;
+    }
+
     function line(comment: PublicShareGuestComment, root: boolean, now: number): HTMLElement {
         const node = element('div', { 'data-comment': '' });
         const top = element('div', { 'data-comment-head': '' });
@@ -292,7 +318,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
             node.append(area, row);
             return node;
         }
-        node.append(element('p', {}, comment.opened?.text ?? 'This comment can’t be opened with this link.'));
+        node.append(commentBody(comment.opened));
         if (root && comment.opened?.pin) {
             const where = anchors?.describe(comment.opened.pin);
             node.append(element('p', { 'data-comment-where': '' }, where ?? (anchors ? 'On an earlier version' : '')));

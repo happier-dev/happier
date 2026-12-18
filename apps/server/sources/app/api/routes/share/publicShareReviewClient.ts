@@ -5,6 +5,8 @@ import {
     sealPublicShareReviewEmailV1, sealSessionDataKeyBundleV0,
     DiscussionTextMessageContentV1Schema, MessageReactionV1Schema, PublicShareReviewCommentResultV1Schema, PublicShareReviewGuestCommentsV1Schema,
     PublicShareReviewMutationResultV1Schema, PublicShareReviewReactionMutationResponseV1Schema,
+    formatExpressionFallbackV1, readDiscussionMessageExpressionV1, readRegistryPublishedAssetMemberAddressV1,
+    RegistryAssetMediaTypeV1Schema, HAPPIER_COMMUNITY_CATALOG_URL, HAPPIER_COMMUNITY_SOURCE_ID,
     type MessageReactionV1, type PublicShareReviewOpenV1,
 } from '@happier-dev/protocol/sharing/public-viewer';
 
@@ -46,13 +48,19 @@ export type PublicShareGuestReactionChange = Readonly<
     | { operation: 'remove'; equalityToken: string }
 >;
 type GuestReviewCommentWire = ReturnType<typeof PublicShareReviewGuestCommentsV1Schema.parse>['comments'][number];
+type GuestCommentPart = string | Readonly<{
+    fallback: string;
+    label: string;
+    readImage(signal: AbortSignal): Promise<string | null>;
+}>;
+type PublishedStickerReads = Map<string, Promise<string | null>>;
 export type PublicShareGuestComment = Readonly<{
     id: string; replyTo: string | null; mine: boolean; createdAt: number;
     author?: GuestReviewCommentWire['author'];
     /** The guest's reaction identity, which names their reactions elsewhere in the panel. */
     guestActorId?: string;
     /** Null when this device cannot open the comment (wrong key or a damaged body). */
-    opened: Readonly<{ name: string; text: string; pin: PublicShareReviewPin | null }> | null;
+    opened: Readonly<{ name: string; text: string; pin: PublicShareReviewPin | null; parts?: readonly GuestCommentPart[] }> | null;
     reactions: readonly PublicShareGuestCommentReaction[];
 }>;
 export type PublicShareReviewFailure = 'comments_disabled' | 'rate_limited' | 'unavailable' | 'network_error' | 'invalid';
@@ -166,7 +174,22 @@ export function createPublicShareReviewClient(input: Readonly<{
         return [...groups.entries()].map(([k, group]) => ({ key: k, ...group }));
     }
 
-    async function open(row: GuestReviewCommentWire): Promise<PublicShareGuestComment> {
+    async function readPublishedSticker(url: string, signal: AbortSignal): Promise<string | null> {
+        try {
+            const response = await input.fetch(url, {
+                credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer', cache: 'no-store', signal,
+            });
+            if (!response.ok) return null;
+            const mediaType = RegistryAssetMediaTypeV1Schema.safeParse(response.headers.get('content-type')?.split(';', 1)[0]);
+            if (!mediaType.success) return null;
+            const bytes = new Uint8Array(await response.arrayBuffer());
+            return signal.aborted ? null : `data:${mediaType.data};base64,${encodeBase64(bytes)}`;
+        } catch {
+            return null;
+        }
+    }
+
+    async function open(row: GuestReviewCommentWire, stickerReads: PublishedStickerReads = new Map()): Promise<PublicShareGuestComment> {
         let value: unknown = null;
         try {
             if (row.content.t === 'plain') value = row.content.v;
@@ -177,13 +200,37 @@ export function createPublicShareReviewClient(input: Readonly<{
         } catch { value = null; }
         const parsed = DiscussionTextMessageContentV1Schema.safeParse(value);
         const display = parsed.success ? parsed.data.publicReview : undefined;
-        const text = parsed.success ? parsed.data.parts.flatMap(part => part.t === 'text' ? [part.text] : []).join('') : '';
+        const parts = parsed.success ? parsed.data.parts.flatMap((part): GuestCommentPart[] => {
+            if (part.t === 'text') return [part.text];
+            const expression = readDiscussionMessageExpressionV1(part);
+            if (!expression) return [];
+            const fallback = formatExpressionFallbackV1(expression);
+            const address = expression.kind === 'pack_asset' ? readRegistryPublishedAssetMemberAddressV1(expression) : null;
+            // Anonymous visitors can use the share's Home and the built-in public catalog.
+            if (!address || (address.sourceId !== null && address.sourceId !== HAPPIER_COMMUNITY_SOURCE_ID)) return [fallback];
+            const url = new URL(address.path, address.sourceId === null ? input.origin : HAPPIER_COMMUNITY_CATALOG_URL).href;
+            return [{
+                fallback,
+                label: expression.label,
+                readImage(signal) {
+                    const pending = stickerReads.get(url);
+                    if (pending) return pending;
+                    const image = readPublishedSticker(url, signal);
+                    stickerReads.set(url, image);
+                    return image;
+                },
+            }];
+        }) : [];
+        const text = parts.map(part => typeof part === 'string' ? part : part.fallback).join('');
         return {
             id: row.id, replyTo: row.replyTo ?? null, mine: row.mine, createdAt: row.createdAt,
             // Mutation results and older viewers' server responses omit author. Only guests start threads or post as this visitor.
             author: row.author ?? (row.mine || row.replyTo === undefined ? 'guest' : undefined),
             ...(row.guestActorId ? { guestActorId: row.guestActorId } : {}),
-            opened: display && text ? { name: display.name, text, pin: display.pin ?? null } : null,
+            opened: display && text ? {
+                name: display.name, text, pin: display.pin ?? null,
+                ...(parts.some(part => typeof part !== 'string') ? { parts } : {}),
+            } : null,
             reactions: await openReactions(row.id, row.reactions),
         };
     }
@@ -211,7 +258,8 @@ export function createPublicShareReviewClient(input: Readonly<{
             const { comments, nextBeforeSeq, guestActorId: actorId, ...open_ } = parsed.data;
             if (actorId) guestActorId = actorId;
             review = open_;
-            return { ok: true, value: { review, comments: await Promise.all(comments.map(open)), nextBeforeSeq } };
+            const stickerReads: PublishedStickerReads = new Map();
+            return { ok: true, value: { review, comments: await Promise.all(comments.map(row => open(row, stickerReads))), nextBeforeSeq } };
         },
         async post(draft) {
             if (!readable) return { ok: false, failure: 'invalid' };
@@ -233,7 +281,7 @@ export function createPublicShareReviewClient(input: Readonly<{
                 { content: await content(text, comment.opened.name, comment.opened.pin) });
             if (!response.ok) return response;
             if (!PublicShareReviewMutationResultV1Schema.safeParse(response.raw).success) return { ok: false, failure: 'invalid' };
-            return { ok: true, value: { ...comment, opened: { ...comment.opened, text } } };
+            return { ok: true, value: { ...comment, opened: { name: comment.opened.name, pin: comment.opened.pin, text } } };
         },
         async remove(commentId) {
             const response = await request('DELETE', `${base}/${encodeURIComponent(commentId)}`, {});

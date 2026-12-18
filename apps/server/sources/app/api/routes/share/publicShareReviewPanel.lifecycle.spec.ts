@@ -1,8 +1,99 @@
 // @vitest-environment jsdom
 
-import { describe, expect, it, vi } from "vitest";
+import { webcrypto } from "node:crypto";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
+import {
+  COMMUNITY_INDEX_HTTP_PATH_V1, HAPPIER_COMMUNITY_CATALOG_URL, HAPPIER_COMMUNITY_SOURCE_ID,
+} from "@happier-dev/protocol/registries";
+import { encodeBase64, sealSessionDataKeyBundleV0 } from "@happier-dev/protocol/sharing/public-viewer";
+import { sealPublicShareDataKeyV1 } from "@happier-dev/protocol";
+import { COMPOSER_EXPRESSION_ATTACHMENT_V1 } from "@happier-dev/protocol/runtime/input/composerAttachmentV1";
 import { createPublicShareReviewClient, type PublicShareGuestComment, type PublicShareReviewClient } from "./publicShareReviewClient";
 import { mountPublicShareReviewPanel } from "./publicShareReviewPanel";
+
+it.each(["plain", "e2ee"] as const)("renders an owner's exact published sticker and private pack label in %s review", async mode => {
+  const origin = "https://viewer.example.test";
+  const encrypted = mode === "e2ee";
+  if (encrypted) {
+    // jsdom provides randomness but lacks the browser's SubtleCrypto.
+    vi.stubGlobal("crypto", webcrypto);
+    // Keep the test's byte arrays in the same realm as the native encoder and SecretBox.
+    vi.stubGlobal("Uint8Array", new TextEncoder().encode("").constructor);
+    onTestFinished(() => vi.unstubAllGlobals());
+  }
+  const fragmentSecret = "A".repeat(43);
+  const reviewKey = new Uint8Array(32).fill(9);
+  const randomBytes = (length: number) => crypto.getRandomValues(new Uint8Array(length));
+  const review = { commentMode: "view_only" as const, commentVisibility: "everyone" as const,
+    sealedDiscussionKey: encrypted ? sealPublicShareDataKeyV1({ dataKey: reviewKey, secret: fragmentSecret, randomBytes }) : null,
+    email: { mode: "hidden" as const } };
+  const sticker = (packId: string, label: string) => ({
+    t: "expression",
+    attachment: {
+      v: 1, instanceId: label, attachment: COMPOSER_EXPRESSION_ATTACHMENT_V1, key: label,
+      value: { kind: "pack_asset", packId, assetId: label, version: "2", label },
+      presentation: { label, typeLabel: "Sticker" },
+    },
+  });
+  const comment = async (id: string, parts: readonly unknown[], replyTo?: string) => {
+    const value = { v: 1, parts, publicReview: { name: replyTo ? "Owner" : "Guest" } };
+    const content = encrypted
+      ? { t: "encrypted", c: encodeBase64(await sealSessionDataKeyBundleV0(value, reviewKey)) }
+      : { t: "plain", v: value };
+    return { id, ...(replyTo ? { replyTo } : {}), mine: false, createdAt: 1, author: replyTo ? "owner" : "guest", content };
+  };
+  const publicPack = encrypted ? `${HAPPIER_COMMUNITY_SOURCE_ID}/release-pack` : "release-pack";
+  const exactPath = `${COMMUNITY_INDEX_HTTP_PATH_V1}/assets/release-pack/versions/2/ship-it`;
+  const exactAsset = new URL(exactPath, encrypted ? HAPPIER_COMMUNITY_CATALOG_URL : origin).href;
+  const commentsUrl = new URL("/v1/public-shares/link/comments", origin).href;
+  const requests: { url: string; credentials?: RequestCredentials; guestHeader: string | null }[] = [];
+  const assetReply = Promise.withResolvers<Response>();
+  const comments = await Promise.all([
+    comment("parent", [{ t: "text", text: "Ready?" }]),
+    comment("reply", [{ t: "text", text: "Ready " }, sticker(publicPack, "ship-it"),
+      sticker("fb0921df-edc8-4295-a66b-5ee8bbc26eb3", "team-only"),
+    ], "parent"),
+    comment("expression-only", [sticker(publicPack, "ship-it")], "parent"),
+  ]);
+  const client = createPublicShareReviewClient({
+    origin, lookupId: "link", guestSecret: "guest-secret", fragmentSecret, consent: false,
+    encrypted, review, randomBytes,
+    fetch: async (target, options) => {
+      const url = String(target);
+      requests.push({ url, credentials: options?.credentials, guestHeader: new Headers(options?.headers).get("x-public-share-guest-secret") });
+      if (url === exactAsset) return assetReply.promise;
+      if (url !== commentsUrl) return new Response(null, { status: 404 });
+      return Response.json({ ...review, nextBeforeSeq: null, comments });
+    },
+  });
+  const panel = document.createElement("aside");
+  const controller = new AbortController();
+  try {
+    mountPublicShareReviewPanel(panel, { client, review, encrypted, storage: null, signal: controller.signal });
+    await vi.waitFor(() => {
+      const replies = panel.querySelectorAll("[data-comment-reply]");
+      expect(replies).toHaveLength(2);
+      expect(replies[0]?.textContent).toContain("Ready :ship-it::team-only:");
+      expect(replies[1]?.textContent).toContain(":ship-it:");
+    });
+    assetReply.resolve(new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), {
+      headers: { "content-type": "image/png" },
+    }));
+    await vi.waitFor(() => {
+      const images = [...panel.querySelectorAll("img[alt='ship-it']")];
+      expect(images.map(image => image.getAttribute("src"))).toEqual([
+        "data:image/png;base64,iVBORw==", "data:image/png;base64,iVBORw==",
+      ]);
+      expect(panel.querySelector("[data-comment-reply]")?.textContent).toContain(":team-only:");
+    });
+    expect(requests).toEqual([
+      { url: commentsUrl, credentials: "omit", guestHeader: "guest-secret" },
+      { url: exactAsset, credentials: "omit", guestHeader: null },
+    ]);
+  } finally {
+    controller.abort();
+  }
+});
 
 it("marks replies from another guest as unverified while preserving owner attribution", async () => {
   const review = {
