@@ -37,6 +37,8 @@ import { createSavedSecretsCliHttpFixture } from '@/cli/actions/adapters/savedSe
 import { createRunnerManagedProviderHttpBindingRequest } from '@/agent/runtime/session/process/runnerManagedProviderConsumerAccess';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
+import { resolveContributedAgentRoutingId } from '@/plugins/projection/registry/agentRoutingIdentity';
+import { resolveAgentCompositionThroughRuntimeRegistry } from './hooks/execution/dispatchAgentTurnHooks';
 import { executeContributedAction } from './invocation/actions/executeContributedAction';
 import { resolvePluginStorePaths } from '@/plugins/store/paths';
 import { createPluginRegistryStateStore } from '@/plugins/store/registry/currentState';
@@ -2331,7 +2333,7 @@ describe('resolveExecutablePluginRuntimeRegistry (integration)', () => {
         }
     });
 
-    it('reads a packaged prompt from an admitted development installation', async () => {
+    it('composes the packaged prompt for a qualified Agent from an admitted development installation', async () => {
         const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-development-prompt-home-'));
         const pluginRoot = await mkdtemp(join(tmpdir(), 'happier-development-prompt-source-'));
         const pluginId = 'acme.development-prompt';
@@ -2347,6 +2349,10 @@ describe('resolveExecutablePluginRuntimeRegistry (integration)', () => {
                     resources: [{ id: 'instructions', kind: 'prompt', path: './prompt.md', contentType: 'text/markdown' }],
                     promptAssets: [{ id: 'review', kind: 'systemPrompt', resource: 'instructions',
                         target: { kind: 'agent', agent: 'reviewer' } }],
+                    hooks: [{
+                        id: 'review-context', on: 'agent.composition.resolve',
+                        category: 'augmentation', scope: 'agent', executionKind: 'augment',
+                    }],
                 },
             }));
             const manifestPath = join(pluginRoot, '.happier-plugin', 'plugin.json');
@@ -2354,6 +2360,10 @@ describe('resolveExecutablePluginRuntimeRegistry (integration)', () => {
             await writeFile(join(pluginRoot, 'prompt.md'), 'Review the selected checkout.');
             await writeFile(join(pluginRoot, 'daemon.mjs'), `export function activate(api) {
                 api.agents.register('reviewer', () => { throw new Error('Agent execution is not part of prompt preparation'); });
+                api.hooks.register('review-context', (payload) => {
+                    if (!payload.declaredPromptAssetIds.includes('review')) return { enabledPromptAssetIds: [] };
+                    return { enabledPromptAssetIds: ['review'], additionalInstructions: 'Use the checkout evidence.' };
+                });
             }`);
             const distribution = await createLocalPathPluginDistributionIdentity(pluginRoot);
             const trust = createPluginTrustRecord({ pluginId, distribution, approvedAtMs: 1 });
@@ -2375,10 +2385,31 @@ describe('resolveExecutablePluginRuntimeRegistry (integration)', () => {
             })).resolves.toMatchObject({ transaction: { status: 'committed' } });
             runtime = await resolveExecutablePluginRuntimeRegistry({ happyHomeDir, pluginIds: [pluginId] });
             await runtime.activateContributionsOnDemand([{ pluginId, family: 'agents', localId: 'reviewer' }]);
-            await expect(runtime.resolvePromptAssetBlocks({ agentId: `${pluginId}/reviewer`,
-                selectedAsset: { pluginId, localId: 'review' } })).resolves.toEqual([{
+            const agentId = resolveContributedAgentRoutingId({ pluginId, localId: 'reviewer', provenance: 'external' });
+            const expectedPrompt = {
                 id: `plugin_prompt_asset.${pluginId}/review`, scope: 'session', text: 'Review the selected checkout.',
-            }]);
+            };
+            await expect(runtime.resolvePromptAssetBlocks({
+                agentId, selectedAsset: { pluginId, localId: 'review' },
+            })).resolves.toEqual([expectedPrompt]);
+
+            const admittedRuntime = runtime;
+            const composeFor = (routingId: string) => resolveAgentCompositionThroughRuntimeRegistry(admittedRuntime, {
+                sessionId: 'session-1', agentId: routingId, runtimeFamily: 'hostSession',
+            });
+            for (const unrelatedAgentId of ['reviewer', 'claude']) {
+                await expect(composeFor(unrelatedAgentId)).resolves.toMatchObject({
+                    promptAssetBlocks: [],
+                    additionalInstructions: [],
+                });
+            }
+
+            const composition = await composeFor(agentId);
+            expect(composition.managedPluginIds).toEqual([pluginId]);
+            expect(composition).toMatchObject({
+                promptAssetBlocks: [expectedPrompt],
+                additionalInstructions: [{ pluginId, text: 'Use the checkout evidence.' }],
+            });
         } finally {
             await runtime?.dispose();
             await rm(happyHomeDir, { recursive: true, force: true });

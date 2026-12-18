@@ -407,9 +407,10 @@ function resolveCurrentPluginAgentIdentity(params: Readonly<{
     agent.id === params.agentId && typeof agent.pluginId === 'string' && agent.pluginId.length > 0
   ));
   if (matches.length !== 1) return null;
+  const agent = matches[0]!;
   return Object.freeze({
-    pluginId: matches[0]!.pluginId!,
-    localId: matches[0]!.definition.id,
+    pluginId: agent.pluginId!,
+    localId: agent.identity?.localId ?? agent.definition.id,
   });
 }
 
