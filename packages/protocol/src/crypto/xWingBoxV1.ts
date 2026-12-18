@@ -19,7 +19,7 @@ export type XWingBoxPurpose = EncryptedDataKeyPurpose
   | 'runner-launch' | 'runner-reply' | 'runner-endpoint-facts' | 'team-credential' | 'quota-broker-material'
   | 'webhook-delivery' | 'connected-service-oauth' | 'connected-service-device-auth'
   | 'home-directory-approval' | 'embed-options' | 'qr-token' | 'private-deployment-broker'
-  | 'private-provision-broker';
+  | 'private-provision-broker' | 'public-artifact-review-email';
 
 export type XWingDraft11Recipient = Readonly<{ publicKey: Uint8Array; secretKey: Uint8Array }>;
 
@@ -105,6 +105,10 @@ export type XWingBoxOpenInput = Readonly<{
 
 export type XWingBoxOpener = (input: XWingBoxOpenInput) => Promise<Uint8Array | null>;
 
+export function isXWingBoxEnvelopeV1(envelope: Uint8Array): boolean {
+  return envelope[0] === ENCRYPTED_DATA_KEY_OTHER_TAG && envelope.length >= BOX_OFFSET + tweetnacl.secretbox.overheadLength;
+}
+
 export async function openXWingBoxV1WithPortableKem(input: XWingBoxOpenInput): Promise<Uint8Array | null> {
   const { loadXWingDraft11 } = await import('./xWingDraft11.js');
   return openXWingBoxV1({ ...input, kem: await loadXWingDraft11() });
@@ -115,7 +119,7 @@ export function openXWingBoxV1(params: XWingBoxOpenInput & Readonly<{
   digest?: XWingBoxDigest;
 }>): Uint8Array | null {
   const { envelope, recipient, kem } = params;
-  if (envelope[0] !== ENCRYPTED_DATA_KEY_OTHER_TAG || envelope.length < BOX_OFFSET + tweetnacl.secretbox.overheadLength
+  if (!isXWingBoxEnvelopeV1(envelope)
     || recipient.publicKey.length !== XWING_DRAFT11_PUBLIC_KEY_BYTES || recipient.secretKey.length !== XWING_DRAFT11_SEED_BYTES) return null;
   const ciphertext = envelope.subarray(KEM_CIPHERTEXT_OFFSET, BOX_OFFSET);
   try {

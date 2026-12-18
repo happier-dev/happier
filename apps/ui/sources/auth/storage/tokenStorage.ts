@@ -32,7 +32,8 @@ import { digest } from '@/platform/digest';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { readCanonicalPaddedBase64DecodedLength } from '@happier-dev/protocol/crypto/base64';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { Encryption } from '@/sync/encryption/encryption';
+import type { PublicShareReviewEncryptedEmailV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
+import { Encryption, openPublicShareReviewEmailsWithAvailableKeys } from '@/sync/encryption/encryption';
 import { admitReportedAccountMode, type AccountE2eeCustody } from '@happier-dev/sync-client';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { updateAndroidPreviewCredential } from '../../../modules/happier-activity-notifications';
@@ -2761,7 +2762,8 @@ export type AccountDirectoryCredentialCustody = Readonly<{
     ) => Promise<'plain' | 'e2ee' | null>;
     readXWingPublicKey?: (signal?: AbortSignal) => Promise<Uint8Array | null>;
     decryptEncryptionKey?: (encryptedDataKey: string, signal?: AbortSignal, purpose?: 'private-label' | 'artifact' | 'discussion') => Promise<Uint8Array | null>;
-    openDesignPreviewReviewEmail?: (box: string, signal?: AbortSignal) => Promise<string | null>;
+    openDesignPreviewReviewEmails?: (emails: readonly (PublicShareReviewEncryptedEmailV1 | undefined)[],
+        signal?: AbortSignal) => Promise<readonly (string | null)[]>;
     issue: <T>(request: () => Promise<T>) => Promise<T>;
     logout: () => Promise<boolean>;
 }>;
@@ -2860,28 +2862,26 @@ function createAccountDirectoryCredentialCustody(
             custody: readAccountDirectoryE2eeCustody(record),
         });
     };
-    const openDesignPreviewReviewEmail = async (box: string, signal?: AbortSignal): Promise<string | null> => {
+    const openDesignPreviewReviewEmails: NonNullable<AccountDirectoryCredentialCustody['openDesignPreviewReviewEmails']> = async (emails, signal) => {
         throwIfAborted(signal);
         if (!isCurrent()) throw new Error('Account Service credential custody superseded');
-        const [record, { openBoxBundleWithSecretKey }, { PublicShareReviewEmailV1Schema }] = await Promise.all([
-            readCapturedRecord(), import('@happier-dev/protocol/crypto/boxBundle'),
-            import('@happier-dev/protocol/sharing/storedContentPublicShareV1'),
-        ]);
+        const record = await readCapturedRecord();
         throwIfAborted(signal);
         if (!isCurrent()) throw new Error('Account Service credential custody superseded');
-        if (!record?.retainedContentKey) return null;
-        const recipientSecretKey = decodeBase64(record.retainedContentKey.machineKey, 'base64');
+        if (!record?.retainedContentKey) return emails.map(() => null);
+        const legacyContentKey = decodeBase64(record.retainedContentKey.machineKey, 'base64');
+        const contentRoot = record.retainedContentKey.contentRoot === undefined
+            ? undefined : decodeBase64(record.retainedContentKey.contentRoot, 'base64');
         try {
-            const opened = openBoxBundleWithSecretKey({ bundle: decodeBase64(box, 'base64'), recipientSecretKey });
-            if (!opened) return null;
-            try {
-                const email = new TextDecoder().decode(opened);
-                return PublicShareReviewEmailV1Schema.safeParse({ t: 'plain', v: email }).success ? email : null;
-            } finally {
-                opened.fill(0);
-            }
+            const addresses = await openPublicShareReviewEmailsWithAvailableKeys({
+                emails, legacyContentKey, contentRoots: contentRoot ? [contentRoot] : undefined, signal,
+            });
+            throwIfAborted(signal);
+            if (!isCurrent()) throw new Error('Account Service credential custody superseded');
+            return addresses;
         } finally {
-            recipientSecretKey.fill(0);
+            legacyContentKey.fill(0);
+            contentRoot?.fill(0);
         }
     };
     return {
@@ -2913,7 +2913,7 @@ function createAccountDirectoryCredentialCustody(
         resolveContentEncryptionMode,
         readXWingPublicKey,
         decryptEncryptionKey,
-        openDesignPreviewReviewEmail,
+        openDesignPreviewReviewEmails,
         logout: async () => await logoutAccountDirectoryTarget(
             normalized,
             isCurrent,

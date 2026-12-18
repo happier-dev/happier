@@ -1,6 +1,7 @@
 import { ACCOUNT_SCOPED_BLOB_V2_PREFIX } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
 import { clearRecoverySelectedResealHistory, createRecoverySelectedResealHistoryReader, type RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { AccountEncryptionMaterialUnavailableError } from './accountEncryptionMaterialUnavailable';
+import type { PublicShareReviewEncryptedEmailV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import { borrowRecoveryHistoryReader, type ScopedRecoveryHistoryReader, type SessionRecoveryHistoryRead } from './readScopedRecoveryHistory';
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1, deriveDataKeySelfWrappingKeyV1, type EncryptedDataKeyPurpose } from '@happier-dev/protocol/crypto/keyDerivation';
 import { deriveKey } from "@/encryption/deriveKey";
@@ -26,7 +27,7 @@ import sodium, { type LibsodiumKeyPair } from '@/encryption/libsodium.lib';
 import { decryptBox, encryptBox } from "@/encryption/libsodium";
 import { randomUUID } from '@/platform/randomUUID';
 import { getRandomBytes } from '@/platform/cryptoRandom';
-import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
+import { mergeAbortSignals, throwIfAborted } from '@/utils/runtime/abortSignals';
 import { decodeEncryptedDataKeyEnvelopeV1Base64, ENCRYPTED_DATA_KEY_V1_BYTES, openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
@@ -61,11 +62,31 @@ import { recordNativeCryptoWorkerBridgeSerialization } from './nativeCryptoWorke
 import { probeNativeCryptoWorkerCapabilities } from './nativeCryptoWorker/probeNativeCryptoWorkerCapabilities';
 import {
     NATIVE_CRYPTO_WORKER_OPERATION,
+    NativeCryptoWorkerUnavailableError,
     type CryptoWorkerScope,
     type CryptoWorkerWorkClass,
     type NativeCryptoWorker,
     type NativeCryptoWorkerCapability,
 } from './nativeCryptoWorker/types';
+
+/** Both App Account custodians use the platform crypto worker for optional review addresses. */
+export async function openPublicShareReviewEmailsWithAvailableKeys(
+    params: Parameters<typeof import('@happier-dev/protocol/sharing/storedContentPublicShareV1').openPublicShareReviewEmailsV1>[0],
+): Promise<Array<string | null>> {
+    const [{ openPublicShareReviewEmailsV1 }, { openContextualXWingBox }] = await Promise.all([
+        import('@happier-dev/protocol/sharing/storedContentPublicShareV1'),
+        import('./nativeCryptoWorker/openContextualXWingBox'),
+    ]);
+    return await openPublicShareReviewEmailsV1(params, async (input) => {
+        try {
+            return await openContextualXWingBox(input, params.signal);
+        } catch (error) {
+            throwIfAborted(params.signal);
+            if (!(error instanceof NativeCryptoWorkerUnavailableError)) throw error;
+            return null;
+        }
+    });
+}
 
 export type EncryptionScopeInput = Readonly<{
     accountId?: string;
@@ -1216,6 +1237,53 @@ export class Encryption {
             return this.isAccountMaterialCurrent() ? recipient.publicKey : undefined;
         } finally {
             seed.fill(0);
+        }
+    }
+
+    async openPublicShareReviewEmails(emails: readonly (PublicShareReviewEncryptedEmailV1 | undefined)[],
+        signal?: AbortSignal): Promise<Array<string | null>> {
+        const cancellation = mergeAbortSignals([signal, this.accountMaterialLifetime.signal]);
+        const checkCurrent = () => {
+            throwIfAborted(cancellation.signal);
+            if (!this.isAccountMaterialCurrent()) throw new DataKeyOpeningCancelledError();
+        };
+        let currentRoot: Uint8Array | undefined;
+        try {
+            checkCurrent();
+            const rotatedRoot = await this.readRotatedContentRoot();
+            checkCurrent();
+            if (emails.some(email => email?.t === 'encrypted-other')) {
+                currentRoot = this.deriveFromContentRoot(root => root.slice(), rotatedRoot);
+            }
+            const current = await openPublicShareReviewEmailsWithAvailableKeys({
+                emails, legacyContentKey: this.contentKeyPair?.privateKey, contentRoots: currentRoot ? [currentRoot] : undefined,
+                signal: cancellation.signal,
+            });
+            checkCurrent();
+            if (!rotatedRoot || !this.readRecoveryHistory) return current;
+            const pending = emails.map((email, index) => current[index] ? undefined : email);
+            if (!pending.some(Boolean)) return current;
+            const history = await this.readRecoveryHistory.readContent(rotatedRoot, cancellation.signal).catch(async (error: unknown) => {
+                const { readHomeTransportFailure } = await import('@/sync/http/client');
+                checkCurrent();
+                if (!readHomeTransportFailure(error)) throw error;
+                return null;
+            });
+            try {
+                checkCurrent();
+                if (!history) return current;
+                const retained = await openPublicShareReviewEmailsWithAvailableKeys({
+                    emails: pending, legacyContentKey: history.legacyContentKey,
+                    contentRoots: history.predecessorContentRoots, signal: cancellation.signal,
+                });
+                checkCurrent();
+                return current.map((address, index) => address ?? retained[index] ?? null);
+            } finally {
+                clearRecoverySelectedResealHistory(history);
+            }
+        } finally {
+            currentRoot?.fill(0);
+            cancellation.dispose();
         }
     }
 

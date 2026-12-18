@@ -1,13 +1,12 @@
 /// <reference lib="dom" />
 
 import {
-    decodeBase64, deriveMessageReactionEqualityTokenV1, encodeBase64, openPublicShareDataKeyV1, openSessionDataKeyBundleV0, sealBoxBundle, sealSessionDataKeyBundleV0,
+    decodeBase64, deriveMessageReactionEqualityTokenV1, encodeBase64, openPublicShareDataKeyV1, openSessionDataKeyBundleV0,
+    sealPublicShareReviewEmailV1, sealSessionDataKeyBundleV0,
     DiscussionTextMessageContentV1Schema, MessageReactionV1Schema, PublicShareReviewCommentResultV1Schema, PublicShareReviewGuestCommentsV1Schema,
     PublicShareReviewMutationResultV1Schema, PublicShareReviewReactionMutationResponseV1Schema,
     type MessageReactionV1, type PublicShareReviewOpenV1,
 } from '@happier-dev/protocol/sharing/public-viewer';
-
-const UTF8_ENCODER = new TextEncoder();
 
 export const PUBLIC_SHARE_GUEST_SECRET_HEADER = 'x-public-share-guest-secret';
 const GUEST_SECRET_PATTERN = /^[A-Za-z0-9_-]{43}$/u;
@@ -195,12 +194,11 @@ export function createPublicShareReviewClient(input: Readonly<{
             : { t: 'plain' as const, v: message };
     }
 
-    function email(value: string | undefined) {
+    async function email(value: string | undefined) {
         const address = value?.trim();
         if (!address || review.email.mode === 'hidden') return undefined;
         if (review.email.mode === 'plain') return { t: 'plain' as const, v: address };
-        return { t: 'encrypted' as const, c: encodeBase64(sealBoxBundle({ plaintext: UTF8_ENCODER.encode(address),
-            recipientPublicKey: decodeBase64(review.email.publicKey), randomBytes: input.randomBytes })) };
+        return await sealPublicShareReviewEmailV1(address, review.email, input.randomBytes);
     }
 
     return {
@@ -217,7 +215,8 @@ export function createPublicShareReviewClient(input: Readonly<{
         },
         async post(draft) {
             if (!readable) return { ok: false, failure: 'invalid' };
-            const sealedEmail = draft.replyTo ? undefined : email(draft.email);
+            const sealedEmail = draft.replyTo ? undefined : await email(draft.email).catch(() => null);
+            if (sealedEmail === null) return { ok: false, failure: 'invalid' };
             const response = await request('POST', base, {}, {
                 localId: globalThis.crypto.randomUUID(),
                 content: await content(draft.text, draft.name, draft.replyTo ? null : draft.pin),

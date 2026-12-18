@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { Prisma } from '@prisma/client';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { BOX_BUNDLE_MIN_BYTES, BOX_BUNDLE_PUBLIC_KEY_BYTES, isValidBoxBundlePublicKey } from '@happier-dev/protocol/crypto/boxBundle';
+import { isXWingBoxEnvelopeV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
 import { DEFAULT_PUBLIC_SHARE_COMMENT_VISIBILITY_V1, PublicShareCommentModeV1Schema, PublicShareCommentVisibilityV1Schema, PublicShareReviewCommentV1Schema, PublicShareReviewEmailV1Schema, type PublicShareReviewCommentInputV1,
     type PublicShareReviewCommentV1, type PublicShareReviewKeyMaterialV1, type PublicShareReviewOpenV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import type { MessageReactionMutationV1 } from '@happier-dev/protocol/expressions/reactionsV1';
@@ -22,12 +23,11 @@ import {
     readMessageReactionsForTargetsInTx,
     readPublicShareGuestReactionsForTargetsInTx,
 } from '@/app/expressions/messageReactions';
-import { deriveAccountRecipientEnvelopeReadinessFromRow } from '@/app/encryption/accountRecipientEnvelopeReadiness';
+import { readAccountSealRecipientInTx } from '@/app/encryption/accountRecipientEnvelopeReadiness';
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
 import { readPublicShareGuestGrantIdInTx, readPublicShareGuestGrantIdsInTx } from '@/app/api/routes/share/publicShareMessageAccessGrant';
 import { tryParseEncryptedDataKeyV0 } from '@/app/api/routes/share/encryptedDataKeyValidation';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
-import { RECIPIENT_READINESS_SELECT, type RecipientReadinessRow } from '@/app/session/encryption/sessionDataKeyRecipientProjection';
 import type { Tx } from '@/storage/inTx';
 
 export async function readOwnedArtifactReviewShareInTx(tx: Tx, input: Readonly<{
@@ -91,32 +91,40 @@ export function readArtifactPublicReviewSettings(share: Pick<NonNullable<ReviewS
     };
 }
 
-export function projectPublicArtifactReview(share: NonNullable<ReviewShare>, mode: 'plain' | 'e2ee',
-    owner: RecipientReadinessRow): PublicShareReviewOpenV1 | null {
+export async function projectPublicArtifactReview(tx: Tx, share: NonNullable<ReviewShare>, mode: 'plain' | 'e2ee',
+    includeEmail: boolean): Promise<PublicShareReviewOpenV1 | null> {
     if (share.cloudDesignSourceHasContentKey != null && mode !== 'e2ee') return null;
     const settings = readArtifactPublicReviewSettings(share);
     if (settings.commentMode !== 'off' && mode === 'e2ee' && (!share.reviewDiscussionId || !share.sealedDiscussionKey)) return null;
-    const hideEmail = settings.commentMode === 'off' || share.cloudDesignSourceHasContentKey === false;
-    const readiness = mode === 'e2ee' && !hideEmail ? deriveAccountRecipientEnvelopeReadinessFromRow(owner) : null;
-    const email: PublicShareReviewOpenV1['email'] = hideEmail ? { mode: 'hidden' }
-        : mode === 'plain' ? { mode: 'plain' }
-        : readiness?.status === 'available' ? { mode: 'encrypted', publicKey: Buffer.from(readiness.binding.contentPublicKey).toString('base64') }
-        : { mode: 'hidden' };
+    let email: PublicShareReviewOpenV1['email'] = { mode: 'hidden' };
+    if (includeEmail && settings.commentMode !== 'off' && share.cloudDesignSourceHasContentKey !== false) {
+        if (mode === 'plain') {
+            email = { mode: 'plain' };
+        } else {
+            const recipient = await readAccountSealRecipientInTx(tx, share.createdByUserId);
+            if (recipient.kind === 'legacy') {
+                email = { mode: 'encrypted', publicKey: Buffer.from(recipient.binding.contentPublicKey).toString('base64') };
+            } else if (recipient.kind === 'other') {
+                email = { mode: 'encrypted-other', publicKey: Buffer.from(recipient.recipient.publicKey).toString('base64') };
+            }
+        }
+    }
     return { ...settings, email,
         sealedDiscussionKey: settings.commentMode !== 'off' && share.sealedDiscussionKey
             ? Buffer.from(share.sealedDiscussionKey).toString('base64') : null };
 }
 
-export async function readGuestArtifactReviewInTx(tx: Tx, share: NonNullable<ReviewShare>, guestHash: string): Promise<ReviewAccess | null> {
+export async function readGuestArtifactReviewInTx(tx: Tx, share: NonNullable<ReviewShare>, guestHash: string,
+    includeEmail: boolean): Promise<ReviewAccess | null> {
     if (!share.artifactId || share.sessionId) return null;
     const guestGrantId = await readPublicShareGuestGrantIdInTx(tx, share.id, guestHash);
     if (!guestGrantId) return null;
     const artifact = await tx.artifact.findFirst({ where: { id: share.artifactId, accountId: share.createdByUserId, ...artifactVisibleWhere },
-        select: { account: { select: RECIPIENT_READINESS_SELECT } } });
+        select: { account: { select: { encryptionMode: true } } } });
     if (!artifact) return null;
     const mode = resolveEffectiveAccountEncryptionModeFromAccountRow(artifact.account);
     if (mode.status !== 'ready') return null;
-    const review = projectPublicArtifactReview(share, mode.mode, artifact.account);
+    const review = await projectPublicArtifactReview(tx, share, mode.mode, includeEmail);
     return review ? { share, mode: mode.mode, guestHash, guestGrantId, review } : null;
 }
 
@@ -241,6 +249,7 @@ export async function postGuestReviewCommentInTx(tx: Tx, access: ReviewAccess, c
         const box = Buffer.from(comment.email.c, 'base64');
         if (box.length < BOX_BUNDLE_MIN_BYTES || !isValidBoxBundlePublicKey(box.subarray(0, BOX_BUNDLE_PUBLIC_KEY_BYTES))) return invalidEmail;
     }
+    if (comment.email?.t === 'encrypted-other' && !isXWingBoxEnvelopeV1(Buffer.from(comment.email.c, 'base64'))) return invalidEmail;
     if (comment.replyTo && !share.reviewDiscussionId) return discussionFailure('discussion_invalid_reply_target');
     if (!share.artifactId || (!share.reviewDiscussionId && mode !== 'plain')) return discussionFailure('discussion_not_found');
     const discussionId = share.reviewDiscussionId ?? await createLinkDiscussionInTx(tx, {
@@ -289,6 +298,7 @@ export async function readOwnerReviewCommentsInTx(tx: Tx, share: NonNullable<Rev
     return {
         comments: selected.map(row => {
             const comment = projectReviewComment(row);
+            const email = PublicShareReviewEmailV1Schema.safeParse(row.publicReviewEmail);
             return {
                 ...comment,
                 ...projectPublicShareReviewReactions({
@@ -299,7 +309,7 @@ export async function readOwnerReviewCommentsInTx(tx: Tx, share: NonNullable<Rev
                 }),
                 hidden: row.publicReviewHidden,
                 author: reviewCommentAuthor(row),
-                ...(row.publicReviewEmail ? { email: PublicShareReviewEmailV1Schema.parse(row.publicReviewEmail) } : {}),
+                ...(email.success ? { email: email.data } : {}),
             };
         }),
         discussionId: share.reviewDiscussionId,

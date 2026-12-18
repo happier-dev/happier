@@ -53,7 +53,7 @@ import { DiscussionMessageV1Schema, DiscussionSummaryV1Schema, type DiscussionMe
 import { createResourceDataKey } from '@/sync/encryption/resourceDataKey';
 import { resourceStoredContentContext } from '@/sync/encryption/resourceStoredContent';
 import { sealSessionStoredContent } from '@happier-dev/sync-client';
-import { CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
+import { CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1, sealPublicShareReviewEmailV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { deriveAccountXWingDraft11PublicKey, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { openSessionDataKeyBundleV0, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
@@ -142,13 +142,18 @@ describe('scoped Account workflow Artifact operations', () => {
         const publicShare = { id: shareId, subject: { kind: 'artifact', id: artifactId }, expiresAt: null, maxUses: null,
             useCount: 0, isConsentRequired: false, networkOff: false, createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' };
         const randomBytes = (length: number) => new Uint8Array(length).fill(20);
+        const xWingPublicKey = await deriveAccountXWingDraft11PublicKey(contentRoot);
+        const kem = await loadXWingDraft11();
         const discussionDataEncryptionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'other', purpose: 'discussion',
-            dataKey: discussionKey, randomBytes, recipientPublicKey: await deriveAccountXWingDraft11PublicKey(contentRoot),
-            kem: await loadXWingDraft11() }));
+            dataKey: discussionKey, randomBytes, recipientPublicKey: xWingPublicKey, kem }));
         const email = 'guest@example.test';
         const emailBox = encodeBase64(sealBoxBundle({ plaintext: new TextEncoder().encode(email), recipientPublicKey: publicKey, randomBytes }));
+        const currentEmail = 'current-guest@example.test';
+        const currentEmailBox = await sealPublicShareReviewEmailV1(currentEmail,
+            { mode: 'encrypted-other', publicKey: encodeBase64(xWingPublicKey) }, randomBytes);
         const guest = { v: 1, parts: [{ t: 'text', text: 'Looks good' }], publicReview: { name: 'Guest' } };
         const guestContent = { t: 'encrypted', c: encodeBase64(await sealSessionDataKeyBundleV0(guest, discussionKey)) };
+        let showRecoveredReview = false;
         const requests: string[] = [];
         const moderated: string[] = [];
         runtimeFetch.mockImplementation(async (request: unknown, init?: RequestInit) => {
@@ -187,8 +192,15 @@ describe('scoped Account workflow Artifact operations', () => {
                 return json({ success: true });
             }
             expect(url.pathname).toBe(reviewPath);
-            if (init?.method !== 'POST') return json({ discussionId: 'review-discussion', nextBeforeSeq: null, comments: [{ id: 'guest-comment',
-                content: guestContent, mine: false, createdAt: 1, hidden: false, author: 'guest', email: { t: 'encrypted', c: emailBox } }] });
+            if (init?.method !== 'POST') {
+                const comment = { id: 'guest-comment', content: guestContent, mine: false, createdAt: 1, hidden: false,
+                    author: 'guest', email: { t: 'encrypted', c: emailBox } };
+                const comments = showRecoveredReview ? [comment,
+                    { ...comment, id: 'current-comment', email: currentEmailBox },
+                    { ...comment, id: 'unreadable-email', email: { t: 'encrypted', c: 'AA==' } },
+                ] : [comment];
+                return json({ discussionId: 'review-discussion', nextBeforeSeq: null, comments });
+            }
             const { comment } = JSON.parse(String(init.body));
             expect(comment.content.t).toBe('encrypted');
             const opened = await openSessionDataKeyBundleV0(decodeBase64(comment.content.c, 'base64'), discussionKey);
@@ -234,8 +246,14 @@ describe('scoped Account workflow Artifact operations', () => {
             await expect(action({ actionId: 'artifact.public_link.revoke',
                 input: { artifactId, shareId: 'older-share', cloudDestination }, context }))
                 .resolves.toMatchObject({ ok: false, errorCode: 'public_share_unavailable' });
-            await expect(action({ actionId: 'artifact.public_link.comments.list', input: { artifactId, cloudDestination, shareId }, context }))
-                .resolves.toMatchObject({ discussionId: 'review-discussion', comments: [{ content: guest, email }] });
+            showRecoveredReview = true;
+            const recovered = await action({ actionId: 'artifact.public_link.comments.list', input: { artifactId, cloudDestination, shareId }, context });
+            expect(recovered).toMatchObject({ discussionId: 'review-discussion', comments: [
+                { id: 'guest-comment', content: guest, email },
+                { id: 'current-comment', content: guest, email: currentEmail },
+                { id: 'unreadable-email', content: guest },
+            ] });
+            expect(ArtifactActionOutputSchemasV1['artifact.public_link.comments.list'].parse(recovered).comments[2]).not.toHaveProperty('email');
             const reply = { localId: 'owner-local', replyTo: 'guest-comment', content: { t: 'plain',
                 v: { v: 1, parts: [{ t: 'text', text: 'Thanks' }], publicReview: { name: 'Owner' } } } };
             await expect(executeFromStudio({ ...mountedReviewRequest, requestId: 'studio-review-reply',

@@ -1,6 +1,9 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
-import { encodeBase64 } from '../crypto/base64.js';
+import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
+import { AccountPqModuleLoadError } from '../crypto/accountPqModuleLoadError.js';
+import type { XWingBoxOpener } from '../crypto/xWingBoxV1.js';
+import { throwIfAborted } from '../abortSignal.js';
 import { SessionStoredMessageContentSchema } from '../sessions/messages/sessionStoredMessageContent.js';
 import { ArtifactBlobReadResponseV1Schema } from '../artifacts/artifactBinaryV1.js';
 import { SessionSystemRecordSchema } from '../sessions/system/records/sessionSystemRecord.js';
@@ -35,7 +38,107 @@ export { DiscussionPublicReviewPinV1Schema as PublicShareReviewPinV1Schema } fro
 export const PublicShareReviewEmailV1Schema = lazyZodSchema(() => z.discriminatedUnion('t', [
   z.strictObject({ t: z.literal('plain'), v: z.email() }),
   z.strictObject({ t: z.literal('encrypted'), c: z.base64() }),
+  z.strictObject({ t: z.literal('encrypted-other'), c: z.base64() }),
 ]));
+export type PublicShareReviewEncryptedEmailV1 = Exclude<z.infer<typeof PublicShareReviewEmailV1Schema>, { t: 'plain' }>;
+
+const reviewEmailPurpose = 'public-artifact-review-email';
+const reviewEmailContext = new Uint8Array();
+
+export async function sealPublicShareReviewEmailV1(
+  address: string,
+  recipient: Exclude<PublicShareReviewOpenV1['email'], { mode: 'hidden' } | { mode: 'plain' }>,
+  randomBytes: (length: number) => Uint8Array,
+): Promise<PublicShareReviewEncryptedEmailV1> {
+  const plaintext = new TextEncoder().encode(address);
+  try {
+    if (recipient.mode === 'encrypted') {
+      const { sealBoxBundle } = await import('../crypto/boxBundle.js');
+      return { t: 'encrypted', c: encodeBase64(sealBoxBundle({
+        plaintext, recipientPublicKey: decodeBase64(recipient.publicKey), randomBytes,
+      })) };
+    }
+    const [{ sealXWingBoxV1 }, { loadXWingDraft11 }] = await Promise.all([
+      import('../crypto/xWingBoxV1.js'), import('../crypto/xWingDraft11.js'),
+    ]);
+    return { t: 'encrypted-other', c: encodeBase64(sealXWingBoxV1({
+      plaintext, recipientPublicKey: decodeBase64(recipient.publicKey),
+      purpose: reviewEmailPurpose, context: reviewEmailContext, kem: await loadXWingDraft11(), randomBytes,
+    })) };
+  } finally {
+    plaintext.fill(0);
+  }
+}
+
+function readOpenedReviewEmail(plaintext: Uint8Array | null): string | null {
+  if (!plaintext) return null;
+  try {
+    const address = new TextDecoder().decode(plaintext);
+    return PublicShareReviewEmailV1Schema.safeParse({ t: 'plain', v: address }).success ? address : null;
+  } finally {
+    plaintext.fill(0);
+  }
+}
+
+export async function openPublicShareReviewEmailsV1(input: Readonly<{
+  emails: readonly (PublicShareReviewEncryptedEmailV1 | undefined)[];
+  legacyContentKey?: Uint8Array;
+  contentRoots?: readonly Uint8Array[];
+  signal?: AbortSignal;
+}>, openBox?: XWingBoxOpener): Promise<Array<string | null>> {
+  const { emails, legacyContentKey, contentRoots, signal } = input;
+  throwIfAborted(signal);
+  const addresses = emails.map<string | null>(() => null);
+  if (legacyContentKey && emails.some(email => email?.t === 'encrypted')) {
+    const { openBoxBundleWithSecretKey } = await import('../crypto/boxBundle.js');
+    throwIfAborted(signal);
+    emails.forEach((email, index) => {
+      if (email?.t === 'encrypted') {
+        addresses[index] = readOpenedReviewEmail(openBoxBundleWithSecretKey({
+          bundle: decodeBase64(email.c), recipientSecretKey: legacyContentKey,
+        }));
+      }
+    });
+  }
+  if (!contentRoots?.length || !emails.some(email => email?.t === 'encrypted-other')) return addresses;
+  const [{ isXWingBoxEnvelopeV1, openXWingBoxV1WithPortableKem }, { deriveAccountXWingSeedV1 }, { createXWingDraft11Recipient }] =
+    await Promise.all([import('../crypto/xWingBoxV1.js'), import('../crypto/keyDerivation.js'), import('../crypto/xWingDraft11.js')]);
+  const pending = emails.flatMap((email, index) => {
+    if (email?.t !== 'encrypted-other') return [];
+    const envelope = decodeBase64(email.c);
+    return isXWingBoxEnvelopeV1(envelope) ? [{ index, envelope }] : [];
+  });
+  if (!pending.length) return addresses;
+  const open = openBox ?? openXWingBoxV1WithPortableKem;
+  try {
+    for (const root of contentRoots) {
+      throwIfAborted(signal);
+      if (pending.every(({ index }) => addresses[index] !== null)) break;
+      const seed = deriveAccountXWingSeedV1(root);
+      try {
+        const recipient = await createXWingDraft11Recipient(seed);
+        try {
+          throwIfAborted(signal);
+          for (const { index, envelope } of pending) {
+            if (addresses[index] !== null) continue;
+            addresses[index] = readOpenedReviewEmail(await open({
+              envelope, recipient, purpose: reviewEmailPurpose, context: reviewEmailContext,
+            }));
+            throwIfAborted(signal);
+          }
+        } finally {
+          recipient.secretKey.fill(0);
+        }
+      } finally {
+        seed.fill(0);
+      }
+    }
+  } catch (error) {
+    throwIfAborted(signal);
+    if (!(error instanceof AccountPqModuleLoadError)) throw error;
+  }
+  return addresses;
+}
 
 const publicReviewContent = lazyZodSchema(() => z.discriminatedUnion('t', [
   z.strictObject({ t: z.literal('plain'), v: z.lazy(() => DiscussionTextMessageContentV1Schema).check(z.refine(
@@ -83,6 +186,7 @@ export const PublicShareReviewOpenV1Schema = lazyZodSchema(() => z.strictObject(
     z.strictObject({ mode: z.literal('plain') }),
     z.strictObject({ mode: z.literal('hidden') }),
     z.strictObject({ mode: z.literal('encrypted'), publicKey: z.base64() }),
+    z.strictObject({ mode: z.literal('encrypted-other'), publicKey: z.base64() }),
   ]),
 }));
 export type PublicShareReviewOpenV1 = z.infer<typeof PublicShareReviewOpenV1Schema>;

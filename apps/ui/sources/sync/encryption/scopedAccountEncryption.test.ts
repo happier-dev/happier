@@ -1,3 +1,4 @@
+import { Platform } from 'react-native';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { storage } from '@/sync/domains/state/storage';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
@@ -13,7 +14,8 @@ import { adoptHomeProfile, resolveServerProfileScopeIdForIdentifier, upsertServe
 import { setRuntimeFetch, resetRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { createLegacyAccountEncryptionCurrentnessFixture, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createSocketAccountEncryptionObservation, invalidateAccountEncryptionModeCache, invalidateAccountEncryptionModeCacheForChanges } from '@/sync/api/account/apiAccountEncryptionMode';
-import { encodeBase64 } from '@/encryption/base64';
+import { decodeBase64, encodeBase64 } from '@/encryption/base64';
+import { installOptionalNativeModuleForTests } from '@/dev/expoModulesCoreStub';
 import { createFakeCryptoWorker } from './nativeCryptoWorker/fakeCryptoWorker';
 import { resolveScopedAccountEncryption } from './scopedAccountEncryption';
 import { DataKeyOpeningCancelledError } from './dataKeyOpenings';
@@ -25,7 +27,9 @@ import { openApiTokenEncryptionAccessV2 } from '@happier-dev/protocol/crypto/api
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { openXWingBoxV1WithPortableKem } from '@happier-dev/protocol/crypto/xWingBoxV1';
+import { createXWingDraft11Recipient, deriveAccountXWingDraft11PublicKey, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { sealPublicShareReviewEmailV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { projectSessionDisplayV1, sealSessionOwnerDisplayEnvelopeV1, sealSessionSharedDisplayEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionDisplayEnvelopesV1';
@@ -44,7 +48,7 @@ installDisconnectedServerSocketBoundary();
 afterEach(() => { invalidateAccountEncryptionModeCache(); resetRuntimeFetch(); });
 
 describe('Home Account encryption material lifetime', () => {
-    it.each(['Session history', 'API token reissue', 'cold Session list', 'exact Session history'] as const)('admits rotated current custody for %s', async (journey) => {
+    it.each(['Session history', 'API token reissue', 'cold Session list', 'exact Session history', 'Artifact review email'] as const)('admits rotated current custody for %s', async (journey) => {
         const locks = installWebLockManagerMock();
         const oldSecret = new Uint8Array(32).fill(54);
         const currentSecret = new Uint8Array(32).fill(55);
@@ -89,6 +93,7 @@ describe('Home Account encryption material lifetime', () => {
         const requests: string[] = [];
         let pauseNextHistoryRead: (() => Promise<void>) | undefined;
         let historyCapsule = encodeBase64(capsule, 'base64url');
+        let historyUnreachable = false;
         const serveAccountEncryption = async (path: string, init?: RequestInit) => {
             requests.push(path);
             if (path === '/v1/account/encryption/currentness') {
@@ -104,6 +109,7 @@ describe('Home Account encryption material lifetime', () => {
                 const pause = pauseNextHistoryRead;
                 pauseNextHistoryRead = undefined;
                 if (pause) await pause();
+                if (historyUnreachable) throw new TypeError('Failed to fetch');
                 return Response.json({ binding, possessionSignature: encodeBase64(signature, 'base64url'), historyCapsule });
             }
             return new Response(null, { status: 404 });
@@ -129,6 +135,79 @@ describe('Home Account encryption material lifetime', () => {
             }
             const encryption = await resolveScopedAccountEncryption({ serverId: home.id, serverUrl: url, credentials });
             if (!encryption) throw new Error('Current recovery custody did not resolve');
+            if (journey === 'Artifact review email') {
+                const nativeOpen = vi.fn(async (body: string, material: Readonly<{
+                    otherRecipientSeedBase64: string; otherRecipientPublicKeyBase64: string; otherPurpose: 'public-artifact-review-email';
+                }>, context: string) => {
+                    const plaintext = await openXWingBoxV1WithPortableKem({
+                        envelope: Uint8Array.of(ENCRYPTED_DATA_KEY_OTHER_TAG, ...decodeBase64(body)),
+                        recipient: { publicKey: decodeBase64(material.otherRecipientPublicKeyBase64), secretKey: decodeBase64(material.otherRecipientSeedBase64) },
+                        purpose: material.otherPurpose, context: decodeBase64(context),
+                    });
+                    return plaintext ? encodeBase64(plaintext) : null;
+                });
+                const restoreWorker = installOptionalNativeModuleForTests('HappierCryptoWorker', {
+                    getCapabilities: async () => ({ moduleVersion: 1, supportedOperations: ['openXWingBoxV1'] }),
+                    echoBatchForDiagnostics: async (values: readonly string[]) => values,
+                    openXWingBoxV1: nativeOpen,
+                });
+                const originalPlatform = Platform.OS;
+                Platform.OS = 'ios';
+                vi.stubGlobal('__DEV__', false);
+                try {
+                    const current = await sealPublicShareReviewEmailV1('current@example.test',
+                        { mode: 'encrypted-other', publicKey: encodeBase64(recipient.publicKey) }, getRandomBytes);
+                    await expect(encryption.openPublicShareReviewEmails([current])).resolves.toEqual(['current@example.test']);
+                    expect(requests).toEqual(['/v1/account/encryption/currentness']);
+                    expect(nativeOpen).toHaveBeenCalledTimes(1);
+                    nativeOpen.mockClear();
+                    const [historical, legacy] = await Promise.all([
+                        sealPublicShareReviewEmailV1('predecessor@example.test', {
+                            mode: 'encrypted-other', publicKey: encodeBase64(await deriveAccountXWingDraft11PublicKey(oldRoot)),
+                        }, getRandomBytes),
+                        sealPublicShareReviewEmailV1('legacy@example.test', {
+                            mode: 'encrypted', publicKey: encodeBase64(nacl.box.keyPair.fromSecretKey(legacyContentKey).publicKey),
+                        }, getRandomBytes),
+                    ]);
+                    const review = [legacy, undefined, current, historical];
+                    await expect(encryption.openPublicShareReviewEmails(review))
+                        .resolves.toEqual(['legacy@example.test', null, 'current@example.test', 'predecessor@example.test']);
+                    expect(requests.splice(1)).toEqual([ACCOUNT_RECOVERY_HISTORY_PATH_V1]);
+                    expect(nativeOpen.mock.calls.map(([, material]) => material.otherRecipientPublicKeyBase64)).toEqual([
+                        encodeBase64(recipient.publicKey), encodeBase64(recipient.publicKey), encodeBase64(await deriveAccountXWingDraft11PublicKey(oldRoot)),
+                    ]);
+
+                    historyCapsule = encodeBase64(new Uint8Array(capsule.length).fill(1), 'base64url');
+                    await expect(encryption.openPublicShareReviewEmails(review))
+                        .resolves.toEqual([null, null, 'current@example.test', null]);
+                    expect(requests.splice(1)).toEqual([ACCOUNT_RECOVERY_HISTORY_PATH_V1]);
+
+                    historyUnreachable = true;
+                    await expect(encryption.openPublicShareReviewEmails(review))
+                        .resolves.toEqual([null, null, 'current@example.test', null]);
+                    expect(requests.splice(1)).toEqual([ACCOUNT_RECOVERY_HISTORY_PATH_V1]);
+
+                    const abort = new AbortController();
+                    const cancelled = new Error('Owner closed the review');
+                    const opening = encryption.openPublicShareReviewEmails(review, abort.signal);
+                    abort.abort(cancelled);
+                    await expect(opening).rejects.toBe(cancelled);
+                    expect(requests).toEqual(['/v1/account/encryption/currentness']);
+
+                    // The worker retains a failed platform capability, so exercise its failure last.
+                    historyCapsule = encodeBase64(capsule, 'base64url');
+                    historyUnreachable = false;
+                    nativeOpen.mockRejectedValueOnce(new Error('Native bridge unavailable'));
+                    await expect(encryption.openPublicShareReviewEmails([legacy, current])).resolves.toEqual(['legacy@example.test', null]);
+                    expect(requests.splice(1)).toEqual([ACCOUNT_RECOVERY_HISTORY_PATH_V1]);
+                    return;
+                } finally {
+                    Platform.OS = originalPlatform;
+                    vi.unstubAllGlobals();
+                    restoreWorker();
+                    encryption.retireAccountMaterial();
+                }
+            }
             if (journey === 'exact Session history') {
                 const { fetchAndApplySessionById } = await import('@/sync/engine/sessions/sessionById');
                 const { getScopedSessionByIdEncryption } = await import('@/sync/runtime/orchestration/serverScopedRpc/fetchSessionByIdWithServerScope');

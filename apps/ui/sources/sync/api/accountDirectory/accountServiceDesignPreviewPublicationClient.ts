@@ -18,6 +18,7 @@ import {
     PublicShareReviewOwnerReplyV1Schema,
     type CloudDesignPreviewPublicationCreateV1,
     type CloudDesignPreviewPublicationUpdateV1,
+    type PublicShareReviewEncryptedEmailV1,
 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import { requireOwnAccountSealRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 
@@ -122,9 +123,9 @@ export function createAccountServiceDesignPreviewPublicationClient(target: Accou
             assertCurrent();
             return await custody.decryptEncryptionKey?.(encryptedDataKey, signal, purpose) ?? null;
         },
-        async openOwnerBox(box: string, signal?: AbortSignal) {
+        async openOwnerEmails(emails: readonly (PublicShareReviewEncryptedEmailV1 | undefined)[], signal?: AbortSignal) {
             assertCurrent();
-            return await custody.openDesignPreviewReviewEmail?.(box, signal) ?? null;
+            return await custody.openDesignPreviewReviewEmails?.(emails, signal) ?? emails.map(() => null);
         },
         publish(input: CloudDesignPreviewPublicationCreateV1, signal?: AbortSignal) {
             return request(CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1, 'POST', CloudDesignPreviewPublicationV1Schema,

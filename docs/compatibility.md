@@ -160,6 +160,13 @@ Cloud link hosting uses the Home's `happierCloud.hostLinks` feature decision.
 The Cloud path requires matching unreleased 0.3 client, plugin and Cloud server
 builds. Existing Home links use the existing Home path.
 
+After the owner's PQ write cutover, the public review projection and the
+owner-only stored email use the `encrypted-other` arm. The public viewer,
+Home or Cloud writer, and strict owner review reader load together under the
+unpublished 0.3 direct cut. Existing guest links and Discussions still use
+their stored keys, and current owner readers accept retained `plain` and
+`encrypted` email. There is no migration.
+
 ## Managed PostgreSQL backups (unreleased 0.3)
 
 Managed PostgreSQL backups require matching Home, controller and Action client

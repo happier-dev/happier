@@ -241,7 +241,7 @@ describe('keyholding Artifact public-link Actions', () => {
           seal: async value => await sealed(value),
         };
       },
-      openOwnerBox: async box => box === 'Ym94' ? 'jules@example.test' : null,
+      openOwnerEmails: async emails => emails.map(email => email?.c === 'Ym94' ? 'jules@example.test' : null),
     });
     const input = { artifactId: 'artifact-1', shareId: 'share-1' };
     expect(getActionSpec('artifact.public_link.comments.list').inputSchema.safeParse(input).success).toBe(true);

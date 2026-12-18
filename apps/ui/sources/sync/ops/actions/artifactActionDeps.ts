@@ -27,7 +27,7 @@ import { isSafeWorkspaceRelativePath } from '@/utils/path/isSafeWorkspaceRelativ
 import { downloadDaemonWorkspaceFileToDestination } from '@/sync/domains/transfers/runtime/transferRuntime';
 import { createBufferedTransferDestination } from '@/sync/domains/transfers/runtime/transferRuntime/carriers/createBufferedTransferDestination';
 import { hashArtifactBinaryContent } from '@/sync/domains/artifacts/artifactBinaryContent';
-import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
+import { mergeAbortSignals, throwIfAborted } from '@/utils/runtime/abortSignals';
 import { prepareAccountRoleArtifactDeletionV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
 import { DOC_EDIT_PROPOSAL_HTTP_PATHS_V1, DocEditAcceptHostInputV1Schema, DocEditAcceptTransportInputV1Schema,
     DocEditDeclineTransportInputV1Schema, DocEditDecisionResultV1Schema } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
@@ -51,8 +51,7 @@ import { openDesignCloudPreviewDestination, publishFrozenDesignToCloud, readFroz
 import { isRuntimeFeatureEnabled } from '@/sync/domains/features/featureDecisionInputs';
 import { openResourceDataKey } from '@/sync/encryption/resourceDataKey';
 import { createReviewLinkMaterialRegistry, resolveReviewLinkMaterialWithFallback, type ReviewLinkMaterialRegistryV1, type ReviewLinkMaterialResolverV1 } from '@happier-dev/protocol/actions/executor/reviewLinkMaterialStore';
-import { decryptBox } from '@/encryption/libsodium';
-import { decodeBase64 } from '@/encryption/base64';
+import { AccountEncryptionMaterialUnavailableError } from '@/sync/encryption/accountEncryptionMaterialUnavailable';
 
 /** Native view custody stays local to the caller of this exact Artifact Action. */
 export type ArtifactViewCapture = Readonly<{
@@ -151,7 +150,7 @@ async function executeCloudArtifactPublicLink(params: Readonly<{
             },
             reply: client.reply,
             moderate: client.moderate,
-            openOwnerBox: client.openOwnerBox,
+            openOwnerEmails: client.openOwnerEmails,
             openReviewDiscussion: async (_discussionId, signal) => {
                 const publication = await readPublication();
                 if (!publication || publication.publicShare.id !== shareId) throw cloudDesignPreviewFailure('discussion_not_found');
@@ -313,11 +312,19 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
         },
         request: createArtifactPublicLinkRequest(account),
         openReviewDiscussion: (discussionId, signal) => openDiscussionContentInAccountContext(account, discussionId, signal),
-        openOwnerBox: async (box, signal) => {
-            const { encryption } = await account.resolveAccountEncryption(signal);
-            account.assertCurrent();
-            const opened = encryption ? decryptBox(decodeBase64(box, 'base64'), encryption.getContentPrivateKey()) : null;
-            return opened ? new TextDecoder().decode(opened) : null;
+        openOwnerEmails: async (emails, signal) => {
+            try {
+                const { encryption } = await account.resolveAccountEncryption(signal);
+                account.assertCurrent();
+                const addresses = await encryption?.openPublicShareReviewEmails(emails, signal);
+                account.assertCurrent();
+                return addresses ?? emails.map(() => null);
+            } catch (error) {
+                throwIfAborted(signal);
+                account.assertCurrent();
+                if (!(error instanceof AccountEncryptionMaterialUnavailableError)) throw error;
+                return emails.map(() => null);
+            }
         },
     });
     const { consumeArtifactSignedInLinkSecret, onArtifactSignedInLinkOpened } = options ?? {};

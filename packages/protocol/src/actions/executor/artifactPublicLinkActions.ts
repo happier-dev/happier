@@ -1,4 +1,5 @@
 import { createActionExecuteFailureError } from '../actionExecutionResult.js';
+import { throwIfAborted } from '../../abortSignal.js';
 import { DiscussionErrorCodeV1Schema, type DiscussionErrorCodeV1 } from '../../discussions/errors.js';
 import { ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1, ArtifactDocumentV1Schema,
   ArtifactSignedInLinkCreateRequestV1Schema, ArtifactSignedInLinkEnsureResponseV1Schema, ArtifactSignedInLinkJoinReadV1Schema, ArtifactSignedInLinkJoinCommitInputV1Schema,
@@ -20,7 +21,8 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { buildStoredContentPublicShareUrlV1, generateStoredContentPublicShareMaterialV1,
   ArtifactPublicShareUpdateRequestV1Schema, ArtifactPublicShareUpdateResponseV1Schema,
   StoredContentPublicShareCreateRequestV1Schema, StoredContentPublicShareCreateResponseV1Schema,
-  StoredContentPublicSharesListResponseV1Schema, PublicShareReviewOwnerCommentsV1Schema } from '../../sharing/storedContentPublicShareV1.js';
+  StoredContentPublicSharesListResponseV1Schema, PublicShareReviewOwnerCommentsV1Schema,
+  type PublicShareReviewEncryptedEmailV1 } from '../../sharing/storedContentPublicShareV1.js';
 import { DiscussionTextMessageContentV1Schema } from '../../discussions/content.js';
 import type { StrictSessionStoredMessageContentEnvelope } from '../../sessions/messages/sessionStoredMessageContent.js';
 import { ArtifactAccessErrorCodeV1Schema, type ArtifactAccessErrorCodeV1 } from '../../artifacts/artifactAccessV1.js';
@@ -176,8 +178,9 @@ type OwnerReviewModeration = OwnerReviewTarget & Readonly<{ commentId: string; h
 type OwnerReviewContent = Readonly<{
   /** Opens a link's review Discussion for its owner. */
   openReviewDiscussion?: (discussionId: string, signal?: AbortSignal) => Promise<ArtifactPublicLinkReviewDiscussionV1 | null>;
-  /** Opens the guest's owner-only email box. */
-  openOwnerBox?: (box: string, signal?: AbortSignal) => Promise<string | null>;
+  /** Opens the page's owner-only guest email boxes in their original positions. */
+  openOwnerEmails?: (emails: readonly (PublicShareReviewEncryptedEmailV1 | undefined)[],
+    signal?: AbortSignal) => Promise<readonly (string | null)[]>;
 }>;
 
 /** Shared owner-review content handling over a transport that has admitted the exact publication. */
@@ -188,21 +191,23 @@ export function createArtifactPublicLinkOwnerReviewActionsV1(params: OwnerReview
 }>) {
   const readOwnerReview = async (input: OwnerReviewListTarget, signal?: AbortSignal) => {
     const page = await params.read(input, signal);
-    signal?.throwIfAborted();
+    throwIfAborted(signal);
     return page;
   };
   return async (args: Readonly<{ actionId: ArtifactPublicLinkOwnerReviewActionIdV1; input: unknown; signal?: AbortSignal }>): Promise<unknown> => {
     const { actionId, signal } = args;
-    signal?.throwIfAborted();
+    throwIfAborted(signal);
     if (actionId === 'artifact.public_link.comments.list') {
       const { cloudDestination: _destination, ...target } = ArtifactActionInputSchemasV1[actionId].parse(args.input);
       const page = await readOwnerReview(target, signal);
       const discussion = page.discussionId && page.comments.some(row => row.content.t === 'encrypted')
         ? await params.openReviewDiscussion?.(page.discussionId, signal) ?? null : null;
-      const comments = await Promise.all(page.comments.map(async ({ id, replyTo, createdAt, hidden, author, content, email, reactions }) => {
+      const emails = page.comments.map(({ email }) => email?.t === 'plain' ? undefined : email);
+      const addresses = emails.some(Boolean) ? await params.openOwnerEmails?.(emails, signal) : undefined;
+      const comments = await Promise.all(page.comments.map(async ({ id, replyTo, createdAt, hidden, author, content, email, reactions }, index) => {
         const opened = content.t === 'plain' ? content.v : await discussion?.open(content) ?? null;
         const text = DiscussionTextMessageContentV1Schema.safeParse(opened);
-        const address = email?.t === 'plain' ? email.v : email ? await params.openOwnerBox?.(email.c, signal) ?? null : null;
+        const address = email?.t === 'plain' ? email.v : addresses?.[index];
         const openedReactions = reactions && (await Promise.all(reactions.map(async fact => {
           if (fact.targetKind !== 'discussion_message' || fact.targetId !== id || fact.encryptedPayload.t !== content.t) return null;
           const reaction = fact.encryptedPayload.t === 'plain' ? fact.encryptedPayload.v : await discussion?.openReaction?.(fact);
@@ -213,7 +218,7 @@ export function createArtifactPublicLinkOwnerReviewActionsV1(params: OwnerReview
           content: text.success && text.data.publicReview ? text.data : null, ...(address ? { email: address } : {}),
           ...(openedReactions?.length ? { reactions: openedReactions } : {}) };
       }));
-      signal?.throwIfAborted();
+      throwIfAborted(signal);
       return ArtifactActionOutputSchemasV1[actionId].parse({ discussionId: page.discussionId, nextBeforeSeq: page.nextBeforeSeq, comments });
     }
     const { cloudDestination: _destination, ...target } = ArtifactActionInputSchemasV1[actionId].parse(args.input);
@@ -225,7 +230,7 @@ export function createArtifactPublicLinkOwnerReviewActionsV1(params: OwnerReview
         const { discussionId } = await readOwnerReview({ artifactId: target.artifactId, shareId: target.shareId, limit: 1 }, signal);
         const discussion = discussionId ? await params.openReviewDiscussion(discussionId, signal) : null;
         const content = await discussion?.seal(comment.content.v);
-        signal?.throwIfAborted();
+        throwIfAborted(signal);
         if (!content) throw Object.assign(new Error('artifact_encryption_material_unavailable'), { code: 'artifact_encryption_material_unavailable' });
         if (content.t === 'encrypted') comment = { ...comment, content };
       }
@@ -233,7 +238,7 @@ export function createArtifactPublicLinkOwnerReviewActionsV1(params: OwnerReview
     } else {
       payload = await params.moderate(target, signal);
     }
-    signal?.throwIfAborted();
+    throwIfAborted(signal);
     return ArtifactActionOutputSchemasV1[actionId].parse(payload);
   };
 }
@@ -307,7 +312,7 @@ export function createArtifactPublicLinkActionsV1(params: OwnerReviewContent & R
   const reviewPath = (shareId: string) => `/v1/public-shares/${encodeURIComponent(shareId)}/review-comments`;
   const review = createArtifactPublicLinkOwnerReviewActionsV1({
     openReviewDiscussion: params.openReviewDiscussion,
-    openOwnerBox: params.openOwnerBox,
+    openOwnerEmails: params.openOwnerEmails,
     read: async ({ artifactId, shareId, beforeSeq, limit, messageSeq }, signal) => {
       const query = new URLSearchParams({ artifactId,
         ...(beforeSeq === undefined ? {} : { beforeSeq: String(beforeSeq) }),

@@ -9770,9 +9770,15 @@ agent. The guest response reports whether the comment belongs to this browser.
 An E2EE review uses a fresh Discussion key, wrapped to the link fragment and to
 the owner's current Account content key. Comment text, display names and pin
 coordinates ride in the same encrypted Discussion body. A guest who provides
-email seals it separately to the owner's verified Account content key. A plain
-Home stores Discussion content and optional contact information as plaintext
-over TLS. Contact information is available on the authenticated owner read.
+email seals it separately to the recipient that the Home admits for current
+Account writes. Before the Account's PQ write cutover, the guest uses the
+verified classical recipient. After cutover, including after recovery
+replacement, the guest uses the current signed X-Wing recipient with the
+Artifact review email purpose. When the Home cannot provide a recipient, the
+guest can still comment. The authenticated owner read opens retained addresses
+with available Account custody, including authenticated recovery history on
+the Home. An unavailable address leaves its comment readable. A plain Home
+stores Discussion content and optional contact information as plaintext over TLS.
 
 When a keyholding host has the owner's current Account recipient, creating an
 encrypted anonymous link with an explicit comment mode prepares review keys,

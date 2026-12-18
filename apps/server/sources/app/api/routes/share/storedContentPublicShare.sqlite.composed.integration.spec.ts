@@ -34,7 +34,9 @@ import { inReadSnapshot } from '@/storage/inTx';
 import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
-import { sealBoxBundle, openBoxBundleWithSecretKey } from '@happier-dev/protocol/crypto/boxBundle';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { sealBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
+import { PublicShareReviewEmailV1Schema, PublicShareReviewOpenV1Schema, PublicShareReviewOwnerCommentsV1Schema, type PublicShareReviewOpenV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import { tryDeriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { readDiscussionAttention } from '@/app/discussions/attentionFacts';
 import { readDiscussionMessages } from '@/app/discussions/queries';
@@ -292,91 +294,133 @@ describe("stored-content public share owner (real SQLite)", () => {
         });
     });
 
-    it('keeps the encrypted guest email owner-only and erases it with the owner Account', async () => {
-        const owner = await createRotatedE2eeAccount({ seed: 223 });
-        const ownerId = owner.accountId;
-        const recipient = (await inReadSnapshot(tx => readCurrentAccountResourceRecipientsInTx(tx, [ownerId]))).get(ownerId)!.recipient;
-        const ownerBox = owner.retiredContent;
+    it('keeps encrypted guest emails owner-only across Account recovery replacement and erases them with the Account', async () => {
         const artifactId = crypto.randomUUID();
         const lookupId = crypto.randomUUID();
         const fragmentSecret = 'a'.repeat(43);
         const artifactKey = crypto.getRandomValues(new Uint8Array(32));
         const discussionKey = crypto.getRandomValues(new Uint8Array(32));
         const randomBytes = (size: number) => crypto.getRandomValues(new Uint8Array(size));
-        const artifactEnvelope = await sealAccountRecipientDataKey({
-            recipient: { kind: 'other', recipient }, purpose: 'artifact', dataKey: artifactKey, randomBytes,
-        });
-        const discussionEnvelope = await sealAccountRecipientDataKey({
-            recipient: { kind: 'other', recipient }, purpose: 'discussion', dataKey: discussionKey, randomBytes,
-        });
-        const header = { kind: 'design_preview.v1', title: 'Preview' };
-        expect(await createArtifact({
-            artifactId, actorUserId: ownerId, kind: tryDeriveArtifactStoredKindV1(header),
-            header: await sealSessionDataKeyBundleV0(header, artifactKey),
-            body: await sealSessionDataKeyBundleV0({ body: 'Preview' }, artifactKey),
-            dataEncryptionKey: privacyKit.decodeBase64(artifactEnvelope.encryptedDataKey),
-            expectedOwnerContentPublicKeyFingerprint: artifactEnvelope.recipientContentPublicKeyFingerprint,
-        })).toMatchObject({ ok: true });
         const sealed = async (value: unknown) => ({ t: 'encrypted' as const,
             c: privacyKit.encodeBase64(await sealSessionDataKeyBundleV0(value, discussionKey)) });
         const wrapGuest = (dataKey: Uint8Array) => sealPublicShareDataKeyV1({ dataKey, secret: fragmentSecret, randomBytes });
         await withAuthenticatedTestApp(publicShareRoutes, async app => {
-            const ownerHeaders = { 'x-test-user-id': ownerId };
-            const legacyLookup = crypto.randomUUID();
-            const reviewKeys = { sealedDiscussionKey: wrapGuest(discussionKey),
-                dataEncryptionKey: discussionEnvelope.encryptedDataKey,
-                expectedOwnerContentPublicKeyFingerprint: discussionEnvelope.recipientContentPublicKeyFingerprint,
-                titleContent: await sealed({ v: 1, title: 'Review' }) };
-            const legacy = await app.inject({ method: 'POST', url: '/v1/public-shares', headers: ownerHeaders, payload: {
-                subject: { kind: 'artifact', id: artifactId }, lookupId: legacyLookup, keyDerivation: 'fragment_v1',
-                encryptedDataKey: wrapGuest(artifactKey),
-            } });
-            expect(legacy.statusCode, legacy.body).toBe(200);
-            const legacyLink = StoredContentPublicShareCreateResponseV1Schema.parse(legacy.json()).publicShare;
-            const unsealedUpdate = await app.inject({ method: 'PATCH', url: `/v1/public-shares/${legacyLink.id}`, headers: ownerHeaders,
-                payload: { artifactId, commentMode: 'open' } });
-            expect(unsealedUpdate.json()).toEqual({ error: 'public_share_review_key_required' });
-            expect(unsealedUpdate.statusCode).toBe(409);
-            expect(legacyLink.commentMode).toBe('off');
-            const activate = (expectedLookupId: string) => app.inject({ method: 'PATCH', url: `/v1/public-shares/${legacyLink.id}`,
-                headers: ownerHeaders, payload: { artifactId, commentMode: 'open', activation: { lookupId: expectedLookupId, keys: reviewKeys } } });
-            const staleActivation = await activate(crypto.randomUUID());
-            expect(staleActivation.statusCode, staleActivation.body).toBe(409);
-            expect(staleActivation.json()).toEqual({ error: 'public_share_review_key_required' });
-            const enabled = await activate(legacyLookup);
-            expect(enabled.statusCode, enabled.body).toBe(200);
-            expect(enabled.json()).toMatchObject({ publicShare: { id: legacyLink.id, commentMode: 'open', useCount: 0 } });
-            const created = await app.inject({ method: 'POST', url: '/v1/public-shares', headers: ownerHeaders, payload: {
-                subject: { kind: 'artifact', id: artifactId }, lookupId, keyDerivation: 'fragment_v1', maxUses: 2,
-                encryptedDataKey: wrapGuest(artifactKey), commentMode: 'off', commentVisibility: 'everyone',
-                reviewKeys,
-            } });
-            expect(created.statusCode, created.body).toBe(200);
-            const { publicShare, viewerOrigin } = StoredContentPublicShareCreateResponseV1Schema.parse(created.json());
-            // Reopening Share carries only the selected publication, never the guest bearer.
-            for (const commentMode of ['view_only', 'open'] as const) {
-                const updated = await app.inject({ method: 'PATCH', url: `/v1/public-shares/${publicShare.id}`,
-                    headers: ownerHeaders, payload: { artifactId, commentMode } });
-                expect(updated.statusCode, updated.body).toBe(200);
-                expect(updated.json()).toMatchObject({ publicShare: { id: publicShare.id, commentMode } });
-            }
             const url = `/v1/public-shares/${lookupId}`;
-            const a = { host: new URL(viewerOrigin).host, 'x-public-share-guest-secret': 'A'.repeat(43) };
-            const b = { ...a, 'x-public-share-guest-secret': 'B'.repeat(43) };
-            expect((await app.inject({ method: 'GET', url: `${url}/content`, headers: a })).statusCode).toBe(200);
-            expect((await app.inject({ method: 'GET', url: `${url}/content`, headers: b })).statusCode).toBe(200);
-            const openedReview = await app.inject({ method: 'GET', url: `${url}/content`, headers: a });
-            expect(openedReview.json().review).toMatchObject({ commentMode: 'open', commentVisibility: 'everyone',
-                email: { mode: 'encrypted', publicKey: privacyKit.encodeBase64(ownerBox.publicKey) } });
-            const initialPage = await app.inject({ method: 'GET', url: `${url}/comments`, headers: a });
-            expect(initialPage.json().email).toEqual(openedReview.json().review.email);
-            const viewerKey = openPublicShareDataKeyV1({ encryptedDataKey: initialPage.json().sealedDiscussionKey, secret: fragmentSecret });
-            expect(viewerKey).toEqual(discussionKey);
+            const guestSecret = 'A'.repeat(43);
             const emailText = 'owner-only@example.test';
-            const emailBox = privacyKit.encodeBase64(sealBoxBundle({ plaintext: new TextEncoder().encode(emailText),
-                recipientPublicKey: ownerBox.publicKey, randomBytes }));
             const review = { name: 'Private display name', pin: { frameId: 'private-frame', nodeId: 'private-node', x: 0.25, y: 0.5 } };
             const message = { v: 1, parts: [{ t: 'text', text: 'Confidential feedback' }], publicReview: review };
+            const ownerHeadersFor = (accountId: string) => ({ 'x-test-user-id': accountId });
+            const guestHeadersFor = (origin: string, secret: string) => ({ host: new URL(origin).host, 'x-public-share-guest-secret': secret });
+            const openReview = async (headers: ReturnType<typeof guestHeadersFor>) => {
+                const content = await app.inject({ method: 'GET', url: `${url}/content`, headers });
+                expect(content.statusCode, content.body).toBe(200);
+                const reviewOpen = PublicShareReviewOpenV1Schema.parse(content.json().review);
+                const page = await app.inject({ method: 'GET', url: `${url}/comments`, headers });
+                expect(page.statusCode, page.body).toBe(200);
+                expect(page.json().email).toEqual(reviewOpen.email);
+                return reviewOpen;
+            };
+            const guestClient = (viewerOrigin: string, reviewOpen: PublicShareReviewOpenV1) => createPublicShareReviewClient({
+                origin: viewerOrigin, lookupId, fragmentSecret, consent: false, guestSecret, encrypted: true, review: reviewOpen,
+                randomBytes, fetch: async (target, init) => {
+                    const request = new URL(String(target));
+                    const result = await app.inject({ method: 'POST', url: request.pathname + request.search, payload: JSON.parse(String(init?.body)),
+                        headers: { host: request.host, ...Object.fromEntries(new Headers(init?.headers)) } });
+                    return new Response(result.body, { status: result.statusCode });
+                },
+            });
+            const publishAndPost = async (ownerId: string) => {
+                const ownerHeaders = ownerHeadersFor(ownerId);
+                const admitted = (await inReadSnapshot(tx => readCurrentAccountResourceRecipientsInTx(tx, [ownerId]))).get(ownerId);
+                if (!admitted) throw new Error('Expected the signed binding before replacement');
+                const recipient = { kind: 'other' as const, recipient: admitted.recipient };
+                const artifactEnvelope = await sealAccountRecipientDataKey({ recipient, purpose: 'artifact', dataKey: artifactKey, randomBytes });
+                const discussionEnvelope = await sealAccountRecipientDataKey({ recipient, purpose: 'discussion', dataKey: discussionKey, randomBytes });
+                const header = { kind: 'design_preview.v1', title: 'Preview' };
+                expect(await createArtifact({
+                    artifactId, actorUserId: ownerId, kind: tryDeriveArtifactStoredKindV1(header),
+                    header: await sealSessionDataKeyBundleV0(header, artifactKey),
+                    body: await sealSessionDataKeyBundleV0({ body: 'Preview' }, artifactKey),
+                    dataEncryptionKey: privacyKit.decodeBase64(artifactEnvelope.encryptedDataKey),
+                    expectedOwnerContentPublicKeyFingerprint: artifactEnvelope.recipientContentPublicKeyFingerprint,
+                })).toMatchObject({ ok: true });
+                const legacyLookup = crypto.randomUUID();
+                const reviewKeys = { sealedDiscussionKey: wrapGuest(discussionKey),
+                    dataEncryptionKey: discussionEnvelope.encryptedDataKey,
+                    expectedOwnerContentPublicKeyFingerprint: discussionEnvelope.recipientContentPublicKeyFingerprint,
+                    titleContent: await sealed({ v: 1, title: 'Review' }) };
+                const legacy = await app.inject({ method: 'POST', url: '/v1/public-shares', headers: ownerHeaders, payload: {
+                    subject: { kind: 'artifact', id: artifactId }, lookupId: legacyLookup, keyDerivation: 'fragment_v1',
+                    encryptedDataKey: wrapGuest(artifactKey),
+                } });
+                expect(legacy.statusCode, legacy.body).toBe(200);
+                const legacyLink = StoredContentPublicShareCreateResponseV1Schema.parse(legacy.json()).publicShare;
+                const unsealedUpdate = await app.inject({ method: 'PATCH', url: `/v1/public-shares/${legacyLink.id}`, headers: ownerHeaders,
+                    payload: { artifactId, commentMode: 'open' } });
+                expect(unsealedUpdate.json()).toEqual({ error: 'public_share_review_key_required' });
+                expect(unsealedUpdate.statusCode).toBe(409);
+                expect(legacyLink.commentMode).toBe('off');
+                const activate = (expectedLookupId: string) => app.inject({ method: 'PATCH', url: `/v1/public-shares/${legacyLink.id}`,
+                    headers: ownerHeaders, payload: { artifactId, commentMode: 'open', activation: { lookupId: expectedLookupId, keys: reviewKeys } } });
+                const staleActivation = await activate(crypto.randomUUID());
+                expect(staleActivation.statusCode, staleActivation.body).toBe(409);
+                expect(staleActivation.json()).toEqual({ error: 'public_share_review_key_required' });
+                const enabled = await activate(legacyLookup);
+                expect(enabled.statusCode, enabled.body).toBe(200);
+                expect(enabled.json()).toMatchObject({ publicShare: { id: legacyLink.id, commentMode: 'open', useCount: 0 } });
+                const created = await app.inject({ method: 'POST', url: '/v1/public-shares', headers: ownerHeaders, payload: {
+                    subject: { kind: 'artifact', id: artifactId }, lookupId, keyDerivation: 'fragment_v1', maxUses: 2,
+                    encryptedDataKey: wrapGuest(artifactKey), commentMode: 'off', commentVisibility: 'everyone',
+                    reviewKeys,
+                } });
+                expect(created.statusCode, created.body).toBe(200);
+                const { publicShare, viewerOrigin } = StoredContentPublicShareCreateResponseV1Schema.parse(created.json());
+                // Reopening Share carries only the selected publication, never the guest bearer.
+                for (const commentMode of ['view_only', 'open'] as const) {
+                    const updated = await app.inject({ method: 'PATCH', url: `/v1/public-shares/${publicShare.id}`,
+                        headers: ownerHeaders, payload: { artifactId, commentMode } });
+                    expect(updated.statusCode, updated.body).toBe(200);
+                    expect(updated.json()).toMatchObject({ publicShare: { id: publicShare.id, commentMode } });
+                }
+                const a = guestHeadersFor(viewerOrigin, guestSecret);
+                const b = guestHeadersFor(viewerOrigin, 'B'.repeat(43));
+                expect((await app.inject({ method: 'GET', url: `${url}/content`, headers: b })).statusCode).toBe(200);
+                const reviewOpen = await openReview(a);
+                expect(reviewOpen).toMatchObject({ commentMode: 'open', commentVisibility: 'everyone' });
+                const viewerKey = openPublicShareDataKeyV1({ encryptedDataKey: reviewOpen.sealedDiscussionKey!, secret: fragmentSecret });
+                expect(viewerKey).toEqual(discussionKey);
+                const client = guestClient(viewerOrigin, reviewOpen);
+                const posted = await client.post({ name: review.name, text: message.parts[0]!.text, pin: review.pin, email: emailText });
+                expect(posted).toMatchObject({ ok: true, value: { opened: { text: message.parts[0]!.text } } });
+                if (!posted.ok) throw new Error('Public reviewer could not post with email before replacement');
+                const id = posted.value.id;
+                const row = await db.discussionMessage.findUniqueOrThrow({ where: { id } });
+                const stored = PublicShareReviewEmailV1Schema.parse(row.publicReviewEmail);
+                if (stored.t === 'plain') throw new Error('Expected an encrypted original guest email');
+                expect(row).toMatchObject({ content: { t: 'encrypted' },
+                    producerV1: { v: 1, kind: 'public_share_guest', shareId: publicShare.id } });
+                expect(JSON.stringify(row)).not.toContain(emailText);
+                expect(JSON.stringify(row)).not.toContain(message.parts[0]!.text);
+                expect(JSON.stringify(row)).not.toContain(review.name);
+                expect(JSON.stringify(row)).not.toContain(review.pin.frameId);
+                return { publicShare, viewerOrigin, a, b, id, row, stored, viewerKey, reviewKeys,
+                    originalProjection: reviewOpen.email, originalPublicKey: recipient.recipient.publicKey };
+            };
+            let published: Awaited<ReturnType<typeof publishAndPost>> | undefined;
+            const seed = 223;
+            const owner = await createRotatedE2eeAccount({ seed, beforeRotation: async ownerId => {
+                published = await publishAndPost(ownerId);
+            } });
+            if (!published) throw new Error('Expected a publication created before replacement');
+            const { publicShare, viewerOrigin, a, b, id, row, stored, viewerKey, reviewKeys, originalProjection, originalPublicKey } = published;
+            const ownerId = owner.accountId;
+            const ownerHeaders = ownerHeadersFor(ownerId);
+            const reviewOpen = await openReview(a);
+            expect(reviewOpen).toMatchObject({ commentMode: 'open', commentVisibility: 'everyone',
+                email: { mode: 'encrypted-other', publicKey: privacyKit.encodeBase64(owner.currentRecipient.publicKey) } });
+            expect(originalProjection).toEqual({ mode: 'encrypted-other', publicKey: privacyKit.encodeBase64(originalPublicKey) });
+            expect(reviewOpen.email).not.toEqual(originalProjection);
             const localId = crypto.randomUUID();
             const send = (payload: unknown) => app.inject({ method: 'POST', url: `${url}/comments`, headers: a, payload });
             const wrongEnvelope = await send({ localId, content: { t: 'plain', v: message } });
@@ -386,30 +430,52 @@ describe("stored-content public share owner (real SQLite)", () => {
             expect(wrongEmail.statusCode).toBe(400);
             expect(wrongEmail.json()).toEqual({ error: 'public_share_review_email_invalid' });
             expect((await send({ localId, name: review.name, content: await sealed(message) })).statusCode).toBe(400);
-            const posted = await send({ localId, content: await sealed(message), email: { t: 'encrypted', c: emailBox } });
-            expect(posted.statusCode, posted.body).toBe(200);
-            const id = posted.json().comment.id;
-            const row = await db.discussionMessage.findUniqueOrThrow({ where: { id } });
-            expect(row).toMatchObject({ content: { t: 'encrypted' }, publicReviewEmail: { t: 'encrypted', c: emailBox },
-                producerV1: { v: 1, kind: 'public_share_guest', shareId: publicShare.id } });
-            expect(JSON.stringify(row)).not.toContain(emailText);
-            expect(JSON.stringify(row)).not.toContain(message.parts[0]!.text);
-            expect(JSON.stringify(row)).not.toContain(review.name);
-            expect(JSON.stringify(row)).not.toContain(review.pin.frameId);
+            const oldBox = privacyKit.encodeBase64(sealBoxBundle({ plaintext: new TextEncoder().encode(emailText),
+                recipientPublicKey: owner.retiredContent.publicKey, randomBytes }));
+            const obsoleteEmailEnvelope = await send({ localId, content: await sealed(message), email: { t: 'encrypted', c: oldBox } });
+            expect(obsoleteEmailEnvelope.statusCode, obsoleteEmailEnvelope.body).toBe(400);
+            expect(obsoleteEmailEnvelope.json()).toEqual({ error: 'public_share_review_email_invalid' });
+            const currentAddress = 'current-owner@example.test';
+            const current = await guestClient(viewerOrigin, reviewOpen).post({ name: 'Current visitor', text: 'Next review', email: currentAddress });
+            expect(current).toMatchObject({ ok: true, value: { opened: { text: 'Next review' } } });
+            if (!current.ok) throw new Error('Public reviewer could not post with email after replacement');
+            const currentRow = await db.discussionMessage.findUniqueOrThrow({ where: { id: current.value.id } });
+            const postedEmail = PublicShareReviewEmailV1Schema.parse(currentRow.publicReviewEmail);
+            if (postedEmail.t !== 'encrypted-other') throw new Error('Expected the current guest email X-Wing box');
+            expect(JSON.stringify(currentRow)).not.toContain(currentAddress);
             const guest = await app.inject({ method: 'GET', url: `${url}/comments`, headers: b });
             expect(guest.statusCode, guest.body).toBe(200);
-            expect(guest.json().comments[0]).toMatchObject({ id, mine: false });
-            expect(guest.body).not.toContain(emailBox);
+            const guestComments = guest.json().comments as Array<{ id: string; mine: boolean; content: { c: string } }>;
+            expect(guestComments).toEqual(expect.arrayContaining([expect.objectContaining({ id, mine: false }),
+                expect.objectContaining({ id: current.value.id, mine: false })]));
+            expect(guest.body).not.toContain(stored.c);
+            expect(guest.body).not.toContain(postedEmail.c);
             expect(guest.body).not.toContain('sourceWorkRef');
-            const opened = await openSessionDataKeyBundleV0(privacyKit.decodeBase64(guest.json().comments[0].content.c), viewerKey!);
+            const opened = await openSessionDataKeyBundleV0(privacyKit.decodeBase64(guestComments.find(comment => comment.id === id)!.content.c), viewerKey!);
             expect(opened).toMatchObject({ status: 'authenticated', value: message });
+            const unavailable = await send({ localId: crypto.randomUUID(), content: await sealed(message) });
+            expect(unavailable.statusCode, unavailable.body).toBe(200);
+            const unavailableEmailId = unavailable.json().comment.id;
+            await db.discussionMessage.update({ where: { id: unavailableEmailId }, data: { publicReviewEmail: { t: 'encrypted', c: 'damaged contact' } } });
             const ownerPage = await app.inject({ method: 'GET',
                 url: `/v1/public-shares/${publicShare.id}/review-comments?artifactId=${artifactId}`, headers: ownerHeaders });
-            const { discussionId } = ownerPage.json();
-            const storedEmail = ownerPage.json().comments[0].email.c;
-            expect(new TextDecoder().decode(openBoxBundleWithSecretKey({
-                bundle: privacyKit.decodeBase64(storedEmail), recipientSecretKey: ownerBox.secretKey,
-            })!)).toBe(emailText);
+            expect(ownerPage.statusCode, ownerPage.body).toBe(200);
+            const { discussionId, comments } = PublicShareReviewOwnerCommentsV1Schema.parse(ownerPage.json());
+            expect(comments.find(comment => comment.id === unavailableEmailId)).toMatchObject({ id: unavailableEmailId, content: { t: 'encrypted' } });
+            expect(comments.find(comment => comment.id === unavailableEmailId)).not.toHaveProperty('email');
+            expect(comments.find(comment => comment.id === current.value.id)?.email).toEqual(postedEmail);
+            const retainedEmail = comments.find(comment => comment.id === id)?.email;
+            expect(retainedEmail).toEqual(stored);
+            if (retainedEmail?.t !== 'encrypted-other') throw new Error('Expected the predecessor X-Wing email');
+            const currentEmail = comments.find(comment => comment.id === current.value.id)?.email;
+            if (currentEmail?.t !== 'encrypted-other') throw new Error('Expected the current X-Wing email');
+            const { openPublicShareReviewEmailsV1 } = await import('@happier-dev/protocol/sharing/storedContentPublicShareV1');
+            const emails = [retainedEmail, currentEmail];
+            await expect(openPublicShareReviewEmailsV1({ emails, contentRoots: [owner.rotatedRoot] }))
+                .resolves.toEqual([null, currentAddress]);
+            const outgoingRoot = deriveAccountContentRootV2(new Uint8Array(32).fill(seed));
+            await expect(openPublicShareReviewEmailsV1({ emails, contentRoots: [owner.rotatedRoot, outgoingRoot] }))
+                .resolves.toEqual([emailText, currentAddress]);
             const invalidRotation = await app.inject({ method: 'POST', url: '/v1/public-shares', headers: ownerHeaders, payload: {
                 subject: { kind: 'artifact', id: artifactId }, lookupId: crypto.randomUUID(), keyDerivation: 'fragment_v1',
                 encryptedDataKey: wrapGuest(artifactKey), commentMode: 'off',
@@ -437,7 +503,7 @@ describe("stored-content public share owner (real SQLite)", () => {
                 authentication: readSessionAccessAuthenticationFromRequest({ authAuthority: 'present_user' }) });
             expect(retained).toMatchObject({ ok: true, value: { messages: [{ id, content: row.content }] } });
             expect(await db.discussionMessage.findUniqueOrThrow({ where: { id }, select: { publicReviewEmail: true } }))
-                .toEqual({ publicReviewEmail: { t: 'encrypted', c: emailBox } });
+                .toEqual({ publicReviewEmail: stored });
             await expect(deleteAccountForErasure({ accountId: ownerId })).resolves.toEqual({ status: 'deleted' });
             expect(await db.discussion.findUnique({ where: { id: discussionId } })).toBeNull();
             expect(await db.discussionMessage.findUnique({ where: { id } })).toBeNull();

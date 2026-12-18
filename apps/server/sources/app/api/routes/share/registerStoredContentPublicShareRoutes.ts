@@ -39,7 +39,6 @@ import { readGuestArtifactReviewInTx, readGuestReviewCommentsInTx, postGuestRevi
 } from '@/app/share/publicArtifactReview';
 import type { MessageReactionMutationError } from '@/app/expressions/messageReactions';
 import { isMessageReactionMutationError, statusForMessageReactionMutationError } from '../messageReactionHttpResponse';
-import { RECIPIENT_READINESS_SELECT } from '@/app/session/encryption/sessionDataKeyRecipientProjection';
 import { statusForDiscussionFailure } from '@/app/api/routes/discussions/registerDiscussionRoutes';
 import { discussionFailure, discussionSuccess, type DiscussionFailureCode } from '@/app/discussions/serviceTypes';
 import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
@@ -84,7 +83,7 @@ type ReviewRequest = Pick<import('fastify').FastifyRequest, 'headers' | 'hostnam
 
 export type ReviewResult<T> = { ok: true; value: T } | { ok: false; error: DiscussionFailureCode | MessageReactionMutationError | 'public_share_review_email_invalid' };
 
-async function withGuestReview<T>(request: ReviewRequest, writable: boolean,
+async function withGuestReview<T>(request: ReviewRequest, options: { writable: boolean; includeEmail?: boolean },
     operation: (tx: Tx, access: NonNullable<Awaited<ReturnType<typeof readGuestArtifactReviewInTx>>>) => Promise<ReviewResult<T>>) {
     if (request.headers.authorization || request.headers.cookie) return { type: 'credentials' as const };
     const guestHash = hashPublicShareGuestSecret(request.headers[PUBLIC_SHARE_GUEST_SECRET_HEADER]);
@@ -94,13 +93,13 @@ async function withGuestReview<T>(request: ReviewRequest, writable: boolean,
     const run = async (tx: Tx) => {
         const admitted = await admitFragmentPublicShareInTx(tx, { hostname: request.hostname, ip: request.ip, hash, configEnv, consent: request.query.consent });
         if (admitted.type !== 'ok') return admitted;
-        const access = await readGuestArtifactReviewInTx(tx, admitted.share, guestHash);
+        const access = await readGuestArtifactReviewInTx(tx, admitted.share, guestHash, options.includeEmail === true);
         if (!access) return { type: 'missing' as const };
         const mode = access.review.commentMode;
-        if (mode !== 'open' && (writable || mode !== 'view_only')) return { type: 'disabled' as const };
+        if (mode !== 'open' && (options.writable || mode !== 'view_only')) return { type: 'disabled' as const };
         return { type: 'review' as const, result: await operation(tx, access) };
     };
-    return writable
+    return options.writable
         ? await inTx(run, { isolationLevel: 'Serializable' })
         : await inReadSnapshot(run);
 }
@@ -131,29 +130,32 @@ function registerArtifactReviewRoutes(app: Fastify): void {
         params: lookupParams, querystring: z.object({ consent: consentQuery, ...pageQueryShape }),
         response: { 200: PublicShareReviewGuestCommentsV1Schema },
     } }, async (request, reply) => sendGuestReview(reply,
-        await withGuestReview(request, false, async (tx, access) => discussionSuccess(await readGuestReviewCommentsInTx(tx, access, request.query)))));
+        await withGuestReview(request, { writable: false, includeEmail: true },
+            async (tx, access) => discussionSuccess(await readGuestReviewCommentsInTx(tx, access, request.query)))));
     app.post('/v1/public-shares/:lookupId/comments', { schema: {
         params: lookupParams, querystring: guestConsent, body: PublicShareReviewCommentInputV1Schema,
         response: { 200: PublicShareReviewCommentResultV1Schema },
-    } }, async (request, reply) => sendGuestReview(reply, await withGuestReview(request, true, (tx, access) => postGuestReviewCommentInTx(tx, access, request.body))));
+    } }, async (request, reply) => sendGuestReview(reply, await withGuestReview(request,
+        { writable: true, includeEmail: request.body.email !== undefined },
+        (tx, access) => postGuestReviewCommentInTx(tx, access, request.body))));
     app.patch('/v1/public-shares/:lookupId/comments/:commentId', { schema: {
         params: guestCommentParams, querystring: guestConsent, body: PublicShareReviewCommentEditV1Schema,
         response: { 200: PublicShareReviewMutationResultV1Schema },
     } }, async (request, reply) => sendGuestReview(reply,
-        await withGuestReview(request, true, (tx, access) =>
+        await withGuestReview(request, { writable: true }, (tx, access) =>
             modifyGuestReviewCommentInTx(tx, access, request.params.commentId, request.body.content))));
     app.delete('/v1/public-shares/:lookupId/comments/:commentId', { schema: {
         params: guestCommentParams, querystring: guestConsent,
         response: { 200: PublicShareReviewMutationResultV1Schema },
     } }, async (request, reply) => sendGuestReview(reply,
-        await withGuestReview(request, true, (tx, access) => modifyGuestReviewCommentInTx(tx, access, request.params.commentId))));
+        await withGuestReview(request, { writable: true }, (tx, access) => modifyGuestReviewCommentInTx(tx, access, request.params.commentId))));
     app.put('/v1/public-shares/:lookupId/comments/:messageId/reactions', { schema: {
         params: z.object({ lookupId: lookupParams.shape.lookupId, messageId: commentId }),
         querystring: guestConsent,
         body: MessageReactionMutationV1Schema,
         response: { 200: PublicShareReviewReactionMutationResponseV1Schema },
     } }, async (request, reply) => sendGuestReview(reply,
-        await withGuestReview(request, true, (tx, access) =>
+        await withGuestReview(request, { writable: true }, (tx, access) =>
             setGuestReviewCommentReactionInTx(tx, access, request.params.messageId, request.body))));
 
     app.get('/v1/artifacts/:artifactId/public-review-discussions', { preHandler: app.authenticate, schema: {
@@ -370,14 +372,14 @@ export function registerStoredContentPublicShareRoutes(app: Fastify): void {
                         bodyVersion: true,
                         dataEncryptionKey: true,
                         currentBlobId: true,
-                        account: { select: RECIPIENT_READINESS_SELECT },
+                        account: { select: { encryptionMode: true } },
                     },
                 });
                 if (!artifact) return { type: "missing" as const };
                 const mode = resolveEffectiveAccountEncryptionModeFromAccountRow(artifact.account);
                 if (mode.status !== "ready") return { type: "missing" as const };
                 encryptionMode = mode.mode;
-                if (guestSecretHash) review = projectPublicArtifactReview(share, encryptionMode, artifact.account);
+                if (guestSecretHash) review = await projectPublicArtifactReview(tx, share, encryptionMode, true);
                 const opened = openArtifactStoredContentPair({ ...artifact, artifactId: artifact.id, mode: encryptionMode });
                 if (!opened) return { type: "missing" as const };
                 content = { kind: "artifact" as const, header: Buffer.from(opened.header).toString("base64"), body: Buffer.from(opened.body).toString("base64"), headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion };
