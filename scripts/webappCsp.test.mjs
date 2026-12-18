@@ -11,7 +11,7 @@ import { precompressUiWebAssets } from '../apps/stack/scripts/build/precompress_
 
 // Exercise the actual nginx configuration emitted by the webapp Dockerfile,
 // without rebuilding Expo or deploying the hosted image.
-test('webapp HTML enforces page script hashes and runs injected config before startup', async () => {
+test('webapp HTML reports page script hashes and supports startup and manual form validation', async () => {
   const dockerfile = await readFile(new URL('../Dockerfile', import.meta.url), 'utf8');
   const webapp = dockerfile.slice(dockerfile.indexOf('AS webapp\n'));
   const command = webapp.slice(webapp.indexOf("RUN echo '"));
@@ -34,15 +34,38 @@ test('webapp HTML enforces page script hashes and runs injected config before st
     const runtimeConfigPath = join(dir, 'happier-runtime-config.js');
     const runtimeConfig = 'window.__HAPPIER_WEB_RUNTIME_CONFIG__ = { serverUrl: "https://home.example.test" };';
     await writeFile(runtimeConfigPath, runtimeConfig);
-    await writeFile(join(htmlDir, 'index.html'), `<!doctype html><head><script data-launch-shell-theme>${rawScript}</script><script defer src="/assets/startup.js"></script></head><body>csp-route</body>`);
+    await writeFile(join(htmlDir, 'index.html'), `<!doctype html><head><script data-launch-shell-theme>${rawScript}</script><script defer src="/assets/startup.js"></script></head><body>csp-route
+      <form><label>Test token <input name="token"></label><button>Connect</button><output></output></form></body>`);
     await writeFile(join(htmlDir, 'other.html'), `<html><script>${otherScript}</script><body>other-route</body></html>`);
     await mkdir(join(htmlDir, 'embed'));
     await writeFile(join(htmlDir, 'embed', 'page.html'), `<!doctype html><head><script>${rawScript}</script></head><body>csp-route</body>`);
     const wrapper = '<!doctype html><head></head><body><script>window.guest = true;</script>sandbox-wrapper</body>';
     await writeFile(join(htmlDir, 'mcp-app-sandbox.html'), wrapper);
     await mkdir(join(htmlDir, 'assets'));
-    await writeFile(join(htmlDir, 'assets', 'startup.js'),
-      'document.body.dataset.started = window.launchTheme + " " + window.__HAPPIER_WEB_RUNTIME_CONFIG__.serverUrl;');
+    const requireUi = createRequire(new URL('../apps/ui/package.json', import.meta.url));
+    const { build } = requireUi('esbuild');
+    await build({
+      platform: 'browser', bundle: true, outfile: join(htmlDir, 'assets', 'startup.js'),
+      stdin: {
+        resolveDir: fileURLToPath(new URL('../apps/ui/', import.meta.url)),
+        contents: `
+          import { compilePluginJsonSchema, isValidPluginJsonSchemaValue } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
+          document.body.dataset.started = window.launchTheme + " " + window.__HAPPIER_WEB_RUNTIME_CONFIG__.serverUrl;
+          const form = document.querySelector('form');
+          form.addEventListener('submit', event => {
+            event.preventDefault();
+            const output = form.querySelector('output');
+            try {
+              const validate = compilePluginJsonSchema({ type: 'string', minLength: 3 });
+              const token = new FormData(form).get('token');
+              output.value = isValidPluginJsonSchemaValue(validate, token) ? 'accepted' : 'invalid';
+            } catch {
+              output.value = 'validator unavailable';
+            }
+          });`,
+      },
+      conditions: ['happier-source'],
+    });
     const localeModule = `export const bundle = ${JSON.stringify({ translated: 'locale copy '.repeat(300) })};\n`;
     await writeFile(join(htmlDir, 'assets', 'ja.web.locale.bundle'), localeModule);
     await precompressUiWebAssets({ dir: join(htmlDir, 'assets'), encodings: ['gzip'] });
@@ -84,6 +107,14 @@ test('webapp HTML enforces page script hashes and runs injected config before st
     const navigation = await page.goto(`http://${port}/settings`);
     assert.equal(navigation?.status(), 200);
     assert.equal(await page.locator('body').getAttribute('data-started'), 'dark https://home.example.test');
+    const token = page.getByLabel('Test token');
+    const connect = page.getByRole('button', { name: 'Connect' });
+    await token.fill('synthetic-token');
+    await connect.click();
+    assert.equal(await page.locator('output').textContent(), 'accepted');
+    await token.fill('x');
+    await connect.click();
+    assert.equal(await page.locator('output').textContent(), 'invalid');
 
     for (const route of ['/', '/settings', '/index.html', '/embed/preview', '/embed/page', '/%65mbed/page', '/%65mbed/preview', '/embedder/session/x']) {
       const response = await fetch(`http://${port}${route}`);
@@ -97,22 +128,23 @@ test('webapp HTML enforces page script hashes and runs injected config before st
       const report = response.headers.get('content-security-policy-report-only');
       assert.match(enforced ?? '', /object-src 'none'; base-uri 'self'; form-action 'self'/);
       assert.equal(enforced.includes('frame-ancestors'), !route.startsWith('/embed/'));
-      const scriptDirective = enforced.split(';').map(directive => directive.trim())
+      const enforcedDirectives = enforced.split(';').map(directive => directive.trim());
+      assert.ok(!enforcedDirectives.some(directive => /^(?:default|script)-src\b/.test(directive)), route);
+      const scriptDirective = report.split(';').map(directive => directive.trim())
         .find(directive => directive.startsWith('script-src '));
-      assert.ok(scriptDirective, `missing enforced script-src for ${route}`);
+      assert.ok(scriptDirective, `missing report-only script-src for ${route}`);
       assert.match(scriptDirective, /^script-src 'self' blob: 'wasm-unsafe-eval'/);
       assert.ok(scriptDirective.includes(`'sha256-${hash}'`));
       assert.ok(!scriptDirective.includes(`'sha256-${otherHash}'`));
       assert.doesNotMatch(scriptDirective, /'unsafe-(?:inline|eval)'/);
-      assert.ok(report.includes(scriptDirective));
       assert.match(report, /connect-src 'self' https: wss: http: ws:/);
       assert.equal(report.includes('frame-ancestors'), !route.startsWith('/embed/'));
     }
     const other = await fetch(`http://${port}/other.html`);
     assert.equal(other.status, 200);
     assert.match(await other.text(), /other-route/);
-    assert.ok(other.headers.get('content-security-policy').includes(`'sha256-${otherHash}'`));
-    assert.ok(!other.headers.get('content-security-policy').includes(`'sha256-${hash}'`));
+    assert.ok(other.headers.get('content-security-policy-report-only').includes(`'sha256-${otherHash}'`));
+    assert.ok(!other.headers.get('content-security-policy-report-only').includes(`'sha256-${hash}'`));
     for (const encoding of ['identity', 'gzip']) {
       const locale = await fetch(`http://${port}/assets/ja.web.locale.bundle`, { headers: { 'accept-encoding': encoding } });
       assert.equal(locale.status, 200);

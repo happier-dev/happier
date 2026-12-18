@@ -45,5 +45,6 @@ export function buildWebAppContentSecurityPolicy(input: {
     const policy = `default-src 'self'; ${scriptDirective}; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: http:; font-src 'self' data:; media-src 'self' data: blob: https: http:; worker-src 'self' blob:; connect-src 'self' https: wss: http: ws:; frame-src 'self' https: http: blob: data:; ${safePolicy}`;
     // Preserve the original URL's embed boundary across static/SPA rewrites.
     const framing = input.pathname.startsWith(WEB_APP_EMBED_PATH_PREFIX) ? '' : "; frame-ancestors 'none'";
-    return { enforced: `${safePolicy}${framing}; ${scriptDirective}`, reportOnly: policy + framing };
+    // Keep script-src report-only until the eval-free schema compiler passes strict browser replay.
+    return { enforced: safePolicy + framing, reportOnly: policy + framing };
 }

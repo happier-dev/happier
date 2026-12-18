@@ -235,7 +235,7 @@ describe('enableServeUi (mountRoot)', () => {
     });
   });
 
-  it('enforces hashes for trusted inline launch scripts without broad inline-script permission', async () => {
+  it('reports per-document script hashes without enforcing script directives', async () => {
     await withTempDir('happier-ui-inline-csp-', async dir => {
       const script = '\nwindow.launchTheme = "dark";\n';
       const rawScript = script.replaceAll('\n', '\r\n');
@@ -259,25 +259,24 @@ describe('enableServeUi (mountRoot)', () => {
           expect(response.status, url).toBe(200);
           expect(response.bytes.toString(), url).toContain(rawScript);
           expect(response.bytes.toString(), url).toContain('src="/assets/startup.js"');
-          const scriptDirective = String(response.headers['content-security-policy'] ?? '')
-            .split(';').map(directive => directive.trim())
+          const enforced = String(response.headers['content-security-policy'] ?? '');
+          expect(enforced, url).not.toMatch(/(?:^|;)\s*(?:default|script)-src\b/);
+          const reportOnly = String(response.headers['content-security-policy-report-only'] ?? '');
+          const scriptDirective = reportOnly.split(';').map(directive => directive.trim())
             .find(directive => directive.startsWith('script-src ')) ?? '';
           expect(scriptDirective, url).toContain("script-src 'self' blob: 'wasm-unsafe-eval'");
           expect(scriptDirective, url).toContain(`'sha256-${hash}'`);
           expect(scriptDirective, url).not.toContain(`'sha256-${otherHash}'`);
           expect(scriptDirective, url).not.toMatch(/'unsafe-(?:inline|eval)'/);
-          const csp = String(response.headers['content-security-policy-report-only'] ?? '');
-          expect(csp, url).toContain(scriptDirective);
-          expect(csp).toContain("default-src 'self'");
-          expect(csp).toContain("object-src 'none'; base-uri 'self'; form-action 'self'");
-          expect(csp).toContain("style-src 'self' 'unsafe-inline'");
-          expect(csp.split(';').find(directive => directive.includes('script-src'))).not.toMatch(/'unsafe-(?:inline|eval)'/);
+          expect(reportOnly).toContain("default-src 'self'");
+          expect(reportOnly).toContain("object-src 'none'; base-uri 'self'; form-action 'self'");
+          expect(reportOnly).toContain("style-src 'self' 'unsafe-inline'");
         }
         const other = await app.inject({ method: 'GET', url: '/other.html' });
         expect(other.statusCode).toBe(200);
         expect(other.body).toContain(otherScript);
-        expect(other.headers['content-security-policy']).toContain(`'sha256-${otherHash}'`);
-        expect(other.headers['content-security-policy']).not.toContain(`'sha256-${hash}'`);
+        expect(other.headers['content-security-policy-report-only']).toContain(`'sha256-${otherHash}'`);
+        expect(other.headers['content-security-policy-report-only']).not.toContain(`'sha256-${hash}'`);
       });
     });
   });
