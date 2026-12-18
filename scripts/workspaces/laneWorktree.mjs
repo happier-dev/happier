@@ -485,6 +485,11 @@ export async function runLaneWorktreeCommand({ args, repo = process.cwd(), env =
     if (!value || isAbsolute(value) || value.split(/[\\/]/u).includes('..')) {
       throw new Error('invalid sparse worktree directory');
     }
+    const directory = normalize(value).replace(/[/\\]+$/u, '');
+    if (env.HAPPIER_DEV_TARGET_EXECUTION !== '1'
+      && ['packages', join('apps', 'ui'), join('apps', 'cli'), join('apps', 'server')].includes(directory)) {
+      throw new Error(`Choose a leaf directory under ${value} on the controller and use the exact-tree runner for tests.`);
+    }
     return value;
   });
   if (withInstall && sparse.length) throw new Error('--with-install requires a full checkout');

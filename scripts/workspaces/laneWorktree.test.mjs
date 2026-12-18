@@ -97,6 +97,21 @@ test('controller lane creator requires a reason for a full checkout', async (t) 
   assert.ok(messages.some(message => message.includes('need every workspace for fixture')));
 });
 
+test('controller sparse creation rejects whole application and package roots before reserving a lane', async t => {
+  const repo = await fixture(t);
+  const env = { ...repo.env };
+  delete env.HAPPIER_DEV_TARGET_EXECUTION;
+  const run = (...args) => runLaneWorktreeCommand({ ...repo, env, args, write() {} });
+  for (const root of ['apps/ui', 'apps/cli', 'apps/server', 'packages', './apps//ui/', 'packages/']) {
+    await assert.rejects(run('create', 'LANE-ROOT', '--sparse=selected', '--sparse=' + root), /leaf.*exact-tree/u);
+  }
+  assert.deepEqual(await run('list'), []);
+  const lane = await run('create', 'LANE-ROOT', '--sparse=selected', '--sparse=apps/ui/sources/components/sessions/export',
+    '--sparse=apps/cli/src/providers', '--sparse=apps/server/sources/app', '--sparse=packages/protocol/src/actions');
+  assert.equal(await readFile(join(lane.path, 'selected/source.txt'), 'utf8'), 'selected\n');
+  await runLaneWorktreeCommand({ ...repo, args: ['create', 'LANE-WORKER', '--sparse=apps/ui', '--sparse=packages'], write() {} });
+});
+
 test('lane creator refuses destination traversal', async (t) => {
   const repo = await fixture(t);
   await assert.rejects(runLaneWorktreeCommand({

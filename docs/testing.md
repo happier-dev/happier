@@ -189,8 +189,12 @@ coordinating checkout and include any additional folders the packet needs.
 
 ```bash
 node scripts/workspaces/laneWorktree.mjs create <lane> \
-  --sparse=apps/ui --sparse=scripts/testing --sparse=apps/stack
+  --sparse=apps/ui/sources/components/sessions/export --sparse=scripts/testing --sparse=apps/stack
 ```
+
+On the controller, choose the leaf directories you need. The command rejects
+whole `apps/ui`, `apps/cli`, `apps/server` and `packages` sparse selections.
+Use the exact-tree runner below to test against the full source on a worker.
 
 The command reports the checkout path and its committed base. Keep your edits
 and patches there. Ask peers for prerequisite patches when needed. Packets
