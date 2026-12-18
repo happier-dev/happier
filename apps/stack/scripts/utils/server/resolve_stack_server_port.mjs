@@ -114,7 +114,11 @@ async function selectLocalServerPortCandidate({
   const name = String(stackName ?? '').trim() || 'main';
   const inStackMode = Boolean(stackMode);
   const explicitPort = coercePort(env.HAPPIER_STACK_SERVER_PORT);
-  if (explicitPort) return { port: explicitPort, source: 'pinned', name, inStackMode };
+  if (explicitPort) {
+    // The launcher already selected ephemeral ports alongside the other stack services.
+    const source = env.HAPPIER_STACK_EPHEMERAL_PORTS === '1' ? 'allocated' : 'pinned';
+    return { port: explicitPort, source, name, inStackMode };
+  }
 
   if (!inStackMode || name === 'main') {
     return { port: resolveServerPortFromEnv({ env, defaultPort }), source: 'legacy', name, inStackMode };

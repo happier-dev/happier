@@ -1,3 +1,4 @@
+import { createServer } from 'node:http';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -29,9 +30,7 @@ test('unprepared authored activation asks for a revision selection before contac
   assert.match(result.stderr, /code="source_start_requires_explicit_selection"/);
 });
 
-test('controlled source start reaches local daemon selection with a remote server and source boundary', {
-  skip: process.platform === 'win32',
-}, async t => {
+async function placedSourceFixture(t) {
   const fixture = await createTempFixture(t, { prefix: 'hstack-controlled-source-' });
   const bin = fixture.path('bin');
   const storage = fixture.path('stacks');
@@ -50,8 +49,7 @@ test('controlled source start reaches local daemon selection with a remote serve
     await mkdir(base, { recursive: true });
     await writeFile(join(base, 'dev-targets.json'), JSON.stringify(config));
   }
-  const result = await runNodeCapture([join(repoDir, 'apps/stack/scripts/run.mjs'), '--runtime=source', '--no-ui',
-    '--no-browser', '--source-after=2026-11-10T12:00:00.000Z'], {
+  return {
     cwd: repoDir,
     env: { ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root, repoDir }),
       PATH: `${bin}:${process.env.PATH}`, HAPPIER_STACK_STORAGE_DIR: storage,
@@ -61,7 +59,35 @@ test('controlled source start reaches local daemon selection with a remote serve
       HAPPIER_STACK_CLI_HOME_DIR: fixture.path('consumer-cli'),
       HAPPIER_STACK_QA_DAEMON_TARGETS: '', HAPPIER_STACK_EXPO_SOURCE_STACK: '',
     },
-  });
+  };
+}
+
+test('placed source start replaces a remembered controller port occupied by another listener', {
+  skip: process.platform === 'win32',
+}, async t => {
+  const options = await placedSourceFixture(t);
+  const listener = createServer((_req, response) => response.writeHead(404).end());
+  await new Promise((resolve, reject) => listener.once('error', reject).listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => listener.close(resolve)));
+  const port = listener.address().port;
+  const state = join(options.env.HAPPIER_STACK_STORAGE_DIR, 'consumer', 'stack.runtime.json');
+  await writeFile(state, JSON.stringify({ ports: { server: port } }));
+  options.env.HAPPIER_STACK_RUNTIME_STATE_PATH = state;
+  const result = await runNodeCapture([join(repoDir, 'apps/stack/scripts/run.mjs'),
+    '--runtime=source', '--no-ui', '--no-browser', '--json'], options);
+  assert.equal(result.code, 0, result.stderr);
+  const plan = JSON.parse(result.stdout);
+  assert.equal(plan.target, 'worker');
+  assert.ok(plan.serverPort > 0);
+  assert.notEqual(plan.serverPort, port);
+  assert.equal(listener.listening, true);
+});
+
+test('controlled source start reaches local daemon selection with a remote server and source boundary', {
+  skip: process.platform === 'win32',
+}, async t => {
+  const result = await runNodeCapture([join(repoDir, 'apps/stack/scripts/run.mjs'), '--runtime=source', '--no-ui',
+    '--no-browser', '--source-after=2026-11-10T12:00:00.000Z'], await placedSourceFixture(t));
   assert.equal(result.code, 1, result.stdout + result.stderr);
   // An absent prepared daemon must reach the source owner and its recoverable
   // unavailable result, rather than crashing in the caller's option handoff.

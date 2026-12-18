@@ -15,6 +15,17 @@ import { resolveStackOwnedServerListenPid, startDevServer } from '../dev/server.
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { sanitizeStackTestRunnerEnv } from '../test/test_env.mjs';
 
+test('a controller port allocated by the stack launcher survives an inconclusive second bind probe', async () => {
+  const port = await reserveUnusedPort();
+  const selected = await resolveLocalServerPortForStack({
+    env: { HAPPIER_STACK_SERVER_PORT: String(port), HAPPIER_STACK_EPHEMERAL_PORTS: '1' },
+    stackMode: true,
+    stackName: 'repo-test-abc',
+    waitForTcpPortFreeImpl: async () => ({ status: 'inconclusive', reason: 'port-availability-deadline-exceeded' }),
+  });
+  assert.equal(selected, port);
+});
+
 test('pinned stack port retries typed bind availability without requiring listener discovery', async () => {
   let waitOptions = null;
   const port = await reserveUnusedPort();

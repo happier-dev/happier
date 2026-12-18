@@ -65,7 +65,7 @@ import { isSandboxed } from './utils/env/sandbox.mjs';
 import { installExitCleanup } from './utils/proc/exit_cleanup.mjs';
 import { expandHome } from './utils/paths/canonical_home.mjs';
 import { validateUiServingConfig } from './utils/server/ui_build_check.mjs';
-import { observeRuntimePortOwnedByStackDevProxy, selectLocalServerPortCandidateForStack } from './utils/server/resolve_stack_server_port.mjs';
+import { observeRuntimePortOwnedByStackDevProxy, resolveLocalServerPortForStack, selectLocalServerPortCandidateForStack } from './utils/server/resolve_stack_server_port.mjs';
 import {
   createListenerOwnershipCommandScope,
   resolveSpawnedProcessGroupListenPid,
@@ -1399,7 +1399,7 @@ async function runControlledRemoteStack({ rootDir, flags, json, autostart, runti
       env,
     });
   }
-  const serverPort = await selectLocalServerPortCandidateForStack({ env, stackMode: true,
+  const serverPort = await resolveLocalServerPortForStack({ env, stackMode: true,
     stackName: context.stackName, runtimeStatePath: context.runtimeStatePath, defaultPort: 3005 });
   const urls = await resolveServerUrls({ env, serverPort, allowEnable: false });
   const cliHomeDir = env.HAPPIER_STACK_CLI_HOME_DIR?.trim() || join(autostart.baseDir, 'cli');
