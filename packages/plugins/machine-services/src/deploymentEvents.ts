@@ -1,4 +1,4 @@
-import { isPluginError, PluginError, readUnexpectedActionErrorDiagnosticV1, withActionFailureDiagnostic } from '@happier-dev/plugin-sdk/errors';
+import { isPluginError, isPluginErrorData, PluginError, readUnexpectedActionErrorDiagnosticV1, withActionFailureDiagnostic } from '@happier-dev/plugin-sdk/errors';
 import { arePluginMachineMaterializationRefsEqual, computeCanonicalDomainSeparatedDigest, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1, DEPLOYMENT_PROMOTE_ACTION_ID_V1, DEPLOYMENT_RECEIPT_EVENT_REFS_V1, DEPLOYMENT_RECEIPT_CHANGED_EVENT_REF_V1, readDeploymentAccountChangeV1,
     DeploymentReceiptChangedEventV1ProtocolSchema as changedSchema,
@@ -135,14 +135,48 @@ type State = { config: DeploymentReceiptEventSourceConfigV1; event: EventId; ful
     observations: PluginEventObservationV1[] | null };
 const inProgressStates = new Set(deploymentInProgressStates());
 
+function classifyReceiptObservationFailure(input: Readonly<{
+    revision: number; code: string; details?: unknown; retryable?: boolean | undefined; httpStatus?: number | null | undefined;
+}>): ReceiptObservationFailure {
+    const { revision, code, details, retryable, httpStatus } = input;
+    // Home can refuse a stale transition even when the receipt revision has not changed.
+    return { revision, code, retryOnWake: code === 'deployment_conflict' || canRetryDeploymentReceiptObservationOnWake({
+        code, details, retryable, httpStatus,
+    }) };
+}
+
 function readReceiptObservationFailure(error: unknown, revision: number): ReceiptObservationFailure {
     const failure = isPluginError(error) ? error : undefined;
     const diagnostic = failure ? undefined : readUnexpectedActionErrorDiagnosticV1(error);
     const code = failure?.code ?? diagnostic?.errorCode ?? diagnostic?.errorClass.replace(/^\$/u, '') ?? 'Error';
-    // Home can refuse a stale transition even when the receipt revision has not changed.
-    return { revision, code, retryOnWake: code === 'deployment_conflict' || canRetryDeploymentReceiptObservationOnWake({
-        code, details: failure?.details, retryable: failure?.retryable, httpStatus: failure?.data.failureCause?.httpStatus,
-    }) };
+    const authored = isPluginErrorData(failure?.details) ? failure.details : undefined;
+    return classifyReceiptObservationFailure({
+        revision, code,
+        details: authored && 'details' in authored ? authored.details : failure?.details,
+        retryable: failure?.retryable || authored?.retryable,
+        httpStatus: failure?.data.failureCause?.httpStatus,
+    });
+}
+
+function readReceiptObservationResultFailure(result: unknown, revision: number): ReceiptObservationFailure {
+    const record = result !== null && typeof result === 'object' ? result as Readonly<Record<string, unknown>> : undefined;
+    const code = record && 'ok' in record && record.ok === false
+        ? (typeof record.errorCode === 'string' ? record.errorCode : typeof record.error === 'string' ? record.error : 'deployment_unavailable')
+        : 'deployment_unavailable';
+    const rawDetails = record?.details;
+    const authored = isPluginErrorData(rawDetails) ? rawDetails : undefined;
+    const failureCause = record?.failureCause !== null && typeof record?.failureCause === 'object'
+        ? record.failureCause as Readonly<Record<string, unknown>> : undefined;
+    const authoredFailureCause = authored && 'failureCause' in authored && authored.failureCause !== null && typeof authored.failureCause === 'object'
+        ? authored.failureCause as Readonly<Record<string, unknown>> : undefined;
+    return classifyReceiptObservationFailure({
+        revision, code,
+        details: authored && 'details' in authored ? authored.details : rawDetails,
+        retryable: typeof record?.retryable === 'boolean' ? record.retryable : authored?.retryable,
+        httpStatus: typeof failureCause?.httpStatus === 'number'
+            ? failureCause.httpStatus
+            : typeof authoredFailureCause?.httpStatus === 'number' ? authoredFailureCause.httpStatus : undefined,
+    });
 }
 
 /** The authorized native reader and the scheduled observer share one failure disposition. */
@@ -480,13 +514,16 @@ async function mapWithConcurrency<TInput, TOutput>(
                             result = await context.services.actions.execute('deployments.receipts.observe', {
                                 serverId: source.serverId, environmentId: source.environmentId, deploymentId: receipt.id,
                             }, { signal: context.signal });
-                            if (!('ok' in result) || !result.ok) throw new PluginError({
-                                code: 'ok' in result ? result.error : 'deployment_unavailable',
-                            });
                         } catch (error) {
                             context.signal.throwIfAborted();
                             state.observing.delete(receipt.id);
                             state.failures.set(receipt.id, readReceiptObservationFailure(error, receipt.revision));
+                            return;
+                        }
+                        if (!('ok' in result) || !result.ok) {
+                            context.signal.throwIfAborted();
+                            state.observing.delete(receipt.id);
+                            state.failures.set(receipt.id, readReceiptObservationResultFailure(result, receipt.revision));
                             return;
                         }
                         state.failures.delete(receipt.id);
@@ -500,6 +537,10 @@ async function mapWithConcurrency<TInput, TOutput>(
                                 receipts[index] = projectReadReceipt(read);
                                 pending.get(receipt.id)!.receipt = receipts[index];
                             } else {
+                                // Clear the shared pre-observe snapshot so sibling outcome sources
+                                // read the settled receipt instead of dropping recovery events.
+                                const shared = pending.get(receipt.id);
+                                if (shared) shared.receipt = undefined;
                                 receipts[index] = { ...receipt, revision: result.deploymentRevision, state: result.state };
                             }
                         } else {

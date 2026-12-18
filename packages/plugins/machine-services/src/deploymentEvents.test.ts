@@ -51,6 +51,7 @@ function fixture(periodMs?: number, eventId = 'deployment-failed', kindWide = fa
         source: targetKind === 'ownServer' ? { kind: 'host', id: 'own-server' }
             : { kind: 'plugin', contribution: { pluginId: 'happier.platform.test', localId: 'runtime' } } };
     let failNextObserve: string | null = null;
+    let failNextObserveResult: Record<string, unknown> | null = null;
     let pendingNextObserve = false;
     let settleNextObserve: 'failed' | 'succeeded' | 'cancelled' | 'outcome_unknown' | null = null;
     let safe = true;
@@ -119,6 +120,11 @@ function fixture(periodMs?: number, eventId = 'deployment-failed', kindWide = fa
                 : { ok: false, error: 'deployment_unavailable' };
         }
         if (id === 'deployments.receipts.observe') {
+            if (failNextObserveResult) {
+                const failureResult = failNextObserveResult;
+                failNextObserveResult = null;
+                return failureResult;
+            }
             if (failNextObserve) {
                 const code = failNextObserve;
                 failNextObserve = null;
@@ -158,7 +164,9 @@ function fixture(periodMs?: number, eventId = 'deployment-failed', kindWide = fa
         },
         reconnect() { return emit('@happier/automation/event-sources-invalidated', { reason: 'reconnect', definitionsChanged: false }); },
         settleOnNextObserve(state: 'failed' | 'succeeded' | 'cancelled' | 'outcome_unknown' = 'failed') { settleNextObserve = state; }, deferNextObserve() { pendingNextObserve = true; },
-        failNextObservation(code = 'project_transport_unavailable') { failNextObserve = code; }, setSafe(value: boolean) { safe = value; } };
+        failNextObservation(code = 'project_transport_unavailable') { failNextObserve = code; },
+        failNextObservationResult(result: Record<string, unknown>) { failNextObserveResult = result; },
+        setSafe(value: boolean) { safe = value; } };
 }
 
 it('only wakes receipt reconciliation on reconnect while a source is assigned', async () => {
@@ -706,3 +714,76 @@ it.each(['succeeded', 'cancelled', 'outcome_unknown'] as const)(
         } finally { h.controller.abort(); await running; }
     },
 );
+
+it.each([
+    {
+        label: 'http 503 failureCause',
+        failure: { ok: false, error: 'broker_operation_unavailable', errorCode: 'broker_operation_unavailable', failureCause: { kind: 'http', httpStatus: 503 } },
+        expectedCode: 'broker_operation_unavailable',
+    },
+    {
+        label: 'target_unavailable machine_offline details',
+        failure: { ok: false, error: 'target_unavailable', details: { reason: 'machine_offline' } },
+        expectedCode: 'target_unavailable',
+    },
+    {
+        label: 'PluginErrorData retryable details',
+        failure: { ok: false, error: 'provider_status_unavailable', errorCode: 'provider_status_unavailable', details: { name: 'PluginError', code: 'provider_status_unavailable', retryable: true } },
+        expectedCode: 'provider_status_unavailable',
+    },
+    {
+        label: 'top-level retryable flag',
+        failure: { ok: false, error: 'provider_rate_limited', retryable: true },
+        expectedCode: 'provider_rate_limited',
+    },
+])('preserves typed retryable observe failure ($label) and discovers eventual success on the next wake without redeploying', async ({ failure, expectedCode }) => {
+    const periodMs = 1000;
+    const h = fixture(periodMs);
+    h.failNextObservationResult(failure);
+    let time = 1200;
+    const sleep = vi.fn(async (delay: number) => { time += delay; });
+    const observeCalls = () => h.execute.mock.calls.filter(([id]) => id === 'deployments.receipts.observe');
+    const deployCalls = () => h.execute.mock.calls.filter(([id]) => id === 'deployments.deploy');
+    const running = runCheckpointedPluginEventObserverV1({
+        context: h.context,
+        source: createDeploymentReceiptEventSourceAdapter(h.context.services.events.host, () => time, h.context),
+        now: () => time,
+        sleep,
+    });
+    try {
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(observeCalls()).toHaveLength(1);
+        expect(deployCalls()).toHaveLength(0);
+        // Parked with attention status and zero idle retries.
+        time += 60_000;
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(observeCalls()).toHaveLength(1);
+        expect(sleep).not.toHaveBeenCalled();
+        expect(h.execute.mock.calls).toContainEqual([
+            'automation.event.source.status.report',
+            expect.objectContaining({ state: 'attention', code: expectedCode, nextRetryAt: null }),
+            expect.anything(),
+        ]);
+
+        // Next addressed wake at the same receipt revision re-observes and discovers eventual success.
+        h.settleOnNextObserve('succeeded');
+        await h.receiptChanged();
+        expect(observeCalls()).toHaveLength(2);
+        expect(deployCalls()).toHaveLength(0);
+        expect(h.execute.mock.calls).toContainEqual([
+            'automation.event.source.status.report',
+            expect.objectContaining({ state: 'observing', code: 'none', nextRetryAt: null }),
+            expect.anything(),
+        ]);
+        // Receipt settled as succeeded and native completion delivers deployment-succeeded.
+        await h.receiptChanged();
+        expect(h.admissions).toContainEqual(expect.objectContaining({
+            eventRef: { pluginId, localId: 'deployment-succeeded' },
+            payload: expect.objectContaining({ deploymentId: receipt.id, state: 'succeeded' }),
+        }));
+        expect(deployCalls()).toHaveLength(0);
+    } finally {
+        h.controller.abort();
+        await running;
+    }
+});
