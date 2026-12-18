@@ -1435,6 +1435,76 @@ test.describe('ui e2e: automations authoring', () => {
         }
     });
 
+    test('a disabled Session attention filter keeps both choices after a cold reopen', async ({ page }) => {
+        test.setTimeout(900_000);
+        const context = await startP04AuthoringCase(page, 'disabled-attention-filter');
+        const workflow = await createP04Workflow(context, 'attention-workflow', 'Attention filter roundtrip', {
+            version: 1, blocks: [{ kind: 'action', id: 'list', actionId: 'machines.list', input: {} }],
+        });
+        const placement = await invokeP04Action(context, 'attention-placement', 'workflow.trigger.add', {
+            workflow: workflow.definitionId, project: { machineId: context.machineId, directory: context.cliHomeDir },
+            trigger: { kind: 'schedule', enabled: false,
+                schedule: { kind: 'cron', scheduleExpr: '0 0 1 1 *', everyMs: null, timezone: 'UTC' } },
+        });
+        expect(placement.ok, JSON.stringify(placement)).toBe(true);
+        const { set: { automationId } } = WorkflowTriggerWriteResultV1Schema.parse(placement.data);
+        const openEditor = async () => {
+            await gotoDomContentLoadedWithRetries(page, `${context.uiBaseUrl}/workflows/${workflow.definitionId}`);
+            const listTab = page.getByRole('tab', { name: 'List', exact: true });
+            await expect(listTab).toBeVisible();
+            if (await listTab.getAttribute('aria-selected') !== 'true') await listTab.click();
+            const when = page.getByTestId('workflow-editor-when-toggle').filter({ visible: true });
+            if (!(await page.getByTestId('workflow-editor-when-body').isVisible())) await when.click();
+        };
+
+        await openEditor();
+        await page.getByTestId('workflow-editor-triggers-add').click();
+        await page.getByTestId('workflow-editor-triggers-add:session:needsYou').click();
+        const pending = page.locator('[data-testid^="workflow-editor-trigger:new:"][data-testid$="-toggle"]');
+        const attention = (option: 'decision' | 'blocked' | 'any') => page.getByTestId(`session-lifecycle-attention-kind-${option}`);
+        await attention('decision').click();
+        const clause = 'automation-event-filter-clause-persisted-0';
+        await page.getByTestId(`${clause}-operator-picker`).click();
+        await page.getByTestId(`${clause}-operator-option-in`).click();
+        await page.getByTestId(`${clause}-value`).fill('["decision","blocked"]');
+        await expect(pending).toBeChecked();
+        await pending.click();
+        await expect(pending).not.toBeChecked();
+        await page.getByTestId('workflow-editor-save').click();
+
+        let reads = 0;
+        const readAttention = async () => {
+            const response = await invokeP04Action(context, `attention-read-${++reads}`, 'workflow.trigger.list', { workflow: workflow.definitionId });
+            expect(response.ok, JSON.stringify(response)).toBe(true);
+            return WorkflowTriggerListResultV1Schema.parse(response.data).sets
+                .filter(set => set.automationId === automationId)
+                .flatMap(set => set.triggers.filter(trigger => trigger.kind === 'sessionLifecycle'))
+                .map(trigger => ({ id: trigger.id, enabled: trigger.enabled, revision: trigger.revision, filter: trigger.filter }));
+        };
+        await expect.poll(readAttention, { message: 'Save the disabled attention trigger on the original placement', timeout: 60_000 })
+            .toMatchObject([{ enabled: false, filter: { v: 1, all: [{ field: '/attentionKind', op: 'in', values: ['decision', 'blocked'] }] } }]);
+        const [saved] = await readAttention();
+        if (!saved) throw new Error('The saved attention trigger is missing on the next read');
+
+        await page.setViewportSize({ width: 390, height: 900 });
+        await openEditor();
+        await expect(attention('decision')).toHaveAttribute('aria-pressed', 'true');
+        await expect(attention('blocked')).toHaveAttribute('aria-pressed', 'true');
+        await expect(attention('any')).toHaveAttribute('aria-pressed', 'false');
+        await expect(page.getByTestId(`workflow-editor-trigger:saved:${saved.id}-toggle`)).not.toBeChecked();
+        await attention('any').click();
+        await page.getByTestId('workflow-editor-save').click();
+        await expect.poll(readAttention, { message: 'Save Any on the same disabled attention trigger', timeout: 60_000 })
+            .toMatchObject([{ id: saved.id, enabled: false, filter: undefined }]);
+        const [updated] = await readAttention();
+        if (!updated) throw new Error('The updated attention trigger is missing on the next read');
+        expect(updated.revision).toBeGreaterThan(saved.revision);
+        await openEditor();
+        await expect(attention('any')).toHaveAttribute('aria-pressed', 'true');
+        await expect(attention('decision')).toHaveAttribute('aria-pressed', 'false');
+        await expect(attention('blocked')).toHaveAttribute('aria-pressed', 'false');
+    });
+
     test('P04.F9 Project defaults share review and member Session profile', async ({ page, browser }) => {
         test.setTimeout(20 * 60_000);
         if (!uiBaseUrl) throw new Error('missing uiBaseUrl fixture');
