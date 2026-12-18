@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { View } from 'react-native';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { standardCleanup } from '@/dev/testkit';
@@ -125,6 +126,26 @@ describe('SettingsPageSearch', () => {
     async function openSearchField(screen: Awaited<ReturnType<typeof renderSearch>>) {
         await screen.pressByTestIdAsync('settings-page-search-toggle');
     }
+
+    it('places the phone Side Chat launcher beside search in the Settings title row', async () => {
+        const { SettingsPageSearch } = await import('./SettingsPageSearch');
+        const { SettingsShell } = await import('./SettingsShell');
+        const { SideChatLauncherReserveContext, SideChatInFlowLauncherContext, useSideChatTitleRowClaims } =
+            await import('@/components/sessions/sideChat/sideChatLauncherReserve');
+        function LauncherHost() {
+            const claims = useSideChatTitleRowClaims(true);
+            return <SideChatLauncherReserveContext.Provider value={60}>
+                <SideChatInFlowLauncherContext.Provider value={{ ...claims, launcher: <View testID="test-side-chat-launcher" /> }}>
+                    <SettingsShell><SettingsPageSearch>{null}</SettingsPageSearch></SettingsShell>
+                </SideChatInFlowLauncherContext.Provider>
+            </SideChatLauncherReserveContext.Provider>;
+        }
+        const screen = await renderScreen(<LauncherHost />);
+        expect(screen.findByTestId('settings-page-header-side-chat-reserve')).toBeTruthy();
+        expect(screen.findByTestId('test-side-chat-launcher')).toBeTruthy();
+        await openSearchField(screen);
+        expect(screen.findByTestId('settings-page-search')).toBeTruthy();
+    });
 
     // Owner 11-10: Settings is a main screen, its search a magnifier on the title row, opening the field beneath.
     it('keeps the search field behind the title row\'s magnifier until it is opened, and closing it clears the query', async () => {

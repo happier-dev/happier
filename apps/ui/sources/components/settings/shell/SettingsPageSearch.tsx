@@ -12,7 +12,7 @@ import { useSettingsPageSearchQuery } from './SettingsPageSearchContext';
 import { SettingsPageHeader } from './SettingsPageHeader';
 import { CollectionSearchToggle } from '@/components/ui/lists/collection/CollectionList';
 import { useMainScreenSearch } from '@/components/navigation/shell/MainScreenHeader';
-import { NavigationTitleChromeProvider, useNavigationPageTopOpen } from '@/components/ui/layout/navigationTitleChrome';
+import { NavigationTitleChromeProvider } from '@/components/ui/layout/navigationTitleChrome';
 import { NavigationBackChromeProvider, useNavigationBackControl } from '@/components/ui/layout/NavigationBackChrome';
 import { PhonePageBackLine, usePhoneDestinationBack } from '@/components/ui/layout/usePageBackControl';
 import { useDeviceType } from '@/utils/platform/responsive';
@@ -40,12 +40,11 @@ export const SettingsPageSearch = React.memo(function SettingsPageSearch(props: 
     const phone = useDeviceType() === 'phone';
     const phoneBack = usePhoneDestinationBack('settings:back');
     const inheritedBack = useNavigationBackControl();
-    const pageTopOpen = useNavigationPageTopOpen();
     // The title row is fixed above the page body, the bottom of the page's header: the body's scroll shades its lower
     // edge (the pane header's shade), rather than rows sliding under it bare. A live query swaps the body for the
     // windowed results list. The page draws its own title, so no bar above it does.
     return (
-        <NavigationTitleChromeProvider showsTitle={false} pageTopOpen={pageTopOpen}>
+        <NavigationTitleChromeProvider showsTitle={false} pageTopOpen={phone}>
         <PaneHeaderScrollScope>
         <View style={styles.page}>
             <View style={styles.searchBand}>

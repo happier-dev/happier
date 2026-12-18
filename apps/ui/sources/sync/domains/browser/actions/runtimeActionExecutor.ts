@@ -4,7 +4,7 @@ import { BrowserCommandDispatchResultV1Schema, BrowserCommandV1Schema, type Brow
 import type { BrowserEventV1 } from '@happier-dev/protocol/browser/events/v1';
 import { createUnavailableRuntimeActionExecutor, resolveRuntimeActionExecutionFamily } from '@happier-dev/protocol/actions/executor/dispatch';
 import { getActionSpec, PUBLIC_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/actionSpecs';
-import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { RuntimeActionExecute, RuntimeActionExecuteArgs } from '@happier-dev/protocol/actions/executor/types';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import type { PublicActionInputById } from '@happier-dev/protocol/actions/actionSpecs';
@@ -437,15 +437,14 @@ async function executeBrowserControlAction(
     });
     const managedOpen = result.effects.find((effect) => effect.kind === 'managedBrowserOpen');
     if (managedOpen) {
-        // The Machine opens the page in its managed Browser; the dispatch's daemon events materialize
-        // the streamed view, and an approval it asks for settles through the Session's discovery. Only
-        // when the Machine refuses (no managed Browser or route there) is the page tried embedded,
-        // which settles into its refusal card for a site that will not be framed.
+        // The Machine's events materialize the streamed view. A sandbox refusal lets the person
+        // recover that Browser. Other refusals of an automatic open can try the embedded engine.
         const opened = await executeBrowserMachineAction({ ...args, actionId: 'browser.view.open' }, managedOpen.command,
             input.executeOnMachine, 'browser_control_route_unavailable', control);
-        const refused = (typeof opened === 'object' && opened !== null && 'ok' in opened && opened.ok === false)
-            || BrowserCommandDispatchResultV1Schema.safeParse(opened).data?.status === 'failed';
-        if (!refused || ((command.data.kind === 'openView' || command.data.kind === 'setTarget')
+        const dispatch = BrowserCommandDispatchResultV1Schema.safeParse(opened).data;
+        const refusalCode = isActionExecuteFailure(opened) ? opened.errorCode
+            : dispatch?.status === 'failed' ? dispatch.error.code : null;
+        if (!refusalCode || refusalCode === 'sandbox_unavailable' || ((command.data.kind === 'openView' || command.data.kind === 'setTarget')
             && command.data.engineOverride === 'managed')) return opened;
         result = dispatchBrowserControlCommand(state, command.data, {
             ...control.readDispatchOptions?.(command.data),

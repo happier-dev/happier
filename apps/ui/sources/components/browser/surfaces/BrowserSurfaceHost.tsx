@@ -961,11 +961,13 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
             focus: true,
             ...(engineOverride ? { engineOverride } : {}),
         });
-        if (options?.engineOverride && identity.viewId === focusedView?.viewId && isBrowserActionCurrent()) {
-            const dispatch = result.ok ? BrowserCommandDispatchResultV1Schema.safeParse(result.result) : null;
-            const failure = !result.ok ? result : dispatch?.success && dispatch.data.status === 'failed'
-                ? { ok: false as const, errorCode: dispatch.data.error.code, error: dispatch.data.error.message } : null;
-            if (failure) alertActionExecutionFailure(failure, {
+        const dispatch = result.ok ? BrowserCommandDispatchResultV1Schema.safeParse(result.result) : null;
+        const failure = !result.ok ? result : dispatch?.success && dispatch.data.status === 'failed'
+            ? { ok: false as const, errorCode: dispatch.data.error.code, error: dispatch.data.error.message } : null;
+        const switchingShownPage = options?.engineOverride && identity.viewId === focusedView?.viewId;
+        if (failure && (switchingShownPage || (!focusedView?.viewId && failure.errorCode === 'sandbox_unavailable'))
+            && isBrowserActionCurrent()) {
+            alertActionExecutionFailure(failure, {
                 fallbackMessage: t('browserPresence.chromeEnd.openFailed'), closedCodesOnly: true,
                 ...(failure.errorCode === 'sandbox_unavailable' && onAllowBrowserSandbox ? {
                     recovery: { label: t('browserPresence.stream.sandboxAllow'), onPress: () => { void recoverBrowserSandbox(); } },

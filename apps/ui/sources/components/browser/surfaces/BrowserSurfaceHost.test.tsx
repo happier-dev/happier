@@ -766,6 +766,59 @@ describe('BrowserSurfaceHost', () => {
         } finally { await screen.unmount(); }
     });
 
+    it('offers sandbox recovery after submitting the first managed Browser address', async () => {
+        const { BrowserShell } = await import('../BrowserShell');
+        const { resolveExternalUrlTargetFromInput } = await import('@/sync/domains/browser/shell');
+        const scope = getActiveServerAccountScope();
+        if (!scope) throw new Error('Expected Browser Account');
+        browserFeatures = createRootLayoutFeaturesResponse({ features: { browser: {
+            enabled: true, internal: { enabled: true }, viewTargets: { enabled: true },
+        } } });
+        const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        expect((await getServerFeaturesSnapshot({ force: true })).status).toBe('ready');
+        const { storage } = await import('@/sync/domains/state/storage');
+        storage.getState().applySessions([createSessionFixture({ id: 'session_1', metadata: {
+            path: '/work/docs', host: 'studio.local', homeDir: '/work', machineId: 'machine_1',
+        } })]);
+        const opens: unknown[] = [];
+        browserActionHttp = async (input, init) => {
+            const path = new URL(String(input)).pathname;
+            const machineResponse = createPlainMachineReadHttpResponseFixture(path, init, scope.accountId);
+            if (machineResponse) return machineResponse;
+            if (path !== '/v1/actions/browser.view.open') return null;
+            const envelope = ExternalActionRequestEnvelopeV1Schema.parse(JSON.parse(String(init?.body)));
+            const command = BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS['browser.view.open'].parse(envelope.input);
+            opens.push(command);
+            return Response.json({ v: 1, actionId: 'browser.view.open', requestId: envelope.requestId,
+                execution: { ok: false, errorCode: 'sandbox_unavailable', error: 'Managed Chromium sandbox is unavailable.' } });
+        };
+        const { Modal } = await import('@/modal');
+        const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+        const screen = await renderScreen(<BrowserSurfaceHost browserSessionId="browser_session_default" platform="web"
+            initialBrowserState={createBrowserViewState()}
+            policy={{ browserEnabled: true, viewTargetsEnabled: true, diagnosticsEnabled: false, contextEnabled: false }}
+            localServicePreviewState={createLocalServicePreviewState()}
+            pluginBrowserActionContext={{ sessionId: 'session_1', machineId: 'machine_1', serverId: scope.serverId }}
+            testID="first-managed-open" />);
+        try {
+            const url = 'https://docs.happier.test/guide';
+            const target = resolveExternalUrlTargetFromInput(url);
+            if (!target) throw new Error('Expected Browser address target');
+            const navigate = screen.findByType(BrowserShell).props.onNavigateInPlace;
+            if (!navigate) throw new Error('Expected in-place Browser navigation');
+            let result: unknown;
+            await act(async () => { result = await navigate(target, { platform: 'web' }); });
+            expect(opens).toMatchObject([{ target: { kind: 'externalUrl', url }, currentUrl: url }]);
+            expect(result).toMatchObject({ ok: false, errorCode: 'sandbox_unavailable' });
+            expect(alert).toHaveBeenCalledWith(expect.any(String),
+                'browserShell.unavailable.sandboxUnavailable', expect.arrayContaining([
+                    expect.objectContaining({ text: 'browserPresence.stream.sandboxAllow', onPress: expect.any(Function) }),
+                ]));
+        } finally {
+            alert.mockRestore();
+        }
+    });
+
     it.each(['ios', 'web', 'fallback', 'sandbox refusal'] as const)('switches the shown embedded page through the real open Action on %s', async scenario => {
         const platform = scenario === 'fallback' || scenario === 'sandbox refusal' ? 'web' : scenario;
         const { BrowserShell } = await import('../BrowserShell');
