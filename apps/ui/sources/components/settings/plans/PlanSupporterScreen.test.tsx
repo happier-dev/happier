@@ -1133,6 +1133,7 @@ describe('PlanSupporterScreen', () => {
     async function bindPlanCheckout(read: () => AccountPlanResponseV1, changeRequests: unknown[] = [], receipt?: {
         checkoutId: string;
         refresh: (input: unknown) => object;
+        status?: () => number;
     }, checkoutRequests: unknown[] = [], onPlanRead?: () => void) {
         const accountId = 'plan-catalog-account';
         const homes = createHomeGovernanceHarness();
@@ -1159,7 +1160,7 @@ describe('PlanSupporterScreen', () => {
             return { body: { status: 'changed' } };
         } });
         homes.answer(serverId, 'POST /v1/billing/refresh', {
-            select: input => ({ body: receipt?.refresh(input) ?? { ok: true } }),
+            select: input => ({ status: receipt?.status?.(), body: receipt?.refresh(input) ?? { ok: true } }),
         });
         return async () => {
             binding.dispose();
@@ -1329,6 +1330,54 @@ describe('PlanSupporterScreen', () => {
             const opened = shows.slice(before).map(([config]) => config.props).filter((props) => typeof props?.onConfirm !== 'function');
             expect(opened).toEqual([expect.objectContaining({ editionLabel: 'Plus' })]);
             await screen.unmount();
+        } finally {
+            await cleanup();
+        }
+    });
+
+    it('shows the signed provider failure and keeps the same checkout available for another check', async () => {
+        const plus = { id: 'plus', name: 'Plus', limits: limits(365, 30, 500), prices: [price(699)] };
+        const checkoutId = '095cccb6-cd9e-4e56-92b5-31a8832ef7b7';
+        let response = { status: 502, body: { error: 'provider_unavailable' } as object };
+        const receiptRequests: unknown[] = [];
+        const cleanup = await bindPlanCheckout(() => freeOnCloud([plus]), [], {
+            checkoutId,
+            status: () => response.status,
+            refresh: input => {
+                receiptRequests.push(input);
+                return response.body;
+            },
+        });
+        try {
+            const screen = await renderScreen(<PlanSupporterScreen plans supporter />);
+            try {
+                await vi.waitFor(() => expect(screen.findByTestId('plan-ladder-cta-plus')).toBeTruthy());
+                const before = modal.show!.mock.calls.length;
+                await screen.pressByTestIdAsync('plan-ladder-cta-plus');
+                const sheet = modal.show!.mock.calls.slice(before).map(([config]) => config.props)
+                    .find(props => typeof props?.onConfirm === 'function');
+                expect(sheet).toBeDefined();
+                await act(async () => { expect(await (sheet!.onConfirm as (interval: string) => Promise<unknown>)('month')).toBe('opened'); });
+                const checkAgain = async () => {
+                    const button = screen.root.find(node => node.props.testID === 'plan-check-again' && typeof node.props.action === 'function');
+                    await act(async () => button.props.action());
+                };
+                await checkAgain();
+                expect(texts(screen.root)).toContain(t('planSurface.checkoutUnavailable'));
+                expect(screen.findByTestId('plan-check-again')).toBeTruthy();
+
+                response = { status: 503, body: {} };
+                await checkAgain();
+                expect(texts(screen.root)).toContain(t('planSurface.checkFailed'));
+                expect(screen.findByTestId('plan-check-again')).toBeTruthy();
+
+                response = { status: 200, body: { ok: true, checkoutReceipt: { status: 'settled' } } };
+                await checkAgain();
+                expect(screen.findByTestId('plan-check-again')).toBeFalsy();
+                expect(receiptRequests).toEqual([{ checkoutId }, { checkoutId }, { checkoutId }]);
+            } finally {
+                await screen.unmount();
+            }
         } finally {
             await cleanup();
         }

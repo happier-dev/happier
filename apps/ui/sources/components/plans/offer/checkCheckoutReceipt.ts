@@ -5,7 +5,7 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import type { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { t } from '@/text';
 
-import { formatPlanCheckoutActionError } from '../planSurfaceCopy';
+import { formatPlanCheckoutActionError, formatPlanCheckoutError, planCheckoutActionFailure } from '../planSurfaceCopy';
 
 type PendingCheckout = Readonly<{ checkoutId?: string; acceptsSupporterCode?: boolean; scope: ServerAccountScopeLifetime }>;
 type CheckoutCheck =
@@ -29,15 +29,17 @@ export async function checkCheckoutReceipt(
             await refreshAccountPlan();
             if (!stillPending() || !checkout.scope.isCurrent()) return { status: 'stale' };
         }
-        if (result.ok) {
-            const receipt = result.result.checkoutReceipt;
-            if (receipt?.status === 'refused') return { status: 'refused', message: formatPlanCheckoutActionError(receipt.reason) };
-            if (checkout?.acceptsSupporterCode) {
-                if (result.result.supporterCodeStatus === 'applied') return { status: 'settled' };
-                if (result.result.supporterCodeStatus === 'revoked') return { status: 'refused', message: formatPlanCheckoutActionError('checkout_failed') };
-            }
-            return { status: checkout && receipt?.status === 'settled' ? 'settled' : 'pending' };
+        if (!result.ok) {
+            const failure = planCheckoutActionFailure(result.errorCode);
+            return { status: 'failed', message: failure === 'failed' ? t('planSurface.checkFailed') : formatPlanCheckoutError(failure) };
         }
+        const receipt = result.result.checkoutReceipt;
+        if (receipt?.status === 'refused') return { status: 'refused', message: formatPlanCheckoutActionError(receipt.reason) };
+        if (checkout?.acceptsSupporterCode) {
+            if (result.result.supporterCodeStatus === 'applied') return { status: 'settled' };
+            if (result.result.supporterCodeStatus === 'revoked') return { status: 'refused', message: formatPlanCheckoutActionError('checkout_failed') };
+        }
+        return { status: checkout && receipt?.status === 'settled' ? 'settled' : 'pending' };
     } catch {
         // A transport failure leaves the checkout available to check again.
     }
