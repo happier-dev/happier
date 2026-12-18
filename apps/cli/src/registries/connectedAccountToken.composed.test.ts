@@ -1,16 +1,54 @@
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { accountSettingsParse, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER,
+import { join } from 'node:path';
+import axios from 'axios';
+import nacl from 'tweetnacl';
+import Fastify from 'fastify';
+import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
+import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { accountSettingsParse, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER, sealQualifiedConnectedAccountContentEnvelope,
   PluginConnectedAccountDescriptorContributionV2Schema, ScmHostingProviderContributionSchema,
   type QualifiedConnectedAccountPurposeBindingsV1 } from '@happier-dev/protocol';
 import { GITHUB_SCM_HOSTING_PROVIDER_ID, PLUGIN_MANIFEST, githubHostingProviderAdapter } from '@happier-dev/plugins-scm-github';
 import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { readRegistryConnectedAccountTokenV1, readRegistryHostingTokenV1 } from './connectedAccountToken';
 import { createRegistryHttpV1 } from './registryHttp';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeSchema, ExternalActionServerPrincipalV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { sealConnectedAccountCatalogContentV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
+import { computeGitBlobShaV1, computeGitTreeShaV1, RegistryFetchResponseV1Schema } from '@happier-dev/protocol/registries';
+import { registerMachineRegistriesRpcHandlers } from '@/api/machine/rpcHandlers.registries';
+import { authorizeMachineRpcRequest, type MachineRpcAdmissionBoundary } from '@/api/machine/machineRpcAuthorization';
+import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { admitRequesterAccountActionContext, prepareInstalledRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
+import { createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
+import { artifactListResponse } from '@/testkit/http/artifactHome';
+import { createSnapshotActionSettingsProvider } from '@/settings/actionsSettingsProvider';
+import { executeExternalAction } from '@/daemon/externalActions/executeExternalAction';
+import { verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
+import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
+import { encodeStoredCredentials } from '@/persistence';
+import * as installationStore from '@/daemon/identity/store';
+import { registerExternalActionRoutes } from '../../../server/sources/app/api/routes/actions/registerExternalActionRoutes';
+import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { createCliRegistryHostV1 } from './createCliRegistryHost';
+import { createDaemonSessionAccountActionExecutor } from '@/daemon/agentRuntime/createDaemonSessionAccountActionExecutor';
+import { createDaemonSessionAccountActionAuthorizationPreparer } from '@/daemon/startup/createDaemonSessionAccountActionAuthorizationPreparer';
+import { admitRequesterSessionBootstrap } from '@/daemon/sessionEncryption/requesterSessionCredentials';
+import { createRequesterSessionRuntimeContext } from '@/daemon/sessionEncryption/createRequesterSessionRuntimeContext';
+import { createProviderAccountUsageStore } from '@/daemon/connectedServices/accountUsage/store';
+import { ConnectedServiceRuntimeRegistry } from '@/daemon/connectedServices/runtimeRegistry/registry';
+import { createRequesterSessionControlRuntimeFixture } from '@/daemon/testkit/requesterSessionControlRuntimeFixture';
+import type { SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import type { TrackedSession } from '@/daemon/types';
 import { materializeGithubCredential } from '../../../../packages/plugins/scm-github/src/auth/credentialMaterialization';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
-import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import * as gh from '@happier-dev/cli-common/agents/gh';
 import { createLightSqliteHarness, type LightSqliteHarness } from '../../../server/sources/testkit/lightSqliteHarness';
@@ -19,6 +57,11 @@ import { inTx } from '../../../server/sources/storage/inTx';
 import { resolveMachineAdmission, setMachineAccessGrantInTx } from '../../../server/sources/app/machines/machineAccess';
 import { makeShareEligibleForTest } from '../../../server/sources/testkit/shareEligibility.testkit';
 import { auth } from '../../../server/sources/app/auth/auth';
+import { enableAuthentication } from '../../../server/sources/app/api/utils/enableAuthentication';
+import { registerAccountEncryptionRoutes } from '../../../server/sources/app/api/routes/account/registerAccountEncryptionRoutes';
+import { accessKeysRoutes } from '../../../server/sources/app/api/routes/accessKeys/accessKeysRoutes';
+import { registerQualifiedConnectedAccountCredentialRoutesV4 } from '../../../server/sources/app/api/routes/connect/qualifiedConnectedAccounts/registerQualifiedConnectedAccountCredentialRoutesV4';
+import { mutateQualifiedConnectedServiceCredential } from '../../../server/sources/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 
 it('checks GitHub with the selected Account credential and leaves an unbound inventory anonymous', async () => {
@@ -86,22 +129,48 @@ it('checks GitHub with the selected Account credential and leaves an unbound inv
 
 describe('registry native GitHub credentials after Machine admission', () => {
   let database: LightSqliteHarness;
+  const homeApp = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>() as Parameters<typeof enableAuthentication>[0];
+  let home: string;
+  const sessionPublishers = new Map<string, { accountId: string; machineId: string }>();
+  const serverIdentityId = 'srv_registry_custody';
+  const sessionActionMintPath = bindExternalActionExecutionAuthorizationHttpPathV1('registries.items.list');
+  const sessionActionMintStatuses: number[] = [];
   let plugins: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>>;
   beforeAll(async () => {
-    database = await createLightSqliteHarness({ tempDirPrefix: 'happier-registry-native-admission-', initAuth: true, initEncrypt: true });
-    plugins = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: [PLUGIN_MANIFEST.id] } });
+    database = await createLightSqliteHarness({ tempDirPrefix: 'happier-registry-native-admission-', initAuth: true, initEncrypt: true, env: { HAPPIER_SERVER_IDENTITY_ID: serverIdentityId,
+      AUTH_REQUIRED_LOGIN_PROVIDERS: '', HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: 'true', HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } });
+    homeApp.setValidatorCompiler(validatorCompiler);
+    homeApp.setSerializerCompiler(serializerCompiler);
+    enableAuthentication(homeApp);
+    registerAccountEncryptionRoutes(homeApp);
+    accessKeysRoutes(homeApp);
+    homeApp.resolveCurrentSessionMachine = async ({ accountId, sessionId }) => {
+      const publisher = sessionPublishers.get(sessionId);
+      return publisher?.accountId === accountId ? publisher.machineId : null;
+    };
+    homeApp.addHook('onResponse', async (request, reply) => {
+      if (request.method === 'POST' && request.url === sessionActionMintPath) {
+        sessionActionMintStatuses.push(reply.statusCode);
+      }
+    });
+    registerExternalActionRoutes(homeApp);
+    registerQualifiedConnectedAccountCredentialRoutesV4(homeApp);
+    home = await homeApp.listen({ host: '127.0.0.1', port: 0 });
+    plugins = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController, runtimeOptions: { pluginIds: [PLUGIN_MANIFEST.id] } });
   }, 120_000);
-  afterAll(async () => { await plugins?.dispose(); await database?.close(); });
-  afterEach(() => { resetActiveAccountSettingsSnapshotForTests(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+  afterAll(async () => { await plugins?.dispose(); await homeApp.close(); await database?.close(); });
+  afterEach(() => { sessionPublishers.clear(); sessionActionMintStatuses.length = 0; resetActiveAccountSettingsSnapshotForTests(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
-  // D2 / owner direction 2026-11-06: native Machine credentials serve the
-  // custodian and admitted Managers, while Account bindings remain private.
-  it.each(['custodian', 'custodian-missing-role', 'manage', 'use', 'missing-role', 'missing-admission', 'foreign-token', 'no-login', 'invalid-selection'] as const)(
+  it.each(['custodian', 'custodian-missing-role', 'manage', 'manage-connected', 'manage-files', 'manage-agent', 'manage-public', 'manage-raw-private', 'use',
+    'missing-role', 'missing-admission', 'foreign-token', 'no-login', 'invalid-selection'] as const)(
     'uses the admitted %s identity through the real requester purpose runtime', async scenario => {
       const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
-      const requester = scenario === 'custodian' || scenario === 'custodian-missing-role'
+      const requester = scenario === 'custodian' || scenario === 'custodian-missing-role' || scenario === 'no-login' || scenario === 'invalid-selection'
         ? owner : await db.account.create({ data: { encryptionMode: 'plain' } });
-      const machine = await db.machine.create({ data: { id: `registry-${owner.id}`, accountId: owner.id, installationId: 'registry-installation', active: true,
+      const installation = nacl.sign.keyPair();
+      const readsFiles = scenario === 'manage-files';
+      const hasConnectedAccount = scenario === 'manage-connected' || readsFiles;
+      const machine = await db.machine.create({ data: { id: `registry-${owner.id}`, accountId: owner.id, installationId: 'registry-installation', installationPublicKey: new Uint8Array(installation.publicKey), active: true,
         metadata: encodePlainMachineStoredContent({ host: 'registry-host', platform: 'linux', happyCliVersion: 'test',
           homeDir: plugins.happyHomeDir, happyHomeDir: plugins.happyHomeDir }),
         daemonState: encodePlainMachineStoredContent({ status: 'running' }),
@@ -117,61 +186,356 @@ describe('registry native GitHub credentials after Machine admission', () => {
       expect(admission).toMatchObject({ kind: 'admitted', role: scenario === 'use' ? 'use' : 'manage' });
       if (admission.kind !== 'admitted') throw new Error('Expected real Machine admission');
       const tokenAccountId = scenario === 'foreign-token' ? owner.id : requester.id;
-      const credentials = { token: await auth.createToken(tokenAccountId, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' }), encryption: null };
-      const home = 'https://registry-native-home.example.test';
+      const agent = scenario === 'manage-agent' ? await db.session.create({ data: {
+        accountId: requester.id, tag: 'registry-agent',
+        metadata: JSON.stringify({ machineId: machine.id, flavor: 'claude', path: '/repo' }),
+        encryptionMode: 'plain', metadataLayoutVersion: 0, active: true,
+      } }) : null;
+      if (agent) {
+        await db.accessKey.create({ data: { accountId: requester.id, machineId: machine.id, sessionId: agent.id, data: 'session-source' } });
+        sessionPublishers.set(agent.id, { accountId: requester.id, machineId: machine.id });
+      }
+      const tokenOptions = agent
+        ? { kind: 'terminal', authority: 'account_automation', signIn: 'new' } as const
+        : { kind: 'account', authority: 'present_user', signIn: 'new' } as const;
+      const credentials = { token: await auth.createToken(tokenAccountId, undefined, tokenOptions), encryption: null };
+      const selectedAccount = { service: { pluginId: PLUGIN_MANIFEST.id, localId: 'github-account' }, accountId: 'requester-private' };
+      if (hasConnectedAccount) {
+        expect(await mutateQualifiedConnectedServiceCredential({ accountId: requester.id, ref: selectedAccount,
+          expectedCredentialRevision: null, authenticationModeId: 'fine-grained-pat',
+          content: sealQualifiedConnectedAccountContentEnvelope({
+            kind: 'credential', accountMode: 'plain',
+            payload: { v: 1, values: { token: 'github_pat_requester-fixture' } },
+            randomBytes: length => new Uint8Array(length),
+          }),
+          metadata: { displayName: 'Requester GitHub', scopes: [] },
+        })).toMatchObject({ status: 'written' });
+      }
       const purposeCatalog = { status: 'ready' as const, revision: 1, record: { key: 'purposes' as const, value: { v: 1 as const,
         bindings: scenario === 'invalid-selection' ? [{
           purpose: { consumer: { pluginId: PLUGIN_MANIFEST.id, localId: 'github' }, purpose: 'authentication' },
           target: { kind: 'account' as const, account: { service: { pluginId: 'com.acme.other', localId: 'account' }, accountId: 'unrelated' } },
+        }] : hasConnectedAccount ? [{
+          purpose: { consumer: { pluginId: PLUGIN_MANIFEST.id, localId: 'github' }, purpose: 'authentication' },
+          target: { kind: 'account' as const, account: selectedAccount },
         }] : [] } } };
-      const operationContext = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: home,
-        ...(scenario === 'missing-admission' ? {} : { machineAdmission: {
-          actorAccountId: admission.actorAccountId, custodianAccountId: admission.custodianAccountId,
-          ...(scenario === 'missing-role' || scenario === 'custodian-missing-role' ? {} : { role: admission.role }) } }),
-        snapshot: { source: 'network', scopeKey: runWithServerHttpBaseUrl(home, () => resolveAccountSettingsScopeKey(credentials)),
-          settings: accountSettingsParse({}), settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
-          connectedPurposeCatalog: purposeCatalog },
-        isCurrent: async () => true });
-      const snapshot = operationContext.readSnapshot();
-      if (!snapshot) throw new Error('Expected captured requester snapshot');
+      const snapshotFor = (own: typeof credentials) => ({
+        source: 'network' as const, scopeKey: runWithServerHttpBaseUrl(home, () => resolveAccountSettingsScopeKey(own)),
+        settings: accountSettingsParse({}), settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
+      });
       const custodianCredentials = { token: await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' }), encryption: null };
-      const custodianCatalog = { status: 'ready' as const, revision: 1, record: { key: 'purposes' as const, value: { v: 1 as const, bindings: [{
-        purpose: { consumer: { pluginId: PLUGIN_MANIFEST.id, localId: 'github' }, purpose: 'authentication' },
-        target: { kind: 'account' as const, account: { service: { pluginId: PLUGIN_MANIFEST.id, localId: 'github-account' }, accountId: 'custodian-private' } },
-      }] } } };
-      setActiveAccountSettingsSnapshot({ ...snapshot, connectedPurposeCatalog: custodianCatalog,
-        scopeKey: runWithServerHttpBaseUrl(home, () => resolveAccountSettingsScopeKey(custodianCredentials)) });
-      // Native credential acquisition and HTTP are system boundaries. The real
-      // admission, Account custody, runtime registry and purpose owner run below.
       const native = vi.spyOn(gh, 'resolveGhNativeToken').mockResolvedValue(scenario === 'no-login'
         ? { ok: false, reason: 'unavailable', remediation: 'sign in with gh CLI' }
         : { ok: true, token: 'native-registry-fixture' });
-      vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (url, options) => {
-        expect(String(url)).toBe(`${home}/v1/features/authenticated`);
-        expect(new Headers(options?.headers).get('authorization')).toBe(`Bearer ${credentials.token}`);
-        return Response.json({ features: {}, capabilities: {} });
-      }));
+      const isPublic = scenario === 'manage-public';
+      const repository = isPublic ? 'public-skills' : 'private-skills';
       const source = { id: 'native', title: 'Native', format: 'git' as const, kinds: ['skill' as const],
-        url: 'https://github.com/acme/private-skills', enabled: true, addedAt: 0 };
-      const read = readRegistryConnectedAccountTokenV1({ source, operationContext, controller: plugins.controller });
-      if (scenario === 'custodian' || scenario === 'custodian-missing-role' || scenario === 'manage') {
-        await expect(read).resolves.toEqual({ value: 'native-registry-fixture', origin: 'https://api.github.com' });
-        expect(native).toHaveBeenCalledWith({ hostname: 'github.com', signal: expect.any(AbortSignal) });
-      } else if (scenario === 'foreign-token') {
-        await expect(read).rejects.toMatchObject({ status: { state: 'auth_failed' } });
+        url: `https://github.com/acme/${repository}`, enabled: true, addedAt: 0 };
+      const expectedAuth = isPublic || scenario === 'manage-raw-private' || scenario === 'manage' || agent ? null
+        : hasConnectedAccount ? 'Bearer github_pat_requester-fixture' : 'Bearer native-registry-fixture';
+      const markdown = '---\nname: example\ndescription: Requester-only skill\n---\nUse requester files.\n';
+      const fileBytes = new TextEncoder().encode(markdown);
+      const blobSha = computeGitBlobShaV1(fileBytes);
+      const treeSha = computeGitTreeShaV1([{ path: 'SKILL.md', unixMode: 0o644, bytes: fileBytes }]);
+      const forgeAuthorization: (string | null)[] = [];
+      const homeFetch = globalThis.fetch;
+      vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (url, options) => {
+        const target = new URL(String(url));
+        const authorization = new Headers(options?.headers).get('authorization');
+        if (target.href === `${home}/v1/features/authenticated`) {
+          expect(authorization).toBe(`Bearer ${credentials.token}`);
+          return Response.json({ features: {}, capabilities: { connectedServices: { qualifiedAccounts: { protocolVersion: 4 } } } });
+        }
+        if (target.origin === home) return homeFetch(url, options);
+        expect(target.origin).toBe('https://api.github.com');
+        expect(target.pathname).toMatch(`/repos/acme/${repository}/`);
+        forgeAuthorization.push(authorization);
+        if (!isPublic && !authorization) return new Response(null, { status: 404 });
+        if (readsFiles && target.pathname.includes('/contents/')) {
+          expect(new Headers(options?.headers).get('accept')).toBe('application/vnd.github.raw+json');
+          expect(target.searchParams.get('ref')).toBe('1'.repeat(40));
+          return new Response(markdown);
+        }
+        return Response.json(target.pathname.includes('/commits/') ? { sha: '1'.repeat(40) } : {
+          sha: 'tree', tree: [
+            { path: 'example', type: 'tree', mode: '040000', sha: treeSha },
+            { path: 'example/SKILL.md', type: 'blob', mode: '100644', sha: blobSha, size: fileBytes.length },
+          ],
+        });
+      }));
+      const sourceRecord = { key: 'registry-sources' as const, value: { v: 2 as const, sources: [source], disabledSourceIds: [] } };
+      setActiveAccountSettingsSnapshot({ ...snapshotFor(custodianCredentials),
+        promptLibraryCatalog: { status: 'ready', rows: readsFiles || agent ? [] : [{ revision: 1, record: sourceRecord }], tombstones: [], diagnostics: [] },
+        connectedPurposeCatalog: { ...purposeCatalog, record: { ...purposeCatalog.record, value: { v: 1, bindings: [] } } },
+      });
+      const http = axios.get.bind(axios);
+      vi.spyOn(axios, 'get').mockImplementation(async (url, opts) => {
+        const path = new URL(String(url)).pathname;
+        const requestToken = new Headers(opts?.headers as HeadersInit).get('authorization');
+        if (path === '/v1/account/profile') return { status: 200, data: {
+          id: requestToken === `Bearer ${custodianCredentials.token}` ? owner.id : requester.id,
+        } };
+        if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
+          mode: 'plain', version: 1, settingsVersion: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+        } };
+        if (agent && path === '/v2/changes') return { status: 200, data: { changes: [], nextCursor: Number(opts?.params?.after ?? 0) } };
+        if (path === '/v2/account/settings') {
+          const approvalWaivedSurfaces = requestToken !== `Bearer ${credentials.token}` ? {} : readsFiles
+            ? { 'skills.install': ['ui'] } : agent ? { 'registries.items.list': ['agent'] } : {};
+          return { status: 200, data: { content: { t: 'plain', v: {
+            actionsSettingsV1: { v: 1, actions: {}, approvalWaivedSurfaces },
+          } }, version: 1 } };
+        }
+        if (agent && path === `/v2/sessions/${agent.id}`) {
+          expect(requestToken).toBe(`Bearer ${credentials.token}`);
+          return { status: 200, data: { session: {
+            ...createSessionNotificationContextFixture(agent.id), ownerAccountId: requester.id, machineId: machine.id,
+            active: agent.active, encryptionMode: 'plain', metadata: agent.metadata,
+            metadataLayoutVersion: agent.metadataLayoutVersion,
+          } } };
+        }
+        if (path === '/v1/artifacts') return { status: 200, data: artifactListResponse(String(url), []) };
+        if (path === '/v2/account/settings/history') return { status: 200, data: { snapshots: [] } };
+        if ((readsFiles || agent) && path.startsWith('/v1/account/entity-rows/prompt-library')) {
+          expect(requestToken).toBe(`Bearer ${credentials.token}`);
+        }
+        if (path === '/v1/account/entity-rows/prompt-library') return { status: 200, data: { status: 'listed', rows: [
+          { key: sourceRecord.key, revision: 1, content: { t: 'plain', v: sourceRecord } },
+        ] } };
+        if (path === '/v1/account/entity-rows/prompt-library/registry-sources') return { status: 200,
+          data: { status: 'present', revision: 1, content: { t: 'plain', v: sourceRecord } } };
+        if (path === '/v1/account/entity-rows/connected-accounts/purposes') return { status: 200, data: {
+          status: 'present', revision: 1, content: sealConnectedAccountCatalogContentV1({ mode: 'plain', material: null,
+            writePolicy: admitAccountWritePolicy({ mode: 'plain' }), record: purposeCatalog.record }),
+        } };
+        if (path.startsWith('/v1/account/entity-rows/')) return { status: 200, data: { status: 'absent' } };
+        return http(url, opts);
+      });
+      const machineAdmission = { actorAccountId: admission.actorAccountId, custodianAccountId: admission.custodianAccountId,
+        machineId: machine.id, installationId: 'registry-installation', role: admission.role, encryptionMode: 'plain' as const };
+      const method = RPC_METHODS.DAEMON_REGISTRIES_FETCH;
+      const request = { op: 'list', kind: 'skill', sourceId: source.id } as const;
+      const boundary: MachineRpcAdmissionBoundary = {
+        machineId: machine.id, resolveInstallationId: () => 'registry-installation',
+        resolveCustodianAccountId: async () => owner.id, resolveHomeServerIdentityId: async () => 'registry-home',
+        verifyMachineAdmission: async ({ context }) => {
+          const result = await resolveMachineAdmission({ actorAccountId: context.actorAccountId, machineId: context.machineId, rpcMethod: method });
+          return result.kind === 'admitted' && result.role === context.role;
+        },
+      };
+      const rpc = new RpcHandlerManager({ scopePrefix: machine.id, encryptionMode: 'plain', logger: () => {},
+        authorizeRequest: input => authorizeMachineRpcRequest(input, boundary) });
+      registerMachineRegistriesRpcHandlers({ rpcHandlerManager: rpc, createHost: (signal, context) =>
+        createCliRegistryHostV1({ ...{ rpcContext: context, machineAdmission: context?.machineAdmission },
+          credentials: custodianCredentials, signal, pluginRuntime: plugins.controller }) });
+      const readRaw = () => runWithServerHttpBaseUrl(home, () => rpc.handleRequest({
+        method: `${machine.id}:${method}`, params: request, machineAdmission,
+      }));
+      if (readsFiles || agent) {
+        const socket = await createRequesterCurrentnessSocketHarness();
+        onTestFinished(() => socket.close());
+        vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({
+          version: 1, installationId: 'registry-installation', createdAt: 1,
+          publicKey: Buffer.from(installation.publicKey).toString('base64url'),
+          privateKey: Buffer.from(installation.secretKey).toString('base64url'),
+        });
+      }
+      if (agent) {
+        const serverId = 'registry-home';
+        const happyHomeDir = plugins.happyHomeDir;
+        const materializedDir = join(happyHomeDir, 'requester-materialized');
+        const signal = new AbortController().signal;
+        const registry = new ConnectedServiceRuntimeRegistry();
+        const trackedSessions = new Map<SessionTrackingKey, TrackedSession>();
+        const resolveOrigin = async () => ({ machineId: machine.id, serverIdentityId });
+        const isCurrent = async () => {
+          const publisher = sessionPublishers.get(agent.id);
+          return publisher?.accountId === requester.id && publisher.machineId === machine.id;
+        };
+        const verifyMachineAdmissionCurrent = async () => {
+          const current = await resolveMachineAdmission({ actorAccountId: requester.id, machineId: machine.id, rpcMethod: method });
+          return current.kind === 'admitted' && current.role === machineAdmission.role;
+        };
+        const host = await createRequesterSessionControlRuntimeFixture({
+          happyHomeDir, activeServerDir: happyHomeDir, serverId, serverHttpBaseUrl: home, machineId: machine.id,
+          custodianAccountId: owner.id, credentials: custodianCredentials, connectedServicesMaterializationBaseDir: materializedDir,
+          registry, trackedSessions, getRequester: () => null, resolveQualifiedConnectedAccountV4Support: () => 'advertised',
+        });
+        onTestFinished(() => host.dispose());
+        const bootstrap = await admitRequesterSessionBootstrap({
+          bootstrap: { v: 1, disposition: 'ordinary_requester', credentials: encodeStoredCredentials(credentials) },
+          existingSessionId: agent.id,
+          boundary: { serverId, serverHttpBaseUrl: home, happyHomeDir, getObservedServerIdentityId: () => serverIdentityId },
+          context: { signal, machineAdmission, verifyMachineAdmissionCurrent },
+        });
+        if (!bootstrap) throw new Error('Requester Session admission failed');
+        onTestFinished(() => bootstrap.cleanupOnFailure());
+        if (!await bootstrap.admitted.bindExistingSession(agent.id)) throw new Error('Requester Session custody binding failed');
+        bootstrap.admitted.bindRuntimeMachineAdmissionCurrentness(verifyMachineAdmissionCurrent);
+        const runtime = await createRequesterSessionRuntimeContext({
+          bootstrap: bootstrap.admitted, bootstrapOwnership: 'borrowed', signal, providerAccountUsageStore: createProviderAccountUsageStore(),
+          activeServerDir: happyHomeDir, connectedServicesMaterializationBaseDir: materializedDir,
+          resolveQualifiedConnectedAccountV4Support: () => 'advertised',
+          coordinatorInput: {
+            machineId: machine.id, machineIdProvider: () => machine.id, runtimeId: 'registry-agent', happyHomeDir,
+            logger: { debug() {}, info() {}, warn() {} },
+            processEnv: { HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED: '0', HAPPIER_CONNECTED_SERVICES_QUOTAS_ENABLED: '0' },
+            trackedSessionsByKey: trackedSessions, connectedServiceRuntimeRegistry: registry,
+            connectedServiceAuthGroupPreTurnSwitchCoordinator: host.runtime.connectedServiceAuthGroupPreTurnSwitchCoordinator,
+          },
+        });
+        if (!runtime) throw new Error('Requester Session runtime failed');
+        onTestFinished(() => runtime.dispose());
+        const requesterCredentials = runtime.bootstrap.credentials;
+        const execute = createDaemonSessionAccountActionExecutor({
+          machineId: machine.id, serverId, serverHttpBaseUrl: home, token: requesterCredentials.token, credentials: requesterCredentials,
+          requesterRuntime: runtime, anotherAccountSession: true, readAccountEncryptionMode: async () => runtime.bootstrap.accountEncryptionMode,
+          createExecutor: getCurrentTurnWorkDepth => createCliActionExecutorFromCredentials({
+            credentials: requesterCredentials, serverId, serverApiUrl: home, serverIdentityId, machineId: machine.id,
+            pluginActionExecutionOwner: 'current_process', getCurrentTurnWorkDepth, requesterSessionBootstrap: runtime.bootstrap,
+            savedSecretOperationContext: runtime.bootstrap.savedSecretOperationContext,
+            actionsSettingsProvider: createSnapshotActionSettingsProvider(
+              () => runtime.readAccountSettingsSnapshot(), runtime.bootstrap.savedSecretOperationContext),
+          }),
+          prepareExternalActionAuthorization: createDaemonSessionAccountActionAuthorizationPreparer({
+            credentials: requesterCredentials, requesterRuntime: runtime, serverId, serverHttpBaseUrl: home, machineId: machine.id,
+            externalActionAccountId: owner.id, resolveCurrentMachineExecutionOriginContext: resolveOrigin,
+            isSessionCallerCurrent: async ({ caller }) => caller.sessionId === agent.id && await isCurrent(),
+            isRuntimeCurrent: () => !signal.aborted,
+            readTrackedSessionAttribution: sessionId => sessionId === agent.id ? runtime.bootstrap.attribution : undefined,
+          }),
+        });
+        const result = await execute({
+          kind: 'action.execute', actionId: 'registries.items.list', requestId: 'requester-registry-agent-action',
+          input: { kind: 'skill', sourceIds: [source.id] }, surface: 'agent',
+          witness: {
+            turnId: 'registry-agent-turn', inputId: 'registry-agent-input', userMessageSeq: 1, userMessageSeqs: [1], workDepth: 0,
+            callerPermissionMode: 'read-only',
+            causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only' },
+            agentStartCaller: { kind: 'session', sessionId: agent.id, starterDepth: 0, turnDepth: 0 },
+          },
+        }, { sessionId: agent.id, isCurrent, signal });
+        expect(result).toMatchObject({ ok: true, result: { pages: [{ status: { state: 'github_account_required' }, items: [] }] } });
+        expect(sessionActionMintStatuses).toContain(200);
+        expect(forgeAuthorization).toEqual([null]);
         expect(native).not.toHaveBeenCalled();
-      } else if (scenario === 'invalid-selection') {
-        await expect(read).rejects.toMatchObject({ status: { state: 'unreachable' } });
+      } else if (readsFiles) {
+        const actionId = 'skills.install';
+        const target = { kind: 'machine', machineId: machine.id } as const;
+        const envelope = ExternalActionRequestEnvelopeSchema.parse({
+          v: 1, requestId: 'requester-registry-action', target,
+          input: { dryRun: true, source: { kind: 'registry', sourceId: source.id, itemId: 'example', version: '1'.repeat(40) } },
+        });
+        const issued = await homeApp.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+          headers: { authorization: `Bearer ${credentials.token}` }, payload: { v: 1, machineId: machine.id, envelope } });
+        expect(issued.statusCode, issued.body).toBe(200);
+        const root = ExternalActionExecutionAuthorizationV1Schema.parse(issued.json());
+        const executionAuthorization = sealExternalActionRequesterAccountContextV1({ authorization: root,
+          credentials: encodeStoredCredentials(credentials), purpose: { kind: 'external_action' },
+          invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user' },
+          installationPublicKey: installation.publicKey, randomBytes: nacl.randomBytes });
+        const execute = (own: typeof credentials, savedSecretOperationContext?: Parameters<typeof createCliActionDeps>[0]['savedSecretOperationContext']) =>
+          createCliActionExecutorFromCredentials({ credentials: own, serverId: 'registry-home', serverApiUrl: home,
+            serverIdentityId, savedSecretOperationContext, machineId: machine.id,
+            pluginActionExecutionOwner: 'current_process',
+            ...(savedSecretOperationContext ? { actionsSettingsProvider: createSnapshotActionSettingsProvider(() => {
+              const snapshot = savedSecretOperationContext.readSnapshot();
+              if (!snapshot) throw new Error('Requester fixture settings are unavailable');
+              return snapshot;
+            }, savedSecretOperationContext) } : {}),
+          });
+        const result = await executeExternalAction({ actionId, envelope, executionAuthorization, surface: 'ui',
+          principal: ExternalActionServerPrincipalV1Schema.parse({ accountId: requester.id,
+            authority: 'present_user',
+            authentication: 'authentication' in root.binding ? root.binding.authentication : undefined }),
+          currentMachineId: machine.id, currentAccountId: owner.id, currentInstallationId: 'registry-installation',
+          currentServerId: 'registry-home', currentServerHttpBaseUrl: home, externalActionMachineRequestPrivateKey: installation.secretKey,
+          verifyExecutionAuthorization: request => verifyExternalActionExecutionAuthorizationCurrent({ ...request,
+            installationId: 'registry-installation', privateKey: installation.secretKey, serverHttpBaseUrl: home }),
+          resolveTarget: async ({ target }) => target?.kind === 'machine' && target.machineId === machine.id ? target : null,
+          executor: execute(custodianCredentials),
+          prepareRequesterAccountContext: request => prepareInstalledRequesterAccountActionContext({ ...request,
+            purpose: request.purpose ?? { kind: 'external_action' }, machineId: machine.id, serverId: 'registry-home',
+            serverHttpBaseUrl: home, ownCredentials: custodianCredentials,
+            resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: machine.id, serverIdentityId }),
+            createExecutor: admitted => execute(admitted.credentials, admitted.savedSecretOperationContext),
+          }),
+        });
+        expect(result).toMatchObject({ kind: 'response' });
+        if (result.kind === 'response' && !result.response.execution.ok) {
+          expect(result.response.execution.ok, JSON.stringify(result.response.execution)).toBe(true);
+        }
+        expect(result).toMatchObject({ kind: 'response', response: { execution: {
+          ok: true, result: { items: [{ name: 'example', description: 'Requester-only skill' }] },
+        } } });
+        expect(forgeAuthorization.length).toBeGreaterThan(1);
+        expect(new Set(forgeAuthorization)).toEqual(new Set([expectedAuth]));
         expect(native).not.toHaveBeenCalled();
-      } else if (scenario === 'no-login') {
-        await expect(read).resolves.toBeNull();
-        expect(native).toHaveBeenCalledOnce();
+      } else if (scenario === 'manage-public' || scenario === 'manage-raw-private') {
+        const response = RegistryFetchResponseV1Schema.parse(await readRaw());
+        expect(response).toMatchObject(isPublic ? { op: 'list', page: { status: { state: 'ok' }, items: [{ itemId: 'example' }] } }
+          : { op: 'list', page: { status: { state: 'github_account_required' } } });
+        expect(forgeAuthorization).toEqual(isPublic ? [null, null] : [null]);
+        expect(native).not.toHaveBeenCalled();
+      } else if (['custodian', 'manage', 'manage-connected'].some(value => value === scenario)) {
+        const socket = await createRequesterCurrentnessSocketHarness();
+        onTestFinished(() => socket.close());
+        const actionId = 'registries.items.list';
+        const input = { kind: 'skill', sourceIds: [source.id] };
+        const target = { kind: 'machine', machineId: machine.id } as const;
+        const envelope = ExternalActionRequestEnvelopeSchema.parse({ v: 1, target, requestId: 'registry-list', input });
+        const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-registry-admission', binding: {
+          accountId: requester.id, custodianAccountId: owner.id, authentication: { kind: 'account', tokenEpoch: 1 },
+          accountEncryptionMode: 'plain', serverIdentityId: 'registry-home', machineId: machine.id, installationId: 'registry-installation',
+          admittedMachineRole: admission.role, actionId, requestId: envelope.requestId, target,
+          requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+        } });
+        const requesterContext = await admitRequesterAccountActionContext({ credentials, authorization, serverId: 'registry-home',
+          serverIdentityId: 'registry-home', serverHttpBaseUrl: home, isCurrent: async () => true });
+        if (!requesterContext) throw new Error('Requester invocation was not admitted');
+        onTestFinished(() => requesterContext.dispose());
+        const refused = scenario === 'manage';
+        if (scenario === 'manage-connected') {
+          const response = RegistryFetchResponseV1Schema.parse(await runWithServerHttpBaseUrl(home, () => rpc.invokeLocal(method, request, {
+            rpcContext: { machineAdmission, callerInputAuthorization: requesterContext.authorization },
+          })));
+          expect(response).toMatchObject({ op: 'list', page: { status: { state: 'ok' }, items: [{ itemId: 'example' }] } });
+        } else {
+          const result = await createActionExecutor(createCliActionDeps({ credentials, token: credentials.token,
+            sessionId: '', mode: 'plain', ctx: null, serverId: 'registry-home', serverIdentityId: 'registry-home', serverHttpBaseUrl: home,
+            savedSecretOperationContext: requesterContext.savedSecretOperationContext,
+          })).execute(actionId, input, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+            runtimeAccountId: requester.id, externalActionExecutionAuthorization: requesterContext.authorization });
+          expect(result).toMatchObject({ ok: true, result: { pages: [refused ? {
+            status: { state: 'github_account_required' }, items: [],
+          } : { status: { state: 'ok' }, items: [{ itemId: 'example' }] }] } });
+        }
+        expect(forgeAuthorization).toEqual(refused ? [expectedAuth] : [expectedAuth, expectedAuth]);
+        if (scenario !== 'custodian') expect(native).not.toHaveBeenCalled();
       } else {
-        await expect(read).resolves.toBeNull();
-        expect(native).not.toHaveBeenCalled();
+        const operationContext = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: home,
+          ...(scenario === 'missing-admission' ? {} : { machineAdmission: { actorAccountId: admission.actorAccountId,
+            custodianAccountId: admission.custodianAccountId,
+            ...(scenario === 'missing-role' || scenario === 'custodian-missing-role' ? {} : { role: admission.role }) } }),
+          snapshot: { ...snapshotFor(credentials), connectedPurposeCatalog: purposeCatalog }, isCurrent: async () => true });
+        const read = readRegistryConnectedAccountTokenV1({ source, operationContext, controller: plugins.controller });
+        if (scenario === 'custodian-missing-role') {
+          await expect(read).resolves.toEqual({ value: 'native-registry-fixture', origin: 'https://api.github.com' });
+          expect(native).toHaveBeenCalledWith({ hostname: 'github.com', signal: expect.any(AbortSignal) });
+        } else if (scenario === 'foreign-token') {
+          await expect(read).rejects.toMatchObject({ status: { state: 'auth_failed' } });
+          expect(native).not.toHaveBeenCalled();
+        } else if (scenario === 'invalid-selection') {
+          await expect(read).rejects.toMatchObject({ status: { state: 'unreachable' } });
+          expect(native).not.toHaveBeenCalled();
+        } else if (scenario === 'no-login') {
+          await expect(read).resolves.toBeNull();
+          expect(native).toHaveBeenCalledOnce();
+        } else {
+          await expect(read).resolves.toEqual(scenario === 'missing-admission' ? null : { state: 'github_account_required' });
+          expect(native).not.toHaveBeenCalled();
+        }
       }
       expect(await db.userKVStore.count({ where: { accountId: owner.id } })).toBe(0);
-      expect(operationContext.readSnapshot()?.connectedPurposeCatalog).toEqual(purposeCatalog);
-      expect(getActiveAccountSettingsSnapshot()?.connectedPurposeCatalog).toEqual(custodianCatalog);
     });
 });

@@ -18,10 +18,10 @@ import { readRegistryPackageCatalogValueV1 } from './registryPackageContentV1.js
 import { listHappierStarterCatalogV1, parseStarterCatalogV1, readHappierStarterCatalogItemV1 } from './formats/happierStarterCatalog.js';
 import { HappierAppCatalogV1Schema, listHappierAppCatalogV1, readHappierAppCatalogItemV1 } from './formats/happierAppCatalog.js';
 import { isHappierCatalogV1Envelope, listHappierCatalogV1, parseHappierCatalogV1, readInlineHappierCatalogItemV1 } from './happierCatalogV1.js';
-import { RegistryFetchErrorV1, type RegistryListPageV1 } from './registryListV1.js';
+import { RegistryFetchErrorV1, RegistrySkillMachineFallbackV1, type RegistryListPageV1, type RegistrySourceStatusV1 } from './registryListV1.js';
 import { admitRegistryAdapterItemV1,isReadyRegistryThemeItemV1,type RegistryItemPointerV1,type RegistrySkillSourceV1,type RegistryItemV1,type RegistrySkillItemV1,type RegistrySkillContentRefV1 } from './registryItemsV1.js';
 import { deriveMarketplaceSourceId, normalizeMarketplaceSourceUrlV1 } from '../marketplace/marketplaceSourceRegistryV1.js';
-import { resolveRegistryFetchPlanV1 } from './registryFetchPlanV1.js';
+import { isUserGitHubRegistrySourceV1, resolveRegistryFetchPlanV1 } from './registryFetchPlanV1.js';
 import { fetchRegistrySkillFilesV1,type RegistrySkillFileBytesV1 } from './registryGitTreeV1.js';
 import { RegistryFetchRequestV1Schema,RegistryFetchResponseV1Schema,type RegistryFetchRequestV1,type RegistryFetchResponseV1 } from './registryRpcV1.js';
 import type { RegistrySourcesMutationV1,RegistrySourcesMutationResultV1 } from './registrySourcesMutationV1.js';
@@ -49,6 +49,8 @@ export type RegistryHostDepsV1=Readonly<{
   readThemeUpdateItems?: () => Promise<readonly Readonly<{ key: string; provenance: RegistryProvenanceV1 }>[]>;
   updates?:(filter?:import('zod/mini').infer<typeof REGISTRY_ACTION_INPUT_SCHEMAS_V1['registries.updates.check']>)=>Promise<RegistryUpdateCheckResultV1>;
   mutateSources?:(mutation:RegistrySourcesMutationV1)=>Promise<RegistrySourcesMutationResultV1>;
+  /** Carry an eligible GitHub fallback to the enclosing Skill Action before any write. */
+  githubSkillAction?:true;
   /** The daemon transport adapter admits its wire response before returning it. */
   daemonFetch?:(request:RegistryFetchRequestV1)=>Promise<RegistryFetchResponseV1>;
   readPluginBotTemplates?: RegistryBotTemplateReaderV1;
@@ -148,15 +150,28 @@ export function createRegistryHostV1(deps:RegistryHostDepsV1) {
   };
   const withFetchPlacement = async <T>(source: RegistrySourceDescriptorV1,
     intent: Pick<Parameters<typeof resolveRegistryFetchPlanV1>[0], 'op' | 'themeContent'>,
-    read: (placement: 'direct' | 'daemon') => Promise<T>): Promise<T> => {
+    read: (placement: 'direct' | 'daemon') => Promise<T>,
+    readStatus?: (response: T) => RegistrySourceStatusV1 | null): Promise<T> => {
     const placements = resolveRegistryFetchPlanV1({ host: deps.host, adapter: adapterFor(source), source, ...intent });
+    const github = isUserGitHubRegistrySourceV1(source);
     for (const [index, placement] of placements.entries()) {
+      const hasFallback = placement === 'direct' && index + 1 < placements.length;
+      const isAnonymousGitHubRefusal = (status: RegistrySourceStatusV1): status is Extract<RegistrySourceStatusV1, { state: 'github_account_required' }> => hasFallback && github
+        && status.state === 'github_account_required';
+      let fallbackStatus: RegistrySkillMachineFallbackV1['status'];
       try {
-        return await read(placement);
+        const response = await read(placement);
+        const status = readStatus?.(response);
+        if (!status || !isAnonymousGitHubRefusal(status)) return response;
+        fallbackStatus = status;
       } catch (error) {
-        if (error instanceof RegistryTransportFailureV1 && placement === 'direct' && index + 1 < placements.length) continue;
-        throw error;
+        if (hasFallback && deps.host === 'web' && error instanceof RegistryTransportFailureV1) {
+          fallbackStatus = { state: 'unreachable' };
+        } else if (error instanceof RegistryFetchErrorV1 && isAnonymousGitHubRefusal(error.status)) {
+          fallbackStatus = error.status;
+        } else throw error;
       }
+      if (github && deps.githubSkillAction) throw new RegistrySkillMachineFallbackV1(fallbackStatus);
     }
     throw new RegistryFetchErrorV1({ state: 'unreachable' });
   };
@@ -294,11 +309,12 @@ export function createRegistryHostV1(deps:RegistryHostDepsV1) {
           : await viaDaemon(request);
         const admitted = admitRegistryFetchResponseV1(response);
         return admitted.op === 'read' ? { ...admitted, item: applyRegistryAppTemplateHintsV1(admitted.item, appTemplateHints) } : admitted;
-      });
+      }, response => response.op === 'list' ? response.page.status : response.op === 'error' ? response.status : null);
       return await (admittedCtx.git?.withOperation
         ? admittedCtx.git.withOperation(git => fetchSelected({ ...admittedCtx, git }))
         : fetchSelected(admittedCtx));
     } catch (error) {
+      if (error instanceof RegistrySkillMachineFallbackV1) throw error;
       if (error instanceof RegistryFetchErrorV1) return { op: 'error', status: error.status };
       if (error instanceof RegistryTransportFailureV1) return { op: 'error', status: { state: 'unreachable' } };
       throw error;

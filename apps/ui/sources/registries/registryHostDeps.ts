@@ -6,7 +6,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createMachineRpcReadAdmission } from '@/sync/runtime/orchestration/serverScopedRpc/machineRpcReadAdmission';
 import { checkRegistryAppUpdatesV1, createAppCatalogIndexReadsV1, createRegistryHostV1, isCommunityIndexCatalogUrlV1, listRegistrySourcesV1, RegistryFetchErrorV1,
     RegistryFetchResponseV1Schema, REGISTRY_ACTION_INPUT_SCHEMAS_V1, REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, REGISTRY_FORMAT_ADAPTERS_V1,
-    resolveRegistryFetchPlanV1,
+    isUserGitHubRegistrySourceV1, resolveRegistryFetchPlanV1,
     type RegistrySourceDescriptorV1, type RegistryFetchRequestV1, type RegistryActionIdV1,
     type RegistryFormatAdapterV1, type RegistryListPageV1,
 } from '@happier-dev/protocol/registries';
@@ -175,7 +175,7 @@ export function invalidateUiRegistrySourcesMemoV1(scope: Readonly<{ serverId: st
 
 /** Compose the protocol registry owner with the captured Account's existing row CAS and Machine transport. */
 async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: PromptLibraryStackActionPortV1,
-    context: ActionExecutorContext, options?: Readonly<{ explicitRefresh?: boolean; retrySourceIds?: readonly string[] }>) {
+    context: ActionExecutorContext, options?: Readonly<{ explicitRefresh?: boolean; retrySourceIds?: readonly string[]; githubSkillAction?: true }>) {
     const { runtimeFetch } = await import('@/utils/system/runtimeFetch');
     const memo = memoFor(account);
     const readSources = async (): Promise<readonly RegistrySourceDescriptorV1[]> => {
@@ -208,11 +208,17 @@ async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: 
         if (!machineId) throw new RegistryFetchErrorV1({ state: 'needs_machine' });
         return executeOnMachine(machineId, actionId, input);
     };
+    const jsonScope = options?.explicitRefresh ? undefined : memo;
+    const http = createUiRegistryHttpV1(runtimeFetch, context.signal, Date.now, memo.rateLimitedUntil, jsonScope);
     const host = createRegistryHostV1({ host: Platform.OS === 'web' ? 'web' : 'native', signal: context.signal,
         sha256Bytes: bytes => digest('SHA-256', bytes),
         withAppCatalog: memo.appCatalogIndexes,
-        http: createUiRegistryHttpV1(runtimeFetch, context.signal, Date.now, memo.rateLimitedUntil,
-            options?.explicitRefresh ? undefined : memo), readSources,
+        http, readSources, githubSkillAction: options?.githubSkillAction,
+        admitSource: async source => ({
+            http: isUserGitHubRegistrySourceV1(source) && 'url' in source
+                ? createUiRegistryHttpV1(runtimeFetch, context.signal, Date.now, memo.rateLimitedUntil, jsonScope, source.url) : http,
+            signal: context.signal, withAppCatalog: memo.appCatalogIndexes,
+        }),
         readThemeUpdateItems: async () => {
             const { sync } = await import('@/sync/sync');
             return sync.withThemeProfileLibrary(async library => (await library.list()).flatMap(entry =>
@@ -289,9 +295,8 @@ async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: 
             const source = 'sourceId' in request ? sources.find(source => source.id === request.sourceId) : null;
             const machineId = carrierForSource(source);
             if (!machineId) return { op: 'error', status: { state: 'needs_machine' } };
-            if (source && ('packageContent' in source || source.token) && (request.op === 'list' || request.op === 'read')) {
-                // A raw shared-Machine request has custodian custody. The
-                // incumbent Action carrier admits this exact requester's Home.
+            if (source && ('packageContent' in source || source.token || isUserGitHubRegistrySourceV1(source)) && (request.op === 'list' || request.op === 'read')) {
+                // The Action carrier admits the requester's Account for private source reads.
                 const actionId = request.op === 'list' ? 'registries.items.list' : 'registries.items.read';
                 const input = request.op === 'list' ? { kind: request.kind, sourceIds: [request.sourceId],
                     ...(request.query === undefined ? {} : { query: request.query }), ...(request.cursor === undefined ? {} : { cursor: request.cursor }) }
@@ -300,7 +305,10 @@ async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: 
                 const result = await executeOnMachine(machineId, actionId, input,
                     request.op === 'read' ? request.themeContent : undefined);
                 account.assertCurrent(); context.signal?.throwIfAborted();
-                if (!result.ok) throw Object.assign(new Error(result.error), result, { code: result.errorCode });
+                if (!result.ok) {
+                    if (result.errorCode === 'github_account_required') return { op: 'error', status: { state: result.errorCode } };
+                    throw Object.assign(new Error(result.error), result, { code: result.errorCode });
+                }
                 if (actionId === 'registries.items.list') {
                     const page = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1[actionId].parse(result.result).pages.find(page => page.sourceId === request.sourceId);
                     if (!page) throw new RegistryFetchErrorV1({ state: 'invalid_source' });
@@ -313,7 +321,12 @@ async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: 
                 const downloaded = await downloadRegistrySkillFiles(machineId, { kind: 'skill', sourceId: request.sourceId,
                     itemId: request.itemId, version: request.version }, { serverId: account.serverId, signal: context.signal });
                 account.assertCurrent(); context.signal?.throwIfAborted();
-                if (!downloaded.ok) throw new Error(downloaded.error);
+                if (!downloaded.ok) {
+                    if ('errorCode' in downloaded && downloaded.errorCode === 'github_account_required') {
+                        return { op: 'error', status: { state: downloaded.errorCode } };
+                    }
+                    throw new Error(downloaded.error);
+                }
                 return { op: 'files', files: downloaded.payload };
             }
             const method = RPC_METHODS.DAEMON_REGISTRIES_FETCH;
@@ -464,7 +477,7 @@ async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: 
 }
 
 export async function createUiRegistryHostV1(account: LazyActionAccountContext, port: PromptLibraryStackActionPortV1,
-    context: ActionExecutorContext, options?: Readonly<{ explicitRefresh?: boolean }>) {
+    context: ActionExecutorContext, options?: Readonly<{ explicitRefresh?: boolean; githubSkillAction?: true }>) {
     return (await composeUiRegistryHostV1(account, port, context, options)).host;
 }
 

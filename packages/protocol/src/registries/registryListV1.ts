@@ -15,6 +15,7 @@ export const RegistrySourceStatusV1Schema = lazyZodSchema(() => z.discriminatedU
   z.strictObject({ state: z.literal('ok'), fetchedAt: z.number().check(z.int(), z.nonnegative()) }),
   z.strictObject({ state: z.literal('rate_limited'), retryAt: z.optional(z.number().check(z.int(), z.nonnegative())) }),
   z.strictObject({ state: z.literal('auth_failed'), machineNpmProfileAdmission: z.optional(MachineNpmProfileAdmissionRefusalV1Schema) }),
+  z.strictObject({ state: z.literal('github_account_required') }),
   z.strictObject({ state: z.literal('invalid_source'), themeIssue: z.optional(RegistryThemeIssueV1Schema) }),
   z.strictObject({ state: z.literal('restricted'), reason: z.string() }),
   z.strictObject({ state: z.literal('not_found') }),
@@ -53,3 +54,6 @@ export class RegistryFetchErrorV1 extends Error {
     super(status.state); this.code = status.state;
   }
 }
+
+/** In-process handoff for a configured Skill whose placement needs a Machine. */
+export class RegistrySkillMachineFallbackV1 extends RegistryFetchErrorV1 {}

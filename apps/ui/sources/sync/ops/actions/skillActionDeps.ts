@@ -3,6 +3,7 @@ import type { PromptLibraryArtifactStore } from '@happier-dev/protocol/prompts/l
 import type { SkillRulesActionPortV1 } from '@happier-dev/protocol/prompts/library/skillRulesActionsV1';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { RegistrySkillMachineFallbackV1 } from '@happier-dev/protocol/registries';
 import { randomUUID } from '@/platform/randomUUID';
 import { createUiRegistryHostV1 } from '@/registries/registryHostDeps';
 import type { LazyActionAccountContext } from './actionAccountContext';
@@ -31,7 +32,7 @@ export function createUiSkillActionExecuteV1(account: LazyActionAccountContext, 
     readFoundSkillBundle: NonNullable<Parameters<typeof createSkillActionExecuteV1>[0]['readFoundSkillBundle']>): NonNullable<ActionExecutorDeps['skillActionExecute']> {
     return async ({ actionId, input, context }) => {
         if (!store.organization) throw new Error('skill_catalog_unavailable');
-        const registry = await createUiRegistryHostV1(account, store.organization, context);
+        const registry = await createUiRegistryHostV1(account, store.organization, context, { githubSkillAction: true });
         let privateSourceId: string | undefined;
         if (actionId === 'skills.updates.diff' || actionId === 'skills.updates.apply') {
             const inputValue = SKILL_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input);
@@ -42,7 +43,7 @@ export function createUiSkillActionExecuteV1(account: LazyActionAccountContext, 
             }
         }
         const privateSource = privateSourceId ? await registry.readRegistrySource(privateSourceId) : undefined;
-        if (privateSourceId && privateSource && 'token' in privateSource && privateSource.token) {
+        const updateOnMachine = privateSourceId ? async () => {
             // Keep pinned file reads and their mutation in the existing Node
             // Action, under this requester's captured private Account custody.
             const result = await registry.executeActionForSource(privateSourceId, actionId, input);
@@ -57,7 +58,8 @@ export function createUiSkillActionExecuteV1(account: LazyActionAccountContext, 
             }
             if (actionId === 'skills.updates.apply') await refreshUiSkillActionAcknowledgements(account, [SKILL_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input).skillId]);
             return output;
-        }
+        } : undefined;
+        if (updateOnMachine && privateSource && 'token' in privateSource && privateSource.token) return updateOnMachine();
         // Finite reads borrow the catalog loader's admitted publication. Only
         // mutations need the fresh rule base supplied by the write port.
         const catalogRules = getActionSpec(actionId).sideEffectClass === 'read'
@@ -86,7 +88,13 @@ export function createUiSkillActionExecuteV1(account: LazyActionAccountContext, 
         })(actionId, input, { surface: context.surface ?? null,
             invocationServices: context.invocationServices,
             ...(context.approvedActionReplay ? { approvedActionReplay: context.approvedActionReplay } : {}),
-            ...(context.defaultSessionId ? { sessionId: context.defaultSessionId } : {}) }, context.signal);
+            ...(context.defaultSessionId ? { sessionId: context.defaultSessionId } : {}) }, context.signal).catch(error => {
+            // This typed refusal comes from pinned reads, before an update can write.
+            if (updateOnMachine && error instanceof RegistrySkillMachineFallbackV1) {
+                return updateOnMachine();
+            }
+            throw error;
+        });
         if (actionId === 'skills.list') {
             const local = SKILL_ACTION_OUTPUT_SCHEMAS_V1[actionId].safeParse(output);
             if (!local.success) return output;

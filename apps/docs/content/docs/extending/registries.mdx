@@ -151,7 +151,15 @@ still being integrated and reviewed in 0.3 development source.
 
 ## Private sources
 
-Create a private Saved Secret, then select it when adding a source:
+{/* Owner ruling: 2026-12-15 ORCH-TOP design and access decisions, item 1. */}
+When a connected Machine reads a GitHub registry, only its owner can use the
+Machine's existing GitHub CLI sign-in. If you have Manage access to someone
+else's Machine, connect your own GitHub account in
+[Connected Services](/accounts/connected-services) and select it for GitHub
+authentication. The same access applies when an Agent adds from a registry
+on your behalf. Public repositories remain available without signing in.
+
+You can also create a private Saved Secret and select it when adding a source:
 
 ```bash
 happier secrets create registry-token

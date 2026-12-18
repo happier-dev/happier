@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   describeRegistrySourceFailure,
+  readRegistryFailureStatus,
   registrySourceFailureLine,
 } from './describeRegistrySourceStatus';
 
@@ -22,6 +23,11 @@ describe('registry outage words', () => {
     expect(
       describeRegistrySourceFailure({ state: 'auth_failed' }, 'Acme'),
     ).toBe('Acme · Token rejected. Replace the token.');
+  });
+
+  it('offers the requester’s GitHub sign-in when a shared Machine cannot use its native sign-in', () => {
+    const status = readRegistryFailureStatus({ registryStatus: { state: 'github_account_required' } });
+    expect(registrySourceFailureLine({ status }, 'Acme').message).toContain('Connect your GitHub account');
   });
 
   it('an outage line without a known source says the catalogs, and always has Details to reveal', () => {

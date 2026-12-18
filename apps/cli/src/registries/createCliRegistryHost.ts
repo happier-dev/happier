@@ -23,12 +23,13 @@ import { readSavedSecretMaterializerForOperation, SavedSecretOperationAdmissionE
 import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
 import { resolveValueRefPlaintext } from '@/settings/valueRefs/resolveValueRefPlaintext';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/socketRpc';
 import type { PluginReloadController } from '@/plugins/runtime/reload/controller';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import type { createCliRegistryPackageContentV1 } from './packageContent';
 import { createAppCatalogReadsV1 } from './appCatalogReads';
 import { selectScmRequesterCustody } from '@/scm/accountScope';
+import type { RpcHandlerContext } from '@/api/rpc/types';
+import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 
 /** One Account snapshot source projection, shared by daemon fetch and later marketplace exact review. */
 export async function readCliRegistrySourcesV1(input:Readonly<{credentials?:StoredCredentials;serverHttpBaseUrl?:string;port?:PromptLibraryStackActionPortV1;signal?:AbortSignal;pluginRuntime?:PluginReloadController}>={}):Promise<readonly RegistrySourceDescriptorV1[]> {
@@ -77,21 +78,28 @@ export function createCliRegistryHostV1(input:Readonly<{credentials?:StoredCrede
   readSources?:()=>Promise<readonly RegistrySourceDescriptorV1[]>;
   pluginRuntime?:PluginReloadController;
   secretSources?:TargetSecretSourcesV1;
-  operationContext?:SavedSecretOperationContextV1;machineAdmission?:SocketRpcMachineAdmissionContextV1;
+  operationContext?:SavedSecretOperationContextV1;
+  rpcContext?:RpcHandlerContext;
   actionContext?:Pick<ActionExecutorContext,'externalActionExecutionAuthorization'|'externalActionCredential'>;
   updates?: RegistryHostDepsV1['updates'];
   /** Coalesce identical source/HTTP reads within a single short-lived host operation. */
   cacheOperationReads?: boolean}>={}) {
-  const operation=input.operationContext;
-  const credentials=operation?.credentials??input.credentials;
-  const anotherAccount=[input.machineAdmission,operation?.machineAdmission].some(machineAdmission=>selectScmRequesterCustody({machineAdmission,
-    callerInputAuthorization:input.actionContext?.externalActionExecutionAuthorization},true).kind==='another_account');
+  const machineAdmission=input.rpcContext?.machineAdmission;
+  const custody=selectScmRequesterCustody({machineAdmission:machineAdmission??input.operationContext?.machineAdmission,
+    callerInputAuthorization:input.rpcContext?.callerInputAuthorization??input.actionContext?.externalActionExecutionAuthorization,
+    localActionContext:input.rpcContext?.localActionContext},true);
+  const requester=readRequesterAccountActionContext(custody.authorization);
+  const anotherAccount=custody.kind==='another_account';
+  const projected=requester?.savedSecretOperationContext;
+  // A raw shared request can use public sources without opening the installed Account.
+  const operation=projected??(input.rpcContext&&anotherAccount?undefined:input.operationContext);
+  const credentials=operation?.credentials??(anotherAccount?undefined:input.credentials);
   const scopeKey=credentials?(operation?runWithServerHttpBaseUrl(operation.serverHttpBaseUrl,()=>resolveAccountSettingsScopeKey(credentials))
     :resolveAccountSettingsScopeKey(credentials)):null;
   let port=input.port;
   const resolvePort=async()=>{
     if(operation&&(!await operation.isCurrent()||operation.readSnapshot()?.scopeKey!==scopeKey
-      ||input.credentials&&input.credentials.token!==operation.credentials.token)){
+      ||!projected&&input.credentials&&input.credentials.token!==operation.credentials.token)){
       const { RegistryFetchErrorV1 } = await loadRegistriesModule();
       throw new RegistryFetchErrorV1({state:'auth_failed'});
     }
@@ -118,22 +126,21 @@ export function createCliRegistryHostV1(input:Readonly<{credentials?:StoredCrede
   const resolveToken=async(source:import('@happier-dev/protocol/registries').RegistrySourceV1)=>{
     const reference=source.token?.secretRef;
     if(!reference){
-      if(!credentials)return null;
-      await resolvePort();
-      const snapshot=operation?operation.readSnapshot():getActiveAccountSettingsSnapshot();
-      if(!snapshot||snapshot.scopeKey!==scopeKey)return null;
-      const lifetime=getActiveAccountSettingsSnapshotLifetimeToken();
-      const accountOperation=operation??createInvocationSavedSecretOperationContextV1({credentials,snapshot,
-        serverHttpBaseUrl:resolveServerHttpBaseUrl(),machineAdmission:input.machineAdmission,
-        isCurrent:async()=>getActiveAccountSettingsSnapshotLifetimeToken()===lifetime
-          &&getActiveAccountSettingsSnapshot()?.scopeKey===scopeKey});
+      if(credentials)await resolvePort();
+      const snapshot=credentials&&!operation?getActiveAccountSettingsSnapshot():null;
+      const lifetime=snapshot?getActiveAccountSettingsSnapshotLifetimeToken():null;
+      const accountOperation=operation??(credentials&&snapshot?.scopeKey===scopeKey
+        ?createInvocationSavedSecretOperationContextV1({credentials,snapshot,serverHttpBaseUrl:resolveServerHttpBaseUrl(),
+          isCurrent:async()=>getActiveAccountSettingsSnapshotLifetimeToken()===lifetime
+            &&getActiveAccountSettingsSnapshot()?.scopeKey===scopeKey})
+        :undefined);
+      if(!accountOperation&&!machineAdmission)return null;
       const { readRegistryConnectedAccountTokenV1 } = await import('./connectedAccountToken');
-      return readRegistryConnectedAccountTokenV1({source,operationContext:accountOperation,
+      return readRegistryConnectedAccountTokenV1({source,operationContext:accountOperation,machineAdmission,
         controller:input.pluginRuntime??pluginReloadController,signal:input.signal});
     }
-    // A shared Machine grant does not lend the custodian's private Account
-    // credential. Only authenticated ingress supplies this fact.
-    if(input.machineAdmission&&input.machineAdmission.actorAccountId!==input.machineAdmission.custodianAccountId){
+    // A caller without requester custody cannot open an installed Saved Secret.
+    if(anotherAccount&&!operation){
       const { RegistryFetchErrorV1 } = await loadRegistriesModule();
       throw new RegistryFetchErrorV1({state:'auth_failed'});
     }
@@ -209,7 +216,7 @@ export function createCliRegistryHostV1(input:Readonly<{credentials?:StoredCrede
       signal: input.signal, anotherAccount,
       resolveToken: async source => {
         const credential = await resolve(source);
-        return typeof credential === 'string' ? credential : credential?.value ?? null;
+        return typeof credential === 'string' ? credential : credential && 'value' in credential ? credential.value : null;
       },
     })));
     return {

@@ -42,6 +42,10 @@ configured with the source, not by creating a Connected Account; an explicitly
 selected Connected Account still takes precedence. See
 [PRs & Issues](/code/prs-and-issues#use-a-machines-github-cli-login).
 
+When adding from a GitHub registry, only the Machine owner can use its existing
+GitHub CLI sign-in. For private repositories on a shared Machine, connect your
+own GitHub account. See [Registry sources](/extending/registries#private-sources).
+
 The 0.3 development Credentials surface also offers machine-local npm registry
 profiles. They can reuse the selected machine's npm login, sign in through npm
 in a browser, or use a pasted token. They stay with that machine's npm profile

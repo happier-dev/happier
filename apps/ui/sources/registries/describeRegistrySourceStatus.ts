@@ -22,6 +22,7 @@ export function describeRegistrySourceStatus(status: RegistrySourceStatusV1): st
                 : new Date(status.retryAt).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }),
         });
         case 'unreachable': return t('promptLibrary.registriesStatus.unreachable');
+        case 'github_account_required': return t('settings.connectGithubAccount');
         case 'auth_failed': return t('promptLibrary.registriesStatus.authFailed');
         case 'needs_machine': return t('promptLibrary.registriesStatus.needsMachine');
         case 'machine_update_required': return t('session.staleRunner.banner.updateDaemonBody');
@@ -45,6 +46,7 @@ export function registrySourceFailureRecovery(state: string): 'field' | 'waits' 
         case 'not_found':
         case 'unreachable':
         case 'auth_failed':
+        case 'github_account_required':
         case 'restricted':
         case 'machine_update_required':
         case 'newer_format': return 'failed';

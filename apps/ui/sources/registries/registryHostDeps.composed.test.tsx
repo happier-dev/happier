@@ -17,6 +17,7 @@ import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture, cr
 import { PromptBundleArtifactHeaderV1Schema, PromptBundleBodyV1Schema } from '@happier-dev/protocol/prompts/library/promptBundleSchemas';
 import { SkillLockV1Schema, encodeSkillRevisionV1 } from '@happier-dev/protocol/prompts/library/skills/skillLibraryItemV1';
 import { createUiPromptLibraryArtifactStore } from '@/sync/ops/promptLibrary/promptLibraryArtifactStore';
+import { readPromptLibraryCatalogRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
 import { observeMachinePresenceForTest, publishMachineActivityForTest, publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
@@ -92,7 +93,7 @@ const { unionPluginUiProjections } = await import('@/sync/domains/plugins/ui/pro
 const { AppShellPluginUiProjectionValueProvider } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
 const { createConnectedAccountDescriptorProjectionLoadingState } = await import('@/sync/domains/connectedServices/connectedAccountDescriptorProjection');
 const { createUiRegistryHostV1, createUiRegistryActionExecuteV1, invalidateUiRegistryItemMemoV1, invalidateUiRegistryUpdateMemoV1 } = await import('./registryHostDeps');
-const { recordMachineRequestFailed, clearMachineRequestReachabilityForTest } = await import('@/sync/domains/machines/reachability/machineReachability');
+const { recordMachineRequestFailed, recordMachineRequestSucceeded, clearMachineRequestReachabilityForTest } = await import('@/sync/domains/machines/reachability/machineReachability');
 const { readCurrentAppShellPluginUiProjection } = await import('@/components/appShell/plugins/committedPluginUiProjection');
 const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
 const { useRegistrySuggestions } = await import('./useRegistrySuggestions');
@@ -300,6 +301,10 @@ it('Link preview skips active Machines without usable content and retains its ty
     const retryExplicit = await createUiRegistryHostV1(retryAccount, retryPort, {
         externalActionTarget: { kind: 'machine', machineId: newer.id },
     }, { explicitRefresh: true });
+    const callsBeforeRecovery = transport.calls.length;
+    expect(await retryExplicit.fetchRequest({ op: 'link', url: source.url })).toMatchObject({ op: 'error', status: { state: 'needs_machine' } });
+    expect(transport.calls).toHaveLength(callsBeforeRecovery);
+    recordMachineRequestSucceeded({ serverId: fixture.home.id, accountId: retryAccount.accountId, machineId: newer.id });
     expect(await retryExplicit.fetchRequest({ op: 'link', url: source.url })).toMatchObject({ op: 'error', status: { state: 'unreachable' } });
     expect(transport.calls.at(-1)?.machineId).toBe(newer.id);
     const beforeUnavailable = transport.calls.length;
@@ -572,6 +577,127 @@ it('opens authenticated Open VSX theme faces through captured requester custody 
     expect(transport.calls).toEqual([]);
 });
 
+it.each(['anonymous refusal', 'browser transport failure'])('previews a requester-only GitHub Skill through the installed Action carrier after %s', async failure => {
+    const browserFailure = failure === 'browser transport failure';
+    transport.platform = 'web';
+    const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(41));
+    const serverIdentityId = 'srv_registry_preview_home';
+    const accountId = 'registry-preview-requester';
+    const machineId = 'registry-preview-shared-machine';
+    const installationId = 'registry-preview-installation';
+    const target = { kind: 'machine', machineId } as const;
+    const source: RegistrySourceV1 = { id: 'requester-preview', title: 'Requester preview', format: 'git',
+        kinds: ['skill'], url: 'https://github.com/requester/connected', enabled: true, addedAt: 0 };
+    const input = { dryRun: true, source: { kind: 'registry', sourceId: source.id, itemId: 'private-skill', version: 'a'.repeat(40) } };
+    const fixture = createPromptRegistrySkillFixture({ sourceId: source.id, itemId: 'private-skill', title: 'Private skill',
+        files: [{ path: 'SKILL.md', content: '---\nname: private-skill\n---\nPrivate instructions' }] });
+    const preview = { path: 'private-skill', name: 'private-skill', description: null,
+        files: fixture.files.map(file => ({ ...file, contentKind: 'utf8' as const })),
+        trust: 'text_only', cost: { bodyTokens: 2, descriptionTokens: 0 },
+        provenance: { kind: 'registry', registry: { sourceId: source.id, sourceUrl: source.url, itemId: 'private-skill',
+            format: source.format, ref: fixture.item.payload.skill.ref, importedAt: 1 } } };
+    const executions: string[] = [];
+    let directFetches = 0;
+    const row = { ...createPlainMachineRowFixture({ id: machineId, accountId: 'registry-preview-custodian' }),
+        installationId, installationPublicKey: encodeBase64(installation.publicKey),
+        access: { custodian: { accountId: 'registry-preview-custodian', displayName: 'Custodian' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } };
+    const catalog = createPromptLibraryCatalogBoundary({ records: [{ key: 'registry-sources',
+        value: { v: 2, sources: [source], disabledSourceIds: [] } }] });
+    const homes = await serveAccountHomes({ homes: [{ key: 'home', serverUrl: 'https://registry-preview-requester.example.test',
+        accountId, serverIdentityId, currentAccount: true }], route: async request => {
+        const catalogResponse = await catalog.handle(request.path, { method: request.method, headers: request.headers });
+        if (catalogResponse) return catalogResponse;
+        if (request.path === '/v1/machines') return Response.json([row]);
+        if (request.path === '/v1/machines/read-batch' && request.method === 'POST') {
+            return createMachineReadBatchResponseFixture(request.body, id => id === machineId ? row : null);
+        }
+        if (!request.path.startsWith('/v1/actions/')) return undefined;
+        expect(request.accountId).toBe(accountId);
+        const body = request.body as Readonly<{ envelope: unknown; executionAuthorization?: unknown }>;
+        const envelope = ExternalActionRequestEnvelopeV1Schema.parse(body.envelope);
+        const actionId = request.path.split('/')[3]!;
+        expect(envelope.target).toEqual(target);
+        if (actionId === 'skills.install') expect(envelope.input).toMatchObject(input);
+        if (request.path.endsWith('/execution-authorization')) {
+            return Response.json(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed-registry-preview', binding: {
+                accountId, authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId, machineId, installationId,
+                custodianAccountId: 'registry-preview-custodian', accountEncryptionMode: 'plain', admittedMachineRole: 'manage',
+                actionId, requestId: envelope.requestId, target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+            } }));
+        }
+        expect(openExternalActionRequesterAccountContextV1({ authorization: body.executionAuthorization,
+            purpose: { kind: 'external_action' }, machineId, installationId, serverIdentityId,
+            installationPrivateKey: installation.secretKey })).toMatchObject({ token: expect.any(String) });
+        executions.push(actionId);
+        const execution = actionId === 'registries.items.list' ? { ok: true, result: { pages: [{ sourceId: source.id,
+            status: { state: 'ok', fetchedAt: 1 }, items: [fixture.item.summary], nextCursor: null }] } }
+            : actionId === 'registries.items.read' ? { ok: true, result: { item: fixture.item } }
+            : browserFailure ? { ok: true, result: SKILL_ACTION_OUTPUT_SCHEMAS_V1['skills.install'].parse({ items: [preview] }) }
+                : { ok: false, errorCode: 'github_account_required', error: 'github_account_required' };
+        return Response.json(ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId, requestId: envelope.requestId, execution }));
+    } });
+    onTestFinished(async () => { await standardCleanup(); await homes.dispose(); });
+    setRuntimeFetch(async (request, init) => {
+        if (new URL(String(request)).origin !== 'https://api.github.com') return homes.fetch(request, init);
+        directFetches++;
+        if (browserFailure) throw new TypeError('Fixture browser could not reach GitHub');
+        return new Response('', { status: 404 });
+    });
+    await setServerProfileIdentityForUrl(homes.homes.home!.serverUrl, serverIdentityId);
+    publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+    const account = await captureLazyActionAccountContext(homes.homes.home!.id);
+    onTestFinished(() => account.dispose());
+    await storage.getState().activateSettingsScope({ serverId: account.serverId, accountId: account.accountId });
+    storage.getState().applySettingsForScope({ serverId: account.serverId, accountId: account.accountId }, storage.getState().settings, 1);
+    await publishMachineInventoryForTest(account.accountLifetime.scope, [createMachineFixture({ id: machineId, activeAt: Date.now() })]);
+    const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+    const executor = createDefaultActionExecutor();
+    const context = { surface: 'ui', authority: 'present_user', serverId: account.serverId, externalActionTarget: target } as const;
+    if (browserFailure) {
+        const result = await executor.execute('skills.install', input, context);
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { items: [preview] } });
+        expect(directFetches).toBe(1);
+        expect(executions).toEqual(['skills.install']);
+        return;
+    }
+    expect(await executor.execute('registries.items.list', { kind: 'skill', sourceIds: [source.id] }, context)).toMatchObject({
+        ok: true, result: { pages: [{ sourceId: source.id, status: { state: 'ok' }, items: [fixture.item.summary] }] },
+    });
+    expect(await executor.execute('registries.items.read', { kind: 'skill', sourceId: source.id, itemId: 'private-skill',
+        version: input.source.version }, context)).toMatchObject({ ok: true, result: { item: fixture.item } });
+    expect(await executor.execute('skills.install', input, context)).toMatchObject({ ok: false, errorCode: 'github_account_required' });
+    expect(executions).toEqual(['registries.items.list', 'registries.items.read', 'skills.install']);
+});
+
+it('previews a public configured GitHub Skill without a Machine', async () => {
+    const source: RegistrySourceV1 = { id: 'public-configured-github', title: 'Public GitHub Skill', format: 'git',
+        kinds: ['skill'], url: 'https://github.com/account/public', enabled: true, addedAt: 0 };
+    const commit = '1'.repeat(40);
+    const fixture = createPromptRegistrySkillFixture({ sourceId: source.id, itemId: 'review', title: 'review',
+        files: [{ path: 'SKILL.md', content: '---\nname: review\n---\nPublic instructions' }] });
+    if (fixture.item.payload.kind !== 'skill') throw new Error('Expected canonical Skill fixture');
+    const skill = fixture.item.payload.skill;
+    const home = await createPlainPromptLibraryCatalogHomeFixture('https://registry-public-no-machine.test', {
+        key: 'registry-sources', value: { v: 2, sources: [source], disabledSourceIds: [] },
+    }, 'updated', { handleExternalRequest: async request => {
+        const url = new URL(String(request));
+        if (url.pathname === `/repos/account/public/git/trees/${commit}`) {
+            return Response.json({ sha: '2'.repeat(40), tree: [
+                { path: 'review', type: 'tree', mode: '040000', sha: skill.ref.treeSha },
+                ...skill.files.map(file => ({ path: `review/${file.path}`, type: 'blob', mode: '100644', sha: file.blobSha, size: file.size })),
+            ] });
+        }
+        if (url.pathname === `/account/public/${commit}/review/SKILL.md`) return new Response(skill.skillMarkdown);
+        throw new Error(`Unexpected external registry request: ${url}`);
+    } });
+    onTestFinished(async () => { await standardCleanup(); await home.dispose(); });
+    const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+    const result = await createDefaultActionExecutor().execute('skills.install', {
+        dryRun: true, source: { kind: 'registry', sourceId: source.id, itemId: 'review', version: commit },
+    }, { surface: 'ui', authority: 'present_user', serverId: home.home.id });
+    expect(result).toMatchObject({ ok: true, result: { items: [{ name: 'review', files: [{ path: 'SKILL.md' }] }] } });
+});
+
 it('refreshes daemon-created sources in the UI and reads tokened sources through the captured requester Account', async () => {
     let phase = 'prepare requester Home';
     let listState: Readonly<{ loading: boolean; error: string | null; count: number }> | undefined;
@@ -758,7 +884,9 @@ it('refreshes daemon-created sources in the UI and reads tokened sources through
     const port = createUiPromptLibraryArtifactStore(account.workflowArtifacts, account).organization;
     if (!port) throw new Error('Canonical prompt-library store must expose its organization port');
     const baseline = await port.readCatalog(undefined, 'registry-sources');
-    expect(baseline.catalog).toMatchObject({ status: 'ready' });
+    expect(readPromptLibraryCatalogRecordV1({ ...baseline, key: 'registry-sources' })).toMatchObject({
+        status: 'ready', authority: 'active', record: { value: { sources: [source, botSource] } },
+    });
     transport.calls.length = 0;
     const host = await createUiRegistryHostV1(account, port, { surface: 'ui', authority: 'present_user',
         actionCaller: { kind: 'host' }, actionRequestId: 'requester-registry-read' });
@@ -1258,10 +1386,12 @@ it('reads same-Account offline declarations, routes only to suppliers, retries u
         phase = 'unreachable supplier and explicit retry';
         expect(REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.items.list'].parse(await host.execute('registries.items.list', input)).pages[0]?.status)
             .toEqual({ state: 'needs_machine' });
-        const retry = await createUiRegistryHostV1(account, port, {}, { explicitRefresh: true });
+        const retry = createUiRegistryActionExecuteV1(account, port);
         transport.unreachableList = true;
         const callsBeforeRetry = transport.calls.length;
-        expect(REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.items.list'].parse(await retry.execute('registries.items.list', input)).pages[0]?.status.state).toBe('unreachable');
+        const retried = await retry({ actionId: 'registries.items.list', input,
+            context: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } });
+        expect(REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.items.list'].parse(retried).pages[0]?.status.state).toBe('unreachable');
         expect(transport.calls).toHaveLength(callsBeforeRetry + 1);
         expect(transport.calls.at(-1)?.machineId).toBe('supplier-a');
         transport.unreachableList = false;
@@ -1369,7 +1499,7 @@ it('opens a native catalog category with the only online Store Machine and one c
     </DestinationInstanceHost>);
     const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
     const { MachineAdministrationTargetSelector } = await import('@/components/settings/machines/MachineAdministrationTargetSelector');
-    const unavailable = kindPage.findAllByType(SurfaceStateCard).find(node => node.props.diagnosticCode === 'needs_machine');
+    const unavailable = kindPage.findAllByType(SurfaceStateCard).find(node => node.props.testID === 'store.kind.browserExtension.needsMachine');
     expect(unavailable).toBeTruthy();
     expect(transport.calls.filter(call => 'sourceId' in call.payload && call.payload.sourceId === 'builtin:chrome-web-store')).toEqual([]);
     await act(async () => { unavailable!.props.action.onPress(); });

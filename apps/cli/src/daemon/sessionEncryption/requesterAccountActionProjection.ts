@@ -1199,7 +1199,7 @@ async function admitRequesterAccountActionContextForAccount(
     phase = 'requester_saved_secret_context';
     const binding = parsed.data.binding;
     const savedSecretOperationContext = createInvocationSavedSecretOperationContextV1({ credentials,
-      // The Home-signed Machine grant; native-source acquisition owns its Manage rule.
+      // Keep the Home-signed actor and custodian for the forge's native sign-in decision.
       machineAdmission: { actorAccountId: binding.accountId, custodianAccountId: binding.custodianAccountId,
         role: binding.admittedMachineRole },
       snapshot: accountSettingsContext, serverHttpBaseUrl: input.serverHttpBaseUrl,

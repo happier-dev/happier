@@ -157,7 +157,7 @@ export function registerMachineDirectTransferExportRpcHandlers(params: Readonly<
                     code: readFilesystemTransferErrorCode(error, 'action_failed'),
                     failureCause: projectActionFailureCauseV1(error, 'workspace.seed.export', { allowUnknownErrorCode: true }),
                 } : {}),
-                ...((request.t === 'workspace_sync_resolution_v1' || request.t === 'prompt_asset_download_v1')
+                ...((request.t === 'workspace_sync_resolution_v1' || request.t === 'prompt_asset_download_v1' || request.t === 'prompt_registry_download_v1')
                     && error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
                     ? { code: error.code }
                     : {}),

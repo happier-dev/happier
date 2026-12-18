@@ -5,17 +5,30 @@ import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } fr
 import { createHash } from 'node:crypto';
 type Memo=Readonly<{bytes:Uint8Array;etag?:string;lastModified?:string;fetchedAt:number}>;
 export type RegistryHttpCredentialV1 = Readonly<{value:string;origin:string}>;
+export type RegistryHttpCredentialResolutionV1 = string | RegistryHttpCredentialV1
+  | Readonly<{state:'github_account_required'}> | null;
 const rateLimitedUntil=new Map<string,number>();
 /** Node transport only. Credential selection/materialization belongs to source admission. */
 export function createRegistryHttpV1(input:Readonly<{signal?:AbortSignal;fetch?:typeof fetch;
-  resolveToken?:(source:RegistrySourceV1)=>Promise<string|RegistryHttpCredentialV1|null>}>={}):RegistryHttpV1 {
+  resolveToken?:(source:RegistrySourceV1)=>Promise<RegistryHttpCredentialResolutionV1>}>={}):RegistryHttpV1 {
   const memo=new Map<string,Memo>();
   const request=async(url:string,source?:RegistrySourceV1, method='GET', body?:string, contentType?:string):Promise<RegistryHttpResultV1<Uint8Array>>=>{
-    const original=new URL(url);const sourceOrigin=source?new URL(source.url).origin:null;
-    let target=original;
+    const requested = new URL(url);
+    const sourceOrigin=source?new URL(source.url).origin:null;
+    const githubSource=source?readGitHubRepositoryV1(source.url):null;
+    const repo=githubSource?`/${encodeURIComponent(githubSource.owner)}/${encodeURIComponent(githubSource.repo)}`:null;
     const credential=source?await input.resolveToken?.(source)??null:null;
-    const token=typeof credential==='string'?credential:credential?.value??null;
+    const scopedCredential=credential && typeof credential==='object' && 'value' in credential ? credential : null;
+    const token=typeof credential==='string'?credential:scopedCredential?.value??null;
+    const anonymousStatus=credential && typeof credential==='object' && 'state' in credential ? credential : null;
     if(source?.token&&!token)return {ok:false,status:{state:'auth_failed'}};
+    // A GitHub purpose credential stays at the API origin, including pinned file reads.
+    const rawPath = method === 'GET' && scopedCredential?.origin === 'https://api.github.com'
+      && requested.origin === 'https://raw.githubusercontent.com' && repo && requested.pathname.startsWith(repo + '/')
+      ? /^([a-f0-9]{40})\/(.+)$/i.exec(requested.pathname.slice(repo.length + 1)) : null;
+    const original = rawPath ? new URL(`https://api.github.com/repos${repo}/contents/${rawPath[2]}`) : requested;
+    if (rawPath) original.searchParams.set('ref', rawPath[1]);
+    let target = original;
     // Anonymous IP and authenticated-token quotas are independent at GitHub.
     // A rotated or newly admitted credential must not inherit another quota.
     const credentialKey=token?createHash('sha256').update(token).digest('hex'):'anonymous';
@@ -24,12 +37,11 @@ export function createRegistryHttpV1(input:Readonly<{signal?:AbortSignal;fetch?:
       input.signal?.throwIfAborted();
       if(seen.has(target.href))return {ok:false,status:{state:'unreachable'}};seen.add(target.href);
       const headers=new Headers();const credentialHeaderNames=new Set<string>();
-      const githubSource=source?readGitHubRepositoryV1(source.url):null;
-      const repo=githubSource?`/${encodeURIComponent(githubSource.owner)}/${encodeURIComponent(githubSource.repo)}`:null;
+      if (rawPath && target.href === original.href) headers.set('accept', 'application/vnd.github.raw+json');
       const githubTarget=repo&&(target.origin==='https://api.github.com'&&(target.pathname==='/repos'+repo||target.pathname.startsWith('/repos'+repo+'/'))
         ||target.origin==='https://raw.githubusercontent.com'&&target.pathname.startsWith(repo+'/'));
-      const allowed=typeof credential==='object'&&credential!==null
-        ?target.origin===credential.origin&&(target.origin===sourceOrigin||githubTarget)
+      const allowed=scopedCredential
+        ?target.origin===scopedCredential.origin&&(target.origin===sourceOrigin||githubTarget)
         :target.origin===sourceOrigin||githubTarget;
       const quotaKey=JSON.stringify([target.origin,token&&allowed?credentialKey:'anonymous']);
       const retryAt=rateLimitedUntil.get(quotaKey);if(retryAt&&retryAt>Date.now())return {ok:false,status:{state:'rate_limited',retryAt}};
@@ -48,6 +60,9 @@ export function createRegistryHttpV1(input:Readonly<{signal?:AbortSignal;fetch?:
       if(response.status===304&&cached)return {ok:true,value:cached.bytes,fetchedAt:cached.fetchedAt};
       const rateLimit=readRegistryHttpRateLimitV1({status:response.status,headers:response.headers,nowMs:Date.now()});
       if(rateLimit){if(rateLimit.retryAt!==undefined)rateLimitedUntil.set(quotaKey,rateLimit.retryAt);return {ok:false,status:rateLimit};}
+      // GitHub also returns 404 for private repositories read anonymously.
+      if(anonymousStatus&&githubTarget&&target.origin==='https://api.github.com'
+        &&(response.status===401||response.status===403||response.status===404))return {ok:false,status:anonymousStatus};
       if(response.status===401||response.status===403)return {ok:false,status:{state:'auth_failed'}};
       if(!response.ok)return {ok:false,status:{state:response.status===404?'invalid_source':'unreachable'}};
       const bytes=new Uint8Array(await response.arrayBuffer());const fetchedAt=Date.now();

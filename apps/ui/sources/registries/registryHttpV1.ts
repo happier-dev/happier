@@ -1,6 +1,6 @@
 import type { RegistryHttpV1, RegistryHttpResultV1 } from '@happier-dev/protocol/registries';
 import type { RegistrySourceV1 } from '@happier-dev/protocol/registries';
-import { isCommunityIndexExactReadUrlV1, readRegistryHttpRateLimitV1 } from '@happier-dev/protocol/registries';
+import { isCommunityIndexExactReadUrlV1, readGitHubRepositoryV1, readRegistryHttpRateLimitV1 } from '@happier-dev/protocol/registries';
 import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
 
 type RegistryFetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
@@ -9,7 +9,9 @@ const decodeJson = (response: Response): Promise<unknown> => response.json();
 
 /** Platform HTTP only. Protocol owns format interpretation and direct/daemon placement. */
 export function createUiRegistryHttpV1(fetch: RegistryFetch, signal?: AbortSignal,
-    nowMs: () => number = Date.now, rateLimitedUntil = new Map<string, number>(), jsonReadScope?: object): RegistryHttpV1 {
+    nowMs: () => number = Date.now, rateLimitedUntil = new Map<string, number>(), jsonReadScope?: object, configuredGitHubUrl?: string): RegistryHttpV1 {
+    const repo = configuredGitHubUrl ? readGitHubRepositoryV1(configuredGitHubUrl) : null;
+    const repoPath = repo ? `/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.repo)}` : undefined;
     const read = async <T>(url: string, opts: { source?: RegistrySourceV1 } | undefined,
         decode: (response: Response) => Promise<T>, request: Readonly<{
             signal?: AbortSignal; init?: RequestInit;
@@ -18,7 +20,7 @@ export function createUiRegistryHttpV1(fetch: RegistryFetch, signal?: AbortSigna
         requestSignal?.throwIfAborted();
         // Saved Secrets materialize only in CLI/daemon processes, including on native clients.
         if (opts?.source?.token) return { ok: false, status: { state: 'auth_failed' } };
-        const origin = new URL(url).origin;
+        const { origin, pathname } = new URL(url);
         const limitedUntil = rateLimitedUntil.get(origin);
         if (limitedUntil !== undefined && limitedUntil > nowMs()) {
             return { ok: false, status: { state: 'rate_limited', retryAt: limitedUntil } };
@@ -31,6 +33,11 @@ export function createUiRegistryHttpV1(fetch: RegistryFetch, signal?: AbortSigna
             if (rateLimit) {
                 if (rateLimit.retryAt !== undefined) rateLimitedUntil.set(origin, rateLimit.retryAt);
                 return { ok: false, status: rateLimit };
+            }
+            if (repoPath && (response.status === 401 || response.status === 403 || response.status === 404)
+                && ((origin === 'https://api.github.com' && (pathname === `/repos${repoPath}` || pathname.startsWith(`/repos${repoPath}/`)))
+                    || (origin === 'https://raw.githubusercontent.com' && pathname.startsWith(`${repoPath}/`)))) {
+                return { ok: false, status: { state: 'github_account_required' } };
             }
             return { ok: false, status: { state: response.status === 401 || response.status === 403 ? 'auth_failed'
                 : response.status === 404 ? 'invalid_source' : 'unreachable' } };
@@ -49,7 +56,7 @@ export function createUiRegistryHttpV1(fetch: RegistryFetch, signal?: AbortSigna
         getJson: (url, opts) => {
             const communityExact = isCommunityIndexExactReadUrlV1(url, opts?.source);
             if (!jsonReadScope || communityExact) return read(url, opts, decodeJson);
-            return pendingJsonReads.run(JSON.stringify([url, opts?.source]),
+            return pendingJsonReads.run(JSON.stringify([url, opts?.source, configuredGitHubUrl]),
                 signal => read(url, opts, decodeJson, { signal }), { scope: jsonReadScope, signal });
         },
         getText: (url, opts) => read(url, opts, response => response.text()),

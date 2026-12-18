@@ -831,6 +831,11 @@ export async function bootstrapMachineSyncRuntime(
     }
   };
 
+  const createRegistryHost = (signal?: AbortSignal, context?: RpcHandlerContext) => createCliRegistryHostV1({
+    credentials: params.credentials, signal, secretSources: params.secretSources,
+    operationContext: params.savedSecretOperationContext, rpcContext: context,
+  });
+
   const getAttemptResources = (): MachineSyncRuntimeAttemptResources => ({
     apiMachine: connectedApiMachine,
     automationWorker,
@@ -955,8 +960,8 @@ export async function bootstrapMachineSyncRuntime(
           const resolvedSource =
             input.t === 'prompt_registry_download_v1'
               ? await resolveRegistryItemDownloadSource({
-                    host: context?.machineAdmission
-                      ? createCliRegistryHostV1({credentials:params.credentials,signal:context.signal,machineAdmission:context.machineAdmission})
+                    host: context
+                      ? createRegistryHost(context.signal, context)
                       : params.directTransferRegistryHost,
                     request: {
                       kind: input.kind,
@@ -1459,8 +1464,7 @@ export async function bootstrapMachineSyncRuntime(
         sessionHandoffLocalInstallationId: handoffInstallationId,
         secretSources: params.secretSources,
         savedSecretOperationContext: params.savedSecretOperationContext,
-        createRegistryHost:(signal,context)=>createCliRegistryHostV1({credentials:params.credentials,signal,
-          secretSources:params.secretSources,operationContext:params.savedSecretOperationContext,machineAdmission:context?.machineAdmission}),
+        createRegistryHost,
         ...(params.mcpServers ? { mcpServers: params.mcpServers } : {}),
         ...(params.sessionRunnerStatus ? { sessionRunnerStatus: params.sessionRunnerStatus } : {}),
         sessionPendingResetStartInstalled: pendingResetStartPorts !== null && pendingResetStartReady,
