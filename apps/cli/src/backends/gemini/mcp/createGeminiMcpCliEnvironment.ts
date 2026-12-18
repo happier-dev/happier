@@ -150,7 +150,20 @@ function copyFileAtomicallySync(sourcePath: string, destPath: string): void {
   }
 }
 
-function resolveGeminiProjectChatsDirName(cwd: string): string | null {
+function resolveGeminiProjectChatsDirName(cwd: string, sourceGeminiDir?: string): string | null {
+  // Prefer Gemini's own project registry (projects.json maps absolute project
+  // paths to tmp directory names, including any collision suffixes the CLI assigned).
+  if (sourceGeminiDir) {
+    for (const candidate of [join(sourceGeminiDir, 'projects.json'), join(sourceGeminiDir, 'tmp', 'projects.json')]) {
+      const parsed = readJsonObjectWithComments(candidate);
+      if (!parsed.ok) continue;
+      const projects = (parsed.value as JsonObject).projects;
+      if (!projects || typeof projects !== 'object' || Array.isArray(projects)) continue;
+      const mapped = (projects as Record<string, unknown>)[cwd]
+        ?? (projects as Record<string, unknown>)[cwd.replace(/\/+$/, '')];
+      if (typeof mapped === 'string' && /^[A-Za-z0-9._-]+$/.test(mapped)) return mapped;
+    }
+  }
   const base = cwd.split(/[\\/]+/).filter(Boolean).pop();
   if (!base) return null;
   const slug = base.toLowerCase().replace(/[^a-z0-9-_]+/g, '-').replace(/^-+|-+$/g, '');
@@ -161,16 +174,21 @@ function copyGeminiProjectChats(params: {
   fromGeminiDir: string;
   toGeminiDir: string;
   projectDirName: string;
-}): void {
+}): ReadonlyMap<string, string> {
+  const snapshots = new Map<string, string>();
   const fromDir = join(params.fromGeminiDir, 'tmp', params.projectDirName, 'chats');
-  if (!existsSync(fromDir)) return;
+  if (!existsSync(fromDir)) return snapshots;
   for (const entry of readdirSync(fromDir, { withFileTypes: true })) {
     if (!entry.isFile() || !entry.name.endsWith('.jsonl')) continue;
+    const sourcePath = join(fromDir, entry.name);
     copyFileAtomicallySync(
-      join(fromDir, entry.name),
+      sourcePath,
       join(params.toGeminiDir, 'tmp', params.projectDirName, 'chats', entry.name),
     );
+    const content = readFileContentSync(sourcePath);
+    if (content !== null) snapshots.set(`${params.projectDirName}/chats/${entry.name}`, content);
   }
+  return snapshots;
 }
 
 function readFileContentSync(path: string): string | null {
@@ -185,6 +203,7 @@ function syncBackGeminiCliState(params: {
   sourceEnv: EnvLike;
   targetEnv: EnvLike;
   initialMcpOauthTokensContent: string | null;
+  initialChatSnapshots: ReadonlyMap<string, string>;
 }): void {
   const sourcePaths = resolveGeminiConfigPaths(params.sourceEnv);
   const targetPaths = resolveGeminiConfigPaths(params.targetEnv);
@@ -220,7 +239,17 @@ function syncBackGeminiCliState(params: {
             walk(fullPath);
           } else if (entry.isFile() && entry.name.endsWith('.jsonl')) {
             const relative = fullPath.slice(targetTmpDir.length + 1);
-            copyFileAtomicallySync(fullPath, join(sourcePaths.geminiDir, 'tmp', relative));
+            const destPath = join(sourcePaths.geminiDir, 'tmp', relative);
+            const tempContent = readFileContentSync(fullPath);
+            if (tempContent === null) return;
+            const snapshot = params.initialChatSnapshots.get(relative);
+            if (snapshot !== undefined && tempContent === snapshot) return;
+            const destContent = readFileContentSync(destPath);
+            if (snapshot !== undefined ? destContent !== snapshot : destContent !== null) {
+              logger.debug(`[Gemini] Skipping chat sync-back for ${relative}: real-home copy changed concurrently`);
+              return;
+            }
+            copyFileAtomicallySync(fullPath, destPath);
           }
         }
       };
@@ -257,12 +286,13 @@ export function createGeminiMcpCliEnvironment(params: {
   const initialMcpOauthTokensContent = readFileContentSync(
     join(baseEnv.GEMINI_CLI_HOME, '.gemini', 'mcp-oauth-tokens.json'),
   );
-  const projectDirName = resolveGeminiProjectChatsDirName(params.cwd);
+  const sourcePathsForSeed = resolveGeminiConfigPaths(params.processEnv ?? process.env);
+  const projectDirName = resolveGeminiProjectChatsDirName(params.cwd, sourcePathsForSeed.geminiDir);
+  let initialChatSnapshots: ReadonlyMap<string, string> = new Map();
   if (projectDirName) {
     try {
-      const sourcePaths = resolveGeminiConfigPaths(params.processEnv ?? process.env);
-      copyGeminiProjectChats({
-        fromGeminiDir: sourcePaths.geminiDir,
+      initialChatSnapshots = copyGeminiProjectChats({
+        fromGeminiDir: sourcePathsForSeed.geminiDir,
         toGeminiDir: join(baseEnv.GEMINI_CLI_HOME, '.gemini'),
         projectDirName,
       });
@@ -283,6 +313,7 @@ export function createGeminiMcpCliEnvironment(params: {
         sourceEnv: params.processEnv ?? process.env,
         targetEnv: baseEnv,
         initialMcpOauthTokensContent,
+        initialChatSnapshots,
       });
       rmSync(cliHomeDir, { recursive: true, force: true });
     },

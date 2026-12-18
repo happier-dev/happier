@@ -75,6 +75,31 @@ describe('createGeminiMcpCliEnvironment', () => {
     });
   });
 
+  it('seeds chats via the projects.json mapping and never clobbers newer transcripts', () => {
+    withTempDirSync('happier-gemini-source-home-', (sourceHome) => {
+      const geminiDir = join(sourceHome, '.gemini');
+      const mappedChats = join(geminiDir, 'tmp', 'ws-custom-dir', 'chats');
+      mkdirSync(mappedChats, { recursive: true });
+      writeFileSync(join(geminiDir, 'projects.json'), JSON.stringify({ projects: { '/tmp/workspace': 'ws-custom-dir' } }), 'utf8');
+      writeFileSync(join(mappedChats, 'session-map.jsonl'), '{"v":0}\n', 'utf8');
+
+      const envA = createGeminiMcpCliEnvironment({ cwd: '/tmp/workspace', processEnv: { HOME: sourceHome } });
+      const envB = createGeminiMcpCliEnvironment({ cwd: '/tmp/workspace', processEnv: { HOME: sourceHome } });
+      try {
+        // Seeded through the registry mapping, not the cwd basename.
+        expect(readFileSync(join(envA.cliHomeDir, '.gemini', 'tmp', 'ws-custom-dir', 'chats', 'session-map.jsonl'), 'utf8')).toContain('"v":0');
+        // B appends a turn and cleans up first.
+        writeFileSync(join(envB.cliHomeDir, '.gemini', 'tmp', 'ws-custom-dir', 'chats', 'session-map.jsonl'), '{"v":1}\n', 'utf8');
+      } finally {
+        envB.cleanup();
+      }
+      expect(readFileSync(join(mappedChats, 'session-map.jsonl'), 'utf8')).toContain('"v":1');
+      // A cleans up last without changes: must not roll the transcript back.
+      envA.cleanup();
+      expect(readFileSync(join(mappedChats, 'session-map.jsonl'), 'utf8')).toContain('"v":1');
+    });
+  });
+
   it('does not overwrite newer MCP tokens when this home never changed them', () => {
     withTempDirSync('happier-gemini-source-home-', (sourceHome) => {
       const geminiDir = join(sourceHome, '.gemini');
