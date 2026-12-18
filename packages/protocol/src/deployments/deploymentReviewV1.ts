@@ -144,6 +144,13 @@ const machineReview = {
   receivingImageStagingDisk: z.optional(z.strictObject({
     stagingFreeBytes: z.nullable(z.number().check(z.int(), z.nonnegative())),
     archiveBytes: z.nullable(z.number().check(z.int(), z.nonnegative())),
+    diskNeeds: z.optional(z.strictObject({
+      // Known logical archive payload for one import/load. Filesystem allocation,
+      // transfer metadata and overlapping loads can change the total.
+      importArchivePayloadBytes: z.nullable(z.number().check(z.int(), z.nonnegative())),
+      loadArchivePayloadBytes: z.nullable(z.number().check(z.int(), z.nonnegative())),
+      simultaneousDiskBytes: z.nullable(z.number().check(z.int(), z.nonnegative())),
+    })),
   })),
   ownServer: z.optional(OwnServerEnvironmentConfigurationV1Schema),
   /** Canonical P45 pre-migration backup owner and availability when `ownServer.migration` is configured. */

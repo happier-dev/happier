@@ -46,6 +46,8 @@ vi.mock('@/text', async () => {
         ? `${params?.count} files · ${params?.size}`
     : key === 'projects.deployments.review.namedVolumeWillRemove'
       ? review.namedVolumeWillRemove({ name: String(params?.name), provider: String(params?.provider) })
+    : key === 'projects.deployments.settingsSections.receivingImageDiskNeeds'
+      ? `${params?.importing} ${params?.loading} ${params?.total}`
     : key === 'projects.deployments.settingsSections.migrationReviewBackupOwner'
       ? en.projects.deployments.settingsSections.migrationReviewBackupOwner({ service: String(params?.service) })
     : key === 'projects.deployments.settingsSections.migrationReviewBackupDisabledOwner'
@@ -624,6 +626,7 @@ it('carries receiving image staging space into the saved and immediate deploy re
     { machineId: 'builder', review: machineReview },
     { machineId: 'receiver', review: { ...machineReview, receivingImageStagingDisk: {
       stagingFreeBytes: 2_000_000_000, archiveBytes: 14_000_000,
+      diskNeeds: { importArchivePayloadBytes: 30_000_000, loadArchivePayloadBytes: 10_000_000, simultaneousDiskBytes: null },
     } } },
     // A new build has no archive yet, and this disk could not be read.
     { machineId: 'fresh-receiver', review: { ...machineReview, receivingImageStagingDisk: {
@@ -639,6 +642,10 @@ it('carries receiving image staging space into the saved and immediate deploy re
   const screen = await renderScreen(<DeploymentReviewApprovalFacts approval={approval!}
     serverId={getActiveServerSnapshot().serverId} testID="facts" />);
   expect(screen.getTextContent()).toMatch(/2.*GB/u);
+  expect(screen.getTextContent()).toMatch(/30.*MB/u);
+  expect(screen.getTextContent()).toMatch(/10.*MB/u);
+  expect(immediate.find(item => item.id === 'receiver.receivingImageStagingDisk')?.detail)
+    .toContain('common.unknown');
 });
 
 describe('an Environment update approval (a data Move cutover) reads as what it changes', () => {

@@ -8,6 +8,7 @@ import { prepareEnvironmentSecretBindingsForLaunch } from '@/deployments/secrets
 import type { DeploymentMachineReviewV1 } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import type { OwnServerDeploymentRuntimeAcquisition } from './ownServerDeploymentTarget';
 import { readOwnServerImageStagingFreeBytesForHost } from './releaseProvenance';
+import { preparedFilesystemFileImportPayloadBytes } from '@/machines/transfer/preparedFilesystemEntryCopyDestination';
 
 export const imagesForArchiveDistribution = (images: readonly DeploymentImageV1[], basis: Pick<OwnServerDeploymentInputBasisV1, 'bindings' | 'targetLinkId'>) => {
     const registries = basis.bindings.flatMap(binding => binding.purpose === 'registry' && binding.targetLinkId === basis.targetLinkId
@@ -18,8 +19,8 @@ export const imagesForArchiveDistribution = (images: readonly DeploymentImageV1[
 /** Project the receiving disk and exact retained archive sizes. A fresh build has
  * no archive size, and a Docker engine can keep imported data on its own disk. */
 export async function reviewOwnServerReceivingImageStagingDisk(input: Readonly<{
-    source: OwnServerDeploymentRuntimeAcquisition['source'];
-    basis: OwnServerDeploymentInputBasisV1;
+    source: Parameters<typeof readOwnServerImageStagingFreeBytesForHost>[0];
+    basis: Pick<OwnServerDeploymentInputBasisV1, 'servicePlatforms' | 'images' | 'bindings' | 'targetLinkId'>;
     archives?: readonly OwnServerDeploymentImageArchiveV1[];
 }>): Promise<DeploymentMachineReviewV1['receivingImageStagingDisk']> {
     const pairs = input.basis.servicePlatforms ?? [];
@@ -32,9 +33,19 @@ export async function reviewOwnServerReceivingImageStagingDisk(input: Readonly<{
     const sizes = archiveImages.map(image => findNativeComposeImageArchive(input.archives, image)?.sizeBytes);
     const exactSizes = sizes.filter(size => size !== undefined);
     const total = exactSizes.reduce((sum, size) => sum + size, 0);
-    const archiveBytes = allPinned && exactSizes.length === sizes.length && Number.isSafeInteger(total) ? total : null;
+    const allSizesKnown = allPinned && exactSizes.length === sizes.length;
+    const archiveBytes = allSizesKnown && Number.isSafeInteger(total) ? total : null;
+    const loadArchivePayloadBytes = allSizesKnown
+        ? exactSizes.reduce((largest, size) => Math.max(largest, size), 0) : null;
     const stagingFreeBytes = await readOwnServerImageStagingFreeBytesForHost(input.source);
-    return { stagingFreeBytes, archiveBytes };
+    return { stagingFreeBytes, archiveBytes, diskNeeds: {
+        importArchivePayloadBytes: loadArchivePayloadBytes === null
+            ? null : preparedFilesystemFileImportPayloadBytes(loadArchivePayloadBytes),
+        loadArchivePayloadBytes,
+        // The native load reads the installed archive in place. The Engine
+        // does not expose the additional allocation for this load in review.
+        simultaneousDiskBytes: null,
+    } };
 }
 
 

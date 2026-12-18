@@ -20,6 +20,13 @@ import {
   type WorkspaceSyncNativeConfinedDependencies,
 } from '@/workspaces/sync/workspaceSyncNativeConfinedFileSystem';
 
+/** During prepared single-file import the settled upload, the staging blob
+ * and the reconstructed entry coexist. This counts logical payload bytes. */
+export function preparedFilesystemFileImportPayloadBytes(fileBytes: number): number | null {
+  const payloadBytes = 3 * fileBytes;
+  return Number.isSafeInteger(payloadBytes) ? payloadBytes : null;
+}
+
 export type PreparedFilesystemEntryCopyDestinationInput = Readonly<{
   operationId: string;
   rootPath: string;

@@ -215,9 +215,11 @@ uses Happier's service inventory. The Machine checks actual availability when it
 starts the app.
 
 When Deploy sends image archives directly between Machines, the review shows the
-free space on each receiving Machine’s staging disk. It shows the archive size
-when Happier has already captured it. A new build may leave that size unknown at
-review time.
+free space on each receiving Machine’s staging disk and the archive size when
+Happier has already captured it. In 0.3 development, this review also shows how
+much archive data is present at once during import and load for the largest
+image. A new build may leave the archive size unknown. The total disk need is
+unknown when the Docker Engine’s additional storage needs are unavailable.
 
 If you already have a definition, open **Apps** in the Store and choose
 **Paste a Compose file** or **Run an image**, then choose an existing Project or

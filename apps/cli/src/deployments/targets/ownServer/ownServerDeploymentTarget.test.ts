@@ -1615,7 +1615,8 @@ describe('own-server target at the Action host boundary', () => {
                 expect(multiReview.reviewedEffect).toMatchObject({ runtimeMachines: [
                     { machineId: 'machine-a' },
                     { machineId: 'machine-b', review: { receivingImageStagingDisk: { stagingFreeBytes: expect.any(Number),
-                        archiveBytes: null } } },
+                        archiveBytes: null, diskNeeds: { importArchivePayloadBytes: null,
+                            loadArchivePayloadBytes: null, simultaneousDiskBytes: null } } } },
                 ] });
                 expect(reviewed.reviewedEffect).not.toHaveProperty('receivingImageStagingDisk');
                 expect(JSON.stringify(multiReview.reviewedEffect)).not.toContain(root);

@@ -329,9 +329,16 @@ function describeReceivingImageStagingDisk(fact: DeploymentMachineReviewV1['rece
   if (!fact) return null;
   const bytes = (value: number | null) => value === null
     ? t('common.unknown') : formatHappierDataBytes(value, { kind: 'storage' });
+  const { diskNeeds } = fact;
   return { title: t('projects.deployments.settingsSections.receivingImageStagingDisk'),
     value: bytes(fact.stagingFreeBytes),
-    detail: t('projects.deployments.settingsSections.receivingImageArchiveSize', { size: bytes(fact.archiveBytes) }) };
+    detail: sentences(
+      t('projects.deployments.settingsSections.receivingImageArchiveSize', { size: bytes(fact.archiveBytes) }),
+      diskNeeds && t('projects.deployments.settingsSections.receivingImageDiskNeeds', {
+        importing: bytes(diskNeeds.importArchivePayloadBytes), loading: bytes(diskNeeds.loadArchivePayloadBytes),
+        total: bytes(diskNeeds.simultaneousDiskBytes),
+      }),
+    ) };
 }
 
 function describeMachine(name: string | null, review: DeploymentMachineReviewV1): Readonly<{ value: string | null; note?: string }> {
@@ -725,7 +732,7 @@ export function describeDeploymentMachineReviewItems(approval: DeploymentReviewA
         ...(warning.names || warning.detail ? { detail: joinHappierFacts(warning.names, warning.detail) } : {}),
       })),
       ...(staging ? [{ id: `${key}.receivingImageStagingDisk`, glyph: reviewGlyph('cube'),
-        title: joinHappierFacts(staging.title, staging.value), detail: staging.detail }] : []),
+        title: joinHappierFacts(staging.title, staging.value), ...(staging.detail ? { detail: staging.detail } : {}) }] : []),
       ...review.services.map((service): HappierDecisionBlockItem => ({
         id: `${key}.service.${service.name}`, glyph: reviewGlyph('cube'),
         title: joinHappierFacts(service.name, describeService(service) || null),

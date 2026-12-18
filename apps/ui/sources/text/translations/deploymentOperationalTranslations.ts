@@ -3,6 +3,8 @@ import type { SupportedLanguage } from '../_all';
 const en = {
   receivingImageStagingDisk: 'Free space for incoming image archives',
   receivingImageArchiveSize: ({ size }: { size: string }) => `Image archives: ${size}`,
+  receivingImageDiskNeeds: ({ importing, loading, total }: { importing: string; loading: string; total: string }) =>
+    `Largest image’s archive data: ${importing} during import, ${loading} during Docker load. Total space needed at once: ${total}.`,
   imageDistribution: "Built for each server’s platform on the build machine; another platform builds more slowly. Servers pull them from your registry, or copy them from the build machine.",
   migrationTitle: 'Migrations',
   migrationBody: 'Run one command in the candidate service before it starts serving. Rollback never runs it again.',
@@ -42,6 +44,8 @@ export const deploymentOperationalTranslations = {
   ru: {
     receivingImageStagingDisk: 'Свободное место для входящих архивов образов',
     receivingImageArchiveSize: ({ size }: { size: string }) => `Архивы образов: ${size}`,
+    receivingImageDiskNeeds: ({ importing, loading, total }: { importing: string; loading: string; total: string }) =>
+      `Архивные данные крупнейшего образа: ${importing} при импорте, ${loading} при загрузке в Docker. Всего места одновременно: ${total}.`,
     imageDistribution: "Перед обновлением каждый сервер получает образы для своей платформы. Машина сборки использует нативную сборку или более медленную эмуляцию. Образы передаются через реестр с доступом на отправку и загрузку либо напрямую с машины сборки.",
     migrationTitle: 'Миграции', migrationBody: 'Одна команда выполняется в новом сервисе перед запуском. Откат не запускает её повторно.',
     migrationService: 'Сервис', migrationCommand: 'Команда миграции', migrationArgumentsBody: 'По одному аргументу на строку, начиная с исполняемого файла. Аргументы передаются без оболочки.',
