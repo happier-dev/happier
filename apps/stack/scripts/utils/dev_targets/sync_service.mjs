@@ -7,6 +7,7 @@ import { DEV_TARGET_DISPOSABLE_REPLICA_ARTIFACT_ROOTS } from './mutagen_ignore_p
 import {
   hasCurrentMutagenProjectTarget,
   resolveMutagenProjectTargets,
+  resolveMutagenRepositoryKey,
   isMutagenProjectOwnedBy,
   resolveMutagenSessionName,
 } from './mutagen_project.mjs';
@@ -204,7 +205,11 @@ async function inspectAndRepairSync({
   let status = await inspectSync({ target, stackBaseDir, env });
   // With both endpoints unwatched, Mutagen waits for a flush even for the
   // first scan. Seed it here so normal command admission can require a scan.
-  if (status.state === 'needs-flush' || status.recovery === 'rescan') {
+  // A scoped Stack borrows this mirror immediately. Join an active first
+  // scan at the same barrier, without waiting on offline routing targets.
+  const scopedScan = status.state === 'synchronizing' && resolveMutagenRepositoryKey(sourceDir)
+    && status.session?.alpha?.connected === true && status.session?.beta?.connected === true;
+  if (scopedScan || status.state === 'needs-flush' || status.recovery === 'rescan') {
     await flushDevTargetSync({ target, env });
     status = await inspectSync({ target, stackBaseDir, env });
   }

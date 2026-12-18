@@ -7,6 +7,7 @@ import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import test from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
+import { readyDevTargetSyncResult } from './testkit/core/dev_target_sync.mjs';
 import { writeFakeBin } from './testkit/core/fake_bin_harness.mjs';
 import { resolveHeavyweightMemoryFloorKiB, resolveRemoteStackStatePaths } from './utils/dev_targets/remote_commands.mjs';
 import { resolveDevTargetMutagenRuntime } from './utils/dev_targets/mutagen_runtime.mjs';
@@ -1030,12 +1031,25 @@ test('a remote Stack can borrow the routing producer’s mirror of its private c
   await writeFile(join(root, producerStackName, 'dev-targets.json'), JSON.stringify({ version: 3, targets: [target] }));
 
   const sessionName = resolveMutagenSessionName('linux', sourceDir);
-  const sessions = JSON.stringify([{
-    name: sessionName, paused: false, status: 'watching', successfulCycles: 2,
-    alpha: { connected: true, scanned: true }, beta: { connected: true, scanned: true },
+  const sessions = ready => JSON.stringify([{
+    name: sessionName, paused: false, status: ready ? 'watching' : 'scanning', successfulCycles: ready ? 1 : 0,
+    alpha: { connected: true, scanned: ready }, beta: { connected: true, scanned: ready },
   }]);
   const { binDir } = writeFakeBin({ root, name: 'mutagen', content: [
-    '#!/bin/sh', 'if [ "$1 $2" = "sync list" ]; then', `  printf '%s\\n' '${sessions}'`, 'fi', 'exit 0', '',
+    '#!/bin/sh',
+    'if [ "$1 $2" = "sync flush" ]; then',
+    `  [ "$3" = "${sessionName}" ] || exit 1`,
+    '  echo flushed >> "$HAPPIER_STACK_STORAGE_DIR/first-scan"',
+    'elif [ "$1 $2" = "sync list" ]; then',
+    '  for template do :; done',
+    '  if [ "$template" != "{{json .}}" ]; then',
+    `    printf '%s' '${readyDevTargetSyncResult(sessionName, { native: true }).out}'`,
+    '  elif [ -f "$HAPPIER_STACK_STORAGE_DIR/first-scan" ]; then',
+    `    printf '%s\\n' '${sessions(true)}'`,
+    '  else',
+    `    printf '%s\\n' '${sessions(false)}'`,
+    '  fi',
+    'fi', 'exit 0', '',
   ].join('\n') });
   writeFakeBin({ root, name: 'ssh', content: '#!/bin/sh\nexit 0\n' });
   const env = {
@@ -1060,6 +1074,8 @@ test('a remote Stack can borrow the routing producer’s mirror of its private c
   });
   const result = await runRaw(['sync-service', 'start', '--detached', ...scope, '--json'], root, env);
   assert.equal(result.code, 0, result.stderr);
+  assert.equal(JSON.parse(result.stdout).statuses[0].status.state, 'ready');
+  assert.equal(await readFile(join(root, 'first-scan'), 'utf8'), 'flushed\n');
   const status = await run(['sync-service', 'status', ...scope], root, env);
   assert.equal(status.state, 'ready');
   const borrowed = await ensureDevTargetSyncProject(input);

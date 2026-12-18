@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import { readyDevTargetSyncResult } from '../../testkit/core/dev_target_sync.mjs';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 
 import { parseDevTargetsConfig } from './config.mjs';
@@ -784,7 +785,10 @@ test('sibling command sync skips an unreachable worker and prepares the reachabl
     'import fs from "node:fs";',
     'const [family, action, name] = process.argv.slice(2);',
     'if (family === "sync" && action === "flush") fs.appendFileSync(process.env.HSTACK_TEST_FLUSHED, name + "\\n");',
-    'if (family === "sync" && action === "list") console.log("[]");',
+    'if (family === "sync" && action === "list") {',
+    '  if (process.argv.at(-1) === "{{json .}}") console.log("[]");',
+    `  else process.stdout.write(name + ${JSON.stringify(readyDevTargetSyncResult('', { native: true }).out)});`,
+    '}',
   ].join('\n'));
   await writeFile(join(bin, 'mutagen'), `#!/bin/sh\nexec "${process.execPath}" "${fixture.path('mutagen.mjs')}" "$@"\n`);
   await Promise.all(['mutagen', 'ssh'].map(name => chmod(join(bin, name), 0o700)));
@@ -804,6 +808,8 @@ test('sibling command sync skips an unreachable worker and prepares the reachabl
   await mkdir(sourceDir);
   await prepareDevTargetCommandSync({ stackBaseDir, sourceDir, targets: [dead, live], env });
   assert.deepEqual((await readFile(flushed, 'utf8')).trim().split('\n'), [resolveMutagenSessionName('live', sourceDir)]);
+  const { preparation } = await inspectDevTargetSyncService({ stackBaseDir, sourceDir, targets: [live], env });
+  assert.equal(preparation.targets.live.state, 'ready');
   // With no reachable worker there is nothing to prepare: fail closed.
   await assert.rejects(prepareDevTargetCommandSync({ stackBaseDir, sourceDir, targets: [dead], env }), error => {
     assert.equal(error.code, 'DEV_TARGET_REPLICA_BOOTSTRAP_FAILED');
