@@ -164,7 +164,7 @@ import { isExternalActionRequestAbort, refuseExternalActionPhase, traceExternalA
 import { projectExternalActionHandoffAdmissionV1, projectExternalActionRunNowIdempotencyKeyV1, projectExternalSessionCloudActionScopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { recordRequesterCurrentnessRefusal, rethrowRequesterHomeReadFailure,
   type RequesterCurrentnessRefusalBranch } from "@/daemon/sessionEncryption/requesterCurrentness";
-import { createHttpStatusError } from '@/api/client/httpStatusError';
+import { createAuthenticationHttpStatusError, createHttpStatusError } from '@/api/client/httpStatusError';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { ACTION_ID_FAMILIES_V1, ActionIdSchema, SESSION_HANDOFF_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, requiresOriginalAccountInvocationMachineProofV1, isWorkspaceSyncRelationshipWriteActionId, isWorkspaceSyncRelationshipControlActionId, type ActionId } from '@happier-dev/protocol/actions/actionIds';
@@ -1616,10 +1616,15 @@ async function prepareOriginalAccountAction(
       ? { [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' } : {}) };
   let workflowPlacement: Awaited<ReturnType<typeof prepareOriginalAccountWorkflowPlacement>> = null;
   let workflowMode: Awaited<ReturnType<typeof readAccountEncryptionModeOnce>> | undefined;
-  const readAccountMode = () => readAccountEncryptionModeOnce({ credentials: input.credentials,
-    request: () => axios.get<unknown>(`${homeUrl}/v1/account/encryption`, {
-      headers, ...(input.signal ? { signal: input.signal } : {}), validateStatus: () => true,
-    }) });
+  const readAccountMode = async () => {
+    const read = await readAccountEncryptionModeOnce({ credentials: input.credentials,
+      request: () => axios.get<unknown>(`${homeUrl}/v1/account/encryption`, {
+        headers, ...(input.signal ? { signal: input.signal } : {}), validateStatus: () => true,
+      }) });
+    // Home refused this sign-in: the person signs in again; their content is not missing.
+    if (read.kind === 'http_error' && read.status === 401) throw createAuthenticationHttpStatusError(401, 'Home refused this sign-in');
+    return read;
+  };
   const readAccountStorage = () => resolveCliAccountContentStorageContext({
     credentials: input.credentials, serverBaseUrl: homeUrl,
     authorizationHeaders: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...headers },
