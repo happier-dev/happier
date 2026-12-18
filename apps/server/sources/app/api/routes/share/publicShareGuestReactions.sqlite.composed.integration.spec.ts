@@ -24,6 +24,7 @@ import { setDiscussionMessageReaction } from '@/app/discussions/setDiscussionMes
 import { readSessionAccessAuthenticationFromRequest } from '@/app/session/access/sessionAccessAuthentication';
 import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
 import { createPublicShareReviewClient } from './publicShareReviewClient';
 import { loadPublicShareViewerContent } from './publicShareViewerClient';
 import { publicShareRoutes } from './publicShareRoutes';
@@ -37,6 +38,8 @@ describe('public-share guest review comment reactions (real SQLite)', () => {
             initEncrypt: true,
             initFiles: true,
             env: {
+                HAPPIER_SQL_TELEMETRY: '1',
+                HAPPIER_SQL_TELEMETRY_FINGERPRINTS: '1',
                 HAPPIER_PUBLIC_SERVER_URL: 'https://home.example.test',
                 HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: 'preview.example.org',
                 HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOW_TEST_RATE_LIMIT_CHECKER: '1',
@@ -162,8 +165,19 @@ describe('public-share guest review comment reactions (real SQLite)', () => {
             const assertPrivate = (body: string) => {
                 for (const privateValue of [ownerId, memberId, ...privateTokens]) expect(body).not.toContain(privateValue);
             };
-            const first = await app.inject({ method: 'GET', url: `${url}/comments?limit=1`, headers: guest });
-            expect(first.statusCode, first.body).toBe(200);
+            const readGuestPage = async (suffix = '') => {
+                const { result, summary } = await captureSqlTelemetry(() =>
+                    app.inject({ method: 'GET', url: `${url}/comments${suffix}`, headers: guest }));
+                expect(result.statusCode, result.body).toBe(200);
+                const grantReads = summary?.sqlFingerprints?.filter(statement =>
+                    statement.verb === 'SELECT' && statement.table === 'PublicShareGuestGrant',
+                ).reduce((count, statement) => count + statement.count, 0);
+                return { response: result, grantReads };
+            };
+            const { response: first, grantReads } = await readGuestPage('?limit=1');
+            expect(first.json().comments[0]).toMatchObject({ mine: true, guestActorId });
+            // The grant admitted for this request already identifies its own guest comment.
+            expect(grantReads).toBe(1);
             const second = await app.inject({ method: 'GET', url: `${url}/comments?limit=1&beforeSeq=${first.json().nextBeforeSeq}`, headers: guest });
             expect(second.statusCode, second.body).toBe(200);
             expect([first.json().comments[0].id, second.json().comments[0].id].sort()).toEqual([...targets].sort());
@@ -210,6 +224,25 @@ describe('public-share guest review comment reactions (real SQLite)', () => {
                 await put({ operation: 'add', replacesEqualityToken: ownToken, equalityToken: fireToken, encryptedPayload: await sealed(fire) });
                 expect(await client.react(targetId, { operation: 'remove', equalityToken: fireToken })).toMatchObject({ ok: true, value: [{ count: 2, mine: false, viewerToken: null }] });
             }
+
+            const otherGuest = { ...guest, 'x-public-share-guest-secret': 'H'.repeat(43) };
+            expect((await app.inject({ method: 'GET', url: `${url}/content`, headers: otherGuest })).statusCode).toBe(200);
+            const otherReview = await app.inject({ method: 'GET', url: `${url}/comments`, headers: otherGuest });
+            expect(otherReview.statusCode, otherReview.body).toBe(200);
+            const otherActorId: string = otherReview.json().guestActorId;
+            expect(otherActorId).not.toBe(guestActorId);
+            const otherPost = await app.inject({ method: 'POST', url: `${url}/comments`, headers: otherGuest, payload: {
+                localId: crypto.randomUUID(), content: await sealed({ v: 1, parts: [{ t: 'text', text: 'Another reviewer' }], publicReview: { name: 'Other guest' } }),
+            } });
+            expect(otherPost.statusCode, otherPost.body).toBe(200);
+
+            const mixed = await readGuestPage();
+            expect(mixed.response.json().comments).toEqual(expect.arrayContaining([
+                expect.objectContaining({ id: targets[0], mine: true, guestActorId }),
+                expect.objectContaining({ id: otherPost.json().comment.id, mine: false, guestActorId: otherActorId }),
+            ]));
+            expect(mixed.grantReads).toBe(2);
+            assertPrivate(mixed.response.body);
         });
     });
 

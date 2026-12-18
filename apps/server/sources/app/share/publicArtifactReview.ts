@@ -163,15 +163,16 @@ export async function readGuestReviewCommentsInTx(tx: Tx, access: ReviewAccess, 
         select: reviewMessageSelect, orderBy: { seq: 'desc' }, take: page.limit + 1,
     }) : [];
     const selected = rows.slice(0, page.limit);
-    const guestHashes = selected.flatMap(row => row.publicReviewGuestHash ?? []);
-    const guestActorIds = guestHashes.length > 0 ? await readPublicShareGuestGrantIdsInTx(tx, share.id, guestHashes) : new Map<string, string>();
     const matching = selected.flatMap(row => {
         const comment = projectReviewComment(row, access.guestHash);
-        const guestActorId = row.publicReviewGuestHash === null ? undefined : guestActorIds.get(row.publicReviewGuestHash);
         return (comment.content.t === 'plain') === (access.mode === 'plain')
-            ? [{ ...comment, author: reviewCommentAuthor(row), ...(guestActorId ? { guestActorId } : {}) }] : [];
+            ? [{ comment, guestHash: row.publicReviewGuestHash, author: reviewCommentAuthor(row) }] : [];
     });
-    const targetIds = matching.map(comment => comment.id);
+    const otherGuestHashes = matching.flatMap(({ comment, guestHash }) => comment.mine ? [] : guestHash ?? []);
+    const otherGuestActorIds = otherGuestHashes.length > 0
+        ? await readPublicShareGuestGrantIdsInTx(tx, share.id, otherGuestHashes)
+        : new Map<string, string>();
+    const targetIds = matching.map(({ comment }) => comment.id);
     const [accountFactsByTarget, guestFactsByTarget] = targetIds.length > 0
         ? await Promise.all([
             readMessageReactionsForTargetsInTx(tx, 'discussion_message', targetIds),
@@ -181,16 +182,20 @@ export async function readGuestReviewCommentsInTx(tx: Tx, access: ReviewAccess, 
     return {
         ...access.review,
         guestActorId: access.guestGrantId,
-        comments: matching.map(comment => ({
-            ...comment,
-            ...projectPublicShareGuestReviewReactions({
-                ownerAccountId: share.createdByUserId,
-                accountFacts: accountFactsByTarget.get(comment.id),
-                guestFacts: guestFactsByTarget.get(comment.id),
-                contentKind: comment.content.t,
-                viewerGuestGrantId: access.guestGrantId,
-            }),
-        })),
+        comments: matching.map(({ comment, guestHash, author }) => {
+            const guestActorId = comment.mine ? access.guestGrantId
+                : guestHash === null ? undefined : otherGuestActorIds.get(guestHash);
+            return {
+                ...comment, author, ...(guestActorId ? { guestActorId } : {}),
+                ...projectPublicShareGuestReviewReactions({
+                    ownerAccountId: share.createdByUserId,
+                    accountFacts: accountFactsByTarget.get(comment.id),
+                    guestFacts: guestFactsByTarget.get(comment.id),
+                    contentKind: comment.content.t,
+                    viewerGuestGrantId: access.guestGrantId,
+                }),
+            };
+        }),
         nextBeforeSeq: rows.length > page.limit ? selected.at(-1)!.seq : null,
     };
 }
