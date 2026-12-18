@@ -1,6 +1,10 @@
 import { arePluginMachineMaterializationRefsEqual } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import { pluginSourceCustodyV1Equal } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 import type { AutomationEventSourceStatusV1 } from '@happier-dev/protocol/automations/automationEventSourceStatusV1';
+import {
+    PluginEventAutomationHistoryGapResetActionResultV1Schema,
+    type PluginEventAutomationHistoryGapResetActionResultV1,
+} from '@happier-dev/protocol/automations/event-history-gap-reset-action';
 import type { AutomationDefinitionListItem } from '@happier-dev/protocol/automations/automationApiV3';
 import type { AutomationTriggerListItem } from '@happier-dev/protocol/automations/automationTriggerProjectionV1';
 import type { DaemonContributionRegistryProjectionAutomationEligibleEventV1 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
@@ -32,9 +36,8 @@ import {
 } from '@/sync/domains/automations/pluginEventAutomationCurrentness';
 
 type HistoryGapRecoveryOutcome =
-    | Readonly<{ kind: 'settled' }>
-    | Readonly<{ kind: 'unavailable'; failure?: Extract<PluginSurfaceActionDispatchOutcome, { ok: false }> }>
-    | Readonly<{ kind: 'stale' }>;
+    | PluginEventAutomationHistoryGapResetActionResultV1
+    | Readonly<{ kind: 'unavailable'; failure?: Extract<PluginSurfaceActionDispatchOutcome, { ok: false }> }>;
 
 function sameCurrentSourceStatus(
     left: AutomationEventSourceStatusV1,
@@ -406,7 +409,8 @@ export async function recoverAutomationHistoryGap(params: Readonly<{
             isCurrent: current.actionSnapshot.host.isCurrent,
         });
         if (!outcome.ok) return { kind: 'unavailable', failure: outcome };
-        return operationScope.signal.aborted ? { kind: 'unavailable' } : { kind: 'settled' };
+        if (operationScope.signal.aborted) return { kind: 'unavailable' };
+        return PluginEventAutomationHistoryGapResetActionResultV1Schema.parse(outcome.result);
     } catch {
         return { kind: 'unavailable' };
     } finally {

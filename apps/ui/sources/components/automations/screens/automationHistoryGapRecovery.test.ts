@@ -45,7 +45,6 @@ import { createActivePluginAccountAvailabilityProjectionHydrator } from '@/sync/
 import { clearDaemonMergedProjectionCacheForTests, loadDaemonMergedProjectionInputs, readCachedDaemonMergedProjectionCacheEntry } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import { resetMachineProjectionReadsForTests } from '@/sync/ops/machineContributionRegistryProjection';
 import { pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/testkit';
-import { chooseDropdownMenuItem } from '@/dev/testkit/harness/dropdownMenuHarness';
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -93,9 +92,11 @@ let ACCOUNT_LIFETIME: ActiveServerAccountScopeLifetime;
 let rpcEvent: DaemonContributionRegistryProjectionAutomationEligibleEventV1;
 let rpcProjection: ReturnType<typeof projectionResponse>;
 let actionResult: DaemonPluginStructuredMessageActionExecuteResponse;
+let automationAfterAction: AutomationDefinitionListItem | undefined;
 const actionRequests: ActionInvokeInput[] = [];
 let restoreActionLoader: (() => void) | null = null;
 const AUTOMATIONS_PATH = '/v3/automations?limit=100';
+const WORKFLOW_HISTORY_PATH = '/v3/automations/runs/workflow-storage';
 
 installAutomationScreensCommonModuleMocks({
     storage: async (importOriginal) => await importOriginal(),
@@ -354,6 +355,16 @@ async function rereadAutomationStatus() {
     await sync.refreshAutomations();
 }
 
+async function renderTriggerHistory() {
+    const { WorkflowTriggerRunHistory } = await import('@/components/workflows/triggers/WorkflowTriggerRunHistory');
+    home.answer(SERVER_ID, `POST ${WORKFLOW_HISTORY_PATH}`, {
+        body: { runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {}, triggerDispositions: [] },
+    });
+    return await renderScreen(React.createElement(WorkflowTriggerRunHistory, {
+        automationId: AUTOMATION_ID, triggerId: TRIGGER_ID, accountLifetime: ACCOUNT_LIFETIME,
+    }));
+}
+
 beforeEach(async () => {
     await home.reset();
     await loadSyncSingletonForTests();
@@ -363,6 +374,7 @@ beforeEach(async () => {
     rpcEvent = eligibleEvent();
     rpcProjection = projectionResponse(rpcEvent);
     actionResult = { ok: true, result: { kind: 'baselined' } };
+    automationAfterAction = undefined;
     actionRequests.length = 0;
     rpcRequests.length = 0;
     const credentials = { token: createAccountTokenForTests(ACCOUNT_ID, { currentAccount: true }) };
@@ -410,6 +422,11 @@ beforeEach(async () => {
         machineId: MACHINE_ID, actionId: 'action.invoke', tokenEpoch: 0, requesterInvocation: 'required',
         execute: input => {
             actionRequests.push(ActionInvokeInputSchema.parse(input));
+            if (automationAfterAction) {
+                home.answer(SERVER_ID, '/v3/automations', {
+                    body: AutomationDefinitionListResponseSchema.parse({ automations: [automationAfterAction], nextCursor: null }),
+                });
+            }
             return actionResult.ok ? actionResult.result : actionResult;
         },
         failure: value => {
@@ -529,7 +546,12 @@ describe('automation history-gap recovery status', () => {
         }), TRIGGER_ID)).toBeNull();
     });
 
-    it.each(['checkpointedPull', 'socket'] as const)('dispatches the exact recovery Action with host-filled source identity for %s', async transport => {
+    it.each([
+        { transport: 'checkpointedPull', result: { kind: 'baselined' } },
+        { transport: 'socket', result: { kind: 'noHistoryGap' } },
+        { transport: 'socket', result: { kind: 'stale' } },
+    ] as const)('dispatches the exact recovery Action for $transport and retains $result.kind', async ({ transport, result }) => {
+        actionResult = { ok: true, result };
         const event = eligibleEvent(undefined, transport);
         const observation = { kind: transport, watcher: null } as const;
         let currentAutomation = automation({ triggers: [eventTrigger({ observation })] });
@@ -541,7 +563,7 @@ describe('automation history-gap recovery status', () => {
             resolveCurrentAutomation: () => currentAutomation,
             resolveExecutionOrigin: executionOrigin,
             loadCurrentProjection: async () => projectionInputs(event),
-        })).resolves.toEqual({ kind: 'settled' });
+        })).resolves.toEqual(result);
 
         expect(actionRequests).toEqual([expect.objectContaining({
             action: { pluginId: PLUGIN_ID, localId: ACTION_LOCAL_ID },
@@ -778,28 +800,77 @@ describe('AutomationHistoryGapRecoveryAction', () => {
         }
     });
 
-    it('exposes source attention and recovery from the workflow trigger History', async () => {
-        const { WorkflowTriggerSection } = await import('@/components/workflows/triggers/WorkflowTriggerSection');
-        const { WorkflowTriggerSetV1Schema } = await import('@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1');
-        const { EMPTY_WORKFLOW_TRIGGER_DRAFT } = await import('@/components/workflows/triggers/workflowTriggerDraft');
-        const { act } = await import('react-test-renderer');
-        const set = WorkflowTriggerSetV1Schema.parse({
-            automationId: AUTOMATION_ID, revision: 1, enabled: true, health: 'available',
-            triggers: [{ ...eventTrigger(), triggerDefinitionEnvelope: 'sealed-private' }],
-        });
-        const screen = await renderScreen(React.createElement(WorkflowTriggerSection, {
-            testIDPrefix: 'gap-workflow', set, draft: EMPTY_WORKFLOW_TRIGGER_DRAFT,
-            onChangeDraft: () => {}, status: 'ready', onRetry: () => {},
-            stepsUnsaved: false, whereTarget: null, whereSummary: null, inputs: [],
-        }));
-        await chooseDropdownMenuItem(screen, `gap-workflow-trigger:saved:${TRIGGER_ID}-more`, 'history');
-        await waitForHomeGovernance(() => expect(screen.findByTestId('automation-history-gap-recovery')).not.toBeNull());
-        await waitForHomeGovernance(() => expect(screen.findAll(row =>
-            row.props.testID === 'automation-history-gap-recovery-run' && typeof row.props.onPress === 'function').length).toBeGreaterThan(0));
-        const recovery = screen.findAll(row => row.props.testID === 'automation-history-gap-recovery-run' && typeof row.props.onPress === 'function')[0]!;
-        await act(async () => { recovery.props.onPress(); });
-        await waitForHomeGovernance(() => expect(actionRequests).toHaveLength(1));
-        expect(actionRequests[0]?.action).toEqual({ pluginId: PLUGIN_ID, localId: ACTION_LOCAL_ID });
+    it.each(['baselined', 'stale', 'noHistoryGap'] as const)('mounted Workflow trigger History shows Home status after a %s recovery', async kind => {
+        actionResult = { ok: true, result: { kind } };
+        if (kind === 'stale') {
+            automationAfterAction = automation({ updatedAt: 2, triggers: [eventTrigger({ revision: TRIGGER_REVISION + 1 })] });
+        } else if (kind === 'noHistoryGap') {
+            automationAfterAction = automation({ updatedAt: 2, triggers: [eventTrigger({
+                sourceStatus: eventSourceStatus({ state: 'baselined', code: null, revision: 5 }),
+            })] });
+        }
+        // Enter at the expanded History mounted by WorkflowTriggerSection.
+        const screen = await renderTriggerHistory();
+        try {
+            expect(screen.findByTestId(`session-work-trigger-history:${AUTOMATION_ID}`)).not.toBeNull();
+            const recovery = await waitForHomeGovernance(() => {
+                const button = screen.findAll(row => row.props.testID === 'automation-history-gap-recovery-run'
+                    && typeof row.props.onPress === 'function')[0];
+                expect(button, 'the current Watcher enables recovery').toBeDefined();
+                return button!;
+            });
+            const readsBeforeRecovery = home.requestsFor(AUTOMATIONS_PATH).length;
+            await pressTestInstanceAsync(recovery, 'history-gap recovery');
+            await waitForHomeGovernance(() => expect(actionRequests).toMatchObject([{
+                action: { pluginId: PLUGIN_ID, localId: ACTION_LOCAL_ID },
+                input: { automationId: AUTOMATION_ID, triggerId: TRIGGER_ID, triggerRevision: TRIGGER_REVISION, sourceSelectorId: SOURCE_SELECTOR_ID },
+            }]));
+            await waitForHomeGovernance(() => expect(home.requestsFor(AUTOMATIONS_PATH).length).toBeGreaterThan(readsBeforeRecovery));
+
+            if (kind === 'stale') {
+                const { storage } = await import('@/sync/domains/state/storage');
+                await waitForHomeGovernance(() => expect(storage.getState().automations[AUTOMATION_ID]?.triggers[0]?.revision)
+                    .toBe(TRIGGER_REVISION + 1));
+                expect(screen.findByTestId('automation-history-gap-recovery-failure')?.props)
+                    .toMatchObject({ role: 'alert', accessibilityLiveRegion: 'assertive' });
+                expect(screen.findByTestId('automation-history-gap-recovery-retry')).not.toBeNull();
+
+                const { act } = await import('react-test-renderer');
+                const rereadSourceStatus = async (updatedAt: number, sourceStatus: AutomationEventSourceStatusV1) => {
+                    home.answer(SERVER_ID, '/v3/automations', {
+                        body: AutomationDefinitionListResponseSchema.parse({
+                            automations: [automation({ updatedAt, triggers: [eventTrigger({
+                                revision: TRIGGER_REVISION + 1,
+                                sourceStatus,
+                            })] })],
+                            nextCursor: null,
+                        }),
+                    });
+                    await act(async () => { await sync.refreshAutomations(); });
+                };
+                await rereadSourceStatus(3, eventSourceStatus({
+                    triggerRevision: TRIGGER_REVISION + 1, revision: 5, state: 'baselined', code: null,
+                }));
+                expect(screen.findByTestId('automation-history-gap-recovery')).toBeNull();
+                expect(screen.findByTestId('automation-history-gap-recovery-failure')).toBeNull();
+
+                await rereadSourceStatus(4, eventSourceStatus({
+                    triggerRevision: TRIGGER_REVISION + 1, revision: 6, lastObservedAt: 20,
+                }));
+                expect(readEventTrigger(storage.getState().automations[AUTOMATION_ID]!).sourceStatus)
+                    .toMatchObject({ triggerRevision: TRIGGER_REVISION + 1, revision: 6, state: 'attention', code: 'historyGap' });
+                expect(screen.findByTestId('automation-history-gap-recovery-failure')).toBeNull();
+                expect(screen.findByTestId('automation-history-gap-recovery')).not.toBeNull();
+            } else if (kind === 'noHistoryGap') {
+                await waitForHomeGovernance(() => expect(screen.findByTestId('automation-history-gap-recovery')).toBeNull());
+                expect(screen.findByTestId('automation-history-gap-recovery-failure')).toBeNull();
+            } else {
+                expect(screen.findByTestId('automation-history-gap-recovery')).not.toBeNull();
+                expect(screen.findByTestId('automation-history-gap-recovery-failure')).toBeNull();
+            }
+        } finally {
+            await screen.unmount();
+        }
     });
 
     it('keeps an unavailable recovery visible, announced, and retryable while source status remains authoritative', async () => {

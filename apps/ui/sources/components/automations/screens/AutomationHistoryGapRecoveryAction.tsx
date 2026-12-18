@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { AutomationEventSourceStatusV1 } from '@happier-dev/protocol/automations/automationEventSourceStatusV1';
 import type { PluginUiActionFailurePresentationV1 } from '@happier-dev/protocol/plugins/ui/client';
 import { HappierBanner } from '@happier-dev/plugin-ui/presentation';
 import { useUnistyles } from 'react-native-unistyles';
@@ -34,26 +35,33 @@ import { readHistoryGapRecoveryPresentation } from './historyGapRecoveryPresenta
  */
 const AUTOMATION_HISTORY_GAP_RECOVERY_SECTIONS = [...MOUNTED_PLUGIN_UI_SECTIONS, 'automationEligibleEvents'] as const;
 
-export function AutomationHistoryGapRecoveryAction(props: Readonly<{
+type AutomationHistoryGapRecoveryActionProps = Readonly<{
     automation: AutomationDefinition;
     triggerId: string;
     isCurrentRoute: () => boolean;
     rereadAutomationStatus: () => Promise<void>;
+}>;
+
+export function AutomationHistoryGapRecoveryAction(props: AutomationHistoryGapRecoveryActionProps) {
+    const status = readAutomationHistoryGapRecoveryStatus(props.automation, props.triggerId);
+    // Retire this gap's recovery state when the authoritative status clears it.
+    return status ? <AutomationHistoryGapRecoveryNotice {...props} status={status} /> : null;
+}
+
+function AutomationHistoryGapRecoveryNotice(props: AutomationHistoryGapRecoveryActionProps & Readonly<{
+    status: AutomationEventSourceStatusV1;
 }>) {
     const { theme } = useUnistyles();
     const accountLifetime = captureActiveServerAccountScopeLifetime();
-    const status = readAutomationHistoryGapRecoveryStatus(props.automation, props.triggerId);
-    const watcherPluginId = status?.eventRef.pluginId ?? '';
-    const availabilityReader = useActivePluginAccountAvailabilityReader(
-        watcherPluginId || undefined,
-        { enabled: status !== null, exact: watcherPluginId.length > 0 },
-    );
+    const { status } = props;
+    const watcherPluginId = status.eventRef.pluginId;
+    const availabilityReader = useActivePluginAccountAvailabilityReader(watcherPluginId, { exact: true });
     const classifyRelease = useActivePluginAccountAvailabilityReleaseClassifier();
     const automationRef = React.useRef(props.automation);
     automationRef.current = props.automation;
     const readWatcherFacts = React.useCallback(() => readCurrentAppShellPluginUiExecutionOriginCandidates(watcherPluginId), [watcherPluginId]);
-    const subscribeWatcherFacts = React.useCallback((listener: () => void) => watcherPluginId
-        ? subscribeCommittedAppShellPluginUiExecutionOriginCandidates(watcherPluginId, listener) : () => {}, [watcherPluginId]);
+    const subscribeWatcherFacts = React.useCallback((listener: () => void) =>
+        subscribeCommittedAppShellPluginUiExecutionOriginCandidates(watcherPluginId, listener), [watcherPluginId]);
     React.useSyncExternalStore(subscribeWatcherFacts, readWatcherFacts, readWatcherFacts);
     const resolveExecutionOrigin = React.useCallback(() => {
         const facts = readWatcherFacts();
@@ -68,13 +76,13 @@ export function AutomationHistoryGapRecoveryAction(props: Readonly<{
     }, [availabilityReader, classifyRelease, props.triggerId, readWatcherFacts]);
     const origin = resolveExecutionOrigin();
     const projectionSections = React.useMemo(
-        () => watcherPluginId ? slicePluginSections(AUTOMATION_HISTORY_GAP_RECOVERY_SECTIONS, watcherPluginId) : PLUGIN_EVENT_AUTOMATION_SECTIONS,
+        () => slicePluginSections(AUTOMATION_HISTORY_GAP_RECOVERY_SECTIONS, watcherPluginId),
         [watcherPluginId],
     );
     const projection = useDaemonMergedProjectionInputs({
-        machineId: status?.reporterMaterializationRef.machineId ?? null,
+        machineId: status.reporterMaterializationRef.machineId,
         serverId: accountLifetime?.scope.serverId ?? null,
-        enabled: status !== null && accountLifetime !== null,
+        enabled: accountLifetime !== null,
         staleMs: 0,
         // The reporting watcher supplies native origins too; load its cold facts before execution admission.
         sections: projectionSections,
@@ -90,13 +98,12 @@ export function AutomationHistoryGapRecoveryAction(props: Readonly<{
     ), [projection.inputs, projection.phase, props.automation, props.triggerId]);
     const operationRef = React.useRef<AbortController | null>(null);
     const [recovering, setRecovering] = React.useState(false);
-    const [recoveryFailed, setRecoveryFailed] = React.useState(false);
+    const [recoveryFailureKind, setRecoveryFailureKind] = React.useState<'stale' | 'unavailable' | null>(null);
     const [failurePresentation, setFailurePresentation] = React.useState<PluginUiActionFailurePresentationV1 | null>(null);
     React.useEffect(() => () => operationRef.current?.abort(), []);
     const presentationTheme = usePluginUiTheme(theme);
 
-    const canRecover = status !== null
-        && origin !== null
+    const canRecover = origin !== null
         && projection.phase === 'ready'
         && eligibleEvent !== null
         && accountLifetime !== null
@@ -123,7 +130,7 @@ export function AutomationHistoryGapRecoveryAction(props: Readonly<{
                     }),
                 });
                 if (
-                    outcome.kind === 'unavailable'
+                    (outcome.kind === 'stale' || outcome.kind === 'unavailable')
                     && !operation.signal.aborted
                     && accountLifetime.isCurrent()
                     && props.isCurrentRoute()
@@ -131,8 +138,8 @@ export function AutomationHistoryGapRecoveryAction(props: Readonly<{
                     // Only a canonical status transition out of history-gap recovery
                     // clears this presentation. A successful-looking Action result
                     // cannot clear source attention.
-                    setRecoveryFailed(true);
-                    setFailurePresentation(outcome.failure ? presentActionExecutionFailure({
+                    setRecoveryFailureKind(outcome.kind);
+                    setFailurePresentation(outcome.kind === 'unavailable' && outcome.failure ? presentActionExecutionFailure({
                         ok: false,
                         errorCode: outcome.failure.code,
                         failureCause: outcome.failure.failureCause,
@@ -157,9 +164,10 @@ export function AutomationHistoryGapRecoveryAction(props: Readonly<{
         })();
     }, [accountLifetime, canRecover, eligibleEvent, props, resolveExecutionOrigin]);
 
-    if (!status) return null;
     // One attention banner with its one recovery: resolving reads as resolving, never as unavailable then a flip.
-    const presentation = readHistoryGapRecoveryPresentation({ projectionPhase: projection.phase, canRecover, recovering, recoveryFailed });
+    const presentation = readHistoryGapRecoveryPresentation({
+        projectionPhase: projection.phase, canRecover, recovering, recoveryFailed: recoveryFailureKind !== null,
+    });
     const failed = presentation === 'failed';
     return (
         <><HappierBanner
@@ -168,7 +176,9 @@ export function AutomationHistoryGapRecoveryAction(props: Readonly<{
             theme={presentationTheme}
             title={t(failed ? 'settingsPlugins.eventAutomationComposer.historyGapRecoveryFailureTitle'
                 : 'settingsPlugins.eventAutomationComposer.historyGapRecoveryTitle')}
-            description={t(failed ? 'settingsPlugins.eventAutomationComposer.historyGapRecoveryFailureBody'
+            description={t(failed ? recoveryFailureKind === 'stale'
+                ? 'approvals.conflictFailure'
+                : 'settingsPlugins.eventAutomationComposer.historyGapRecoveryFailureBody'
                 : presentation === 'unavailable' ? 'settingsPlugins.eventAutomationComposer.historyGapRecoveryUnavailable'
                     : 'settingsPlugins.eventAutomationComposer.historyGapRecoverySubtitle')}
             action={presentation === 'unavailable' ? undefined : (
