@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { reloadConfiguration } from '@/configuration';
 import { readSettings, updateSettings } from '@/persistence';
+import { listServerProfiles } from '@/server/serverProfiles';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { readMachineRegistration, readRegisteredMachineId, updateMachineRegistration } from './machineRegistrationStore';
@@ -14,8 +15,15 @@ it('transfers released Machine identity before settings publication and never re
             env.patch({ HAPPIER_HOME_DIR: homeDir });
             reloadConfiguration();
             const settingsPath = join(homeDir, 'settings.json');
+            const primaryProfile = {
+                id: 'primary', name: 'Retained QA Home',
+                serverUrl: 'https://primary.example.test', webappUrl: 'https://app.example.test',
+                createdAt: 1, updatedAt: 2,
+            };
             const released = {
-                schemaVersion: 6, onboardingCompleted: false,
+                schemaVersion: 6, onboardingCompleted: false, telemetryDisabled: true,
+                activeServerId: primaryProfile.id,
+                servers: { primary: primaryProfile },
                 machineIdByServerId: { primary: 'primary-machine', secondary: 'secondary-machine' },
                 machineIdByServerIdByAccountId: { primary: { account: 'primary-machine', other: 'other-machine' } },
                 lastTokenSubByServerId: { primary: 'account' },
@@ -30,12 +38,18 @@ it('transfers released Machine identity before settings publication and never re
             for (const key of Object.keys(released).filter(key => /machine|lastToken/.test(key))) {
                 expect(persisted).not.toHaveProperty(key);
             }
-            expect((await readSettings()).onboardingCompleted).toBe(true);
+            expect(await readSettings()).toMatchObject({
+                onboardingCompleted: true, telemetryDisabled: true, activeServerId: primaryProfile.id,
+            });
+            expect((await listServerProfiles()).find(profile => profile.id === primaryProfile.id))
+                .toMatchObject(primaryProfile);
             expect(await readMachineRegistration('primary')).toEqual({
                 machineId: 'primary-machine', machineIdByAccountId: { account: 'primary-machine', other: 'other-machine' },
                 accountId: 'account', confirmedByServer: true,
                 replacementCandidates: { account: { machineId: 'predecessor', replacementReason: 'reauth', createdAt: 1 } },
             });
+            expect(await readRegisteredMachineId('primary', 'account')).toBe('primary-machine');
+            expect(await readRegisteredMachineId('primary', 'other')).toBe('other-machine');
             expect(await readRegisteredMachineId('primary', 'missing')).toBeNull();
             expect(await readRegisteredMachineId('secondary', null)).toBe('secondary-machine');
             await updateMachineRegistration(() => ({}), 'primary');

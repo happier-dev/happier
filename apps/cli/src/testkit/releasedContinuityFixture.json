@@ -1,0 +1,61 @@
+{
+  "producer": {
+    "commit": "8b2df2ce7f9ba571dea6c2797a99d7530f258490",
+    "historyWriter": "apps/cli/src/api/encryption.ts#encryptWithDataKey",
+    "settingsWriter": "apps/ui/sources/sync/domains/settings/accountSettingsCipher.ts#sealAccountSettingsCiphertext",
+    "accountCipherWriter": "packages/protocol/src/crypto/accountScopedCipher.ts#sealAccountScopedBlobCiphertext"
+  },
+  "histories": [
+    {
+      "sessionId": "released-fixture-session-1",
+      "id": "released-fixture-message-1",
+      "keyByte": 11,
+      "value": {
+        "role": "user",
+        "content": {
+          "type": "text",
+          "text": "historical dataKey message 1"
+        }
+      },
+      "ciphertext": "AI5bIVnv1tKhBvQJ4YDH/kEVewa1U/z9blnjqCDzlZbCei9XlpxyNAjw1epN08Yytcb35/a885C7B+x5w0a5Q+kRABiu4dOzPgHtNpDuUsOe376YODgXfVHd5PD2u2Bs1OD6Wp0bdXxw5HRdMSOn7v0yLphnkKVZtctufEAOIUKN9s2lGdivBJUBoFPzMK99e7PVko0tByu1U+X6nVZtxaXxzED+Pe/8xtk="
+    },
+    {
+      "sessionId": "released-fixture-session-2",
+      "id": "released-fixture-message-2",
+      "keyByte": 23,
+      "value": {
+        "role": "user",
+        "content": {
+          "type": "text",
+          "text": "historical dataKey message 2"
+        }
+      },
+      "ciphertext": "AGSdf/ChtsW3aWLL8JBOw7CLuBm4YsJGfCM9FdH+R1Kh9uFU69ALQwdy/AzXc8dzfiFPWr6v+Egf8SRLW6X0HUtEqzOYNlifbGyQ2uM7BkDZ9sbaBv+OIc4NRmLTs0EYV6x3+SKG7dcyc3QZk7Bp8N3/Yr8kItAJVBity4frQryJPvVbFn+W/HK/GH1AKb6/rNVtOSo9kaTqtUCXBqTmpieAm6a2IL1JV2w="
+    },
+    {
+      "sessionId": "released-fixture-session-3",
+      "id": "released-fixture-message-3",
+      "keyByte": 37,
+      "value": {
+        "role": "user",
+        "content": {
+          "type": "text",
+          "text": "historical dataKey message 3"
+        }
+      },
+      "ciphertext": "AK0kjGThzlqYIV/XwLw01iBQWOHd8t4ctCa/EBPzkzlWz/RMSYTrtUm8M84A9aFzaEyZpXcm4v3XgtX4MIJ1rvRIAos+b98LvQ7R5hIFnhWZyEi2MZfkhKLKnPAgOXTQtjZozSjoZvj+mfzbwy52knYD+j2KFYHhIb2vITJX4wNZPyXud3GhqfA6FwbB1q8Cr+STC2L/Rs4yJ9OfJCJHZGRCCbklCxm8Dww="
+    }
+  ],
+  "settings": {
+    "keyByte": 9,
+    "version": 1,
+    "stored": {
+      "notificationsSettingsV1": {
+        "v": 1,
+        "pushEnabled": false,
+        "readyIncludeMessageText": false
+      }
+    },
+    "ciphertext": "oQECAgICAgICAgICAgICAgICAgICAgICAgKwjXVe2afousYhs9tAEK0N+gy5pRhWUZI06CnbIdmBBa62IhroTX/nq7++k6eTjfw/rMkOg8uES6l8ef+vyPNpknwc2lnb3MxnWCPRpYo8Pzwo34mo2wdnW13iiMGfsUDhteVJx6bQ"
+  }
+}

@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import released from '@/testkit/releasedContinuityFixture.json';
 
 const { loggerDebug } = vi.hoisted(() => ({
   loggerDebug: vi.fn(),
@@ -12,6 +13,8 @@ vi.mock('@/ui/logger', () => ({
 
 import { buildTurnChangeSetDiffInput } from '@/agent/tools/diff/buildTurnChangeSetDiffInput';
 import { fetchTranscriptSemanticPage, type FetchTranscriptRawPage } from './fetchTranscriptSemanticPage';
+
+import { normalizeTranscriptHistoryResult } from './transcriptHistoryRows';
 
 const contentContext = { mode: 'plain', ctx: null } as const;
 
@@ -35,6 +38,37 @@ describe('fetchTranscriptSemanticPage', () => {
   beforeEach(() => {
     loggerDebug.mockReset();
   });
+
+  it.each(released.histories)('opens released data-key history for $sessionId as raw and compact rows',
+    async ({ sessionId, id, keyByte, value, ciphertext }) => {
+      const fetchPage: FetchTranscriptRawPage = async () => ({
+        messages: [{ id, seq: 1, createdAt: 100, messageRole: 'user', content: { t: 'encrypted', c: ciphertext } }],
+        hasMore: false,
+        nextBeforeSeq: null,
+        nextAfterSeq: null,
+      });
+      const { items } = await fetchTranscriptSemanticPage({
+        token: 'test',
+        sessionId,
+        contentContext: { mode: 'e2ee', ctx: { encryptionVariant: 'dataKey', encryptionKey: new Uint8Array(32).fill(keyByte) } },
+        limit: 1,
+        rawPageLimit: 1,
+        maxRawRowsToScan: 1,
+        direction: 'before',
+        scope: 'main',
+        mode: 'transcript',
+        includeRaw: true,
+        fetchPage,
+      });
+
+      const options = { includeMeta: false, includeStructuredPayload: false };
+      expect(normalizeTranscriptHistoryResult({ sessionId, items }, 'raw', options)).toMatchObject({
+        sessionId, format: 'raw', messages: [{ id, raw: value }],
+      });
+      expect(normalizeTranscriptHistoryResult({ sessionId, items }, 'compact', options)).toMatchObject({
+        sessionId, format: 'compact', messages: [{ id, text: value.content.text }],
+      });
+    });
 
   it('resumes from the last consumed row when the semantic limit stops inside a raw page', async () => {
     const fetchPage = vi.fn<FetchTranscriptRawPage>().mockResolvedValueOnce({

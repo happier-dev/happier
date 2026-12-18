@@ -134,6 +134,24 @@ describe('ApiClient Machine content-key preparation', () => {
     await expect(api.prepareMachineContentKey(row.id)).rejects.toMatchObject({ code: 'machine_content_key_unavailable' });
     expect(post).not.toHaveBeenCalled();
   });
+  it('reads the published predecessor data-key Machine before any content-key conversion', async () => {
+    const fixture = predecessor.rows.find(row => row.credentialKind === 'dataKey');
+    if (!fixture?.accountPublicKey) throw new Error('Missing published predecessor data-key fixture');
+    const machineKey = decodeBase64(fixture.accountSecret);
+    await mockMachineHome(() => ({ ...fixture.machine, managedMachineRef: null }), machineKey);
+    const api = await ApiClient.create({
+      token: ownerToken,
+      encryption: { type: 'dataKey', machineKey, publicKey: decodeBase64(fixture.accountPublicKey) },
+    });
+
+    await expect(api.getMachine(fixture.machine.id)).resolves.toMatchObject({
+      id: fixture.machine.id,
+      encryptionMode: 'e2ee',
+      metadata: { host: predecessor.openedMetadata.host, displayName: predecessor.openedMetadata.displayName },
+      daemonState: predecessor.openedDaemonState,
+    });
+  });
+
   it.each(predecessor.rows.flatMap(fixture => ['committed', 'lost-ack'].map(reply => ({ ...fixture, reply }))))('reconstructs a fresh reader of predecessor $credentialKind content after $reply conversion without replay', async (fixture) => {
     let row = fixture.machine;
     const secret = decodeBase64(fixture.accountSecret);

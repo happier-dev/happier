@@ -14,7 +14,7 @@ import { recoverHistoricalAccountAndOpenSession } from '@happier-tests/ui-histor
 import { waitForOkHealth } from '../../src/testkit/http';
 import { repoRootDir } from '../../src/testkit/paths';
 import { spawnLoggedProcess, type SpawnedProcess } from '../../src/testkit/process/spawnProcess';
-import { resolveTsxImportHookSpecifier } from '../../src/testkit/process/tsxImportHook';
+import { withWorkspaceSourceRuntime } from '../../src/testkit/process/tsxImportHook';
 import { createRunDirs } from '../../src/testkit/runDir';
 
 const root = repoRootDir();
@@ -22,11 +22,6 @@ const fixtureDir = join(root, 'packages/tests/fixtures/continuity-0.2');
 const archivePath = join(fixtureDir, 'home-and-client.tar.gz');
 // Produced by ../0.2 at ff95c165f6d4be5efa220d050f03d54e826d1526.
 const archiveSha256 = '287001864115c82c8dd3ba6caaf3ba722d23390db31ceaa666b7f9b8403a1d4c';
-const sessions = [
-  ['cmul9ttpl0002f89g2ww4k6vv', 'historical dataKey message 1'],
-  ['cmul9ttrn0006f89g52gw6kfd', 'historical dataKey message 2'],
-  ['cmul9ttte000af89gzut7f2i0', 'historical dataKey message 3'],
-] as const;
 const legacySession = ['cmulcrx760002f8hdx67wcq6r', 'historical legacy-secret message'] as const;
 const run = createRunDirs({ runLabel: 'continuity-02-to-03' });
 const execFileAsync = promisify(execFile);
@@ -90,6 +85,7 @@ describe('0.2 E2EE Accounts survive the one-way 0.3 upgrade', () => {
       PUBLIC_URL: baseUrl,
       HAPPIER_CANONICAL_SERVER_URL: baseUrl,
       METRICS_ENABLED: 'false',
+      HAPPIER_AUTH_REQUIRE_KEY_CHALLENGE_V2: undefined,
       HAPPIER_DB_PROVIDER: 'sqlite',
       HAPPY_DB_PROVIDER: 'sqlite',
       HAPPIER_SERVER_HOST: '127.0.0.1',
@@ -104,7 +100,8 @@ describe('0.2 E2EE Accounts survive the one-way 0.3 upgrade', () => {
     };
     server = spawnLoggedProcess({
       command: 'bun',
-      args: ['--tsconfig-override', join(root, 'apps/server/tsconfig.json'), join(root, 'apps/server/sources/main.light.ts')],
+      // Startup migration runs under Bun. Use source exports and the server's runtime aliases.
+      args: ['--conditions=happier-source', '--tsconfig-override', join(root, 'apps/server/tsconfig.exec.json'), join(root, 'apps/server/sources/main.light.ts')],
       cwd: root,
       env,
       stdoutPath: join(testDir, 'server.stdout.log'),
@@ -117,15 +114,58 @@ describe('0.2 E2EE Accounts survive the one-way 0.3 upgrade', () => {
     return { testDir, baseUrl, dbPath };
   }
 
-  it('manually recovers a pre-PQC Account with the current app client and opens its 0.2 encrypted Session', async () => {
+  async function refusedCli(cliHome: string, baseUrl: string, args: string[]) {
+    const clientEnv = withWorkspaceSourceRuntime({
+      ...process.env,
+      HAPPIER_HOME_DIR: cliHome,
+      HAPPIER_ACTIVE_SERVER_ID: 'cloud',
+      HAPPIER_SERVER_URL: baseUrl,
+      HAPPIER_LOCAL_SERVER_URL: baseUrl,
+      HAPPIER_WEBAPP_URL: baseUrl,
+      HAPPIER_STACK_CLI_ROOT_DISABLE: '1',
+      HAPPIER_DISABLE_AUTO_UPDATE: '1',
+    }, root);
+    const file = join(cliHome, 'servers/cloud/access.key');
+    const before = await readFile(file);
+    try {
+      await execFileAsync(process.execPath, [join(root, 'apps/cli/src/index.ts'), ...args], {
+        cwd: root, env: clientEnv, timeout: 60_000, maxBuffer: 4 * 1024 * 1024,
+      });
+    } catch (error) {
+      const failure = error as { code?: string | number; stdout?: string };
+      expect(failure.code).toBe(1);
+      expect((await readFile(file)).equals(before)).toBe(true);
+      // Do not include process output or the stored credential in failure diagnostics.
+      let result: unknown;
+      try {
+        result = JSON.parse(failure.stdout ?? '');
+      } catch {
+        throw new Error('Expected a structured CLI refusal');
+      }
+      return result;
+    }
+    throw new Error('An Account-only archive was accepted as a paired terminal');
+  }
+
+  it('refuses an Account-only CLI invocation and recovers its 0.2 encrypted Session in the app', async () => {
     const { testDir, baseUrl, dbPath } = await startHistoricalHome('manual-key-recovery-home');
-    const legacy = JSON.parse(await readFile(join(testDir, 'client-02-legacy/servers/cloud/access.key'), 'utf8')) as { token: string; secret: string };
+    const legacyHome = join(testDir, 'client-02-legacy');
+    const legacyFile = join(legacyHome, 'servers/cloud/access.key');
+    const legacy = JSON.parse(await readFile(legacyFile, 'utf8')) as { token: string; secret: string };
     const preUpgrade = await fetch(`${baseUrl}/v1/account/encryption/currentness`, {
       headers: { Authorization: `Bearer ${legacy.token}` },
     });
     expect(await preUpgrade.json()).toMatchObject({
       error: 'migration-required',
       recipientEnvelopeReadiness: { status: 'unavailable', reason: 'encryption_setup_required' },
+    });
+
+    // This archive has an Account-only sign-in and no paired installation.
+    // Use its own profile, never a different Account's saved Machine mapping.
+    const status = await refusedCli(legacyHome, baseUrl, ['auth', 'status', '--json']);
+    expect(status).toMatchObject({
+      ok: false, kind: 'auth_status',
+      error: { code: 'not_authenticated', reason: 'cli_relogin_required' },
     });
 
     const recoverySecret = decodeBase64(legacy.secret, 'base64url');
@@ -143,7 +183,7 @@ describe('0.2 E2EE Accounts survive the one-way 0.3 upgrade', () => {
     }
   });
 
-  it('opens data-key data and recovers a legacy-secret Account without losing its encrypted message', async () => {
+  it('preserves the historical data-key profile when Session List needs a paired terminal', async () => {
     const { testDir, baseUrl } = await startHistoricalHome('historical-data-key-home');
     const cliHome = join(testDir, 'client-home');
     await mkdir(join(cliHome, 'servers/cloud'), { recursive: true });
@@ -160,122 +200,7 @@ describe('0.2 E2EE Accounts survive the one-way 0.3 upgrade', () => {
       servers: { ...savedState.servers, cloud: { ...savedState.servers.cloud, serverUrl: baseUrl, webappUrl: baseUrl } },
     }));
 
-    const clientEnv: NodeJS.ProcessEnv = {
-      ...process.env,
-      HAPPIER_HOME_DIR: cliHome,
-      HAPPIER_ACTIVE_SERVER_ID: 'cloud',
-      HAPPIER_SERVER_URL: baseUrl,
-      HAPPIER_LOCAL_SERVER_URL: baseUrl,
-      HAPPIER_WEBAPP_URL: baseUrl,
-      HAPPIER_STACK_CLI_ROOT_DISABLE: '1',
-      HAPPIER_CONTINUITY_HOME_URL: baseUrl,
-      HAPPIER_DISABLE_AUTO_UPDATE: '1',
-      TSX_TSCONFIG_PATH: join(root, 'apps/cli/tsconfig.json'),
-    };
-    const tsxHook = resolveTsxImportHookSpecifier();
-    if (!tsxHook) throw new Error('Current CLI source requires the tsx import hook');
-    const runCli = async (args: string[]) => {
-      let result;
-      try {
-        result = await execFileAsync(process.execPath, [
-          '--import', tsxHook, join(root, 'apps/cli/src/index.ts'), ...args,
-        ], { cwd: root, env: clientEnv, timeout: 60_000, maxBuffer: 4 * 1024 * 1024 });
-      } catch (error) {
-        const failure = error as Error & { code?: string; signal?: string; stdout?: string; stderr?: string };
-        throw new Error(`CLI command failed: ${args[0]} ${args[1]} (${failure.code ?? failure.signal ?? 'unknown'}): ${failure.stdout ?? ''} ${failure.stderr ?? ''}`);
-      }
-      return JSON.parse(result.stdout.trim()) as Record<string, unknown>;
-    };
-
-    const list = await runCli(['session', 'list', '--json', '--limit', '10']);
-    expect(list).toMatchObject({ ok: true, kind: 'session_list' });
-    const listedSessions = (list.data as { sessions: Array<{ id: string }> }).sessions;
-    expect(listedSessions.map((session) => session.id).sort()).toEqual(sessions.map(([id]) => id).sort());
-
-    const histories = await Promise.all(sessions.map(async ([id]) => await runCli([
-      'session', 'history', id, '--format', 'raw', '--json',
-    ])));
-    histories.forEach((history, index) => {
-      expect(history).toMatchObject({ ok: true, kind: 'session_history' });
-      expect(history.data).toMatchObject({
-        sessionId: sessions[index]![0],
-        messages: [{ raw: { content: { type: 'text', text: sessions[index]![1] } } }],
-      });
-    });
-
-    const renderedHistories = await Promise.all(sessions.map(async ([id]) => await runCli([
-      'session', 'history', id, '--json',
-    ])));
-    renderedHistories.forEach((history, index) => {
-      expect(history.data).toMatchObject({
-        sessionId: sessions[index]![0],
-        format: 'compact',
-        messages: [{ text: sessions[index]![1] }],
-      });
-    });
-
-    const legacyCredentialPath = join(testDir, 'client-02-legacy/servers/cloud/access.key');
-    const legacyCredential = JSON.parse(await readFile(legacyCredentialPath, 'utf8')) as { secret: string; token: string };
-    expect(typeof legacyCredential.token).toBe('string');
-    const legacyCliHome = join(testDir, 'client-home-legacy');
-    await mkdir(join(legacyCliHome, 'servers/cloud'), { recursive: true });
-    await cp(legacyCredentialPath, join(legacyCliHome, 'servers/cloud/access.key'));
-    await writeFile(join(legacyCliHome, 'settings.json'), JSON.stringify({
-      ...savedState,
-      lastTokenSubByServerId: {},
-      servers: { ...savedState.servers, cloud: { ...savedState.servers.cloud, serverUrl: baseUrl, webappUrl: baseUrl } },
-    }));
-    clientEnv.HAPPIER_HOME_DIR = legacyCliHome;
-    const beforeRepair = await fetch(`${baseUrl}/v1/account/encryption/currentness`, {
-      headers: { Authorization: `Bearer ${legacyCredential.token}` },
-    });
-    expect(await beforeRepair.json()).toMatchObject({
-      error: 'migration-required',
-      recipientEnvelopeReadiness: { status: 'unavailable', reason: 'encryption_setup_required' },
-    });
-    const features = await fetch(`${baseUrl}/v1/features/authenticated`, {
-      headers: { Authorization: `Bearer ${legacyCredential.token}` },
-    });
-    expect(await features.json()).toMatchObject({
-      capabilities: { serverIdentity: { serverIdentityId: expect.any(String) } },
-    });
-    const legacyStatus = await runCli(['auth', 'status', '--json']);
-    expect(legacyStatus).toMatchObject({ ok: true, kind: 'auth_status' });
-    const afterBoot = await fetch(`${baseUrl}/v1/account/encryption/currentness`, {
-      headers: { Authorization: `Bearer ${legacyCredential.token}` },
-    });
-    expect(afterBoot.status).toBe(200);
-    const legacyList = await runCli(['session', 'list', '--json', '--limit', '10']);
-    expect(legacyList).toMatchObject({ ok: true, kind: 'session_list' });
-    expect((legacyList.data as { sessions: Array<{ id: string }> }).sessions.map((session) => session.id))
-      .toContain(legacySession[0]);
-    const savedLegacyCredential = JSON.parse(await readFile(join(legacyCliHome, 'servers/cloud/access.key'), 'utf8')) as { secret: string; token: string };
-    expect(savedLegacyCredential).toEqual(legacyCredential);
-    const currentness = await fetch(`${baseUrl}/v1/account/encryption/currentness`, {
-      headers: { Authorization: `Bearer ${savedLegacyCredential.token}` },
-    });
-    expect(currentness.status).toBe(200);
-
-    const directMessages = await fetch(`${baseUrl}/v1/sessions/${legacySession[0]}/messages`, {
-      headers: { Authorization: `Bearer ${savedLegacyCredential.token}` },
-    });
-    expect(directMessages.status).toBe(200);
-    expect(await directMessages.json()).toMatchObject({ messages: [expect.anything()] });
-    const legacyHistory = await runCli(['session', 'history', legacySession[0], '--format', 'raw', '--json']);
-    expect(legacyHistory).toMatchObject({
-      ok: true,
-      data: { messages: [{ raw: { content: { type: 'text', text: legacySession[1] } } }] },
-    });
-
-    clientEnv.HAPPIER_HOME_DIR = cliHome;
-    const reader = await execFileAsync(process.execPath, [
-      '--import', tsxHook, join(root, 'packages/tests/scripts/verify-0.2-continuity-reader.mjs'),
-    ], { cwd: root, env: clientEnv, timeout: 60_000, maxBuffer: 4 * 1024 * 1024 });
-    expect(JSON.parse(reader.stdout.trim())).toEqual({
-      kind: 'continuity_readers',
-      machineId: 'b77c9eb9-2b91-4778-b509-f90e63c7ae44',
-      settingsVersion: 1,
-      cloudProfileId: 'cloud',
-    });
+    const list = await refusedCli(cliHome, baseUrl, ['session', 'list', '--json', '--limit', '10']);
+    expect(list).toMatchObject({ ok: false, error: { code: 'cli_relogin_required' } });
   }, 180_000);
 });

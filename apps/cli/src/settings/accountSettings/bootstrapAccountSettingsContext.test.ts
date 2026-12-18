@@ -32,6 +32,7 @@ import { beginActivePromptLibraryCatalogRefresh, getActiveAccountSettingsSnapsho
 import { createAccountSettingsScopeKey } from './accountSettingsScopeKey';
 import { resolveAccountSettingsCachePath, writeAccountSettingsCacheAtomic } from './accountSettingsCache';
 import { createDeferred } from '@/testkit/async/deferred';
+import released from '@/testkit/releasedContinuityFixture.json';
 import { runAddedHostedSession, sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { __resetApplyAccountSettingsToProcessEnvStateForTests } from '@/settings/applyAccountSettingsToProcessEnv';
 import { resolveSpawnChildEnvironment } from '@/daemon/spawn/resolveSpawnChildEnvironment';
@@ -309,6 +310,29 @@ describe('bootstrapAccountSettingsContext', () => {
       .resolves.toMatchObject({ settingsVersion: 2 });
     expect(get).toHaveBeenCalledTimes(5);
     expect(getActiveAccountSettingsSnapshot()).toBeNull();
+  });
+
+  it('retains the stored notification choices through the CLI Settings reader', async () => {
+    const { version, stored, ciphertext, keyByte } = released.settings;
+    const credentials: Credentials = {
+      token: 'synthetic-settings',
+      encryption: { type: 'dataKey', machineKey: new Uint8Array(32).fill(keyByte), publicKey: new Uint8Array(32).fill(1) },
+    };
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+      expect(url).toBe('https://continuity-settings.test/v2/account/settings');
+      return { status: 200, data: { version, content: { t: 'encrypted', c: ciphertext } } };
+    });
+
+    const context = await runWithServerHttpBaseUrl('https://continuity-settings.test', () =>
+      bootstrapAccountSettingsContext({
+        credentials, mode: 'blocking', refresh: 'force', publication: 'invocation',
+        expectedAccountEncryptionMode: 'e2ee',
+        deps: { readCache: async () => null, writeCache: async () => {} },
+      }));
+    expect(context).toMatchObject({
+      source: 'network', settingsVersion: version, rawSettings: stored,
+      settings: { notificationsSettingsV1: stored.notificationsSettingsV1 },
+    });
   });
 
   it.each(['plain', 'e2ee'] as const)('parses unchanged %s refresh content once while retaining fresh reads and changed-content admission', async mode => {
