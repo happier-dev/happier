@@ -550,5 +550,7 @@ export type PlansActionResultById = {
         byteCount?: number | undefined;
         failedSessionIds?: string[] | undefined;
         skippedExternalCount?: number | undefined;
+        historicalToolFallbackUsed?: true | undefined;
+        selectedToolContextIncomplete?: true | undefined;
     };
 };
