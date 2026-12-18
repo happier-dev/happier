@@ -1,15 +1,17 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { expect, it, onTestFinished } from 'vitest';
 import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ApprovalRequestPublicSettlementSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { ApprovalRequestGetResultV1Schema } from '@happier-dev/protocol/approvals/approvalRequestPublicRead';
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
-import { accountApiTokenLabelBindingV1, formatAccountApiTokenCredentialV1 } from '@happier-dev/protocol/auth/accountApiTokens';
+import { AccountApiTokensCreateActionOutputV1Schema, accountApiTokenLabelBindingV1, formatAccountApiTokenCredentialV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { wrapApiTokenEncryptionAccessV2 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
+import { sealPrivateLabelV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { MachineAccessGrantsListResultV1Schema, MachineAccessMutationResultV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { TeamMembershipV1Schema } from '@happier-dev/protocol/teams/membership';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
@@ -17,21 +19,18 @@ import { ProjectManifestV1Schema } from '@happier-dev/protocol/workspaces/projec
 import tweetnacl from 'tweetnacl';
 
 import { createAccountServerActionDeps } from '../../../../apps/cli/src/api/accountServerActionDeps';
+import { createCredentialedAccountArtifactStore } from '../../../../apps/cli/src/api/artifacts/accountArtifactStore';
+import { runWithServerHttpBaseUrl } from '../../../../apps/cli/src/api/client/serverHttpBaseUrl';
+import { dispatchOriginalAccountAction } from '../../../../apps/cli/src/api/externalActionExecutionAuthorization';
 import { prepareCliPrivateLabel } from '../../../../apps/cli/src/api/privateLabels';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { connect } from '../../../sdk/src/index';
 import { startProjectDaemonFixture, type ProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { createRunDirs } from '../../src/testkit/runDir';
+import { addFriend, setUsername } from '../../src/testkit/socialFriends';
 
 type TestAccount = Awaited<ReturnType<ProjectDaemonFixture['createAccount']>>;
-const testDir = createRunDirs({ runLabel: 'core' }).testDir(`approved-team-source-attach-${randomUUID()}`);
-let home: ProjectDaemonFixture;
-
-beforeAll(async () => {
-    home = await startProjectDaemonFixture({ testDir, dbProvider: 'sqlite', observeActionRequests: true,
-        advertiseRequestObservationEndpoint: true, personActionSurface: 'coreAction' });
-}, 0);
-afterAll(async () => { await home?.stop(); }, 0);
+const dirs = createRunDirs({ runLabel: 'core' });
 
 function value(result: ActionExecuteResult) {
     if (!result.ok) throw new Error(`Action refused (${result.errorCode})`);
@@ -44,8 +43,16 @@ function readSource(payload: unknown) {
     return result;
 }
 
-async function mintWrappedRequesterToken(account: TestAccount, accountId: string) {
+async function mintRequesterToken(home: ProjectDaemonFixture, account: TestAccount, accountId: string, mode: 'plain' | 'e2ee') {
     const tokenId = randomUUID();
+    const binding = accountApiTokenLabelBindingV1(tokenId);
+    if (mode === 'plain') {
+        const label = sealPrivateLabelV1({ mode: 'plain', binding, value: 'Approved Source test' });
+        const issued = AccountApiTokensCreateActionOutputV1Schema.parse(value(await account.executeAsPerson(
+            'account.apiTokens.create', { tokenId, label },
+        )));
+        return { tokenId, token: issued.token };
+    }
     const endpoint = home.actionServerApiUrl;
     const contentRoot = deriveAccountContentRootV2(account.auth.accountSigningSeed);
     const wrappingSecret = randomBytes(32);
@@ -58,7 +65,7 @@ async function mintWrappedRequesterToken(account: TestAccount, accountId: string
         const [label, access] = await Promise.all([
             prepareCliPrivateLabel({ endpoint, token: account.auth.token, accountId, accountMode: 'e2ee', homeId: home.serverId,
                 recipientCensusPath: PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH, readXWingPublicKey: async () => recipient,
-                binding: accountApiTokenLabelBindingV1(tokenId), value: 'Approved Source test' }),
+                binding, value: 'Approved Source test' }),
             wrapApiTokenEncryptionAccessV2({ context: { ...context, tokenId }, wrappingSecret, contentPrivateKey, contentRoot, randomBytes }),
         ]);
         const issued = await createAccountServerActionDeps({ token: account.auth.token, serverId: home.serverId,
@@ -72,10 +79,24 @@ async function mintWrappedRequesterToken(account: TestAccount, accountId: string
     }
 }
 
-it('commits an approved member’s Setup attachment to a Team Source using their own Account material', async () => {
-    const owner = await home.createAccount('source-team-owner');
+it.each([
+    { mode: 'e2ee', machineOwner: 'requester' },
+    { mode: 'plain', machineOwner: 'custodian' },
+] as const)('publishes the approved $mode Setup from the $machineOwner Machine using the member’s Account', async ({ mode, machineOwner }) => {
+    const home = await startProjectDaemonFixture({
+        testDir: dirs.testDir(`approved-team-source-attach-${mode}-${randomUUID()}`),
+        dbProvider: 'sqlite', observeActionRequests: true, advertiseRequestObservationEndpoint: true,
+        personActionSurface: 'coreAction', daemonAuthentication: 'existing-terminal',
+        ...(mode === 'plain' ? { serverEnv: {
+            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+            HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain',
+        } } : {}),
+    });
+    onTestFinished(() => home.stop());
+    const accountOptions = mode === 'plain' ? { encryptionMode: 'plain' as const } : undefined;
+    const owner = await home.createAccount('source-team-owner', accountOptions);
     await home.claimHomeOwner(owner);
-    const member = await home.createAccount('source-team-admin-member');
+    const member = await home.createAccount('source-team-admin-member', accountOptions);
     const ownerAccountId = readAccountIdFromToken(owner.auth.token);
     const memberAccountId = readAccountIdFromToken(member.auth.token);
     if (!ownerAccountId || !memberAccountId) throw new Error('Missing fixture Account id');
@@ -93,30 +114,89 @@ it('commits an approved member’s Setup attachment to a Team Source using their
     expect(current).toMatchObject({ canManage: true, source: { revision: created.revision } });
     expect(current.source.attachments ?? []).toHaveLength(0);
 
-    const machine = await home.enrollDaemon(member);
+    const machine = await home.enrollDaemon(machineOwner === 'custodian' ? owner : member);
+    if (machineOwner === 'custodian') {
+        const homeUrl = home.server.baseUrl;
+        await setUsername(homeUrl, owner.auth.token, 'source_attach_custodian');
+        await setUsername(homeUrl, member.auth.token, 'source_attach_requester');
+        await addFriend(homeUrl, owner.auth.token, memberAccountId);
+        await addFriend(homeUrl, member.auth.token, ownerAccountId);
+        const grant = MachineAccessMutationResultV1Schema.parse(value(await owner.executeAsPerson('machines.access.grant.set', {
+            ...machine.target, principal: { kind: 'account', accountId: memberAccountId }, level: 'view', accessClass: 'full',
+        })));
+        expect(grant).toMatchObject({ kind: 'saved', readiness: 'ready' });
+        const accessResponse = await fetch(`${homeUrl}/v1/machines/${encodeURIComponent(machine.target.machineId)}/access`, {
+            headers: { authorization: `Bearer ${member.auth.token}` },
+        });
+        expect(accessResponse.status).toBe(200);
+        expect(MachineAccessGrantsListResultV1Schema.parse(await accessResponse.json())).toMatchObject({
+            ownDirectGrant: true,
+            access: { custodian: { accountId: ownerAccountId }, accessState: 'ready', resourceMode: 'plain', role: 'use' },
+        });
+    }
     const manifest = ProjectManifestV1Schema.parse({ version: 1,
         environmentVariables: [{ name: 'PC_APPROVED_SOURCE_VALUE', kind: 'config', required: true }] });
-    const setup = ArtifactActionOutputSchemasV1['artifact.create'].parse(value(await member.executeAsPerson('artifact.create', {
-        artifactId: randomUUID(), header: { title: 'Member Setup document', kind: 'project_setup.v1' },
-        body: JSON.stringify({ kind: 'project_setup.v1', manifest }),
-    })));
-    const localRead = ArtifactActionOutputSchemasV1['artifact.get'].parse(value(await member.executeAsPerson('artifact.get', { artifactId: setup.artifactId })));
+    const setupInput = { artifactId: randomUUID(), header: { title: 'Member Setup document', kind: 'project_setup.v1' },
+        body: JSON.stringify({ kind: 'project_setup.v1', manifest }) };
+    const setup = mode === 'plain' ? await runWithServerHttpBaseUrl(home.actionServerApiUrl, async () => {
+        const store = createCredentialedAccountArtifactStore(member.credentials, { serverIdentityId: home.serverId });
+        return await store.create(setupInput);
+    }) : ArtifactActionOutputSchemasV1['artifact.create'].parse(value(await member.executeAsPerson('artifact.create', setupInput)));
+    const localRead = ArtifactActionOutputSchemasV1['artifact.get'].parse(value(await member.execute('artifact.get', { artifactId: setup.artifactId })));
     expect(localRead.artifact).toMatchObject({ artifactId: setup.artifactId, revision: setup.revision });
-    const { token, tokenId } = await mintWrappedRequesterToken(member, memberAccountId);
+    const { token, tokenId } = await mintRequesterToken(home, member, memberAccountId, mode);
     const client = connect({ endpoint: home.actionServerApiUrl, token });
     try {
         const ref = { kind: 'doc' as const, artifactId: setup.artifactId, serverId: home.serverId };
         const attachment = { purpose: 'setup' as const, ref, contentRevision: setup.revision };
-        const submitted = await client.actions.execute('projects.sources.update', {
-            ...address, expectedRevision: created.revision, patch: { attachment: { kind: 'attach', attachment } },
-        }, { target: { kind: 'machine', machineId: machine.target.machineId } });
+        const update = { ...address, expectedRevision: created.revision, patch: { attachment: { kind: 'attach', attachment } } };
+        const target = { kind: 'machine' as const, machineId: machine.target.machineId };
+        const submitFromApiToken = () => client.actions.execute('projects.sources.update', update, { target });
+        const submitFromTerminal = (requester: TestAccount) => dispatchOriginalAccountAction({
+            actionId: 'projects.sources.update', input: update, target, requestId: randomUUID(),
+            credentials: requester.credentials, serverHttpBaseUrl: home.actionServerApiUrl, serverIdentityId: home.serverId,
+        });
+        let submitted: unknown;
+        if (machineOwner === 'custodian') {
+            await expect(submitFromApiToken()).rejects.toMatchObject({ code: 'requester_account_context_unavailable',
+                details: { phase: 'target_requester_context' } });
+            const afterPlacementRefusal = readSource(value(await member.executeAsPerson('projects.sources.read', address))).source;
+            expect(afterPlacementRefusal.revision).toBe(created.revision);
+            expect(afterPlacementRefusal.attachments ?? []).toHaveLength(0);
+            const deniedRequest = ActionApprovalRequestCreatedResultSchema.parse(value(await submitFromTerminal(owner)));
+            const ownerReviewer = await owner.actionsFromAccountCli();
+            home.takeRequestObservations();
+            const deniedDecision = await ownerReviewer.execute('approval.request.decide', {
+                artifactId: deniedRequest.artifactId, decision: 'approve',
+            });
+            expect(deniedDecision.ok, deniedDecision.ok ? undefined : JSON.stringify(deniedDecision)).toBe(true);
+            const denied = ApprovalRequestGetResultV1Schema.parse(value(await owner.execute('approval.request.get', {
+                artifactId: deniedRequest.artifactId,
+            })));
+            expect(ApprovalRequestPublicSettlementSchema.parse(denied.request).execution).toMatchObject({
+                ok: false, errorCode: 'artifact_unavailable',
+            });
+            expect(home.takeRequestObservations().filter(({ method, path }) =>
+                method === 'PATCH' && path.startsWith('/v1/projects/sources/'))).toHaveLength(0);
+            const afterArtifactRefusal = readSource(value(await member.executeAsPerson('projects.sources.read', address))).source;
+            expect(afterArtifactRefusal.revision).toBe(created.revision);
+            expect(afterArtifactRefusal.attachments ?? []).toHaveLength(0);
+            submitted = value(await submitFromTerminal(member));
+        } else {
+            submitted = await submitFromApiToken();
+        }
         const { artifactId } = ActionApprovalRequestCreatedResultSchema.parse(submitted);
-        expect(readSource(value(await member.executeAsPerson('projects.sources.read', address))).source.revision).toBe(created.revision);
-        await expect(owner.executeAsPerson('approval.request.decide', { artifactId, decision: 'approve' })).resolves.toMatchObject({ ok: false });
+        await expect(owner.executeAsPerson('approval.request.decide', { artifactId, decision: 'approve' }))
+            .resolves.toMatchObject({ ok: false, errorCode: machineOwner === 'custodian'
+                ? 'approval_context_unavailable' : 'approval_not_found' });
+        const afterRefusal = readSource(value(await member.executeAsPerson('projects.sources.read', address))).source;
+        expect(afterRefusal.revision).toBe(created.revision);
+        expect(afterRefusal.attachments ?? []).toHaveLength(0);
 
         home.takeRequestObservations();
-        const decision = await member.executeAsPerson('approval.request.decide', { artifactId, decision: 'approve' });
-        expect(decision.ok, decision.ok ? undefined : decision.errorCode).toBe(true);
+        const executeApproval = mode === 'plain' ? (await member.actionsFromAccountCli()).execute : member.executeAsPerson;
+        const decision = await executeApproval('approval.request.decide', { artifactId, decision: 'approve' });
+        expect(decision.ok, decision.ok ? undefined : JSON.stringify(decision)).toBe(true);
         const receipt = ApprovalRequestGetResultV1Schema.parse(value(await member.execute('approval.request.get', { artifactId })));
         expect(receipt.request).toMatchObject({ actionId: 'projects.sources.update', decision: { kind: 'approve' } });
         const settlement = ApprovalRequestPublicSettlementSchema.parse(receipt.request);
