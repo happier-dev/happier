@@ -9,6 +9,8 @@ import { resolveAppSwitchPaint } from './switchPaint';
 
 export type AppSwitchProps = SwitchProps & {
     compact?: boolean;
+    /** Unknown value: reserve the control box without drawing or exposing a switch. */
+    pending?: boolean;
     /** How far the switch's hit area may reach past it on each side (the shared hit-area owner's reach). */
     hitReach?: HappierSwitchProps['hitReach'];
 };
@@ -27,7 +29,7 @@ function useForwardedControlRef<T>(ref: React.ForwardedRef<T>) {
 }
 
 export const Switch = React.forwardRef<unknown, AppSwitchProps>(function Switch(
-    { value, disabled, onValueChange, style, compact, hitReach, ...rest },
+    { value, disabled, onValueChange, style, compact, hitReach, pending = false, ...rest },
     ref,
 ) {
     const controlRef = useForwardedControlRef(ref);
@@ -42,7 +44,7 @@ export const Switch = React.forwardRef<unknown, AppSwitchProps>(function Switch(
         <HappierSwitch
             value={value === true}
             onValueChange={onValueChange ?? undefined}
-            disabled={disabled ?? undefined}
+            disabled={pending || disabled || undefined}
             size={compact ? 'compact' : 'default'}
             colors={{
                 trackOn: paint.trackOn.color,
@@ -57,10 +59,10 @@ export const Switch = React.forwardRef<unknown, AppSwitchProps>(function Switch(
             nativeID={rest.nativeID}
             testID={rest.testID}
             hitReach={hitReach}
-            presentational={rowOwnsSwitch}
+            presentational={pending || rowOwnsSwitch}
             controlRef={controlRef}
             // App callers pass React Native styles (layout only); the shared control keeps its own box over them.
-            style={style as HappierSwitchProps['style']}
+            style={[style, pending ? { visibility: 'hidden' } : undefined] as HappierSwitchProps['style']}
         />
     );
 });

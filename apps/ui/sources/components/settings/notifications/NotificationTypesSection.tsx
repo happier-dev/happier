@@ -48,8 +48,9 @@ export function NotificationTypesSection({
         >
             <SettingRow
                 setting={NOTIFICATIONS_SETTINGS.settings.typesReady}
-                rightElement={pending ? undefined : (
+                rightElement={(
                     <Switch
+                        pending={pending}
                         value={readyEnabled}
                         disabled={!pushEnabled}
                         onValueChange={(value) => setEventEnabled('ready', Boolean(value))}
@@ -59,8 +60,9 @@ export function NotificationTypesSection({
             />
             <SettingRow
                 setting={NOTIFICATIONS_SETTINGS.settings.typesReadyPreview}
-                rightElement={pending ? undefined : (
+                rightElement={(
                     <Switch
+                        pending={pending}
                         value={readyPreviewEnabled}
                         disabled={!pushEnabled || !readyEnabled}
                         onValueChange={(value) => setReadyPreviewEnabled(Boolean(value))}
@@ -70,8 +72,9 @@ export function NotificationTypesSection({
             />
             <SettingRow
                 setting={NOTIFICATIONS_SETTINGS.settings.typesRequestPreview}
-                rightElement={pending ? undefined : (
+                rightElement={(
                     <Switch
+                        pending={pending}
                         value={requestPreviewEnabled}
                         disabled={!pushEnabled || (!permissionRequestsEnabled && !userActionsEnabled)}
                         onValueChange={(value) => setRequestPreviewEnabled(Boolean(value))}
@@ -81,8 +84,9 @@ export function NotificationTypesSection({
             />
             <SettingRow
                 setting={NOTIFICATIONS_SETTINGS.settings.typesPermissionRequests}
-                rightElement={pending ? undefined : (
+                rightElement={(
                     <Switch
+                        pending={pending}
                         value={permissionRequestsEnabled}
                         disabled={!pushEnabled}
                         onValueChange={(value) => setEventEnabled('permission_request', Boolean(value))}
@@ -92,8 +96,9 @@ export function NotificationTypesSection({
             />
             <SettingRow
                 setting={NOTIFICATIONS_SETTINGS.settings.typesUserActions}
-                rightElement={pending ? undefined : (
+                rightElement={(
                     <Switch
+                        pending={pending}
                         value={userActionsEnabled}
                         disabled={!pushEnabled}
                         onValueChange={(value) => setEventEnabled('user_action_request', Boolean(value))}
@@ -116,8 +121,8 @@ export function NotificationTypesSection({
             <SettingRow
                 testID="settings-notifications-type-machines"
                 setting={NOTIFICATIONS_SETTINGS.settings.typesMachines}
-                rightElement={builtin ? (
-                    <Switch value={builtin.topics.machines} disabled={!pushEnabled} onValueChange={setMachinesEnabled} />
+                rightElement={builtin || pending ? (
+                    <Switch pending={pending} value={builtin?.topics.machines} disabled={!pushEnabled} onValueChange={setMachinesEnabled} />
                 ) : undefined}
                 showChevron={false}
             />

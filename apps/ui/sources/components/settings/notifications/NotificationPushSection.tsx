@@ -38,8 +38,9 @@ export function NotificationPushSection({
                 testID="settings-notifications-push-enabled"
                 setting={NOTIFICATIONS_SETTINGS.settings.pushEnabled}
                 subtitle={t('settingsNotifications.push.enabledSubtitle', { home: homeName })}
-                rightElement={pending ? undefined : (
+                rightElement={(
                     <Switch
+                        pending={pending}
                         value={pushEnabled}
                         onValueChange={(value) => setPushEnabled(Boolean(value))}
                     />

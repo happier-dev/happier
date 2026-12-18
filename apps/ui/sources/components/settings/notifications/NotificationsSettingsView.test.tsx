@@ -1456,8 +1456,8 @@ describe('NotificationsSettingsView', () => {
                 rawSettings: {}, sourceSettingsVersion: 0 }, true);
             beginNotificationChannelCatalogLoad(fixture!.scope);
         });
-        expect(requireRow(screen, 'settings-notifications-push-enabled').props.rightElement).toBeUndefined();
-        expect(machinesRow().props.rightElement).toBeUndefined();
+        expect(requireRow(screen, 'settings-notifications-push-enabled').props.rightElement.props.pending).toBe(true);
+        expect(machinesRow().props.rightElement.props.pending).toBe(true);
         // The Account's own Follow update value is not a catalog fact: it keeps its real switch.
         expect(requireRow(screen, 'settings-notifications-type-follow-update').props.rightElement).toBeTruthy();
 

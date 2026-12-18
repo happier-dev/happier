@@ -32,16 +32,17 @@ export function useItemRowAccessibleName(): string | undefined {
  */
 export const ITEM_ROW_SWITCH = Symbol.for('happier.ui.itemRowSwitch');
 
-export type ItemRowSwitch = Readonly<{ value: boolean; disabled: boolean; label?: string; onValueChange?: (value: boolean) => unknown }>;
+export type ItemRowSwitch = Readonly<{ value: boolean; pending: boolean; disabled: boolean; label?: string; onValueChange?: (value: boolean) => unknown }>;
 
 export function readItemRowSwitch(node: React.ReactNode): ItemRowSwitch | null {
     if (!React.isValidElement(node)) return null;
     const type = node.type as unknown as Record<symbol, unknown> | null;
     if (!type || type[ITEM_ROW_SWITCH] !== true) return null;
-    const props = node.props as Readonly<{ value?: boolean; disabled?: boolean | null; onValueChange?: ((value: boolean) => unknown) | null; accessibilityLabel?: string; 'aria-label'?: string }>;
+    const props = node.props as Readonly<{ value?: boolean; pending?: boolean; disabled?: boolean | null; onValueChange?: ((value: boolean) => unknown) | null; accessibilityLabel?: string; 'aria-label'?: string }>;
     return {
         value: props.value === true,
-        disabled: props.disabled === true,
+        pending: props.pending === true,
+        disabled: props.pending === true || props.disabled === true,
         // An explicit name on the switch still names the control (now the row).
         label: props.accessibilityLabel ?? props['aria-label'],
         onValueChange: props.onValueChange ?? undefined,

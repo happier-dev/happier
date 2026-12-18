@@ -1086,9 +1086,9 @@ function ItemRow(props: ItemProps & Readonly<{
     }, [rowSwitch]);
     const onPress = rowSwitch ? toggleRowSwitch : onPressProp;
     const disabled = rowSwitch ? disabledProp === true || rowSwitch.disabled : disabledProp;
-    const accessibilityRole = rowSwitch ? 'switch' as AccessibilityRole : accessibilityRoleProp;
-    const webRole = rowSwitch ? 'switch' : webRoleProp;
-    const accessibilityChecked = rowSwitch ? rowSwitch.value : accessibilityCheckedProp;
+    const accessibilityRole = rowSwitch?.pending ? undefined : rowSwitch ? 'switch' as AccessibilityRole : accessibilityRoleProp;
+    const webRole = rowSwitch?.pending ? undefined : rowSwitch ? 'switch' : webRoleProp;
+    const accessibilityChecked = rowSwitch?.pending ? undefined : rowSwitch ? rowSwitch.value : accessibilityCheckedProp;
     const accessibilityLabel = rowSwitch
         ? accessibilityLabelProp ?? rowSwitch.label ?? buildActionRowAccessibilityLabel([title])
         : accessibilityLabelProp;
@@ -1212,9 +1212,9 @@ function ItemRow(props: ItemProps & Readonly<{
     const isInteractive = !isInfoMode && (hasPrimaryPressAction || hasCopyLongPress || hasCopyPress);
     const isRadioRole = accessibilityRole === 'radio' || webRole === 'radio';
     // A switch row shares the checkbox path: a checked state, Space/Enter, one press.
-    const isCheckboxRole = accessibilityRole === 'checkbox' || webRole === 'checkbox' || rowSwitch !== null;
+    const isCheckboxRole = accessibilityRole === 'checkbox' || webRole === 'checkbox' || (rowSwitch !== null && !rowSwitch.pending);
     // A row is one named button on the web unless an accessory inside its press may hold controls of its own.
-    const inferredInteractiveWebRole = isWeb
+    const inferredInteractiveWebRole = isWeb && !rowSwitch?.pending
         ? (webRole ?? (isRadioRole ? 'radio' : isCheckboxRole ? 'checkbox' : (accessibilityRole === 'button' || !rightElement || rightElementOutsidePressable || rightElementPassive ? 'button' : undefined)))
         : undefined;
     const passiveWebRole = isWeb
@@ -2552,7 +2552,7 @@ function ItemRow(props: ItemProps & Readonly<{
         theme.colors.surface.selected,
     ]);
 
-    const interactiveAccessibilityRole = isWeb ? undefined : (accessibilityRole ?? 'button');
+    const interactiveAccessibilityRole = isWeb || rowSwitch?.pending ? undefined : (accessibilityRole ?? 'button');
     const interactiveWebRole = inferredInteractiveWebRole;
     const generatedAccessibilityLabel = React.useMemo(() => (
         buildActionRowAccessibilityLabel([title, subtitle, detail])
