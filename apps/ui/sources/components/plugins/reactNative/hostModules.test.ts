@@ -19,7 +19,7 @@ describe('PLUGIN_UI_COMMON_JS_HOST_MODULES', () => {
         for (const specifier of ['@happier-dev/plugin-ui', '@happier-dev/plugin-ui/components', '@happier-dev/plugin-ui/data']) {
             expect(Object.getOwnPropertyDescriptor(PLUGIN_UI_COMMON_JS_HOST_MODULES, specifier)?.get).toBeTypeOf('function');
         }
-        expect(PLUGIN_UI_COMMON_JS_HOST_MODULES).not.toHaveProperty('@happier-dev/protocol');
+        expect(Object.getOwnPropertyDescriptor(PLUGIN_UI_COMMON_JS_HOST_MODULES, '@happier-dev/protocol')?.get).toBeTypeOf('function');
         expect(PLUGIN_UI_COMMON_JS_HOST_MODULES).not.toHaveProperty('@happier-dev/plugin-ui/presentation');
         expect(PLUGIN_UI_COMMON_JS_HOST_MODULES).not.toHaveProperty('@happier-dev/plugin-ui/presentation/typeScale');
         expect(PLUGIN_UI_COMMON_JS_HOST_MODULES).not.toHaveProperty('@happier-dev/plugin-ui/testing');

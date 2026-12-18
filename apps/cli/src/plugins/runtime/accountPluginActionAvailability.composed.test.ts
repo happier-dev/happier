@@ -1,3 +1,4 @@
+import { resolve } from 'node:path';
 import fastify from 'fastify';
 import { afterEach, expect, it, vi } from 'vitest';
 import { invokeHostReviewedChildV1 } from '@happier-dev/protocol/actions/actionExecutor';
@@ -12,6 +13,7 @@ import { executeAccountPluginAction } from '@/session/actions/executeAccountPlug
 import { registerAccountHomeHttp } from '@/session/actions/widgetApproval.testkit';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { registerAuthoredAccountActionRelease } from './accountPluginActions.testkit';
+import { manifest as protocolRootManifest, protocolRootActionLocalId } from './accountPluginProtocolRoot.testkit';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -94,6 +96,38 @@ it.each(['replacement', 'uninstalled'] as const)(
         restore();
         await app.close();
     }
+});
+
+it('activates a compiled Account Action that requires the Protocol root', async () => {
+    const app = fastify();
+    const endpoint = 'http://account-protocol-root.test';
+    const accountId = 'account-protocol-root';
+    const serverId = 'account_protocol_root';
+    const serverIdentityId = 'srv_account_protocol_root';
+    const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`,
+        encryption: null, credentialProvenance: 'stored_session' as const };
+    const { pluginId, generated } = await registerAuthoredAccountActionRelease(app, accountId, {
+        primary: {
+            manifest: protocolRootManifest,
+            projectRoot: resolve(import.meta.dirname, '../../..'),
+            entryPath: resolve(import.meta.dirname, 'accountPluginProtocolRoot.testkit.ts'),
+        },
+    });
+    const features = registerAccountHomeHttp(app, { accountId, serverId: serverIdentityId });
+    await app.ready();
+    const restore = installAxiosFastifyAdapter({ app, origin: endpoint });
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json(features));
+    try {
+        expect(generated.entries).toMatchObject([{
+            artifactId: 'account-runtime',
+            executable: { hostModules: expect.arrayContaining(['@happier-dev/protocol']) },
+        }]);
+        const executor = createCliActionExecutorFromCredentials({ credentials, serverId, serverIdentityId, serverApiUrl: endpoint });
+        const result = await executor.execute('action.invoke', {
+            action: { pluginId, localId: protocolRootActionLocalId }, input: { key: 'portable-root' },
+        }, { surface: 'cli', runtimeAccountId: accountId, serverId, serverIdentityId });
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { encoded: 'cG9ydGFibGUtcm9vdA==' } });
+    } finally { restore(); await app.close(); }
 });
 
 it('uses one current Account custody observation for a same-plugin Action caller and target', async () => {

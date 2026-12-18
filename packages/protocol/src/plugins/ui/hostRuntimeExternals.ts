@@ -44,7 +44,6 @@ export const PLUGIN_UI_HOST_RUNTIME_EXTERNAL_SPECIFIERS = Object.freeze([
     '@happier-dev/plugin-sdk/storage',
     '@happier-dev/plugin-sdk/ui',
     '@happier-dev/plugin-sdk/webhooks',
-    '@happier-dev/protocol',
     'zod',
     'zod/mini',
     'zod/v4/core',

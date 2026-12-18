@@ -4453,14 +4453,12 @@ The CLI refuses an unprovided Protocol specifier instead of resolving another
 copy beside the artifact. Artifacts built before the field existed used the
 fixed list at build time.
 
-The CLI supplies the portable SDK/Zod/Protocol subset through its demand-loaded
-CommonJS adapter. Account activation forwards the admitted executable
-descriptor so the adapter initializes the declared Protocol modules before
-running the artifact and can satisfy synchronous `require()` calls from its
-callbacks. Artifacts without a dependency descriptor use the full host
-inventory. The generated ESM import edges remain visible to native payload
-bundlers and preserve host module identity. Other dependencies resolve relative
-to the artifact through the native module loader.
+The demand-loaded CommonJS adapter initializes the Protocol modules named in
+the admitted descriptor, including the root when requested, before evaluating
+the artifact. Synchronous callback requires then reuse those host instances.
+Artifacts without a descriptor use the full generated inventory. The ESM
+importers keep the dependency edges visible to native payload bundlers. Other
+dependencies resolve relative to the artifact through the native module loader.
 
 In unreleased 0.3, the manifest accepts any number of unique environment keys
 matching the existing environment name grammar, and any number of declared

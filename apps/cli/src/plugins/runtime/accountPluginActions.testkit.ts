@@ -89,7 +89,7 @@ export async function buildAuthoredAccountActionRelease(input: Readonly<{ manife
         return { files, graph: { artifactId, tier: 'reactNative', entry,
             files: [{ relativePath: entry, byteSize: bytes.length, digest: computePluginUiArtifactSha256DigestV1(bytes) }],
             digest: computePluginUiArtifactFileSetSha256DigestV1(files), builtWith: { bundler: 'esbuild', version: '0.27.2' },
-            executable: { exports: [...source.activationExports] }, hostUiApiRange: '^1.0.0' } };
+            executable: { exports: [...source.activationExports], hostModules: compiled.externalSpecifiers }, hostUiApiRange: '^1.0.0' } };
     }));
     const generated = PluginUiArtifactsManifestV2Schema.parse({ version: 2, entries: compiledArtifacts.map(artifact => artifact.graph) });
     const hostedArtifacts = generated.entries.map((graph, index) => {

@@ -28,14 +28,13 @@ import * as Zod from 'zod';
 import * as ZodMini from 'zod/mini';
 import * as ZodCore from 'zod/v4/core';
 import * as EnglishLocale from 'zod/v4/locales/en.js';
-import * as HappierProtocol from '@happier-dev/protocol';
 import { PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS } from '@happier-dev/protocol/plugins/ui/hostProvidedProtocolModules.generated';
 import type { PluginUiHostRuntimeExternalSpecifierV1 } from '@happier-dev/protocol/plugins/ui';
 
 import type { PluginModuleNamespace } from './loadPluginModule';
 
 type PortableHostSpecifier = Extract<PluginUiHostRuntimeExternalSpecifierV1,
-    '@happier-dev/plugin-sdk' | `@happier-dev/plugin-sdk/${string}` | '@happier-dev/protocol' | 'zod' | `zod/${string}`>;
+    '@happier-dev/plugin-sdk' | `@happier-dev/plugin-sdk/${string}` | 'zod' | `zod/${string}`>;
 
 // Static namespaces keep these bindings visible to native payload bundlers.
 // This module is imported only when a portable executable is actually loaded.
@@ -65,7 +64,6 @@ const hostNamespaces = {
     'zod/mini': ZodMini,
     'zod/v4/core': ZodCore,
     'zod/v4/locales/en.js': EnglishLocale,
-    '@happier-dev/protocol': HappierProtocol,
 } satisfies Record<PortableHostSpecifier, unknown>;
 
 // CommonJS interop exposes the same host exports to every portable artifact.
@@ -99,7 +97,7 @@ export async function loadPortableCommonJsModule(entryPath: string, hostModules?
     // Preload only the admitted descriptor's dependencies before installing
     // synchronous require. Older artifacts still receive the full ABI.
     const protocolSpecifiers = hostModules === undefined ? Object.keys(PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS)
-        : hostModules.filter(specifier => specifier.startsWith('@happier-dev/protocol/'));
+        : hostModules.filter(isProtocolSpecifier);
     const selectedProtocolModules = new Map(await Promise.all(protocolSpecifiers.map(async specifier => (
         [specifier, await resolveProtocolHostModule(specifier)] as const
     ))));

@@ -4,6 +4,7 @@ import { join, relative, resolve } from 'node:path';
 import * as ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import { PLUGIN_UI_HOST_RUNTIME_EXTERNAL_SPECIFIERS } from '@happier-dev/protocol/plugins/ui';
+import { isPluginUiHostRuntimeExternalSpecifierV1 } from '@happier-dev/protocol/plugins/ui/hostModuleAdmission';
 
 const forbiddenPrivateImportPattern = /^(?:apps\/ui|@\/components|@\/sync|@\/theme|@happier-dev\/protocol)(?:\/|$)/u;
 
@@ -610,10 +611,11 @@ describe('author package boundary', () => {
       '@happier-dev/protocol',
       'zod', 'zod/mini', 'zod/v4/core', 'zod/v4/locales/en.js',
     ]) {
-      expect(PLUGIN_UI_HOST_RUNTIME_EXTERNAL_SPECIFIERS).toContain(specifier);
+      expect(isPluginUiHostRuntimeExternalSpecifierV1(specifier)).toBe(true);
     }
+    expect(PLUGIN_UI_HOST_RUNTIME_EXTERNAL_SPECIFIERS).not.toContain('@happier-dev/protocol');
     for (const forbidden of ['@happier-dev/plugin-ui/presentation', '@happier-dev/plugin-ui/presentation/typeScale', 'ajv', 'semver']) {
-      expect(PLUGIN_UI_HOST_RUNTIME_EXTERNAL_SPECIFIERS).not.toContain(forbidden);
+      expect(isPluginUiHostRuntimeExternalSpecifierV1(forbidden)).toBe(false);
     }
   });
 

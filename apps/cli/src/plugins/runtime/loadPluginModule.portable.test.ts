@@ -119,10 +119,12 @@ describe('portable CommonJS plugin host modules', () => {
         }
     });
 
-    it('uses the exact admitted dependency descriptor for a portable entry', async () => {
+    it.each([
+        ['@happier-dev/protocol/plugins/contributions/composer-reference-providers', 'PluginComposerReferenceProviderPresentationV1Schema'],
+        ['@happier-dev/protocol', 'HAPPY_PROTOCOL_PACKAGE'],
+    ])('uses the admitted dependency descriptor for %s', async (specifier, exported) => {
         const root = await mkdtemp(join(tmpdir(), 'happier-portable-descriptor-'));
         const entryPath = join(root, 'entry.cjs.bundle');
-        const specifier = '@happier-dev/protocol/usage/coach/buildUsageCoachRemedies';
         const source = { kind: 'file_backed' as const, entryPath,
             committedAuthorization: { pluginId: 'acme.portable-descriptor', immutableGenerationId: entryPath } };
         try {
@@ -130,11 +132,11 @@ describe('portable CommonJS plugin host modules', () => {
             const exact = { ...source, portableHostModules: [specifier] };
             const missing = { ...source, portableHostModules: [] };
             await expect(loadPluginModule({ source: exact, cacheKey: 'exact' })).resolves
-                .toMatchObject({ read: expect.objectContaining({ buildUsageCoachRemedies: expect.any(Function) }) });
+                .toMatchObject({ read: expect.objectContaining({ [exported]: expect.anything() }) });
             await expect(loadPluginModule({ source: missing, cacheKey: 'missing' })).rejects
                 .toMatchObject({ code: 'PLUGIN_DAEMON_MODULE_LOAD_FAILED', cause: { code: 'unknown_host_module', specifier } });
             await expect(loadPluginModule({ source, cacheKey: 'legacy' })).resolves
-                .toMatchObject({ read: expect.objectContaining({ buildUsageCoachRemedies: expect.any(Function) }) });
+                .toMatchObject({ read: expect.objectContaining({ [exported]: expect.anything() }) });
         } finally {
             await rm(root, { recursive: true, force: true });
         }
@@ -229,25 +231,28 @@ describe('portable CommonJS plugin host modules', () => {
                 "import { MachineProvisionerCheckResultV1Schema } from '@happier-dev/plugin-sdk/machine-provisioners';",
                 "import { z } from 'zod/mini';",
                 'export const read = () => ({ schema: ProtocolComposerRefV1Schema, machine: MachineProvisionerCheckResultV1Schema, string: z.string });',
-                "export const readLate = () => require('@happier-dev/protocol/usage/coach/buildUsageCoachRemedies');",
-                "export const readSchema = () => require('@happier-dev/protocol/plugins/ui/uiArtifactsManifest').PluginUiArtifactsManifestV2Schema;",
+                "export const readLate = () => require('@happier-dev/protocol/plugins/contributions/composer-reference-providers');",
+                "export const readSchema = () => require('@happier-dev/protocol/plugins/contributions/composer-reference-providers').PluginComposerReferenceProviderPresentationV1Schema;",
+                "export const readRootSchema = () => require('@happier-dev/protocol').ConnectedServiceAuthGroupPolicyV2Schema;",
             ].join('\n'));
             const compiled = await compileUniversalPluginUiCommonJs({ projectRoot: artifactRoot,
-                entryPath: authorPath, artifactId: 'account-runtime', requestedExports: ['read', 'readLate', 'readSchema'] });
+                entryPath: authorPath, artifactId: 'account-runtime', requestedExports: ['read', 'readLate', 'readSchema', 'readRootSchema'] });
             await writeFile(artifactPath, compiled.bytes);
             const probePath = join(payloadRoot, 'probe.mts');
             await writeFile(probePath, [
                 `import { loadPluginModule } from ${JSON.stringify(join(repoRoot, 'apps/cli/src/plugins/runtime/loadPluginModule.ts'))};`,
                 "import { ProtocolComposerRefV1Schema } from '@happier-dev/plugin-sdk/protocol';",
                 "import { MachineProvisionerCheckResultV1Schema } from '@happier-dev/plugin-sdk/machine-provisioners';",
-                "import { PluginUiArtifactsManifestV2Schema } from '@happier-dev/protocol/plugins/ui/uiArtifactsManifest';",
+                "import { ConnectedServiceAuthGroupPolicyV2Schema } from '@happier-dev/protocol';",
+                "import { PluginComposerReferenceProviderPresentationV1Schema } from '@happier-dev/protocol/plugins/contributions/composer-reference-providers';",
                 "import { z } from 'zod/mini';",
                 'const entryPath = process.argv[2];',
                 `const source = { kind: "file_backed", entryPath, committedAuthorization: { pluginId: "acme.portable-payload", immutableGenerationId: entryPath }, portableHostModules: ${JSON.stringify(compiled.externalSpecifiers)} };`,
                 'const first = await loadPluginModule({ source }); const second = await loadPluginModule({ source });',
                 'const late = first.readLate();',
                 'if (late !== first.readLate()) throw new Error("Late Protocol require did not reuse the host namespace");',
-                'if (first.readSchema() !== PluginUiArtifactsManifestV2Schema) throw new Error("Protocol schema did not reuse host identity");',
+                'if (first.readSchema() !== PluginComposerReferenceProviderPresentationV1Schema) throw new Error("Protocol schema did not reuse host identity");',
+                'if (first.readRootSchema() !== ConnectedServiceAuthGroupPolicyV2Schema) throw new Error("Protocol root schema did not reuse host identity");',
                 'const value = first.read();',
                 'if (value.schema !== ProtocolComposerRefV1Schema || value.machine !== MachineProvisionerCheckResultV1Schema || value.string !== z.string || first !== second) throw new Error("Shared host identity failed");',
                 'console.log("portable-host-shared:PASS");',
