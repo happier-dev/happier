@@ -17,8 +17,6 @@ import { ACTION_OPERATION_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/acti
 import { actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
 import { SESSION_WORKSPACE_RETURN_PREPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionWorkspaceReturnActionIdsV1';
 import { ActionOperationAddressV1Schema } from '@happier-dev/protocol/actions/operations/addressV1';
-import { executeActionOperationActionV1 } from '@happier-dev/protocol/actions/executor/actionOperationActions';
-import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/normalizeActionExecutorThrownError';
 import { isFleetVitalsSummaryChildRootV1, isReviewedMachineSetupChildRootV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/reviewedChildFamilyV1';
 import { isSessionAgentReadinessRootActionIdV1, MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { isPluginError } from '@happier-dev/plugin-sdk';
@@ -1061,45 +1059,16 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
       : projection.value;
   }
 
-  if (apiTokenPrincipal && admittedAuthorization && actionId.data === ACTION_OPERATION_CANCEL_ACTION_ID_V1) {
-    const root = admittedAuthorization;
-    const address = ActionOperationAddressV1Schema.safeParse(decodedInput);
-    const respond = (execution: ActionExecuteResult) => prepare({ v: 1, actionId: actionId.data,
-      requestId: root.binding.requestId, execution });
-    if (!address.success) return respond(actionInputValidationFailure(address.error));
-    if (target.kind !== 'machine' || address.data.machineId !== target.machineId
-      || !await isServerProfileHomeIdentity(address.data.serverId, root.binding.serverIdentityId)) {
-      return respond({ ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' });
-    }
-    const invokeLocal = input.invokeResource;
-    if (!invokeLocal) return respond({ ok: false, errorCode: 'operation_transport_unavailable', error: 'operation_transport_unavailable' });
-    // Home admitted the credential and this exact envelope above. The finite
-    // operation owner spends that requester scope and decides whether it can stop.
-    if (input.signal?.aborted) return respond({ ok: false, errorCode: 'cancelled', error: 'cancelled' });
-    if (input.isInstallationCurrent?.() === false) {
-      return respond({ ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' });
-    }
-    const isCurrent = async () => !input.signal?.aborted && input.isInstallationCurrent?.() !== false;
-    const authorization = retainVerifiedExternalActionRequester({ authorization: root, isCurrent,
-      openedOperationCancelAddress: address.data });
-    try {
-      const stopped = await executeActionOperationActionV1({ actionId: ACTION_OPERATION_CANCEL_ACTION_ID_V1,
-        input: address.data, signal: input.signal,
-        transport: ({ method, payload, signal }) => {
-          effectMayHaveStarted = true;
-          return invokeLocal(method, payload, {
-            signal: signal ?? new AbortController().signal,
-            callerInputAuthorization: authorization,
-            callerAuthority: apiTokenPrincipal.authority,
-            machineAdmission: input.machineAdmission,
-            verifyMachineAdmissionCurrent: isCurrent,
-          });
-        },
-      });
-      return respond(completeActionResult(stopped));
-    } catch (error) {
-      return respond(input.signal?.aborted ? { ok: false, errorCode: 'cancelled', error: 'cancelled' }
-        : { ok: false, ...normalizeActionExecutorThrownError(error, 'requester_operation_cancel') });
+  const tokenStopAddress = apiTokenPrincipal && admittedAuthorization && actionId.data === ACTION_OPERATION_CANCEL_ACTION_ID_V1
+    ? ActionOperationAddressV1Schema.safeParse(decodedInput) : undefined;
+  if (tokenStopAddress && admittedAuthorization) {
+    const requestId = admittedAuthorization.binding.requestId;
+    if (!tokenStopAddress.success) return prepare({ v: 1, actionId: actionId.data, requestId,
+      execution: actionInputValidationFailure(tokenStopAddress.error) });
+    if (target.kind !== 'machine' || tokenStopAddress.data.machineId !== target.machineId
+      || !await isServerProfileHomeIdentity(tokenStopAddress.data.serverId, admittedAuthorization.binding.serverIdentityId)) {
+      return prepare({ v: 1, actionId: actionId.data, requestId,
+        execution: { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' } });
     }
   }
 
@@ -1243,6 +1212,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   }
   if (admittedAuthorization && originalRootCurrentness) admittedAuthorization = retainVerifiedExternalActionRequester({
     authorization: admittedAuthorization, isCurrent: originalRootCurrentness,
+    ...(tokenStopAddress?.success ? { openedOperationCancelAddress: tokenStopAddress.data } : {}),
     ...('credentialId' in admittedAuthorization.binding
       && admittedAuthorization.binding.actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1
       && admittedAuthorization.binding.deploymentChildRoot

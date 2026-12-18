@@ -202,6 +202,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
     requireMoveChild?: true; approvalDecisionActorAccountId?: string; machineCustodianAccountId?: string; machineRole?: 'manage' | 'use';
     deploymentRuntimeMachine?: true; waiveDeploymentChild?: true; additionalActionIds?: readonly ActionId[];
     acceptedProjectSetup?: true;
+    stopPolicy?: 'off' | 'ask' | 'before' | 'default';
     /** Allowed on every surface, as the Actions settings page writes it. */
     allowedActionIds?: readonly ActionId[];
     workspaceReturn?: Readonly<{
@@ -407,6 +408,8 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
   const accountSettings = { actionsSettingsV1: { v: 1, actions: { ...(approval === 'ask'
     ? { [actionId]: { approvalRequiredSurfaces: cliPolicy?.askWithUiWaiver ? ['cli'] : ['ui', 'rpc', 'cli'] } }
     : approval === 'denied' ? { [actionId]: { enabled: false } } : {}),
+    ...(cliPolicy?.stopPolicy === 'off' ? { [actionId]: { disabledSurfaces: ['api', 'mcp'] } }
+      : cliPolicy?.stopPolicy === 'ask' ? { [actionId]: { approvalRequiredSurfaces: ['api', 'mcp'] } } : {}),
     ...(cliPolicy?.requireMoveChild ? { 'localServices.launcher.start': { approvalRequiredSurfaces: ['ui', 'rpc', 'cli'] } } : {}),
     ...(setup && actionId === 'projects.service.relocate'
       ? { 'projects.prepare': { approvalRequiredSurfaces: ['ui', 'rpc', 'cli'] } } : {}) },
@@ -515,7 +518,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
     const path = new URL(String(url)).pathname;
     networkPaths.push('FETCH ' + path);
     if (path !== '/v1/features' && path !== '/v1/features/authenticated') throw new Error('Unexpected Home fetch ' + path);
-    return Response.json({ features: workflowAction ? { workflows: { enabled: true }, automations: { enabled: true } }
+    return Response.json({ features: workflowAction || cliPolicy?.stopPolicy === 'before' ? { workflows: { enabled: true }, automations: { enabled: true } }
       : deploymentAction ? { deployments: { enabled: true } }
       : serviceAction ? { localServices: { enabled: true,
       inventory: { enabled: true }, launcher: { enabled: true }, actions: { enabled: true }, managed: { enabled: true }, preview: { enabled: true } },
@@ -737,8 +740,10 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
       ? homeRequest(request.method === 'GET' ? 'GET' : 'POST', path, request.data, request.headers) : null;
     if (admitted) return await admitted;
     // Home answer: this Account has no Action automations.
-    if (path === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) return { status: 200,
-      data: ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }) };
+    if (path === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) {
+      if (cliPolicy?.stopPolicy === 'before') return { status: 503, data: {} };
+      return { status: 200, data: ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }) };
+    }
     if (path === '/v1/machines/managed/actions/list') {
       expect(ManagedListInputV1Schema.parse(request.data).homeId).toBe(homeId);
       // This Home fixture enrolls personal Machines, not managed provisions.
@@ -1442,6 +1447,10 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
     connectedServicesRestartRequestedSessions: new Set(), resolveCurrentMachineExecutionOriginContext: origin,
     beforeShutdown: async () => {}, onHappySessionWebhook: async () => { throw new Error('Open must never start an Agent'); },
     requestShutdown() {}, processEnv: {} });
+  if (cliPolicy?.stopPolicy) {
+    await bootstrapAccountSettingsContext({ credentials, mode: 'blocking', refresh: 'force',
+      honorAccountSettingsModeEnv: false, expectedAccountEncryptionMode: 'plain' });
+  }
   const runtime = await startRuntime(client, target.machineId, resolveOrigin);
   controlRuntimes.push(runtime);
   if (connectedAccountPurposeBindingRuntime) client.registerConnectedAccountPurposeBindingRuntime({
@@ -1511,7 +1520,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
     if (parsed.success) ownOperations.add(parsed.data.operation.operationId);
   };
   const deliverExternalAction = (request: Pick<Parameters<typeof executeExternalAction>[0],
-    'actionId' | 'principal' | 'executionAuthorization' | 'surface' | 'signal' | 'transportRequestId'> & Readonly<{ envelope: ExternalActionRequestEnvelope }>) => {
+    'actionId' | 'principal' | 'executionAuthorization' | 'surface' | 'signal' | 'transportRequestId' | 'machineAdmission'> & Readonly<{ envelope: ExternalActionRequestEnvelope }>) => {
     const source = worker && ref.machineId !== target.machineId && request.envelope.target?.kind === 'machine'
       && request.envelope.target.machineId === ref.machineId;
     return rpcInstallation.run(source ? sourceInstallation : installation, () => executeExternalAction({

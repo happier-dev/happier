@@ -1838,9 +1838,12 @@ describe('Machine filesystem approval continuity from UI and paired terminal', (
       await expect.poll(() => h.readOperation(operationId!)).toMatchObject({ kind: 'found', operation: { state: 'cancelled' } });
     } finally { release(); if (operationId) await h.cancelOperation(operationId); await h.close(); }
   });
-  it('lets an external credential stop only its own active operation without another approval', async () => {
+  it.each([
+    ['api', 'off'], ['mcp', 'off'], ['api', 'ask'], ['mcp', 'ask'], ['api', 'before'], ['api', 'default'],
+  ] as const)('uses external Stop policy on %s (%s) before cancelling an owned operation', async (surface, stopPolicy) => {
     const actionId = ACTION_OPERATION_CANCEL_ACTION_ID_V1;
-    const h = await createHarness(actionId, 'ask');
+    const h = await createHarness(actionId, 'default', false, 'srv_n2', undefined, false, false,
+      { authentication: 'account', stopPolicy });
     const operations: { release: () => void; settle: Promise<unknown> }[] = [];
     async function start(accountId: string) {
       let release!: () => void;
@@ -1872,22 +1875,33 @@ describe('Machine filesystem approval continuity from UI and paired terminal', (
       const requestId = randomUUID();
       const envelope = ExternalActionRequestEnvelopeSchema.parse({ v: 1, target, requestId,
         input: { serverId: h.ref.serverId, machineId: h.ref.machineId, operationId } });
-      const principal = { accountId: 'requester-account', principalId: 'script', credentialId: 'script-token',
+      const principal = { accountId: 'account', principalId: 'script', credentialId: 'script-token',
         authority: 'account_automation' as const, grant: API_TOKEN_FULL_GRANT_V1 };
       const { authority: _authority, ...credential } = principal;
       const executionAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-issued-stop',
         binding: { ...credential, custodianAccountId: 'account', installationId: h.installation.installationId,
           serverIdentityId: h.ref.serverId, machineId: h.ref.machineId, accountEncryptionMode: 'plain',
           target, requestId, actionId, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } });
-      return await h.deliverExternalAction({ actionId, envelope, executionAuthorization, principal });
+      return await h.deliverExternalAction({ actionId, envelope, executionAuthorization, principal, surface,
+        machineAdmission: { actorAccountId: 'account', custodianAccountId: 'account', machineId: target.machineId,
+          installationId: h.installation.installationId, role: 'use', encryptionMode: 'plain' } });
     };
     try {
-      const own = await start('requester-account');
-      const other = await start('account');
-      // Observe the active custodian operation before measuring Stop traffic. This also
-      // settles the Machine's initial Account read used by snapshot publication.
-      expect(await h.readOperation(other.id)).toMatchObject({ kind: 'found', operation: { state: 'running' } });
+      const own = await start('account');
+      const other = await start('another-account');
+      // Drain the Machine's initial Account read used by snapshot publication.
+      expect(await h.readOperation(own.id)).toMatchObject({ kind: 'found', operation: { state: 'running' } });
       const firstStopRead = h.networkPaths.length;
+      if (stopPolicy !== 'default') {
+        const outcome = await stop(own.id);
+        const expected = stopPolicy === 'off' ? { ok: false, errorCode: 'action_disabled' }
+          : stopPolicy === 'ask' ? { ok: true, result: { kind: 'approval_request_created' } }
+            : { ok: false, errorCode: 'target_unavailable', effectAttempted: false,
+              failureCause: { phase: 'action.automations.admission' } };
+        expect(outcome).toMatchObject({ kind: 'response', response: { execution: expected } });
+        expect(own.stopped()).toBe(false);
+        return;
+      }
       expect(await stop(own.id)).toMatchObject({ kind: 'response', response: {
         execution: { ok: true, result: { kind: 'requested' } } } });
       await own.settle;
@@ -1896,8 +1910,6 @@ describe('Machine filesystem approval continuity from UI and paired terminal', (
         execution: { ok: true, result: { kind: 'not_found' } } } });
       expect(other.stopped()).toBe(false);
       const stopRequests = h.networkPaths.slice(firstStopRead);
-      expect(stopRequests).not.toContain('GET /v2/account/settings');
-      expect(stopRequests).not.toContain('GET /v1/account/encryption/currentness');
       expect(stopRequests).not.toContain('POST /v1/artifacts');
     } finally {
       for (const operation of operations) operation.release();

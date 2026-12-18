@@ -190,7 +190,11 @@ const inputFields = {
 function createActionOperationActionSpecs() {
   return ACTION_OPERATION_ACTION_IDS_V1.map((id): PreNormalizedActionSpec => ({
   invocationServerIdForInput: actionInputServerId(ActionOperationActionInputSchemasV1[id], input => input.serverId),
-  id, approval: { result: 'required' }, approvalPolicy: { uiConfirmation: id === ACTION_OPERATION_CANCEL_ACTION_ID_V1 ? 'policy' : 'direct' }, title: titles[id], description: summaries[id],
+  id, approval: { result: 'required' },
+  approvalPolicy: id === ACTION_OPERATION_CANCEL_ACTION_ID_V1
+    ? { uiConfirmation: 'policy', directSurfaces: ['api', 'mcp'] }
+    : { uiConfirmation: 'direct' },
+  title: titles[id], description: summaries[id],
   safety: id === ACTION_OPERATION_CANCEL_ACTION_ID_V1 || id === ACTION_OPERATION_TASK_RESPOND_ACTION_ID_V1 ? 'danger' : 'safe',
   returnsContent: id === PROJECT_EXECUTION_OUTPUT_COPY_ACTION_ID_V1 ? 'clipboard' : 'none',
   sideEffectClass: id === ACTION_OPERATION_CANCEL_ACTION_ID_V1 || id === ACTION_OPERATION_TASK_RESPOND_ACTION_ID_V1 ? 'write' : 'read',

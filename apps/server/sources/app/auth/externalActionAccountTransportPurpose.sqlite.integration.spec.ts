@@ -13,6 +13,7 @@ import { createUsageSessionWorkFactsV1 } from '@happier-dev/protocol/usage/usage
 import { registerSessionSystemRecordRoutes } from '@/app/api/routes/session/registerSessionSystemRecordRoutes';
 import { currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testkit/accountStoredContentCompatibility';
 import { initializeSessionSystemRecordsProtocolV1Activation, resetSessionSystemRecordsProtocolV1ActivationForTests } from '@/app/session/systemRecords/sessionSystemRecordProtocolContract';
+import { ACTION_OPERATION_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH, PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
@@ -1412,6 +1413,18 @@ describe('signed Account Action transport purpose', () => {
           signedXWingRecipient: { binding: { homeId: scoped.homeId, accountId: scoped.account.id } },
         });
         expect((await readApprovalRecipient(unknown)).statusCode).toBe(401);
+        const stop = await requester.mint(ACTION_OPERATION_CANCEL_ACTION_ID_V1, {
+          serverId: requester.homeId, machineId: requester.machine.id, operationId: crypto.randomUUID(),
+        });
+        const readStopRecipient = (url: string) => app.inject({ method: 'GET', url,
+          headers: requester.signedHeaders(stop, 'GET', url, undefined) });
+        const stopRecipient = await readStopRecipient(ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1);
+        expect(stopRecipient.statusCode, stopRecipient.body).toBe(200);
+        expect(stopRecipient.json()).toMatchObject({
+          signedXWingRecipient: { binding: { homeId: requester.homeId, accountId: requester.account.id } },
+        });
+        expect((await app.inject({ method: 'GET', url: ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1,
+          headers: scoped.signedHeaders(stop, 'GET', ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1, undefined) })).statusCode).toBe(401);
       } finally { await app.close(); }
     });
 

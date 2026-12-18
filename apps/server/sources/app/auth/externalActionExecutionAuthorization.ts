@@ -48,7 +48,7 @@ import { MACHINE_ISOLATION_SET_ACTION_ID_V1 } from '@happier-dev/protocol/action
 import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_RUN_GET_ACTION_ID_V1, WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1, isAccountApiTokenLabelActionIdV1, isReviewInitialRunActionIdV1, isReviewRecordWriteActionIdV1, isReviewScmPreparationEffectV1, isWorkflowProjectTrustReadActionIdV1, isWorkflowRunActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { APPROVAL_ARTIFACT_KINDS_V1, isApprovalArtifactSubjectIndexedKindV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import { isManagedCreationContinuationRootV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
-import { ACCOUNT_ENCRYPTION_SEAL_RECIPIENT_V1 } from '@happier-dev/protocol/account/encryptionMode';
+import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1, ACCOUNT_ENCRYPTION_SEAL_RECIPIENT_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { isAccountEncryptionCurrentnessHttpRead } from './accountEncryptionCurrentnessHttpRead';
 import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH, PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH, PrivateLabelRecipientCensusRequestV1Schema }
     from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
@@ -5948,7 +5948,10 @@ export async function verifyExternalActionDomainExecutionRequest(
     } else if (isExternalActionApprovalArtifactPurpose({ binding: verified.binding, effectActionId: verified.effectActionId,
         method: proof.method, path: proof.path, body: proof.body })
         || (isAccountEncryptionCurrentnessHttpRead(proof) && !proof.reviewedChild
-            && !('authentication' in verified.binding) && isApiTokenGrantRestrictedV1(verified.binding.grant)
+            && !('authentication' in verified.binding)
+            && (isApiTokenGrantRestrictedV1(verified.binding.grant)
+                || verified.binding.actionId === ACTION_OPERATION_CANCEL_ACTION_ID_V1
+                    && proof.path === ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1)
             && verified.binding.accountEncryptionMode === 'e2ee' && verified.effectActionId === verified.binding.actionId
             && isRequesterOwnMachineRequest(verified))) {
         // The Action's deterministic Ask is its own output. Its E2EE writer

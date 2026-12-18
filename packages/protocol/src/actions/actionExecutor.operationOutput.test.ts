@@ -4,7 +4,7 @@ import { completeActionResult, createActionExecutor, settleActionOutput, type Ac
 import type { ActionOperationCredentialUseV1 } from './actionExecutionResult.js';
 import { getActionSpec } from './actionSpecs.js';
 import { ActionIdSchema } from './actionIds.js';
-import { resolveActionApprovalRouting } from './actionApprovalPolicy.js';
+import { isAgentInitiatedApprovalRequiredByDefault, resolveActionApprovalRouting } from './actionApprovalPolicy.js';
 import { normalizeActionsSettingsV1, setActionApprovalOverride } from './actionSettings.js';
 import { executeActionOperationActionV1 } from './executor/actionOperationActions.js';
 import { ACTION_OPERATION_ACTION_IDS_V1, ACTION_OPERATION_CANCEL_ACTION_ID_V1 } from './operations/actionIdsV1.js';
@@ -86,7 +86,7 @@ describe('operation and retained output Actions', () => {
       expect(approvalsCreate).not.toHaveBeenCalled();
     },
   );
-  it('admits operation observation directly while retaining product cancellation confirmation and automation approval', () => {
+  it('admits operation observation directly while retaining product confirmation and surface-specific cancellation approval', () => {
     for (const actionId of ACTION_OPERATION_ACTION_IDS_V1) {
       const spec = getActionSpec(actionId);
       const context = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
@@ -94,9 +94,16 @@ describe('operation and retained output Actions', () => {
       const decision = resolveActionApprovalRouting({ actionId, spec, context });
       expect(decision.required, actionId).toBe(false);
       expect(decision.uiConfirmationRequired === true, actionId).toBe(actionId === ACTION_OPERATION_CANCEL_ACTION_ID_V1);
-      for (const surface of ['agent', 'mcp'] as const) {
+      for (const surface of ['agent', 'api', 'cli', 'mcp', 'voice'] as const) {
+        const externalStop = actionId === ACTION_OPERATION_CANCEL_ACTION_ID_V1 && (surface === 'api' || surface === 'mcp');
         expect(resolveActionApprovalRouting({ actionId, spec,
-          context: { surface, authority: 'account_automation' } }).required, `${surface}:${actionId}`).toBe(consequence);
+          context: { surface, authority: 'account_automation' } }).required, `${surface}:${actionId}`).toBe(consequence && !externalStop);
+      }
+      if (actionId === ACTION_OPERATION_CANCEL_ACTION_ID_V1) {
+        expect(isAgentInitiatedApprovalRequiredByDefault(actionId)).toBe(true);
+        expect(resolveActionApprovalRouting({ actionId, spec, context: { authority: 'account_automation' } }).required).toBe(true);
+        expect(resolveActionApprovalRouting({ actionId, spec, context: { ...context, surface: 'cli',
+          presentUserConfirmation: { actionId } } }).required).toBe(false);
       }
       for (const approvalRequired of [false, true]) {
         const settings = setActionApprovalOverride({ settings: normalizeActionsSettingsV1(null),

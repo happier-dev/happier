@@ -278,7 +278,10 @@ export function createCliMachineActionTransport(
       && retainedRequester.authorization.binding.machineId === input.machineId
       // These routes always invoke the receiving identity authorizer. Other
       // methods keep their incumbent transport and admission requirements.
-      && resolveMachineRpcRoutePolicy(input.method).requesterExecutionIsolationRequired === true);
+      && (resolveMachineRpcRoutePolicy(input.method).requesterExecutionIsolationRequired === true
+        || retainedRequester.openedOperationCancelAddress !== undefined
+          && input.effectActionId === ACTION_OPERATION_CANCEL_ACTION_ID_V1
+          && input.method === ACTION_OPERATION_RPC_METHODS_V1.cancel));
     // A remote operation can attach output on the local Machine. Retain
     // requester Account admission for the attachment's read as well.
     const requesterOutputRead = !externalRequest && input.context?.actionCaller?.kind === 'session'

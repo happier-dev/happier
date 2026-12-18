@@ -21,6 +21,8 @@ export const ActionApprovalPolicySchema = lazyZodSchema(() => z.strictObject({
   /** Classifies the consequence when only some inputs trigger Agent Ask. True is an unclassified Ask. */
   agentDefaultForInput: z.optional(z.custom<(input: unknown) => boolean | 'egress' | 'authority'>((value) => typeof value === 'function')),
   requiredSurfaces: z.optional(z.readonly(z.array(z.keyof(ActionSurfaceSchema)))),
+  /** The danger default does not require approval on these surfaces. Other approval requirements still apply. */
+  directSurfaces: z.optional(z.readonly(z.array(z.keyof(ActionSurfaceSchema)))),
   /** Only host-stamped Run cleanup retains consent; public Session callers keep the danger default. */
   scopeAdmissionOwnsConfirmation: z.optional(z.literal(true)),
   pluginCaptureWaiver: z.optional(z.literal(true)),

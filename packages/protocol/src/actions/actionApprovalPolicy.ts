@@ -281,6 +281,7 @@ function requiresDefaultApprovalFloor(
   }
   if (safety === 'danger') {
     if (surface.kind === 'ambiguous') return true;
+    if (policy?.directSurfaces?.includes(surface.surface)) return false;
     // General RPC remains an internal transport surface. These new semantic
     // filesystem methods are directly reachable effect entry points, however,
     // and use the same configurable Ask-first owner as their other surfaces.
