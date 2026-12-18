@@ -4,8 +4,7 @@ import {
     readTeamResourceRecipientAccountsInTx,
     resolveSavedSecretAudienceAccountIdsInTx,
 } from "./savedSecretRecipientEnvelopeCensus";
-import { providerConnectionsHaveCrossAccountSecretReferences } from "@/app/account/providers/connectionRows";
-import { formatSharedSavedSecretRefV1 } from "@happier-dev/protocol/account/settings/savedSecretReferenceV1";
+import { providerConnectionsHaveCrossAccountSecretResources } from "@/app/account/providers/connectionRows";
 import { buildAccountConnectedServicesProjection } from "@/app/api/routes/account/connectedServicesProjection";
 import { migrateNewSessionDraftsForAccountModeInTx } from "@/app/account/sessionDrafts/sessionDraftService";
 import { sessionDraftPhysicalKey } from "@/app/account/sessionDrafts/sessionDraftPhysicalKey";
@@ -147,7 +146,7 @@ describe("W53-F Server cost contracts (Saved Secrets, ConnectionRows, SessionDra
         expect(peakInFlight).toBeGreaterThanOrEqual(2);
     });
 
-    it("providerConnectionsHaveCrossAccountSecretReferences chunks & deduplicates >1000 shared secret references (P2029-safe)", async () => {
+    it("chunks and deduplicates over 1000 prospective foreign Saved Secret resource IDs", async () => {
         const chunkSizes: number[] = [];
         mockSavedSecretFindFirst.mockImplementation(async (args: any) => {
             const inIds: string[] = args?.where?.id?.in ?? [];
@@ -156,11 +155,11 @@ describe("W53-F Server cost contracts (Saved Secrets, ConnectionRows, SessionDra
         });
 
         try {
-            const refs = [
-                ...Array.from({ length: 1_200 }, (_, i) => formatSharedSavedSecretRefV1(`res-${i}`)),
-                ...Array.from({ length: 200 }, (_, i) => formatSharedSavedSecretRefV1(`res-${i}`)), // duplicates
+            const resourceIds = [
+                ...Array.from({ length: 1_200 }, (_, i) => `res-${i}`),
+                ...Array.from({ length: 200 }, (_, i) => `res-${i}`),
             ];
-            const hasCross = await providerConnectionsHaveCrossAccountSecretReferences("acct-self", refs);
+            const hasCross = await providerConnectionsHaveCrossAccountSecretResources("acct-self", resourceIds);
             expect(hasCross).toBe(true);
             expect(Math.max(...chunkSizes)).toBeLessThanOrEqual(950);
             const totalQueried = chunkSizes.reduce((a, b) => a + b, 0);

@@ -1056,6 +1056,14 @@ The canonical schema is `packages/protocol/src/providers/contributions/v1.ts`. F
 
 Credential bindings, enablement, machine grants, visibility choices, and manual models belong alongside connections, not inside the immutable contribution. Raw credentials remain SavedSecret resources. The canonical schemas live under `packages/protocol/src/providers/connections/**` and `packages/protocol/src/providers/settings/**`.
 
+In 0.3 development, a Plain Account's Provider catalog update declares all
+Saved Secret references and supplies a revision proof for each newly added or
+changed binding. Home compares the connection, scope, Machine and slot
+against the exact predecessor held by the catalog write's revision check. The
+same reference in a new slot still needs a proof. Initial writes, composite
+Saved Secret changes and E2EE Provider writes supply all proofs. Use matching
+0.3 App and Home builds for Plain updates that omit retained proofs.
+
 In 0.3 development, Account connection descriptions distinguish a pending Machine
 declaration read (`sourceStatus: 'loading'`) from a settled missing source
 (`unavailable`). The Machine declaration reader supplies that lifecycle fact;

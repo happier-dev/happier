@@ -8,6 +8,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 import { getAgentStaticModels } from '@happier-dev/agents';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import {
     DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
     PROVIDER_CONNECTIONS_ROWS_ROUTE_V1,
@@ -26,6 +27,7 @@ import { installSettingsViewCommonModuleMocks } from '@/components/settings/sett
 import { buildCustomProviderTemplate, createCustomProviderDraft } from '@/providers/authoring/state';
 import type { WorkspaceNavigationContextValue } from '@/components/appShell/workspace/WorkspaceNavigationContext';
 import { clearActiveUnsavedChangesGuard, setActiveUnsavedChangesGuard } from '@/utils/navigation/runGuardedNavigation';
+import { installSavedSecretCatalogHttpBoundary } from '@/dev/testkit/harness/savedSecretEditorHttpHarness';
 
 installSettingsViewCommonModuleMocks({ storage: 'real',
     reactNative: async () => {
@@ -401,6 +403,54 @@ describe('Account Provider UI actions without a machine', () => {
             authorization: { authorized: false }, rows: [{ ref: { modelId: 'manual-model' }, loadState: 'unknown' }],
         }]);
         expect(machineRpcWithServerScope).not.toHaveBeenCalled();
+    });
+
+    it('edits Plain Provider models without rereading a retained Saved Secret binding', async () => {
+        const resourceId = 'retained-provider-token';
+        const ref = formatSharedSavedSecretRefV1(resourceId);
+        const catalog = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+            connections: [{ v: 1, id: accountConnectionId,
+                source: { kind: 'contribution', contributionKey: 'happier.provider.deepseek/deepseek' },
+                role: 'named', displayName: 'Saved source', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 }],
+            secretBindingsByConnectionId: { [accountConnectionId]: { account: { apiKey: ref } } },
+        });
+        const { serverId, accountId } = await account.restore({ catalog, machines: [] });
+        installSavedSecretCatalogHttpBoundary({ home: account.home, serverId, resources: [{
+            resourceId, encryptionMode: 'plain', recipientEnvelope: null,
+            storedContent: { t: 'plain', v: { v: 1, name: 'Saved token', kind: 'token', value: 'synthetic' } },
+            entry: { source: 'shared_resource', ref, relationship: 'owner', ownerAccountId: accountId, name: 'Saved token',
+                kind: 'token', revision: 1, materialStatus: 'ready',
+                capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
+        }] });
+        const posted: Array<ReturnType<typeof ProviderConnectionsRowMutationV1Schema.parse>> = [];
+        account.home.answer(serverId, `POST ${PROVIDER_CONNECTIONS_ROWS_ROUTE_V1}`, {
+            select: input => {
+                posted.push(ProviderConnectionsRowMutationV1Schema.parse(input));
+                return { body: { status: 'updated', revision: 2, cursor: 2 } };
+            },
+        });
+        const { refreshProviderCatalog } = await import('@/sync/engine/settings/providerCatalogEngine');
+        const { useProviderActionClient } = await import('@/providers/actions/useProviderActionClient');
+        await refreshProviderCatalog({ serverId, accountId });
+        const hook = await renderHook(() => useProviderActionClient(serverId));
+        try {
+            await waitForHomeGovernance(() => expect(hook.getCurrent().ready).toBe(true));
+            const beforeEdit = account.home.requests.length;
+            await act(async () => {
+                const result = await hook.getCurrent().mutateProviderModelSettings({ serverId, request: {
+                    action: 'manualAdd', connectionId: accountConnectionId, expectedConnectionRevision: 1,
+                    models: [{ id: 'one-manual-model' }],
+                } });
+                expect(result.status).toBe('success');
+            });
+            const secretReads = account.home.requests.slice(beforeEdit).filter(request => request.serverId === serverId
+                && request.method === 'GET' && request.path === '/v1/account/saved-secrets/resources');
+            expect(secretReads).toHaveLength(0);
+            expect(posted).toMatchObject([{ referencedSavedSecretIds: [ref], savedSecretRevisions: [], content: { t: 'plain', v: {
+                secretBindingsByConnectionId: catalog.secretBindingsByConnectionId,
+                manualModelsByConnectionId: { [accountConnectionId]: [{ id: 'one-manual-model' }] },
+            } } }]);
+        } finally { await hook.unmount(); }
     });
 
     it('creates, edits, adds manual models, reloads and deletes through the Account catalog', async () => {

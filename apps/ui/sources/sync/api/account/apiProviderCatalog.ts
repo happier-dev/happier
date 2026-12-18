@@ -4,6 +4,7 @@ import { loadProviderConnectionsCatalogV1, listProviderConnectionsCatalogSavedSe
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, ProviderConnectionsRowReadResponseV1Schema,
     ProviderConnectionsRowMutationV1Schema, ProviderConnectionsRowMutationResponseV1Schema, sealProviderConnectionsContentV1,
+    listNewProviderConnectionsSavedSecretRefsV1,
     type ProviderConnectionsCatalogV1, type ProviderConnectionsCatalogSnapshotV1, type ProviderConnectionsRowMutationV1,
     type ProviderConnectionsCatalogRowReadResultV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import type { AccountScopedContentCryptoMaterial, AdmittedAccountWritePolicy, ReadAccountScopedPredecessorHistory } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -235,10 +236,17 @@ export function prepareProviderCatalogMutationInContext(context: LazyActionAccou
     signal?: AbortSignal): Promise<ProviderConnectionsRowMutationV1> {
     return prepareProviderCatalogWrite(context, input, signal).then(prepared => prepared.mutation);
 }
-function prepareProviderCatalogWrite(context: LazyActionAccountContext, input: ProviderCatalogWriteInput, signal?: AbortSignal) {
+function prepareProviderCatalogWrite(context: LazyActionAccountContext, input: ProviderCatalogWriteInput, signal?: AbortSignal,
+    retainPlainBindings = false) {
     return admit(context, 'fresh-authority', async (mode, material, writePolicy) => {
-        const references = listProviderConnectionsCatalogSavedSecretRefsV1(input.catalog).map(reference => reference.secretId);
-        const captures = await captureSavedSecretReferenceRevisionsInContext(context, { references, signal,
+        const bindings = listProviderConnectionsCatalogSavedSecretRefsV1(input.catalog);
+        const references = [...new Set(bindings.map(reference => reference.secretId))];
+        const retained = retainPlainBindings && mode === 'plain' && typeof input.expectedRevision === 'number'
+            ? getProviderCatalogSnapshot(context.accountLifetime.scope) : null;
+        const previous = retained?.cryptoAdmission === null && retained.catalog.status === 'ready'
+            && retained.catalog.revision === input.expectedRevision ? retained.catalog.catalog : null;
+        const referencesToCapture = previous ? listNewProviderConnectionsSavedSecretRefsV1(previous, bindings) : references;
+        const captures = await captureSavedSecretReferenceRevisionsInContext(context, { references: referencesToCapture, signal,
             savedSecretRevisions: input.savedSecretRevisions, pendingResourceIds: input.pendingResourceIds }).catch(error => {
                 // The shared Saved Secret capture refuses before the Provider
                 // row write. Preserve that domain failure through Action dispatch.
@@ -254,14 +262,15 @@ function prepareProviderCatalogWrite(context: LazyActionAccountContext, input: P
             });
         context.assertCurrent();
         const mutation = ProviderConnectionsRowMutationV1Schema.parse({ expectedRevision: input.expectedRevision,
-            content: sealProviderConnectionsContentV1({ mode, material, writePolicy, catalog: input.catalog, randomBytes: getRandomBytes }), ...captures,
+            content: sealProviderConnectionsContentV1({ mode, material, writePolicy, catalog: input.catalog, randomBytes: getRandomBytes }),
+            referencedSavedSecretIds: references, savedSecretRevisions: captures.savedSecretRevisions,
             ...(input.sourceSettingsVersion === undefined ? {} : { sourceSettingsVersion: input.sourceSettingsVersion }) });
         return { mutation, cryptoAdmission: providerCatalogCryptoAdmission(context, material) };
     });
 }
 export async function writeProviderCatalogInContext(context: LazyActionAccountContext, input: ProviderCatalogWriteInput,
     signal?: AbortSignal): Promise<ProviderCatalogMutationResponse> {
-    const { mutation, cryptoAdmission } = await prepareProviderCatalogWrite(context, input, signal);
+    const { mutation, cryptoAdmission } = await prepareProviderCatalogWrite(context, input, signal, true);
     context.assertCurrent();
     let response: Response;
     try {

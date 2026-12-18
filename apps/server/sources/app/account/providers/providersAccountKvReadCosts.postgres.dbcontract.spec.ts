@@ -1,5 +1,10 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { PROVIDER_CONNECTIONS_ROWS_ROUTE_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+import { randomUUID } from 'node:crypto';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import {
+    DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1,
+    ProviderConnectionsCatalogV1Schema, ProviderConnectionsRowMutationResponseV1Schema,
+} from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import {
     CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1,
@@ -20,6 +25,8 @@ import { mutateConnectedPresentationRowInTx, mutateConnectedAcknowledgementsRowI
 import { mutateNotificationChannelCatalog } from '../notifications/channelRows';
 import { mutateConfiguredAgentCatalogRow } from '../agents/configuredAgentRows';
 import { inTx } from '@/storage/inTx';
+import { initEncrypt } from '@/modules/encrypt';
+import { createSavedSecretResourceInTx } from '../savedSecrets/savedSecretResourceService';
 
 const statements: string[] = [];
 
@@ -50,6 +57,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('P
     afterAll(async () => {
         if (accountId) await db.account.delete({ where: { id: accountId } }).catch(() => {});
         await shutdownDbClient();
+        vi.unstubAllEnvs();
     });
 
     it('serves all six Providers-owned Account-KV singleton GET routes in one SQL statement each', async () => {
@@ -79,6 +87,54 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('P
                 expect(response.json(), url).toEqual({ status: 'absent' });
                 expect(statements.length, `${url} statements: ${statements.join(' | ')}`).toBe(1);
             }
+        });
+    });
+
+    it('does no Saved Secret admission work for a Plain model edit that keeps the admitted slot', async () => {
+        vi.stubEnv('HANDY_MASTER_SECRET', 'provider-catalog-cost-contract');
+        vi.stubEnv('HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY', 'optional');
+        await initEncrypt();
+        const resourceId = randomUUID();
+        expect(await inTx(tx => createSavedSecretResourceInTx(tx, {
+            accountId, resourceId, kind: 'token', displayName: 'Provider model fixture', encryptionMode: 'plain',
+            storedContent: { t: 'plain', v: { v: 1, name: 'Provider model fixture', kind: 'token', value: 'test-secret' } },
+        }))).toMatchObject({ ok: true });
+        const ref = formatSharedSavedSecretRefV1(resourceId);
+        const catalog = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+            connections: [{ v: 1, id: 'pc_one', source: { kind: 'contribution', contributionKey: 'plugin/provider' },
+                role: 'named', displayName: 'Provider', displayNameMode: 'custom', revision: 0, createdAt: 1, updatedAt: 1 }],
+            secretBindingsByConnectionId: { pc_one: { account: { apiKey: ref } } },
+        });
+        await withAuthenticatedTestApp(registerProviderConnectionsRoutes, async app => {
+            const write = async (version: number | 'absent', candidate: typeof catalog, prove: boolean) => {
+                const response = await app.inject({ method: 'POST', url: PROVIDER_CONNECTIONS_ROWS_ROUTE_V1,
+                    headers: { 'x-test-user-id': accountId }, payload: {
+                        expectedRevision: version, ...(version === 'absent' ? { sourceSettingsVersion: 0 } : {}),
+                        content: { t: 'plain', v: candidate }, referencedSavedSecretIds: [ref],
+                        savedSecretRevisions: prove ? [{ resourceId, expectedRevision: 1 }] : [],
+                    } });
+                expect(response.statusCode).toBe(200);
+                return ProviderConnectionsRowMutationResponseV1Schema.parse(response.json());
+            };
+            const initial = await write('absent', catalog, true);
+            expect(initial.status).toBe('updated');
+            if (initial.status !== 'updated') throw new Error('Expected the established reference to be admitted');
+            statements.length = 0;
+            const edited = { ...catalog, manualModelsByConnectionId: { pc_one: [{ id: 'model/a', addedAt: 3 }] } };
+            const updated = await write(initial.revision, edited, false);
+            expect(updated.status).toBe('updated');
+            const secretQueries = statements.filter(sql => /\bSavedSecret(?:Resource|AccountGrant|TeamGrant|GroupGrant)\b/.test(sql));
+            const exclusiveAccountReads = statements.filter(sql => /\bAccount\b[\s\S]*\bFOR\s+UPDATE\b/i.test(sql));
+            expect({ savedSecretQueries: secretQueries.length, exclusiveAccountReads: exclusiveAccountReads.length }).toEqual({
+                savedSecretQueries: 0, exclusiveAccountReads: 0,
+            });
+            if (updated.status !== 'updated') throw new Error('Expected the model edit to retain the binding');
+            expect(await write(initial.revision, edited, false)).toEqual({ status: 'conflict', revision: updated.revision });
+            const addedSlot = { ...edited, secretBindingsByConnectionId: {
+                pc_one: { account: { apiKey: ref, secondary: ref } },
+            } };
+            expect(await write(updated.revision, addedSlot, false)).toMatchObject({ status: 'invalid-reference' });
+            expect(await write(updated.revision, addedSlot, true)).toMatchObject({ status: 'updated' });
         });
     });
 

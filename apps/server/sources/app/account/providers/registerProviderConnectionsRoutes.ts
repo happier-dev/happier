@@ -6,9 +6,9 @@ import type { Fastify } from '@/app/api/types';
 import { asServerProtocolZod } from '@/app/api/utils/protocolComposableZodAdapter';
 import { resolveApiHotEndpointRateLimit } from '@/app/api/utils/apiRateLimitCatalog';
 import { readTeamOperationAuthenticationFromRequest } from '@/app/teams/actorContext';
-import { inReadSnapshot, inTx } from '@/storage/inTx';
+import { inReadSnapshot } from '@/storage/inTx';
 import { isTransactionStorageError } from '@/storage/transactionErrors';
-import { mutateProviderConnectionsRowInTx, providerConnectionsHaveCrossAccountSecretReferences, readProviderConnectionsRowInTx } from './connectionRows';
+import { readProviderConnectionsRowInTx, writeProviderConnectionsRow } from './connectionRows';
 import { readReservedAccountScopedKvRowMutationConflict } from '@/app/kv/reservedAccountScopedKvRow';
 import { AccountSettingsPublicationConflict } from '@/app/accountSettings/writeAccountSettingsInTx';
 
@@ -32,15 +32,8 @@ export function registerProviderConnectionsRoutes(app: Fastify): void {
       response: { 200: asServerProtocolZod(ProviderConnectionsRowMutationResponseV1Schema), 500: internal } },
   }, async (request, reply) => {
     try {
-      const crossAccountSecrets = await providerConnectionsHaveCrossAccountSecretReferences(request.userId, request.body.referencedSavedSecretIds);
-      return reply.send(await inTx(tx => mutateProviderConnectionsRowInTx(tx, {
+      return reply.send(await writeProviderConnectionsRow({
         accountId: request.userId, authentication: readTeamOperationAuthenticationFromRequest(request), ...request.body,
-      }, { ownSecretReferencesOnly: !crossAccountSecrets }), {
-        // Own Secret writers publish behind this same Account fence before commit.
-        // Foreign owners/grants require SSI; the fenced validator refuses ownership
-        // changes since preflight rather than admitting a new cross-Account predicate.
-        ...(crossAccountSecrets ? { isolationLevel: 'Serializable' as const } : {}),
-        transactionClass: 'provider-catalog-write',
       }));
     }
     catch (error) {

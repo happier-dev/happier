@@ -558,7 +558,7 @@ export async function mutateReservedAccountScopedKvRowInTx<TEnvelope, TCandidate
         /** The typed candidate was parsed by the owning boundary for this write. */
         admission?: Readonly<{
             fence: ReadyAccountEncryptionTransitionFence;
-            validateStoredEnvelope?: (envelope: TEnvelope | null) => boolean | Promise<boolean>;
+            validateStoredEnvelope?: (envelope: TEnvelope | null, revision: number | null) => boolean | Promise<boolean>;
         }>;
         markChanged: (params: Readonly<{ tx: Tx; revision: number }>) => Promise<AccountChangePublication>;
     }>,
@@ -610,7 +610,7 @@ async function mutateReservedRows<TEnvelope, TCandidate>(
     input: ReservedRowBatch<TEnvelope, TCandidate>,
     admission?: Readonly<{
         fence: ReadyAccountEncryptionTransitionFence;
-        validateStoredEnvelope?: (envelope: TEnvelope | null) => boolean | Promise<boolean>;
+        validateStoredEnvelope?: (envelope: TEnvelope | null, revision: number | null) => boolean | Promise<boolean>;
     }>,
 ): Promise<ReservedAccountScopedKvRowsMutationInTxResult> {
     input.fence?.assertOwner(tx, input.accountId);
@@ -669,7 +669,7 @@ async function mutateReservedRows<TEnvelope, TCandidate>(
                 if (stored !== null && !envelopeMatchesMode(stored, mode, domain)) {
                     throw new ReservedAccountScopedKvRowError("account-mode-mismatch");
                 }
-                if (admission?.validateStoredEnvelope && !(await admission.validateStoredEnvelope(stored))) {
+                if (admission?.validateStoredEnvelope && !(await admission.validateStoredEnvelope(stored, existing?.version ?? null))) {
                     throw new ReservedAccountScopedKvRowError("invalid-stored-content");
                 }
             },
