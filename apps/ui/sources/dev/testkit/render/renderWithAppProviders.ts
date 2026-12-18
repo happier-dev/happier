@@ -45,6 +45,18 @@ function applyWrapper(
     return React.createElement(wrapper, null, wrapped);
 }
 
+/** Let React schedule retained-panel retries normally. Call outside act and await a visible result. */
+export async function runWithReactScheduler<Result>(run: () => Promise<Result>): Promise<Result> {
+    const environment: typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean } = globalThis;
+    const previous = environment.IS_REACT_ACT_ENVIRONMENT;
+    environment.IS_REACT_ACT_ENVIRONMENT = false;
+    try {
+        return await run();
+    } finally {
+        environment.IS_REACT_ACT_ENVIRONMENT = previous;
+    }
+}
+
 export async function renderWithAppProviders(
     element: React.ReactElement,
     options: RenderWithAppProvidersOptions = {},

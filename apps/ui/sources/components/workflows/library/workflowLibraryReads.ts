@@ -1101,11 +1101,11 @@ export function useWorkflowRunWindow(windowId: WorkflowRunListWindowId, options:
     const scope = current ? lifetime?.scope ?? null : null;
     const scopeKey = scope === null ? null : serverAccountScopeKeySuffix(scope);
     const storeId = scope === null ? windowId : workflowRunListWindowStoreKey(windowId, scope);
-    const readStatus = useShallow(() => {
-        const status = enabled ? readRunWindowStatus(storeId) : INITIAL_RUN_STATUS;
+    const selectStatus = useShallow((status: RunReadStatus) => {
         // A consumer that presents the phase alone need not redraw when a retry refreshes diagnostics.
         return options.includeFailureDetails === false && status.failure !== null ? { ...status, failure: null } : status;
     });
+    const readStatus = () => selectStatus(enabled ? readRunWindowStatus(storeId) : INITIAL_RUN_STATUS);
     const status = React.useSyncExternalStore(
         enabled ? runWindowStatusCell.subscribe : subscribeInactiveDefinitions,
         readStatus,

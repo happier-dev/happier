@@ -198,7 +198,7 @@ async function mount(
       <ItemDiscussionThread serverId={profile.id} anchor={TASK} {...props} />
     </AppPaneProvider>,
   );
-  await flushHookEffects(4);
+  await flushHookEffects({ cycles: 4 });
   return { screen, scope };
 }
 
@@ -251,14 +251,14 @@ describe('ItemDiscussionThread', () => {
     await act(async () => { changeTextTestInstance(input, 'Keep this draft'); });
 
     await screen.pressByTestIdAsync(`${CHOICE}:internal`);
-    await flushHookEffects(2);
+    await flushHookEffects({ cycles: 2 });
     expect(composerInput(screen)).toBe(input);
     expect(composerInput(screen).props.value).toBe('Keep this draft');
     expect(composerInput(screen).props.placeholder).toBe(t('session.collaboration.discussion.controls.itemCommentPlaceholder'));
     expect(noteText(screen)).toBe(t('session.collaboration.discussion.controls.internalAudiencePersonal'));
 
     await screen.pressByTestIdAsync(`${CHOICE}:external`);
-    await flushHookEffects(2);
+    await flushHookEffects({ cycles: 2 });
     expect(composerInput(screen)).toBe(input);
     expect(composerInput(screen).props.value).toBe('Keep this draft');
     expect(noteText(screen)).toBe(publicNote);
@@ -271,7 +271,7 @@ describe('ItemDiscussionThread', () => {
     const { screen } = await mount({ anchor: ISSUE, audience: 'internal', sourceName: 'GitHub', externalComment: external(onSend) });
     await act(async () => { changeTextTestInstance(composerInput(screen), 'Public words'); });
     await screen.pressByTestIdAsync('new-session-composer-send');
-    await flushHookEffects(4);
+    await flushHookEffects({ cycles: 4 });
     expect(onSend).toHaveBeenCalledExactlyOnceWith('Public words');
     expect(discussionApi.create).not.toHaveBeenCalled();
     expect(composerInput(screen).props.value).toBe('');
@@ -279,7 +279,7 @@ describe('ItemDiscussionThread', () => {
     await screen.pressByTestIdAsync(`${CHOICE}:internal`);
     await act(async () => { changeTextTestInstance(composerInput(screen), 'Private words'); });
     await screen.pressByTestIdAsync('new-session-composer-send');
-    await flushHookEffects(4);
+    await flushHookEffects({ cycles: 4 });
     expect(onSend).toHaveBeenCalledOnce();
     expect(discussionApi.create).toHaveBeenCalledOnce();
     expect(discussionApi.create.mock.calls[0]![0]).toMatchObject({ anchor: { kind: 'task', entry: ISSUE } });
@@ -316,10 +316,10 @@ describe('ItemDiscussionThread', () => {
         mentions: [{ kind: MENTION_KIND_V1.session, ref, label: 'Claude', tokenText: token, start: 4, end: 4 + token.length }],
       });
     });
-    await flushHookEffects(2);
+    await flushHookEffects({ cycles: 2 });
     expect(noteText(screen)).toContain(t('session.collaboration.discussion.controls.externalMentionNotNotified', { name: 'Claude', source: 'GitHub' }));
     await screen.pressByTestIdAsync('new-session-composer-send');
-    await flushHookEffects(4);
+    await flushHookEffects({ cycles: 4 });
     expect(onSend).toHaveBeenCalledExactlyOnceWith('Ask Claude to fix it');
   });
 
@@ -439,7 +439,7 @@ describe('ItemDiscussionThread', () => {
       changeTextTestInstance(composerInput(screen), 'First!');
     });
     await screen.pressByTestIdAsync('new-session-composer-send');
-    await flushHookEffects(4);
+    await flushHookEffects({ cycles: 4 });
     expect(discussionApi.list).toHaveBeenCalledTimes(2);
     expect(screen.findByTestId(`${ID}.timeline`)).not.toBeNull();
   });
@@ -479,7 +479,7 @@ describe('ItemDiscussionThread', () => {
         ],
       });
     });
-    await flushHookEffects(2);
+    await flushHookEffects({ cycles: 2 });
     expect(noteText(screen)).toBe(t('session.collaboration.discussion.controls.internalAgentGuard', { source: 'Linear' }));
   });
 

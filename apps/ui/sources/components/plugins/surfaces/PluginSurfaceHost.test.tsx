@@ -170,6 +170,7 @@ import {
     invokeTestInstanceHandler,
     flushHookEffects,
     renderScreen,
+    runWithReactScheduler,
 } from '@/dev/testkit';
 import { createTestMessageChannel } from '@/dev/testkit/mocks/messageChannel';
 import { loadPluginUiHostSupport } from '../hostApi/loadPluginUiHostSupport';
@@ -20518,9 +20519,16 @@ describe('canonical action dispatch reaches every mounted placement (EU-2)', () 
             } else {
                 await vi.waitFor(() => expect(effects).toBe(1));
                 expect(originContext.signal.aborted).toBe(false);
-                await act(async () => { expect(navigation.openHref('/inbox', { mode: 'newTab' })).toBe(true); });
-                await flushHookEffects();
-                expect(screen.root.findAllByType('NativeInboxScreen')).toHaveLength(1);
+                // act drains both retained Suspense retries synchronously. Drive the real tab switch
+                // with React's scheduler and wait for the Inbox and the origin's visibility change.
+                await runWithReactScheduler(async () => {
+                    expect(navigation.openHref('/inbox', { mode: 'newTab' })).toBe(true);
+                    await vi.waitFor(() => {
+                        expect(screen.root.findAllByType('NativeInboxScreen')).toHaveLength(1);
+                        const current = (reactNativeSurfaceProps.at(-1) as { renderContext: RenderContext }).renderContext;
+                        expect(current.activity?.active).toBe(false);
+                    });
+                });
             }
             const hiddenContext = (reactNativeSurfaceProps.at(-1) as { renderContext: RenderContext }).renderContext;
             const originAbortedWhileHidden = originContext.signal.aborted;
@@ -20546,11 +20554,13 @@ describe('canonical action dispatch reaches every mounted placement (EU-2)', () 
             expect(originContext.signal.aborted).toBe(false);
             expect(hiddenContext.signal).toBe(originContext.signal);
             expect(hiddenContext.activity?.active).toBe(false);
-            await act(async () => { navigation.activateTab(originGroupId, originTabId); });
-            await vi.waitFor(() => {
-                const current = (reactNativeSurfaceProps.at(-1) as { renderContext: RenderContext }).renderContext;
-                expect(current.signal).toBe(originContext.signal);
-                expect(current.activity?.active).toBe(true);
+            await runWithReactScheduler(async () => {
+                navigation.activateTab(originGroupId, originTabId);
+                await vi.waitFor(() => {
+                    const current = (reactNativeSurfaceProps.at(-1) as { renderContext: RenderContext }).renderContext;
+                    expect(current.signal).toBe(originContext.signal);
+                    expect(current.activity?.active).toBe(true);
+                });
             });
             expect(push.mock.calls.filter(([href]) => typeof href === 'object' && href !== null && 'pathname' in href && href.pathname === '/new')).toHaveLength(1);
         } finally {

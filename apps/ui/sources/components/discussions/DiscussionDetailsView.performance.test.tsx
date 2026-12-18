@@ -92,7 +92,7 @@ const { useWorkflowEditorAccountMemory } = await import('@/components/workflows/
 const { writeDiscussionSessionDraft, getSessionDraftSnapshot } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
 const { flushSessionDraftLocally } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
 const { DiscussionComposer } = await import('./DiscussionComposer');
-const { buildDiscussionContent } = await import('./discussionComposerDocument');
+const { buildDiscussionContent, projectDiscussionEntryParts } = await import('./discussionComposerDocument');
 const { buildExpressionAttachment } = await import('@/components/expressions/expressionChoice');
 const { DiscussionRouteScreen } = await import('./DiscussionRouteScreen');
 const { DiscussionPhoneSurfaceHost } = await import('./DiscussionRightSidebar');
@@ -1435,7 +1435,9 @@ it.each([
         target={{ kind: 'discussion', address: { serverId }, discussionId: 'committed-thread' }} active /></AppPaneProvider>);
     await vi.waitFor(() => expect(screen.root.findAllByType(DiscussionComposer)).toHaveLength(1));
     const submittedText = sent === 'message' ? 'Still writing this' : '';
-    const content = buildDiscussionContent(submittedText, [], undefined, [], [{ t: 'expression', attachment: expression }]);
+    const entries = projectDiscussionEntryParts([expression], scope.accountId);
+    if (!entries) throw new Error('Expected the expression to be a valid Discussion entry');
+    const content = buildDiscussionContent(submittedText, [], undefined, [], entries);
     await act(async () => screen.root.findByType(DiscussionComposer).props.onSend(content));
     await vi.waitFor(() => expect(homes.requestsFor(path).length).toBeGreaterThan(0));
     if (sent === 'message') await act(async () => { writeDiscussionSessionDraft({ scope, address, patch: { attachments: [] } }); });

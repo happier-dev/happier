@@ -4,6 +4,7 @@ import { HAPPIER_COLLECTION_ROW_METRICS } from '@happier-dev/plugin-ui/presentat
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createSessionFixture, renderScreen } from '@/dev/testkit';
+import { renderRealAppRoute } from '@/dev/testkit/render/renderRealAppRoute';
 import { installSettingsViewCommonModuleMocks } from '@/components/settings/settingsViewTestHelpers';
 import { setScreenSharingPrivacyActive } from '@/desktop/capture/useNativeRecordingActive';
 import { storage } from '@/sync/domains/state/storageStore';
@@ -107,20 +108,20 @@ describe('DiscussionRow presentation', () => {
         expect(screen.findByTestId('session-discussion-row-subtitle-unavailable')?.props.children).toContain('250');
     });
 
-    it('uses the shared phone page card and chevron while preserving the approval action and row facts', async () => {
+    it('keeps the row flat on the phone page while preserving the approval action and row facts', async () => {
         vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
-        const screen = await renderScreen(React.createElement(CollectionList, {
+        const screen = await renderRealAppRoute(() => React.createElement(CollectionList, {
             title: 'Discussions', phonePage: { backTestID: 'back', rowMark: 'chats-circle' },
             scrollContent: React.createElement(DiscussionRow, {
                 discussion: discussionFixture(), viewerAccountId: 'viewer', geometry: 'column',
                 onOpenDiscussion: () => {}, serverId: 'approval-home', approvalArtifactId: 'approval-artifact',
                 attentionReason: 'approval_pending', attentionType: 'approval',
             }),
-        }));
+        }), null);
         const row = screen.findAllByType(Item).find(node => node.props.testID === 'session-discussion-row-many-unread');
-        expect(row?.findAll(node => node.props.name === 'caret-right').length).toBeGreaterThan(0);
+        expect(row).toBeDefined();
+        expect(row?.findAll(node => node.props.name === 'caret-right')).toHaveLength(0);
         expect(row?.props.subtitle).toBeTruthy();
-        expect(row?.props.icon).toBeTruthy();
         expect(screen.findByTestId('session-discussion-row-recent-authors-many-unread')).not.toBeNull();
         expect(row?.props.rightElementOutsidePressable).toBe(true);
         expect(screen.findHostByTestId('discussion-request-peek:many-unread')).not.toBeNull();
