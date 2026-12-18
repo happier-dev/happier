@@ -87,6 +87,8 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
   captureTerminalEnvironment?: boolean;
   /** Canned vendor output for composed structured-task journeys. */
   assistantReply?: string;
+  /** Exact usage from the native provider's rawResponse/completed notification. */
+  turnResponseUsage?: Readonly<{ inputTokens: number; outputTokens: number; totalTokens: number }>;
   /** Emit the native modelNotFound variant for this test prompt. */
   refuseModelForPrompt?: string;
   /** Send inference through the provider config supplied to the native thread. */
@@ -139,6 +141,7 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     'let threadStarts = 0;',
     `const captureTerminalEnvironment = ${params.captureTerminalEnvironment === true};`,
     `const assistantReply = ${JSON.stringify(params.assistantReply ?? null)};`,
+    `const turnResponseUsage = ${JSON.stringify(params.turnResponseUsage ?? null)};`,
     `const refuseModelForPrompt = ${JSON.stringify(params.refuseModelForPrompt ?? null)};`,
     `const answerFromConfiguredResponses = ${params.answerFromConfiguredResponses === true};`,
     'let selectedProvider;',
@@ -401,6 +404,7 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     '      write(JSON.stringify({ method: "item/completed", params: { item: { id: messageId, type: "agentMessage", text: responseText ?? `reply:${promptText}:done` } } }) + "\\n");',
     '    }, turnDelayMs + 7);',
     '    setTimeout(() => {',
+    '      if (turnResponseUsage) write(JSON.stringify({ method: "rawResponse/completed", params: { threadId, turnId, responseId: turnId + "-response", usage: turnResponseUsage, usageMetadata: null } }) + "\\n");',
     '      write(JSON.stringify({ method: "turn/completed", params: { threadId, turn: projectTurn(turnId, turnId, "completed", "summary", [{ id: messageId, type: "agentMessage", text: responseText ?? `reply:${promptText}:done`, phase: null }]) } }) + "\\n");',
     '      if (activeTurn?.id === turnId) { completedTurns.push(activeTurn); activeTurn = null; }',
     '      if (activeTurnId === turnId) activeTurnId = null;',
