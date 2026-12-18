@@ -9,7 +9,10 @@ import { WorkflowDiscussionOriginV1Schema } from './workflowDestinationsV1.js';
 import { SessionMessageReplyOutcomeV1Schema } from '../sessions/messages/sessionMessageReplyV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { ActionCompletionStateV1Schema } from '../actions/actionCompletion.js';
-import { ActionExecuteFailureSchema, ActionFailureCauseV1Schema } from '../actions/actionExecutionResult.js';
+import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema, ActionFailureCauseV1Schema } from '../actions/actionExecutionResult.js';
+import { ActionOperationSnapshotV1Schema } from '../actions/operations/v1.js';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { readRecord } from '../inputs/inputRecords.js';
 import { AgentStartRefusalV1Schema } from '../account/settings/admitAgentStartV1.js';
 import { PQ_ACCOUNT_FOREIGN_MACHINE, PQ_ACCOUNT_FOREIGN_MACHINE_MESSAGE } from '../sessions/creation/sessionMachineEncryptionAdmission.js';
 import { AGENT_START_REFUSAL_CODES_V1 } from '../account/settings/agentStartRefusalCodesV1.js';
@@ -848,6 +851,22 @@ export function classifyWorkflowHoldV1(row: Readonly<{
 }>): 'awaiting_person' | 'generate' | 'resolved' {
   if (!row.isCurrent || row.lifecycle !== 'waiting_for_review') return 'resolved';
   return row.progress.review?.decision?.kind === 'generate' ? 'generate' : 'awaiting_person';
+}
+
+/** The Action result or the retained startup operation identifies the Ask it is waiting on. */
+export function readWorkflowInvocationActionApprovalV1(execution: WorkflowProgressEnvelopeV1['execution']) {
+  if (execution?.kind !== 'action') return null;
+  const published = ActionApprovalRequestCreatedResultSchema.safeParse(execution.output);
+  if (published.success && published.data.actionId === execution.actionId) return published.data;
+  if (execution.actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1) return null;
+  const address = execution.awaitedOperations?.find(operation => operation.key === 'startup');
+  const snapshot = ActionOperationSnapshotV1Schema.safeParse(readRecord(execution.output).operation);
+  if (!address || !snapshot.success || snapshot.data.operationId !== address.operationId
+    || snapshot.data.scope.machineId !== address.machineId || snapshot.data.actionId !== execution.actionId
+    || snapshot.data.state !== 'running') return null;
+  const progress = snapshot.data.progress;
+  return progress?.kind === 'phase' && progress.phase === 'waiting_for_approval'
+    && progress.approval?.actionId === execution.actionId ? progress.approval : null;
 }
 
 /** Live execution and recovery use the same settled-input review boundary. */

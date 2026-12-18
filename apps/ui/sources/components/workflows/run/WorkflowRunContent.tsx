@@ -795,7 +795,8 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         runState: props.run.state,
         cancelRequested: props.cancelRequested,
         knownFailure: props.firstFailedInvocationId != null,
-    }), [derivedStructure, props.firstFailedInvocationId, props.invocationHistoryComplete, props.invocations, props.invocationsLoaded, props.run.state, props.cancelRequested]);
+        permissionInvocationId: permissionHold?.invocationId,
+    }), [derivedStructure, permissionHold?.invocationId, props.firstFailedInvocationId, props.invocationHistoryComplete, props.invocations, props.invocationsLoaded, props.run.state, props.cancelRequested]);
 
     /**
      * Row identity comes from the authored definition, not from whether the
@@ -1109,9 +1110,10 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         machineReachable: props.machineReachable,
         machineName: props.machineName ?? props.run.machineId,
         machineStatus: props.machineStatus,
+        approvalOnly: props.run.state === 'running' && coverage.approvalOnly,
         // A live Run whose own outcome is not a hold keeps its calm mark even when a separate item asks for attention.
         inAttentionWindow: isTerminalWorkflowRunState(props.run.state) ? props.run.attentionRequired : workflowRunOutcomeIsAttention({
-            ...props.run, cancelRequested: props.cancelRequested,
+            ...props.run, cancelRequested: props.cancelRequested, coverage,
             inAttentionWindow: props.run.attentionRequired === true || attentionRows.length > 0,
         }),
         outcome: props.run.state === 'succeeded' && coverage.knownFailure ? 'completed_with_failures' : undefined,

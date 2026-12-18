@@ -2803,7 +2803,12 @@ describe('WorkflowRunContent', () => {
         screen.findByTestId('workflow-run-outcome')?.props.children,
       );
       expect(outcome).toContain('workflows.run.outcomeLine');
-      expect(outcome).toContain(`"word":"workflows.runState.${state}"`);
+      const approvalOnly = lifecycle === 'waiting_for_approval';
+      expect(outcome).toContain(`"word":"${approvalOnly ? 'approvals.waitingForYou' : `workflows.runState.${state}`}"`);
+      if (approvalOnly) {
+        expect(screen.findByTestId('workflow-run-outcome-mark')?.findAll(node => node.props.name === 'hand').length)
+          .toBeGreaterThan(0);
+      }
       expect(outcome).toContain(`workflows.run.${sentenceKey}`);
       if (sentenceKey !== 'parkedReviewSentence') {
         expect(outcome).toContain('Check the release');

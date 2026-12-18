@@ -16,7 +16,7 @@ import { t } from '@/text';
 import { isWorkflowSandboxSessionPlacement } from '@/sync/domains/workflows/workflowProjectTarget';
 import { formatAutomationRunCauseLabel } from '@/components/automations/list/automationListFormatting';
 import { describeWorkflowOperationProblem, describeWorkflowTargetUnavailableProblem, formatWorkflowConversationProblem } from '@/components/workflows/presentation/workflowProblemPresentation';
-import { WORKFLOW_RUN_CLEANUP_MACHINE_OFFLINE_V1, WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1, WORKFLOW_STEP_PREPARATION_FAILED } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { readWorkflowInvocationActionApprovalV1, WORKFLOW_RUN_CLEANUP_MACHINE_OFFLINE_V1, WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1, WORKFLOW_STEP_PREPARATION_FAILED } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { presentActionFailureOutcome } from '@/components/tools/shell/approvals/approvalFailureOutcome';
 import type { WorkflowInvocationStructureEntry } from './workflowInvocationStructure';
 import { findWorkflowBlock, findWorkflowBlockListRef, getWorkflowBlockList } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
@@ -30,7 +30,6 @@ import { REVIEW_SETTLE_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from '@ha
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { WorkflowFlowProjection } from '../flow/workflowFlowProjection';
 import type { WorkflowRunPublicationRequest } from './useWorkflowRunPublicationRequests';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import type { WorkflowFailureRemedy } from '@/components/workflows/presentation/workflowLifecyclePresentation';
 import { readWorkflowSetupInstallPackagesV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
@@ -71,10 +70,9 @@ export function selectWorkflowRunApprovalPresentation(params: Readonly<{
     for (const invocation of params.waitingInvocations) {
         if (invocation.lifecycle !== 'waiting_for_approval') continue;
         const execution = params.progressByInvocationId?.get(invocation.id)?.execution;
-        if (execution?.kind !== 'action') continue;
-        const approval = ActionApprovalRequestCreatedResultSchema.safeParse(execution.output);
-        if (!approval.success) continue;
-        const request = remaining.get(approval.data.artifactId);
+        const approval = readWorkflowInvocationActionApprovalV1(execution);
+        if (!approval) continue;
+        const request = remaining.get(approval.artifactId);
         if (!request) continue;
         byInvocationId.set(invocation.id, request);
         remaining.delete(request.artifactId);
@@ -950,9 +948,11 @@ export function workflowRunOutcomeIsAttention(params: Readonly<{
     cancelRequested?: boolean;
     workflowCustodyState?: WorkflowRunSummaryV1['workflowCustodyState'];
     inAttentionWindow?: boolean;
+    coverage?: WorkflowRunCoverage;
 }>): boolean {
     if (isWorkflowRunStopPending(params)) return false;
-    return params.state === 'waiting_for_review'
+    return params.state === 'running' && params.coverage?.approvalOnly === true
+        || params.state === 'waiting_for_review'
         || ((params.state === 'queued' || params.state === 'claimed') && params.inAttentionWindow === true);
 }
 
@@ -978,6 +978,9 @@ export function formatWorkflowRunOutcomeLabel(params: Readonly<{
     if (isWorkflowRunStopPending(params)) return describeWorkflowRunState(params.state, params).label;
     if (params.state === 'succeeded' && params.coverage.knownFailure) {
         return t('workflows.runState.completed_with_failures');
+    }
+    if (params.state === 'running' && params.coverage.approvalOnly === true) {
+        return describeWorkflowRunState(params.state, { approvalOnly: true }).label;
     }
     if (workflowRunOutcomeIsAttention(params)) {
         return describeWorkflowRunState(params.state, {

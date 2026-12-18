@@ -314,7 +314,7 @@ export function describeWorkflowRunState(
         variant: WORK_STATUS_PILL_VARIANT[status.tone],
         // A known hold does not claim starting motion while the parent summary
         // catches up. A running parent may still own concurrent work.
-        marker: facts.inAttentionWindow === true && (state === 'queued' || state === 'claimed')
+        marker: facts.inAttentionWindow === true && (state === 'queued' || state === 'claimed' || context?.approvalOnly === true)
             ? WORKFLOW_RUN_STATE_SHAPES.waiting_for_review.marker
             : shape.marker,
         terminal: isTerminalWorkflowRunState(state) && !isWorkflowRunStopPending(facts),
@@ -369,6 +369,7 @@ export type WorkflowRunCoverage = Readonly<{
     observedLeafCounts: Readonly<{ completed: number; failed: number; attention: number }>;
     coverage: 'partial' | 'complete';
     knownFailure: boolean;
+    approvalOnly?: true;
 }>;
 
 function compareDecimalAttempts(left: string, right: string): number {
@@ -394,6 +395,7 @@ export function summarizeWorkflowInvocationCoverage(
         runState?: WorkflowRunStateV1;
         cancelRequested?: boolean;
         knownFailure?: boolean;
+        permissionInvocationId?: string;
     }>,
 ): WorkflowRunCoverage {
     const currentBySlot = new Map<string, (typeof invocations)[number]>();
@@ -409,6 +411,8 @@ export function summarizeWorkflowInvocationCoverage(
     let completed = 0;
     let failed = 0;
     let attention = 0;
+    let awaitingApproval = false;
+    let otherWork = false;
     let coverage: WorkflowRunCoverage['coverage'] = evidence.historyComplete ? 'complete' : 'partial';
     let knownFailure = evidence.knownFailure === true || evidence.runState === 'failed';
     for (const invocation of currentBySlot.values()) {
@@ -420,6 +424,9 @@ export function summarizeWorkflowInvocationCoverage(
         if (invocation.lifecycle === 'completed') completed += 1;
         if (invocation.lifecycle === 'failed') failed += 1;
         if (isWorkflowAttentionInvocation(invocation.lifecycle, kind, evidence.runState, evidence.cancelRequested)) attention += 1;
+        if (invocation.lifecycle === 'waiting_for_approval' && invocation.id !== evidence.permissionInvocationId) awaitingApproval = true;
+        else if (invocation.lifecycle !== 'pending' && !isTerminalWorkflowInvocationLifecycle(invocation.lifecycle)) otherWork = true;
     }
-    return { observedLeafCounts: { completed, failed, attention }, coverage, knownFailure };
+    return { observedLeafCounts: { completed, failed, attention }, coverage, knownFailure,
+        ...(coverage === 'complete' && awaitingApproval && !otherWork ? { approvalOnly: true as const } : {}) };
 }

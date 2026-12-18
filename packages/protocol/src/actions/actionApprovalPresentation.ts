@@ -279,7 +279,8 @@ export type ApprovalActionReference =
   | Readonly<{ kind: 'teamModel'; id: string; teamId: string; resourceId: string; agentTargetKey: string }>
   | Readonly<{ kind: 'providerContribution'; id: string }>
   /** An Agent's own model (no Provider connection): read by the Agent catalog's title for it. */
-  | Readonly<{ kind: 'agentModel'; id: string; agentTargetKey: string }>
+  | Readonly<{ kind: 'agentModel'; id: string; agentTargetKey: string;
+      target?: Readonly<{ serverId: string; machineId: string; cwd?: string }> }>
   /** The Connected Account (or pool) one connected service is bound to: read as "Service · account". */
   | Readonly<{
       kind: 'connectedAccount'; id: string; service: string; pool?: true;

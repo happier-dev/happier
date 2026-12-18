@@ -6,7 +6,7 @@ import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { teamMembershipFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { describeApprovalActionFields } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import * as React from 'react';
-import { renderScreen } from '@/dev/testkit/render/renderScreen';
+import { expandDisclosureAsync, renderScreen } from '@/dev/testkit/render/renderScreen';
 import { ActionConfirmationReviewFacts } from './ActionConfirmationReview';
 import { ApprovalReviewFacts } from './ApprovalReviewFacts';
 import { t } from '@/text';
@@ -42,6 +42,24 @@ describe('approval principal names', () => {
             body: JSON.stringify({ kind: APPROVAL_PROFILE_ARTIFACT_KIND_V1, profile: { name: title } }),
         }, accountId);
     }
+
+    it('names the approval Profile selected for a Session launch and discloses its id separately', async () => {
+        const accountId = 'viewer';
+        const home = await harness.addHome({ name: 'Approval Home', serverUrl: 'https://startup-profile.test', accountId });
+        harness.artifacts(home).replaceStoredRow(savedProfile(profileName, accountId));
+        await harness.addHome({ name: 'Focused Home', serverUrl: 'https://other-startup-profile.test', accountId: 'other' });
+        const actionArgs = { executionTarget: { serverId: home, machineId: 'machine' },
+            directory: { kind: 'path', path: '/repo' }, approvalProfileId: profileId,
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } };
+        const screen = await renderScreen(<ApprovalReviewFacts actionId="session.spawn_new" actionArgs={actionArgs}
+            preview={null} status="open" serverId={home} testID="session-startup-review" />);
+        try {
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(profileName));
+            expect(screen.getTextContent()).not.toContain(profileId);
+            await expandDisclosureAsync(screen.findAllByTestId('approvals.technical-details'));
+            expect(screen.getTextContent()).toContain(profileId);
+        } finally { await screen.unmount(); }
+    });
 
     it.each([
         { operation: 'Team default', change: { managedDefaults: { team: { approvalProfileId: profileId }, groups: {} } }, names: [profileName] },

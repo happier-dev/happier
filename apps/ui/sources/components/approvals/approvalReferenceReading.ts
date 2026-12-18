@@ -35,6 +35,7 @@ import { describeUnnamedApprovalSession, resolveApprovalHomeName, resolveApprova
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { captureLazyActionAccountContext, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { readApprovalProfileDescriptor } from '@/sync/engine/settings/approvalProfileCatalog';
+import { useRunAnsweringEngine } from '@/components/sessions/runs/useRunAnsweringEngine';
 import { useOpenedTeamCredentialDisplayNames } from '@/components/settings/teams/credentials/teamCredentialPrivateLabels';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { readSignInIdentityName } from '@/sync/store/home/governance/homeGovernanceSnapshots';
@@ -563,6 +564,14 @@ export function useApprovalReferenceReading(reference: ApprovalReference | undef
     const principal = useApprovalPrincipalName(credentialAudience
         ? credentialAudiencePrincipal(credentialAudience, credentialProjection.resource?.teamId) : reference, approvalServerId);
     const profileId = reference?.kind === 'approvalProfile' ? reference.id : null;
+    const nativeModel = reference?.kind === 'agentModel' ? reference : null;
+    const modelTarget = nativeModel?.target && areServerProfileIdentifiersEquivalent(nativeModel.target.serverId, approvalServerId)
+        ? nativeModel.target : null;
+    const { catalogProfiles: nativeModelCatalog } = useRunAnsweringEngine({
+        backendTarget: modelTarget ? nativeModel?.agentTargetKey : null,
+        modelId: modelTarget ? nativeModel?.id : null,
+        machineId: modelTarget?.machineId, cwd: modelTarget?.cwd, serverId: modelTarget ? approvalServerId : null,
+    });
     const machineCatalogReference = reference?.kind === 'machinePreset' || reference?.kind === 'machinePool' ? reference : null;
     const teamReference = isTeamDomainReference(reference) ? reference : null;
     const privateLabel = reference?.kind === 'privateLabel' ? reference : null;
@@ -615,6 +624,7 @@ export function useApprovalReferenceReading(reference: ApprovalReference | undef
         principalName: principal.name, principalResolving: principal.resolving,
         approvalProfileName: profileId === null ? undefined : lookup.value ?? undefined,
         approvalProfileResolving: profileId !== null && lookup.resolving,
+        nativeModelCatalog,
         teamCredentialResourceName, teamCredentialExternalKeyName, signInIdentityName, teamDirectorySourceName, teamInvitationName, homeLayoutItemName,
         privateLabelName: privateLabel ? lookup.value : null,
         privateLabelResolving: privateLabel !== null && lookup.resolving,
@@ -774,6 +784,7 @@ type ApprovalReferenceSources = {
     serverId: string | null;
     principalName?: string | null;
     principalResolving?: boolean;
+    nativeModelCatalog?: ReturnType<typeof useRunAnsweringEngine>['catalogProfiles'];
     approvalProfileName?: string;
     approvalProfileResolving?: boolean;
     teamCredentialResourceName?: string | null;
@@ -981,7 +992,7 @@ function resolveApprovalReferenceReading(reference: ApprovalReference | undefine
     }
     if (reference?.kind === 'agentModel') {
         // The Agent catalog's own title for its model ("GPT-6 Luna"), as every Session surface reads it.
-        const title = resolveRunNativeModelLabel(reference.agentTargetKey)(reference.id);
+        const title = resolveRunNativeModelLabel(reference.agentTargetKey, sources.nativeModelCatalog)(reference.id);
         return { text: title ?? '', named: Boolean(title) };
     }
     if (reference?.kind === 'providerModel') {

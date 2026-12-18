@@ -31,7 +31,8 @@ import { ActionDefinitionV1Schema, type ActionDefinitionV1 } from '@happier-dev/
 import { withWorkflowStepAdmissionWitness, type WorkflowStepAdmissionWitness } from './workflowActionAdmission';
 import type { createActionExecutor, ActionExecuteResult, ActionExecutorContext, ActionCompletionRun, ActionCompletionOperation, ActionCompletionStateV1, ExecutionRunTerminalObservation } from '@happier-dev/protocol/actions';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { ActionIdSchema, REVIEW_SETTLE_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ActionIdSchema, REVIEW_SETTLE_ROUND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { readWorkflowInvocationActionApprovalV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { projectMachineSetupAcceptedAppBlockIds } from '@/machines/setup/acceptedAppRuns';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
@@ -4168,7 +4169,10 @@ async function executeStepBlock(
             && (incoming.actionId === 'execution.run.start' || incoming.actionId === 'execution.run.send')
             && incoming.actionRequestId === `${incoming.localInputId}:${incoming.actionId === 'execution.run.start' ? 'execution-run-start' : 'execution-run-send'}`
             && approval.success && approval.data.actionId === incoming.actionId;
-          const approvalHold = invitationHold || detachedStartHold;
+          const startupHold = executionTarget.kind === 'session' && incoming.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
+            && incoming.actionRequestId === creationKey && incoming.localInputId === creationKey
+            && incoming.input.creationKey === creationKey && readWorkflowInvocationActionApprovalV1(incoming) !== null;
+          const approvalHold = invitationHold || detachedStartHold || startupHold;
           const invitationToStartup = currentExecution?.kind === 'action' && currentExecution.actionId === 'discussion.invite'
             && incoming.actionId === 'session.spawn_new' && incoming.actionRequestId === creationKey
             && currentExecution.localInputId === creationKey && incoming.input.creationKey === creationKey;

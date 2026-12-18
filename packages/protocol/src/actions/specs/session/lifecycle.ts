@@ -42,6 +42,7 @@ import { StrictJsonValueSchema } from '../../../json/strictJsonValue.js';
 import { readRecord, readNonEmptyString } from '../../../inputs/inputRecords.js';
 import { resolveSessionDriveMachineRuntimeDemandV1, resolveSessionIdFromInput } from '../../executor/sessionScope.js';
 import { redactObservationInputPaths } from '../observationRedaction.js';
+import { readApprovalModelReference } from '../../actionApprovalValueReferences.js';
 import { SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1 } from '../../../machines/managed/actionIdsV1.js';
 
 /** Raw launch environment and private account selections never enter shared Action history. */
@@ -789,7 +790,26 @@ function createSessionSpawnActionSpecs(): readonly [SessionSpawnActionSpec] {
     },
     projectObservationInput: projectSessionSpawnNewObservationInput,
     approvalPresentation: { summary: () => null, teamCredentialSources: selectTeamCredentialSourcesForApproval,
-      projectInput: projectSessionSpawnNewObservationInput, inputSchema: SessionSpawnNewInputSchema },
+      projectInput: projectSessionSpawnNewObservationInput, inputSchema: SessionSpawnNewInputSchema,
+      // A Machine placement already names its exact destination in the Machine row.
+      technicalInputPaths: [{ path: 'sessionPlacement', when: { path: 'sessionPlacement.kind', equals: 'machine' } }],
+      referenceForField: (path, value, input) => {
+        if (path === 'approvalProfileId' && (value === null || typeof value === 'string')) {
+          return { kind: 'approvalProfile', id: value };
+        }
+        if (path !== 'modelSelection') return;
+        const model = readApprovalModelReference(value);
+        if (model?.kind !== 'agentModel') return model;
+        const args = readRecord(input);
+        const destination = readRecord(args.executionTarget);
+        const serverId = readNonEmptyString(destination.serverId);
+        const machineId = readNonEmptyString(destination.machineId);
+        if (!serverId || !machineId) return model;
+        const directory = readRecord(args.directory);
+        const cwd = directory.kind === 'path' ? readNonEmptyString(directory.path) : null;
+        return { ...model, target: { serverId, machineId, ...(cwd ? { cwd } : {}) } };
+      },
+    },
     hostReviewedChildren: normalizedInput => {
       const parsed = admitSessionSpawnNewTargetedAuthoringInputV2(SessionSpawnNewInputSchema.parse(normalizedInput));
       const setup = parsed.machineSetupPlanInput;

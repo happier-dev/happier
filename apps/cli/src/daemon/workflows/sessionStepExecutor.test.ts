@@ -1907,6 +1907,11 @@ describe('workflow Session step executor', () => {
             authenticatedStarterV1: { requester: { accountId: 'account-1' } } },
         } } : {}) });
       expect(launches).toHaveLength(0);
+      if (freshOnly && startCause === 'schedule') {
+        await vi.waitFor(() => expect(readWebhookProgress?.()).toContainEqual(expect.objectContaining({
+          block: 'launch', lifecycle: 'waiting_for_approval', reason: expect.objectContaining({ code: 'approval_required' }),
+        })));
+      }
       if ('tamper' in testCase) {
         const original = ApprovalRequestV2Schema.parse(request);
         const changed = ApprovalRequestV2Schema.parse(testCase.tamper === 'operand'

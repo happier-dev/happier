@@ -391,6 +391,55 @@ it('names reviewed skills and the exact Home machine, keeping their ids in Techn
     expect(screen.getTextContent()).toContain(machineId);
 });
 
+it('uses the admitted Home identity to name a Workflow startup routed through its daemon alias', async () => {
+    const home = await upsertServerProfile({ name: 'Personal studio', serverUrl: 'https://startup-home.test' });
+    profiles.push(home.id);
+    const daemonAlias = 'daemon-only-home';
+    const portableHome = 'srv_Ws6l8UEcgGTPwjM6f31EdvJgA6gS-58v';
+    await setServerProfileIdentityForUrl(home.serverUrl, portableHome);
+    const spec = getActionSpec('session.spawn_new');
+    const actionArgs = spec.inputSchema.parse({ executionTarget: { serverId: daemonAlias, machineId: 'machine' },
+        directory: { kind: 'path', path: '/repo' },
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } });
+    const presentation = describeApprovalActionFields({ actionId: spec.id, actionArgs });
+    for (const [serverId, expected] of [[daemonAlias, true], ['unrelated-home', false]] as const) {
+        const request: ApprovalFieldsRequest = { actionId: spec.id, actionArgs, preview: null,
+            executionOriginV1: { serverId, serverIdentityId: portableHome } };
+        const screen = await renderScreen(<ActionApprovalFieldsCard anatomy="page" request={request}
+            serverId={home.id} presentation={presentation} />);
+        const text = screen.getTextContent();
+        if (expected) expect(text).toContain('Personal studio');
+        else expect(text).not.toContain('Personal studio');
+        expect(text).not.toContain(daemonAlias);
+        await screen.unmount();
+    }
+});
+
+it('keeps unresolved Session launch Home and Model values plain and their handles in Technical details', async () => {
+    const spec = getActionSpec('session.spawn_new');
+    const homeId = 'unlisted-startup-home';
+    const modelId = 'unlisted-startup-model';
+    const actionArgs = spec.inputSchema.parse({
+        executionTarget: { serverId: homeId, machineId: 'unlisted-machine' },
+        directory: { kind: 'path', path: '/repo' },
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+        modelSelection: { v: 1, ref: { agentTargetKey: 'agent:happier.agent.codex/codex',
+            providerConnectionId: null, modelId }, updatedAt: 1 },
+    });
+    const request = { actionId: spec.id, actionArgs, preview: null };
+    const presentation = describeApprovalActionFields(request);
+    for (const [fieldPath, technicalValue] of [['executionTarget.serverId', homeId], ['modelSelection', modelId]] as const) {
+        const screen = await renderScreen(<ActionApprovalFieldsCard anatomy="page" request={request}
+            presentation={{ ...presentation, rows: presentation.rows.filter(row => row.path === fieldPath) }} />);
+        expect(screen.getTextContent()).toContain(t('common.unavailable'));
+        expect(screen.getTextContent()).not.toContain(t('approvals.referenceNameUnavailable'));
+        expect(screen.getTextContent()).not.toContain(technicalValue);
+        await expandDisclosureAsync(screen.findAllByTestId('approvals.technical-details'));
+        expect(screen.getTextContent()).toContain(technicalValue);
+        await screen.unmount();
+    }
+});
+
 it('names a Machine this device cannot read as an em dash with its reason, never an id label beside "Unavailable"', async () => {
     const home = await upsertServerProfile({ name: 'Personal', serverUrl: 'https://other-machine-approval.test' });
     profiles.push(home.id);

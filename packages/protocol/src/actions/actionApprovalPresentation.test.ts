@@ -686,6 +686,22 @@ describe('approval field presentation', () => {
     expect(creation && 'entries' in creation ? creation.entries?.map(entry => entry.label) : null).toEqual(['Directory']);
   });
 
+  it('projects one readable Machine placement and names the selected approval Profile by reference', () => {
+    const target = { serverId: 'home', machineId: 'machine' };
+    const { rows } = describeApprovalActionFields({ actionId: 'session.spawn_new', actionArgs: {
+      executionTarget: target, directory: { kind: 'path', path: '/repo' },
+      sessionPlacement: { kind: 'machine', target }, approvalProfileId: 'selected-profile',
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+    } });
+    expect(rows.filter(row => row.kind === 'value' && !row.technical && row.path.startsWith('sessionPlacement'))).toEqual([]);
+    expect(rows.find(row => row.path === 'executionTarget.machineId')).toMatchObject({
+      reference: { kind: 'machine', id: target.machineId },
+    });
+    expect(rows.find(row => row.path === 'approvalProfileId')).toMatchObject({
+      reference: { kind: 'approvalProfile', id: 'selected-profile' },
+    });
+  });
+
   it.each(['session.spawn_new', 'template.instantiate'] as const)('keeps raw launch environment and private connected references out of %s observations and review', actionId => {
     const creation = { executionTarget: { serverId: 'home', machineId: 'machine' }, directory: { kind: 'managed' },
       agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },

@@ -66,7 +66,8 @@ import type { HomeSettingEntryV1 } from '@happier-dev/protocol/home/governance';
 
 /** Presentation needs the carried review, not an Artifact or an approval decision record. */
 export type ApprovalFieldsRequest = Pick<ApprovalRequest, 'actionId' | 'actionArgs' | 'preview'> & Partial<Pick<ApprovalRequest, 'status'>>
-    & Readonly<{ createdBy?: Readonly<{ sessionId?: string | null }>; executionOriginV1?: Readonly<{ sessionId?: string | null }> }>;
+    & Readonly<{ createdBy?: Readonly<{ sessionId?: string | null }>;
+        executionOriginV1?: Readonly<{ sessionId?: string | null; serverId?: string | null; serverIdentityId?: string | null }> }>;
 
 /**
  * The Session that asked is already said where the fields are read (its own transcript, the page's Requested by), so
@@ -161,6 +162,7 @@ type ApprovalReference = NonNullable<ApprovalValueRow['reference']>;
 type ApprovalStructuredEntries = NonNullable<ApprovalValueRow['entries']>;
 /** What core reads to name a value: the reference, the approval's Home, and whether the page settles it by one exact read. */
 type ApprovalValueSource = Readonly<{ reference: ApprovalReference; serverId: string | null; exactRead: boolean;
+    plainUnavailable?: boolean;
     referenceText?: (name: string) => string }>;
 
 /**
@@ -327,8 +329,12 @@ const ApprovalFieldsReading = React.memo(function ApprovalFieldsReading(props: A
     const actionId = props.request?.actionId;
     const language = usePreferredLanguage();
     const { homeSettingsRegistry } = props;
-    const fieldRows = React.useMemo(() => rows.map(row => toSharedFieldRow(row, serverId, exactRead, actionId, homeSettingsRegistry)),
-        [actionId, exactRead, homeSettingsRegistry, language, rows, serverId]);
+    const origin = props.request?.executionOriginV1;
+    // The stored Action carries the daemon alias and verified Home identity together. Use that
+    // pairing only on the matching Home. The original operands still supply Technical details.
+    const homeAlias = areServerProfileIdentifiersEquivalent(origin?.serverIdentityId, serverId) ? origin?.serverId : null;
+    const fieldRows = React.useMemo(() => rows.map(row => toSharedFieldRow(row, serverId, exactRead, actionId, homeSettingsRegistry, homeAlias)),
+        [actionId, exactRead, homeAlias, homeSettingsRegistry, language, rows, serverId]);
     const cardRows = React.useMemo(() => fieldRows.map((row, index) => foldApprovalFieldExtras(row, rows[index]!)), [fieldRows, rows]);
     // A phone reads each label over its value; anything wider sets the labels in one column beside the values.
     const columns = useViewportClass() !== 'compact';
@@ -505,7 +511,7 @@ const ApprovalReferenceResolve: HappierApprovalFieldResolve<ApprovalValueSource>
     const reading = useApprovalReferenceReading(props.source.reference, props.value, props.source.serverId,
         props.source.exactRead ? EXACT_READ : undefined);
     return <>{props.children({ label: reading.label ?? nameApprovalReferenceLabel(props.label, props.source.reference),
-        value: isUnnamedApprovalReference(props.source.reference, reading) ? UNNAMED_REFERENCE_VALUE
+        value: !props.source.plainUnavailable && isUnnamedApprovalReference(props.source.reference, reading) ? UNNAMED_REFERENCE_VALUE
             : readableApprovalReferenceText(props.source.reference, reading, props.source.referenceText), named: reading.named })}</>;
 };
 
@@ -525,9 +531,20 @@ export function readableApprovalReferenceText(reference: ApprovalReference | und
     return format ? format(name) : name;
 }
 
+function scopeApprovalReferenceToHome(reference: ApprovalReference, serverId: string | null,
+    homeAlias: string | null | undefined): ApprovalReference {
+    if (!serverId || !homeAlias || homeAlias === serverId) return reference;
+    if (reference.kind === 'home' && reference.id === homeAlias) return { ...reference, id: serverId };
+    if (reference.kind === 'machine' && reference.serverId === homeAlias) return { ...reference, serverId };
+    if (reference.kind === 'agentModel' && reference.target?.serverId === homeAlias) {
+        return { ...reference, target: { ...reference.target, serverId } };
+    }
+    return reference;
+}
+
 /** The protocol's row in the shared fields' words: literal values formatted and localized here, references left to `Resolve`. */
 function toSharedFieldRow(row: ApprovalFieldRow, serverId: string | null, exactRead: boolean, actionId?: string,
-    homeSettingsRegistry?: ReadonlyMap<string, HomeSettingEntryV1>): HappierApprovalFieldRow<ApprovalValueSource> {
+    homeSettingsRegistry?: ReadonlyMap<string, HomeSettingEntryV1>, homeAlias?: string | null): HappierApprovalFieldRow<ApprovalValueSource> {
     if (row.kind === 'unrepresentable') {
         return { kind: 'notice', key: row.path, label: row.title, title: t('approvals.unsafeDetailsTitle'),
             body: t('approvals.unsafeDetailsBody'), testID: 'approvals.unrepresentable-details' };
@@ -550,7 +567,7 @@ function toSharedFieldRow(row: ApprovalFieldRow, serverId: string | null, exactR
                     : entry.value === null ? null
                     : governance && isGovernancePrincipal(entry.reference) ? t('common.unavailable')
                     : literalApprovalValue({ ...entry, value: entry.value }, entry.label),
-                ...(entry.reference ? { source: { reference: entry.reference, serverId, exactRead: false } } : {}),
+                ...(entry.reference ? { source: { reference: scopeApprovalReferenceToHome(entry.reference, serverId, homeAlias), serverId, exactRead: false } } : {}),
             };
         }) };
     }
@@ -559,10 +576,13 @@ function toSharedFieldRow(row: ApprovalFieldRow, serverId: string | null, exactR
     const value = row.valueFormat === 'clear' ? literalApprovalValue(row, label)
         : governance && isGovernancePrincipal(row.reference)
         ? t('common.unavailable') : readGovernanceChoice(row, actionId) ?? literalApprovalValue(row);
+    const plainUnavailable = actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
+        && (row.reference?.kind === 'home' || row.reference?.kind === 'agentModel');
     return { kind: 'value', key: row.path, label, value,
         // An exact literal with no name reads in the code face, as the page's value does.
         ...(row.valueFormat === 'code' ? { format: 'code' as const } : {}),
-        ...(row.reference ? { source: { reference: row.reference, serverId, exactRead, referenceText: row.referenceText } } : {}) };
+        ...(row.reference ? { source: { reference: scopeApprovalReferenceToHome(row.reference, serverId, homeAlias), serverId,
+            exactRead, referenceText: row.referenceText, ...(plainUnavailable ? { plainUnavailable } : {}) } } : {}) };
 }
 
 function isGovernancePrincipal(reference: ApprovalReference | undefined): boolean {
@@ -683,7 +703,7 @@ function ApprovalValueItem(props: Readonly<{
         row.value, source?.serverId ?? null, source?.exactRead ? EXACT_READ : undefined);
     const reading = admittedName === undefined ? sharedReading ?? resolved : { text: admittedName, named: true, session: undefined };
     const label = nameApprovalReferenceLabel(row.label, source?.reference);
-    const unnamed = isUnnamedApprovalReference(source?.reference, reading);
+    const unnamed = !source?.plainUnavailable && isUnnamedApprovalReference(source?.reference, reading);
     const note = unnamed ? [t('approvals.referenceNameUnavailable'), extras.note].filter(Boolean).join('\n') : extras.note;
     const title = (
         <FieldLayout label={label} columns={columns}>
