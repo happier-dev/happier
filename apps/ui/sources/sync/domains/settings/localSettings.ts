@@ -47,6 +47,7 @@ export const RETIRED_DESKTOP_OVERLAY_SETTING_KEYS = [
 ] as const;
 
 const deprecatedLocalSettingKeys = [
+    'primaryModifierConfirmationBypassAcknowledged',
     'sidebarCollapsed',
     'workflowEditorSidebarVisible',
     'mainAppTab',

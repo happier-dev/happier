@@ -9,7 +9,7 @@ import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { writeNewSessionDraft, getSessionDraftSnapshot, resetSessionDraftRepositoryForTests } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { invokeTestInstanceHandler, renderScreen as renderFixtureScreen } from '@/dev/testkit/render/renderScreen';
@@ -23,6 +23,8 @@ import { PENDING_MESSAGE_ACTION_ROW_HEIGHT_PX, resolvePendingQueueHeadMaxHeightP
 import { writeSessionExplicitStopV1ToMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { storage } from '@/sync/domains/state/storage';
+import { clearPersistenceStorage, getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
+import { LOCAL_SETTINGS_STORAGE_KEY } from '@/sync/domains/state/persistenceStorageKeys';
 import { createPendingMessageFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { standardCleanup } from '@/dev/testkit';
@@ -678,8 +680,16 @@ describe('PendingMessagesTranscriptBlock', () => {
         expect(pendingWrites.filter(request => request.method === 'POST' && request.path.endsWith('/pending'))).toEqual([]);
     });
 
-    it('warns once before modified Remove or Send Now and still confirms a keyboard activation', async () => {
-        storage.getState().applyLocalSettings({ primaryModifierConfirmationBypassAcknowledged: false }, { persist: false });
+    it('warns once before modified Remove or Send Now, without writing Settings, and still confirms a keyboard activation', async () => {
+        const device = getPersistenceStorage();
+        const previousSettings = device.getString(LOCAL_SETTINGS_STORAGE_KEY);
+        onTestFinished(async () => {
+            await clearPersistenceStorage();
+            if (previousSettings !== undefined) device.set(LOCAL_SETTINGS_STORAGE_KEY, previousSettings);
+        });
+        device.set(LOCAL_SETTINGS_STORAGE_KEY, JSON.stringify({
+            ...JSON.parse(previousSettings ?? '{}'), primaryModifierConfirmationBypassAcknowledged: false,
+        }));
         const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
         sessionValue = { active: false, presence: 'offline', thinking: false };
         modalConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(true).mockResolvedValueOnce(false);
@@ -700,8 +710,14 @@ describe('PendingMessagesTranscriptBlock', () => {
         expect(modalConfirm).toHaveBeenLastCalledWith(expect.any(String),
             expect.any(String), expect.objectContaining({ cancelText: t('common.cancel') }));
         expect(pendingWrites).toEqual([]);
-        await press('pendingMessages.remove:p1', 1);
-        await expectPendingMutation('withdraw', 'p1');
+        const writes = vi.spyOn(device, 'set');
+        try {
+            await press('pendingMessages.remove:p1', 1);
+            await expectPendingMutation('withdraw', 'p1');
+            expect.soft(writes.mock.calls.filter(([key]) => key === LOCAL_SETTINGS_STORAGE_KEY)).toHaveLength(0);
+        } finally {
+            writes.mockRestore();
+        }
         await press('pendingMessages.sendNow:p2', 0);
         expect(modalConfirm).toHaveBeenLastCalledWith(t('session.pendingMessages.sendConfirm.title'),
             t('session.pendingMessages.sendConfirm.resumeBody'), expect.anything());

@@ -1,14 +1,14 @@
 import { resolveModModifier } from '@/keyboard/bindings';
 import { resolveKeyboardPlatform } from '@/keyboard/runtime';
 import { Modal } from '@/modal';
-import { storage } from '@/sync/domains/state/storage';
+import { acknowledgePrimaryModifierConfirmationBypass, readPrimaryModifierConfirmationBypassAcknowledgment } from '@/sync/domains/state/primaryModifierConfirmationBypassUiState';
 import { t } from '@/text';
 
 let warningOpen = false;
 
 export async function confirmPrimaryModifierConfirmationBypass(): Promise<boolean> {
     if (warningOpen) return false;
-    if (storage.getState().localSettings.primaryModifierConfirmationBypassAcknowledged) return true;
+    if (readPrimaryModifierConfirmationBypassAcknowledgment()) return true;
 
     warningOpen = true;
     try {
@@ -22,7 +22,7 @@ export async function confirmPrimaryModifierConfirmationBypass(): Promise<boolea
                 destructive: true,
             },
         );
-        if (acknowledged) storage.getState().applyLocalSettings({ primaryModifierConfirmationBypassAcknowledged: true });
+        if (acknowledged) acknowledgePrimaryModifierConfirmationBypass();
         return acknowledged;
     } finally {
         warningOpen = false;

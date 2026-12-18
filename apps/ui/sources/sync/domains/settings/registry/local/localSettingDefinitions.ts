@@ -95,12 +95,6 @@ const localSettingInputs = {
         description: 'Application carrier selection for Homes on this device',
         storageScope: 'local',
     },
-    primaryModifierConfirmationBypassAcknowledged: {
-        schema: z.boolean(),
-        default: false,
-        description: 'First-use confirmation bypass warning acknowledged on this device',
-        storageScope: 'local',
-    },
     debugMode: {
         schema: z.boolean(),
         default: false,
