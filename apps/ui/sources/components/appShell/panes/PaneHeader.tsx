@@ -106,6 +106,8 @@ export const PaneHeaderLineView = React.memo(function PaneHeaderLineView(props: 
     lineEnd?: React.ReactNode;
     /** View controls aligned with the facts. */
     lineTrailing?: React.ReactNode;
+    /** Reports the space available to the inline facts and controls. */
+    onLineLayout?: (event: LayoutChangeEvent) => void;
 }>) {
     const styles = stylesheet;
     const { theme } = useUnistyles();
@@ -244,7 +246,7 @@ export const PaneHeaderLineView = React.memo(function PaneHeaderLineView(props: 
         );
     }
     return (
-        <View style={styles.line}>
+        <View testID={props.onLineLayout ? `${testID}.line` : undefined} onLayout={props.onLineLayout} style={styles.line}>
             {attentionFact === null ? null : <View style={styles.leadingSeparated}>{attentionFact}<Text style={subtitleStyle}>·</Text></View>}
             {line?.leading ? (
                 <View style={[styles.lineLeading, line.segments.length === 0 ? styles.leadingOnly : null, leadingSeparated ? styles.leadingSeparated : styles.leadingGlyph]}>
@@ -342,6 +344,8 @@ export type PaneHeaderProps = PaneHeaderContent & Readonly<{
     size?: 'band' | 'large';
     /** Reports the title row's own width (mark and name, unshrunk), so a host can leave the name its room. */
     onTitleNaturalWidth?: (width: number) => void;
+    /** Reports the band's laid-out line, inside the identity mark and actions. */
+    onBandLineLayout?: (event: LayoutChangeEvent) => void;
     /**
      * The width of the content column under the band (a Session's conversation column). The band still spans the
      * pane; its title and controls stand on that column's edges (`resolvePaneHeaderColumnMaxWidthPx`).
@@ -412,6 +416,7 @@ export const PaneHeader = React.memo(function PaneHeader(props: PaneHeaderProps)
             testID={testID}
             lineEnd={props.lineEnd}
             lineTrailing={props.lineTrailing}
+            onLineLayout={props.onBandLineLayout}
         />
     ) : null;
     const titleRow = hasTitle ? <View style={styles.titleRow}>

@@ -438,6 +438,47 @@ describe('DetailsTabHeader', () => {
         expect(menu.props.actions.map((action: { testID?: string }) => action.testID).filter(Boolean)).toEqual(['stage']);
     });
 
+    it('puts Pending on the next row when the measured facts cannot fit beside it', async () => {
+        const { act } = await import('react-test-renderer');
+        const { Text } = await import('@/components/ui/text/Text');
+        const layout = (width: number) => ({ nativeEvent: { layout: { x: 0, y: 0, width, height: 32 } } });
+        const screen = await renderScreen(
+            <DetailsTabHeader testID="hdr" title="retry.ts"
+                meta={[{ key: 'status', text: 'Modified' }, { key: 'counts', kind: 'diffStat', added: 9, removed: 3 }]}
+                metaTrailing={<Text testID="attribution">By Claude</Text>}
+                controls={<Text testID="pending">Pending</Text>} />,
+        );
+        const pendingInBand = () => screen.findHostByTestId('hdr')!.findAll((node) => node.props.testID === 'pending').length > 0;
+        const measure = async (root: number, lineRoom: number, facts: number) => {
+            await act(async () => {
+                screen.findHostByTestId('hdr.root')!.props.onLayout(layout(root));
+                screen.findHostByTestId('hdr.controls')!.props.onLayout(layout(100));
+                screen.findHostByTestId('hdr.lineMeasure')!.props.onLayout(layout(facts));
+                screen.findHostByTestId('hdr.line')?.props.onLayout(layout(lineRoom));
+            });
+        };
+
+        await measure(450, 410, 250);
+        expect(pendingInBand()).toBe(true);
+        await measure(430, 385, 250);
+        expect(pendingInBand()).toBe(true);
+        // A live attribution can grow into the slack without a resize or any change to the facts.
+        await act(async () => screen.findHostByTestId('hdr.lineEnd')?.props.onLayout(layout(80)));
+        expect(pendingInBand()).toBe(false);
+        expect(screen.findAllHostsByTestId('attribution')).toHaveLength(1);
+        await act(async () => screen.findHostByTestId('hdr.lineEnd')?.props.onLayout(layout(0)));
+        expect(pendingInBand()).toBe(true);
+        await measure(360, 325, 250);
+        expect(pendingInBand()).toBe(false);
+        expect(screen.findHostByTestId('pending')).toBeDefined();
+        expect(textOf(screen.findByTestId('hdr.subtitle'))).toContain('−3');
+        await measure(360, 325, 180);
+        expect(pendingInBand()).toBe(true);
+        // The same drawer width can have less room after the band reserves space for the identity mark and actions.
+        await measure(360, 270, 180);
+        expect(pendingInBand()).toBe(false);
+    });
+
     it('gives the actions the row beneath when even the ones that never fold would cut the facts line (Edit, H-T3)', async () => {
         const { act } = await import('react-test-renderer');
         const { Text } = await import('@/components/ui/text/Text');

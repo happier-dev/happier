@@ -163,10 +163,8 @@ export const DetailsTabHeader = React.memo(function DetailsTabHeader(props: Deta
     const [entityFit, setEntityFit] = React.useState({ root: 0, actions: 0 });
     const actionsCompact = props.actionsFit === 'compact' && entityFit.root > 0 && entityFit.actions > 0
         && entityFit.root - metrics.paddingStartPx - metrics.paddingEndPx - entityFit.actions < entityFit.actions;
-    // The view controls sit on the facts line while they leave the facts at least as much room as they
-    // take; a narrower band would push them over its actions, so they take their own row beneath it.
-    const [band, setBand] = React.useState({ root: 0, actions: 0, controls: 0, trailing: 0, trailingMenu: false });
-    const measure = (key: 'root' | 'actions' | 'controls') => (event: LayoutChangeEvent) => {
+    const [band, setBand] = React.useState({ root: 0, actions: 0, controls: 0, trailing: 0, lineEnd: 0, trailingMenu: false });
+    const measure = (key: 'root' | 'actions' | 'controls' | 'lineEnd') => (event: LayoutChangeEvent) => {
         const width = Math.round(event.nativeEvent.layout.width);
         setBand((current) => current[key] === width ? current : { ...current, [key]: width });
     };
@@ -201,6 +199,11 @@ export const DetailsTabHeader = React.memo(function DetailsTabHeader(props: Deta
     const [titleNeed, setTitleNeed] = React.useState(0);
     // The facts line's own width (lab FV1c: "src · Modified · +9 −3"), measured out of flow like the title.
     const [factsNeed, setLineNeed] = React.useState(0);
+    const [bandLineRoom, setBandLineRoom] = React.useState(0);
+    const measureBandLine = React.useCallback((event: LayoutChangeEvent) => {
+        const width = Math.floor(event.nativeEvent.layout.width);
+        if (width > 0) setBandLineRoom(width);
+    }, []);
     // The leading part of the line (the folder crumb, live status) as laid out; it shrinks by its own rule.
     const [leadingWidth, setLeadingWidth] = React.useState(0);
     const measureLeading = (event: LayoutChangeEvent) => {
@@ -209,8 +212,12 @@ export const DetailsTabHeader = React.memo(function DetailsTabHeader(props: Deta
     };
     // Words before the facts are joined to them by the line's own " · " (a mark is followed directly).
     const leadingWords = props.metaLeading !== undefined && props.metaLeading !== null && props.metaLeadingKind !== 'mark';
-    // The measured line carries the words' join (an empty leading), so only the live leading's own width is added.
-    const lineNeed = factsNeed > 0 ? factsNeed + (props.metaLeading ? leadingWidth + (leadingWords ? 0 : theme.space.s4) : 0) : 0;
+    const measureFactsRoom = !phone && props.actionsFit !== 'compact' && Boolean(props.controls) && segments.length > 0;
+    const measureLineEnd = measureFactsRoom && Boolean(props.metaTrailing);
+    // The natural probe includes the leading join. Measure live leading and trailing facts in their existing slots.
+    const leadingNeed = props.metaLeading ? leadingWidth + (leadingWords ? 0 : theme.space.s4) : 0;
+    const lineEndNeed = measureLineEnd ? band.lineEnd + theme.space.s4 : 0;
+    const lineNeed = factsNeed > 0 ? factsNeed + leadingNeed + lineEndNeed : 0;
     // The measured copy carries no ids or presses of its own (the visible line owns them).
     const measureSegments = React.useMemo(() => segments.map((segment) => {
         if (typeof segment === 'string') return segment;
@@ -234,6 +241,7 @@ export const DetailsTabHeader = React.memo(function DetailsTabHeader(props: Deta
     // the title instead, and the quiet toggles and the other buttons wait in `⋯`.
     const foldedRoom = roomBesideTitle - menuSlot;
     const controlsWidth = props.controls ? band.controls + theme.space.s6 : 0;
+    const inlineControlsWidth = props.controls ? band.controls + theme.space.s4 : 0;
     const foldedAll = foldQuietButtons(() => false);
     const rowBelowHoldsStaying = controlsWidth + actionsWidth(buttonList.filter((button) => !foldedAll.has(keyOf(button))), false) <= rowRoom;
     const besideFolded = !phone && band.root > 0 && props.menu === undefined && Boolean(props.actions) && band.actions > 0
@@ -241,7 +249,6 @@ export const DetailsTabHeader = React.memo(function DetailsTabHeader(props: Deta
         ? foldQuietButtons((visible) => besideFits(actionsWidth(visible, false), foldedRoom)) : null;
     const besideWidth = besideFolded ? actionsWidth(buttonList.filter((button) => !besideFolded.has(keyOf(button))), false) : 0;
     const togglesFoldBesideTitle = besideFolded !== null && besideFits(besideWidth, foldedRoom);
-    const lineRoom = togglesFoldBesideTitle ? foldedRoom - besideWidth : bandRoom - naturalActions;
     // The buttons that never fold (the last, a primary) and the toggles, beside the name, against the facts line: when
     // even they would cut it (Edit: View | Changes, Editing, Find, Done in a ~600 px drawer, "· 9 problems" dropped),
     // the actions take the row beneath whole and the line keeps the band (H-T3).
@@ -250,7 +257,6 @@ export const DetailsTabHeader = React.memo(function DetailsTabHeader(props: Deta
         && roomBesideTitle - menuSlot - actionsWidth(stayingButtons) - theme.space.s4 - controlsWidth < lineNeed;
     const actionsBelow = !phone && band.root > 0 && naturalActions > 0
         && ((!besideFits(naturalActions, bandRoom) && !togglesFoldBesideTitle) || lineCutBeside);
-    const controlsBelow = !phone && Boolean(props.controls) && band.root > 0 && (actionsBelow || lineRoom < band.controls * 2);
     // Beneath the band the one row folds the same way, and when it still runs out the quiet toggles follow into `⋯`,
     // so the row never breaks in two.
     const actionsInRow = phone || actionsBelow;
@@ -264,13 +270,13 @@ export const DetailsTabHeader = React.memo(function DetailsTabHeader(props: Deta
     }
     // Beside the title the facts line shares the room the actions leave: a fact that does not fit drops
     // whole ("+9 −3" lost in a 600 px pane). Before cutting the line, the quieter buttons wait in `⋯`.
-    const controlsOnLine = Boolean(props.controls) && !controlsBelow;
+    const roomForLine = (visible: readonly DetailsTabHeaderAction[]) => {
+        const withMenu = menuForced || visible.length < buttonList.length || iconsFolded;
+        return roomBesideTitle - (withMenu ? menuSlot : 0) - actionsWidth(visible, !iconsFolded);
+    };
     if (!phone && !actionsBelow && lineNeed > 0 && buttonsMeasured && band.root > 0 && props.menu === undefined) {
-        const lineFits = (visible: readonly DetailsTabHeaderAction[]) => {
-            const withMenu = menuForced || visible.length < buttonList.length || iconsFolded;
-            const room = roomBesideTitle - (withMenu ? menuSlot : 0) - actionsWidth(visible, !iconsFolded) - theme.space.s4;
-            return room - (controlsOnLine ? controlsWidth : 0) >= lineNeed;
-        };
+        const lineFits = (visible: readonly DetailsTabHeaderAction[]) =>
+            roomForLine(visible) - theme.space.s4 >= lineNeed + inlineControlsWidth;
         const already = folded;
         const visible = () => buttonList.filter((button) => !already.has(keyOf(button)));
         if (!lineFits(visible())) {
@@ -290,6 +296,11 @@ export const DetailsTabHeader = React.memo(function DetailsTabHeader(props: Deta
     // An entity header's few buttons (an inline rename's Cancel and Save) never fold.
     if (props.actionsFit === 'compact') folded = new Set<string>();
     const visibleButtons = buttonList.filter((button) => !folded.has(keyOf(button)));
+    // The fitted buttons still leave the mark and the band gaps outside the facts' slot. Use that actual
+    // slot to place the view controls. Moving them out leaves the name and facts centred as one identity.
+    const controlsBelow = !phone && Boolean(props.controls) && band.root > 0 && (actionsBelow || (lineNeed > 0
+        ? (bandLineRoom || roomForLine(visibleButtons)) < lineNeed + inlineControlsWidth
+        : roomForLine(visibleButtons) < band.controls * 2));
     const buttons = visibleButtons.length > 0 ? visibleButtons.map((button) => {
         const key = keyOf(button);
         return (
@@ -427,8 +438,13 @@ export const DetailsTabHeader = React.memo(function DetailsTabHeader(props: Deta
                     shade={false}
                     titleNumberOfLines={largeTitle ? undefined : 1}
                     onTitleNaturalWidth={largeTitle ? undefined : setTitleNeed}
+                    onBandLineLayout={measureFactsRoom ? measureBandLine : undefined}
                     lineTrailing={props.actionsFit !== 'compact' && !phone && !controlsBelow ? controls : undefined}
-                    lineEnd={props.metaTrailing}
+                    lineEnd={measureLineEnd
+                        ? <View testID={`${testID}.lineEnd`} onLayout={measure('lineEnd')} style={styles.liveFacts}>
+                            {props.metaTrailing}
+                        </View>
+                        : props.metaTrailing}
                     line={segments.length > 0 || props.metaLeading ? {
                         segments,
                         leading: props.metaLeading ? <View style={styles.liveFacts} onLayout={phone ? undefined : measureLeading}>
