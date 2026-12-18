@@ -139,7 +139,7 @@ export async function canUseLocalRuntimeAccount(
     && await canUseAttributedRuntimeAccount(authorityContext, localAccountId, serverId);
 }
 
-function hasOriginalRuntimeAccountAuthorities(
+export function hasOriginalRuntimeAccountAuthorities(
   context: Parameters<typeof canUseLocalRuntimeAccount>[0],
   localAccountId: string,
 ): boolean {

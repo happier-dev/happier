@@ -29,6 +29,7 @@ import type { StoredCredentials } from '@/persistence';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { resolveServerHttpBaseUrl } from '@/session/transport/http/serverHttpBaseUrl';
 
+import { resolveRequesterPluginEventPublication } from './requesterAutomationEventPublication';
 import {
   invalidateCurrentPluginWebhookAutomationAdmissionResultV1,
   readCurrentPluginWebhookInvocationReferenceV1,
@@ -298,11 +299,20 @@ export function createAutomationEventActionExecutor(params: Readonly<{
       ? AbortSignal.any([args.signal, webhookInvocationSignal])
       : args.signal ?? webhookInvocationSignal ?? new AbortController().signal;
     const context: RpcActionExecutorContext | undefined = args.context;
+    const caller: AutomationEventActionHttpCallerV1 = {
+      ...(params.requesterOperation ? { requesterOperation: params.requesterOperation } : {}),
+      pluginId: args.caller.pluginId,
+      ...(args.caller.contributionLocalId ? { contributionLocalId: args.caller.contributionLocalId } : {}),
+      occurrenceId,
+      sourceCustody,
+      materialization: materialization.data,
+    };
     const admittedAccountId = readAdmittedActionRequesterAccountId(context);
     const requester = params.requesterSession;
     const selectedRequester = requester && requester === context?.requesterSessionBootstrap ? requester : undefined;
+    let delegatedPublisher: Awaited<ReturnType<typeof resolveRequesterPluginEventPublication>> = null;
     let accountRead: Promise<string> | undefined;
-    const readAccountId = () => accountRead ??= selectedRequester
+    const readLocalAccountId = () => accountRead ??= selectedRequester
       ? selectedRequester.isCurrent(signal).then(current => {
         if (!current) throw new Error('requester_account_context_unavailable');
         return selectedRequester.attribution.accountId;
@@ -310,17 +320,31 @@ export function createAutomationEventActionExecutor(params: Readonly<{
       : resolveAccountId(signal);
     if (context && !params.requesterOperation && (admittedAccountId !== undefined || carriesNonLocalRequesterAuthority(context))) {
       try {
-        const accountId = await readAccountId();
+        const accountId = await readLocalAccountId();
         const authorized = selectedRequester
           ? admittedAccountId === accountId
           : await canUseLocalRuntimeAccount({ ...context, signal }, accountId);
         signal.throwIfAborted();
-        if (!authorized) return admissionFailure('automation_event_requester_unavailable');
+        if (!authorized) {
+          delegatedPublisher = await resolveRequesterPluginEventPublication({
+            context, caller, publisherCredentials: params.publisherCredentials ?? params.credentials,
+            revalidateCallerMaterialization, revalidateCallerOccurrence, signal,
+          });
+          if (!delegatedPublisher) return admissionFailure('automation_event_requester_unavailable');
+        }
       } catch {
         signal.throwIfAborted();
         return admissionFailure('automation_event_requester_unavailable');
       }
     }
+    const readAccountId = () => delegatedPublisher ? Promise.resolve(delegatedPublisher.accountId) : readLocalAccountId();
+    const delegatedDefinitionSet = delegatedPublisher?.definitionSet;
+    const resolveAdoptedDefinitionSet: ResolveAutomationEventAdoptedDefinitionSetV1 | undefined = delegatedDefinitionSet
+      ? (_caller, _occurrence, transport) => transport.kind === 'checkpointedPull' ? delegatedDefinitionSet : null
+      : params.resolveAdoptedDefinitionSet;
+    const publicationCaller = delegatedPublisher
+      ? { ...caller, requesterOperation: delegatedPublisher.requesterOperation }
+      : caller;
     const parsedStatusInput = args.actionId === 'automation.event.source.status.report'
       ? AutomationEventSourceStatusReportV1Schema.safeParse(args.input)
       : null;
@@ -357,7 +381,7 @@ export function createAutomationEventActionExecutor(params: Readonly<{
     let adoptedDefinitionSet: AutomationEventAdoptedDefinitionSetV1 | null = null;
     if (adoptedTransport !== null) {
       try {
-        adoptedDefinitionSet = params.resolveAdoptedDefinitionSet?.(
+        adoptedDefinitionSet = resolveAdoptedDefinitionSet?.(
           materialization.data,
           occurrenceId,
           adoptedTransport,
@@ -419,23 +443,13 @@ export function createAutomationEventActionExecutor(params: Readonly<{
       return result;
     }
 
-    const caller: AutomationEventActionHttpCallerV1 = {
-      ...(params.requesterOperation ? { requesterOperation: params.requesterOperation } : {}),
-      pluginId: args.caller.pluginId,
-      ...(args.caller.contributionLocalId
-        ? { contributionLocalId: args.caller.contributionLocalId }
-        : {}),
-      occurrenceId,
-      sourceCustody,
-      materialization: materialization.data,
-    };
     let admissionInput: ReturnType<typeof AutomationEventAdmitInputV1Schema.safeParse> | null = null;
     let admissionAccountId: string | null = null;
     if (args.actionId === 'automation.event.admit') {
       admissionInput = AutomationEventAdmitInputV1Schema.safeParse(args.input);
       if (!admissionInput.success) return admissionFailure('automation_event_host_evidence_unavailable');
       if (admissionInput.data.definitions.length === 0) {
-        if (!admissionInput.data.sourceInstanceId || !params.nativeCompletion
+        if (delegatedPublisher || !admissionInput.data.sourceInstanceId || !params.nativeCompletion
           || admissionInput.data.eventRef.pluginId !== args.caller.pluginId) {
           return admissionFailure('automation_event_host_evidence_unavailable');
         }
@@ -463,7 +477,7 @@ export function createAutomationEventActionExecutor(params: Readonly<{
           { kind: 'checkpointedPull' } as const,
           { kind: 'socket' } as const,
         ]) {
-          const candidate = params.resolveAdoptedDefinitionSet?.(
+          const candidate = resolveAdoptedDefinitionSet?.(
             materialization.data,
             occurrenceId,
             watcherTransport,
@@ -552,7 +566,7 @@ export function createAutomationEventActionExecutor(params: Readonly<{
         let prepared;
         try {
           prepared = await adoptedDefinitionSet.prepareAdmission({
-            caller,
+            caller: publicationCaller,
             input: preparedInput,
             accountId: admissionAccountId,
             randomBytes,
@@ -566,7 +580,8 @@ export function createAutomationEventActionExecutor(params: Readonly<{
         }
         // Preparation owns first-use adoption. Read its public projection only
         // after that owner has acquired the source snapshot.
-        const projection = params.onCommittedObservation
+        const onCommittedObservation = delegatedPublisher ? undefined : params.onCommittedObservation;
+        const projection = onCommittedObservation
           ? adoptedDefinitionSet.readPublicProjection({ definitions: preparedInput.definitions }) : null;
         if (projection && projection.kind !== 'available') {
           return admissionFailure('automation_event_adopted_definitions_unavailable');
@@ -598,7 +613,7 @@ export function createAutomationEventActionExecutor(params: Readonly<{
             );
           if (
             !request.success
-            || !isSameAutomationEventAdmissionCaller(request.data.caller, caller)
+            || !isSameAutomationEventAdmissionCaller(request.data.caller, publicationCaller)
             || selectors === null
             || selectors.length === 0
             || expectedSelectors === null
@@ -657,7 +672,7 @@ export function createAutomationEventActionExecutor(params: Readonly<{
         if (result.results.some(outcome => outcome.kind === 'refreshDefinition' && outcome.reason === 'definitionStale')) {
           adoptedDefinitionSet.invalidate?.();
         }
-        if (params.onCommittedObservation && projection?.kind === 'available') {
+        if (onCommittedObservation && projection?.kind === 'available') {
           const definitionsBySelector = new Map(projection.definitions.map(definition =>
             [automationEventAdmissionSelectorKey(definition), definition]));
           const committedSources = new Set<string>();
@@ -671,7 +686,7 @@ export function createAutomationEventActionExecutor(params: Readonly<{
               sourceConfig: definition.sourceConfig, observationTransport: definition.observationTransport });
             if (committedSources.has(sourceKey)) continue;
             committedSources.add(sourceKey);
-            await params.onCommittedObservation({ admitted: outcome.kind === 'admitted' || outcome.kind === 'rejoined',
+            await onCommittedObservation({ admitted: outcome.kind === 'admitted' || outcome.kind === 'rejoined',
               caller: materialization.data, actionCaller: args.caller, definition,
               observation: admissionInput.data, signal });
           }
@@ -692,9 +707,10 @@ export function createAutomationEventActionExecutor(params: Readonly<{
         'automation.event.source.status.report'
       ].parse({
         v: 1,
-        caller,
+        caller: publicationCaller,
         input: parsedStatusInput?.success ? parsedStatusInput.data : args.input,
       });
+      if (delegatedPublisher) return await executeTransport('automation.event.source.status.report', request);
       const key = createCanonicalJsonSigningInput({
         caller: statusReportCallerKey(caller),
         target: request.input.kind === 'catalogReconciliation'

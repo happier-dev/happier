@@ -230,7 +230,7 @@ import {
 import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 import { materializePluginSessionAttachment } from '@/session/attachments/materializePluginSessionAttachment';
 import { readAccountIdFromToken, sameAccountSignIn } from '@/cloud/decodeJwtPayload';
-import { canUseLocalRuntimeAccount, carriesNonLocalRequesterAuthority, hasInstalledRuntimeAccountCustody, readAdmittedActionRequesterAccountId, type RequesterWorkAttributionV1 } from '@/daemon/lifecycle/requesterWorkAttribution';
+import { canUseLocalRuntimeAccount, carriesNonLocalRequesterAuthority, hasInstalledRuntimeAccountCustody, hasOriginalRuntimeAccountAuthorities, readAdmittedActionRequesterAccountId, type RequesterWorkAttributionV1 } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { bindDaemonDesignRenderAction } from '@/daemon/browser/sidecar/designRenderRoute';
 import type { DaemonRuntimeActionExecutor } from '@/daemon/runtimeActionExecutor';
 import { createManagedProviderAuthorityError, type ManagedProviderRefusalPredicate } from '@/daemon/agentRuntime/managedProviderAuthorityError';
@@ -5395,6 +5395,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
             const readCheckpointedSourceAutomation: PluginInvocationServicesSeed['readCheckpointedSourceAutomation'] =
                 !accountExecution && sameHome && notificationAccountId && seed.admittedRequesterAccountId === notificationAccountId
                 && hasInstalledRuntimeAccountCustody(approval?.machineAdmission, authorization)
+                && hasOriginalRuntimeAccountAuthorities({ ...approval, externalActionExecutionAuthorization: authorization }, notificationAccountId)
                     ? source => {
                         if (configuration.activeServerId !== sessionCredentialsServerId
                             || source.eventRef.pluginId !== seed.plugin.id) return undefined;

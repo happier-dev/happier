@@ -4,6 +4,17 @@ import { mkdir, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import fastify from 'fastify';
 import { definePlugin, type PluginServices } from '@happier-dev/plugin-sdk';
+import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
+import { decodeExternalActionResolvedTargetV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import {
+    decodeExternalActionHttpBodyV1,
+    EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
+    EXTERNAL_ACTION_HTTP_BODY_HEADER_V1, EXTERNAL_ACTION_HTTP_READ_BODY_MARKER_V1,
+    EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
+} from '@happier-dev/protocol/actions/externalActionHttpTransportV1';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { arePluginMachineMaterializationRefsEqual } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import { ExternalActionExecutionAuthorizationV1Schema, bindExternalActionExecutionAuthorizationVerifyHttpPathV1, ExternalActionExecutionAuthorizationVerifyResponseV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { projectDeploymentNativeAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
 import { AutomationEventActionHttpPathsV1, AutomationEventActionHttpRequestSchemasV1,
@@ -11,16 +22,19 @@ import { AutomationEventActionHttpPathsV1, AutomationEventActionHttpRequestSchem
 } from '@happier-dev/protocol/automations/automationEventV1';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol';
-import { machineOutcomeEvents, machineOutcomeEventActions } from '@happier-dev/plugins-machine-services/native-events';
+import { machineOutcomeEvents, machineOutcomeEventActions,
+    projectMachineServiceObservation, projectNativeEventObservationAdmissionInput } from '@happier-dev/plugins-machine-services/native-events';
 import { loadInstalledPlugins } from '@/plugins/discovery/load/installed';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
-import { admitRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { admitRequesterAccountActionContext, prepareApiTokenDeploymentAccountProjection } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import { updateSettings } from '@/persistence';
 import { configuration } from '@/configuration';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
@@ -165,16 +179,20 @@ async function subscribeToRetainedRunnerCheckoutRemoval(broker: StablePluginEven
     return { delivery: observed.promise, close };
 }
 
-it.each(['backup', 'backup receiver', 'Project setup', 'Project removal', 'Project removal through action.invoke'] as const)('publishes %s through the installed inactive writer for the admitted requester', async kind => {
+it.each(['backup', 'backup receiver', 'Project setup', 'Project removal', 'Project removal through action.invoke',
+    'Account plugin observation', 'API token plugin observation'] as const)('publishes %s through the installed inactive writer for the admitted requester', async kind => {
+    const tokenObservation = kind === 'API token plugin observation';
+    const pluginObservation = kind === 'Account plugin observation' || tokenObservation;
     const backup = kind === 'backup' || kind === 'backup receiver';
     const projectRemoval = kind === 'Project removal' || kind === 'Project removal through action.invoke';
-    const eventId = backup ? 'backup-succeeded' : projectRemoval ? 'worktree-removed' : 'project-setup-finished';
+    const eventId = backup || pluginObservation ? 'backup-succeeded' : projectRemoval ? 'worktree-removed' : 'project-setup-finished';
     const rootActionId = backup ? 'deployments.backups.run' : projectRemoval
         ? SCM_WORKTREE_REMOVE_ACTION_ID_V1 : 'projects.prepare';
-    const authorizationActionId = kind === 'Project removal through action.invoke' ? 'action.invoke' : rootActionId;
+    const authorizationActionId = pluginObservation || kind === 'Project removal through action.invoke' ? 'action.invoke' : rootActionId;
     const event = machineOutcomeEvents[eventId];
     if (!event) throw new Error('Missing canonical backup Event');
     const setup = event.declaration.automation.source.setupActionRef;
+    const contributionLocalId = setup.localId;
     const setupAction = machineOutcomeEventActions[setup.localId];
     if (!setupAction) throw new Error('Missing canonical setup Action');
     const plugin = definePlugin({ id: setup.pluginId, version: '1.0.0', entrypoints: { daemon: './daemon.mjs' },
@@ -189,8 +207,31 @@ it.each(['backup', 'backup receiver', 'Project setup', 'Project removal', 'Proje
         ExternalActionExecutionAuthorizationVerifyResponseV1Schema.parse({ ok: true }));
     app.get('/v1/account/profile', async request => ({ id:
         request.headers.authorization === `Bearer ${requesterCredentials.token}` ? 'requester' : 'custodian' }));
-    app.get('/v1/account/encryption/currentness', async () => ({ mode: 'plain', version: 1,
-        signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 }));
+    const currentness = { mode: 'plain', version: 1,
+        signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 };
+    app.get(ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, async () => currentness);
+    app.post(ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, async (request, reply) => {
+        // The Home accepts signed logical GETs as framed POST requests.
+        const decoded = decodeExternalActionHttpBodyV1(request.body);
+        const headers = decoded?.headers ?? {};
+        const authorizationToken = headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER];
+        const effectActionId = headers[EXTERNAL_ACTION_EFFECT_ACTION_HEADER];
+        const signature = headers[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER];
+        const encodedTarget = headers[EXTERNAL_ACTION_RESOLVED_TARGET_HEADER];
+        const target = encodedTarget && decodeExternalActionResolvedTargetV1(encodedTarget);
+        if (!decoded || decoded.body !== undefined || request.headers.authorization !== undefined
+            || request.headers[EXTERNAL_ACTION_HTTP_BODY_HEADER_V1] !== EXTERNAL_ACTION_HTTP_READ_BODY_MARKER_V1
+            || !tokenObservation || authorizationToken !== 'original-root' || effectActionId !== authorizationActionId
+            || !signature || !target || target.kind !== 'machine' || target.machineId !== 'machine') {
+            return reply.code(403).send({ error: 'action_forbidden' });
+        }
+        const { installationId, publicKey } = await readOrCreateInstallationIdentity();
+        if (!verifyExternalActionMachineRequestV1({
+            authorizationToken, effectActionId, target, requestId: 'original-request', installationId, publicKey,
+            signature, method: 'GET', path: ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1,
+        })) return reply.code(403).send({ error: 'action_forbidden' });
+        return currentness;
+    });
     app.get('/v1/account/encryption', async () => ({ mode: 'plain', updatedAt: 1 }));
     app.get('/v2/account/settings', async () => ({ content: { t: 'plain', v: {} }, version: 1 }));
     app.get('/v2/changes', async () => ({ changes: [], nextCursor: 0 }));
@@ -203,13 +244,18 @@ it.each(['backup', 'backup receiver', 'Project setup', 'Project removal', 'Proje
         expect(request.headers.authorization).toBe('Bearer custodian');
         const body = AutomationEventActionHttpRequestSchemasV1['automation.event.admit'].parse(request.body);
         published.push(body);
-        return { results: [] };
+        return pluginObservation ? { results: [{ kind: 'rejoined', runId: 'requester-run', checkpointSafe: true }],
+            continuation: { kind: 'ready', accountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null } } }
+            : { results: [] };
     });
     const selector = { automationId: 'requester-automation', triggerId: 'backup-trigger', triggerRevision: 1,
         sourceSelectorId: '9d5af559-2c82-4c22-b6a0-ecabce38a631' };
     const eventRef = { pluginId: setup.pluginId, localId: eventId };
     app.post(AUTOMATION_EVENT_STORED_DEFINITIONS_READ_HTTP_PATH_V1, async request => {
         expect(request.headers.authorization).toBe('Bearer custodian');
+        if (pluginObservation) expect(request.body).toMatchObject({
+            caller: { requesterOperation: { authorizationToken: 'original-root', requestId: 'original-request' } },
+        });
         return AutomationEventStoredDefinitionsReadResultV1Schema.parse({ kind: 'page', revision: '1', nextCursor: null,
             eventDeclarationRelease: { release: { pluginId: setup.pluginId, version: plugin.manifest.version },
                 archiveDigestSha256: `sha256:${'a'.repeat(64)}` }, definitions: [{ ...selector, eventRef,
@@ -227,6 +273,7 @@ it.each(['backup', 'backup receiver', 'Project setup', 'Project removal', 'Proje
     const restoreHttp = installAxiosFastifyAdapter({ app, origin });
     let fixture: Awaited<ReturnType<typeof createAuthoredAdmittedPluginRuntimeFixture>> | undefined;
     let requester: Awaited<ReturnType<typeof admitRequesterAccountActionContext>> = null;
+    let tokenCustody: Awaited<ReturnType<typeof prepareApiTokenDeploymentAccountProjection>> = null;
     try {
         await updateSettings(settings => ({ ...settings, activeServerId: configuration.activeServerId }));
         await updateMachineRegistration(registration => ({
@@ -253,16 +300,69 @@ it.each(['backup', 'backup receiver', 'Project setup', 'Project removal', 'Proje
             targetLinkId: 'target', deploymentId: 'deployment', expectedRevision: 1, configRevision: 1 };
         const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'original-root', binding: {
             accountId: 'requester', custodianAccountId: 'custodian', accountEncryptionMode: 'plain',
-            authentication: { kind: 'account', tokenEpoch: 0 },
+            ...(tokenObservation ? { principalId: 'requester', credentialId: 'token',
+                grant: API_TOKEN_FULL_GRANT_V1 } : { authentication: { kind: 'account', tokenEpoch: 0 } }),
             serverIdentityId: 'home', machineId: 'machine', installationId,
-            actionId: authorizationActionId, requestId: 'original-request', ...(backup ? { environmentId: input.environmentId,
+            actionId: authorizationActionId, ...(pluginObservation ? { contributedActionId: formatQualifiedPluginActionId({
+                pluginId: setup.pluginId, localId: contributionLocalId,
+            }) } : {}), requestId: 'original-request', ...(backup ? { environmentId: input.environmentId,
                 deploymentNativeAdmission: projectDeploymentNativeAdmissionV1('deployments.backups.run', input) } : {}),
             requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine' },
         } });
-        requester = await admitRequesterAccountActionContext({ authorization, credentials: requesterCredentials,
+        if (!tokenObservation) requester = await admitRequesterAccountActionContext({ authorization, credentials: requesterCredentials,
             serverId: 'home', serverIdentityId: 'home', serverHttpBaseUrl: origin, isCurrent: async () => true });
-        if (!requester) throw new Error('Requester admission failed');
-        if (kind === 'backup receiver') {
+        if (!tokenObservation && !requester) throw new Error('Requester admission failed');
+        if (pluginObservation) {
+            let admittedAuthorization = requester?.authorization;
+            if (tokenObservation) {
+                const projected = await projectExternalActionRequesterHttpAuthorization({
+                    authorization, serverId: 'home', serverIdentityId: 'home', serverHttpBaseUrl: origin,
+                    target: authorization.binding.target, installationId,
+                    privateKey: decodeBase64(installation.privateKey, 'base64url'), isCurrent: async () => true,
+                });
+                if (!projected?.requesterHttpProjection) throw new Error('Token requester HTTP admission failed');
+                const carrier = Object.defineProperties({ ...projected }, Object.getOwnPropertyDescriptors(projected));
+                tokenCustody = await prepareApiTokenDeploymentAccountProjection(carrier, undefined, { metadataOnly: true });
+                if (!tokenCustody) throw new Error('Token Account content unavailable');
+                admittedAuthorization = retainVerifiedExternalActionRequester({ authorization: carrier, isCurrent: async () => true });
+            }
+            if (!admittedAuthorization) throw new Error('Plugin requester admission failed');
+            await fixture.registry.activateContributionsOnDemand([{ pluginId: setup.pluginId, family: 'actions', localId: setup.localId }]);
+            const registry = fixture.registry;
+            const materialization = registry.resolveCurrentPluginMaterializationRef(setup.pluginId);
+            const occurrenceId = registry.readPluginOccurrenceId(setup.pluginId);
+            const sourceCustody = registry.readPluginSourceCustody?.(setup.pluginId);
+            if (!materialization || !occurrenceId || !sourceCustody) throw new Error('Requester Event caller is unavailable');
+            const execute = createCliActionDeps({ credentials: { token: 'custodian', encryption: null }, token: 'custodian',
+                sessionId: '', serverId: 'home', serverHttpBaseUrl: origin,
+                resolveAuthenticatedAccountId: async () => 'custodian',
+                revalidatePluginActionCallerMaterialization: async candidate => {
+                    const current = registry.resolveCurrentPluginMaterializationRef(candidate.pluginId);
+                    return current !== null && arePluginMachineMaterializationRefsEqual(candidate, current);
+                },
+                revalidatePluginActionCallerOccurrence: async candidate =>
+                    registry.isPluginOccurrenceCurrent(candidate.pluginId, candidate.occurrenceId),
+                resolveAutomationEventAdoptedDefinitionSet: () => null,
+            }).automationEventAction!;
+            const caller = { kind: 'plugin' as const, pluginId: setup.pluginId, contributionLocalId, materialization, occurrenceId, sourceCustody };
+            const list = { actionId: 'automation.event.sources.list' as const, caller,
+                input: { transport: { kind: 'checkpointedPull' } } };
+            expect(await execute({ ...list, context: { externalActionExecutionAuthorization: authorization } }))
+                .toMatchObject({ ok: false, errorCode: 'automation_event_requester_unavailable' });
+            const context = { externalActionExecutionAuthorization: admittedAuthorization };
+            expect(await execute({ ...list, caller: { ...caller, contributionLocalId: 'different-action' }, context }))
+                .toMatchObject({ ok: false, errorCode: 'automation_event_requester_unavailable' });
+            expect(await execute({ ...list, context })).toMatchObject({ kind: 'page', revision: '1', definitions: [selector] });
+            const occurredAt = Date.now();
+            const fact = projectMachineServiceObservation({ kind: 'backup', serverId: 'home', machineId: 'machine',
+                environmentId: 'environment', operationId: 'observed-finding', state: 'succeeded', errorCode: null, occurredAt }, occurredAt);
+            if (!fact) throw new Error('Missing fixture Event evidence');
+            await expect(execute({ actionId: 'automation.event.admit', caller, context, input: {
+                ...projectNativeEventObservationAdmissionInput(fact), sourceInstanceId: 'requester-backup-source', definitions: [selector],
+            } })).resolves.toEqual({ results: [{ kind: 'rejoined', runId: 'requester-run', checkpointSafe: true }] });
+        } else if (!requester) {
+            throw new Error('Requester admission failed');
+        } else if (kind === 'backup receiver') {
             isolated.machineSocket = createApiMachineSocketFixture();
             const client = new ApiMachineClient('custodian', { id: 'machine', encryptionMode: 'plain', metadata: null,
                 metadataVersion: 0, daemonState: null, daemonStateVersion: 0 });
@@ -375,6 +475,7 @@ it.each(['backup', 'backup receiver', 'Project setup', 'Project removal', 'Proje
             requesterOperation: { authorizationToken: 'original-root', requestId: 'original-request' } },
             input: { eventRef, sourceInstanceId: 'requester-backup-source', definitions: [selector] } }]);
     } finally {
+        tokenCustody?.dispose();
         await requester?.dispose();
         await fixture?.dispose();
         restoreHttp(); await socket.close(); await app.close();

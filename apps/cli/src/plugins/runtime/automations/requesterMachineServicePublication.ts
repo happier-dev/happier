@@ -7,7 +7,7 @@ import type { StoredCredentials } from '@/persistence';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { acquireAuthoritativePluginRuntimeRegistryLease } from '../reload/runtimeLease';
-import { createAutomationEventAdoptedDefinitionSetHostV1, createAutomationEventStoredDefinitionsHttpTransportV1 } from './automationEventAdoptedDefinitionSetHost';
+import { createRequesterAutomationEventPublication } from './requesterAutomationEventPublication';
 
 /** A finite admitted native operation borrows the installed writer and the
  * requester's ordinary E3/E2 owners. It creates no observer or Account registry. */
@@ -42,19 +42,13 @@ export async function publishRequesterMachineServiceObservation(input: Readonly<
             };
             const revalidateOccurrence = async (candidate: Readonly<{ pluginId: string; occurrenceId: string }>) =>
                 lease.registry.isPluginOccurrenceCurrent(candidate.pluginId, candidate.occurrenceId);
-            const requesterOperation = { authorizationToken: input.authorization.token,
-                requestId: input.authorization.binding.requestId };
-            const transport = createAutomationEventStoredDefinitionsHttpTransportV1({
-                credentials: input.publisherCredentials, requesterOperation,
-                revalidateCaller: async candidate => await revalidateMaterialization(candidate.materialization)
-                    && await revalidateOccurrence(candidate),
-            });
-            const owner = createAutomationEventAdoptedDefinitionSetHostV1({
+            const { definitionSet: owner, requesterOperation } = createRequesterAutomationEventPublication(
+                input.authorization, input.publisherCredentials, {
                 credentials: requester.credentials, caller, occurrenceId, sourceCustody,
-                transport: { kind: 'checkpointedPull' }, occurrenceSignal: new AbortController().signal,
+                occurrenceSignal: new AbortController().signal,
                 isOccurrenceCurrent: () => lease.registry.isPluginOccurrenceCurrent(pluginId, occurrenceId),
                 revalidateCallerMaterialization: revalidateMaterialization,
-                revalidateCallerOccurrence: revalidateOccurrence, readStoredDefinitions: transport.read,
+                revalidateCallerOccurrence: revalidateOccurrence,
             });
             const execute = createCliActionDeps({ credentials: requester.credentials, token: requester.credentials.token,
                 sessionId: '', serverId: input.authorization.binding.serverIdentityId, serverHttpBaseUrl: requester.serverHttpBaseUrl,
