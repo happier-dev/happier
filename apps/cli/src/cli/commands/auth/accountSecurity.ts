@@ -5,6 +5,7 @@ import axios from '@/api/client/credentialAxios';
 
 import { ACCOUNT_PASSWORD_MUTATION_CHALLENGE_PATH_V1, ACCOUNT_PASSWORD_ENROLL_EMAIL_REQUEST_PATH_V1, AccountEmailChangeRequestV1Schema, AccountPasswordEnrollRequestV1Schema, AccountPasswordEnrollEmailRequestV1Schema, AccountEmailChangeRequestResponseV1Schema, AccountPasswordChangeRequestV1Schema, AccountPasswordRemoveRequestV1Schema, AccountSecurityGetResponseV1Schema, AccountSecurityRouteErrorV1Schema, PasswordMutationPreparationRequestV1Schema, PasswordMutationPreparationResponseV1Schema } from '@happier-dev/protocol/auth/accountSecurity';
 import { AccountExternalAuthProofV1Schema } from '@happier-dev/protocol/auth/accountExternalAuthProof';
+import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
 import { buildE2eeAccountPasswordChangeRequestV1, buildE2eeAccountPasswordEnrollRequestV1, buildE2eeAccountPasswordRemoveRequestV1 } from '@happier-dev/protocol/auth/accountSecurityCrypto';
 import { canonicalizeKeyChallengeV2AudienceOrigin } from '@happier-dev/protocol/auth/keyChallenge';
 import { createPasswordCredentialMutationDigestV1, createPasswordCredentialTargetDigestV1 } from '@happier-dev/protocol/auth/passwordMutationChallenge';
@@ -14,6 +15,7 @@ import type { ActionExecuteResult, ActionId, AccountSecurityGetResponseV1 } from
 
 import { isAuthenticationError } from '@/api/client/httpStatusError';
 import { configuration } from '@/configuration';
+import { decodeJwtPayload } from '@/cloud/decodeJwtPayload';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { hasStoredSessionCredentialProvenance, readStoredCredentials, type StoredCredentials } from '@/persistence';
 import { assertCommandArguments, readFlagValue, readRawFlagValue } from '@/cli/commands/shared/argvFlags';
@@ -454,6 +456,21 @@ export async function handleAuthPasswordCommand(args: string[], signal?: AbortSi
   }
 }
 
+async function readPasswordEnrollmentCredentials(): Promise<StoredCredentials> {
+  const credentials = await readStoredCredentials();
+  if (!credentials) throw new AccountSecurityCommandError('not_authenticated');
+  if (!hasStoredSessionCredentialProvenance(credentials)) {
+    throw new AccountSecurityCommandError('present_user_required');
+  }
+  // Use stored provenance for the handoff message. Home still admits the direct operation.
+  const provenance = readAuthTokenProvenance(decodeJwtPayload(credentials.token), { allowLegacyHome: true });
+  if (provenance?.provenance.kind === 'terminal') {
+    throw new AccountSecurityCommandError('present_user_required',
+      'Open Account Security in the Happier app for the selected Home to finish password enrollment.');
+  }
+  return credentials;
+}
+
 async function handleAuthPasswordEnrollEmailRequest(args: string[], signal?: AbortSignal): Promise<void> {
   const kind = 'auth_password_enroll_email_request';
   const jsonRequested = wantsJson(args);
@@ -467,11 +484,7 @@ async function handleAuthPasswordEnrollEmailRequest(args: string[], signal?: Abo
       valueFlags: ['--email'],
       maxPositionals: 0,
     });
-    const credentials = await readStoredCredentials();
-    if (!credentials) throw new AccountSecurityCommandError('not_authenticated');
-    if (!hasStoredSessionCredentialProvenance(credentials)) {
-      throw new AccountSecurityCommandError('present_user_required');
-    }
+    const credentials = await readPasswordEnrollmentCredentials();
     const request = AccountPasswordEnrollEmailRequestV1Schema.parse({
       v: 1,
       email: readFlagValue(args, '--email') ?? '',
@@ -697,11 +710,7 @@ async function handleAuthPasswordEnroll(args: string[], signal?: AbortSignal): P
       valueFlags: ['--email', '--password', '--verification-token', '--recovery-key'],
       maxPositionals: 0,
     });
-    const credentials = await readStoredCredentials();
-    if (!credentials) throw new AccountSecurityCommandError('not_authenticated');
-    if (!hasStoredSessionCredentialProvenance(credentials)) {
-      throw new AccountSecurityCommandError('present_user_required');
-    }
+    const credentials = await readPasswordEnrollmentCredentials();
     const email = readFlagValue(args, '--email');
     const verificationToken = readFlagValue(args, '--verification-token');
     const password = await readSecretFlagOrPrompt(args, '--password', 'New password: ');

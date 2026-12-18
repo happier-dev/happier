@@ -245,9 +245,9 @@ Mail-dependent actions (account creation by email, **Forgot password?**, sign-in
 
 ### CLI email and password commands
 
-The CLI offers the same journeys, but Home refuses its Account Security changes in 0.3 development (see below). Password and recovery-key operations stay local to the host and are unavailable to agents, MCP, generic API callers, and plugins. The read-only `happier auth security get` command also works with an authenticated API token; password and sign-in-email mutations reject API tokens.
+Password and recovery-key operations stay local to the host and are unavailable to agents, MCP, generic API callers, and plugins. The read-only `happier auth security get` command also works with an authenticated API token. Password and sign-in-email mutations reject API tokens.
 
-In 0.3 development, Home accepts Account Security changes only from an app sign-in that isn't bound to a Machine. An interactive CLI login, an API token or a credential bound to a Machine gets `present_user_required`, so `happier auth password enroll-email-request`, `password enroll`, `password change`, `password remove`, `email connect`, `email change-request` and `email change-complete` are refused there. `happier auth security get` and the sign-in, provisioning, mailbox and reset commands still work from the CLI.
+On 0.3 development Homes, open **Account Security** in the Happier app for the selected Home to enroll, change or remove a password or change your sign-in email. Home requires an unbound App sign-in. This applies when you paired the CLI and when you signed in to the CLI directly with a password or recovery key. The CLI directs you to the app with `present_user_required` for `happier auth password enroll`, `happier auth password enroll-email-request`, and `happier auth email connect` before asking for a password or sending a verification email.
 
 ```bash
 # Plain account sign-in and creation on the selected Home (--server/--server-url select the Home)
@@ -255,20 +255,8 @@ happier auth email login --email ada@example.com # prompts without echo
 happier auth email provision --email ada@example.com # requests mailbox verification first
 happier auth email provision --email ada@example.com --mode plain
 
-# Account Security (Home refuses these changes from a CLI login in 0.3 development; security get still works)
+# Account Security status
 happier auth security get
-happier auth password enroll-email-request --email ada@example.com
-happier auth password enroll --email ada@example.com --yes
-happier auth password change
-happier auth password remove
-happier auth email connect --email ada@example.com --yes
-happier auth email change-request --email new@example.com
-happier auth email change-complete --verification-token <token>
-
-# E2EE Account Security (refused from a CLI login in 0.3 development, like the changes above)
-happier auth password change --yes
-happier auth password change --recover --yes
-happier auth password remove --yes
 
 # Mailbox and recovery helpers (existence-neutral; secrets stay on the host)
 happier auth email verify-request --email ada@example.com
@@ -277,19 +265,17 @@ happier auth email reset-submit # pass the bearer via stdin below
 happier auth recovery-key validate
 ```
 
-For noninteractive automation, keep secrets out of process arguments by passing one JSON document on stdin (`{"v":1,"secrets":{...}}`). Supported fields include `password`, `currentPassword`, `newPassword`, `recoveryKey`, `invitationToken`, `verificationToken`, `resetToken`, and `reauthProofJson`:
+For commands that accept `--secrets-json-stdin`, keep secrets out of process arguments by passing one JSON document on stdin. For example, submit the password-reset bearer with the new password:
 
 ```bash
-happier auth password change --yes --secrets-json-stdin <<'JSON'
-{"v":1,"secrets":{"currentPassword":"...","newPassword":"..."}}
+happier auth email reset-submit --secrets-json-stdin <<'JSON'
+{"v":1,"secrets":{"resetToken":"...","newPassword":"..."}}
 JSON
 ```
 
 Secret-bearing command-line flags are redacted from CLI logs and diagnostics, but prefer prompts or `--secrets-json-stdin` because OS process listings can expose arguments before the CLI starts.
 
-If first-time password enrollment requires mailbox verification, run `happier auth password enroll-email-request --email <email>` while signed in to the selected Home. Use the resulting bearer only with `happier auth password enroll` on that Home. Pass it as `verificationToken` in the stdin document. The older `--verification-token` flag also accepts it.
-
-For an E2EE account, the CLI derives password-wrapping material locally and reuses the account recovery secret already held by the signed-in CLI without rotating the account signing identity or content key. If the CLI only holds device-local material, sign in with the password or recovery key first. Passing `--yes` records direct CLI confirmation, though an explicit Home or account approval requirement still applies.
+If first-time password enrollment requires mailbox verification, request and confirm it from Account Security in the app on that Home.
 
 ## Optional Account Service recommendation
 

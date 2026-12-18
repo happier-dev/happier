@@ -16,6 +16,7 @@ import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { captureConsoleText } from '@/testkit/logger/captureOutput';
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
+import { type AuthTokenProvenanceAny } from '@happier-dev/protocol/auth/authToken';
 import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import tweetnacl from 'tweetnacl';
 import { readStoredCredentials, writeCredentialsDataKey, writeCredentialsTokenOnly, writeCredentialsLegacy } from '@/persistence';
@@ -46,6 +47,19 @@ vi.mock('@/ui/openBrowser', () => ({ openBrowser: externalAuthBoundary.openBrows
 // non-interactive JSON commands. The full CLI Action dependency graph retains
 // the real Account Security logic beneath this renderer boundary.
 vi.mock('ink', () => ({ render: vi.fn() }));
+
+function storedSignInFixture(provenance: AuthTokenProvenanceAny, terminalRequestId?: string): string {
+  const claims = {
+    sub: 'account-1',
+    sid: terminalRequestId ?? 'direct-sign-in',
+    tokenEpoch: 0,
+    provenance,
+    ...(terminalRequestId ? { session: terminalRequestId } : {}),
+  };
+  return `e30.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.fixture`;
+}
+
+const unboundAccountSignIn = storedSignInFixture({ v: 1, kind: 'account', authority: 'present_user' });
 
 function plainCredentialFixture(): PlainAccountPasswordCredentialV1 {
   return {
@@ -350,7 +364,7 @@ describe('trusted interactive CLI Account Security vertical', () => {
     }
   });
 
-  it('requests first-enrollment mailbox verification from the exact selected Home with present_user', async () => {
+  it('requests first-enrollment mailbox verification at the selected Home through the existing interactive fixture', async () => {
     const app = fastify();
     app.post('/v1/account/password/enroll/email/request', async (request) => {
       expect(request.headers.authorization).toBe('Bearer interactive');
@@ -376,7 +390,61 @@ describe('trusted interactive CLI Account Security vertical', () => {
     }
   });
 
-  it('carries mailbox verification into Plain enrollment and preserves external reauthentication', async () => {
+  it.each([
+    { entry: 'paired terminal', args: ['password', 'enroll'], pairing: 'paired-terminal' },
+    { entry: 'paired terminal', args: ['password', 'enroll-email-request'], pairing: 'paired-terminal' },
+    { entry: 'paired terminal', args: ['email', 'connect'], pairing: 'paired-terminal' },
+    { entry: 'direct recovery-key CLI', args: ['password', 'enroll'], method: 'key_challenge' },
+    { entry: 'direct password CLI', args: ['password', 'enroll-email-request'], method: 'email_password' },
+  ])('hands $entry enrollment to the App ($args)', async ({ args, method, pairing }) => {
+    const app = fastify();
+    let enrollmentRequests = 0;
+    app.addHook('onRequest', async request => {
+      if (request.url.startsWith('/v1/account/password/')) enrollmentRequests += 1;
+    });
+    app.post('/v1/account/password/enroll/email/request', async () => ({ v: 1, status: 'verification_sent' }));
+    const restore = installAxiosFastifyAdapter({ app, origin: 'http://account.test' });
+    const output = captureConsoleText();
+    try {
+      // Reproduce the signed shape at the persisted-credential boundary:
+      // direct native producers carry method evidence and no pairing request.
+      const token = storedSignInFixture(method ? {
+        v: 2, kind: 'terminal', authority: 'account_automation', evidence: [{ kind: 'home_method', methodId: method }],
+      } : { v: 1, kind: 'terminal', authority: 'account_automation' }, pairing);
+      await writeCredentialsTokenOnly({ token });
+      await handleAuthCommand([...args, '--email', 'person@example.test', '--json']);
+      expect(JSON.parse(output.text())).toMatchObject({
+        ok: false,
+        error: { code: 'present_user_required', message: expect.stringMatching(/happier app/i) },
+      });
+      expect(enrollmentRequests).toBe(0);
+    } finally {
+      output.restore();
+      restore();
+      await app.close();
+    }
+  });
+
+  it('refuses obsolete Account-kind CLI sign-in before enrollment HTTP', async () => {
+    const app = fastify();
+    let enrollmentRequests = 0;
+    app.addHook('onRequest', async () => { enrollmentRequests += 1; });
+    const restore = installAxiosFastifyAdapter({ app, origin: 'http://account.test' });
+    const output = captureConsoleText();
+    try {
+      await writeCredentialsTokenOnly({ token: unboundAccountSignIn });
+      await expect(readStoredCredentials()).rejects.toMatchObject({ code: 'cli_relogin_required' });
+      await handleAuthCommand(['password', 'enroll-email-request', '--email', 'person@example.test', '--json']);
+      expect(JSON.parse(output.text())).toMatchObject({ ok: false, kind: 'auth_password_enroll_email_request' });
+      expect(enrollmentRequests).toBe(0);
+    } finally {
+      output.restore();
+      restore();
+      await app.close();
+    }
+  });
+
+  it('carries mailbox verification into Plain enrollment with external reauthentication through the existing interactive fixture', async () => {
     const app = fastify();
     const verificationToken = 'V'.repeat(43);
     const targetCredential: PlainAccountPasswordCredentialV1 = {
