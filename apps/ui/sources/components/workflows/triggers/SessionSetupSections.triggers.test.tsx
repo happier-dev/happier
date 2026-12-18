@@ -166,7 +166,7 @@ function triggerSet(
 let rows: AutomationDefinitionDetail[] = [];
 let failAutomationReads = false;
 let failRunReads = false;
-let holdAutomationRead: (() => Promise<void>) | undefined;
+let holdAutomationRead: ((scopeSessionId?: string) => Promise<void>) | undefined;
 let finishRunRead: (() => Promise<void>) | undefined;
 let workflowInventoryReads = 0;
 let fixtureAccountId = 'account-a';
@@ -191,9 +191,9 @@ function attachedTo(sessionId: string) {
   })));
 }
 const automationHttp = vi.fn(async (url: URL, init?: RequestInit): Promise<Response> => {
-  await holdAutomationRead?.();
   const method = init?.method ?? 'GET';
   const body = url.pathname === '/v3/automations/query' && method === 'POST' ? JSON.parse(String(init?.body)) : null;
+  await holdAutomationRead?.(body?.scopeSessionId);
   if (body !== null && 'subject' in body) {
     if (failAutomationReads) return Response.json({ error: 'temporarily_unavailable' }, { status: 503 });
     subjectQueries.push(body.subject);
@@ -604,6 +604,9 @@ describe('the Session Info page Automations section', () => {
     }} />);
     try {
       await vi.waitFor(() => expect(screen.findByTestId('subject-triggers-empty')).not.toBeNull());
+      screen.pressByTestId('session-work-writes-here-toggle');
+      await vi.waitFor(() => expect(getStorage().getState().workflowTriggerSetIdsByQuery.account_all)
+        .toHaveLength(unrelatedSets.length));
       const startup = { commits: commits.length, renderMs: commits.reduce((sum, item) => sum + item.duration, 0),
         publications: publications.read().length,
         triggerPublications: publications.read().filter(keys => keys.includes('workflowTriggerSetsById') || keys.includes('workflowTriggerSetIdsByQuery')).length,
@@ -644,30 +647,68 @@ describe('the Session Info page Automations section', () => {
     }
   });
 
-  it.each(['triggers', 'destination'] as const)('keeps the editor loading through a slow empty %s read, then shows its empty state', async (slowRead) => {
+  it('keeps the editor loading until its selected trigger read settles', async () => {
     const { resetWorkflowLibraryReadsForTests } = await import('@/components/workflows/library/workflowLibraryReads');
-    const { sessionInfoDisclosuresState } = await import('@/sync/domains/state/disclosureUiState');
     resetWorkflowLibraryReadsForTests();
     answer([]);
     const held = createDeferred<void>();
-    if (slowRead === 'triggers') holdAutomationRead = () => held.promise;
-    else {
-      sessionInfoDisclosuresState.set('writesHere', true);
-      finishRunRead = () => held.promise;
-    }
-    const screen = await renderScreen(<SessionAutomationsTestPane />);
+    holdAutomationRead = () => held.promise;
     try {
+      const screen = await renderScreen(<SessionAutomationsTestPane />);
       await settle();
       expect(screen.findHostByTestId('subject-triggers-read')).not.toBeNull();
-      expect(screen.findByTestId('session-automations-editor')).not.toBeNull();
       expect(screen.findByTestId('subject-triggers-empty')).toBeNull();
       await act(async () => { held.resolve(); });
       await vi.waitFor(() => expect(screen.findByTestId('subject-triggers-empty')).not.toBeNull());
       expect(screen.findHostByTestId('subject-triggers-read')).toBeNull();
-      expect(screen.findByTestId('session-work-writes-here')).toBeNull();
     } finally {
       held.resolve();
       holdAutomationRead = undefined;
+    }
+  });
+
+  it('paints known Session Automations while the lifetime detail read is pending', async () => {
+    const { subject: _subject, ...allSessions } = lifecycleTrigger('account-habit', true);
+    answer([WorkflowTriggerSetV1Schema.parse({ ...triggerSet([]), scopeSessionId: null,
+      target: { kind: 'workflow', ref: 'builtin:review-and-converge' }, triggers: [allSessions] })]);
+    rows = rows.map(row => ({ ...row, scopeSessionId: null }));
+    const held = createDeferred<void>();
+    const readLifetimeDetails = vi.fn(() => held.promise);
+    holdAutomationRead = async (scopeSessionId) => {
+      if (scopeSessionId === 'session-1') await readLifetimeDetails();
+    };
+    try {
+      const screen = await renderScreen(<SessionAutomationsTestPane />);
+      await vi.waitFor(() => expect(readLifetimeDetails).toHaveBeenCalled());
+      await vi.waitFor(() => expect(screen.findHostByTestId('subject-triggers-read-only:set-1:account-habit')).not.toBeNull());
+      expect(screen.findByTestId('review-habit:off')?.props.accessibilityState).toMatchObject({ checked: true });
+      expect(screen.findByTestId('review-habit:eachTurn')?.props.accessibilityState).toMatchObject({ checked: false });
+      expect(Boolean(screen.findHostByTestId('subject-triggers-read'))).toBe(false);
+      expect(runListInputs).toHaveLength(0);
+      await act(async () => { held.resolve(); });
+    } finally {
+      held.resolve();
+      holdAutomationRead = undefined;
+    }
+  });
+
+  it('keeps the selected trigger empty state during an expanded destination read', async () => {
+    const { resetWorkflowLibraryReadsForTests } = await import('@/components/workflows/library/workflowLibraryReads');
+    resetWorkflowLibraryReadsForTests();
+    answer([]);
+    const held = createDeferred<void>();
+    try {
+      const screen = await renderScreen(<SessionAutomationsTestPane />);
+      await vi.waitFor(() => expect(screen.findByTestId('subject-triggers-empty')).not.toBeNull());
+      finishRunRead = () => held.promise;
+      screen.pressByTestId('session-work-writes-here-toggle');
+      await vi.waitFor(() => expect(runListInputs).toContainEqual(expect.objectContaining({ targetSessionId: 'session-1' })));
+      expect(Boolean(screen.findHostByTestId('subject-triggers-read'))).toBe(false);
+      expect(screen.findByTestId('subject-triggers-empty')).not.toBeNull();
+      expect(screen.findByTestId('session-work-writes-here')).toBeNull();
+      await act(async () => { held.resolve(); });
+    } finally {
+      held.resolve();
       finishRunRead = undefined;
     }
   });

@@ -263,9 +263,7 @@ function SessionHabitsContent(props: SessionHabitsSectionProps & Readonly<{ home
   const status: typeof read.status = read.status === 'failed' || sessionStatus === 'failed'
     || (writesHereExpanded && (destination.status === 'failed' || destination.loadMoreFailed))
     ? 'failed'
-    : read.status === 'loading' || sessionStatus === 'loading' || (writesHereExpanded && destination.status === 'loading')
-      ? 'loading'
-      : 'ready';
+    : read.status;
   // A read that failed while the Machine was away is read again when it returns, without a Retry tap.
   const { machineReachable } = useSessionMachineReachability(sessionId, props.serverId);
   const retryRef = React.useRef({ status, retry });
@@ -277,7 +275,7 @@ function SessionHabitsContent(props: SessionHabitsSectionProps & Readonly<{ home
   const habitRow = React.useMemo(() => findReviewHabitRow(automations.rows), [automations.rows]);
   const triggerRows = React.useMemo(() => habitRow ? automations.rows.filter(row => row !== habitRow) : automations.rows,
     [automations.rows, habitRow]);
-  // Retry and the pending/failed treatment cover the section's own read and the readers of what writes here.
+  // The selected trigger read owns placeholders. Secondary reads share failure and retry presentation.
   const combined = React.useMemo(() => ({ ...automations, rows: triggerRows,
     read: { ...read, status, retry, failure: read.failure ?? session?.failure } }),
     [automations, triggerRows, read, status, retry, session?.failure]);
