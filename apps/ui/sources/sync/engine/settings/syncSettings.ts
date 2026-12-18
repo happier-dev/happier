@@ -562,26 +562,25 @@ export async function syncSettings(params: SyncSettingsParams): Promise<void> {
         return nextPendingSettings;
     }
 
-    async function completeThemeProfileMigration(theme: Readonly<{ legacyProfileIds: ReadonlyMap<string, string> }> | undefined,
-        remainingPendingSettings: Partial<Settings>): Promise<void> {
-        if (!theme) return;
-        const pendingBeforeCleanup = loadPendingSettingsForCapturedScope();
+    async function completeThemeProfileMigration(theme: Readonly<{ legacyProfileIds: ReadonlyMap<string, string> }> | undefined): Promise<void> {
+        if (!theme || !settingsScope) return;
+        const memoryBeforeCleanup = params.getLatestPendingSettings?.() ?? {};
+        const storedBeforeCleanup = loadPendingAccountSettings(settingsScope);
         await finishThemeProfileMigration(theme.legacyProfileIds);
-        // Keep edits made while clearing the device backup without re-queuing the acknowledgement checkpoint.
-        const current = settingsScope ? loadPendingAccountSettingsState(settingsScope) : null;
-        const editsDuringCleanup = removeCommittedPendingSettings(loadPendingSettingsForCapturedScope(current?.settings), pendingBeforeCleanup);
-        let nextPendingSettings = { ...remainingPendingSettings, ...editsDuringCleanup };
-        if (settingsScope && current) {
-            const { themeProfiles: _checkpoint, ...otherSettings } = nextPendingSettings;
-            const { themeProfileMigration: intent } = current;
-            const local = loadLocalSettings();
-            const retainsDeviceBackup = areAccountSettingsScopesEqual(local.themeProfileLegacyAccountScope, settingsScope)
-                && local.themeProfiles.profiles.length > 0;
-            const completed = intent?.acknowledged && intent.edits.length === 0 && !retainsDeviceBackup;
-            nextPendingSettings = !completed && current.settings.themeProfiles
-                ? { ...otherSettings, themeProfiles: current.settings.themeProfiles } : otherSettings;
-            savePendingAccountSettings(settingsScope, nextPendingSettings, completed ? null : intent);
-        }
+
+        const current = loadPendingAccountSettingsState(settingsScope);
+        // Keep unflushed edits made during cleanup. A newer durable edit takes precedence over stale memory.
+        const memoryEdits = removeCommittedPendingSettings(params.getLatestPendingSettings?.() ?? {}, memoryBeforeCleanup);
+        const storedEdits = removeCommittedPendingSettings(current.settings, storedBeforeCleanup);
+        const { themeProfiles: _checkpoint, ...otherSettings } = { ...current.settings, ...memoryEdits, ...storedEdits };
+        const intent = current.themeProfileMigration;
+        const local = loadLocalSettings();
+        const retainsDeviceBackup = areAccountSettingsScopesEqual(local.themeProfileLegacyAccountScope, settingsScope)
+            && local.themeProfiles.profiles.length > 0;
+        const completed = intent?.acknowledged && intent.edits.length === 0 && !retainsDeviceBackup;
+        const nextPendingSettings = !completed && current.settings.themeProfiles
+            ? { ...otherSettings, themeProfiles: current.settings.themeProfiles } : otherSettings;
+        savePendingAccountSettings(settingsScope, nextPendingSettings, completed ? null : intent);
         clearPendingSettings(nextPendingSettings);
     }
 
@@ -696,7 +695,7 @@ export async function syncSettings(params: SyncSettingsParams): Promise<void> {
                     version,
                     remainingPendingSettings,
                 });
-                await completeThemeProfileMigration(theme, remainingPendingSettings);
+                await completeThemeProfileMigration(theme);
                 return;
             }
 
@@ -742,7 +741,7 @@ export async function syncSettings(params: SyncSettingsParams): Promise<void> {
                     version: data.version,
                     remainingPendingSettings,
                 });
-                await completeThemeProfileMigration(theme, remainingPendingSettings);
+                await completeThemeProfileMigration(theme);
                 return;
             }
 

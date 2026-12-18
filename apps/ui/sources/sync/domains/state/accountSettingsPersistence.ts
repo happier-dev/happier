@@ -338,8 +338,7 @@ export function prepareAccountSettingsScopeForActivation(
         if (Object.keys(legacyPendingLocalOnlySettings).length > 0) {
             const current = loadAccountSettings(scope);
             const currentSettings = settingsParse(current.settings);
-            const currentEnvelopeExists = typeof storage.getString(accountSettingsKey(scope)) === 'string';
-            const currentLocalOnlySettings = currentEnvelopeExists
+            const currentLocalOnlySettings = hasCachedAccountSettings(current)
                 ? pickLocalOnlyAccountSettings(currentSettings)
                 : {};
             const mergedLocalOnlySettings = mergeSettingsForScopeMigration(

@@ -6,6 +6,7 @@ import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAcco
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { localSettingsDefaults } from '@/sync/domains/settings/localSettings';
+import type { Settings } from '@/sync/domains/settings/settings';
 import { storage } from '@/sync/domains/state/storage';
 import { getPersistenceStorage, loadLocalSettings, saveLocalSettings } from '@/sync/domains/state/persistence';
 import { loadPendingAccountSettings, loadPendingAccountSettingsState, savePendingAccountSettings } from '@/sync/domains/state/accountSettingsPersistence';
@@ -166,8 +167,10 @@ describe('account theme library migration', () => {
         expect(serverLibrary.map(entry => entry.id)).toEqual(['cloud']);
     });
 
-    it('retains other-tab theme edits and in-memory edits while migration waits to clear the device backup', async () => {
-        const pending = queueLibrary([profile('local', 'Edited local')]);
+    it('retains newer persisted and in-memory Account edits while migration waits to clear the device backup', async () => {
+        const pending: Partial<Settings> = {
+            ...queueLibrary([profile('local', 'Edited local')]), preferredLanguage: 'fr',
+        };
         let latestPending = pending;
         const cleanupWaiting = createDeferred<void>();
         const releaseCleanup = createDeferred<void>();
@@ -191,7 +194,9 @@ describe('account theme library migration', () => {
             expect(checkpoint.themeProfileMigration?.acknowledged).toBe(true);
             const added = profile('second-tab');
             const nextProfiles = [...(checkpoint.settings.themeProfiles ?? []), added];
-            savePendingAccountSettings(scope, { ...checkpoint.settings, themeProfiles: nextProfiles }, {
+            savePendingAccountSettings(scope, {
+                ...checkpoint.settings, preferredLanguage: 'de', themeProfiles: nextProfiles,
+            }, {
                 ...checkpoint.themeProfileMigration!,
                 edits: [{ target: { kind: 'account', id: added.id }, profile: added }],
             });
@@ -202,9 +207,9 @@ describe('account theme library migration', () => {
             releaseCleanup.resolve();
             await syncing;
 
-            expect(latestPending).toEqual({ analyticsOptOut: true, themeProfiles: nextProfiles });
+            expect(latestPending).toEqual({ analyticsOptOut: true, preferredLanguage: 'de', themeProfiles: nextProfiles });
             expect(loadPendingAccountSettingsState(scope)).toMatchObject({
-                settings: { analyticsOptOut: true, themeProfiles: nextProfiles },
+                settings: { analyticsOptOut: true, preferredLanguage: 'de', themeProfiles: nextProfiles },
                 themeProfileMigration: { edits: [{ target: { kind: 'account', id: added.id }, profile: added }] },
             });
         } finally {
