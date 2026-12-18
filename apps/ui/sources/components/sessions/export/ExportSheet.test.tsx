@@ -44,6 +44,10 @@ await loadSyncSingletonForTests();
 const { storage } = await import('@/sync/domains/state/storage');
 const initialState = storage.getState();
 
+function SelectionPress(props: { testID: string; onPress: () => void }) {
+  return React.createElement('SelectionPress', props);
+}
+
 type StepNode = Readonly<{
   props: {
     testID?: unknown;
@@ -131,16 +135,117 @@ describe('ExportSheet', () => {
     await act(async () => {
       start.props.onPress();
     });
-    await vi.waitFor(() => {
-        // A refused run shows its reason in the sheet; surface it rather than a bare timeout.
-        expect(screen.getTextContent().match(/The export stopped[^|]*/)?.[0] ?? null).toBeNull();
-        expect(savedText).not.toBe('');
-    });
+    await vi.waitFor(() => expect(
+        savedText !== '' || screen.findAllByTestId('export-sheet-error').length > 0,
+    ).toBe(true));
+    expect(screen.findAllByTestId('export-sheet-error'), screen.getTextContent()).toHaveLength(0);
     // Nothing was read; the file is with the platform's save sheet.
-    expect(homes.requests.slice(requestsBefore).map((request) => request.path)).toEqual([]);
+    expect(homes.requests.slice(requestsBefore).filter((request) => request.path.includes('/messages'))).toEqual([]);
     expect(stepStates(screen)).toEqual({ read: 'done', save: 'current' });
     expect(savedText.indexOf('Keep this message')).toBeGreaterThanOrEqual(0);
     expect(savedText.indexOf('And this one')).toBeGreaterThan(savedText.indexOf('Keep this message'));
+
+    await act(async () => {
+      release();
+    });
+    await vi.waitFor(() =>
+      expect(
+        screen.root.findAllByProps({ testID: 'export-sheet-done' }).length,
+      ).toBeGreaterThan(0),
+    );
+    expect(screen.getTextContent()).toContain(
+      'happier-export-session-selection.md',
+    );
+  });
+
+  it.each(['original', 'signed out', 'replacement'] as const)('exports the toolbar selection for its original Account (%s)', async (account) => {
+    // The selection is already on screen: an External Session has no Cloud transcript to read, and a hosted one needs none.
+    const serverId = await homes.addHome({
+      name: 'Exports',
+      serverUrl: 'https://export.test',
+      accountId: 'export-owner',
+      currentAccount: true,
+      accountEncryptionMode: 'plain',
+    });
+    const requestsBefore = homes.requests.length;
+    let release!: () => void;
+    const handedOff = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let savedText = '';
+    native.handoff.mockImplementation(async ({ fileUri }) => {
+      savedText = new TextDecoder().decode(
+        Uint8Array.from(native.fileSystem!.files.get(fileUri)!),
+      );
+      await handedOff;
+      return { canceled: false };
+    });
+
+    const { AppSessionTranscriptSourceProvider } = await import('../transcript/source/appSessionTranscriptSource');
+    const { TranscriptMessageSelectionProvider, useTranscriptSelectionActions } =
+      await import('../transcript/messageSelection/TranscriptMessageSelectionContext');
+    const { TranscriptSelectionToolbarController } = await import('../transcript/messageSelection/TranscriptSelectionToolbarController');
+    const sessionId = 'export-session';
+    storage.getState().applySessions([createSessionFixture({ id: sessionId, serverId })]);
+    storage.getState().applyMessages(sessionId, [
+      { id: 'keep', role: 'user', seq: 2, localId: null, createdAt: 2, isSidechain: false, content: { type: 'text', text: 'Keep this message' } },
+      { id: 'discard', role: 'user', seq: 3, localId: null, createdAt: 3, isSidechain: false, content: { type: 'text', text: 'And exclude this one' } },
+    ]);
+    const transcript = storage.getState().sessionMessages[sessionId]!;
+    const selected = Object.values(transcript.messagesById).find(message => message.seq === 2)!;
+    function ToolbarSelection() {
+      const selection = useTranscriptSelectionActions();
+      return <>
+        <SelectionPress testID="select-export-message" onPress={() => selection.enter(selected.id)} />
+        <TranscriptSelectionToolbarController bulkCopyFormat="markdown_labeled"
+          roleLabels={{ user: 'You', assistant: 'Assistant' }} sendToSessionEnabled={false} />
+      </>;
+    }
+    const { ModalProvider } = await import('@/modal');
+    const screen = await renderScreen(
+      <AppSessionTranscriptSourceProvider sessionId={sessionId} serverId={serverId}>
+        <TranscriptMessageSelectionProvider sessionId={sessionId} eligibleMessageIdsInOrder={transcript.messageIdsOldestFirst}>
+          <ToolbarSelection />
+        </TranscriptMessageSelectionProvider>
+      </AppSessionTranscriptSourceProvider>,
+      { wrapper: ModalProvider },
+    );
+    await act(async () => { screen.pressByTestId('select-export-message'); });
+    await vi.waitFor(() => expect(screen.findByTestId('transcript-selection-export')).toBeTruthy());
+    await act(async () => { screen.pressByTestId('transcript-selection-export'); });
+    if (account === 'signed out') {
+      const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+      expect(await TokenStorage.removeCredentialsForServerUrl('https://export.test', { serverId })).toBe(true);
+    } else if (account === 'replacement') {
+      // The app shell's modal host survives a same-Home credential change.
+      await act(async () => { await homes.switchAccount(serverId, 'export-other', { currentAccount: true }); });
+    }
+    const start = screen.root.find(
+      (node) =>
+        node.props.testID === 'export-sheet-start' &&
+        typeof node.props.onPress === 'function',
+    );
+    await act(async () => {
+      start.props.onPress();
+    });
+    if (account !== 'original') {
+      release();
+      await vi.waitFor(() => expect(
+        screen.findAllByTestId('export-sheet-error').length > 0 || native.handoff.mock.calls.length > 0,
+      ).toBe(true));
+      expect(native.handoff).not.toHaveBeenCalled();
+      expect(screen.findByTestId('export-sheet-error')).toBeTruthy();
+      return;
+    }
+    await vi.waitFor(() => expect(
+        savedText !== '' || screen.findAllByTestId('export-sheet-error').length > 0,
+    ).toBe(true));
+    expect(screen.findAllByTestId('export-sheet-error'), screen.getTextContent()).toHaveLength(0);
+    // Nothing was read; the file is with the platform's save sheet.
+    expect(homes.requests.slice(requestsBefore).filter((request) => request.path.includes('/messages'))).toEqual([]);
+    expect(stepStates(screen)).toEqual({ read: 'done', save: 'current' });
+    expect(savedText.indexOf('Keep this message')).toBeGreaterThanOrEqual(0);
+    expect(savedText).not.toContain('And exclude this one');
 
     await act(async () => {
       release();
@@ -202,7 +307,10 @@ describe('ExportSheet', () => {
       <ExportSheet onClose={() => {}} initialScope="sessions" serverId={serverId} sessionIds={['leaving-a', 'leaving-b']} />,
     );
     await screen.pressByTestIdAsync('export-sheet-start');
-    await vi.waitFor(() => expect(screen.findByTestId('export-sheet-done')).not.toBeNull());
+    await vi.waitFor(() => expect(
+      screen.findAllByTestId('export-sheet-done').length + screen.findAllByTestId('export-sheet-error').length,
+    ).toBeGreaterThan(0));
+    expect(screen.findAllByTestId('export-sheet-error'), screen.getTextContent()).toHaveLength(0);
     expect(screen.getTextContent()).toMatch(/happier-export-\d{4}-\d{2}-\d{2}-2-sessions\.zip/);
     expect(screen.findByTestId('export-sheet-failed')).not.toBeNull();
 

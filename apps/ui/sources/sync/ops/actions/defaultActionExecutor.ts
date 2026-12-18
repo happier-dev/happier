@@ -809,6 +809,11 @@ function deferActionPort<T>(create: () => T): () => T {
   useCapturedWorkflowDraftChildren?: true;
   /** One captured Voice editor intent; never serialized into Action input or approval. */
   voiceSettingsEdit?: import('@/components/settings/catalog/settingDeclarations').SettingsMutationServices['voiceSettingsEdit'];
+  /** One local transcript selection. Message bodies never enter Action input or custody. */
+  loadedTranscriptSelection?: Readonly<{
+    sessionId: string;
+    messages: readonly import('@happier-dev/session-core/messages').Message[];
+  }>;
   /** Mounted History delivery; the consumer retains Account binding and delete-wins ownership. */
   voiceHistory?: import('@/voice/history/voiceHistoryActions').VoiceHistoryActionPorts;
   /** Originating message presentation, private to this speech invocation. */
@@ -5615,12 +5620,13 @@ function deferActionPort<T>(create: () => T): () => T {
       return result;
     },
     sessionExport: async ({ input, context }) => {
+      const loadedTranscriptSelection = opts?.loadedTranscriptSelection;
       if (!accountContext) return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
       const { exportAccountTranscripts, exportSessionTranscript } = await import('@/sync/api/session/exportAccountTranscripts');
       const { saveFileStream } = await import('@/sync/runtime/files/saveFileBytes');
       const { signal } = context;
       const { format, sessionId, seqs, retrySessionIds } = input;
-      const opts = { scope: accountContext.accountLifetime.scope, format, signal, includeSubagents: input.includeSubagents !== false };
+      const exportOptions = { scope: accountContext.accountLifetime.scope, format, signal, includeSubagents: input.includeSubagents !== false };
       const report = (phase: 'reading' | 'saving', current?: number) =>
         context.operationProgress?.update({ phase, ...(current === undefined ? {} : { current }) });
       const isCurrent = () => {
@@ -5639,7 +5645,7 @@ function deferActionPort<T>(create: () => T): () => T {
           fileName, mimeType: 'application/zip', UTI: 'public.zip-archive', action: 'save', isCurrent,
         }, async write => {
           archive = await exportAccountTranscripts({
-            ...opts,
+            ...exportOptions,
             ...(retrySessionIds ? { retrySessionIds } : {}),
             onProgress: ({ done }) => report('reading', done),
             write: async bytes => { byteCount += bytes.byteLength; await write(bytes); },
@@ -5650,11 +5656,18 @@ function deferActionPort<T>(create: () => T): () => T {
         return { saved: status === 'saved', ...(status === 'saved' ? { fileName, byteCount } : {}), ...archive };
       }
       report('reading');
-      const text = await exportSessionTranscript({ ...opts, sessionId, seqs });
+      const selection = loadedTranscriptSelection;
+      const isLoadedSelection = selection?.sessionId === sessionId;
+      isCurrent();
+      const text = isLoadedSelection
+        ? (await import('@/sync/api/session/serializeTranscript')).serializeTranscript(
+          selection.messages, format, { includeSubagents: input.includeSubagents !== false },
+        )
+        : await exportSessionTranscript({ ...exportOptions, sessionId, seqs });
       if (text === null) return { saved: false, skippedExternalCount: 1 };
       report('saving');
       const { saveSessionTranscriptFile } = await import('@/sync/api/session/saveSessionTranscriptFile');
-      return await saveSessionTranscriptFile({ sessionId, selection: seqs !== undefined, format, text, isCurrent });
+      return await saveSessionTranscriptFile({ sessionId, selection: isLoadedSelection || seqs !== undefined, format, text, isCurrent });
     },
     sessionTranscriptGet: async (input) => {
       // Natural Voice references acquire their exact Home at the target resolver,

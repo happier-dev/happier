@@ -31,6 +31,7 @@ function TranscriptSelectionToolbarSourceContent(props: TranscriptSelectionToolb
     const ids = source.useMessageIdsOldestFirst();
     const byId = source.useMessagesById();
     const metadata = source.useMetadata();
+    const { viewerScope } = source.useAuthorship();
     const sessionThinkingDisplayMode = useSetting('sessionThinkingDisplayMode');
     const debugInformationEnabled = useSessionDebugInformationEnabled();
     const sessionRestart = source.useSessionRestart?.();
@@ -51,8 +52,13 @@ function TranscriptSelectionToolbarSourceContent(props: TranscriptSelectionToolb
                 roleLabels={props.roleLabels}
                 sendToSessionEnabled={props.sendToSessionEnabled}
                 maxWidth={props.maxWidth}
-                onExportSelection={source.kind === 'app' ? selectedIds => showExportSheet({ sessionId: source.sessionId, serverId: source.serverId,
-                    selectedMessages: [...selectedIds].flatMap(id => byId[id] ? [byId[id]] : []), initialScope: 'selection' }) : undefined}
+                onExportSelection={source.kind === 'app' && viewerScope ? selectedIds => showExportSheet({
+                    sessionId: source.sessionId,
+                    serverId: viewerScope.serverId,
+                    expectedAccountId: viewerScope.accountId,
+                    selectedMessages: [...selectedIds].flatMap(id => byId[id] ? [byId[id]] : []),
+                    initialScope: 'selection',
+                }) : undefined}
                 onSendToSession={props.onSendToSession}
             />
         </TranscriptSelectionToolbarSeat>

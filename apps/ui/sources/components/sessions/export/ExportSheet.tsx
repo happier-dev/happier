@@ -15,7 +15,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { Modal, type CustomModalInjectedProps } from '@/modal';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
-import { serializeTranscript, type TranscriptExportFormat } from '@/sync/api/session/serializeTranscript';
+import type { TranscriptExportFormat } from '@/sync/api/session/serializeTranscript';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { t } from '@/text';
@@ -28,6 +28,7 @@ export type ExportSheetProps = CustomModalInjectedProps &
     /** Offers "This session" (and, with `selectedMessages`, the selection). */
     sessionId?: string | null;
     serverId?: string | null;
+    expectedAccountId?: string;
     /** The transcript messages picked in the session, as loaded on screen; offers "Selected". */
     selectedMessages?: readonly Message[] | null;
     /** A batch the opener names (the sessions leaving Happier Cloud); the sheet exports exactly these. */
@@ -172,21 +173,14 @@ export function ExportSheet(props: ExportSheetProps) {
               ...(only ? { retrySessionIds: [...only] } : {}),
             }
           : { sessionId: props.sessionId!, format, includeSubagents };
-      // The selection is already on screen, External messages included: it is written as loaded, with no transcript read.
-      const exportSelection = async (messages: readonly Message[]): Promise<ExportResult> => {
-        const text = serializeTranscript(messages, format, { includeSubagents });
-        if (!controller.signal.aborted) setPhase({ kind: 'running', phase: 'saving', done, total });
-        const { saveSessionTranscriptFile } = await import('@/sync/api/session/saveSessionTranscriptFile');
-        return await saveSessionTranscriptFile({
-          sessionId: props.sessionId!, selection: true, format, text, isCurrent: () => !controller.signal.aborted,
-        });
-      };
-      const run: Promise<ExportResult> = scope === 'selection' && selectedMessages
-        ? exportSelection(selectedMessages)
-        : createDefaultActionExecutor()
+      const executor = createDefaultActionExecutor(scope === 'selection' && selectedMessages && props.sessionId
+        ? { loadedTranscriptSelection: { sessionId: props.sessionId, messages: selectedMessages } }
+        : undefined);
+      const run = executor
         .execute('session.export', input, {
           surface: 'ui',
-            serverId: props.serverId ?? getActiveServerSnapshot().serverId,
+          serverId: props.serverId ?? getActiveServerSnapshot().serverId,
+          expectedAccountId: props.expectedAccountId,
           signal: controller.signal,
           operationProgress: {
             update: (progress) => {
@@ -236,6 +230,7 @@ export function ExportSheet(props: ExportSheetProps) {
       includeSubagents,
       props.sessionId,
       props.serverId,
+      props.expectedAccountId,
       props.totalSessions,
       scope,
       selectedMessages,
