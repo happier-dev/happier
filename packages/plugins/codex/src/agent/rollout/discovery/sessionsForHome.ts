@@ -9,6 +9,8 @@ import {
   readCodexPhysicalRolloutId,
   readCodexSessionMetaFromRollout,
   readCodexSessionMetaWithStatsFromRollout,
+  resolveCodexLogicalRolloutPath,
+  resolveExistingCodexRolloutPath,
   selectCodexRolloutDirectoryFiles,
   type CodexSessionMetaCache,
   type CodexSessionMetaPayload,
@@ -352,16 +354,29 @@ export async function readRecordedCodexRollout(params: Readonly<{
   sessionMeta: CodexSessionMetaPayload;
 }> | null> {
   if (!isAbsolute(params.rolloutPath)) return null;
-  const [filePath, sessionsRoot, archivedRoot] = await Promise.all([
+  const [recordedPath, sessionsRoot, archivedRoot] = await Promise.all([
     canonicalizePath(params.rolloutPath),
     canonicalizePath(resolveCodexMaterializedSessionsRoot(params.codexHome)),
     canonicalizePath(join(params.codexHome, 'archived_sessions')),
   ]);
-  if (!isCanonicalAbsolutePathInsideRoot(sessionsRoot, filePath)
-    && !isCanonicalAbsolutePathInsideRoot(archivedRoot, filePath)) return null;
-  const sessionMeta = await readCodexSessionMetaFromRollout(filePath, params);
+  const isInsideRolloutRoot = (path: string) => isCanonicalAbsolutePathInsideRoot(sessionsRoot, path)
+    || isCanonicalAbsolutePathInsideRoot(archivedRoot, path);
+  if (!isInsideRolloutRoot(recordedPath)) return null;
+
+  let filePath = recordedPath;
+  if (params.rolloutPath === resolveCodexLogicalRolloutPath(params.rolloutPath)) {
+    const physicalPath = await resolveExistingCodexRolloutPath(params.rolloutPath).catch(() => null);
+    throwIfCodexExternalSessionInvocationStopped(params);
+    if (!physicalPath) return null;
+    if (physicalPath !== params.rolloutPath) {
+      filePath = await canonicalizePath(physicalPath);
+      if (!isInsideRolloutRoot(filePath)) return null;
+    }
+  }
+  const { sessionMeta, metadata } = await readCodexSessionMetaWithStatsFromRollout(filePath, params);
   if (!sessionMeta || !isMatchingCodexRolloutIdentity(sessionMeta.id, params.remoteSessionId)) return null;
-  const file = await describeRolloutFile({ ...params, filePath });
+  const file = metadata ? buildCodexRolloutFileFromStats(params.codexHome, filePath, metadata)
+    : await describeRolloutFile({ ...params, filePath });
   return file ? { file, sessionMeta } : null;
 }
 

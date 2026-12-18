@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { mkdir, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
+import { zstdCompressSync } from 'node:zlib';
 import { deriveLinkFromHostedMetadata } from '@happier-dev/agents';
 import { resolveModelSelectionIntentFromSessionMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 import { createModelIntentMetadataCasCandidate } from '@happier-dev/agents/session/state/metadataWriters';
@@ -75,7 +76,7 @@ describe('native Codex attachment preparation', () => {
       }
     });
   });
-  it('reads the recorded rollout after cloud removal and refuses a same-ID decoy if that file is deleted', async () => {
+  it('reopens the recorded rollout after compression and refuses a same-ID decoy if that file is deleted', async () => {
     await withFixture(async ({ openConfiguredSession, directory }) => {
       const session = await openConfiguredSession();
       const remoteSessionId = 'fresh-thread';
@@ -97,14 +98,19 @@ describe('native Codex attachment preparation', () => {
             payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] } })),
         ].map(value => JSON.stringify(value)).join('\n') + '\n';
         await mkdir(dirname(source.rolloutPath), { recursive: true });
-        await writeFile(source.rolloutPath, rollout(['first retained message', 'last retained message']));
+        const recorded = rollout(['first retained message', 'last retained message']);
+        const compressedPath = `${source.rolloutPath}.zst`;
+        await writeFile(source.rolloutPath, recorded);
         await writeFile(join(dirname(source.rolloutPath), 'different-rollout.jsonl'), rollout(['unrelated transcript']));
         const read = () => pageCodexExternalSessionTranscript({ source, env: {}, remoteSessionId: exact.remoteSessionId,
           direction: 'older', maxBytes: 65_536, maxItems: 10 });
         const page = await read();
         expect(page.items).toHaveLength(2);
         expect(page.items.map(({ raw }) => JSON.stringify(raw)).join(' ')).toContain('last retained message');
+        await writeFile(compressedPath, zstdCompressSync(Buffer.from(recorded)));
         await unlink(source.rolloutPath);
+        await expect(read()).resolves.toMatchObject({ items: page.items });
+        await unlink(compressedPath);
         await expect(read()).rejects.toBeInstanceOf(CodexExternalTranscriptSourceUnavailableError);
       } finally {
         await session.dispose();
