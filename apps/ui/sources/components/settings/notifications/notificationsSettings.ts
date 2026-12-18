@@ -132,6 +132,7 @@ export const NOTIFICATIONS_SETTINGS = defineSettingsPage({
                 typesReady: { storage: accountNotificationStorageBinding('ready') },
                 typesReadyPreview: { storage: accountNotificationStorageBinding('readyPreview') },
                 typesRequestPreview: { storage: accountNotificationStorageBinding('requestPreview') },
+                typesMessageContent: { storage: accountNotificationStorageBinding('messageContent') },
                 typesPermissionRequests: { storage: accountNotificationStorageBinding('permission_request') },
                 typesUserActions: { storage: accountNotificationStorageBinding('user_action_request') },
                 following: { storage: accountNotificationStorageBinding('follow_update') },

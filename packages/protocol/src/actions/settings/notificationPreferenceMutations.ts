@@ -1,6 +1,6 @@
 import { accountSettingsParse, AttentionDeliveryPolicyV1Schema, resolveAttentionDeliveryPolicyDecision, type AttentionDeliveryPolicyV1 } from '../../account/settings/accountSettings.js';
 import { AttentionQuietHoursInputSchema, HAPPIER_NOTIFICATION_SOUNDS_BY_EVENT } from '../../account/settings/attentionDeliveryPolicy.js';
-import { resolveAttentionNotificationSound } from '../../account/settings/attentionDeliveryPolicyDecision.js';
+import { resolveAttentionDeliveryPreviewBehavior, resolveAttentionNotificationSound } from '../../account/settings/attentionDeliveryPolicyDecision.js';
 import { PUSH_NOTIFICATION_SOUND_IDS } from '../../push/pushNotificationActions.js';
 import type { NotificationChannelConfigurationPatch } from '../notificationConfigurationActionFamily.js';
 import type { NotificationChannelRecordV1 } from '../../account/settings/notificationChannelRecordV1.js';
@@ -35,8 +35,10 @@ export function isNightlyQuietHoursWindowSet(windows: readonly QuietHoursWindow[
 
 export type NotificationEventPreference = keyof typeof HAPPIER_NOTIFICATION_SOUNDS_BY_EVENT
     | 'connected_service_account_switch' | 'connected_service_quota_blocked' | 'connected_service_quota_recovered';
-export type AccountNotificationPreference = NotificationEventPreference | 'pushEnabled' | 'mutePhoneWhenComputerFocused' | 'readyPreview' | 'requestPreview' | 'soundPreset' | 'quietHours'
+export type AccountNotificationPreference = NotificationEventPreference | 'pushEnabled' | 'mutePhoneWhenComputerFocused' | 'readyPreview' | 'requestPreview' | 'messageContent' | 'soundPreset' | 'quietHours'
     | 'encryptedContentOnly';
+/** Where a notify_me message carries its text by default: webhooks, and every email or chat channel. */
+const MESSAGE_CONTENT_CHANNELS = ['webhook', 'plugin'] as const;
 export type NotificationSoundPreset = 'happier' | 'system' | 'silent';
 export type NotificationSoundEvent = keyof typeof HAPPIER_NOTIFICATION_SOUNDS_BY_EVENT;
 const NOTIFICATION_TOPIC_PREFERENCES = [
@@ -101,6 +103,8 @@ export function readAccountNotificationPreference(policy: AttentionDeliveryPolic
     if (id === 'readyPreview') return push.previewBehavior !== 'status_only' && (builtin === undefined || builtin?.readyIncludeMessageText === true);
     if (id === 'requestPreview') return (builtin === undefined || builtin?.requestIncludeMessageText === true) && ['permission_request', 'user_action_request'].every(event =>
         resolveAttentionDeliveryPolicyDecision({ policy, event, channel: 'expo_push', now: new Date(0) }).previewBehavior === 'include_preview');
+    if (id === 'messageContent') return MESSAGE_CONTENT_CHANNELS.every(channel =>
+        resolveAttentionDeliveryPreviewBehavior({ policy, event: 'notify_me', channel }) === 'include_preview');
     if (id === 'soundPreset') return readNotificationSoundPreset(policy);
     if (id === 'quietHours') return !policy.quietHours.enabled ? 'off' : isNightlyQuietHoursWindowSet(policy.quietHours.windows) ? 'nightly' : 'custom';
     const topic = NOTIFICATION_TOPIC_PREFERENCES.find(([, event]) => event === id)?.[0];
@@ -131,6 +135,12 @@ export function updateAccountNotificationPreference(policy: AttentionDeliveryPol
         } });
     }
     const previewBehavior = value ? 'include_preview' : 'status_only';
+    if (id === 'messageContent') return AttentionDeliveryPolicyV1Schema.parse({ ...policy, channels: { ...policy.channels,
+        ...Object.fromEntries(MESSAGE_CONTENT_CHANNELS.map(channel => {
+            const current = policy.channels[channel];
+            return [channel, { ...current, events: { ...current?.events, notify_me: { ...current?.events.notify_me, previewBehavior } } }];
+        })),
+    } });
     const nextPush = id === 'pushEnabled' ? { ...push, enabled: value }
         : id === 'readyPreview' ? { ...push, previewBehavior }
         : id === 'requestPreview' ? { ...push, events: { ...push.events,

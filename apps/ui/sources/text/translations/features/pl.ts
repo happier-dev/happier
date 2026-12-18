@@ -4731,6 +4731,8 @@ const pl: BoardsTranslations = {
         reasonText: "Wysłałby tekst z Twoich danych, który może zawierać imiona i nazwiska",
         reasonUnknown: "Nie ma go na ekranie, więc nie sprawdzono, co by wysłał",
         reasonUnsendable: "Nie można go wysłać w podsumowaniu",
+        disclosureRequired: "Zaszyfrowane konto potrzebuje tego, aby wysłać podsumowanie",
+        contentHidden: "Niektóre miejsca docelowe mogą ukrywać treść wiadomości zgodnie z ustawieniami powiadomień",
         removedTitle: "Usunięty widżet",
         removedSubtitle: "Nie ma go już na tej tablicy. Zapisanie go pominie.",
         note: "Zapisane jako Workflow, który możesz edytować",

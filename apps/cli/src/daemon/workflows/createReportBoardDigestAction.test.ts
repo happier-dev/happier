@@ -1,3 +1,5 @@
+import { once } from 'node:events';
+import { createServer } from 'node:http';
 import { describe, expect, it, vi } from 'vitest';
 import axios from '@/api/client/credentialAxios';
 import { WidgetDefinitionV1Schema } from '@happier-dev/protocol/widgets/widgetDefinitionV1';
@@ -22,6 +24,7 @@ import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncr
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { createStablePluginNotificationsOwner } from '@/plugins/runtime/invocation/services/notifications';
 import { notificationCatalogFixture, notificationSettingsFixture } from '@/notifications/activity/activityNotification.testkit';
+import { NotificationChannelRecordV1Schema } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -41,6 +44,13 @@ import { emailPlugin } from '../../../../../packages/plugins/channel-email/src/p
 import { createCliReportBoardDigestAction } from './createReportBoardDigestAction';
 
 vi.mock('@/api/client/credentialAxios', () => ({ default: { get: vi.fn(), post: vi.fn() } }));
+const expoPush = vi.hoisted(() => ({ send: vi.fn() }));
+// Expo is the outward phone-push boundary; the notification policy above it stays real.
+vi.mock('expo-server-sdk', () => ({ Expo: class {
+  chunkPushNotifications(messages: unknown[]) { return [messages]; }
+  sendPushNotificationsAsync(messages: unknown[]) { return expoPush.send(messages); }
+  static isExpoPushToken() { return true; }
+} }));
 vi.mock('@/persistence', async importOriginal => ({
   ...await importOriginal<typeof import('@/persistence')>(),
   readStoredCredentials: vi.fn(async () => null),
@@ -292,6 +302,81 @@ describe('createCliReportBoardDigestAction', () => {
       expect(send.mock.calls.map(([request]) => request.destination)).toEqual([destination, destination]);
     } finally {
       vi.mocked(axios.post).mockReset();
+      resetActiveAccountSettingsSnapshotForTests();
+    }
+  });
+
+  it('delivers a digest with its message, HTML and pictures under default settings, and only a status to a phone', async () => {
+    const credentials = { token: 'digest-account-token', encryption: null };
+    const received: { channelId: string; content: { title: string; body: string } }[] = [];
+    const receiver = createServer(async (request, response) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(Buffer.from(chunk));
+      received.push(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+      response.writeHead(202); response.end();
+    });
+    receiver.listen(0, '127.0.0.1'); await once(receiver, 'listening');
+    const address = receiver.address();
+    if (!address || typeof address === 'string') throw new Error('Loopback receiver unavailable');
+    const serverHttpBaseUrl = 'https://home.example';
+    let settingsVersion = 0;
+    const useSettings = (raw: Readonly<Record<string, unknown>>) => setActiveAccountSettingsSnapshot({ source: 'network',
+      settings: notificationSettingsFixture(raw), settingsVersion: ++settingsVersion, loadedAtMs: 1, settingsSecretsReadKeys: [],
+      scopeKey: runWithServerHttpBaseUrl(serverHttpBaseUrl, () => resolveAccountSettingsScopeKey(credentials)),
+      notificationChannelCatalog: { status: 'ready', revision: 1, diagnostics: [], channels: [
+        NotificationChannelRecordV1Schema.parse({ v: 1, id: 'builtin:expo_push', kind: 'expo_push', topics: {} }),
+        NotificationChannelRecordV1Schema.parse({ v: 1, id: 'webhook:board', kind: 'webhook', topics: {},
+          url: `http://127.0.0.1:${address.port}/digest`, signingSecretRef: null }),
+      ] } });
+    const sendPlugin = vi.fn(async (request: Readonly<{ deliveryId: string; channelId: string; body?: string; html?: string; attachments?: readonly unknown[] }>) =>
+      ({ deliveryId: request.deliveryId, channelId: request.channelId, status: 'accepted' as const, evidence: 'provider' as const }));
+    const pluginNotifications = createStablePluginNotificationsOwner({ categories: [],
+      channels: [{ provenance: 'external', source: { kind: 'path' }, pluginId: 'acme.chat',
+        definition: { id: 'room', kind: 'plugin', title: 'Room', defaultEnabled: true } }],
+      activateChannel: async () => {},
+      readChannel: () => ({ occurrenceId: 'current', isCurrent: () => true, send: sendPlugin }),
+    });
+    vi.mocked(axios.get).mockImplementation(async (url: string) => ({ status: 200, data: url.endsWith('/v1/push-tokens')
+      ? { tokens: [{ id: 'phone', token: 'ExponentPushToken[test]', createdAt: 1, updatedAt: 1 }] }
+      : url.endsWith('/v1/account/encryption/currentness') ? createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) : { badgeCount: 0 } }));
+    vi.mocked(axios.post).mockImplementation(async () => ({ status: 200, data: { html: '<p>Revenue</p><img src="cid:chart">',
+      attachments: [{ cid: 'chart', filename: 'chart.png', mime: 'image/png', bytesBase64: 'AQID' }] } }));
+    expoPush.send.mockResolvedValue([{ status: 'ok', id: 'push-ticket' }]);
+    const reportsBoardDigest = createCliReportBoardDigestAction({ accountId: 'owner', serverHttpBaseUrl,
+      boardArtifacts: { readBoardAccess: async () => workBoardAccessFixture({ ...board, widgets: [] }) },
+      widgetDefinitionArtifacts: { get: async () => null }, artifactStore: { create: async () => ({ artifactId: 'digest-artifact' }) },
+      resolveAuthorizationHeaders: async () => ({ Authorization: 'Bearer fixture' }),
+      acquirePluginRuntimeRegistryLease: (async () => ({ registry: {}, release: async () => {} })) as never });
+    const executor = createActionExecutor({ reportsBoardDigest, ...createCliNotificationActionDeps({ credentials, serverHttpBaseUrl,
+      resolvePluginNotifications: () => pluginNotifications }, null) } as ActionExecutorDeps);
+    const run = (actionId: typeof REPORTS_BOARD_DIGEST_ACTION_ID_V1 | typeof NOTIFICATION_NOTIFY_ME_ACTION_ID, input: unknown) =>
+      executor.execute(actionId, input, { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
+        presentUserConfirmation: { actionId } });
+    const channels = ['webhook:board', 'acme.chat/room', 'builtin:expo_push'];
+    const digest = { boardId: 'revenue', message: 'Monday numbers', channels };
+    try {
+      useSettings({});
+      await expect(run(REPORTS_BOARD_DIGEST_ACTION_ID_V1, digest)).resolves.toMatchObject({ ok: true, result: { deliveredChannels: 3 } });
+      expect(received).toEqual([expect.objectContaining({ channelId: 'webhook:board', content: { title: 'Revenue digest', body: 'Monday numbers' } })]);
+      expect(sendPlugin.mock.lastCall?.[0]).toMatchObject({ title: 'Revenue digest', body: 'Monday numbers',
+        html: '<p>Revenue</p><img src="cid:chart">',
+        attachments: [expect.objectContaining({ filename: 'chart.png', bytes: new Uint8Array([1, 2, 3]) })] });
+      expect(expoPush.send).toHaveBeenCalledOnce();
+      expect(JSON.stringify(expoPush.send.mock.calls)).not.toMatch(/Monday numbers|Revenue/);
+
+      // An agent's own message arrives the same way, and an Account that chose to hide content keeps hiding it.
+      await expect(run(NOTIFICATION_NOTIFY_ME_ACTION_ID, { message: 'Agent words', channels: ['webhook:board'] })).resolves.toMatchObject({ ok: true });
+      useSettings({ attentionDeliveryPolicyV1: { v: 1, events: { notify_me: { previewBehavior: 'status_only' } } } });
+      await expect(run(REPORTS_BOARD_DIGEST_ACTION_ID_V1, { ...digest, channels: ['webhook:board', 'acme.chat/room'] }))
+        .resolves.toMatchObject({ ok: true, result: { deliveredChannels: 2 } });
+      expect(received.slice(1).map(entry => entry.content.body)).toEqual(['Agent words', '']);
+      expect(sendPlugin.mock.lastCall?.[0]).toMatchObject({ body: '' });
+      expect(sendPlugin.mock.lastCall?.[0].html).toBeUndefined();
+    } finally {
+      receiver.close(); await once(receiver, 'close');
+      vi.mocked(axios.get).mockReset();
+      vi.mocked(axios.post).mockReset();
+      expoPush.send.mockReset();
       resetActiveAccountSettingsSnapshotForTests();
     }
   });

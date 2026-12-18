@@ -7188,6 +7188,10 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
           title: "Pré-visualizações de pedidos",
           subtitle: "Incluir comandos que requerem permissão, perguntas e opções de resposta. Podem aparecer no ecrã de bloqueio.",
       },
+      messageContent: {
+          title: "Mostrar o conteúdo das mensagens",
+          subtitle: "As mensagens dos agentes e os resumos de quadros chegam com o texto por webhook, e-mail e chat. Os alertas do telemóvel ocultam-no por predefinição.",
+      },
       permissionRequests: {
         title: "Solicitações de permissão",
         subtitle:

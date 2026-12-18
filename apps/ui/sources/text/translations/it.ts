@@ -7277,6 +7277,10 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
           title: "Anteprime delle richieste",
           subtitle: "Includi comandi da autorizzare, domande e opzioni di risposta. Potrebbero apparire sulla schermata di blocco.",
       },
+      messageContent: {
+          title: "Mostra il contenuto dei messaggi",
+          subtitle: "I messaggi degli agenti e i riepiloghi delle bacheche arrivano con il testo via webhook, e-mail e chat. Gli avvisi sul telefono lo nascondono per impostazione predefinita.",
+      },
       permissionRequests: {
         title: "Richieste di autorizzazione",
         subtitle:

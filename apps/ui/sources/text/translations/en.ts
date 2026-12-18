@@ -7139,6 +7139,10 @@ const enSettingsNotifications = {
       subtitle:
         'Include permission commands, questions, and answer options. These may appear on the lock screen.',
     },
+    messageContent: {
+        title: "Show message content",
+        subtitle: "Messages from agents and Board digests arrive with their text on webhook, email and chat. Phone alerts hide it by default.",
+    },
     permissionRequests: {
       title: 'Permission requests',
       subtitle: 'Notify when a session is blocked waiting for an approval',

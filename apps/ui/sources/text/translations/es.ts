@@ -7085,6 +7085,10 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
           title: "Vista previa de solicitudes",
           subtitle: "Incluye comandos que requieren permiso, preguntas y opciones de respuesta. Pueden aparecer en la pantalla de bloqueo.",
       },
+      messageContent: {
+          title: "Mostrar el contenido de los mensajes",
+          subtitle: "Los mensajes de agentes y los resúmenes de tableros llegan con su texto por webhook, correo y chat. Las alertas del teléfono lo ocultan de forma predeterminada.",
+      },
       permissionRequests: {
         title: "Solicitudes de permiso",
         subtitle:

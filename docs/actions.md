@@ -9416,7 +9416,9 @@ board digest also accept `channelDestinations`, the saved `{ channelId,
 destination? }` selections returned by Channels. When supplied, these selections
 replace the channel ID list. Email needs a saved destination from a configured
 connection. Delivery still follows
-the Account's attention policy, quiet hours and preview privacy. The result reports
+the Account's attention policy, quiet hours and preview privacy. Webhook and plugin
+channels carry the message by default; `notifications.typesMessageContent` or any
+explicit preview choice hides it, and phone push stays status-only. The result reports
 `attemptedChannels` and `deliveredChannels`; it does not create an Inbox item.
 
 Notify me is safe and does not require confirmation by default, including Agent

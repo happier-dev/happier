@@ -6913,6 +6913,10 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
                 title: "Aperçu des demandes",
                 subtitle: "Inclure les commandes à autoriser, les questions et les choix de réponse. Ils peuvent apparaître sur l’écran verrouillé.",
             },
+            messageContent: {
+                title: "Afficher le contenu des messages",
+                subtitle: "Les messages des agents et les résumés de tableaux arrivent avec leur texte par webhook, e-mail et chat. Les alertes du téléphone le masquent par défaut.",
+            },
       permissionRequests: {
         title: "Demandes de permission",
         subtitle:

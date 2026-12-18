@@ -4745,6 +4745,8 @@ const fr: BoardsTranslations = {
         reasonText: "Enverrait du texte de vos données, qui peut contenir des noms",
         reasonUnknown: "Pas à l'écran, donc ce qu'il enverrait n'a pas été vérifié",
         reasonUnsendable: "Ne peut pas être envoyé dans un résumé",
+        disclosureRequired: "Un compte chiffré en a besoin pour envoyer un résumé",
+        contentHidden: "Certaines destinations peuvent masquer le contenu des messages selon vos réglages de notification",
         removedTitle: "Widget retiré",
         removedSubtitle: "N'est plus sur ce tableau. L'enregistrement le laisse de côté.",
         note: "Enregistré comme un Workflow modifiable",

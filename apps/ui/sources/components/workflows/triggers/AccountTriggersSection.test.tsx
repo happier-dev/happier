@@ -2943,10 +2943,13 @@ describe('Board digest sheet over the Account trigger owner', () => {
         const node = screen.findByTestId(testID);
         return node?.props.accessibilityState?.checked ?? node?.props.accessibilityChecked;
     };
-    const savedDigestInput = (automationId: string) => {
+    const savedDigestRecipe = (automationId: string) => {
         const recipe = rows.find(row => row.id === automationId)?.executionRecipe;
         if (recipe?.v !== 2 || recipe.workflow.t !== 'plain') throw new Error('Expected a plain saved digest');
-        const step = recipe.workflow.v.inlineDefinition?.blocks[0];
+        return AutomationStoredWorkflowDefinitionV2Schema.parse(recipe.workflow.v);
+    };
+    const savedDigestInput = (automationId: string) => {
+        const step = savedDigestRecipe(automationId).inlineDefinition?.blocks[0];
         if (step?.kind !== 'action') throw new Error('Expected the digest Action step');
         return Object.fromEntries(Object.entries(step.input).map(([key, binding]) => [key, binding.kind === 'literal' ? binding.value : binding]));
     };
@@ -2967,6 +2970,7 @@ describe('Board digest sheet over the Account trigger owner', () => {
         await screen.pressByTestIdAsync('board-digest.submit');
         await waitForHomeGovernance(() => expect(rows).toHaveLength(1));
         const saved = rows[0]!;
+        expect(savedDigestRecipe(saved.id).display?.name).toBe('Business');
         // Every sendable widget is checked, and the list is still explicit: a widget added later is never sent unchosen.
         expect(savedDigestInput(saved.id)).toMatchObject({ boardId: 'board-1', message: 'Monday numbers', widgets: [{ widgetId: 'mrr' }] });
         await screen.unmount();
@@ -2982,6 +2986,7 @@ describe('Board digest sheet over the Account trigger owner', () => {
         await reopened.pressByTestIdAsync('board-digest.submit');
         await waitForHomeGovernance(() => expect(writes()).toHaveLength(1));
         expect(rows.map(row => row.id)).toEqual([saved.id]);
+        expect(savedDigestRecipe(saved.id).display?.name).toBe('Business');
         // A cleared message leaves the Action its default line.
         expect(savedDigestInput(saved.id)).toEqual({ boardId: 'board-1', widgets: [{ widgetId: 'mrr' }, { widgetId: 'signups' }] });
         await reopened.unmount();
@@ -3017,6 +3022,75 @@ describe('Board digest sheet over the Account trigger owner', () => {
         expect(execute).toHaveBeenCalledTimes(1);
         expect(execute.mock.calls[0]![0]).toMatchObject({ boardId: 'board-1', message: 'Monday numbers', widgets: [{ widgetId: 'mrr' }] });
         expect(rows).toHaveLength(0);
+        await screen.unmount();
+    });
+
+    it('keeps both sends off on an encrypted Account until Home may read the digest, and says why', async () => {
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+        const { invalidateAccountEncryptionModeCache } = await import('@/sync/api/account/apiAccountEncryptionMode');
+        home.answer(serverId, '/v1/account/encryption', { body: { mode: 'e2ee', updatedAt: 2 } });
+        invalidateAccountEncryptionModeCache();
+        const credentials = await TokenStorage.getCredentialsForServerUrl(getActiveServerSnapshot().serverUrl);
+        if (!credentials) throw new Error('Expected the signed-in Account');
+        const screen = await renderScreen(<React.Fragment />, { wrapper: ({ children }: React.PropsWithChildren) =>
+            <InjectedAuthProvider credentials={credentials}><AccountModalHost>{children}</AccountModalHost></InjectedAuthProvider> });
+        await act(async () => { showBoardDigestSheet({ boardId: 'board-1', boardName: 'Business', widgets }); });
+        await waitForHomeGovernance(() => expect(screen.findByTestId('board-digest.disclose')).not.toBeNull());
+        await act(async () => screen.findByType(TriggerRunsOnRow).props.onChange(project));
+        const off = (testID: string) => screen.findByTestId(testID)?.props.accessibilityState?.disabled === true;
+        expect([off('board-digest.test'), off('board-digest.submit')]).toEqual([true, true]);
+        expect(screen.getTextContent()).toContain(t('boards.digest.disclosureRequired'));
+        await screen.pressByTestIdAsync('board-digest.disclose');
+        expect([off('board-digest.test'), off('board-digest.submit')]).toEqual([false, false]);
+        await screen.unmount();
+    });
+
+    it('uses the delivery result even when a different destination hides message content', async () => {
+        const { settingsDefaults } = await import('@/sync/domains/settings/settings');
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+        const { createHydratedPlainMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        const defaults = settingsDefaults.attentionDeliveryPolicyV1;
+        await act(async () => {
+            storage.getState().applySettingsForScope({ serverId, accountId: 'account-a' }, {
+                ...settingsDefaults,
+                attentionDeliveryPolicyV1: { ...defaults, channels: {
+                    ...defaults.channels,
+                    webhook: { ...defaults.channels.webhook, events: { notify_me: { enabled: true, previewBehavior: 'status_only' } } },
+                    plugin: { ...defaults.channels.plugin, events: { notify_me: { enabled: true, previewBehavior: 'include_preview' } } },
+                } },
+            }, 1);
+        });
+        // The receiving Machine executor supplies the delivery receipt. Both sends use the same mounted sheet.
+        const execute = vi.fn((_input: unknown) => ({ artifactId: 'digest-test', attemptedChannels: 1, deliveredChannels: 1 }));
+        execute.mockReturnValueOnce({ artifactId: 'digest-test', attemptedChannels: 0, deliveredChannels: 0 });
+        await answerExternalActionAccountForHome(home, serverId, { machineId: project.machineId, actionId: 'reports.board.digest', tokenEpoch: 0, execute });
+        const channel = { value: 'plugin/channel', label: 'Plugin channel' };
+        const optionsBoundary = await answerExternalActionAccountForHome(home, serverId, {
+            machineId: project.machineId, actionId: 'action.options.resolve', tokenEpoch: 0,
+            execute: () => ({ actionId: null, fieldPath: null,
+                optionsSourceId: 'notifications.channels.available', options: [channel] }),
+        });
+        await publishMachineInventoryForTest({ serverId, accountId: 'account-a' }, [createHydratedPlainMachineFixture({
+            id: optionsBoundary.machine.id, accountId: 'account-a', machine: { activeAt: Date.now() },
+        })]);
+        home.answer(serverId, '/v1/machines', { body: [optionsBoundary.machine] });
+        const screen = await openSheet(widgets);
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('boards.digest.contentHidden')));
+        await act(async () => screen.findByType(TriggerRunsOnRow).props.onChange(project));
+        await screen.pressByTestIdAsync('board-digest.test');
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('boards.digest.testFailed')));
+        expect(execute).toHaveBeenCalledTimes(1);
+        expect(screen.getTextContent()).not.toContain(t('boards.digest.testSent'));
+
+        await screen.pressByTestIdAsync('board-digest.to');
+        const optionId = `board-digest.to:${channel.value}`;
+        await waitForHomeGovernance(() => expect(screen.findByTestId(optionId)).not.toBeNull());
+        await screen.pressByTestIdAsync(optionId);
+        await screen.pressByTestIdAsync('board-digest.test');
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('boards.digest.testSent')));
+        expect(execute.mock.lastCall?.[0]).toMatchObject({ channels: [channel.value] });
         await screen.unmount();
     });
 

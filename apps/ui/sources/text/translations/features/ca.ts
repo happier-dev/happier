@@ -4708,6 +4708,8 @@ const ca: BoardsTranslations = {
         reasonText: "Enviaria text de les teves dades, que pot incloure noms",
         reasonUnknown: "No és a la pantalla, així que no s'ha comprovat què enviaria",
         reasonUnsendable: "No es pot enviar en un resum",
+        disclosureRequired: "Un compte xifrat ho necessita per enviar un resum",
+        contentHidden: "Algunes destinacions poden amagar el contingut dels missatges segons la configuració de notificacions",
         removedTitle: "Widget eliminat",
         removedSubtitle: "Ja no és en aquest tauler. En desar, es deixa fora.",
         note: "Es desa com un Workflow que pots editar",

@@ -178,6 +178,10 @@ export const NotificationsSettingsView = React.memo(function NotificationsSettin
         await updateBuiltin({ requestIncludeMessageText: enabled });
     }, [updateBuiltin]);
 
+    const setMessageContentEnabled = React.useCallback((enabled: boolean) => {
+        void writeSetting(NOTIFICATIONS_SETTINGS.settings.typesMessageContent, enabled);
+    }, [writeSetting]);
+
     const setMachinesEnabled = React.useCallback(async (enabled: boolean) => {
         await updateBuiltin({ topics: { machines: enabled } });
     }, [updateBuiltin]);
@@ -234,6 +238,7 @@ export const NotificationsSettingsView = React.memo(function NotificationsSettin
                 setEventEnabled={setExpoPushEventEnabled}
                 setReadyPreviewEnabled={setExpoPushReadyPreviewEnabled}
                 setRequestPreviewEnabled={setExpoPushRequestPreviewEnabled}
+                setMessageContentEnabled={setMessageContentEnabled}
                 setMachinesEnabled={setMachinesEnabled}
             />
             <NotificationSoundsSection

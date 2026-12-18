@@ -401,8 +401,8 @@ describe('CLI Notify me host composition', () => {
       if (!reopened) throw new Error('Retained Workflow cannot reopen');
       const channels = bindAutomationWorkflowInputs({ definition: reopened, evidence: {} }).notificationChannels;
       if (!Array.isArray(channels) || !channels.every((id): id is string => typeof id === 'string')) throw new Error('Invalid channel selection');
-      const settings = accountSettingsParse({ attentionDeliveryPolicyV1: { v: 1, channels: { webhook: { enabled: true } },
-        privacy: { defaultPreviewBehavior: 'status_only' } } });
+      const settings = accountSettingsParse({ attentionDeliveryPolicyV1: { v: 1,
+        channels: { webhook: { enabled: true, previewBehavior: 'status_only' } } } });
       setActiveAccountSettingsSnapshot({ source: 'network', settings, rawSettings: {}, settingsVersion: 4, loadedAtMs: 1,
         settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: accountToken, encryption: null }),
         notificationChannelCatalog: { status: 'ready', revision: 8, diagnostics: [], channels: [NotificationChannelRecordV1Schema.parse({

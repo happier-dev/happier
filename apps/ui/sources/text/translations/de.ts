@@ -6858,6 +6858,10 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
                 title: "Anfragevorschau",
                 subtitle: "Befehle für Freigaben, Fragen und Antwortoptionen anzeigen. Diese können auf dem Sperrbildschirm erscheinen.",
             },
+            messageContent: {
+                title: "Nachrichteninhalte anzeigen",
+                subtitle: "Nachrichten von Agents und Board-Zusammenfassungen kommen per Webhook, E-Mail und Chat mit ihrem Text an. Mitteilungen auf dem Telefon blenden ihn standardmäßig aus.",
+            },
             permissionRequests: {
                 title: 'Berechtigungsanfragen',
                 subtitle: 'Benachrichtigen, wenn eine Session auf eine Freigabe wartet',

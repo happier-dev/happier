@@ -6851,6 +6851,10 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
                 title: "Previsualització de sol·licituds",
                 subtitle: "Inclou les ordres que requereixen permís, les preguntes i les opcions de resposta. Poden aparèixer a la pantalla de bloqueig.",
             },
+            messageContent: {
+                title: "Mostra el contingut dels missatges",
+                subtitle: "Els missatges dels agents i els resums de taulers arriben amb el text per webhook, correu i xat. Les alertes del telèfon l'amaguen per defecte.",
+            },
             permissionRequests: {
                 title: 'Sol·licituds de permís',
                 subtitle: 'Notifica quan una sessió està bloquejada esperant una aprovació',

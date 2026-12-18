@@ -7408,6 +7408,10 @@ localTailscale: {
           title: "リクエストのプレビュー",
           subtitle: "許可が必要なコマンド、質問、回答の選択肢を含めます。ロック画面に表示される場合があります。",
       },
+      messageContent: {
+          title: "メッセージの内容を表示",
+          subtitle: "エージェントからのメッセージとボードのダイジェストは、Webhook、メール、チャットに本文付きで届きます。スマートフォンの通知では既定で非表示です。",
+      },
       permissionRequests: {
         title: "権限リクエスト",
         subtitle:

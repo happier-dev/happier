@@ -4715,6 +4715,8 @@ const it: BoardsTranslations = {
         reasonText: "Invierebbe testo dai tuoi dati, che può includere nomi",
         reasonUnknown: "Non è sullo schermo, quindi non è stato controllato cosa invierebbe",
         reasonUnsendable: "Non può essere inviato in un riepilogo",
+        disclosureRequired: "Un account crittografato ne ha bisogno per inviare un riepilogo",
+        contentHidden: "Alcune destinazioni potrebbero nascondere il contenuto dei messaggi in base alle impostazioni di notifica",
         removedTitle: "Widget rimosso",
         removedSubtitle: "Non è più su questa bacheca. Salvando viene escluso.",
         note: "Salvato come Workflow modificabile",

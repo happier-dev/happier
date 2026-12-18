@@ -4702,6 +4702,8 @@ const pt: BoardsTranslations = {
         reasonText: "Enviaria texto dos seus dados, que pode incluir nomes",
         reasonUnknown: "Não está no ecrã, por isso não se verificou o que enviaria",
         reasonUnsendable: "Não pode ser enviado num resumo",
+        disclosureRequired: "Uma conta encriptada precisa disto para enviar um resumo",
+        contentHidden: "Alguns destinos podem ocultar o conteúdo das mensagens conforme as tuas definições de notificações",
         removedTitle: "Widget removido",
         removedSubtitle: "Já não está neste quadro. Ao guardar, fica de fora.",
         note: "Guardado como um Workflow que pode editar",

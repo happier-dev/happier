@@ -4721,6 +4721,8 @@ const de: BoardsTranslations = {
         reasonText: "Würde Text aus deinen Daten senden, der Namen enthalten kann",
         reasonUnknown: "Nicht auf dem Bildschirm, daher nicht geprüft, was gesendet würde",
         reasonUnsendable: "Kann nicht in einer Zusammenfassung gesendet werden",
+        disclosureRequired: "Ein verschlüsseltes Konto braucht das, um eine Zusammenfassung zu senden",
+        contentHidden: "Je nach Benachrichtigungseinstellungen können einige Ziele den Nachrichteninhalt ausblenden",
         removedTitle: "Entferntes Widget",
         removedSubtitle: "Nicht mehr auf diesem Board. Beim Speichern wird es weggelassen.",
         note: "Gespeichert als Workflow, den du bearbeiten kannst",

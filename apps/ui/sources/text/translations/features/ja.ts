@@ -4666,6 +4666,8 @@ const ja: BoardsTranslations = {
         reasonText: "データ内のテキストを送信します。名前が含まれる場合があります",
         reasonUnknown: "画面に表示されていないため、送信内容を確認していません",
         reasonUnsendable: "ダイジェストでは送信できません",
+        disclosureRequired: "暗号化されたアカウントでダイジェストを送信するには必要です",
+        contentHidden: "通知設定によっては、一部の送信先でメッセージの内容が非表示になります",
         removedTitle: "削除されたウィジェット",
         removedSubtitle: "このボードにはもうありません。保存すると除外されます。",
         note: "編集できる Workflow として保存されます",

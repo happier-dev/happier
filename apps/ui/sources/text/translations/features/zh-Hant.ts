@@ -4627,6 +4627,8 @@ const zhHant: BoardsTranslations = {
         reasonText: "會傳送你資料中的文字，其中可能包含姓名",
         reasonUnknown: "不在螢幕上，因此未檢查它會傳送什麼",
         reasonUnsendable: "無法在摘要中傳送",
+        disclosureRequired: "加密帳號需要開啟此項才能傳送摘要",
+        contentHidden: "依通知設定，部分目的地可能會隱藏訊息內容",
         removedTitle: "已移除的小工具",
         removedSubtitle: "已不在此看板上。儲存時會將其排除。",
         note: "儲存為可編輯的 Workflow",

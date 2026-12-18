@@ -21,6 +21,7 @@ type NotificationTypesSectionProps = Readonly<{
     setEventEnabled: (event: NotificationTypeEventId, enabled: boolean) => void;
     setReadyPreviewEnabled: (enabled: boolean) => void;
     setRequestPreviewEnabled: (enabled: boolean) => void;
+    setMessageContentEnabled: (enabled: boolean) => void;
     setMachinesEnabled: (enabled: boolean) => void;
 }>;
 
@@ -32,6 +33,7 @@ export function NotificationTypesSection({
     setEventEnabled,
     setReadyPreviewEnabled,
     setRequestPreviewEnabled,
+    setMessageContentEnabled,
     setMachinesEnabled,
 }: NotificationTypesSectionProps): React.ReactElement {
     const readyEnabled = readAccountNotificationPreference(policy, 'ready', builtin) === true;
@@ -78,6 +80,18 @@ export function NotificationTypesSection({
                         value={requestPreviewEnabled}
                         disabled={!pushEnabled || (!permissionRequestsEnabled && !userActionsEnabled)}
                         onValueChange={(value) => setRequestPreviewEnabled(Boolean(value))}
+                    />
+                )}
+                showChevron={false}
+            />
+            <SettingRow
+                testID="settings-notifications-type-message-content"
+                setting={NOTIFICATIONS_SETTINGS.settings.typesMessageContent}
+                rightElement={(
+                    // Webhook, email and chat deliver without phone push, so its switch does not gate this one.
+                    <Switch
+                        value={readAccountNotificationPreference(policy, 'messageContent') === true}
+                        onValueChange={(value) => setMessageContentEnabled(Boolean(value))}
                     />
                 )}
                 showChevron={false}

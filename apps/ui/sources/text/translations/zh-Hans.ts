@@ -6810,6 +6810,10 @@ export const zhHans: TranslationStructure = {
           title: "请求预览",
           subtitle: "包含需要授权的命令、问题和回答选项。这些内容可能会显示在锁屏上。",
       },
+      messageContent: {
+          title: "显示消息内容",
+          subtitle: "智能体的消息和看板摘要会连同正文发送到 Webhook、邮件和聊天。手机提醒默认隐藏正文。",
+      },
       permissionRequests: {
         title: "权限请求",
         subtitle: "当会话因等待批准而被阻塞时通知",

@@ -4606,6 +4606,8 @@ const zhHans: BoardsTranslations = {
         reasonText: "会发送你数据中的文本，其中可能包含姓名",
         reasonUnknown: "不在屏幕上，因此未检查它会发送什么",
         reasonUnsendable: "无法在摘要中发送",
+        disclosureRequired: "加密账户需要开启此项才能发送摘要",
+        contentHidden: "根据通知设置，部分目的地可能会隐藏消息内容",
         removedTitle: "已移除的小组件",
         removedSubtitle: "已不在此看板上。保存时会将其排除。",
         note: "保存为可编辑的 Workflow",

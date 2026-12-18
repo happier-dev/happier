@@ -312,7 +312,10 @@ function resolveParsedPreviewBehavior({ policy, event, channel, eventConfig, cha
     ?? eventConfig.previewBehavior
     ?? channelConfig.previewBehavior
     ?? policy.privacy.surfaces[channel]
-    ?? policy.privacy.defaultPreviewBehavior;
+    // A notify_me message, a Board digest included, was written to be read where it arrives.
+    // `status_only` is the untouched default, not a choice to hide; phone push keeps it.
+    ?? (event === 'notify_me' && (channel === 'webhook' || channel === 'plugin') && policy.privacy.defaultPreviewBehavior === 'status_only'
+      ? 'include_preview' : policy.privacy.defaultPreviewBehavior);
 }
 
 export function resolveAttentionDeliveryPolicyDecision(

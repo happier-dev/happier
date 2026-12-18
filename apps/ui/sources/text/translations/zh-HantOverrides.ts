@@ -6192,6 +6192,10 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                 title: "請求預覽",
                 subtitle: "包含需要授權的命令、問題和回答選項。這些內容可能會顯示在鎖定畫面上。",
             },
+            messageContent: {
+                title: "顯示訊息內容",
+                subtitle: "代理的訊息和看板摘要會連同內文傳送到 Webhook、電子郵件和聊天。手機提醒預設隱藏內文。",
+            },
             permissionRequests: {
                 title: '權限請求',
                 subtitle: '當工作階段因等待批准而被阻塞時通知',

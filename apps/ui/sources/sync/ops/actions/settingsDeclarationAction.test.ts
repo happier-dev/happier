@@ -59,6 +59,7 @@ import { createSettingsDeclarationAction, readSettingsDeclarationOperation, reso
 import { UI_FONT_SCALE_PRESETS } from '@/components/ui/text/uiFontScale';
 import { readSettingsPageGate } from '@/components/settings/catalog/pageCatalog';
 import { ActionsSettingsV1Schema, type ActionsSettingsV1} from '@happier-dev/protocol/actions/actionSettings';
+import { resolveAttentionDeliveryPreviewBehavior } from '@happier-dev/protocol/account/settings/attentionDeliveryPolicyDecision';
 import { createActionExecutor} from '@happier-dev/protocol/actions/actionExecutor';
 import { FeaturesResponseSchema} from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { getModelPackCatalogEntry} from '@happier-dev/protocol/modelPacks/catalog';
@@ -1471,6 +1472,14 @@ describe('notification Settings declaration parity', () => {
         expect(await set('notifications.typesRequestPreview', false)).toMatchObject({ value: false });
         expect(owner.account().attentionDeliveryPolicyV1.channels.expo_push.events.permission_request.previewBehavior).toBe('status_only');
         expect(owner.account().attentionDeliveryPolicyV1.channels.expo_push.events.user_action_request.previewBehavior).toBe('status_only');
+        // Webhook, email and chat carry a message's text until the person turns it off; phone alerts keep their own choice.
+        const preview = (channel: string) => resolveAttentionDeliveryPreviewBehavior({ policy: owner.account().attentionDeliveryPolicyV1, event: 'notify_me', channel });
+        const phone = preview('expo_push');
+        expect(await owner.action({ actionId: 'settings.get', input: { anchor: 'notifications.typesMessageContent' } })).toMatchObject({ value: true });
+        expect(await set('notifications.typesMessageContent', false)).toMatchObject({ value: false });
+        expect([preview('webhook'), preview('plugin'), preview('expo_push')]).toEqual(['status_only', 'status_only', phone]);
+        expect(await set('notifications.typesMessageContent', true)).toMatchObject({ value: true });
+        expect([preview('webhook'), preview('plugin'), preview('expo_push')]).toEqual(['include_preview', 'include_preview', phone]);
         expect(await set('notifications.soundPreset', 'silent')).toMatchObject({ value: 'silent' });
         expect(await set('notifications.soundPreset', 'custom')).toMatchObject({ ok: false, errorCode: 'invalid_setting_value' });
         expect(await set('notifications.quietHoursAccount', 'nightly')).toMatchObject({ value: 'nightly' });
@@ -1496,7 +1505,7 @@ describe('notification Settings declaration parity', () => {
         expect(result).toMatchObject({ items: expect.arrayContaining([
             ...['badgesEnabled', 'unread', 'permissionRequests', 'userActions', 'queued', 'friendRequests', 'desktopDot',
                 'mutePhoneWhenComputerFocused', 'account', 'device', 'quietHoursAccount', 'quietHoursDevice',
-                'soundPreset', 'deviceEnabled', 'typesReady', 'typesReadyPreview', 'typesRequestPreview',
+                'soundPreset', 'deviceEnabled', 'typesReady', 'typesReadyPreview', 'typesRequestPreview', 'typesMessageContent',
                 'typesPermissionRequests', 'typesUserActions', 'following'].map(id => expect.objectContaining({ anchor: `notifications.${id}`, readable: true, writable: true })),
             ...['pushEnabled', 'addWebhook'].map(id => expect.objectContaining({ anchor: `notifications.${id}`, operation: { actionId: 'settings.invoke', requiresHumanInteraction: true } })),
         ]) });

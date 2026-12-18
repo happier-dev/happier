@@ -6931,6 +6931,10 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
           title: "Podgląd próśb",
           subtitle: "Uwzględniaj polecenia wymagające zgody, pytania i opcje odpowiedzi. Mogą pojawić się na ekranie blokady.",
       },
+      messageContent: {
+          title: "Pokazuj treść wiadomości",
+          subtitle: "Wiadomości od agentów i podsumowania tablic docierają z treścią przez webhook, e-mail i czat. Powiadomienia na telefonie domyślnie ją ukrywają.",
+      },
       permissionRequests: {
         title: "Prośby o uprawnienia",
         subtitle:

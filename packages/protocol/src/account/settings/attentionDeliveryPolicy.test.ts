@@ -122,6 +122,21 @@ describe('attentionDeliveryPolicyV1 resolver', () => {
     }, event: 'notify_me', channel: 'plugin', now: new Date('2026-05-03T00:30:00Z') }))
       .toMatchObject({ delivery: 'suppress', reason: 'quiet_hours', previewBehavior: 'title_only' });
   });
+  it('delivers a notify_me message with its content on webhook and plugin channels, unless the Account chose to hide it', () => {
+    const preview = (policy: unknown, channel: string, event = 'notify_me') => resolveAttentionDecision({
+      policy: readAccountAttentionDeliveryPolicy({ attentionDeliveryPolicyV1: policy }), event, channel,
+      now: new Date('2026-05-03T12:00:00Z'),
+    }).previewBehavior;
+    expect([preview(undefined, 'webhook'), preview(undefined, 'plugin')]).toEqual(['include_preview', 'include_preview']);
+    // A phone alert only says something arrived, and every other event keeps the Account default.
+    expect(preview(undefined, 'expo_push')).toBe('status_only');
+    expect([preview(undefined, 'webhook', 'ready'), preview(undefined, 'plugin', 'task_failed')]).toEqual(['status_only', 'status_only']);
+    expect(preview({ v: 1, events: { notify_me: { previewBehavior: 'status_only' } } }, 'plugin')).toBe('status_only');
+    expect(preview({ v: 1, channels: { webhook: { previewBehavior: 'title_only' } } }, 'webhook')).toBe('title_only');
+    expect(preview({ v: 1, privacy: { surfaces: { plugin: 'status_only' } } }, 'plugin')).toBe('status_only');
+    expect(preview({ v: 1, privacy: { defaultPreviewBehavior: 'title_only' } }, 'webhook')).toBe('title_only');
+  });
+
   it('owns the complete remote-alert policy event vocabulary and default projections', () => {
     expect(AttentionDeliveryEventIdSchema.safeParse('follow_update').success).toBe(true);
     expect(REMOTE_ALERT_ATTENTION_DELIVERY_EVENT_IDS).toEqual([
