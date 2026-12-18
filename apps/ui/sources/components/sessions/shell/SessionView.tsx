@@ -142,6 +142,7 @@ import { SessionBoardControllerProvider, useMountedSessionBoardController } from
 import { SessionScreenTestIdsProvider } from "./sessionScreenTestIds";
 import { SessionSurfacePresenceProvider, useSessionSurfacePresence, useSessionSurfacePresenceSignal } from "./sessionSurfacePresence";
 import { useSessionSurfaceActivation } from "./view/useSessionSurfaceActivation";
+import { useVisibleSessionTranscriptRefresh } from './view/useVisibleSessionTranscriptRefresh';
 import { resolveMultiPaneDeviceType } from "@/components/appShell/panes/layout/resolveMultiPaneDeviceType";
 import { buildScopedSessionRouteHref } from "@/hooks/session/sessionRouteServerScope";
 import { SessionResumeProvider } from "@/components/sessions/model/SessionResumeContext";
@@ -745,7 +746,7 @@ const SessionTranscriptLoadIssueNotice = React.memo(function SessionTranscriptLo
     const issueNoticeScope = React.useMemo<StorageSubscriptionScope>(
         () => ({
             sessionTranscriptLoadIssues: [props.sessionId],
-            sessionCloudTranscriptIssues: [props.sessionId],
+            sessionCloudTranscriptObservations: [props.sessionId],
         }),
         [props.sessionId],
     );
@@ -812,7 +813,7 @@ const ExternalTranscriptLoadIssueBanner = React.memo(function ExternalTranscript
     const issueScope = React.useMemo<StorageSubscriptionScope>(
         () => ({
             sessionTranscriptLoadIssues: [sessionId],
-            sessionCloudTranscriptIssues: [sessionId],
+            sessionCloudTranscriptObservations: [sessionId],
         }),
         [sessionId],
     );
@@ -847,18 +848,13 @@ const ExternalTranscriptLoadIssueBanner = React.memo(function ExternalTranscript
         retainedTranscriptVisible, machineName, homeName, agentName, cloudCopyLeftDate,
     }) : null;
     const retryable = presented?.retryable ?? false;
-    const refreshDemand = React.useRef<AbortController | null>(null);
-    React.useEffect(() => () => refreshDemand.current?.abort(), [sessionId, serverId]);
+    const refresh = useVisibleSessionTranscriptRefresh(sessionId, serverId);
     const handleRetry = React.useCallback(async () => {
         if (!retryable || retryInFlightRef.current) return;
         retryInFlightRef.current = true;
         setRetrying(true);
-        refreshDemand.current?.abort();
-        const demand = new AbortController();
-        refreshDemand.current = demand;
         try {
-            // The Home queue refreshes in the background while this action awaits the Cloud observation.
-            await sync.refreshSessionMessages(sessionId, { awaitQueue: false, cloudObservationDemand: demand.signal });
+            await refresh();
         } catch {
             // Sync records the typed failure at the transcript-loading owner. Keep the
             // banner mounted with that current outcome instead of creating a second error path.
@@ -866,7 +862,7 @@ const ExternalTranscriptLoadIssueBanner = React.memo(function ExternalTranscript
             retryInFlightRef.current = false;
             setRetrying(false);
         }
-    }, [retryable, sessionId]);
+    }, [refresh, retryable]);
 
     if (!issue || !presented) return null;
     const actionLabel = browse ? t('externalSessions.browseOpenExisting')

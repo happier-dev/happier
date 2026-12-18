@@ -3922,7 +3922,7 @@ class Sync {
         for (const sessionId of Object.keys(storage.getState().sessionTranscriptLoadIssues)) {
             storage.getState().setSessionTranscriptLoadIssue(sessionId, null);
         }
-        storage.setState({ sessionCloudTranscriptIssues: {} });
+        storage.setState({ sessionCloudTranscriptObservations: {} });
         this.sessionMessagesWindowStateBySessionId.clear();
         clearTargetWindowRequestEpochs();
         this.sessionViewport.clear();
@@ -4406,7 +4406,7 @@ class Sync {
                 observation = code ? { status: 'unavailable', code } : unavailable;
             }
             if (demand.aborted || !isCurrent()) return;
-            storage.getState().setSessionCloudTranscriptIssue(sessionId, observation.status === 'observed' ? null : observation);
+            storage.getState().setSessionCloudTranscriptObservation(sessionId, observation);
         };
 
         refreshSessionMessages = async (
@@ -14930,7 +14930,7 @@ class Sync {
               this.externalSessionTranscriptFenceAuthorityKeyBySessionId.delete(sessionId);
           }
           storage.getState().setSessionTranscriptLoadIssue(sessionId, null);
-          storage.getState().setSessionCloudTranscriptIssue(sessionId, null);
+          storage.getState().setSessionCloudTranscriptObservation(sessionId, null);
           this.transcriptAuthorityKeyBySessionId.delete(sessionId);
           this.deferredTranscriptState = clearDeferredTranscriptStateForSession(this.deferredTranscriptState, sessionId);
 

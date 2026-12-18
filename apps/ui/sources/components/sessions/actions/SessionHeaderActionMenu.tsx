@@ -1,3 +1,5 @@
+import { useOptionalSessionSurfacePresenceSignal } from '@/components/sessions/shell/sessionSurfacePresence';
+import { useVisibleSessionTranscriptRefresh } from '@/components/sessions/shell/view/useVisibleSessionTranscriptRefresh';
 import { openSessionTagsEditor, useSessionOrganizationEditors } from '@/components/sessions/organization/useSessionOrganizationEditors';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { SESSION_EXPORT_MENU_ID, SESSION_INFO_SAME_SETUP_ACTION_ID, SESSION_INFO_SESSION_LOG_ACTION_ID, SESSION_INFO_MACHINE_ACTION_ID, SESSION_INFO_ALL_AUTOMATIONS_ACTION_ID } from './sessionActionIds';
@@ -466,6 +468,18 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
     companionHeaderIntent, applyCompanionHeaderIntent, invokePluginHeaderAction } = props;
   const detailPresented = open || props.palettePresented;
   const actionsPresented = detailPresented || props.commandsActive;
+  const refreshTranscript = useVisibleSessionTranscriptRefresh(props.sessionId, sessionServerId);
+  const surfacePresence = useOptionalSessionSurfacePresenceSignal();
+  const subscribeSurface = React.useCallback((listener: () => void) => surfacePresence?.subscribe(listener) ?? (() => {}), [surfacePresence]);
+  const readSurfaceVisible = React.useCallback(() => surfacePresence?.get().visible === true, [surfacePresence]);
+  const surfaceVisible = React.useSyncExternalStore(subscribeSurface, readSurfaceVisible, readSurfaceVisible);
+  const observationScope = React.useMemo(() => ({
+    sessionCloudTranscriptObservations: detailPresented ? [props.sessionId] : [],
+  }), [detailPresented, props.sessionId]);
+  const readCloudTranscriptObserved = React.useCallback((state: StorageState) => detailPresented
+    && state.sessionCloudTranscriptObservations[props.sessionId]?.status === 'observed', [detailPresented, props.sessionId]);
+  const cloudTranscriptObserved = useStorage(readCloudTranscriptObserved, observationScope);
+  const showRefreshTranscript = surfaceVisible && cloudTranscriptObserved;
   const automationsSupport = useAutomationsSupport();
   const openExecutionRunDraft = useOpenExecutionRunLauncherDraft();
   const commandBridge = useCurrentUiContextCommandBridge();
@@ -825,6 +839,13 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
       }));
     }
 
+    if (showRefreshTranscript) {
+      push('open', {
+        id: 'header.refreshTranscript',
+        title: t('common.refresh'),
+        icon: <Icon name="arrows-clockwise" size={16} color={iconColor} />,
+      });
+    }
     if (Array.isArray(props.extraItems) && props.extraItems.length > 0) {
       for (const item of props.extraItems) {
         // The open menu reads the live row; the exact-turn action exists only while a turn is in progress.
@@ -981,6 +1002,7 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
     props.destinationsInMenu,
     props.collaborationHeader,
     props.extraItems,
+    showRefreshTranscript,
     openComputer,
     openSimulator,
     showCompanionInOverflow,
@@ -1018,6 +1040,10 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
   const handleActionError = (error: unknown) => showSessionHeaderActionError(error,
     props.commandsOnly ? getSessionName(session, sessionServerId) : undefined);
   const select = (actionId: string, selection?: DropdownMenuSelection) => {
+    if (actionId === 'header.refreshTranscript' && showRefreshTranscript) {
+      setOpen(false);
+      return refreshTranscript().catch(handleActionError);
+    }
     const densityPreference = readTranscriptDensityMenuSelection(actionId);
     if (densityPreference) {
       // A segment changes the transcript in place; the menu stays open to show it.

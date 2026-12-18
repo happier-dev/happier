@@ -63,7 +63,7 @@ export type TranscriptLoadingDomain = {
     /** Last non-authoritative initial transcript outcome, absent after authoritative success. */
     sessionTranscriptLoadIssues: Record<string, SessionTranscriptLoadIssue>;
     /** A successful Home page read does not settle a vendor refresh. */
-    sessionCloudTranscriptIssues: Record<string, SessionCloudTranscriptIssue>;
+    sessionCloudTranscriptObservations: Record<string, SessionCloudTranscriptObservationResultV1>;
     /** True while at least one newer catch-up flow is running for the session. */
     isSessionCatchingUpNewer: (sessionId: string) => boolean;
     /** Mark a newer catch-up flow as started for the session (ref-counted). */
@@ -81,7 +81,7 @@ export type TranscriptLoadingDomain = {
     /** Replace or clear the last non-authoritative initial transcript outcome. */
     setSessionTranscriptLoadIssue: (sessionId: string, issue: SessionTranscriptLoadIssue | null) => void;
     getSessionCloudTranscriptIssue: (sessionId: string) => SessionCloudTranscriptIssue | null;
-    setSessionCloudTranscriptIssue: (sessionId: string, issue: SessionCloudTranscriptIssue | null) => void;
+    setSessionCloudTranscriptObservation: (sessionId: string, observation: SessionCloudTranscriptObservationResultV1 | null) => void;
 };
 
 export function createTranscriptLoadingDomain<S extends TranscriptLoadingDomain>({
@@ -95,16 +95,21 @@ export function createTranscriptLoadingDomain<S extends TranscriptLoadingDomain>
         sessionCatchUpNewerInFlight: {},
         sessionTailContiguousBoundary: {},
         sessionTranscriptLoadIssues: {},
-        sessionCloudTranscriptIssues: {},
-        getSessionCloudTranscriptIssue: sessionId => get().sessionCloudTranscriptIssues[sessionId] ?? null,
-        setSessionCloudTranscriptIssue: (sessionId, issue) => {
+        sessionCloudTranscriptObservations: {},
+        getSessionCloudTranscriptIssue: sessionId => {
+            const observation = get().sessionCloudTranscriptObservations[sessionId];
+            return observation && observation.status !== 'observed' ? observation : null;
+        },
+        setSessionCloudTranscriptObservation: (sessionId, observation) => {
             set(state => {
-                const current = state.sessionCloudTranscriptIssues[sessionId];
-                if (!sessionId || (issue ? current?.status === issue.status && current.code === issue.code : !current)) return state;
-                const next = { ...state.sessionCloudTranscriptIssues };
-                if (issue) next[sessionId] = issue;
+                const current = state.sessionCloudTranscriptObservations[sessionId];
+                if (!sessionId || (!observation && !current)) return state;
+                if (current && observation && current.status === observation.status
+                    && (current.status === 'observed' || ('code' in observation && current.code === observation.code))) return state;
+                const next = { ...state.sessionCloudTranscriptObservations };
+                if (observation) next[sessionId] = observation;
                 else delete next[sessionId];
-                return { ...state, sessionCloudTranscriptIssues: next };
+                return { ...state, sessionCloudTranscriptObservations: next };
             });
         },
         isSessionCatchingUpNewer: (sessionId) => {

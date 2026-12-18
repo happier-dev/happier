@@ -2,6 +2,9 @@ import { replacePersistentUiStateForTest, PersistedPaneScopesSchema } from '@/de
 import { paneUiState } from '@/sync/domains/state/filePaneUiState';
 import * as React from 'react';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
+import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { SESSION_CONSUMPTION_REPLACE_EVENT, SessionConsumptionReplaceV1Schema } from '@happier-dev/protocol/sessions/sessionConsumptionV1';
+import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { createReactNavigationNativeMock } from '@/dev/testkit/mocks/reactNavigation';
 import { act, type ReactTestInstance } from 'react-test-renderer';
 import type { PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
@@ -27,7 +30,7 @@ import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createSessionMessagesFixture, createToolCallMessageFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
-import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { buildRealmQualifiedSessionCompanionPreferenceKey } from '@/components/sessions/companion/state/sessionCompanionPreferenceKey';
@@ -609,12 +612,31 @@ async function renderScreen(...args: Parameters<typeof renderCanonicalScreen>) {
   return { ...screen, update: async (element: React.ReactElement) => { applyShellFixtures(); await screen.update(element); } };
 }
 
-beforeEach(async () => {
-  previousStorage = canonicalStorage.getState();
-  await loadSyncSingletonForTests();
-  const { sync } = await import('@/sync/sync');
-  ensureSidechainMessagesLoadedSpy = vi.spyOn(sync, 'ensureSidechainMessagesLoaded');
-  account = await restoreServerAccountForTest({ accountId: 'header-account', serverUrl: 'https://server-1', request: async (url, init) => {
+const CLOUD_REFRESH_CASE = 'refreshes an already observed Cloud transcript without reopening the Session';
+const cloudObservations: SocketRpcRequestPayload[] = [];
+const cloudSockets: Array<Parameters<typeof configureConnectedServerSocketBoundary>[0]> = [];
+let cloudSocketReady = false;
+
+function configureCloudRefreshSocket(socket: Parameters<typeof configureConnectedServerSocketBoundary>[0]) {
+  if (cloudSocketReady) configureConnectedServerSocketBoundary(socket);
+  else cloudSockets.push(socket);
+  const emitWithAck = socket.emitWithAck.bind(socket);
+  socket.emitWithAck = async (event, payload: unknown) => {
+    if (event === SESSION_CONSUMPTION_REPLACE_EVENT) {
+      const declaration = SessionConsumptionReplaceV1Schema.parse(payload);
+      return { ok: true, ...declaration };
+    }
+    if (event === SOCKET_RPC_EVENTS.CALL && payload && typeof payload === 'object'
+      && 'method' in payload && payload.method === `s1:${SESSION_RPC_METHODS.SESSION_CLOUD_TRANSCRIPT_OBSERVE_V1}`) {
+      cloudObservations.push(payload as SocketRpcRequestPayload);
+      return { ok: true, result: { status: 'observed' } };
+    }
+    return await emitWithAck(event, payload);
+  };
+}
+
+function restoreHeaderTestAccount(configureSocket?: Parameters<typeof restoreServerAccountForTest>[0]['configureSocket']) {
+  return restoreServerAccountForTest({ configureSocket, accountId: 'header-account', serverUrl: 'https://server-1', request: async (url, init) => {
     const path = new URL(String(url)).pathname;
 
 
@@ -634,6 +656,17 @@ beforeEach(async () => {
                 if (bootstrapResponse) return bootstrapResponse;
                 return new Response('{}', { status: 404 });
   } });
+}
+
+beforeEach(async ({ task }) => {
+  previousStorage = canonicalStorage.getState();
+  await loadSyncSingletonForTests();
+  const { sync } = await import('@/sync/sync');
+  ensureSidechainMessagesLoadedSpy = vi.spyOn(sync, 'ensureSidechainMessagesLoaded');
+  cloudObservations.length = 0;
+  cloudSockets.length = 0;
+  cloudSocketReady = false;
+  account = await restoreHeaderTestAccount(task.name === CLOUD_REFRESH_CASE ? configureCloudRefreshSocket : undefined);
   await waitForHomeGovernance(() => {
     expect(canonicalStorage.getState().profile.id).toBe('header-account');
     expect(canonicalStorage.getState().isDataReady).toBe(true);
@@ -749,6 +782,44 @@ function projectionWith(...placements: readonly PluginUiSurfacePlacementProjecti
 const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
 
 describe('SessionView header action menu visibility', () => {
+  it(CLOUD_REFRESH_CASE, async () => {
+    cloudSocketReady = true;
+    for (const socket of cloudSockets.splice(0)) {
+      configureConnectedServerSocketBoundary(socket);
+      socket.connect();
+    }
+    realHeaderMenuState.enabled = true;
+    sessionState.session = createSessionFixture({ ...sessionState.session, serverId: account.home.id, encryptionMode: 'plain',
+      metadata: { ...sessionState.session.metadata!, runtimeDescriptorV1: { v: 1, agentId: 'devin', agent: { source: 'cloud' } } },
+    });
+    const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+    const screen = await renderSessionView(account.home.id);
+    await waitForHomeGovernance(() => expect(cloudObservations).toHaveLength(1));
+    expect(canonicalStorage.getState().getSessionCloudTranscriptIssue('s1')).toBeNull();
+    const trigger = screen.root.findAll(node => typeof node.type === 'string'
+      && (node.props.testID === 'session-header-action-menu-trigger' || node.props['data-testid'] === 'session-header-action-menu-trigger'))[0];
+    expect(trigger).toBeDefined();
+    const { withPopoverWebGlobals } = await import('@/dev/testkit');
+    await withPopoverWebGlobals(async () => {
+      await act(async () => { (trigger!.props.onPress ?? trigger!.props.onClick)({ stopPropagation() {} }); });
+      const menu = await waitForHomeGovernance(() => {
+        const openMenu = screen.root.findAllByType(DropdownMenu).find(entry =>
+          entry.props.open && entry.props.items.some((item: Readonly<{ id: string }>) => item.id === 'header.reportIssue'));
+        expect(openMenu, 'The header dropdown opened and published its normal rows').toBeDefined();
+        return openMenu!;
+      });
+      const actionIds = menu.props.items.map((item: Readonly<{ id: string }>) => item.id);
+      expect(actionIds, 'Refresh remains available after healthy visibility observation').toContain('header.refreshTranscript');
+      const anchor = { kind: 'rect' as const, rect: { left: 321, top: 45, width: 28, height: 28 } };
+      await act(async () => {
+        menu.props.onOpenChange(false);
+        menu.props.onSelect('header.refreshTranscript', { anchor });
+      });
+      await waitForHomeGovernance(() => expect(cloudObservations).toHaveLength(2));
+      expect(canonicalStorage.getState().getSessionCloudTranscriptIssue('s1')).toBeNull();
+    });
+  });
+
   it('updates the focused Session only for its matched workspace reference', async () => {
     const { applyProjectAccountRowsFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
     const serverId = account.home.id;
