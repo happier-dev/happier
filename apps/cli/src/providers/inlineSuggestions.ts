@@ -12,18 +12,20 @@ import { openPinnedHttpStream, type PinnedHttpStreamTransport } from '@/network/
 import { resolveCliFeatureDecision } from '@/features/featureDecisionService';
 import { fetchServerFeaturesSnapshot, type CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { logger } from '@/ui/logger';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { hasInstalledRuntimeAccountCustody } from '@/daemon/lifecycle/requesterWorkAttribution';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
 import type { ResolveSharedManagedProviderGatewayBinding } from '@/plugins/runtime/invocation/services/managedServicesAdapter';
 import { resolveProviderContributionRegistryView } from './registry/contributions';
-import { collectProviderConnectionDnsEvidence } from './registry/dnsEvidence';
+import { collectProviderConnectionDnsEvidence, resolveProviderDispatchEndpoint } from './registry/dnsEvidence';
 import { resolveProviderConnectionForMachineFromSettingsRead } from './registry/resolve';
 import type { ProviderContributionRegistryView, ResolvedProviderConnectionRecord } from './registry/types';
 import { readProviderSettingsForCli } from './settings/read';
 import { prepareProviderConnectionsCatalogForCli } from './settings/hydrate';
 import { createAccountBoundProviderSnapshotReader } from './lifecycle/currentAccountSettingsSnapshot';
 import { resolveProviderCredentialReference } from './spawn/credentials';
+import { captureProviderDispatchGrantAuthorization, matchesProviderDispatchDestination } from './spawn/resolve';
 import { admitRuntimeProviderSavedSecret, resolveRuntimeProviderCredential } from './spawn/runtimeCredential';
 import { createSavedSecretMaterializerFromSnapshotV1 } from '@/settings/secrets/savedSecretCatalog';
 import { resolveProviderSourceFacts } from './registry/sourceFacts';
@@ -268,9 +270,14 @@ export function createProviderInlineSuggestionQuery(dependencies: ProviderInline
         credentialSlotId: facts.credential.slotId, required: facts.credential.required, additionalCredentials: transport[0]?.additionalCredentials }) : { ok: true as const, reference: { kind: 'none' as const } };
       if (!reference.ok) return providerFailure(reference.error);
       const dispatchUrl = new URL(operation.path, endpoint.normalizedUrl).toString();
-      // The grant and the socket consume the same DNS evidence. Looking up the
-      // hostname again here could dial a private address under a public grant.
-      const addresses = endpoint.resolvedAddresses;
+      // Destination grants carry no DNS evidence; assess the actual dial like
+      // every other Provider dispatch, so a public grant never dials privately.
+      const destination = await resolveProviderDispatchEndpoint(endpoint.normalizedUrl, lifetime, resolveAddresses);
+      if (!matchesProviderDispatchDestination(destination, endpoint.normalizedUrl, record.scope)) return failure('model_unavailable');
+      const dispatch = captureProviderDispatchGrantAuthorization({ record, providerSettings: settingsRead.settings,
+        endpointTemplateId: endpoint.endpointTemplateId })(destination);
+      if (!dispatch.ok) return providerFailure(dispatch.error);
+      const addresses = destination.resolvedAddresses;
       const credential = reference.reference.kind === 'apiKey' && transport[0] ? await resolveRuntimeProviderCredential({ getAccountSettingsSnapshot: getSnapshot,
         secretSources: dependencies.secretSources ?? registryLease?.registry.secretSources, signal,
         credentialRef: { connectionId: record.connectionId, machineId, reference: reference.reference, transport: transport[0], protocol: endpoint.protocol,
@@ -295,7 +302,11 @@ export function createProviderInlineSuggestionQuery(dependencies: ProviderInline
         }, lifetime);
         return result;
       } finally { if (credential?.ok) credential.lease.close(); }
-    } catch { return failure(signal?.aborted ? 'cancelled' : 'request_failed'); }
+    } catch (error) {
+      if (signal?.aborted) return failure('cancelled');
+      logger.debug('[providers] Inline suggestion request failed', error);
+      return failure('request_failed');
+    }
     finally { await registryLease?.release(); }
   };
 }
