@@ -416,14 +416,15 @@ function createFixture(input: Readonly<{
         activateContributionsOnDemand: activate,
     } as unknown as ResolvedExecutablePluginRuntimeRegistry;
     const release = vi.fn(async () => undefined);
-    const createOrReuseCredential = vi.fn<
-        QualifiedExternalSessionHookListener['createOrReuseCredential']
-    >(async () => ({
+    const createFixtureCredential = async () => ({
         installationPrincipalRef: 'installation-principal',
         eventPrincipalRef: 'event-principal',
         eventId: 'session-start',
         secretFile: '/tmp/session-start.secret',
-    }));
+    });
+    const createOrReuseCredential = vi.fn<
+        QualifiedExternalSessionHookListener['createOrReuseCredential']
+    >(createFixtureCredential);
     const restoreCredential = vi.fn<
         QualifiedExternalSessionHookListener['restoreCredential']
     >(async () => ({
@@ -444,7 +445,7 @@ function createFixture(input: Readonly<{
         restoreCredential,
         rotateCredential: vi.fn<
             QualifiedExternalSessionHookListener['rotateCredential']
-        >(createOrReuseCredential),
+        >(createFixtureCredential),
         readCredentialState,
         enable: vi.fn<QualifiedExternalSessionHookListener['enable']>(
             () => ({ state: 'active' }),
