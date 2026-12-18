@@ -1196,7 +1196,7 @@ export default {
         ['What happens to cleanup after I stop a Run?', 'Put related steps in a Group and add cleanup under Always. If the Run is stopped and its Machine is offline, the Run shows that Happier could not run cleanup.'],
         ['What happens if I edit a Workflow while a Run is in progress?', 'Nothing breaks. Every Run keeps the exact definition and role choices it started with. Your edits apply to future Runs only.'],
         ['How does Happier keep shell commands and shared Team checks safe?', 'Event values and step outputs are never pasted into shell commands; commands receive JSON on stdin and declared environment variables. A shared check runs on your Machine only after you review its steps and choose <b>Allow</b>, and again whenever its steps change. API Tokens never skip <b>Ask first</b> approvals, and an agent can’t arm a trigger without asking.'],
-        ['Are Workflows free, self-hostable and end-to-end encrypted?', 'Yes. Workflows, triggers, built-in patterns and CI runs are open source and MIT-licensed on Happier Cloud or your own Home. Steps run on your Machines with your existing agent subscriptions or keys, and definitions, trigger filters and Runs stay end-to-end encrypted on E2EE Accounts.'],
+        ['Are Workflows free, self-hostable and end-to-end encrypted?', 'Yes. Workflows, triggers, built-in patterns and CI runs are free on Happier Cloud or your own Home. Steps run on your Machines with your existing agent subscriptions or keys, and definitions, trigger filters and Runs stay end-to-end encrypted on E2EE Accounts.'],
       ],
     },
   ],
@@ -1205,6 +1205,6 @@ export default {
     title: 'Put your repeatable engineering work on&nbsp;rails.',
     text: 'Join the 0.3 alpha by email, or on Discord in #0-3-alpha.',
     gaTitle: 'Put your repeatable engineering work on&nbsp;rails.',
-    gaText: 'Open source, MIT-licensed, and running repeatable agent workflows on the machines you already own.',
+    gaText: 'An open-source app, running repeatable agent workflows on the machines you already own.',
   },
 };

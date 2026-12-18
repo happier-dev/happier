@@ -29,7 +29,7 @@ function ToolsCta() {
             Want an AI agent to audit and fix these directly in your repo?
           </h2>
           <p>
-            Try Happier — free and open source. Run Claude Code, Codex and other
+            Try Happier — a free, open-source app. Run Claude Code, Codex and other
             coding agents on your own machine, and follow the work from your
             phone, browser or desktop.
           </p>

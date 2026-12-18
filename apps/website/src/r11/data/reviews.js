@@ -1236,7 +1236,7 @@ export default {
         ['Does Reviews work with GitLab, Bitbucket and Azure DevOps?', 'Yes, in 0.3. You can publish a review to GitHub, GitLab, Bitbucket and Azure DevOps. A committed <code>.happier/review-rules.json</code> decides which pull requests get an automated review; author-kind rules work on GitHub only. PRs from authors outside your team wait for your approval before any workspace is set up.'],
         ['Where do my reviews live, and who gets notified?', 'Every review, manual or automatic, is on the Reviews page, with Needs your decision at the top and a glance on Home. Happier adds an Inbox item only when a Review needs you; clean Reviews never notify. You can sort reviews into your own spaces.'],
         ['Can my team share and approve a Review?', 'Yes. Share a Review with View, Edit or Admin access, or set a Team policy so Reviews are shared by default. Required people are asked again on every new round, verdicts come only from people, and records stay end-to-end encrypted. Sharing a Review never shares your Machine.'],
-        ['Does Reviews cost extra, or lock me into a hosted cloud?', 'No. Reviews, Hunts and PR rules are part of Happier 0.3, free and MIT-licensed, on Happier Cloud or your own Home. Reviewers run on your Machines with your existing subscriptions, and paid engines bill your own account.'],
+        ['Does Reviews cost extra, or lock me into a hosted cloud?', 'No. Reviews, Hunts and PR rules are part of Happier 0.3, free, on Happier Cloud or your own Home. Reviewers run on your Machines with your existing subscriptions, and paid engines bill your own account.'],
       ],
     },
   ],
@@ -1245,6 +1245,6 @@ export default {
     title: 'Catch bugs privately before the pull request opens.',
     text: 'Join the 0.3 alpha by email, or on Discord in #0-3-alpha.',
     gaTitle: 'Catch bugs privately before the pull request opens.',
-    gaText: 'Open source, MIT-licensed, and running on the agents and machines you already use.',
+    gaText: 'An open-source app, running on the agents and machines you already use.',
   },
 };

@@ -491,7 +491,7 @@ export function R11DownloadPage() {
                                 </summary>
                                 <div className="ed-qa__a">
                                     <p>
-                                        Yes. The clients, CLI, and relay are MIT-licensed on{' '}
+                                        Yes. The clients and CLI are MIT-licensed and the server is source-available on{' '}
                                         <a href={GITHUB_REPO_URL} target="_blank" rel="noreferrer" style={{ color: 'var(--fg)', textDecoration: 'underline' }}>
                                             GitHub
                                         </a>

@@ -1103,6 +1103,6 @@ export default {
     title: 'Your servers, hardened and under your control.',
     text: 'Join the 0.3 alpha waitlist for early access to Servers, deploys, Machine Presets and Guard, and Discord access in <span style="white-space:nowrap">#0-3-alpha</span>.',
     gaTitle: 'Connect your first server in two minutes.',
-    gaText: 'MIT-licensed and built for infrastructure you own: enroll a box, review the diff, approve from your phone.',
+    gaText: 'Built for infrastructure you own: enroll a box, review the diff, approve from your phone.',
   },
 };

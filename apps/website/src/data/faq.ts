@@ -84,7 +84,7 @@ export const FAQ_ITEMS: ReadonlyArray<FaqItem> = [
         id: 'free',
         q: 'Is Happier free?',
         a: [
-            'Yes. All Happier software is free: the CLI, mobile apps, desktop app, web app and relay are MIT-licensed and free to run on your own infrastructure. You can self-host with your own limits or use Happier Cloud for free. Paid Happier Cloud plans cover only services Happier runs for you, such as longer history, more storage, Always-On and hosted voice.',
+            'Yes. All Happier software is free: the CLI, mobile apps, desktop app, web app and server are free to run on your own infrastructure. You can self-host with your own limits or use Happier Cloud for free. Paid Happier Cloud plans cover only services Happier runs for you, such as longer history, more storage, Always-On and hosted voice.',
             'Happier runs the CLI you already have on your own computer, using the subscription or API key you already pay for. Your AI provider still bills you directly.',
         ],
     },
@@ -98,7 +98,7 @@ export const FAQ_ITEMS: ReadonlyArray<FaqItem> = [
             // the licence from a strength into a contingency plan. The reader
             // who wants that question answered has their own entry below
             // (`shutdown`), where it is theirs to raise rather than ours.
-            'Yes — MIT licensed, the whole thing: the CLI, the apps and the relay server. github.com/happier-dev/happier.',
+            'Yes for the apps, the CLI and the daemon: MIT licensed. The server’s source is public too and free to self-host. Its licence (FSL) only stops others selling Happier as a competing service, and each version becomes MIT after two years. github.com/happier-dev/happier.',
         ],
     },
     {
@@ -192,7 +192,7 @@ export const FAQ_ITEMS: ReadonlyArray<FaqItem> = [
         id: 'shutdown',
         q: 'What if the project stops?',
         a: [
-            'The licence is MIT and the relay is self-hostable, so the failure mode is “you run it yourself”, not “you lose your work”. Your sessions live on your own computer either way — Happier is a client over them.',
+            'The source is public and the server is self-hostable, so the failure mode is “you run it yourself”, not “you lose your work”. Your sessions live on your own computer either way — Happier is a client over them.',
         ],
     },
     {
@@ -335,7 +335,7 @@ export const FAQ_ITEMS: ReadonlyArray<FaqItem> = [
         id: 'workComputer',
         q: 'Can I use it on a work computer?',
         a: [
-            'Technically, easily: it is MIT-licensed source you can read before you run it, session content is end-to-end encrypted by default, and you can create a Personal Home inside your own network with `happier home create`. That covers much of what a security review asks.',
+            'Technically, easily: it is public source you can read before you run it, session content is end-to-end encrypted by default, and you can create a Personal Home inside your own network with `happier home create`. That covers much of what a security review asks.',
             'Organisationally, ask first. Your employer may have rules about what runs on the endpoint, and your provider agreement may have rules about connecting a work account to third-party tooling. Neither of those is a question a marketing page can answer for you — check them before you connect a work account, not after.',
         ],
     },

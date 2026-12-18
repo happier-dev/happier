@@ -673,7 +673,7 @@ export default {
         ],
         [
           'What licence does the Linked Workspaces sync engine use?',
-          "Happier itself is MIT-licensed. Workspace sync reconciliation uses a separately installed, pinned, checksum-verified Happier fork of Mutagen under a mixed MIT + SSPL licence, never bundled into Happier's source archives.",
+          "Happier’s apps, CLI and daemon are MIT-licensed. Workspace sync reconciliation uses a separately installed, pinned, checksum-verified Happier fork of Mutagen under a mixed MIT + SSPL licence, never bundled into Happier's source archives.",
         ],
         [
           'Can I move a live agent session from my laptop to a remote box?',

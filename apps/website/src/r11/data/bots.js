@@ -1086,7 +1086,7 @@ export default {
         {
           title: 'Happier CLI and Actions',
           claim: 'Every Bot control is an Action for the app, agents, voice, MCP and the CLI.',
-          body: 'Mark a Bot, pause its intake, watch a pull request, save a decision, release a template or invite a Bot to a Discussion from a script. Bots run on Machines you control, on Happier Cloud or your own Home, all MIT-licensed.',
+          body: 'Mark a Bot, pause its intake, watch a pull request, save a decision, release a template or invite a Bot to a Discussion from a script. Bots run on Machines you control, on Happier Cloud or your own Home.',
           specs: [
             ['Bots', '<code>session bot set</code> · <code>session bot face set</code> · <code>send &lt;bot&gt;</code>'],
             ['Wakes', '<code>automation watch-pr</code> · <code>workflow trigger add</code>'],
@@ -1125,7 +1125,7 @@ export default {
         ['What happens to my keys and history when I share a template?', 'They stay with you. A template carries instructions, chosen memory rules, skills, needs and paused automations. It has no field for credentials, so teammates connect their own accounts and Machines.'],
         ['How does Bot memory work, and how do I stop it drifting?', 'Memory is a document you can read and edit. Decisions carry a reason, a source, an approver and an expiry; a matching fact asks you to update, replace or keep both; and forgetting a fact has Undo. New Bots also get a weekly memory-upkeep Automation.'],
         ['What happens when a teammate asks my shared Bot to do something?', 'If the request writes somewhere outside, such as a PR comment or a push, the teammate who asked confirms it, and only they can. Requests show who asked and who answered.'],
-        ['Can my team reach a Bot in Slack or Discord, and is it free?', 'Yes. Link Slack, Discord, Telegram, email or GitHub to a Bot and choose who may instruct it. Every Bot feature is MIT-licensed and free, hosted or self-hosted.'],
+        ['Can my team reach a Bot in Slack or Discord, and is it free?', 'Yes. Link Slack, Discord, Telegram, email or GitHub to a Bot and choose who may instruct it. Every Bot feature is free, hosted or self-hosted.'],
       ],
     },
   ],
@@ -1135,6 +1135,6 @@ export default {
     title: 'Put your recurring work on a&nbsp;Bot.',
     text: 'Join the 0.3 alpha list for early access to Bots, templates and Channels, plus an invite to #0-3-alpha on Discord.',
     gaTitle: 'Put your recurring work on a&nbsp;Bot.',
-    gaText: 'Open source, MIT-licensed, running Claude Code, Codex, Antigravity and every agent you use on machines you control.',
+    gaText: 'Open-source app, running Claude Code, Codex, Antigravity and every agent you use on machines you control.',
   },
 };

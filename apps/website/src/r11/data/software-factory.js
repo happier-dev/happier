@@ -652,8 +652,8 @@ export default {
         },
         {
           title: 'Bring your own models & self-host the Home',
-          claim: 'Use your own Claude, Codex, Antigravity, OpenCode, or local model subscriptions with zero token markup, on Happier Cloud or your own MIT-licensed server.',
-          body: 'Use your own Claude, Codex, Antigravity, OpenCode, or local model subscriptions with zero token markup, on Happier Cloud or your own MIT-licensed server.',
+          claim: 'Use your own Claude, Codex, Antigravity, OpenCode, or local model subscriptions with zero token markup, on Happier Cloud or your own self-hosted server.',
+          body: 'Use your own Claude, Codex, Antigravity, OpenCode, or local model subscriptions with zero token markup, on Happier Cloud or your own self-hosted server.',
           specs: [
             ['Compute', 'macOS, Linux, Windows, Lima; Docker, Lume &amp; cloud sandboxes in 0.3 preview'],
             ['Self-host', '<code>happier home create --ssh user@host</code> · <code>backup</code> · <code>relocate</code>'],
@@ -666,7 +666,7 @@ export default {
             crop: [716, 250, 1740, 1576],
             alt: 'Machine isolation settings routing interactive sessions and Workflows to your own machines and sandboxes.',
           },
-          cap: 'Your own hardware, subscriptions, and MIT-licensed Home.',
+          cap: 'Your own hardware, subscriptions, and self-hosted Home.',
         },
       ],
     },
@@ -728,6 +728,6 @@ export default {
     title: 'Let your machines work the queue, and keep the final say',
     text: 'Join the 0.3 alpha for early access to durable Tasks, overnight queues, Runs "Now", and #0-3-alpha on Discord.',
     gaTitle: 'Let your machines work the queue, and keep the final say',
-    gaText: 'Open source, MIT-licensed, and running durable Tasks, overnight queues, and Runs "Now" on your own machines.',
+    gaText: 'An open-source app, running durable Tasks, overnight queues, and Runs "Now" on your own machines.',
   },
 };

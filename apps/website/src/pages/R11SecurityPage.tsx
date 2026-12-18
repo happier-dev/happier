@@ -485,7 +485,7 @@ export function R11SecurityPage() {
                             <p className="ed-eyebrow">CRYPTOGRAPHY &amp; ARCHITECTURE</p>
                             <h2 id="sec-arch-h">Keys, pairing, storage policy, and verifiable source.</h2>
                             <p className="ed-lede">
-                                Every mechanism below traces directly to shipped source code in the MIT-licensed repository.
+                                Every mechanism below traces directly to shipped source code in the public repository.
                             </p>
                         </div>
 
@@ -551,7 +551,7 @@ export function R11SecurityPage() {
                                             Inspect source on GitHub →
                                         </a>
                                         <a className="ed-quiet" href={LICENSE_URL} target="_blank" rel="noreferrer">
-                                            MIT License →
+                                            Licensing →
                                         </a>
                                     </div>
                                 }
@@ -626,7 +626,7 @@ export function R11SecurityPage() {
                                 <div className="ed-qa__a">
                                     <p>
                                         No. There is no certification or third-party audit to report on this page, and we do not imply one.
-                                        Instead, the implementation is MIT-licensed and inspectable directly in{' '}
+                                        Instead, the implementation is public and inspectable directly in{' '}
                                         <a href={GITHUB_REPO_URL} target="_blank" rel="noreferrer" style={{ color: 'var(--fg)', textDecoration: 'underline' }}>
                                             happier-dev/happier
                                         </a>
@@ -661,7 +661,7 @@ export function R11SecurityPage() {
                                 </summary>
                                 <div className="ed-qa__a">
                                     <p>
-                                        Yes. You can deploy the MIT-licensed relay on your own hardware so even session identifiers, timestamps,
+                                        Yes. You can deploy the relay on your own hardware so even session identifiers, timestamps,
                                         and traffic metadata stay inside your infrastructure. See{' '}
                                         <a href="/features/self-hosting" style={{ color: 'var(--fg)', textDecoration: 'underline' }}>
                                             Self-hosting

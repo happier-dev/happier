@@ -84,7 +84,7 @@ export const FOOTER_COLUMNS = [
                 href: 'https://docs.happier.dev/self-hosting/self-host-runtime',
                 external: true,
             },
-            { id: 'licence', label: 'MIT license', href: LICENSE_URL, external: true },
+            { id: 'licence', label: 'Licensing', href: LICENSE_URL, external: true },
             // Was https://docs.happier.dev/security — the same class of defect
             // as the licence and changelog links above, and the most expensive
             // of the three. It took the single most evaluative visitor on the

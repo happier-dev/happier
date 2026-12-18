@@ -92,7 +92,7 @@ const WHERE = [
     {
         id: 'self',
         title: 'Your own servers',
-        tag: 'MIT licensed · the same features',
+        tag: 'Free · the same features',
         text: 'Run the Home inside your network on one Docker container with SQLite, or on Kubernetes with Postgres, S3 and Redis.',
         href: SELF_HOST_HREF,
         label: 'Self-host guide',
@@ -555,14 +555,14 @@ const FAQ_ITEMS: ReadonlyArray<FaqItem> = [
     {
         q: 'Can we deploy on Kubernetes and manage desktop apps with MDM?',
         a: [
-            'Yes. Start small with one MIT-licensed Docker container backed by SQLite, or use the Kubernetes recipe with external Postgres and S3-compatible storage behind your ingress. Add Redis when you run several API replicas.',
+            'Yes. Start small with one Docker container backed by SQLite, or use the Kubernetes recipe with external Postgres and S3-compatible storage behind your ingress. Add Redis when you run several API replicas.',
             'Install policy.json on managed computers using your device management tools or your deployment process. Desktop, CLI and daemon read it at startup to set or lock the Account service and Home, preselect defaults, list allowed agents, set the highest permission mode, and turn features off.',
         ],
     },
     {
         q: 'Is Happier open source, and can our security team audit the code?',
         a: [
-            'Yes. The core client, CLI, protocol, and self-hosted server are MIT-licensed and inspectable in our public repository. We do not claim third-party certifications we do not hold; every security and access control on this page is backed by inspectable code and documentation.',
+            'Yes. The client, CLI and protocol are MIT-licensed, the self-hosted server is source-available (FSL), and all of it is inspectable in our public repository. We do not claim third-party certifications we do not hold; every security and access control on this page is backed by inspectable code and documentation.',
         ],
     },
 ];
@@ -1192,7 +1192,7 @@ export function R11EnterprisePage() {
                             <p className="ed-eyebrow">GET STARTED</p>
                             <h2 id="ent-cta-h">Bring Happier to your company.</h2>
                             <p>
-                                Run the Home on your own infrastructure under the MIT licence, or let Happier Cloud run it
+                                Run the Home on your own infrastructure for free, or let Happier Cloud run it
                                 for you. Talk to us about SSO, MDM rollout and self-hosting.
                             </p>
                             {TEAM_PRICING_SUMMARY && <p>{TEAM_PRICING_SUMMARY}</p>}

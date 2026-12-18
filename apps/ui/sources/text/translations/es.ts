@@ -1631,7 +1631,7 @@ export const es: TranslationStructure = {
         voiceOwnKey: "tu clave",
         voiceMinutesPerMonth: ({ count }: { count: number }) => `${count} min/mes`,
         philosophyShort: "Happier no vende permiso para usar software. Solo cobramos cuando operamos infraestructura o servicios continuos por ti.",
-        philosophyFull: "Todas las capacidades de Happier tienen licencia MIT y son gratis en tu propia infraestructura. Happier Cloud sigue siendo útil gratis. Los planes de pago cubren solo el almacenamiento, el ancho de banda, el uso de modelos o cómputo, el aislamiento dedicado y las operaciones continuas que Happier gestiona por ti.",
+        philosophyFull: "Todas las capacidades de Happier son gratis en tu propia infraestructura. Happier Cloud sigue siendo útil gratis. Los planes de pago cubren solo el almacenamiento, el ancho de banda, el uso de modelos o cómputo, el aislamiento dedicado y las operaciones continuas que Happier gestiona por ti.",
         trustLine: "Desarrollado en Suiza · Alojado en la UE · Cifrado de extremo a extremo por defecto · Límites de gasto estrictos: sin facturas sorpresa · Exporta o autoaloja cuando quieras",
         youreOn: ({ plan }: { plan: string }) => `Tienes ${plan}`,
         manageBilling: "Gestionar facturación",
@@ -1985,7 +1985,7 @@ export const es: TranslationStructure = {
         },
         funding: {
             title: 'Cómo se financia Happier',
-            description: 'Happier es de código abierto con licencia MIT. Estas son todas las formas en que gana dinero.',
+            description: 'Happier es una aplicación gratuita y de código abierto. Estas son todas las formas en que gana dinero.',
             rowSubtitle: 'Qué cobra Happier, enlaces de referido y ofertas',
             chargesTitle: 'Qué cobra Happier',
             chargesDescription: 'Solo lo que Happier ejecuta por ti. Todas las funciones siguen siendo gratis en tu propio servidor.',

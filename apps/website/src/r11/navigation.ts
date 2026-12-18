@@ -280,7 +280,7 @@ export const R11_FOOTER_COLUMNS = [
             { label: 'Free SEO & GEO tools', href: '/tools' },
             { label: 'GitHub', href: 'https://github.com/happier-dev/happier', external: true },
             { label: 'Discord', href: DISCORD_INVITE_URL, external: true },
-            { label: 'MIT License', href: 'https://github.com/happier-dev/happier/blob/main/LICENCE', external: true },
+            { label: 'Licensing', href: 'https://github.com/happier-dev/happier/blob/main/legal/LICENSING.md', external: true },
         ],
     },
 ] as const;

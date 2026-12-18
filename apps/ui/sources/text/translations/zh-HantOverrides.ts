@@ -1878,7 +1878,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         },
         funding: {
             title: 'Happier 如何獲得資金',
-            description: 'Happier 是採用 MIT 授權的開源軟體。以下是它獲得收入的全部方式。',
+            description: 'Happier 是一款免費的開源應用程式。以下是它獲得收入的全部方式。',
             rowSubtitle: 'Happier 收費的內容、推薦連結和優惠',
             chargesTitle: 'Happier 收費的內容',
             chargesDescription: '只對 Happier 為你執行的東西收費。在你自己的伺服器上，所有功能都維持免費。',

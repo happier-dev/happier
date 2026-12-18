@@ -497,7 +497,7 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
             },
             {
                 q: 'What does Happier cost?',
-                a: 'Nothing. The CLI, the mobile apps, the desktop app, the web app and the relay are MIT-licensed and free. You keep paying Anthropic for Claude Code exactly as you do now.',
+                a: 'Nothing. The CLI, the mobile apps, the desktop app, the web app and the server are free. The apps are open source. You keep paying Anthropic for Claude Code exactly as you do now.',
             },
         ],
     },
@@ -578,7 +578,7 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
         },
         h1: 'Open-source app for OpenCode',
         standfirst:
-            'OpenCode is open source. Happier is open source, MIT-licensed and self-hostable. Neither of them needs a server you do not control.',
+            'OpenCode is open source. Happier is an open-source app, and self-hostable. Neither of them needs a server you do not control.',
         lead: [
             'OpenCode reaches its own interface through its own attach flow, with no multiplexer in the picture and nothing to enable first — the session Happier started is the session `opencode` reattaches to, and the app keeps taking messages while a terminal is sitting on it.',
             'The other half of the story is credentials: OpenCode brings a provider layer of its own, so Codex, OpenAI, Claude-subscription and Anthropic profiles you connected once are all selectable at session start, and a pool assembled for a different agent turns out to be useful here. The Claude subscription entry accepts both shapes the release brokers — a browser login and a setup token — while the Anthropic one stays an API key, and which of them you are running under is chosen when the session starts rather than inherited from whatever that computer was last signed into.',
@@ -599,7 +599,7 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
             },
             {
                 q: 'Can I self-host the part that carries my sessions?',
-                a: 'Yes. The relay is in the same MIT-licensed repository and ships as a Docker image with PostgreSQL, SQLite or MySQL behind it. Point your clients at your own server and no traffic touches ours.',
+                a: 'Yes. The server is in the same public repository and ships as a Docker image with PostgreSQL, SQLite or MySQL behind it. Point your clients at your own server and no traffic touches ours.',
             },
             {
                 q: 'Does my code get uploaded anywhere?',
@@ -716,7 +716,7 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
             },
             {
                 q: 'Is Happier a GitHub product?',
-                a: 'No. Happier is an independent, MIT-licensed open-source project that runs GitHub’s CLI as a subprocess on your computer. It is not affiliated with GitHub and does not resell Copilot.',
+                a: 'No. Happier is an independent open-source app that runs GitHub’s CLI as a subprocess on your computer. It is not affiliated with GitHub and does not resell Copilot.',
             },
         ],
     },
@@ -822,7 +822,7 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
             },
             {
                 q: 'Is any of this behind a paywall?',
-                a: 'Every Happier client and the relay are MIT-licensed and free. Moonshot bills you for Kimi.',
+                a: 'Every Happier client and the server are free. Moonshot bills you for Kimi.',
             },
         ],
     },
@@ -950,7 +950,7 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
             },
             {
                 q: 'What if my organisation will not allow a third-party relay?',
-                a: 'Run your own. The relay is in the same MIT-licensed repository, deploys with Docker against PostgreSQL, SQLite or MySQL, and can be locked to your organisation with GitHub OAuth org gating, OIDC or mTLS.',
+                a: 'Run your own. The server is in the same public repository, deploys with Docker against PostgreSQL, SQLite or MySQL, and can be locked to your organisation with GitHub OAuth org gating, OIDC or mTLS.',
             },
         ],
     },
@@ -1009,7 +1009,7 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
             },
             {
                 q: 'Do I need an account with Happier?',
-                a: 'You need a Happier account to sync sessions between devices, and that account can live on a server you run. The CLI, the apps and the server are all in one MIT-licensed repository.',
+                a: 'You need a Happier account to sync sessions between devices, and that account can live on a server you run. The CLI, the apps and the server are all in one public repository.',
             },
         ],
     },
@@ -1164,7 +1164,7 @@ export const AGENT_META: Record<string, { title: string; description: string }> 
     'claude-code': {
         title: 'Open-source app for Claude Code — Happier',
         description:
-            'Run Claude Code on your own computer and drive it from your phone, browser or desktop. Open-source, end-to-end encrypted, self-hostable, MIT-licensed.',
+            'Run Claude Code on your own computer and drive it from your phone, browser or desktop. Open-source, end-to-end encrypted, self-hostable.',
     },
     codex: {
         title: 'Codex CLI on your phone — open-source Happier',
@@ -1179,7 +1179,7 @@ export const AGENT_META: Record<string, { title: string; description: string }> 
     cursor: {
         title: 'Run Cursor Agent CLI from your phone — Happier',
         description:
-            'The headless cursor-agent binary on your own computer or server, with the conversation, diffs and approvals on your phone. Open-source and MIT-licensed.',
+            'The headless cursor-agent binary on your own computer or server, with the conversation, diffs and approvals on your phone. Open-source app.',
     },
     'github-copilot': {
         title: 'GitHub Copilot CLI from your phone — Happier',
@@ -1194,7 +1194,7 @@ export const AGENT_META: Record<string, { title: string; description: string }> 
     kimi: {
         title: 'Kimi CLI from your phone, browser or desktop',
         description:
-            'Moonshot’s terminal coding agent stays on your computer while you read and steer it from anywhere. Free, MIT-licensed and end-to-end encrypted.',
+            'Moonshot’s terminal coding agent stays on your computer while you read and steer it from anywhere. Free, open-source app, end-to-end encrypted.',
     },
     kilo: {
         title: 'Kilo CLI on your phone, laptop and browser',
@@ -1214,7 +1214,7 @@ export const AGENT_META: Record<string, { title: string; description: string }> 
     pi: {
         title: 'Open-source app for the Pi Coding Agent',
         description:
-            'Pi brings your own API keys; Happier brings the phone, browser and desktop clients. Neither holds your keys on a server. MIT-licensed and self-hostable.',
+            'Pi brings your own API keys; Happier brings the phone, browser and desktop clients. Neither holds your keys on a server. Open-source app, self-hostable.',
     },
     grok: {
         title: 'Grok Build CLI from your phone — Happier',

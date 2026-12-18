@@ -15,7 +15,7 @@
   },
   "/agents/claude-code": {
     "title": "Open-source app for Claude Code — Happier",
-    "description": "Run Claude Code on your own computer and drive it from your phone, browser or desktop. Open-source, end-to-end encrypted, self-hostable, MIT-licensed.",
+    "description": "Run Claude Code on your own computer and drive it from your phone, browser or desktop. Open-source, end-to-end encrypted, self-hostable.",
     "ogTitle": "Open-source app for Claude Code",
     "ogDescription": "Claude Code keeps running on your own computer, signed in with your own Anthropic account. Happier gives it a phone, a browser tab and a desktop window.",
     "ogImageAlt": "The Happier wordmark over the words: One client for every AI coding agent."
@@ -31,12 +31,12 @@
     "title": "Open-source app for OpenCode — phone and desktop",
     "description": "OpenCode runs on hardware you control, with your own opencode auth credentials. Happier adds phone, browser and desktop clients over a self-hostable relay.",
     "ogTitle": "Open-source app for OpenCode",
-    "ogDescription": "OpenCode is open source. Happier is open source, MIT-licensed and self-hostable. Neither of them needs a server you do not control.",
+    "ogDescription": "OpenCode is open source. Happier is an open-source app, and self-hostable. Neither of them needs a server you do not control.",
     "ogImageAlt": "The Happier wordmark over the words: One client for every AI coding agent."
   },
   "/agents/cursor": {
     "title": "Run Cursor Agent CLI from your phone — Happier",
-    "description": "The headless cursor-agent binary on your own computer or server, with the conversation, diffs and approvals on your phone. Open-source and MIT-licensed.",
+    "description": "The headless cursor-agent binary on your own computer or server, with the conversation, diffs and approvals on your phone. Open-source app.",
     "ogTitle": "Run Cursor Agent CLI from your phone",
     "ogDescription": "Cursor ships a headless agent that does not need the editor window. Happier runs it on your computer and puts the conversation on your phone.",
     "ogImageAlt": "The Happier wordmark over the words: One client for every AI coding agent."
@@ -57,7 +57,7 @@
   },
   "/agents/kimi": {
     "title": "Kimi CLI from your phone, browser or desktop",
-    "description": "Moonshot’s terminal coding agent stays on your computer while you read and steer it from anywhere. Free, MIT-licensed and end-to-end encrypted.",
+    "description": "Moonshot’s terminal coding agent stays on your computer while you read and steer it from anywhere. Free, open-source app, end-to-end encrypted.",
     "ogTitle": "Kimi CLI from your phone, browser or desktop",
     "ogDescription": "Moonshot’s terminal agent stays on your computer. The conversation goes wherever you go, encrypted on the way.",
     "ogImageAlt": "The Happier wordmark over the words: One client for every AI coding agent."
@@ -85,7 +85,7 @@
   },
   "/agents/pi": {
     "title": "Open-source app for the Pi Coding Agent",
-    "description": "Pi brings your own API keys; Happier brings the phone, browser and desktop clients. Neither holds your keys on a server. MIT-licensed and self-hostable.",
+    "description": "Pi brings your own API keys; Happier brings the phone, browser and desktop clients. Neither holds your keys on a server. Open-source app, self-hostable.",
     "ogTitle": "Open-source app for the Pi Coding Agent",
     "ogDescription": "Pi brings its own keys and no model of its own. Happier brings the phone, the browser and the desktop app, and no server in the middle.",
     "ogImageAlt": "The Happier wordmark over the words: One client for every AI coding agent."
@@ -136,7 +136,7 @@
     "title": "Self-hosted Happier for teams — SSO, mTLS, your data",
     "description": "Run the Happier relay yourself: GitHub org and OIDC group gating, forwarded mTLS, offboarding re-checks, storage policy, retention, Docker with Postgres.",
     "ogTitle": "Self-host the Happier relay behind your own SSO",
-    "ogDescription": "A relay you host, locked to your GitHub org or OIDC groups, with client certificates, offboarding re-checks and a storage policy you choose. MIT-licensed, all of it.",
+    "ogDescription": "A relay you host, locked to your GitHub org or OIDC groups, with client certificates, offboarding re-checks and a storage policy you choose. Free to self-host.",
     "ogImageAlt": "The Happier wordmark over the words: One client for every AI coding agent."
   },
   "/plans": {

@@ -284,7 +284,7 @@ export const SECURITY_SELF_HOST: ReadonlyArray<string> = [
  * most credible sentence available and costs nothing, because they are real.
  */
 export const SECURITY_SOURCE: ReadonlyArray<string> = [
-    'There is no certification on this page because there is not one to report, and a security page that gestures at compliance it has not got is worse than one that does not mention it. What is here instead is the code every sentence above was written from, MIT-licensed and readable before you run it: the primitives in packages/protocol/src/crypto, the session encryption in apps/cli/src/api/encryption.ts, the storage policy the server enforces in its features endpoint, and the schema that shows exactly which columns are plaintext.',
+    'There is no certification on this page because there is not one to report, and a security page that gestures at compliance it has not got is worse than one that does not mention it. What is here instead is the code every sentence above was written from, public and readable before you run it: the primitives in packages/protocol/src/crypto, the session encryption in apps/cli/src/api/encryption.ts, the storage policy the server enforces in its features endpoint, and the schema that shows exactly which columns are plaintext.',
     'That is also the honest answer to how you should treat this page: as a map of where to look, not as a promise to be taken on trust. Read the four files, or run the relay yourself and read what it advertises to its clients.',
 ];
 

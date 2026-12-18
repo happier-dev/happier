@@ -46,7 +46,7 @@ export function R11Footer() {
 
                 <div className="site-foot__base">
                     <div className="legal">
-                        <span>© {BUILD_YEAR} Happier · MIT License</span>
+                        <span>© {BUILD_YEAR} Happier</span>
                         <AnalyticsNotice />
                         {R11_FOOTER_LEGAL_LINKS.map((link) => (
                             <a key={link.label} href={link.href}>

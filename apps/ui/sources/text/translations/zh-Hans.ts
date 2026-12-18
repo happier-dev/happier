@@ -1631,7 +1631,7 @@ export const zhHans: TranslationStructure = {
         voiceOwnKey: "自有密钥",
         voiceMinutesPerMonth: ({ count }: { count: number }) => `每月 ${count} 分钟`,
         philosophyShort: "Happier 不出售软件的使用许可。只有当我们为你运行基础设施或持续服务时才收费。",
-        philosophyFull: "Happier 的每项软件功能都采用 MIT 许可，可在你自己的基础设施上免费运行。Happier Cloud 免费也很好用。付费方案只覆盖 Happier 为你运行的存储、带宽、模型或算力用量、专属隔离和持续运维。",
+        philosophyFull: "Happier 的每项软件功能都可在你自己的基础设施上免费运行。Happier Cloud 免费也很好用。付费方案只覆盖 Happier 为你运行的存储、带宽、模型或算力用量、专属隔离和持续运维。",
         trustLine: "瑞士开发 · 托管于欧盟 · 默认端到端加密 · 严格的支出上限，绝无意外账单 · 随时导出或自托管",
         youreOn: ({ plan }: { plan: string }) => `当前方案：${plan}`,
         manageBilling: "管理账单",
@@ -1984,7 +1984,7 @@ export const zhHans: TranslationStructure = {
         },
         funding: {
             title: 'Happier 如何获得资金',
-            description: 'Happier 是采用 MIT 许可证的开源软件。以下是它获得收入的全部方式。',
+            description: 'Happier 是一款免费的开源应用。以下是它获得收入的全部方式。',
             rowSubtitle: 'Happier 收费的内容、推荐链接和优惠',
             chargesTitle: 'Happier 收费的内容',
             chargesDescription: '只对 Happier 为你运行的东西收费。在你自己的服务器上，所有功能都保持免费。',

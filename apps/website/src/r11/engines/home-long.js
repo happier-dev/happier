@@ -227,7 +227,7 @@ armJourneyFigs($('#trail'));
 // show the same groups as short rows. Each chapter below keeps its own way in through the pill. ─────────────────────────
 const leadHTML = (slug) => { const f = FEATURES[slug]; return `<li><a class="map__lead" href="${featureHref(slug)}">${icon(f.icon, 28)}<span><b>${esc(f.label)}</b><small>${esc(f.hint)}</small></span></a></li>`; };
 const RUNS_ON = [
-  { icon: 'server', title: 'On your own machines', say: 'Free and MIT licensed, on hardware you control.', href: featureHref('self-hosting') },
+  { icon: 'server', title: 'On your own machines', say: 'Free, on hardware you control.', href: featureHref('self-hosting') },
   { icon: 'cloud', title: 'On Happier Cloud', say: 'Happier runs the relay and your triggers, so nothing has to stay awake.', href: '/plans' },
 ];
 $('#map').innerHTML = `<div class="map__groups">${GROUPS.map((g) => `<section class="map__col" aria-labelledby="map-${g.id}">

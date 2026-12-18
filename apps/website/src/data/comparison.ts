@@ -369,7 +369,7 @@ export const COMPARISON_ROWS: ReadonlyArray<ComparisonRow> = [
         id: 'price',
         capability: 'Price',
         rc: 'Included with Pro, Max, Team, Enterprise',
-        happier: 'Free and MIT-licensed',
+        happier: 'Free, open-source app',
     },
     {
         id: 'firstParty',

@@ -1580,7 +1580,7 @@ export const fr: TranslationStructure = {
         voiceOwnKey: "votre clé",
         voiceMinutesPerMonth: ({ count }: { count: number }) => `${count} min/mois`,
         philosophyShort: "Happier ne vend pas le droit d’utiliser un logiciel. Nous facturons seulement quand nous faisons tourner une infrastructure ou des services continus pour vous.",
-        philosophyFull: "Chaque fonctionnalité de Happier est sous licence MIT et gratuite sur votre propre infrastructure. Happier Cloud reste utile gratuitement. Les forfaits payants couvrent uniquement le stockage, la bande passante, l’usage de modèles ou de calcul, l’isolation dédiée et les opérations continues que Happier assure pour vous.",
+        philosophyFull: "Chaque fonctionnalité de Happier est gratuite sur votre propre infrastructure. Happier Cloud reste utile gratuitement. Les forfaits payants couvrent uniquement le stockage, la bande passante, l’usage de modèles ou de calcul, l’isolation dédiée et les opérations continues que Happier assure pour vous.",
         trustLine: "Développé en Suisse · Hébergé dans l’UE · Chiffré de bout en bout par défaut · Plafonds de dépenses stricts, aucune facture surprise · Exportez ou auto-hébergez à tout moment",
         youreOn: ({ plan }: { plan: string }) => `Votre forfait : ${plan}`,
         manageBilling: "Gérer la facturation",
@@ -1934,7 +1934,7 @@ export const fr: TranslationStructure = {
         },
         funding: {
             title: 'Comment Happier est financé',
-            description: 'Happier est open source sous licence MIT. Voici toutes les façons dont il gagne de l’argent.',
+            description: 'Happier est une application gratuite et open source. Voici toutes les façons dont il gagne de l’argent.',
             rowSubtitle: 'Ce que Happier facture, liens de parrainage et offres',
             chargesTitle: 'Ce que Happier facture',
             chargesDescription: 'Seulement ce que Happier fait tourner pour toi. Chaque fonctionnalité reste gratuite sur ton propre serveur.',

@@ -1328,6 +1328,6 @@ app ──OTLP──▶ Happier collector
     title: 'Turn every alert and ticket into shipped&nbsp;code.',
     text: 'Join the 0.3 alpha by email or with Discord for early access and <span style="white-space:nowrap">#0-3-alpha</span> on Discord.',
     gaTitle: 'Turn every alert and ticket into shipped&nbsp;code.',
-    gaText: 'Open source, MIT-licensed. Connect GitHub with your existing gh login and hand your first issue to an agent in seconds.',
+    gaText: 'An open-source app. Connect GitHub with your existing gh login and hand your first issue to an agent in seconds.',
   },
 };

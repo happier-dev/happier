@@ -1598,7 +1598,7 @@ export const ca: TranslationStructure = {
         voiceOwnKey: "la teva clau",
         voiceMinutesPerMonth: ({ count }: { count: number }) => `${count} min/mes`,
         philosophyShort: "Happier no ven permís per fer servir programari. Només cobrem quan operem infraestructura o serveis continus per a tu.",
-        philosophyFull: "Totes les funcions de Happier tenen llicència MIT i són gratuïtes a la teva pròpia infraestructura. Happier Cloud continua sent útil de franc. Els plans de pagament només cobreixen l’emmagatzematge, l’amplada de banda, l’ús de models o de càlcul, l’aïllament dedicat i les operacions contínues que Happier fa per tu.",
+        philosophyFull: "Totes les funcions de Happier són gratuïtes a la teva pròpia infraestructura. Happier Cloud continua sent útil de franc. Els plans de pagament només cobreixen l’emmagatzematge, l’amplada de banda, l’ús de models o de càlcul, l’aïllament dedicat i les operacions contínues que Happier fa per tu.",
         trustLine: "Desenvolupat a Suïssa · Allotjat a la UE · Xifrat d’extrem a extrem per defecte · Límits de despesa estrictes: cap factura sorpresa · Exporta o autoallotja quan vulguis",
         youreOn: ({ plan }: { plan: string }) => `El teu pla: ${plan}`,
         manageBilling: "Gestiona la facturació",
@@ -1952,7 +1952,7 @@ export const ca: TranslationStructure = {
         },
         funding: {
             title: 'Com es finança Happier',
-            description: 'Happier és de codi obert amb llicència MIT. Aquestes són totes les maneres com guanya diners.',
+            description: 'Happier és una aplicació gratuïta i de codi obert. Aquestes són totes les maneres com guanya diners.',
             rowSubtitle: 'Què cobra Happier, enllaços de referència i ofertes',
             chargesTitle: 'Què cobra Happier',
             chargesDescription: 'Només el que Happier executa per tu. Totes les funcions continuen sent gratuïtes al teu propi servidor.',

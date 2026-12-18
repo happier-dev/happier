@@ -365,12 +365,12 @@ const NEW_FEATURES: FeatureMeta[] = [
     },
     {
         slug: 'self-hosting',
-        title: 'Self-hosting & Home — MIT server to Kubernetes | Happier',
+        title: 'Self-hosting & Home — one server to Kubernetes | Happier',
         description:
-            'Run the MIT-licensed Happier relay with one command on your laptop, a single VPS, Docker Compose, or Kubernetes—100% under your control.',
+            'Run the Happier relay with one command on your laptop, a single VPS, Docker Compose, or Kubernetes—100% under your control.',
         ogTitle: 'Self-host Happier from a one-command Home server to Kubernetes',
         ogDescription:
-            'MIT-licensed relay and full stack with zero feature paywalls, E2EE by default, and Postgres or SQLite storage.',
+            'Relay and full stack with zero feature paywalls, E2EE by default, and Postgres or SQLite storage.',
         data: selfHostingData,
     },
     {

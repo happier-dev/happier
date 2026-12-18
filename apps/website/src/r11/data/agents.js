@@ -1408,6 +1408,6 @@ export default {
     title: 'Bring every coding agent into one&nbsp;workspace.',
     text: `Join the 0.3 alpha list for agent switching, orchestrator sessions and ${NAMED_AGENTS.length} bundled coding agents, plus an invite to #0-3-alpha on Discord.`,
     gaTitle: 'Bring every coding agent into one&nbsp;workspace.',
-    gaText: 'Open source, MIT-licensed, running Claude Code, Codex, Antigravity, OpenCode, Cursor and any ACP agent on machines you control.',
+    gaText: 'Open-source app, running Claude Code, Codex, Antigravity, OpenCode, Cursor and any ACP agent on machines you control.',
   },
 };

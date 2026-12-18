@@ -1063,9 +1063,9 @@ export const USE_CASES: UseCaseRecord[] = [
         stepsTitle: 'From a fresh server to managed access.',
         stepsLede: 'A platform team runs its own Home. Each step is something an operator does once, then checks in Home Activity.',
         metaTitle: 'Self-Hosted Happier · Your Own Home | Happier',
-        metaDescription: 'Run your own MIT-licensed Home with one command or Kubernetes, pair devices with a QR code, and manage access in Home Activity. Post-quantum by default.',
+        metaDescription: 'Run your own Home with one command or Kubernetes, pair devices with a QR code, and manage access in Home Activity. Post-quantum by default.',
         ogTitle: 'Connect your own Home and manage access',
-        ogDescription: 'An MIT-licensed Home on your servers, end-to-end encrypted and post-quantum by default, with device pairing and Home Activity.',
+        ogDescription: 'A Home on your servers, end-to-end encrypted and post-quantum by default, with device pairing and Home Activity.',
         steps: [
             {
                 title: 'Start the Home and connect a client',
@@ -1127,7 +1127,7 @@ export const USE_CASES: UseCaseRecord[] = [
         outcomes: [
             {
                 icon: 'cloud',
-                title: 'Your servers, MIT licensed',
+                title: 'Your servers, free',
                 detail: 'One command for a single server, or Kubernetes manifests with Postgres and Redis.',
                 href: '/features/self-hosting',
             },
@@ -1179,7 +1179,7 @@ export const USE_CASES: UseCaseRecord[] = [
             },
             {
                 q: 'Is the self-hosted Home open source?',
-                a: 'Yes. The Home is MIT licensed, runs with one command, and ships Kubernetes manifests for larger deployments.',
+                a: 'Its source is public and it is free to self-host, under a Fair Source licence (FSL). It runs with one command, and ships Kubernetes manifests for larger deployments.',
             },
             {
                 q: 'Can I start with a light stack and move to PostgreSQL?',

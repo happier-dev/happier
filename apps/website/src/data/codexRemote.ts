@@ -352,7 +352,7 @@ export const CODEX_COMPARISON_ROWS: ReadonlyArray<CodexComparisonRow> = [
         id: 'price',
         capability: 'Price',
         codex: 'Codex included with ChatGPT subscriptions (per OpenAI docs)',
-        happier: 'Free and MIT-licensed',
+        happier: 'Free, open-source app',
     },
     {
         id: 'firstParty',

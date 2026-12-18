@@ -1615,7 +1615,7 @@ export const ja: TranslationStructure = {
         voiceOwnKey: "自分のキー",
         voiceMinutesPerMonth: ({ count }: { count: number }) => `月${count}分`,
         philosophyShort: "Happier はソフトウェアを使う許可を売りません。料金がかかるのは、私たちがインフラや常時稼働のサービスを運用するときだけです。",
-        philosophyFull: "Happier の機能はすべて MIT ライセンスで、自分のインフラなら無料で動かせます。Happier Cloud も無料で十分使えます。有料プランが対象とするのは、Happier が代わりに運用するストレージ、帯域、モデルや計算の利用、専用の分離環境、常時稼働の運用だけです。",
+        philosophyFull: "Happier の機能はすべて、自分のインフラなら無料で動かせます。Happier Cloud も無料で十分使えます。有料プランが対象とするのは、Happier が代わりに運用するストレージ、帯域、モデルや計算の利用、専用の分離環境、常時稼働の運用だけです。",
         trustLine: "スイスで開発 · EU でホスト · 標準でエンドツーエンド暗号化 · 厳格な支出上限で想定外の請求なし · いつでもエクスポートやセルフホストが可能",
         youreOn: ({ plan }: { plan: string }) => `現在のプラン：${plan}`,
         manageBilling: "請求を管理",
@@ -1968,7 +1968,7 @@ export const ja: TranslationStructure = {
         },
         funding: {
             title: 'Happier の資金のまかない方',
-            description: 'Happier は MIT ライセンスのオープンソースです。収益の得方はここにあるすべてです。',
+            description: 'Happier は無料のオープンソースアプリです。収益の得方はここにあるすべてです。',
             rowSubtitle: 'Happier の課金対象、紹介リンク、特典',
             chargesTitle: 'Happier の課金対象',
             chargesDescription: 'Happier があなたのために動かしているものだけです。自分のサーバーではすべての機能が無料のままです。',

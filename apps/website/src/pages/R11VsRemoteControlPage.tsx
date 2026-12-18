@@ -38,7 +38,7 @@ const FAQ_ITEMS = [
     },
     {
         q: 'What does Happier cost?',
-        a: 'Happier is free and MIT-licensed. You bring your own Claude subscription, API keys, and hardware. Claude Code Remote Control is included with Claude Pro, Max, Team, and Enterprise plans as a research preview.',
+        a: 'Happier is a free, open-source app. You bring your own Claude subscription, API keys, and hardware. Claude Code Remote Control is included with Claude Pro, Max, Team, and Enterprise plans as a research preview.',
     },
 ] as const;
 
