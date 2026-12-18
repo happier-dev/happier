@@ -2,15 +2,17 @@ import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import axios from 'axios';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { getResolvedContributionRegistry } from '@/plugins/projection/registry/builtIn/snapshot';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { loadCurrentExternalSessionTakeoverTarget } from '@/session/actions/externalSessions/takeoverPhaseRunner';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 
 const fetchSessionByIdMock = vi.fn();
-const fetchAccountEncryptionCurrentnessMock = vi.fn();
+const readHomeCurrentness = vi.fn<() => Promise<Readonly<{ status: number; data: unknown }>>>();
 const tryDecryptSessionOwnerMetadataViewMock = vi.fn();
 const {
   canonicalizeLinkedExternalSessionSourceMock,
@@ -25,11 +27,6 @@ const temporaryRoots = new Set<string>();
 
 vi.mock('@/session/transport/http/sessionsHttp', () => ({
   fetchSessionById: (...args: unknown[]) => fetchSessionByIdMock(...args),
-}));
-
-vi.mock('@/api/client/connectedServiceCredentialApi', () => ({
-  fetchAccountEncryptionCurrentness: (...args: unknown[]) =>
-    fetchAccountEncryptionCurrentnessMock(...args),
 }));
 
 vi.mock('@/session/transport/encryption/sessionEncryptionContext', () => ({
@@ -113,13 +110,16 @@ describe('loadLinkedExternalSession', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    fetchAccountEncryptionCurrentnessMock.mockResolvedValue({
-      mode: 'e2ee',
-      version: 1,
-      signingKeyFingerprint: null,
-      contentKeyFingerprint: null,
-      updatedAt: 1,
+    readHomeCurrentness.mockReset().mockResolvedValue({
+      status: 200,
+      data: createAccountEncryptionCurrentnessFixture({ mode: 'e2ee' }),
     });
+    const get = vi.spyOn(axios, 'get').mockImplementation(async (url) => {
+      const path = new URL(url).pathname;
+      if (path === '/v1/account/encryption/currentness') return await readHomeCurrentness();
+      throw new Error(`Unexpected Home GET ${path}`);
+    });
+    onTestFinished(() => { get.mockRestore(); });
   });
 
   function arrangeDirectOpenCodeLink(source: Readonly<Record<string, unknown>>): void {
@@ -170,7 +170,7 @@ describe('loadLinkedExternalSession', () => {
 
   it('fails closed with an unavailable result when Account currentness cannot be read', async () => {
     fetchSessionByIdMock.mockResolvedValueOnce({ id: 'sess_current_link' });
-    fetchAccountEncryptionCurrentnessMock.mockRejectedValueOnce(
+    readHomeCurrentness.mockRejectedValueOnce(
       new Error('currentness unavailable'),
     );
 

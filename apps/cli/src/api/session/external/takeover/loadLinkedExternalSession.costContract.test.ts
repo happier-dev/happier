@@ -1,4 +1,6 @@
-import { describe, expect, it, vi } from 'vitest';
+import axios from 'axios';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 
 const decryptSpy = vi.fn();
 
@@ -16,14 +18,14 @@ vi.mock('@/session/transport/encryption/sessionEncryptionContext', async () => {
 });
 
 import {
+  loadPersistedLinkedExternalSession,
   loadLinkedExternalSessionFromRaw,
-  readPersistedLinkedExternalSessionFromRaw,
 } from './loadLinkedExternalSession';
 
 describe('loadLinkedExternalSessionFromRaw persistedSession reuse cost contract (F17)', () => {
   it('reuses already-decrypted persistedSession metadata instead of decrypting rawSession a second time', async () => {
     decryptSpy.mockClear();
-    const rawSession = {
+    const rawSession = createSessionRecordFixture({
       id: 'sess-1',
       metadata: JSON.stringify({
         path: '/repo',
@@ -38,13 +40,23 @@ describe('loadLinkedExternalSessionFromRaw persistedSession reuse cost contract 
       }),
       dataEncryptionKey: null,
       encryptionMode: 'plain',
-    } as never;
-    const credentials = { token: 'tok', encryption: null } as never;
+    });
+    const credentials = { token: 'test-external-session-owner', encryption: null };
+    const get = vi.spyOn(axios, 'get').mockImplementation(async (url) => {
+      switch (new URL(url).pathname) {
+        case '/v2/sessions/sess-1':
+          return { status: 200, data: { session: rawSession } };
+        case '/v1/account/encryption/currentness':
+          return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
+        default:
+          throw new Error('Unexpected Home GET ' + new URL(url).pathname);
+      }
+    });
+    onTestFinished(() => { get.mockRestore(); });
 
-    const persisted = readPersistedLinkedExternalSessionFromRaw({
+    const persisted = await loadPersistedLinkedExternalSession({
       credentials,
-      rawSession,
-      accountEncryptionMode: 'plain',
+      sessionId: rawSession.id,
       machineId: 'machine-1',
     });
     expect(persisted.ok).toBe(true);
@@ -53,17 +65,15 @@ describe('loadLinkedExternalSessionFromRaw persistedSession reuse cost contract 
 
     const loaded = await loadLinkedExternalSessionFromRaw({
       credentials,
-      rawSession,
+      rawSession: persisted.session.rawSession,
       accountEncryptionMode: 'plain',
       machineId: 'machine-1',
       persistedSession: persisted.session,
-    } as never, {
+    }, {
       resolveExternalSessionProviderOps: async () => null,
     });
 
     expect(loaded.ok).toBe(true);
-    // BEFORE: 2 decrypt calls (1 in readPersistedLinkedExternalSessionFromRaw + 1 in loadLinkedExternalSessionFromRaw).
-    // AFTER: 1 decrypt call total when persistedSession is supplied.
     expect(decryptSpy).toHaveBeenCalledTimes(1);
   });
 });

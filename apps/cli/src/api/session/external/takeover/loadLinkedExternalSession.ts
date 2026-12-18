@@ -10,8 +10,10 @@ import { isDeepStrictEqual } from 'node:util';
 import type { StoredCredentials } from '@/persistence';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol';
 import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
+import { withCliReadRecoveryHistory } from '@/api/client/accountKvJsonTransport';
 import { fetchSessionById, type RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import {
+  openSessionForRead,
   tryDecryptSessionOwnerMetadataView,
 } from '@/session/transport/encryption/sessionEncryptionContext';
 import {
@@ -161,11 +163,7 @@ type PersistedLinkedExternalSessionReadResult =
       error: string;
     }>;
 
-function inspectPersistedLinkedExternalSessionFromRaw(params: Readonly<{
-  credentials: StoredCredentials;
-  rawSession: RawSessionRecord;
-  accountEncryptionMode: AccountEncryptionCurrentnessResponse['mode'];
-}>):
+function inspectPersistedLinkedExternalSessionMetadata(metadata: Record<string, unknown> | null):
   | Readonly<{
       ok: true;
       metadata: Record<string, unknown>;
@@ -182,11 +180,6 @@ function inspectPersistedLinkedExternalSessionFromRaw(params: Readonly<{
       errorCode: 'invalid_request' | 'agent_unavailable';
       error: string;
     }> {
-  const metadata = tryDecryptSessionOwnerMetadataView({
-    credentials: params.credentials,
-    rawSession: params.rawSession,
-    accountEncryptionMode: params.accountEncryptionMode,
-  });
   if (!metadata) {
     return {
       ok: false,
@@ -240,13 +233,11 @@ function inspectPersistedLinkedExternalSessionFromRaw(params: Readonly<{
   };
 }
 
-export function readPersistedLinkedExternalSessionFromRaw(params: Readonly<{
-  credentials: StoredCredentials;
-  rawSession: RawSessionRecord;
-  accountEncryptionMode: AccountEncryptionCurrentnessResponse['mode'];
-  machineId?: string;
-}>): PersistedLinkedExternalSessionReadResult {
-  const inspected = inspectPersistedLinkedExternalSessionFromRaw(params);
+export function readPersistedLinkedExternalSessionFromAdmission(
+  admitted: OwnedExternalSessionRecord,
+  machineId?: string,
+): PersistedLinkedExternalSessionReadResult {
+  const inspected = inspectPersistedLinkedExternalSessionMetadata(admitted.ownerMetadata);
   if (!inspected.ok) return inspected;
   if (!inspected.linkedMetadataResolution.ok) {
     return {
@@ -267,9 +258,9 @@ export function readPersistedLinkedExternalSessionFromRaw(params: Readonly<{
     };
   }
   if (
-    typeof params.machineId === 'string'
-    && params.machineId.trim().length > 0
-    && direct.machineId !== params.machineId
+    typeof machineId === 'string'
+    && machineId.trim().length > 0
+    && direct.machineId !== machineId
   ) {
     return {
       ok: false,
@@ -280,8 +271,8 @@ export function readPersistedLinkedExternalSessionFromRaw(params: Readonly<{
   return {
     ok: true,
     session: {
-      rawSession: params.rawSession,
-      accountEncryptionMode: params.accountEncryptionMode,
+      rawSession: admitted.rawSession,
+      accountEncryptionMode: admitted.accountEncryptionMode,
       metadata: inspected.metadata,
       agentId: direct.agentId,
       machineId: direct.machineId,
@@ -353,7 +344,7 @@ async function fetchSessionRecordWithEncryptionMode(params: Readonly<{
 export type RetainedNativeExternalSession = Readonly<{
   rawSession: RawSessionRecord;
   accountEncryptionCurrentness: AccountEncryptionCurrentnessResponse;
-  inspected: Extract<ReturnType<typeof inspectPersistedLinkedExternalSessionFromRaw>, { ok: true }>;
+  inspected: Extract<ReturnType<typeof inspectPersistedLinkedExternalSessionMetadata>, { ok: true }>;
   source: ExternalSessionsSource;
 }>;
 
@@ -367,9 +358,9 @@ export async function readRetainedNativeExternalSession(params: Readonly<{
   deadlineAtMs?: number;
   requireLinked?: boolean;
 }>): Promise<Readonly<{ ok: true; session: RetainedNativeExternalSession }> | Exclude<PersistedLinkedExternalSessionReadResult, { ok: true }>> {
-  const fetched = await fetchSessionRecordWithEncryptionMode(params);
+  const fetched = await authenticateOwnedExternalSessionRecord(params);
   if (!fetched.ok) return fetched;
-  const inspected = inspectPersistedLinkedExternalSessionFromRaw({ ...fetched, credentials: params.credentials });
+  const inspected = inspectPersistedLinkedExternalSessionMetadata(fetched.ownerMetadata);
   if (!inspected.ok) return inspected;
   const { direct, metadata } = inspected;
   const exact = deriveLinkFromHostedMetadata(metadata, { requireExactSource: true });
@@ -390,8 +381,20 @@ export async function readRetainedNativeExternalSession(params: Readonly<{
   if ((params.requireLinked && !linked) || !requestedMatches) {
     return { ok: false, errorCode: 'invalid_request', error: 'linked_session_identity_mismatch' };
   }
-  return { ok: true, session: { ...fetched, inspected, source } };
+  return { ok: true, session: {
+    rawSession: fetched.rawSession,
+    accountEncryptionCurrentness: fetched.accountEncryptionCurrentness,
+    inspected,
+    source,
+  } };
 }
+
+type OwnedExternalSessionRecord = Readonly<{
+  rawSession: RawSessionRecord;
+  accountEncryptionMode: AccountEncryptionCurrentnessResponse['mode'];
+  accountEncryptionCurrentness: AccountEncryptionCurrentnessResponse;
+  ownerMetadata: Record<string, unknown>;
+}>;
 
 /**
  * Narrow operation-admission authentication: prove only that the caller can
@@ -403,31 +406,38 @@ export async function readRetainedNativeExternalSession(params: Readonly<{
 export async function authenticateOwnedExternalSessionRecord(params: Readonly<{
   credentials: StoredCredentials;
   sessionId: string;
+  accountEncryptionCurrentness?: AccountEncryptionCurrentnessResponse;
   signal?: AbortSignal;
   deadlineAtMs?: number;
 }>): Promise<
-  | Readonly<{
-      ok: true;
-      rawSession: RawSessionRecord;
-      accountEncryptionMode: AccountEncryptionCurrentnessResponse['mode'];
-    }>
+  | (Readonly<{ ok: true }> & OwnedExternalSessionRecord)
   | Readonly<{ ok: false; errorCode: 'invalid_request' | 'agent_unavailable'; error: string }>
 > {
   const fetched = await fetchSessionRecordWithEncryptionMode(params);
   if (!fetched.ok) return fetched;
-  const metadata = tryDecryptSessionOwnerMetadataView({
-    credentials: params.credentials,
-    rawSession: fetched.rawSession,
-    accountEncryptionMode: fetched.accountEncryptionMode,
-  });
-  if (!metadata) {
+  const input = { ...fetched, credentials: params.credentials };
+  let ownerMetadata: Record<string, unknown> | null;
+  try {
+    params.signal?.throwIfAborted();
+    ownerMetadata = fetched.accountEncryptionCurrentness.rotatedContentKeyFingerprint
+      ? await withCliReadRecoveryHistory({
+          credentials: params.credentials,
+          admittedCurrentness: fetched.accountEncryptionCurrentness,
+          ...(params.signal ? { signal: params.signal } : {}),
+        }, async history => (await openSessionForRead({ ...input, history })).ownerMetadata)
+      : tryDecryptSessionOwnerMetadataView(input);
+    params.signal?.throwIfAborted();
+  } catch {
+    return { ok: false, errorCode: 'agent_unavailable', error: 'session_load_unavailable' };
+  }
+  if (!ownerMetadata) {
     return {
       ok: false,
       errorCode: 'agent_unavailable',
       error: 'session_metadata_unavailable',
     };
   }
-  return fetched;
+  return { ...fetched, ownerMetadata };
 }
 
 export async function loadPersistedLinkedExternalSession(params: Readonly<{
@@ -438,14 +448,9 @@ export async function loadPersistedLinkedExternalSession(params: Readonly<{
   signal?: AbortSignal;
   deadlineAtMs?: number;
 }>): Promise<PersistedLinkedExternalSessionReadResult> {
-  const fetched = await fetchSessionRecordWithEncryptionMode(params);
-  if (!fetched.ok) return fetched;
-  const loaded = readPersistedLinkedExternalSessionFromRaw({
-    credentials: params.credentials,
-    rawSession: fetched.rawSession,
-    accountEncryptionMode: fetched.accountEncryptionMode,
-    ...(params.machineId ? { machineId: params.machineId } : {}),
-  });
+  const admitted = await authenticateOwnedExternalSessionRecord(params);
+  if (!admitted.ok) return admitted;
+  const loaded = readPersistedLinkedExternalSessionFromAdmission(admitted, params.machineId);
   if (
     !loaded.ok
     || !params.expectedIdentity
@@ -475,19 +480,11 @@ export async function loadLinkedExternalSession(params: Readonly<{
   | Readonly<{ ok: true; session: LoadedLinkedExternalSession }>
   | Readonly<{ ok: false; errorCode: 'invalid_request' | 'agent_unavailable'; error: string }>
 > {
-  const fetched = await fetchSessionRecordWithEncryptionMode(params);
-  if (!fetched.ok) return fetched;
-
-  return await loadLinkedExternalSessionFromRaw({
-    credentials: params.credentials,
-    rawSession: fetched.rawSession,
-    accountEncryptionMode: fetched.accountEncryptionMode,
-    ...(params.signal ? { signal: params.signal } : {}),
-    ...(params.machineId ? { machineId: params.machineId } : {}),
-    ...(params.expectedIdentity
-      ? { expectedIdentity: params.expectedIdentity }
-      : {}),
-  }, deps);
+  const admitted = await authenticateOwnedExternalSessionRecord(params);
+  if (!admitted.ok) return admitted;
+  return await loadInspectedLinkedExternalSession(
+    admitted.rawSession, inspectPersistedLinkedExternalSessionMetadata(admitted.ownerMetadata), params, deps,
+  );
 }
 
 export async function loadLinkedExternalSessionFromRaw(params: Readonly<{
@@ -514,7 +511,19 @@ export async function loadLinkedExternalSessionFromRaw(params: Readonly<{
         historyImportResolution: { state: 'not_found' as const } as ReturnType<typeof resolveExternalHistoryImportV1FromMetadata>,
         direct: readNonAuthoritativeLinkedExternalSessionV1FromMetadata(params.persistedSession.metadata),
       }
-    : inspectPersistedLinkedExternalSessionFromRaw(params);
+    : inspectPersistedLinkedExternalSessionMetadata(tryDecryptSessionOwnerMetadataView(params));
+  return await loadInspectedLinkedExternalSession(rawSession, inspected, params, deps);
+}
+
+async function loadInspectedLinkedExternalSession(
+  rawSession: RawSessionRecord,
+  inspected: ReturnType<typeof inspectPersistedLinkedExternalSessionMetadata>,
+  params: Readonly<{ machineId?: string; expectedIdentity?: ExpectedCurrentExternalSessionLinkIdentity; signal?: AbortSignal }>,
+  deps: LoadLinkedExternalSessionDeps,
+): Promise<
+  | Readonly<{ ok: true; session: LoadedLinkedExternalSession }>
+  | Readonly<{ ok: false; errorCode: 'invalid_request' | 'agent_unavailable'; error: string }>
+> {
   if (!inspected.ok) return inspected;
   const {
     direct,

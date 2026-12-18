@@ -15,7 +15,7 @@ import { activateAgentRuntimeContributionOnDemand } from '@/agent/runtime/regist
 import { readHomeRefusalCode } from '@/api/client/httpStatusError';
 import { ensureExternalSessionLink } from '@/api/session/external/linking/ensureExternalSessionLink';
 import { resolveCurrentExternalSessionAgentRoutingId } from '@/api/session/external/linking/qualifiedLinkIdentityRegistry';
-import { authenticateOwnedExternalSessionRecord, readPersistedLinkedExternalSessionFromRaw } from '@/api/session/external/takeover/loadLinkedExternalSession';
+import { authenticateOwnedExternalSessionRecord, readPersistedLinkedExternalSessionFromAdmission } from '@/api/session/external/takeover/loadLinkedExternalSession';
 import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { readConfiguredExternalSessionSettings } from '@/session/external/configuredSourceSettings';
@@ -55,7 +55,6 @@ export async function executeExternalSessionNativeImport(
 
   const owned = await authenticateOwnedExternalSessionRecord({ credentials, sessionId, ...invocation });
   if (!owned.ok) return failure('source_unavailable', 'The source Session is unavailable to this Account.');
-  const readSource = () => readPersistedLinkedExternalSessionFromRaw({ ...owned, credentials, machineId });
 
   const accountSettingsSource = account.nativeImportSettings;
   if (!accountSettingsSource) return failure('not_allowed', 'Native Import requires the requester Account’s Agent settings.');
@@ -65,7 +64,7 @@ export async function executeExternalSessionNativeImport(
     return await runExternalSessionNativeImportAttempt({
       accountScope, idempotencyKey, sourceSessionId: sessionId, targetAgent,
       async importSession(beforeVendorWrite) {
-        const linked = readSource();
+        const linked = readPersistedLinkedExternalSessionFromAdmission(owned, machineId);
         if (!linked.ok) return failure('source_unavailable', 'The source Link is unavailable on this Machine.');
         const checkout = linked.session.metadata.path;
         if (typeof checkout !== 'string' || !isAbsolute(checkout)) {

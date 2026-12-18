@@ -6,7 +6,7 @@ import type { ExternalSessionOperationAuthorIntentV1 } from '@happier-dev/protoc
 import {
   authenticateOwnedExternalSessionRecord,
   loadPersistedLinkedExternalSession,
-  readPersistedLinkedExternalSessionFromRaw,
+  readPersistedLinkedExternalSessionFromAdmission,
 } from '@/api/session/external/takeover/loadLinkedExternalSession';
 import type { StoredCredentials } from '@/persistence';
 import { callMachineRpc } from '@/session/transport/rpc/machineRpc';
@@ -226,11 +226,7 @@ export async function executePluginExternalSessionAction(args: Readonly<
         error: 'unsupported_action:sessions.external.materialize.start',
       };
     }
-    const linked = readPersistedLinkedExternalSessionFromRaw({
-      credentials: args.credentials,
-      rawSession: ownership.rawSession,
-      accountEncryptionMode: ownership.accountEncryptionMode,
-    });
+    const linked = readPersistedLinkedExternalSessionFromAdmission(ownership);
     if (!linked.ok) {
       return {
         ok: false,
