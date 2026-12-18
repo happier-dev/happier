@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AgentExternalSessionsContribution } from '@happier-dev/plugin-sdk/sessions/external';
 import { ingestPluginManifestV2, UsageEventIngestRequestSchema } from '@happier-dev/protocol';
+import { USAGE_NATIVE_EVENT_INGEST_BATCH_PATH, UsageNativeEventIngestBatchRequestSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { resolveExternalSessionsSourceKeyForDeclaration } from '@happier-dev/protocol/sessions/external/sourceCatalog';
 import { PLUGIN_MANIFEST } from '@happier-dev/plugins-claude/manifest';
 import { PLUGIN_MANIFEST as CODEX_MANIFEST } from '@happier-dev/plugins-codex/manifest';
@@ -22,7 +23,7 @@ import { resolveExternalSessionSourceFromAgentProjection } from '@/plugins/proje
 import { createExternalSessionObservationDaemonProjection } from '@/api/session/external/leases/createExternalSessionObservationDaemonProjection';
 import { createClaudeExternalSessionsContribution } from '../../../../../packages/plugins/claude/src/agent/surfaces/sessions/external/contribution';
 import { createNativeUsageCollector } from './nativeUsageCollector';
-import { createNativeUsageCaptureStore } from './nativeUsageCaptureState';
+import { createNativeUsageCaptureStoreFixture as createNativeUsageCaptureStore } from './nativeUsageCaptureStore.testkit';
 import { readOrCreateDeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
 import { ExecutionBudgetRegistry } from '@/daemon/executionBudget/ExecutionBudgetRegistry';
 import { createUsageObservationPublisher } from '../createUsageObservationPublisher';
@@ -267,7 +268,7 @@ describe('native source metadata discovery', () => {
             const [consented] = await collector.discover();
             await collector.setConsent(consented.sourceId, true);
             await collector.flushPending();
-            expect((await store.load()).sources[0].pending.map(row => row.inferenceId)).toEqual(['inference-0']);
+            expect((await store.read()).sources[0].pending.map(row => row.inferenceId)).toEqual(['inference-0']);
             await selectRoot(roots[1]);
             const [after] = await discoverSources();
             expect(after.root).toBe(roots[1]);
@@ -278,9 +279,9 @@ describe('native source metadata discovery', () => {
             await collector.discover();
             await collector.flushPending();
             // A different physical source must not inherit consent from its former root.
-            expect((await store.load()).sources.flatMap(source => source.pending.map(row => row.inferenceId)))
+            expect((await store.read()).sources.flatMap(source => source.pending.map(row => row.inferenceId)))
                 .not.toContain('inference-1');
-            const captured = (await store.load()).sources.find(source => source.sourceId === consented.sourceId)!;
+            const captured = (await store.read()).sources.find(source => source.sourceId === consented.sourceId)!;
             await collector.dispose();
             collector = undefined;
             const legacySource = { kind: 'piAgentDir', agentDir };
@@ -296,7 +297,7 @@ describe('native source metadata discovery', () => {
                     occurrenceId: 'current', retirementSignal: retirement.signal, isCurrent: () => true },
             })).toEqual({ ok: false, code: 'unavailable' });
             const legacyId = deriveNativeUsageAccountingIdentity({ authority, storage, agent: captured.agent, sourceKey: legacyKey }).sourceRootKey;
-            await store.save({ v: 1, authority, sources: [{ ...captured, sourceId: legacyId,
+            await store.seed({ v: 1, authority, sources: [{ ...captured, sourceId: legacyId,
                 source: legacySource, sourceKey: legacyKey, root: agentDir }] });
             const watched: string[] = [];
             observation = createExternalSessionObservationDaemonProjection({ publishField: async () => {},
@@ -327,16 +328,20 @@ describe('native source metadata discovery', () => {
                 },
                 publishNativeBatch: createUsageObservationPublisher({ emitUsageEvent: () => null, token: 'token', apiServerUrl: 'https://home.test',
                     postJson: async request => {
-                        attempted.push(request.body);
+                        const batch = request.path === USAGE_NATIVE_EVENT_INGEST_BATCH_PATH
+                            ? UsageNativeEventIngestBatchRequestSchema.parse(request.body) : undefined;
+                        const events = batch?.events ?? [UsageEventIngestRequestSchema.parse(request.body)];
+                        attempted.push(...events);
                         if (!ingestAvailable) throw Object.assign(new Error('Usage transport unavailable'), { response: { status: 503 } });
-                        published.push(request.body); return { ok: true };
+                        published.push(...events);
+                        return batch ? { ok: true, data: { acknowledgedCount: events.length } } : { ok: true };
                     },
                 }).publishNativeBatch,
                 deleteHistory: async () => ({ success: true, deletedEventCount: 0 }),
             });
             await collector.initialize();
             await collector.flushPending();
-            expect((await store.load()).sources[0].pending.map(row => row.inferenceId)).toEqual(['inference-0']);
+            expect((await store.read()).sources[0].pending.map(row => row.inferenceId)).toEqual(['inference-0']);
             expect(watched).toEqual([]);
             expect(published).toEqual([]);
             expect(attempted.length).toBeGreaterThan(0);
@@ -344,7 +349,7 @@ describe('native source metadata discovery', () => {
             await collector.flushPending();
             expect(published).toHaveLength(1);
             expect(UsageEventIngestRequestSchema.parse(published[0]).subject).toMatchObject({ kind: 'native', sourceRootKey: legacyId });
-            expect((await store.load()).sources[0].pending).toEqual([]);
+            expect((await store.read()).sources[0].pending).toEqual([]);
             const rediscovered = await collector.discover();
             const fresh = rediscovered.find(source => source.sourceId !== legacyId && source.root.path === roots[1]);
             expect(fresh?.consent).toBe('disabled');

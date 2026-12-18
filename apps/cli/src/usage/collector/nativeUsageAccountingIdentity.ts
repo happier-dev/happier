@@ -1,6 +1,7 @@
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { DeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
-import type { NativeUsageCaptureAuthority } from './nativeUsageCaptureState';
+import { deterministicStringify } from '@/utils/deterministicJson';
+import type { NativeUsageCaptureAuthority, NativeUsagePendingObservation } from './nativeUsageCaptureState';
 
 type NativeUsageAccountingIdentityScope = Readonly<{
     authority: NativeUsageCaptureAuthority;
@@ -47,6 +48,17 @@ export function deriveNativeUsageAccountingIdentity(input: NativeUsageAccounting
     const externalKey = input.nativeSessionId && input.inferenceId
         ? derive(['inference', ...scope, input.nativeSessionId, input.inferenceId]) : undefined;
     return { sourceRootKey, ...(nativeSessionKey ? { nativeSessionKey } : {}), ...(externalKey ? { externalKey } : {}) };
+}
+
+export function nativeUsageLinkKey(sessionKey: string, fields: NativeUsagePendingObservation['sessionSourceFields']): string {
+    return fields ? deterministicStringify([sessionKey, fields]) : sessionKey;
+}
+
+export function* nativeUsageLinkCandidates(sessionKey: string, row: NativeUsagePendingObservation) {
+    yield [nativeUsageLinkKey(sessionKey, row.sessionSourceFields), row.sessionSourceFields] as const;
+    for (const fields of row.alternateSessionSourceFields ?? []) {
+        yield [nativeUsageLinkKey(sessionKey, fields ?? undefined), fields ?? undefined] as const;
+    }
 }
 
 /** Per-collector bounded memoizer sharing the exact same HMAC primitives without redundant per-row derivations. */
@@ -130,38 +142,6 @@ export function createNativeUsageAccountingIdentityCache(input: Readonly<{
                 inferenceId,
                 derivedNativeSessionKey: overlapSessionKey,
             });
-        },
-        prunePending(
-            agent: PluginContributionIdentityV1,
-            sourceKey: string,
-            pending: readonly { nativeSessionId: string; inferenceId?: string; observation: { key?: string | null } }[],
-        ): void {
-            const entry = bySource.get(JSON.stringify([agent.pluginId, agent.localId, sourceKey]));
-            if (!entry) return;
-            if (pending.length === 0) {
-                entry.externalKeys.clear();
-                entry.sessionKeys.clear();
-                entry.overlapSessionKeys.clear();
-                return;
-            }
-            if (entry.externalKeys.size > pending.length + 64) {
-                const liveExternal = new Set<string>();
-                const liveSessions = new Set<string>();
-                for (const row of pending) {
-                    liveSessions.add(row.nativeSessionId);
-                    const id = row.inferenceId ?? row.observation.key ?? undefined;
-                    if (id) liveExternal.add(`${row.nativeSessionId}\0${id}`);
-                }
-                for (const key of entry.externalKeys.keys()) {
-                    if (!liveExternal.has(key)) entry.externalKeys.delete(key);
-                }
-                for (const key of entry.sessionKeys.keys()) {
-                    if (!liveSessions.has(key)) entry.sessionKeys.delete(key);
-                }
-                for (const key of entry.overlapSessionKeys.keys()) {
-                    if (!liveSessions.has(key)) entry.overlapSessionKeys.delete(key);
-                }
-            }
         },
         clear(): void {
             bySource.clear();

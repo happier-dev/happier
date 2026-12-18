@@ -35,62 +35,65 @@ export function createNativeUsageProjectResolver(input: NativeUsageProjectResolv
                 selection: { kinds: ['workspace-ref'], serverId: input.authority.serverId } });
             return { rowInput, snapshot, installedSnapshot };
         }
-        // All witnesses admitted by one publication use the same workspace census
-        // and share one in-flight/settled resolution per normalized root path.
+        // A drain shares its workspace census. Each page releases its root resolutions.
         let workspaceRefs: ReturnType<typeof readWorkspaceRefs> | undefined;
-        const resolvedByRoot = new Map<string, {
-            hasLabel: boolean;
-            promise: Promise<{ projectKey: string; workspaceId?: string }>;
-        }>();
-        return async (project: NativeUsageProjectWitness): Promise<{ projectKey: string; workspaceId?: string }> => {
-            signal.throwIfAborted();
-            if (!isCanonicalAbsoluteObservationFilePath(project.rootPath)) throw refusal('usage_project_root_invalid');
-            const normalizedRoot = normalizeWorkspaceRootPathV1(project.rootPath);
-            const label = project.label?.trim() || resolveWorkspacePathBasenameV1(project.rootPath)?.trim() || undefined;
-            const existing = resolvedByRoot.get(normalizedRoot);
-            if (existing && (existing.hasLabel || label === undefined)) {
-                return await existing.promise;
-            }
-            const run = async (): Promise<{ projectKey: string; workspaceId?: string }> => {
-                // If an unlabeled resolution is already in flight for this root, wait
-                // for it to settle so concurrent mutations never race on the same key.
-                if (existing) {
-                    const prior = await existing.promise;
-                    if (prior.workspaceId !== undefined) return prior;
-                }
-                return await runWithServerHttpBaseUrl(input.serverHttpBaseUrl, async () => {
-                    const { rowInput, snapshot, installedSnapshot } = await (workspaceRefs ??= readWorkspaceRefs());
+        return {
+            page() {
+                const resolvedByRoot = new Map<string, {
+                    hasLabel: boolean;
+                    promise: Promise<{ projectKey: string; workspaceId?: string }>;
+                }>();
+                return async (project: NativeUsageProjectWitness): Promise<{ projectKey: string; workspaceId?: string }> => {
                     signal.throwIfAborted();
-                    const workspace = resolveWorkspaceRefV1(snapshot.workspaceRefs, {
-                        serverId: input.authority.serverId, machineId: input.authority.machineId, rootPath: project.rootPath,
-                    });
-                    if (workspace.kind === 'resolved') {
-                        return { projectKey: workspace.ref.projectKey ?? workspace.ref.id, workspaceId: workspace.ref.id };
+                    if (!isCanonicalAbsoluteObservationFilePath(project.rootPath)) throw refusal('usage_project_root_invalid');
+                    const normalizedRoot = normalizeWorkspaceRootPathV1(project.rootPath);
+                    const label = project.label?.trim() || resolveWorkspacePathBasenameV1(project.rootPath)?.trim() || undefined;
+                    const existing = resolvedByRoot.get(normalizedRoot);
+                    if (existing && (existing.hasLabel || label === undefined)) {
+                        return await existing.promise;
                     }
-                    if (workspace.kind !== 'missing') throw refusal(`workspace_ref_${workspace.kind}`);
-                    const projectKey = input.storage.deriveOpaqueIdentity({ purpose: 'usage_accounting_identity',
-                        value: JSON.stringify(['native-project', input.authority.serverId, input.authority.accountId,
-                            input.authority.machineId, normalizedRoot]) });
-                    const accepted = await mutateProjectAccountOrganization({ ...rowInput, projectKey,
-                        ...(installedSnapshot ? { installedSnapshot } : {}),
-                        mutate: (value, mode) => ({ ...value,
-                            ...(value.label === undefined && label !== undefined && { label }),
-                            ...(mode === 'e2ee' && value.nativeUsageRootPath === undefined && { nativeUsageRootPath: project.rootPath }),
-                        }) });
-                    signal.throwIfAborted();
-                    if (accepted.status !== 'updated') throw refusal(`usage_project_${accepted.status}`);
-                    return { projectKey };
-                });
-            };
-            const promise = run();
-            const entry = { hasLabel: label !== undefined, promise };
-            resolvedByRoot.set(normalizedRoot, entry);
-            try {
-                return await promise;
-            } catch (error) {
-                if (resolvedByRoot.get(normalizedRoot) === entry) resolvedByRoot.delete(normalizedRoot);
-                throw error;
-            }
+                    const run = async (): Promise<{ projectKey: string; workspaceId?: string }> => {
+                        // If an unlabeled resolution is already in flight for this root, wait
+                        // for it to settle so concurrent mutations never race on the same key.
+                        if (existing) {
+                            const prior = await existing.promise;
+                            if (prior.workspaceId !== undefined) return prior;
+                        }
+                        return await runWithServerHttpBaseUrl(input.serverHttpBaseUrl, async () => {
+                            const { rowInput, snapshot, installedSnapshot } = await (workspaceRefs ??= readWorkspaceRefs());
+                            signal.throwIfAborted();
+                            const workspace = resolveWorkspaceRefV1(snapshot.workspaceRefs, {
+                                serverId: input.authority.serverId, machineId: input.authority.machineId, rootPath: project.rootPath,
+                            });
+                            if (workspace.kind === 'resolved') {
+                                return { projectKey: workspace.ref.projectKey ?? workspace.ref.id, workspaceId: workspace.ref.id };
+                            }
+                            if (workspace.kind !== 'missing') throw refusal(`workspace_ref_${workspace.kind}`);
+                            const projectKey = input.storage.deriveOpaqueIdentity({ purpose: 'usage_accounting_identity',
+                                value: JSON.stringify(['native-project', input.authority.serverId, input.authority.accountId,
+                                    input.authority.machineId, normalizedRoot]) });
+                            const accepted = await mutateProjectAccountOrganization({ ...rowInput, projectKey,
+                                ...(installedSnapshot ? { installedSnapshot } : {}),
+                                mutate: (value, mode) => ({ ...value,
+                                    ...(value.label === undefined && label !== undefined && { label }),
+                                    ...(mode === 'e2ee' && value.nativeUsageRootPath === undefined && { nativeUsageRootPath: project.rootPath }),
+                                }) });
+                            signal.throwIfAborted();
+                            if (accepted.status !== 'updated') throw refusal(`usage_project_${accepted.status}`);
+                            return { projectKey };
+                        });
+                    };
+                    const promise = run();
+                    const entry = { hasLabel: label !== undefined, promise };
+                    resolvedByRoot.set(normalizedRoot, entry);
+                    try {
+                        return await promise;
+                    } catch (error) {
+                        if (resolvedByRoot.get(normalizedRoot) === entry) resolvedByRoot.delete(normalizedRoot);
+                        throw error;
+                    }
+                };
+            },
         };
     };
 }

@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { UsageEventIngestRequestSchema, ingestPluginManifestV2 } from '@happier-dev/protocol';
+import { USAGE_NATIVE_EVENT_INGEST_BATCH_PATH, UsageNativeEventIngestBatchRequestSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { UsageSourceResultV1Schema, UsageSourcesListV1Schema, parseUsageSourceActionResult } from '@happier-dev/protocol/usage/usageSources';
 import { createUsageSourceActionPort } from '@happier-dev/protocol/actions/executor/usageSourceActions';
 import { PLUGIN_MANIFEST } from '@happier-dev/plugins-pi/manifest';
@@ -12,7 +13,7 @@ import { createBoundedAgentExternalSessionsContribution } from '@/session/extern
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import { readOrCreateDeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
 import { ExecutionBudgetRegistry } from '@/daemon/executionBudget/ExecutionBudgetRegistry';
-import { createNativeUsageCaptureStore } from '@/usage/collector/nativeUsageCaptureState';
+import { createNativeUsageCaptureStoreFixture as createNativeUsageCaptureStore } from '@/usage/collector/nativeUsageCaptureStore.testkit';
 import { createNativeUsageCollector } from '@/usage/collector/nativeUsageCollector';
 import { discoverNativeUsageSourceMetadata, resolveNativeUsageSourceMetadata } from '@/usage/collector/nativeUsageSourceDiscovery';
 import { createUsageObservationPublisher } from '@/usage/createUsageObservationPublisher';
@@ -67,8 +68,13 @@ describe('native source Machine RPC with real capture custody', () => {
       const deleteCustody: unknown[] = [];
       const publisher = createUsageObservationPublisher({ token: 'token', apiServerUrl: 'https://server.test',
         emitUsageEvent: () => null, // Authenticated HTTP is the boundary; codec, publication and custody remain real.
-        postJson: async ({ body }) => {
+        postJson: async ({ path, body }) => {
           if (!supported) throw Object.assign(new Error('Not found'), { response: { status: 404 } });
+          if (path === USAGE_NATIVE_EVENT_INGEST_BATCH_PATH) {
+            const { events } = UsageNativeEventIngestBatchRequestSchema.parse(body);
+            published.push(...events);
+            return { ok: true, data: { acknowledgedCount: events.length } };
+          }
           published.push(body);
           return { ok: true };
         },
@@ -89,7 +95,7 @@ describe('native source Machine RPC with real capture custody', () => {
         // File-event delivery is an OS boundary; no internal source service is mocked.
         subscribeSource: async () => ({ dispose() {} }),
         deleteHistory: async (source, dateRange) => {
-          const beforeDelete = await store.load();
+          const beforeDelete = await store.read();
           deleteCustody.push(beforeDelete.sources.find(row => row.sourceId === source.sourceId));
           deleted.push({ machineId: authority.machineId, sourceRootKey: source.sourceId, dateRange });
           if (deleted.length === 1) {
@@ -122,7 +128,7 @@ describe('native source Machine RPC with real capture custody', () => {
       const discovered = UsageSourcesListV1Schema.parse(discoveredResponse).sources[0]!;
       expect(discovered.serverId).toBe(target.serverId);
       expect(discovered).toMatchObject({ root: { path: join(agentDir, 'sessions') }, consent: 'disabled', pendingCount: 0 });
-      expect((await store.load()).sources[0]).toMatchObject({ pending: [] });
+      expect((await store.load()).sources[0]).toMatchObject({ pendingCount: 0 });
       expect(published).toEqual([]);
       const selected = { ...target, sourceId: discovered.sourceId };
       expect(await call('usage.sources.root.set', { ...target, sourceId: 'missing-source', root: overrideDir }))
@@ -169,6 +175,7 @@ describe('native source Machine RPC with real capture custody', () => {
       expect(JSON.stringify(late)).not.toContain(overrideDir);
       expect((await store.load()).sources.find(row => row.sourceId === replacement.sourceId)?.consented).toBe(true);
       await collector.flushPending();
+      expect(published).toHaveLength(1);
       const body = UsageEventIngestRequestSchema.parse(published[0]);
       expect(body).toMatchObject({ subject: { kind: 'native', machineId: 'machine' }, tokens: { total: 12 } });
       expect(body.sessionId).toBeUndefined();

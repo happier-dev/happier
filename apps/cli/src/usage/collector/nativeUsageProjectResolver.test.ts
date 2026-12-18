@@ -17,7 +17,8 @@ import { USAGE_NATIVE_EVENT_INGEST_BATCH_PATH, UsageNativeEventIngestBatchReques
 import { createPiExternalSessionsContribution } from '../../../../../packages/plugins/pi/src/agent/externalSessions/contribution';
 import { ExecutionBudgetRegistry } from '@/daemon/executionBudget/ExecutionBudgetRegistry';
 import { createUsageObservationPublisher } from '../createUsageObservationPublisher';
-import { createNativeUsageCaptureStore, type NativeUsageCaptureSource } from './nativeUsageCaptureState';
+import { type NativeUsageCaptureSource } from './nativeUsageCaptureState';
+import { createNativeUsageCaptureStoreFixture as createNativeUsageCaptureStore } from './nativeUsageCaptureStore.testkit';
 import { createNativeUsageCollector } from './nativeUsageCollector';
 import type { StoredCredentials } from '@/persistence';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
@@ -45,7 +46,7 @@ async function fixture(run: (resolve: ResolveProject) => Promise<void>,
         const storage = await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') });
         const begin = createNativeUsageProjectResolver({ authority, storage, serverHttpBaseUrl: 'https://home.test',
             readCredentials: async () => ({ token, encryption }) });
-        await run((project, signal) => begin(signal)(project));
+        await run((project, signal) => begin(signal).page()(project));
     } finally { await rm(directory, { recursive: true, force: true }); }
 }
 
@@ -114,7 +115,7 @@ describe('native accounting Account Project resolution', () => {
                     isCurrent: async () => true } });
             const turn = async () => {
                 const before = { rows: transport.mock.calls.length, modes: modeReads() };
-                const result = await begin(new AbortController().signal)({ rootPath: '/work/native', label: 'Native repository' });
+                const result = await begin(new AbortController().signal).page()({ rootPath: '/work/native', label: 'Native repository' });
                 return { result, rows: transport.mock.calls.length - before.rows, modes: modeReads() - before.modes };
             };
             const first = await turn();
@@ -148,7 +149,7 @@ describe('native accounting Account Project resolution', () => {
             const storage = await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') });
             const begin = createNativeUsageProjectResolver({ authority: { ...authority, serverId }, storage,
                 serverHttpBaseUrl, readCredentials: async () => credentials });
-            const publish = () => begin(new AbortController().signal)({ rootPath: '/work/native', label: 'Native repository' });
+            const publish = () => begin(new AbortController().signal).page()({ rootPath: '/work/native', label: 'Native repository' });
             const initial = await publish();
             await install();
             const settled = requests();
@@ -175,7 +176,7 @@ describe('native accounting Account Project resolution', () => {
             accountBoundary([]);
             const other = createNativeUsageProjectResolver({ authority: { ...authority, serverId, accountId: otherAccount },
                 storage, serverHttpBaseUrl, readCredentials: async () => otherCredentials });
-            const otherProject = await other(new AbortController().signal)({ rootPath: '/work/native' });
+            const otherProject = await other(new AbortController().signal).page()({ rootPath: '/work/native' });
             expect(otherProject.projectKey).not.toBe('accepted-project');
             expect(otherProject.workspaceId).toBeUndefined();
         } finally {
@@ -287,14 +288,13 @@ describe('native accounting Account Project resolution', () => {
                 subscribeSource: async () => ({ dispose() {} }),
                 publishNativeBatch: createUsageObservationPublisher({ emitUsageEvent: () => null, token, apiServerUrl: 'https://home.test',
                     postJson: async request => {
-                        attempted.push(request.body);
+                        const batch = request.path === USAGE_NATIVE_EVENT_INGEST_BATCH_PATH
+                            ? UsageNativeEventIngestBatchRequestSchema.parse(request.body) : undefined;
+                        const events = batch?.events ?? [UsageEventIngestRequestSchema.parse(request.body)];
+                        attempted.push(...events);
                         if (!ingestAvailable) throw Object.assign(new Error('Usage transport unavailable'), { response: { status: 503 } });
-                        if (request.path === USAGE_NATIVE_EVENT_INGEST_BATCH_PATH) {
-                            const { events } = UsageNativeEventIngestBatchRequestSchema.parse(request.body);
-                            published.push(...events);
-                            return { ok: true, data: { acknowledgedCount: events.length } };
-                        }
-                        published.push(request.body);
+                        published.push(...events);
+                        if (batch) return { ok: true, data: { acknowledgedCount: events.length } };
                         return { ok: true };
                     },
                 }).publishNativeBatch,
@@ -306,7 +306,7 @@ describe('native accounting Account Project resolution', () => {
             await collector.flushPending();
             expect(attempted).toEqual([]);
             expect(published).toEqual([]);
-            expect((await store.load()).sources[0]).toMatchObject({ cursor: expect.any(String),
+            expect((await store.read()).sources[0]).toMatchObject({ cursor: expect.any(String),
                 pending: [{ inferenceId: 'paid', project: { rootPath: '/work/native' } },
                     { inferenceId: 'other-paid', project: { rootPath: '/work/second' } }] });
             await collector.dispose();
@@ -323,7 +323,7 @@ describe('native accounting Account Project resolution', () => {
             expect(projectKey).toEqual(expect.any(String));
             expect(attempted.length).toBeGreaterThan(0);
             expect(published).toEqual([]);
-            const pending = (await store.load()).sources[0].pending;
+            const pending = (await store.read()).sources[0].pending;
             expect(pending).toEqual([expect.objectContaining({ inferenceId: 'paid', projectKey }),
                 expect.objectContaining({ inferenceId: 'other-paid', projectKey: expect.any(String) })]);
             expect(pending[1]?.projectKey).not.toBe(projectKey);
@@ -344,7 +344,7 @@ describe('native accounting Account Project resolution', () => {
             expect(JSON.stringify(body)).not.toContain('/work/native');
             expect(JSON.stringify(body)).not.toContain(agentDir);
             expect(JSON.stringify(transport.mock.calls.map(([, request]) => request))).not.toContain('/work/native');
-            expect((await store.load()).sources[0].pending).toEqual([]);
+            expect((await store.read()).sources[0].pending).toEqual([]);
             expect(batchLists).toBe(1);
         } finally { await collector?.dispose(); await rm(directory, { recursive: true, force: true }); }
     });

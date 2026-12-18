@@ -13,11 +13,12 @@ describe('nativeUsageCollector crypto derivation cost contract', () => {
     it('derives session, overlap-session, and observation identities once per unique key instead of 10x+ redundant HMAC calls', async () => {
         const directory = await mkdtemp(join(tmpdir(), 'happier-native-crypto-cost-'));
         const realStorage = await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') });
-        let deriveCalls = 0;
+        const derivations = new Map<string, number>();
         const storage: DeviceLocalSecretStorage = {
             ...realStorage,
             deriveOpaqueIdentity(input) {
-                deriveCalls++;
+                const [kind] = JSON.parse(input.value) as [string, ...unknown[]];
+                derivations.set(kind, (derivations.get(kind) ?? 0) + 1);
                 return realStorage.deriveOpaqueIdentity(input);
             },
         };
@@ -91,7 +92,7 @@ describe('nativeUsageCollector crypto derivation cost contract', () => {
 
         try {
             const [source] = await collector.discover();
-            deriveCalls = 0;
+            derivations.clear();
 
             await collector.setConsent(source.sourceId, true);
             await collector.flushPending();
@@ -131,10 +132,13 @@ describe('nativeUsageCollector crypto derivation cost contract', () => {
                 });
             }
 
-            // Old code: ~3,800-4,400 deriveOpaqueIdentity calls for 200 observations across 5 sessions.
-            // Cached per-source session/overlap-session + per-observation externalKey:
-            // 1 root + 5 session + 5 overlap-session + 200 externalKey + 200 overlap-response = ~411 calls.
-            expect(deriveCalls).toBeLessThanOrEqual(totalObs * 2 + sessionCount * 2 + 15);
+            expect(derivations.get('inference')).toBe(totalObs);
+            expect(derivations.get('overlap-response')).toBe(totalObs);
+            expect(derivations.get('overlap-session')).toBe(sessionCount);
+            // Index membership and wire subjects each derive one key per distinct Session on this page.
+            expect(derivations.get('session')).toBeLessThanOrEqual(sessionCount * 2);
+            // Each distinct link is indexed on capture, looked up for this page, and saved before send.
+            expect(derivations.get('capture_link')).toBeLessThanOrEqual(sessionCount * 3);
         } finally {
             await collector.dispose();
             await rm(directory, { recursive: true, force: true });

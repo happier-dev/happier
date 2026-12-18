@@ -11,7 +11,8 @@ import { readOrCreateDeviceLocalSecretStorage } from '@/daemon/deviceLocalSecret
 import { ExecutionBudgetRegistry } from '@/daemon/executionBudget/ExecutionBudgetRegistry';
 import type { RpcHandler, RpcHandlerContext } from '@/api/rpc/types';
 import { registerMachineUsageSourceRpcHandlers } from '@/api/machine/rpcHandlers.usageSources';
-import { createNativeUsageCaptureStore, type NativeUsageCaptureSource } from './nativeUsageCaptureState';
+import { type LegacyNativeUsageCaptureSource } from './nativeUsageCaptureState';
+import { createNativeUsageCaptureStoreFixture as createNativeUsageCaptureStore } from './nativeUsageCaptureStore.testkit';
 import { deriveNativeUsageAccountingIdentity } from './nativeUsageAccountingIdentity';
 import { createNativeUsageCollector } from './nativeUsageCollector';
 import { discoverNativeUsageSourceMetadata } from './nativeUsageSourceDiscovery';
@@ -25,7 +26,7 @@ describe('native source Action delivery', () => {
         const source = { kind: 'claudeConfig', configDir: directory };
         const agent = { pluginId: 'happier.agent.claude', localId: 'claude' };
         const sourceId = deriveNativeUsageAccountingIdentity({ authority, storage, agent, sourceKey: 'fixture' }).sourceRootKey;
-        await store.save({ v: 1, authority, sources: [
+        await store.seed({ v: 1, authority, sources: [
             { sourceId, sourceKey: 'fixture', root: directory, agent, source, supported: true, consented: false, pending: [] },
         ] });
         let release!: () => void;
@@ -85,11 +86,11 @@ describe('native source Action delivery', () => {
         const store = createNativeUsageCaptureStore({ path: join(directory, 'capture.sealed'), authority, storage });
         // Root changes retain previous capture custody. Model the specified scale
         // through the real sealed store and real opaque identity producer.
-        const retained = Array.from({ length: 288 }, (_, index): NativeUsageCaptureSource => {
+        const retained = Array.from({ length: 288 }, (_, index): LegacyNativeUsageCaptureSource => {
             const root = join(directory, 'configured', `root-${index}`);
             const agent = index % 2 === 0 ? { pluginId: 'happier.agent.claude', localId: 'claude' }
                 : { pluginId: 'happier.agent.pi', localId: 'pi' };
-            const source: NativeUsageCaptureSource['source'] = index % 2 === 0 ? { kind: 'claudeConfig', configDir: root }
+            const source: LegacyNativeUsageCaptureSource['source'] = index % 2 === 0 ? { kind: 'claudeConfig', configDir: root }
                 : { kind: 'piAgentDir', agentDir: root };
             const sourceKey = JSON.stringify(source);
             return { agent, sourceKey, source, root,
@@ -98,7 +99,7 @@ describe('native source Action delivery', () => {
                 ...(index % 3 === 1 ? { error: 'source_unavailable' } : {}),
             };
         });
-        await store.save({ v: 1, authority, sources: retained });
+        await store.seed({ v: 1, authority, sources: retained });
         const unused = async (): Promise<never> => { throw new Error('Unconsented metadata read cannot capture or mutate'); };
         const collector = createNativeUsageCollector({ authority, storage, store,
             budgetRegistry: new ExecutionBudgetRegistry(),

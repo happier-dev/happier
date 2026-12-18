@@ -8,6 +8,7 @@ import axios from 'axios';
 import { describe, expect, it, vi } from 'vitest';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { AccountProfileResponseSchema } from '@happier-dev/protocol/account/profile';
+import { USAGE_SOURCE_GET_ACTION_ID } from '@happier-dev/protocol/usage/usageSourcesActionIdsV1';
 import { FeaturesResponseSchema, type UsageEventIngestRequest } from '@happier-dev/protocol';
 import { resolveExternalSessionsSourceKey } from '@happier-dev/protocol/sessions/external/sourceCatalog';
 import { USAGE_NATIVE_EVENT_INGEST_BATCH_PATH, UsageEventIngestRequestSchema, UsageNativeEventIngestBatchRequestSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
@@ -17,10 +18,12 @@ import { readOrCreateDeviceLocalSecretStorage } from '@/daemon/deviceLocalSecret
 import { ExecutionBudgetRegistry } from '@/daemon/executionBudget/ExecutionBudgetRegistry';
 import { createDaemonConnectivityCoordinator } from '@/daemon/connection/createDaemonConnectivityCoordinator';
 import { registerMachineExternalSessionsRpcHandlers } from '@/api/machine/rpcHandlers.externalSessions';
+import type { RpcHandler, RpcHandlerContext, RpcHandlerRegistrar } from '@/api/rpc/types';
 import { createExternalSessionObservationDaemonProjection } from '@/api/session/external/leases/createExternalSessionObservationDaemonProjection';
 import { createNativeUsageDaemonRuntime } from './nativeUsageDaemonRuntime';
-import { createNativeUsageCaptureStore } from './nativeUsageCaptureState';
+import { createNativeUsageCaptureStoreFixture as createNativeUsageCaptureStore } from './nativeUsageCaptureStore.testkit';
 import { deriveNativeUsageAccountingIdentity } from './nativeUsageAccountingIdentity';
+import { NATIVE_USAGE_UPLOAD_WINDOW_ROWS } from '../createUsageObservationPublisher';
 import { createProjectAccountRowsHttpBoundary } from '@/workspaces/projectAccountRows.testkit';
 import { withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
 import { createAccountEncryptionCurrentnessRequestFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
@@ -39,7 +42,47 @@ vi.mock('node:fs', async importOriginal => {
 });
 
 describe('native usage daemon lifetime', () => {
-    it('checkpoints an acknowledged fallback window before sending more from the daemon runtime', async () => {
+    it('retains failed v1 custody and serves a typed Usage error after connectivity resumes', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'happier-native-import-refusal-'));
+        let registration: ReturnType<typeof registerMachineExternalSessionsRpcHandlers> | undefined;
+        try {
+            const authority = { serverId: configuration.activeServerId, accountId: 'account', machineId: 'machine' };
+            const storage = await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') });
+            const custodyKey = storage.deriveOpaqueIdentity({ purpose: 'usage_accounting_identity',
+                value: JSON.stringify(['capture', authority.serverId, authority.accountId, authority.machineId]) });
+            const path = join(directory, 'usage', `${custodyKey}.sealed`);
+            const legacy = storage.sealJson({ purpose: 'usage_accounting_capture',
+                value: { v: 1, authority, sources: [] } });
+            // A directory at the database path makes the real v1 import fail before marker publication.
+            await mkdir(`${path}.sqlite`, { recursive: true, mode: 0o700 });
+            await writeFile(path, legacy, { mode: 0o600 });
+            const handlers = new Map<string, RpcHandler>();
+            const registrar: RpcHandlerRegistrar = { registerHandler(method, handler) { handlers.set(method, handler); } };
+            const token = `header.${Buffer.from(JSON.stringify({ sub: authority.accountId })).toString('base64url')}.signature`;
+            registration = registerMachineExternalSessionsRpcHandlers({
+                rpcHandlerManager: registrar as Parameters<typeof registerMachineExternalSessionsRpcHandlers>[0]['rpcHandlerManager'],
+                nativeUsage: { authority, installationId: 'installation', activeServerDir: directory,
+                    serverHttpBaseUrl: 'https://native-import-refusal.test', token, storage,
+                    readCredentials: async () => ({ token, encryption: null }), budgetRegistry: new ExecutionBudgetRegistry() },
+            });
+            const getSource = handlers.get(USAGE_SOURCE_GET_ACTION_ID);
+            if (!getSource || !registration.connectivityResource) throw new Error('Expected daemon Usage registration');
+            const target = { serverId: authority.serverId, machineId: authority.machineId };
+            const context: RpcHandlerContext = { signal: new AbortController().signal,
+                machineAdmission: { actorAccountId: authority.accountId, custodianAccountId: authority.accountId,
+                    machineId: authority.machineId, installationId: 'installation', role: 'manage', encryptionMode: 'plain' },
+                verifyMachineAdmissionCurrent: async () => true };
+            const unavailable = { ok: false, errorCode: 'usage_source_operation_failed' };
+            await expect(getSource(target, context)).resolves.toMatchObject(unavailable);
+            await registration.connectivityResource.resume();
+            await expect(getSource(target, context)).resolves.toMatchObject(unavailable);
+            expect(await readFile(path, 'utf8')).toBe(legacy);
+        } finally {
+            await registration?.dispose();
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
+    it('checkpoints each page of fallback acknowledgements before sending the next page from the daemon runtime', async () => {
         const directory = await mkdtemp(join(tmpdir(), 'happier-native-fallback-'));
         const authority = { serverId: configuration.activeServerId, accountId: 'account', machineId: 'machine' };
         const storage = await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') });
@@ -49,8 +92,8 @@ describe('native usage daemon lifetime', () => {
         const descriptor = { agent: { pluginId: 'fixture.unavailable', localId: 'agent' },
             source: { kind: 'fixture' }, sourceKey: 'fixture-root', root: directory, supported: false };
         const sourceId = deriveNativeUsageAccountingIdentity({ authority, storage, ...descriptor }).sourceRootKey;
-        const window = 2_048;
-        await store.save({ v: 1, authority, sources: [{ ...descriptor, sourceId, consented: true,
+        const window = NATIVE_USAGE_UPLOAD_WINDOW_ROWS;
+        await store.seed({ v: 1, authority, sources: [{ ...descriptor, sourceId, consented: true,
             pending: Array.from({ length: window + 2 }, (_, index) => ({
                 nativeSessionId: 'native', observedAt: index + 10,
                 observation: { provider: 'agent', source: 'native', scope: 'turn_delta', key: `paid-${index}`, modelId: 'model',
@@ -59,8 +102,7 @@ describe('native usage daemon lifetime', () => {
             })),
         }] });
         const { promise: held, resolve: release } = Promise.withResolvers<void>();
-        const { promise: finalRequest, resolve: lastStarted } = Promise.withResolvers<void>();
-        let singles = 0;
+        const { promise: nextPageRequest, resolve: nextPageStarted } = Promise.withResolvers<void>();
         let refusals = 0;
         const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
             if (new URL(url).pathname === USAGE_NATIVE_EVENT_INGEST_BATCH_PATH) {
@@ -74,8 +116,9 @@ describe('native usage daemon lifetime', () => {
                 throw Object.assign(new Error('Batch ingest unavailable'), { response: { status: 404 } });
             }
             if (new URL(url).pathname !== '/v2/usage-events') throw new Error('Unexpected Usage request');
-            if (++singles === window + 1) {
-                lastStarted();
+            const event = UsageEventIngestRequestSchema.parse(body);
+            if (event.observedAt === window + 10) {
+                nextPageStarted();
                 await held;
             }
             return { status: 200, data: { ok: true } };
@@ -91,12 +134,12 @@ describe('native usage daemon lifetime', () => {
                 readCredentials: async () => ({ token, encryption: null }), budgetRegistry: new ExecutionBudgetRegistry() },
         });
         try {
-            await finalRequest;
-            const [source] = (await store.load()).sources;
-            expect(source.pending.map(row => row.observation.key)).toEqual(['paid-0', `paid-${window + 1}`]);
+            await nextPageRequest;
+            const [source] = (await store.read()).sources;
+            expect(source.pending.map(row => row.observation.key)).toEqual(['paid-0', `paid-${window}`, `paid-${window + 1}`]);
             release();
             await vi.waitFor(async () => {
-                const [settled] = (await store.load()).sources;
+                const [settled] = (await store.read()).sources;
                 expect(settled.pending.map(row => row.observation.key)).toEqual(['paid-0']);
                 expect(settled.error).toBe('invalid-params');
             });
@@ -118,7 +161,7 @@ describe('native usage daemon lifetime', () => {
         const descriptor = { agent: { pluginId: 'fixture.unavailable', localId: 'agent' },
             source: { kind: 'fixture' }, sourceKey: 'fixture-root', root: directory, supported: false };
         const sourceId = deriveNativeUsageAccountingIdentity({ authority, storage, ...descriptor }).sourceRootKey;
-        await store.save({ v: 1, authority, sources: [{ ...descriptor, sourceId, consented: true, pending: [{
+        await store.seed({ v: 1, authority, sources: [{ ...descriptor, sourceId, consented: true, pending: [{
             nativeSessionId: 'native', observedAt: 10,
             observation: { provider: 'fixture', source: 'native', scope: 'turn_delta', key: 'paid', modelId: 'model',
                 tokens: { input: 2, output: 3, cacheRead: 0, cacheWrite: 0, reasoning: 0, total: 5 },
@@ -163,7 +206,7 @@ describe('native usage daemon lifetime', () => {
             expect(post).toHaveBeenCalledOnce();
             release();
             await reconnect;
-            await vi.waitFor(async () => expect((await store.load()).sources[0].pending).toHaveLength(0));
+            await vi.waitFor(async () => expect((await store.read()).sources[0].pending).toHaveLength(0));
             await vi.waitFor(() => expect(facts).toEqual(['partial']));
             expect(rowRequests).toBe(1);
         } finally {
@@ -350,7 +393,7 @@ describe('native usage daemon lifetime', () => {
                 legacy: { usageReportsPath: '/v2/usage-reports', usageQueryPath: '/v1/usage/query' } } } })));
         const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
             if (new URL(url).pathname !== USAGE_NATIVE_EVENT_INGEST_BATCH_PATH) throw new Error('Unexpected Usage request');
-            const checkpoint = (await store.load()).sources.find(source => source.sourceId === sourceId);
+            const checkpoint = (await store.read()).sources.find(source => source.sourceId === sourceId);
             if (!checkpoint?.cursor) throw new Error('Accounting page was not persisted before publication');
             if (checkpoint.cursor !== lastPublishedCursor) {
                 lastPublishedCursor = checkpoint.cursor;
@@ -600,7 +643,7 @@ describe('native usage daemon lifetime', () => {
         const descriptor = { agent: { pluginId: 'fixture.unavailable', localId: 'agent' },
             source: { kind: 'fixture' }, sourceKey: 'fixture-root', root: directory, supported: false };
         const sourceId = deriveNativeUsageAccountingIdentity({ authority, storage, ...descriptor }).sourceRootKey;
-        await store.save({ v: 1, authority, sources: [{ ...descriptor, sourceId, consented: true, pending: [{
+        await store.seed({ v: 1, authority, sources: [{ ...descriptor, sourceId, consented: true, pending: [{
             nativeSessionId: 'native', observedAt: 10, project: { rootPath: '/private/native' },
             observation: { provider: 'fixture', source: 'native', scope: 'turn_delta', key: 'paid', modelId: 'model',
                 tokens: { input: 2, output: 3, cacheRead: 0, cacheWrite: 0, reasoning: 0, total: 5 },
@@ -1000,7 +1043,7 @@ describe('native usage daemon lifetime', () => {
                 source: { kind: 'fixture' }, sourceKey: 'fixture-root', root: directory, supported: true };
             const sourceId = deriveNativeUsageAccountingIdentity({ authority, storage, ...descriptor }).sourceRootKey;
             const store = createNativeUsageCaptureStore({ path: join(directory, 'usage', `${custodyKey}.sealed`), authority, storage });
-            await store.save({ v: 1, authority, sources: [{ ...descriptor, sourceId, consented: true, pending: [] }] });
+            await store.seed({ v: 1, authority, sources: [{ ...descriptor, sourceId, consented: true, pending: [] }] });
             const token = `header.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.signature`;
             const settledSources: Promise<unknown>[] = [];
             resetActiveAccountSettingsSnapshotForTests();

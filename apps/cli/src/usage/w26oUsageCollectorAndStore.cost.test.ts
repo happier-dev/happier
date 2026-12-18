@@ -46,10 +46,10 @@ describe('W26-O CLI usage & quota producer cost contracts', () => {
                 serverHttpBaseUrl: 'https://home.test',
                 readCredentials: async () => ({ token, encryption: null }),
             });
-            const resolve = begin(new AbortController().signal);
+            const resolve = begin(new AbortController().signal).page();
 
             // Simulate 20 observations referencing the same native project across
-            // repeated calls and label variants (e.g. ready + linked passes in one publication run).
+            // repeated calls and label variants in one publication page.
             const results = await Promise.all([
                 ...Array.from({ length: 10 }, () => resolve({ rootPath: '/work/w26o-repo', label: 'w26o-repo' })),
                 ...Array.from({ length: 10 }, () => resolve({ rootPath: '/work/w26o-repo' })),

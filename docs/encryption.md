@@ -1801,12 +1801,26 @@ that execution root without uploading a path in accounting. Restricted Session
 runners receive no Account lookup authority, and unavailable Project admission
 leaves the accounting unattributed. Existing rows are not rewritten.
 
-The Machine collector seals normalized unacknowledged accounting together with
-source cursors and consent using the incumbent device-local secret storage and
-protected atomic writes, including for a keyless plain Account. This device
-cipher is not an Account key and is never uploaded. Only acknowledged numeric
-events retire from pending custody. An older server that cannot admit a native
-subject is unsupported; a legacy Session report is not an acknowledgement.
+The Machine collector uses device-local secret storage to seal pending
+accounting, source cursors, consent, and native Session links, including for a
+keyless plain Account. The key stays on the Machine. One protected SQLite
+transaction records each cursor advance with its pending rows. Source,
+inference, and link indexes use scoped opaque identities. On first open, the
+collector imports the older sealed snapshot in pages within one transaction.
+After committing the rows, it reopens SQLite and verifies the sealed custody
+authority before replacing the snapshot with a sealed version marker. An
+interruption before replacement leaves the snapshot authoritative. If marker
+publication removes the file after the SQLite commit, a matching sealed database
+recovers its marker on the next open. An unreadable database stops recovery.
+Once the marker is published, the collector requires a 0.3 development build that
+supports the new store.
+
+On later opens the collector reads source metadata and pending counts. SQLite holds
+the pending events and their Session-link claims. Publication reads one page and
+its links at a time, saves admitted Project and Session-link attribution before
+sending, and retires acknowledged events and their unreferenced links.
+A legacy Session report does not acknowledge a native subject, and the Home
+must support native subject admission.
 See [actions.md](actions.md#native-usage-sources-development) for source controls.
 
 The development Plans value projection sums only API-equivalent costs repriced
