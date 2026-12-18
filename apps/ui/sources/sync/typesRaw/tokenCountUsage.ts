@@ -47,9 +47,21 @@ function buildUsageDataFromTokenRecord(record: Record<string, unknown>): UsageDa
     const output = readTokenCountNumber(record, ['output', 'output_tokens', 'completion_tokens']);
     const cacheRead = readTokenCountNumber(record, ['cache_read', 'cache_read_input_tokens', 'cached_read']);
     const cacheCreation = readTokenCountNumber(record, ['cache_creation', 'cache_creation_input_tokens', 'cache_write', 'cached_write']);
+    const total = readTokenCountNumber(record, ['total', 'totalTokens', 'total_tokens']);
 
     const hasAnyValue = input !== null || output !== null || cacheRead !== null || cacheCreation !== null;
-    if (!hasAnyValue) return null;
+    if (!hasAnyValue) {
+        // Total-only telemetry (e.g. ACP usage reports carrying just a session total):
+        // preserve it as context usage instead of dropping the record, without
+        // attributing the total to an unreported input/output field.
+        return total !== null
+            ? {
+                input_tokens: 0,
+                output_tokens: 0,
+                context_used_tokens: total,
+            }
+            : null;
+    }
 
     return {
         input_tokens: input ?? 0,
