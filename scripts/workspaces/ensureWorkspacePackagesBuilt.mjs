@@ -1983,7 +1983,9 @@ async function ensureWorkspacePackageBuilt(packageDir, {
   // A verified shared result does not need compiler capacity. The under-lock
   // lookup can reject a moved/corrupt entry, in which case admit a real build.
   if (sharedOutput && existsSync(join(sharedOutput, BUILD_INPUT_RECORD))) {
-    const result = await withWorkspaceBuildResources({ ...resources, admittedResourceWait: inheritedAdmission, typecheckDeclarationPhase },
+    // Cache hits use the admitted publication wait even inside an exact test
+    // slot. Admission unwinds partial locks before observing the publisher.
+    const result = await withWorkspaceBuildResources({ ...resources, admittedResourceWait: true, typecheckDeclarationPhase },
       (leaseEnv, custody) => publish(leaseEnv, custody, true));
     if (result) return result;
   }

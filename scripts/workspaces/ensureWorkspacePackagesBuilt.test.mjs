@@ -4388,6 +4388,43 @@ test('source declaration consumers in separate checkouts share successful packag
   const secondStored = statSync(join(leased, 'stable.d.ts'));
   assert.equal(secondStored.ino, firstStored.ino, 'unchanged output shares storage across input hashes');
   assert.notEqual(statSync(join(second.pkg, 'dist/stable.d.ts')).ino, firstStored.ino, 'checkout owns a private output copy');
+
+  await t.test('an exact worker waits for a live shared package output publisher', async t => {
+    const checkout = makeCheckout('exact-worker');
+    const server = join(checkout.root, 'apps/server');
+    writeFileSync(join(server, 'package.json'), JSON.stringify({
+      name: '@fixture/server', dependencies: { '@fixture/shared': 'workspace:*' },
+    }));
+    const output = join(checkout.pkg, 'dist/index.d.ts');
+    const manifest = JSON.parse(readFileSync(join(checkout.pkg, 'package.json'), 'utf8'));
+    const packageLock = resolveWorkspacePackageBuildLockPath(checkout.pkg, manifest);
+    const publisherLock = `${retained}.lock`;
+    const waiting = Promise.withResolvers();
+    const originalError = console.error;
+    t.mock.method(console, 'error', (message, ...args) => {
+      if (String(message).includes(publisherLock)) waiting.resolve();
+      else originalError(message, ...args);
+    });
+
+    let preparation;
+    await withWorkspaceBundleLock(async () => {
+      preparation = ensureWorkspacePackagesBuiltForComponent(server, {
+        env: { ...env, HAPPIER_WORKSPACE_DIST_BUILD_LOCK_WAIT_ALLOWED: '0' },
+        workspaceBuildBoundary, quiet: true, buildMode: 'source-dev', signal: t.signal,
+      });
+      await Promise.race([
+        waiting.promise,
+        preparation.then(() => assert.fail('component setup finished while the publisher held the lock')),
+      ]);
+      assert.equal(existsSync(packageLock), false, 'the waiting worker releases its checkout lock');
+      assert.equal(existsSync(output), false, 'output stays unpublished until the holder releases its lock');
+    }, { lockPath: publisherLock });
+
+    await preparation;
+    assert.equal(readFileSync(output, 'utf8'), 'export const test: number = 1;\n');
+    assert.equal(builds.length, 2, 'the worker reuses the publisher output without compiling');
+  });
+
   const inactive = new Date(Date.now() - 49 * 60 * 60 * 1000);
   const active = new Date(Date.now() - 47 * 60 * 60 * 1000);
   // Expiry covers descendant writes, not just the entry directory timestamp.
