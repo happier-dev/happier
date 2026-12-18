@@ -374,7 +374,8 @@ export async function publishSourceBundleCandidate({ bundleRoot, candidateKey, o
   const candidatePath = sourceBundleCandidatePath({ bundleRoot, candidateKey });
   if (producerCompletedAt) {
     const previous = await readOptionalJson(candidatePath);
-    if (previous?.outputName !== basename(outputDir) && /^(?:bundle|runtime|web)-[^\\/\0]+$/.test(previous?.outputName ?? '')) {
+    if ((!previous?.producerCompletedAt || previous.outputName !== basename(outputDir))
+      && /^(?:bundle|runtime|web)-[^\\/\0]+$/.test(previous?.outputName ?? '')) {
       // A legacy current locator also proves a successful producer. Preserve
       // it before the newest pointer advances to an unverified capture.
       const preservedPath = sourceBundleCandidatePath({ bundleRoot, candidateKey: `capture-${previous.outputName}` });
@@ -389,9 +390,24 @@ export async function publishSourceBundleCandidate({ bundleRoot, candidateKey, o
     outputName: basename(outputDir), inputIdentity: record.inputIdentity, reuseFingerprint: record.reuseFingerprint,
     ...(producerCompletedAt ? { producerCompletedAt, producerCandidateKey } : {}), ...(alias ? { alias } : {}),
   };
+  if (producerCompletedAt) {
+    const historyPath = sourceBundleCandidatePath({ bundleRoot, candidateKey: `capture-${candidate.outputName}` });
+    const historical = await readOptionalJson(historyPath);
+    // One retained graph can serve multiple completed pairs. Keep the prior
+    // membership so last-green selection can still recover either pair.
+    if (historical && historical.producerCompletedAt !== producerCompletedAt) {
+      const completedMs = Date.parse(historical.producerCompletedAt);
+      const previousPath = sourceBundleCandidatePath({ bundleRoot,
+        candidateKey: `capture-${candidate.outputName}-${Number.isFinite(completedMs) ? completedMs : 'legacy'}` });
+      await writeJsonAtomic(previousPath, historical);
+      if (!Number.isFinite(completedMs)) {
+        const { atime, mtime } = await lstat(historyPath);
+        await utimes(previousPath, atime, mtime);
+      }
+    }
+    await writeJsonAtomic(historyPath, candidate);
+  }
   await writeJsonAtomic(candidatePath, candidate);
-  if (producerCompletedAt) await writeJsonAtomic(sourceBundleCandidatePath({ bundleRoot,
-    candidateKey: `capture-${candidate.outputName}` }), candidate);
 }
 
 async function readReusableSourceBundle({ outputDir, record, repoDir, component, serverComponent, dbProvider, sharedSourceInputs, env, newestCompleted = false, sourceCapturedAfter }) {
@@ -1125,8 +1141,8 @@ export async function readSourceRuntimeInputConflict({ stackBaseDir, replacement
   } : null;
 }
 
-async function assertSelectedSourceRuntimeInputCoherence({ stackBaseDir }) {
-  const conflict = await readSourceRuntimeInputConflict({ stackBaseDir });
+async function assertSourceRuntimeInputCoherence({ stackBaseDir, replacements }) {
+  const conflict = await readSourceRuntimeInputConflict({ stackBaseDir, replacements });
   if (!conflict) return;
   throw Object.assign(
     new Error(`[source-bundle] selected source server and daemon use conflicting protocol input ${conflict.conflictingInput}; restart with --restart to prepare one coherent Stack runtime`),
@@ -1210,7 +1226,7 @@ export function sourceRuntimeProducerUnavailable(cause, context) {
 }
 
 async function readCompletedProducerComponents({ repoDir, stackBaseDir, components, env, signal,
-  sourceCapturedAfter, pending, reuseSelected, requireCurrentSource = false, captureFingerprints,
+  sourceCapturedAfter, pending, reuseSelected, requireCurrentSource = false, captureFingerprints, onSibling,
   requireLastGreen = false, revision, sharedSourceInputs, pinCheckout = false, select = true, allowSuperseded }) {
   const bundleRoot = join(dirname(stackBaseDir), 'source-bundles');
   // A revision selects the exact revision build, or (by default) the latest
@@ -1238,37 +1254,53 @@ async function readCompletedProducerComponents({ repoDir, stackBaseDir, componen
     return [matched, ...(distinct(mixed, matched) && distinct(mixed, current) ? [mixed] : []),
       ...(distinct(current, matched) ? [current] : [])];
   });
+  let sibling;
   for (const candidates of candidateSets) {
-    if (candidates.some(candidate => !candidate?.reuseFingerprint)) continue;
+    if (!onSibling && candidates.some(candidate => !candidate?.reuseFingerprint)) continue;
     const prepared = {};
     const records = {};
     for (const [index, descriptor] of components.entries()) {
       const candidate = candidates[index];
+      if (index && !onSibling && !prepared[components[index - 1].component]) break;
+      if (!candidate?.reuseFingerprint) continue;
+      if (sibling?.component === descriptor.component && sibling.outputName === candidate.outputName) {
+        prepared[descriptor.component] = sibling.built;
+        records[descriptor.component] = sibling.record;
+        continue;
+      }
       const record = await withSourceBundlePublicationCustody({ bundleRoot, signal, operation: 'producer-record' },
         () => readPublishedSourceRuntimeRecord({ bundleRoot, candidate }));
-      if (!record) break;
+      if (!record) continue;
       const outputDir = join(bundleRoot, candidate.outputName);
       // A legacy linked product cannot satisfy a pinned capture, even when
       // its authored revision is equal. The producer must materialize it once.
       if (descriptor.component === 'daemon' && (revision || pinCheckout || env.HAPPIER_STACK_RUNTIME_MODE === 'source-snapshot')
-        && record.runtimeDependencyClosure?.captured !== true) break;
+        && record.runtimeDependencyClosure?.captured !== true) continue;
       // Without immutable revision inputs, require the original revision or
       // the alias already proved by a previous comparison.
       const capture = sourceRuntimeCandidateCapture(record, candidate);
       if (revision && !captureFingerprints && (exactRevision ? !sameSourceRevision(capture, revision)
-        : !capture?.revision || capture.overlayDigest)) break;
+        : !capture?.revision || capture.overlayDigest)) continue;
       const reusable = await readReusableSourceBundle({ outputDir, record, repoDir, env, serverComponent: 'happier-server-light',
         // Every component, single or paired (Systemic ruling 2026-11-13 12:43Z).
         ...descriptor, sharedSourceInputs, sourceCapturedAfter,
         newestCompleted: revision && !captureFingerprints ? true : !requireCurrentSource });
-      if (!reusable) break;
+      if (!reusable) continue;
       await probePreparedSourceRuntimeBundle({ built: reusable.built, component: descriptor.component, repoDir, env, signal });
       prepared[descriptor.component] = revision && captureFingerprints
         ? { ...reusable.built, sourceCapture: { ...capture, revision: revision.revision, overlayDigest: revision.overlayDigest ?? null } }
         : { ...reusable.built, sourceCapture: capture };
       records[descriptor.component] = record;
     }
-    if (Object.keys(prepared).length !== components.length) continue;
+    if (Object.keys(prepared).length !== components.length) {
+      // Keep one verified sibling only for the immutable revision build.
+      const [component] = Object.keys(prepared);
+      if (onSibling && component && !sibling) sibling = {
+        component, built: prepared[component], record: records[component],
+        outputName: basename(resolve(prepared[component].runtimeDir, '../..')),
+      };
+      continue;
+    }
     if (prepared.server && prepared.daemon && await readSourceRuntimeInputConflict({ stackBaseDir, replacements: prepared })) continue;
     // A completed immutable product needs no producer/fingerprint lease.
     // Publication custody validates completion and pins the chosen product;
@@ -1286,13 +1318,15 @@ async function readCompletedProducerComponents({ repoDir, stackBaseDir, componen
         if (!revision?.overlayDigest && !records[descriptor.component].sourceCapture?.overlayDigest) await publishSourceBundleCandidate({ bundleRoot, outputDir, record: records[descriptor.component],
           candidateKey: sourceRuntimeCandidateKey({ repoDir, ...descriptor }),
           producerCompletedAt: candidates[index].producerCompletedAt,
-          producerCandidateKey: candidates[index].producerCandidateKey });
+          producerCandidateKey: candidates[index].producerCandidateKey,
+          alias: candidates[index].alias });
       }
       if (select) for (const [component, built] of Object.entries(prepared)) prepared[component] = await selectCompletedSourceRuntimeBundle({
         stackBaseDir, component, built, signal, reuseSelected, pendingRequestId: pending?.requestId, allowSuperseded });
     });
     return prepared;
   }
+  if (sibling) onSibling(sibling);
   return null;
 }
 
@@ -1455,13 +1489,16 @@ async function prepareSourceRuntimeProducerInProcess({ repoDir, stackBaseDir, co
       lockPath: locks[index], timeoutMs: Infinity, staleAfterMs: Infinity, env, signal, errorLabel: 'source-bundle build lock' }) : await build();
     return await lock(0);
   };
-  const buildComponents = async (fingerprints, sharedSourceInputs) => {
-    const prepared = {};
+  const buildComponents = async (fingerprints, sharedSourceInputs, adopted = {}) => {
+    const prepared = { ...adopted };
     const emissions = [];
     try {
-      for (const [index, descriptor] of components.entries()) emissions.push(await emitSharedSourceRuntimeBundle({
-        repoDir, stackBaseDir, ...descriptor, fingerprint: fingerprints[index], sharedSourceInputs, pinCheckout, env, signal,
-      }));
+      for (const [index, descriptor] of components.entries()) {
+        if (adopted[descriptor.component]) continue;
+        emissions.push(await emitSharedSourceRuntimeBundle({
+          repoDir, stackBaseDir, ...descriptor, fingerprint: fingerprints[index], sharedSourceInputs, pinCheckout, env, signal,
+        }));
+      }
       // Older callers may retry in this process. Current callers launch a new
       // admitted worker for a trailing compiler pass if publication detects drift.
       if (typeof trailingPass === 'boolean') await releaseSourceBuildAdmission(env);
@@ -1469,25 +1506,30 @@ async function prepareSourceRuntimeProducerInProcess({ repoDir, stackBaseDir, co
     } finally {
       for (const emission of emissions) emission.dispose();
     }
-    if (sourceCapturedAfter != null && Object.values(prepared).some(built => !(Date.parse(built.sourceCapture?.capturedAt) >= sourceCapturedAfter))) {
+    // Adoption already checked the boundary against the revision's consumed bytes.
+    if (sourceCapturedAfter != null && emissions.some(({ component }) => !(Date.parse(prepared[component].sourceCapture?.capturedAt) >= sourceCapturedAfter))) {
       throw sourceRuntimeCaptureUnavailable({
         message: 'Producer capture predates the requested sourceCapturedAfter boundary',
         nextAction: 'Request a fresh capture with a valid --source-after=<ISO timestamp> boundary',
       });
     }
+    if (Object.keys(adopted).length) await assertSourceRuntimeInputCoherence({ stackBaseDir, replacements: prepared });
     await withSourceBundlePublicationCustody({ bundleRoot, signal, operation: 'producer-completion' }, async () => {
       const producerCompletedAt = new Date().toISOString();
       for (const descriptor of components) {
         const built = prepared[descriptor.component];
         const outputDir = resolve(built.runtimeDir, '../..');
         const record = await readOptionalJson(join(outputDir, 'source-bundle.json'));
+        const alias = adopted[descriptor.component]?.sourceCapture && {
+          revision: revision.revision, overlayDigest: revision.overlayDigest, inputIdentity: record.inputIdentity,
+        };
         if (revision) await publishSourceBundleCandidate({ bundleRoot, outputDir, record,
-          candidateKey: sourceRuntimeRevisionCandidateKey({ repoDir, ...descriptor, revisionKey: revision.key }) });
+          candidateKey: sourceRuntimeRevisionCandidateKey({ repoDir, ...descriptor, revisionKey: revision.key }), alias });
         // An overlay build serves only its declaring Stack and identical overlays.
-        if (revision?.overlayDigest) continue;
+        if (revision?.overlayDigest || record.sourceCapture?.overlayDigest) continue;
         const producerCandidateKey = sourceRuntimeCandidateKey({ repoDir, ...descriptor });
         await publishSourceBundleCandidate({ bundleRoot, outputDir, record,
-          candidateKey: producerCandidateKey, producerCompletedAt, producerCandidateKey });
+          candidateKey: producerCandidateKey, producerCompletedAt, producerCandidateKey, alias });
       }
       if (select) for (const [component, built] of Object.entries(prepared)) prepared[component] = await selectCompletedSourceRuntimeBundle({
         stackBaseDir: consumerStackBaseDir, component, built, signal, reuseSelected, pendingRequestId, allowSuperseded });
@@ -1512,12 +1554,20 @@ async function prepareSourceRuntimeProducerInProcess({ repoDir, stackBaseDir, co
         outputDir: await allocate('shared-inputs-'), revision: { descriptorPath } });
       const fingerprints = await Promise.all(components.map(component => sourceBundleFingerprint({ repoDir, ...component, sharedSourceInputs, env })));
       // Digest adoption (94ce557e60c) against the revision's bytes, never the checkout's.
-      const readCompletedCapture = () => readCompletedProducerComponents({ ...lookup, requireCurrentSource: true,
-        captureFingerprints: fingerprints, sharedSourceInputs });
-      const historical = await readCompletedCapture();
+      const readCompletedCapture = onSibling => readCompletedProducerComponents({ ...lookup, requireCurrentSource: true,
+        captureFingerprints: fingerprints, sharedSourceInputs, onSibling: components.length === 2 ? onSibling : undefined });
+      const locks = [...fingerprints];
+      const historical = await readCompletedCapture(({ record }) => locks.push(record.reuseFingerprint));
       if (historical) return historical;
-      return await withBuildLocks(fingerprints, async () =>
-        await readCompletedCapture() ?? await buildComponents(fingerprints, sharedSourceInputs));
+      // The current graph can match consumed bytes despite a different full
+      // fingerprint. Protect its actual directory from retirement during emit.
+      return await withBuildLocks(locks, async () => {
+        const adopted = {};
+        const completed = await readCompletedCapture(({ component, record, built }) => {
+          if (locks.includes(record.reuseFingerprint)) adopted[component] = built;
+        });
+        return completed ?? await buildComponents(fingerprints, sharedSourceInputs, adopted);
+      });
     });
   };
   if (pinCheckout || trailingPass === true) return await prepare();
@@ -1591,7 +1641,7 @@ async function buildSourceRuntimeBundlePass(options) {
     }, async () => {
       const selected = await readSelected();
       if (options.requireCoherentSelection === true) {
-        await assertSelectedSourceRuntimeInputCoherence({ stackBaseDir });
+        await assertSourceRuntimeInputCoherence({ stackBaseDir });
       }
       return selected;
     });

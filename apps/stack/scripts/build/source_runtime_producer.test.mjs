@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import test from 'node:test';
 import { mkdir, readFile, writeFile, symlink, chmod, readdir, lstat, utimes, rename } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createTempFixture } from '../testkit/core/temp_fixture.mjs';
@@ -385,8 +385,7 @@ test('an explicit-cutoff remote server start prepares without a last-green captu
   assert.ok(Date.parse(capture.capturedAt) >= Date.parse(sourceCapturedAfter));
 });
 
-test('real source reload adopts a coherent producer pair and waits for activation before selection', { skip: process.platform !== 'linux' }, async t => {
-  const { native, repoDir, entry, compilers, env, stacks } = await createProducerFixture(t);
+async function installProducerServer(repoDir) {
   const serverDir = join(repoDir, 'apps/server');
   for (const path of ['sources', 'scripts', 'node_modules']) await mkdir(join(serverDir, path), { recursive: true });
   await writeFile(join(serverDir, 'package.json'), JSON.stringify({ name: '@happier-dev/server', type: 'module' }));
@@ -399,6 +398,53 @@ test('real source reload adopts a coherent producer pair and waits for activatio
   `);
   await writeFile(join(serverDir, 'scripts/migrate.sqlite.deploy.ts'), 'export async function runSqliteMigrationDeploy() {}');
   await symlink(dirname(createRequire(import.meta.url).resolve('esbuild/package.json')), join(serverDir, 'node_modules/esbuild'), 'dir');
+}
+
+for (const [changed, retained] of [['server', 'daemon'], ['daemon', 'server']]) {
+  test(`a paired revision emits only the changed ${changed} and keeps the captured checkout ${retained}`, { skip: process.platform !== 'linux' }, async t => {
+    const { native, repoDir, entry, compilers, env, stacks } = await createProducerFixture(t);
+    await installProducerServer(repoDir);
+    const { prepareSourceRuntimeProducer } = await import(pathToFileURL(native.runtimePath));
+    const options = { repoDir, components: [
+      { component: 'server', serverComponent: 'happier-server-light', dbProvider: 'sqlite' }, { component: 'daemon' },
+    ], env: { ...env, HAPPIER_STACK_RUNTIME_MODE: 'source-snapshot' }, signal: t.signal };
+    const checkout = await prepareSourceRuntimeProducer({ ...options, stackBaseDir: join(dirname(stacks[0]), 'repo-producer') });
+
+    const gitIn = (...args) => execFileSync('git', ['-C', repoDir, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args]);
+    gitIn('init', '--quiet');
+    await writeFile(join(repoDir, '.gitignore'), 'node_modules/\n');
+    await writeFile(changed === 'daemon' ? entry : join(repoDir, 'apps/server/sources/main.light.ts'), 'console.log(42);', { flag: 'a' });
+    gitIn('add', '-A');
+    gitIn('commit', '--quiet', '-m', `${changed} change`);
+    const rev = gitIn('rev-parse', 'HEAD').toString().trim();
+    const exact = { ...options, stackBaseDir: stacks[0], sourceRevision: { rev }, sourceCapturedAfter: Date.now() };
+    const pair = await prepareSourceRuntimeProducer(exact);
+    assert.notEqual(pair[changed].entrypoint, checkout[changed].entrypoint);
+    assert.equal(pair[retained].entrypoint, checkout[retained].entrypoint, `unchanged ${retained} should retain its published graph`);
+    assert.equal(pair.daemon.sourceCapture.revision, rev);
+    assert.equal(pair.server.sourceCapture.revision, rev);
+    const replay = await prepareSourceRuntimeProducer({ ...exact, stackBaseDir: stacks[1] });
+    assert.equal(replay[retained].entrypoint, checkout[retained].entrypoint);
+    assert.equal(replay[retained].sourceCapture.revision, rev);
+    const latest = await prepareSourceRuntimeProducer({ ...options, stackBaseDir: stacks[1] });
+    assert.equal(latest[retained].entrypoint, checkout[retained].entrypoint);
+    assert.equal(latest[retained].sourceCapture.revision, rev);
+
+    assert.equal((await readFile(compilers, 'utf8')).trim().split('\n').length, changed === 'daemon' ? 2 : 1);
+    const { readGreenSourceRuntimeCandidateGroups } = await import('./source_runtime_last_green.mjs');
+    const groups = await readGreenSourceRuntimeCandidateGroups({ bundleRoot: join(dirname(stacks[0]), 'source-bundles') });
+    const outputNames = bundle => Object.values(bundle).map(built => basename(resolve(built.runtimeDir, '../..'))).sort();
+    const completed = groups.filter(group => group.candidates.size === 2)
+      .map(group => [...group.candidates.values()].map(candidate => candidate.outputName).sort());
+    assert.deepEqual(completed, [outputNames(pair), outputNames(checkout)],
+      'the previous completed pair remains available for rollback');
+
+  });
+}
+
+test('real source reload adopts a coherent producer pair and waits for activation before selection', { skip: process.platform !== 'linux' }, async t => {
+  const { native, repoDir, entry, compilers, env, stacks } = await createProducerFixture(t);
+  await installProducerServer(repoDir);
   const { prepareSourceRuntimeProducer } = await import(pathToFileURL(native.runtimePath));
   await prepareSourceRuntimeProducer({ repoDir, stackBaseDir: stacks[1], components: [
     { component: 'server', serverComponent: 'happier-server-light', dbProvider: 'sqlite' }, { component: 'daemon' },
