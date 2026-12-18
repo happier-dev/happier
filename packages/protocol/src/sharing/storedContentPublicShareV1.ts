@@ -140,16 +140,23 @@ export async function openPublicShareReviewEmailsV1(input: Readonly<{
   return addresses;
 }
 
-const publicReviewContent = lazyZodSchema(() => z.discriminatedUnion('t', [
-  z.strictObject({ t: z.literal('plain'), v: z.lazy(() => DiscussionTextMessageContentV1Schema).check(z.refine(
-    content => !!content.publicReview && !content.externalSource && content.parts.every(part => part.t === 'text'),
-  )) }),
-  z.strictObject({ t: z.literal('encrypted'), c: z.base64() }),
-]));
+function createPublicReviewContentSchema(author: 'guest' | 'owner') {
+  return lazyZodSchema(() => z.discriminatedUnion('t', [
+    z.strictObject({ t: z.literal('plain'), v: z.lazy(() => DiscussionTextMessageContentV1Schema).check(z.refine(
+      content => !!content.publicReview && !content.externalSource && content.parts.every(
+        part => part.t === 'text' || (author === 'owner' && part.t === 'expression'),
+      ),
+    )) }),
+    z.strictObject({ t: z.literal('encrypted'), c: z.base64() }),
+  ]));
+}
+
+const guestReviewContent = createPublicReviewContentSchema('guest');
+const ownerReviewContent = createPublicReviewContentSchema('owner');
 
 export const PublicShareReviewCommentInputV1Schema = lazyZodSchema(() => z.strictObject({
   localId: DiscussionLocalIdSchema,
-  content: publicReviewContent,
+  content: guestReviewContent,
   replyTo: z.optional(DiscussionMessageIdSchema),
   email: z.optional(PublicShareReviewEmailV1Schema),
 }).check(z.refine(value => !value.replyTo || value.content.t === 'encrypted' || !value.content.v.publicReview?.pin)));
@@ -162,13 +169,13 @@ export const PublicShareReviewOwnerModerationV1Schema = lazyZodSchema(() => z.ex
 }));
 export const PublicShareReviewOwnerReplyV1Schema = lazyZodSchema(() => z.extend(PublicShareReviewOwnerCommentTargetV1Schema, {
   comment: z.strictObject({
-    localId: DiscussionLocalIdSchema, content: publicReviewContent, replyTo: DiscussionMessageIdSchema,
+    localId: DiscussionLocalIdSchema, content: ownerReviewContent, replyTo: DiscussionMessageIdSchema,
   }).check(z.refine(value => value.content.t === 'encrypted' || !value.content.v.publicReview?.pin)),
 }));
 export const PublicShareReviewMutationResultV1Schema = lazyZodSchema(() => z.strictObject({ success: z.literal(true) }));
 
 export const PublicShareReviewCommentEditV1Schema = lazyZodSchema(() => z.strictObject({
-  content: publicReviewContent,
+  content: guestReviewContent,
 }));
 
 export const PublicShareReviewKeyMaterialV1Schema = lazyZodSchema(() => z.strictObject({
