@@ -119,12 +119,17 @@ test('retained preflight checks the current consumer catalog and never deploys i
     env: { ...f.env, HAPPIER_STACK_SHARED_DB_SOURCE_ENV_FILE: sourceEnvPath },
     server: { lastGreen: true, serverComponent: 'happier-server-light', dbProvider: 'sqlite',
       serverDir: join(f.serverDir, 'older'), migration: { mode: 'disabled' } } };
-  await assert.rejects(preflightSourceRuntimeMigrations(request), error =>
-    error.code === 'ESHAREDDBMIGRATIONSMISSING' && JSON.stringify(error.missingMigrations) === JSON.stringify([pending]));
+  const prepared = { ...request, server: { ...request.server, lastGreen: false, serverDir: f.serverDir,
+    migration: { mode: 'external', command: 'must-not-run' } } };
+  for (const candidate of [request, prepared]) {
+    await assert.rejects(preflightSourceRuntimeMigrations(candidate), error =>
+      error.code === 'ESHAREDDBMIGRATIONSMISSING' && JSON.stringify(error.missingMigrations) === JSON.stringify([pending]));
+  }
   const db = new DatabaseSync(f.databasePath);
   db.prepare('INSERT INTO _prisma_migrations VALUES (?, ?, ?, ?)').run(pending, '', 'done', null);
   db.close();
   await preflightSourceRuntimeMigrations(request);
+  await preflightSourceRuntimeMigrations(prepared);
 });
 
 test('an admitted shared consumer never runs a deploy even when the launch spec requests one', async t => {

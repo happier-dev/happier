@@ -78,6 +78,6 @@ test('the reload worker preflights a retained database only when the host retain
   const server = { serverComponent: 'happier-server-light', dbProvider: 'postgres' };
   assert.equal(shouldPreflightRetainedDatabase({ server, env: {}, retainedHostStack: true }), true);
   assert.equal(shouldPreflightRetainedDatabase({ server, env: {}, retainedHostStack: false }), false);
-  assert.equal(shouldPreflightRetainedDatabase({ server, env: { HAPPIER_STACK_SHARED_DB_SOURCE_STACK: 'repo-dev' }, retainedHostStack: true }), false);
+  assert.equal(shouldPreflightRetainedDatabase({ server, env: { HAPPIER_STACK_SHARED_DB_SOURCE_STACK: 'repo-dev' }, retainedHostStack: true }), true);
   assert.equal(shouldPreflightRetainedDatabase({ server: null, env: {}, retainedHostStack: true }), false);
 });

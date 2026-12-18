@@ -49,9 +49,9 @@ export async function withHostStackDatabaseConnection({ stackBaseDir, env }) {
 }
 
 /** A first placed start retains no Stack yet; its server start preflights after
- * target initialization writes the host env. Shared-DB consumers never deploy. */
-export function shouldPreflightRetainedDatabase({ server, env, retainedHostStack = true }) {
-  return Boolean(server) && retainedHostStack && !String(env.HAPPIER_STACK_SHARED_DB_SOURCE_STACK ?? '').trim();
+ * target initialization writes the host env. Shared consumers check the ledger without deploying. */
+export function shouldPreflightRetainedDatabase({ server, retainedHostStack = true }) {
+  return Boolean(server) && retainedHostStack;
 }
 
 /** Normalize once at the reload boundary, before dispatch to execution hosts. */
@@ -349,8 +349,9 @@ export async function prepareSourceRuntimeReload({ stackName, stackBaseDir, repo
         admitted = await check();
       }
       finishPhase('replacement-checks');
-      if (shouldPreflightRetainedDatabase({ server: components.server, env: serverEnv, retainedHostStack })) {
-        await preflightSourceRuntimeMigrations({ server: components.server, env: serverEnv, stackBaseDir, signal: pending.signal });
+      if (shouldPreflightRetainedDatabase({ server: components.server, retainedHostStack })) {
+        await preflightSourceRuntimeMigrations({ server: components.server, env: serverEnv, stackBaseDir,
+          currentServerDir: join(repoDir, 'apps/server'), signal: pending.signal });
         finishPhase('retained-db-preflight');
       }
       const sourceCaptures = { ...remote?.sourceCaptures, ...Object.fromEntries(Object.entries(components)
