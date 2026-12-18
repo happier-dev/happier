@@ -3,7 +3,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
-import type { ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { StoragePathCapacityV1 } from '@happier-dev/protocol/storage/storageV1';
 import type { BackupVaultTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import type { DeploymentBackupConfigurationV1, DeploymentBackupTestResultV1 } from '@happier-dev/deployments/contracts/v1';
@@ -11,7 +10,6 @@ import { addDeploymentBackupRepositoryKeyV1, testDeploymentBackupDestinationV1 }
 import { configuration } from '@/configuration';
 import type { readDeploymentEnvironmentForHost } from '@/deployments/readEnvironmentForHost';
 import { withNativeBackupRepositoryForHost, type NativeBackupRepositoryForHostInput } from '@/daemon/local/services/launch/nativeResticCommand';
-import { BackupDestinationChildApprovalRequiredError } from './backupDestination';
 import { createOwnServerNativeRuntime } from './nativeRuntime';
 import { resolveOwnServerDeploymentIdentityForHost } from './paths';
 
@@ -28,12 +26,10 @@ export type DeploymentBackupConfigurationNativeHost = Readonly<{
         ReturnType<NativeBackupRepositoryForHostInput['prepareDestination']>;
 }>;
 
-export type DeploymentBackupConfigurationNativeResultForHost =
-    | Readonly<{
-        test: DeploymentBackupTestResultV1;
-        capacity?: StoragePathCapacityV1;
-    }>
-    | ActionApprovalRequestCreatedResult;
+export type DeploymentBackupConfigurationNativeResultForHost = Readonly<{
+    test: DeploymentBackupTestResultV1;
+    capacity?: StoragePathCapacityV1;
+}>;
 
 /** Controller setup consumes the same pinned native/P42 owners before a runtime
  * Target is selected; a configuration test never fabricates a deployment. */
@@ -63,8 +59,5 @@ export async function executeDeploymentBackupConfigurationNativeForHost(input: D
             : await testDeploymentBackupDestinationV1({ environmentId: input.environment.environment.id,
                 operationId, ...native, initializeIfMissing: input.intent === 'initializeAndSave' }),
             ...(native.capacity ? { capacity: native.capacity } : {}) }));
-    } catch (error) {
-        if (error instanceof BackupDestinationChildApprovalRequiredError) return error.approval;
-        throw error;
     } finally { active = false; await rm(directory, { recursive: true, force: true }); }
 }

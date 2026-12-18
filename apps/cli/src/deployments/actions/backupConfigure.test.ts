@@ -5,7 +5,6 @@ import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/te
 import { DeploymentEnvironmentTemplateProvenanceV1Schema } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentBackupConfigurationV1 } from '@happier-dev/deployments/contracts/v1';
 import { resolveDeploymentCreationDefaultsV1 } from '@happier-dev/deployments';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { DeploymentBackupConfigureResultV1Schema } from '@happier-dev/protocol/deployments/deploymentBackupConfigureV1';
 import { DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
@@ -359,40 +358,23 @@ describe('backup configure coordinator', () => {
             details: { destinationSetup: { ...destinationSetup, senderIdentity }, setupOperation } });
     });
 
-    it.each(['test', 'save', 'rekeyAndSave'] as const)('carries deferred child approval from executeNative through %s without saving', async intent => {
+    it.each(['test', 'save'] as const)('completes %s with typed approval_required optional capacity when remote Storage asks', async intent => {
         const f = fixture();
-        if (intent === 'rekeyAndSave') f.environment.content.backup = configuration;
-        const pendingApproval = {
-            kind: 'approval_request_created' as const,
-            artifactId: 'approval-capacity-1',
-            actionId: 'machines.storage.path.capacity.get' as const,
-        };
-        let released = false;
-        let bindingsSaved = 0;
         const configure = createDeploymentBackupConfigureActionForHost({
             ...f.host,
-            async acquirePluginRuntimeRegistryLease() {
-                const lease = await f.host.acquirePluginRuntimeRegistryLease();
-                return { ...lease, async release() { released = true; await lease.release(); } };
-            },
             async executeNative() {
-                return pendingApproval;
-            },
-            async saveBackupBindings() {
-                bindingsSaved++;
-                return { ok: true as const, revision: f.environment.environment.revision + 1 };
+                return {
+                    test: { kind: 'reachable', repositoryId: 'a'.repeat(64) },
+                    capacity: { status: 'unknown', path: '/backups', reason: 'approval_required' },
+                };
             },
         });
-        const result = intent === 'rekeyAndSave'
-            ? await configure({
-                serverId: 'home', environmentId: f.environment.environment.id,
-                expectedRevision: f.environment.environment.revision, intent: 'rekeyAndSave',
-                replacement: { ref: formatSharedSavedSecretRefV1('next-password'), resourceRevision: 2 },
-            }, {})
-            : await configure({ ...f.input, intent }, {});
-        expect(ActionApprovalRequestCreatedResultSchema.parse(result)).toEqual(pendingApproval);
-        expect(f.counts.saves).toBe(0);
-        expect(bindingsSaved).toBe(0);
-        expect(released).toBe(true);
+        const result = await configure({ ...f.input, intent }, {});
+        const parsed = DeploymentBackupConfigureResultV1Schema.parse(result);
+        expect(parsed).toMatchObject({
+            kind: intent === 'save' ? 'configured' : 'tested',
+            review: { capacity: { status: 'unknown', path: '/backups', reason: 'approval_required' } },
+        });
+        expect(f.counts.saves).toBe(intent === 'save' ? 1 : 0);
     });
 });

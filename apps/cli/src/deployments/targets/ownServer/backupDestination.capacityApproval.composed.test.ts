@@ -4,11 +4,11 @@ import { delimiter, dirname, join } from 'node:path';
 import nacl from 'tweetnacl';
 import { afterEach, expect, it, vi } from 'vitest';
 import { accountSettingsParse, type ActionExecutorContext } from '@happier-dev/protocol';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ExternalActionExecutionAuthorizationV1Schema, projectDeploymentNativeAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { AccountSettingsV2GetResponseSchema, AccountSettingsV2UpdateResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
+import { DeploymentActionOutputSchemasV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentBackupConfigurationV1Schema } from '@happier-dev/deployments/contracts/v1';
 import { resolveDeploymentCreationDefaultsV1, RESTIC_RUNTIME_V1 } from '@happier-dev/deployments';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
@@ -22,8 +22,8 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import * as externalActionAuthorization from '@/api/externalActionExecutionAuthorization';
 import { projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
 import { createCurrentMachineExecutionOriginContextResolver } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
-import { createDaemonApprovalExecutionAuthorizationPreparer } from '@/daemon/externalActions/approvalExecutionAuthorization';
 import { configuration as cliConfiguration } from '@/configuration';
+import { createDaemonApprovalExecutionAuthorizationPreparer } from '@/daemon/externalActions/approvalExecutionAuthorization';
 import * as installationStore from '@/daemon/identity/store';
 import { nativeRestic0191 } from '@/daemon/local/services/launch/nativeResticRegistry.testkit';
 import { resolveRequesterSavedSecretActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
@@ -48,362 +48,410 @@ import { createOwnServerDockerBoundary } from './ownServerDeployment.testkit';
 
 afterEach(() => vi.restoreAllMocks());
 
-it('carries a remote Storage capacity Ask approval through Configure for an agent requester distinct from the installed Account', async () => withConfiguredDaemonTestHome({
-    prefix: 'happier-backup-capacity-approval-',
-}, async () => {
-    const serverId = `srv_${randomUUID().replaceAll('-', '')}`;
-    let agentSessionOrigin: { accountId: string; sessionId: string; machineId: string } | undefined;
-    const home = await createDeploymentSocketHome({
-        encryptionMode: 'plain',
-        serverId,
-        configureApp(app) {
-            sessionRoutes(app);
-            app.resolveCurrentSessionMachine = async request => request.accountId === agentSessionOrigin?.accountId
-                && request.sessionId === agentSessionOrigin?.sessionId ? agentSessionOrigin.machineId : null;
-        },
-    });
-    let daemon: Awaited<ReturnType<typeof createS0DeploymentDaemonIngress>> | undefined;
-    const runtime = await createAuthoredAdmittedPluginRuntimeFixture({
-        plugins: [{
-            manifest: plugin.manifest,
-            files: { [requireDaemonEntrypoint(plugin.manifest)]: 'export function activate() {}', 'package.json': '{"type":"module"}' },
-            instantiateCommittedModule: () => ({ activate: plugin.activate }),
-        }],
-        async resolveContributes(happyHomeDir) {
-            return createResolvedContributionRegistry(projectLoadedPluginContributes({
-                loadResult: await loadInstalledPlugins({ happyHomeDir }), provenance: 'external',
-            }));
-        },
-    });
-    const nativeEnvironment = createEnvKeyScope(['PATH']);
-    const daemonWorkLifetime = new AbortController();
-    try {
-        await adoptServerProfileHomeConnectionDescriptor({
-            observation: 'exact',
-            createIfMissing: true,
-            expectedProfileId: cliConfiguration.activeServerId,
-            descriptor: {
-                v: 1,
-                homeServerIdentityId: serverId,
-                canonicalServerUrl: home.baseUrl,
-                revision: 1,
-                endpoints: [{ kind: 'https', url: home.baseUrl }],
+async function runAgentSessionConfigureScenario(options: Readonly<{
+    grantRuntimeMachineAccess: boolean;
+    requireStorageCapacityAsk: boolean;
+    intent: 'test' | 'save';
+}>) {
+    return await withConfiguredDaemonTestHome({
+        prefix: 'happier-backup-capacity-optional-',
+    }, async () => {
+        const serverId = `srv_${randomUUID().replaceAll('-', '')}`;
+        let agentSessionOrigin: { accountId: string; sessionId: string; machineId: string } | undefined;
+        const home = await createDeploymentSocketHome({
+            encryptionMode: 'plain',
+            serverId,
+            configureApp(app) {
+                sessionRoutes(app);
+                app.resolveCurrentSessionMachine = async request => request.accountId === agentSessionOrigin?.accountId
+                    && request.sessionId === agentSessionOrigin?.sessionId ? agentSessionOrigin.machineId : null;
             },
         });
-        const controllerSeed = new Uint8Array(32).fill(71);
-        const controllerKeys = nacl.sign.keyPair.fromSeed(controllerSeed);
-        const controllerInstallation = {
-            version: 1 as const,
-            installationId: 'controller-installation',
-            publicKey: Buffer.from(controllerKeys.publicKey).toString('base64url'),
-            privateKey: Buffer.from(controllerKeys.secretKey).toString('base64url'),
-            createdAt: 1,
-        };
-        vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
-        vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockImplementation(
-            () => installationBoundary.getStore() ?? readS0Installation(home));
-
-        // Real runtime Machine daemon owned by the installed Account (`home.accountId`),
-        // wired with the production requester Account settings snapshot provider.
-        const resolveCurrentMachineExecutionOriginContext = createCurrentMachineExecutionOriginContextResolver({
-            serverUrl: home.baseUrl,
-            resolveCurrentMachineId: () => home.machineId,
-            resolveCurrentServerIdentityId: () => home.serverId,
+        let daemon: Awaited<ReturnType<typeof createS0DeploymentDaemonIngress>> | undefined;
+        const runtime = await createAuthoredAdmittedPluginRuntimeFixture({
+            plugins: [{
+                manifest: plugin.manifest,
+                files: { [requireDaemonEntrypoint(plugin.manifest)]: 'export function activate() {}', 'package.json': '{"type":"module"}' },
+                instantiateCommittedModule: () => ({ activate: plugin.activate }),
+            }],
+            async resolveContributes(happyHomeDir) {
+                return createResolvedContributionRegistry(projectLoadedPluginContributes({
+                    loadResult: await loadInstalledPlugins({ happyHomeDir }), provenance: 'external',
+                }));
+            },
         });
-        daemon = await createS0DeploymentDaemonIngress({
-            home,
-            createExternalActionExecutor: ({ credentials: scopedCredentials, requester, ingress }) =>
-                createCliActionExecutorFromCredentials({
-                    credentials: scopedCredentials,
-                    readCredentials: async () => scopedCredentials,
-                    machineId: home.machineId,
-                    serverId: home.serverId,
-                    serverIdentityId: home.serverId,
-                    serverApiUrl: home.baseUrl,
-                    externalActionMachineInstallationId: home.installationId,
-                    externalActionMachineRequestPrivateKey: home.keys.secretKey,
-                    prepareApprovalExecutionAuthorization: createDaemonApprovalExecutionAuthorizationPreparer({
+        const nativeEnvironment = createEnvKeyScope(['PATH']);
+        const daemonWorkLifetime = new AbortController();
+        try {
+            await adoptServerProfileHomeConnectionDescriptor({
+                observation: 'exact',
+                createIfMissing: true,
+                expectedProfileId: cliConfiguration.activeServerId,
+                descriptor: {
+                    v: 1,
+                    homeServerIdentityId: serverId,
+                    canonicalServerUrl: home.baseUrl,
+                    revision: 1,
+                    endpoints: [{ kind: 'https', url: home.baseUrl }],
+                },
+            });
+            const controllerSeed = new Uint8Array(32).fill(71);
+            const controllerKeys = nacl.sign.keyPair.fromSeed(controllerSeed);
+            const controllerInstallation = {
+                version: 1 as const,
+                installationId: 'controller-installation',
+                publicKey: Buffer.from(controllerKeys.publicKey).toString('base64url'),
+                privateKey: Buffer.from(controllerKeys.secretKey).toString('base64url'),
+                createdAt: 1,
+            };
+            vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
+            vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockImplementation(
+                () => installationBoundary.getStore() ?? readS0Installation(home));
+
+            const resolveCurrentMachineExecutionOriginContext = createCurrentMachineExecutionOriginContextResolver({
+                serverUrl: home.baseUrl,
+                resolveCurrentMachineId: () => home.machineId,
+                resolveCurrentServerIdentityId: () => home.serverId,
+            });
+            daemon = await createS0DeploymentDaemonIngress({
+                home,
+                createExternalActionExecutor: ({ credentials: scopedCredentials, requester, ingress }) =>
+                    createCliActionExecutorFromCredentials({
+                        credentials: scopedCredentials,
+                        readCredentials: async () => scopedCredentials,
                         machineId: home.machineId,
                         serverId: home.serverId,
-                        serverBaseUrl: home.baseUrl,
-                        resolveCurrentMachineExecutionOriginContext,
-                        requesterAccountContext: requester,
-                        prepareRequesterAccountContext: ingress.prepareRequesterAccountContext,
-                        daemonWorkSignal: daemonWorkLifetime.signal,
+                        serverIdentityId: home.serverId,
+                        serverApiUrl: home.baseUrl,
+                        externalActionMachineInstallationId: home.installationId,
+                        externalActionMachineRequestPrivateKey: home.keys.secretKey,
+                        prepareApprovalExecutionAuthorization: createDaemonApprovalExecutionAuthorizationPreparer({
+                            machineId: home.machineId,
+                            serverId: home.serverId,
+                            serverBaseUrl: home.baseUrl,
+                            resolveCurrentMachineExecutionOriginContext,
+                            requesterAccountContext: requester,
+                            prepareRequesterAccountContext: ingress.prepareRequesterAccountContext,
+                            daemonWorkSignal: daemonWorkLifetime.signal,
+                        }),
+                        ...(requester ? {
+                            actionsSettingsProvider: createSnapshotActionSettingsProvider(
+                                () => {
+                                    const snapshot = requester.savedSecretOperationContext.readSnapshot();
+                                    if (!snapshot) throw new Error('requester_account_context_retired');
+                                    return snapshot;
+                                },
+                                requester.savedSecretOperationContext,
+                            ),
+                        } : {}),
                     }),
-                    ...(requester ? {
-                        actionsSettingsProvider: createSnapshotActionSettingsProvider(
-                            () => {
-                                const snapshot = requester.savedSecretOperationContext.readSnapshot();
-                                if (!snapshot) throw new Error('requester_account_context_retired');
-                                return snapshot;
-                            },
-                            requester.savedSecretOperationContext,
-                        ),
-                    } : {}),
+            });
+
+            // Distinct requester Account with a named agent Session (different from installed Account `home.accountId`).
+            const requesterAccount = await db.account.create({ data: { encryptionMode: 'plain' } });
+            expect(requesterAccount.id).not.toBe(home.accountId);
+            const requesterToken = await auth.createToken(requesterAccount.id, undefined, {
+                kind: 'terminal', authority: 'account_automation',
+                signIn: { none: 'readiness' },
+                authenticationEvidence: [{ kind: 'home_method', methodId: 'key_challenge' }],
+            });
+            if (options.grantRuntimeMachineAccess) {
+                await db.machineGrant.create({
+                    data: {
+                        machineId: home.machineId,
+                        principalKind: 'account',
+                        accountId: requesterAccount.id,
+                        accessLevel: 'admin',
+                        createdByAccountId: home.accountId,
+                    },
+                });
+            }
+            const agentSession = await db.session.create({
+                data: { accountId: requesterAccount.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain' },
+            });
+            agentSessionOrigin = { accountId: requesterAccount.id, sessionId: agentSession.id, machineId: home.machineId };
+            await db.accessKey.create({
+                data: { accountId: requesterAccount.id, machineId: home.machineId, sessionId: agentSession.id, data: 'source' },
+            });
+            const requesterSettingsHeaders = {
+                Authorization: `Bearer ${requesterToken}`,
+                'Content-Type': 'application/json',
+                ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
+            };
+            const currentSettings = AccountSettingsV2GetResponseSchema.parse(await (await fetch(
+                `${home.baseUrl}/v2/account/settings`, { headers: requesterSettingsHeaders })).json());
+            const preferences = options.requireStorageCapacityAsk
+                ? {
+                    actionsSettingsV1: {
+                        v: 1 as const,
+                        actions: {
+                            'machines.storage.path.capacity.get': { approvalRequiredSurfaces: ['agent' as const] },
+                        },
+                    },
+                }
+                : { actionsSettingsV1: { v: 1 as const, actions: {} } };
+            const settingsWrite = await fetch(`${home.baseUrl}/v2/account/settings`, {
+                method: 'POST',
+                headers: requesterSettingsHeaders,
+                body: JSON.stringify({
+                    expectedVersion: currentSettings.version,
+                    content: { t: 'plain', v: preferences },
                 }),
-        });
+            });
+            expect(AccountSettingsV2UpdateResponseSchema.parse(await settingsWrite.json())).toMatchObject({ success: true });
 
-        // Distinct requester Account granted admin access to the runtime Machine, with Ask configured on Storage capacity.
-        const requesterAccount = await db.account.create({ data: { encryptionMode: 'plain' } });
-        expect(requesterAccount.id).not.toBe(home.accountId);
-        const requesterToken = await auth.createToken(requesterAccount.id, undefined, {
-            kind: 'terminal', authority: 'account_automation',
-            signIn: { none: 'readiness' },
-            authenticationEvidence: [{ kind: 'home_method', methodId: 'key_challenge' }],
-        });
-        await db.machineGrant.create({
-            data: {
-                machineId: home.machineId,
-                principalKind: 'account',
-                accountId: requesterAccount.id,
-                accessLevel: 'admin',
-                createdByAccountId: home.accountId,
-            },
-        });
-        const agentSession = await db.session.create({
-            data: { accountId: requesterAccount.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain' },
-        });
-        agentSessionOrigin = { accountId: requesterAccount.id, sessionId: agentSession.id, machineId: home.machineId };
-        await db.accessKey.create({
-            data: { accountId: requesterAccount.id, machineId: home.machineId, sessionId: agentSession.id, data: 'source' },
-        });
-        const requesterSettingsHeaders = {
-            Authorization: `Bearer ${requesterToken}`,
-            'Content-Type': 'application/json',
-            ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
-        };
-        const currentSettings = AccountSettingsV2GetResponseSchema.parse(await (await fetch(
-            `${home.baseUrl}/v2/account/settings`, { headers: requesterSettingsHeaders })).json());
-        const preferences = {
-            actionsSettingsV1: {
-                v: 1 as const,
-                actions: {
-                    'machines.storage.path.capacity.get': { approvalRequiredSurfaces: ['cli' as const] },
+            const requesterCredentials: StoredCredentials = { token: requesterToken, encryption: null };
+            const daemonCredentials: StoredCredentials = { token: home.token, encryption: null };
+
+            const password = randomUUID();
+            const secretResourceId = randomUUID();
+            const secretContent = { v: 1 as const, name: 'Backup password', kind: 'token' as const, value: password };
+            const requesterExecutor = createCliActionExecutorFromCredentials({
+                credentials: requesterCredentials,
+                readCredentials: async () => requesterCredentials,
+                externalActionClient: true,
+                actionsSettingsProvider: createActionSettingsProvider({ accountSettings: accountSettingsParse(preferences) }),
+                serverId, serverIdentityId: serverId, serverApiUrl: home.baseUrl,
+            });
+            const savedSecret = await runWithServerHttpBaseUrl(home.baseUrl, () => requesterExecutor.execute('secrets.shared.create', {
+                resourceId: secretResourceId,
+                displayName: secretContent.name,
+                kind: secretContent.kind,
+                encryptionMode: 'plain',
+                storedContent: sealSavedSecretResourceStoredContentV1({ resourceId: secretResourceId, mode: 'plain', content: secretContent }),
+                keyEnvelopes: [],
+            }, { surface: 'cli', serverId, serverIdentityId: serverId, actionRequestId: randomUUID(), bypassApprovals: true }));
+            expect(savedSecret.ok, savedSecret.ok ? '' : savedSecret.errorCode).toBe(true);
+
+            const docker = await createOwnServerDockerBoundary(join(home.baseDir, 'tools'));
+            const tools = dirname(docker.executablePath);
+            await docker.registerRecordedImage('restic', RESTIC_RUNTIME_V1.image, nativeRestic0191);
+            const detail = createDeploymentEnvironmentDetailV1();
+            await installRestoreBoundary(tools, 'repositoryOnly', {
+                toolDirectory: tools,
+                environmentId: detail.environment.id,
+                repositoryPasswordDigest: createHash('sha256').update(password).digest('hex'),
+            });
+            nativeEnvironment.patch({ PATH: `${tools}${delimiter}${process.env.PATH ?? ''}` });
+
+            const repositoryPath = join(home.baseDir, 'remote-backup-repo');
+            await mkdir(join(repositoryPath, detail.environment.id), { recursive: true });
+            const configuration = DeploymentBackupConfigurationV1Schema.parse({
+                configRevision: 1,
+                destinationRef: { pluginId: plugin.manifest.id, localId: 'local' },
+                occurrenceId: 'candidate',
+                config: { path: repositoryPath },
+                credentialBindings: [{ purpose: 'backupDestination', configKey: 'destination', role: 'repositoryPassword' }],
+                ownership: { environmentId: detail.environment.id, prefix: '' },
+                retention: { kind: 'keepEverything' },
+                sources: [{ kind: 'dump', sourceId: 'database', service: 'postgres', consistency: 'logical' }],
+            });
+            const bindings = configuration.credentialBindings.map(binding => ({
+                ...binding,
+                source: { kind: 'secret' as const, ref: formatSharedSavedSecretRefV1(secretResourceId), resourceRevision: 1 },
+            }));
+            const runtimeLink = {
+                ...detail.targetLinks[0]!.targetLink,
+                members: [{ machineId: home.machineId, installationId: home.installationId, state: 'active' as const }],
+            };
+            const environment = {
+                ...detail,
+                environment: {
+                    ...detail.environment,
+                    controllerMachineId: 'controller',
+                    runtimeTargetLinkId: runtimeLink.id,
                 },
-            },
-        };
-        const settingsWrite = await fetch(`${home.baseUrl}/v2/account/settings`, {
-            method: 'POST',
-            headers: requesterSettingsHeaders,
-            body: JSON.stringify({
-                expectedVersion: currentSettings.version,
-                content: { t: 'plain', v: preferences },
-            }),
-        });
-        expect(AccountSettingsV2UpdateResponseSchema.parse(await settingsWrite.json())).toMatchObject({ success: true });
+                content: { ...detail.content, bindings },
+                targetLinks: [runtimeLink],
+            };
+            delete environment.content.backup;
 
-        const requesterCredentials: StoredCredentials = { token: requesterToken, encryption: null };
-        const daemonCredentials: StoredCredentials = { token: home.token, encryption: null };
-
-        // Create a real Saved Secret on Home owned by the requester Account (used if Configure erroneously continues past Ask).
-        const password = randomUUID();
-        const secretResourceId = randomUUID();
-        const secretContent = { v: 1 as const, name: 'Backup password', kind: 'token' as const, value: password };
-        const requesterExecutor = createCliActionExecutorFromCredentials({
-            credentials: requesterCredentials,
-            readCredentials: async () => requesterCredentials,
-            externalActionClient: true,
-            actionsSettingsProvider: createActionSettingsProvider({ accountSettings: accountSettingsParse(preferences) }),
-            serverId, serverIdentityId: serverId, serverApiUrl: home.baseUrl,
-        });
-        const savedSecret = await runWithServerHttpBaseUrl(home.baseUrl, () => requesterExecutor.execute('secrets.shared.create', {
-            resourceId: secretResourceId,
-            displayName: secretContent.name,
-            kind: secretContent.kind,
-            encryptionMode: 'plain',
-            storedContent: sealSavedSecretResourceStoredContentV1({ resourceId: secretResourceId, mode: 'plain', content: secretContent }),
-            keyEnvelopes: [],
-        }, { surface: 'cli', serverId, serverIdentityId: serverId, actionRequestId: randomUUID(), bypassApprovals: true }));
-        expect(savedSecret.ok, savedSecret.ok ? '' : savedSecret.errorCode).toBe(true);
-
-        const docker = await createOwnServerDockerBoundary(join(home.baseDir, 'tools'));
-        const tools = dirname(docker.executablePath);
-        await docker.registerRecordedImage('restic', RESTIC_RUNTIME_V1.image, nativeRestic0191);
-        const detail = createDeploymentEnvironmentDetailV1();
-        await installRestoreBoundary(tools, 'repositoryOnly', {
-            toolDirectory: tools,
-            environmentId: detail.environment.id,
-            repositoryPasswordDigest: createHash('sha256').update(password).digest('hex'),
-        });
-        nativeEnvironment.patch({ PATH: `${tools}${delimiter}${process.env.PATH ?? ''}` });
-
-        const repositoryPath = join(home.baseDir, 'remote-backup-repo');
-        await mkdir(join(repositoryPath, detail.environment.id), { recursive: true });
-        const configuration = DeploymentBackupConfigurationV1Schema.parse({
-            configRevision: 1,
-            destinationRef: { pluginId: plugin.manifest.id, localId: 'local' },
-            occurrenceId: 'candidate',
-            config: { path: repositoryPath },
-            credentialBindings: [{ purpose: 'backupDestination', configKey: 'destination', role: 'repositoryPassword' }],
-            ownership: { environmentId: detail.environment.id, prefix: '' },
-            retention: { kind: 'keepEverything' },
-            sources: [{ kind: 'dump', sourceId: 'database', service: 'postgres', consistency: 'logical' }],
-        });
-        const bindings = configuration.credentialBindings.map(binding => ({
-            ...binding,
-            source: { kind: 'secret' as const, ref: formatSharedSavedSecretRefV1(secretResourceId), resourceRevision: 1 },
-        }));
-        const runtimeLink = {
-            ...detail.targetLinks[0]!.targetLink,
-            members: [{ machineId: home.machineId, installationId: home.installationId, state: 'active' as const }],
-        };
-        const environment = {
-            ...detail,
-            environment: {
-                ...detail.environment,
-                controllerMachineId: 'controller',
-                runtimeTargetLinkId: runtimeLink.id,
-            },
-            content: { ...detail.content, bindings },
-            targetLinks: [runtimeLink],
-        };
-        delete environment.content.backup;
-
-        const configureInput = {
-            serverId,
-            environmentId: detail.environment.id,
-            expectedRevision: detail.environment.revision,
-            intent: 'save' as const,
-            configuration,
-        };
-        const admitted = await admitRequesterAccountActionContext({
-            credentials: requesterCredentials,
-            serverId,
-            serverIdentityId: serverId,
-            serverHttpBaseUrl: home.baseUrl,
-            isCurrent: async () => true,
-            invocation: {
-                caller: { kind: 'host' },
-                surface: 'cli',
-                authority: 'account_automation',
-            },
-            authorization: ExternalActionExecutionAuthorizationV1Schema.parse({
-                v: 1,
-                token: 'agent-requester-configure-root',
-                binding: {
-                    accountId: requesterAccount.id,
-                    custodianAccountId: home.accountId,
-                    accountEncryptionMode: 'plain',
-                    serverIdentityId: serverId,
-                    machineId: 'controller',
-                    installationId: controllerInstallation.installationId,
-                    actionId: 'deployments.backups.configure',
-                    environmentId: detail.environment.id,
-                    requestId: 'agent-requester-configure-req',
-                    requestEnvelopeDigest: 'a'.repeat(43),
-                    deploymentNativeAdmission: projectDeploymentNativeAdmissionV1('deployments.backups.configure', configureInput),
-                    target: { kind: 'machine', machineId: 'controller' },
-                    authentication: { kind: 'terminal', tokenEpoch: 1 },
-                },
-            }),
-        });
-        if (!admitted) throw new Error('Expected admitted agent requester custody');
-        try {
-            const authorization = await projectExternalActionRequesterHttpAuthorization({
-                authorization: admitted.authorization,
+            const configureInput = {
+                serverId,
+                environmentId: detail.environment.id,
+                expectedRevision: detail.environment.revision,
+                intent: options.intent,
+                configuration,
+            };
+            const agentCaller = { kind: 'session' as const, sessionId: agentSession.id, starterDepth: 0, turnDepth: 0 };
+            const admitted = await admitRequesterAccountActionContext({
+                credentials: requesterCredentials,
                 serverId,
                 serverIdentityId: serverId,
                 serverHttpBaseUrl: home.baseUrl,
-                target: admitted.authorization.binding.target,
-                installationId: controllerInstallation.installationId,
-                privateKey: controllerKeys.secretKey,
-                rootAdmitted: true,
-            });
-            if (!authorization) throw new Error('Expected admitted agent requester HTTP projection');
-
-            const actionContext: ActionExecutorContext = {
-                surface: 'cli',
-                authority: 'account_automation',
-                actionCaller: { kind: 'host' },
-                runtimeAccountId: requesterAccount.id,
-                serverId,
-                serverIdentityId: serverId,
-                externalActionExecutionAuthorization: authorization,
-                operationAcceptance: {
-                    operationId: `op_${randomUUID()}`,
-                    actionId: 'deployments.backups.configure',
-                    requestId: 'agent-requester-configure-req',
+                isCurrent: async () => true,
+                invocation: {
+                    caller: agentCaller,
+                    surface: 'agent',
+                    authority: 'account_automation',
                 },
-            };
-
-            let saveBackupCalls = 0;
-            let registryReleased = false;
-            const configure = createDeploymentBackupConfigureActionForHost({
-                serverId,
-                async readEnvironment() { return environment; },
-                async acquirePluginRuntimeRegistryLease() {
-                    return {
-                        registry: runtime.registry,
-                        async release() { registryReleased = true; },
-                    };
-                },
-                async executeNative(request, registry) {
-                    const authorCustody = resolveRequesterSavedSecretActionCustody({
-                        authorization: request.context.externalActionExecutionAuthorization,
-                        credentials: daemonCredentials,
-                    });
-                    const prepareDestination = createPrepareDeploymentBackupConfigurationDestinationForHost({
-                        credentials: daemonCredentials,
-                        serverId,
-                        serverHttpBaseUrl: home.baseUrl,
+                authorization: ExternalActionExecutionAuthorizationV1Schema.parse({
+                    v: 1,
+                    token: 'agent-requester-configure-root',
+                    binding: {
+                        accountId: requesterAccount.id,
+                        custodianAccountId: home.accountId,
+                        accountEncryptionMode: 'plain',
+                        serverIdentityId: serverId,
                         machineId: 'controller',
-                        authorCustody,
-                        async acquirePluginRuntimeRegistryLease() { return { registry, async release() {} }; },
-                    });
-                    return await executeDeploymentBackupConfigurationNativeForHost(request, {
-                        serverId,
-                        prepareDestination,
-                    });
-                },
-                async resolveCreationDefaults(_environment, explicit) {
-                    return resolveDeploymentCreationDefaultsV1({
-                        projectOwner: { kind: 'account', accountId: requesterAccount.id },
-                        target: { kind: 'ownServer', machines: [home.machineId] },
-                        explicit,
-                    });
-                },
-                async readActiveBackupAutomationIds() { return []; },
-                async saveBackup() {
-                    saveBackupCalls++;
-                    return { ok: true as const, environmentId: detail.environment.id, revision: detail.environment.revision + 1 };
-                },
+                        installationId: controllerInstallation.installationId,
+                        actionId: 'deployments.backups.configure',
+                        environmentId: detail.environment.id,
+                        requestId: 'agent-requester-configure-req',
+                        requestEnvelopeDigest: 'a'.repeat(43),
+                        deploymentNativeAdmission: projectDeploymentNativeAdmissionV1('deployments.backups.configure', configureInput),
+                        target: { kind: 'machine', machineId: 'controller' },
+                        authentication: { kind: 'terminal', tokenEpoch: 1 },
+                    },
+                }),
             });
+            if (!admitted) throw new Error('Expected admitted agent requester custody');
+            try {
+                const authorization = await projectExternalActionRequesterHttpAuthorization({
+                    authorization: admitted.authorization,
+                    serverId,
+                    serverIdentityId: serverId,
+                    serverHttpBaseUrl: home.baseUrl,
+                    target: admitted.authorization.binding.target,
+                    installationId: controllerInstallation.installationId,
+                    privateKey: controllerKeys.secretKey,
+                    rootAdmitted: true,
+                });
+                if (!authorization) throw new Error('Expected admitted agent requester HTTP projection');
 
-            // Real Home-to-Storage admission runs end-to-end without stubbing dispatchOriginalAccountAction.
-            const dispatchSpy = vi.spyOn(externalActionAuthorization, 'dispatchOriginalAccountAction');
-            const result = await installationBoundary.run(controllerInstallation, () =>
-                runWithServerHttpBaseUrl(home.baseUrl, () => configure(configureInput, actionContext)),
-            );
+                const actionContext: ActionExecutorContext = {
+                    surface: 'agent',
+                    authority: 'account_automation',
+                    actionCaller: agentCaller,
+                    runtimeAccountId: requesterAccount.id,
+                    serverId,
+                    serverIdentityId: serverId,
+                    externalActionExecutionAuthorization: authorization,
+                    operationAcceptance: {
+                        operationId: `op_${randomUUID()}`,
+                        actionId: 'deployments.backups.configure',
+                        requestId: 'agent-requester-configure-req',
+                    },
+                };
 
-            expect(dispatchSpy).toHaveBeenCalledTimes(1);
-            const dispatchedOutcome = await dispatchSpy.mock.results[0]?.value;
-            expect(dispatchedOutcome, JSON.stringify(dispatchedOutcome)).toMatchObject({
-                ok: true,
-                result: { kind: 'approval_request_created', actionId: 'machines.storage.path.capacity.get' },
-            });
+                let saveBackupCalls = 0;
+                const configure = createDeploymentBackupConfigureActionForHost({
+                    serverId,
+                    async readEnvironment() { return environment; },
+                    async acquirePluginRuntimeRegistryLease() {
+                        return { registry: runtime.registry, async release() {} };
+                    },
+                    async executeNative(request, registry) {
+                        const authorCustody = resolveRequesterSavedSecretActionCustody({
+                            authorization: request.context.externalActionExecutionAuthorization,
+                            credentials: daemonCredentials,
+                        });
+                        const prepareDestination = createPrepareDeploymentBackupConfigurationDestinationForHost({
+                            credentials: daemonCredentials,
+                            serverId,
+                            serverHttpBaseUrl: home.baseUrl,
+                            machineId: 'controller',
+                            authorCustody,
+                            async acquirePluginRuntimeRegistryLease() { return { registry, async release() {} }; },
+                        });
+                        return await executeDeploymentBackupConfigurationNativeForHost(request, {
+                            serverId,
+                            prepareDestination,
+                        });
+                    },
+                    async resolveCreationDefaults(_environment, explicit) {
+                        return resolveDeploymentCreationDefaultsV1({
+                            projectOwner: { kind: 'account', accountId: requesterAccount.id },
+                            target: { kind: 'ownServer', machines: [home.machineId] },
+                            explicit,
+                        });
+                    },
+                    async readActiveBackupAutomationIds() { return []; },
+                    async saveBackup() {
+                        saveBackupCalls++;
+                        return { ok: true as const, environmentId: detail.environment.id, revision: detail.environment.revision + 1 };
+                    },
+                });
 
-            const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result);
-            expect(approval.success, JSON.stringify(result)).toBe(true);
-            if (!approval.success) throw new Error(`Expected approval_request_created, got: ${JSON.stringify(result)}`);
-            expect(approval.data.actionId).toBe('machines.storage.path.capacity.get');
-            expect(saveBackupCalls).toBe(0);
-            expect(registryReleased).toBe(true);
-
-            // Verify the approval artifact was persisted on Home under the agent requester's Account, not the installed Account.
-            const artifact = await db.artifact.findUnique({
-                where: { id: approval.data.artifactId },
-                select: { id: true, accountId: true },
-            });
-            expect(artifact).toEqual({ id: approval.data.artifactId, accountId: requesterAccount.id });
+                const artifactsBefore = await db.artifact.count({
+                    where: { accountId: { in: [requesterAccount.id, home.accountId] } },
+                });
+                const dispatchSpy = vi.spyOn(externalActionAuthorization, 'dispatchOriginalAccountAction');
+                const rawResult = await installationBoundary.run(controllerInstallation, () =>
+                    runWithServerHttpBaseUrl(home.baseUrl, () => configure(configureInput, actionContext)),
+                );
+                const artifactsAfter = await db.artifact.count({
+                    where: { accountId: { in: [requesterAccount.id, home.accountId] } },
+                });
+                const dispatchedOutcome = dispatchSpy.mock.results[0]?.value
+                    ? await dispatchSpy.mock.results[0].value
+                    : undefined;
+                return {
+                    rawResult,
+                    repositoryPath,
+                    saveBackupCalls,
+                    dispatchCalls: dispatchSpy.mock.calls.length,
+                    dispatchedOutcome,
+                    createdArtifactCount: artifactsAfter - artifactsBefore,
+                };
+            } finally {
+                admitted.dispose();
+            }
         } finally {
-            admitted.dispose();
+            daemonWorkLifetime.abort();
+            await daemon?.close();
+            await runtime.dispose();
+            nativeEnvironment.restore();
+            await home.close();
         }
-    } finally {
-        daemonWorkLifetime.abort();
-        await daemon?.close();
-        await runtime.dispose();
-        nativeEnvironment.restore();
-        await home.close();
-    }
-}));
+    });
+}
+
+it('settles terminal Configure with approval_required capacity and zero orphan approvals for a named agent Session requester under Ask', async () => {
+    const outcome = await runAgentSessionConfigureScenario({
+        grantRuntimeMachineAccess: true,
+        requireStorageCapacityAsk: true,
+        intent: 'save',
+    });
+
+    // Real App/Preview Configure consumer parses the terminal DeploymentBackupConfigureResultV1 schema.
+    const parsed = DeploymentActionOutputSchemasV1['deployments.backups.configure'].parse(outcome.rawResult);
+    expect(parsed).toMatchObject({
+        kind: 'configured',
+        review: {
+            capacity: {
+                status: 'unknown',
+                path: outcome.repositoryPath,
+                reason: 'approval_required',
+            },
+        },
+    });
+    expect(outcome.saveBackupCalls).toBe(1);
+    expect(outcome.dispatchCalls).toBe(0);
+    expect(outcome.createdArtifactCount).toBe(0);
+});
+
+it('preserves the cross-person Home refusal as typed capacity reason without falling back to the installed Account', async () => {
+    const outcome = await runAgentSessionConfigureScenario({
+        grantRuntimeMachineAccess: false,
+        requireStorageCapacityAsk: false,
+        intent: 'test',
+    });
+
+    expect(outcome.dispatchCalls).toBe(1);
+    expect(outcome.dispatchedOutcome).toMatchObject({ ok: false, errorCode: 'access_denied' });
+    const parsed = DeploymentActionOutputSchemasV1['deployments.backups.configure'].parse(outcome.rawResult);
+    expect(parsed).toMatchObject({
+        kind: 'tested',
+        test: { kind: 'reachable' },
+        review: {
+            capacity: {
+                status: 'unknown',
+                path: outcome.repositoryPath,
+                reason: 'access_denied',
+            },
+        },
+    });
+    expect(outcome.saveBackupCalls).toBe(0);
+    expect(outcome.createdArtifactCount).toBe(0);
+});

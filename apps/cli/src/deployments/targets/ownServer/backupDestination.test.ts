@@ -476,7 +476,8 @@ it.each([false, true] as const)(
         }
         const dispatchSpy = vi.spyOn(externalActionAuthorization, 'dispatchOriginalAccountAction')
             .mockResolvedValueOnce({ ok: true, result: { status: 'known', path: '/srv/backups', freeBytes: 42_000_000, observedAt: 1700000000000 } })
-            .mockResolvedValueOnce({ ok: false, errorCode: 'machine_offline', error: 'Machine offline' });
+            .mockResolvedValueOnce({ ok: false, errorCode: 'machine_offline', error: 'Machine offline' })
+            .mockResolvedValueOnce({ ok: true, result: { kind: 'approval_request_created', artifactId: 'approval-capacity-1', actionId: 'machines.storage.path.capacity.get' } });
         const prepareDestination = createPrepareDeploymentBackupConfigurationDestinationForHost({
             credentials: daemonCredentials, serverId: 'home', serverHttpBaseUrl, machineId: 'controller',
             ...(requester ? { authorCustody: resolveRequesterSavedSecretActionCustody({
@@ -501,6 +502,12 @@ it.each([false, true] as const)(
         try {
             expect(refused.capacity).toEqual({ status: 'unknown', path: '/srv/backups', reason: 'machine_offline' });
         } finally { await refused.release?.(); }
+
+        // A deferred approval reply on the optional capacity read settles as typed approval_required without blocking Configure.
+        const approvalDeferred = await prepareDestination(request);
+        try {
+            expect(approvalDeferred.capacity).toEqual({ status: 'unknown', path: '/srv/backups', reason: 'approval_required' });
+        } finally { await approvalDeferred.release?.(); }
 
         // Cancellation during remote capacity dispatch must propagate rather than be swallowed as unavailable capacity.
         const abortController = new AbortController();

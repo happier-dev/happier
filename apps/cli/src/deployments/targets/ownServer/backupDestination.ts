@@ -4,7 +4,9 @@ import type { DeploymentPreMigrationBackupReviewV1 } from '@happier-dev/protocol
 import { readDeploymentBackupManagedTargetLinkIdV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import { PluginError, BackupDestinationOpenV1ProtocolSchema, type BackupDestinationOpenV1, type BackupDestinationOpenInputV1 } from '@happier-dev/plugin-sdk';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
-import { ActionApprovalRequestCreatedResultSchema, createActionExecuteFailureError, readActionFailureCauseV1, type ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultSchema, createActionExecuteFailureError, readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { resolveActionApprovalRouting } from '@happier-dev/protocol/actions/actionApprovalPolicy';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { settleDeploymentCleanup } from '@/deployments/settleDeploymentCleanup';
 import { readPluginActionFailureAuthorPayload } from '@happier-dev/protocol/plugins/actions/invocation';
 import { environmentSecretBindingIdentityV1, type DeploymentBackupConfigurationV1, type DeploymentEnvironmentContentV1 } from '@happier-dev/deployments/contracts/v1';
@@ -34,15 +36,6 @@ import type { BackupVaultTermsAcceptance } from '@happier-dev/protocol/auth/host
 import { createVaultRepositoryPasswordCustody } from '@/deployments/backups/vaultRepositoryPassword';
 import { configuration as cliConfiguration } from '@/configuration';
 
-
-export class BackupDestinationChildApprovalRequiredError extends Error {
-    readonly approval: ActionApprovalRequestCreatedResult;
-    constructor(approval: ActionApprovalRequestCreatedResult) {
-        super(`Backup destination child action requires approval: ${approval.actionId}`);
-        this.name = 'BackupDestinationChildApprovalRequiredError';
-        this.approval = approval;
-    }
-}
 
 export type OwnServerDatabaseUsernameForHost = Readonly<{ username: string; secretValues: readonly string[] }>;
 
@@ -306,41 +299,65 @@ export function createPrepareDeploymentBackupConfigurationDestinationForHost(hos
                             })
                             : undefined;
                         const targetServerId = authorization?.binding.serverIdentityId ?? host.serverId;
-                        try {
-                            const dispatched = await dispatchOriginalAccountAction({
+                        const capacityInput = {
+                            serverId: targetServerId,
+                            machineId: runtimeMachine.machineId,
+                            path: captured.opened.local.path,
+                        };
+                        const requesterActionsSettings = operation?.readSnapshot()?.settings.actionsSettingsV1
+                            ?? input.context.actionsSettings;
+                        const effectiveCaller = invocation?.caller ?? input.context.actionCaller;
+                        const effectiveSurface = effectiveCaller?.kind === 'session'
+                            ? 'agent' as const
+                            : (invocation?.surface ?? input.context.surface);
+                        const capacityRequiresApproval = requesterActionsSettings !== undefined
+                            && resolveActionApprovalRouting({
                                 actionId: 'machines.storage.path.capacity.get',
-                                input: {
-                                    serverId: targetServerId,
-                                    machineId: runtimeMachine.machineId,
-                                    path: captured.opened.local.path,
+                                spec: getActionSpec('machines.storage.path.capacity.get'),
+                                input: capacityInput,
+                                settings: requesterActionsSettings,
+                                context: {
+                                    ...input.context,
+                                    authority,
+                                    ...(effectiveSurface ? { surface: effectiveSurface } : {}),
+                                    ...(effectiveCaller ? { actionCaller: effectiveCaller } : {}),
                                 },
-                                target: { kind: 'machine', machineId: runtimeMachine.machineId },
-                                requestId: randomUUID(),
-                                credentials: requester?.credentials ?? credentials,
-                                serverHttpBaseUrl: requester?.serverHttpBaseUrl ?? host.serverHttpBaseUrl,
-                                serverIdentityId: targetServerId,
-                                authority,
-                                ...(invocation ? { invocation } : {}),
-                                ...(requester?.isCurrent ? { isCurrent: requester.isCurrent } : {}),
-                                signal,
-                            });
-                            signal.throwIfAborted();
-                            if (dispatched.ok) {
-                                const deferredApproval = ActionApprovalRequestCreatedResultSchema.safeParse(dispatched.result);
-                                if (deferredApproval.success) {
-                                    throw new BackupDestinationChildApprovalRequiredError(deferredApproval.data);
+                            }).required;
+                        if (capacityRequiresApproval) {
+                            capacity = { status: 'unknown', path: captured.opened.local.path, reason: 'approval_required' };
+                        } else {
+                            try {
+                                const dispatched = await dispatchOriginalAccountAction({
+                                    actionId: 'machines.storage.path.capacity.get',
+                                    input: capacityInput,
+                                    target: { kind: 'machine', machineId: runtimeMachine.machineId },
+                                    requestId: randomUUID(),
+                                    credentials: requester?.credentials ?? credentials,
+                                    serverHttpBaseUrl: requester?.serverHttpBaseUrl ?? host.serverHttpBaseUrl,
+                                    serverIdentityId: targetServerId,
+                                    authority,
+                                    ...(invocation ? { invocation } : {}),
+                                    ...(requester?.isCurrent ? { isCurrent: requester.isCurrent } : {}),
+                                    signal,
+                                });
+                                signal.throwIfAborted();
+                                if (dispatched.ok) {
+                                    if (ActionApprovalRequestCreatedResultSchema.safeParse(dispatched.result).success) {
+                                        capacity = { status: 'unknown', path: captured.opened.local.path, reason: 'approval_required' };
+                                    } else {
+                                        const parsed = StoragePathCapacityV1Schema.safeParse(dispatched.result);
+                                        capacity = parsed.success
+                                            ? parsed.data
+                                            : { status: 'unknown', path: captured.opened.local.path, reason: 'runtime_capacity_unavailable' };
+                                    }
+                                } else {
+                                    capacity = { status: 'unknown', path: captured.opened.local.path,
+                                        reason: dispatched.errorCode || 'runtime_capacity_unavailable' };
                                 }
-                                const parsed = StoragePathCapacityV1Schema.safeParse(dispatched.result);
-                                capacity = parsed.success
-                                    ? parsed.data
-                                    : { status: 'unknown', path: captured.opened.local.path, reason: 'runtime_capacity_unavailable' };
-                            } else {
-                                capacity = { status: 'unknown', path: captured.opened.local.path,
-                                    reason: dispatched.errorCode || 'runtime_capacity_unavailable' };
+                            } catch (error) {
+                                if (signal.aborted) throw error;
+                                capacity = { status: 'unknown', path: captured.opened.local.path, reason: 'runtime_capacity_unavailable' };
                             }
-                        } catch (error) {
-                            if (signal.aborted || error instanceof BackupDestinationChildApprovalRequiredError) throw error;
-                            capacity = { status: 'unknown', path: captured.opened.local.path, reason: 'runtime_capacity_unavailable' };
                         }
                     }
                 }
