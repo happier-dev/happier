@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { cp, mkdtemp, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -1586,7 +1588,7 @@ describe('ensureCliDistBuilt', () => {
     await expect(readFile(repairedIndexFilePath, 'utf8')).resolves.toContain('source-zod');
   });
 
-  it('rebuilds when a vendored runtime dependency is missing from bundled shared deps', async () => {
+  it('reuses a resolvable hoisted runtime dependency and rebuilds when it disappears', async () => {
     const repoRoot = await createRepoRoot();
     const protocolPackageJsonPath = join(repoRoot, 'packages', 'protocol', 'package.json');
     const bundledProtocolPackageJsonPath = join(
@@ -1643,7 +1645,7 @@ describe('ensureCliDistBuilt', () => {
     rmSync(bundledProtocolNodeModulesDir, { recursive: true, force: true });
 
     let rebuildCalls = 0;
-    await ensureCliDistBuilt(
+    const ensure = () => ensureCliDistBuilt(
       { testDir: join(repoRoot, '.project'), env: process.env },
       {
         repoRoot,
@@ -1662,6 +1664,10 @@ describe('ensureCliDistBuilt', () => {
       },
     );
 
+    await ensure();
+    expect(rebuildCalls).toBe(0);
+    rmSync(rootZodDir, { recursive: true, force: true });
+    await ensure();
     expect(rebuildCalls).toBe(1);
   });
 
@@ -2772,7 +2778,7 @@ describe('ensureCliDistBuilt', () => {
     ).rejects.toThrow(/health=/u);
   });
 
-  it('honors skipSourceFreshnessCheck when validating outputs after a rebuild', async () => {
+  it('repairs invalid bundles without walking sources when freshness checks are disabled', async ({ onTestFinished }) => {
     const repoRoot = await createRepoRoot();
     const sourcePath = join(repoRoot, 'packages', 'cli-common', 'src', 'index.ts');
     const workspaceCliCommonPackageJsonPath = join(repoRoot, 'packages', 'cli-common', 'package.json');
@@ -2803,6 +2809,12 @@ describe('ensureCliDistBuilt', () => {
       'utf8',
     );
 
+    const reads = vi.spyOn(fs, 'readdirSync');
+    onTestFinished(() => {
+      reads.mockRestore();
+      syncBuiltinESMExports();
+    });
+    syncBuiltinESMExports();
     let buildCalls = 0;
     await expect(
       ensureCliSharedDepsBuilt(
@@ -2827,6 +2839,7 @@ describe('ensureCliDistBuilt', () => {
     ).resolves.toBeUndefined();
 
     expect(buildCalls).toBe(1);
+    expect(reads.mock.calls.filter(([dir]) => dir === dirname(sourcePath))).toHaveLength(0);
   });
 
   it('returns healthy shared deps without waiting for an unrelated held shared-deps lock', async () => {

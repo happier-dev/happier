@@ -765,7 +765,7 @@ function hasValidCliSharedDepsProtocolExports(rootDir: string): boolean {
 
 function hasCliSharedDepsOutputs(
   rootDir: string,
-  opts: { skipSourceFreshnessCheck?: boolean } = {},
+  opts: { skipSourceFreshnessCheck?: boolean; sourceFreshnessBeforeBuild?: CliSharedDepsSourceFreshnessSignature },
 ): boolean {
   const workspaceOutputPaths = resolveCliSharedDepsOutputPaths(rootDir);
   if (!workspaceOutputPaths.every((candidatePath) => existsSync(candidatePath))) {
@@ -774,9 +774,14 @@ function hasCliSharedDepsOutputs(
 
   if (!hasCliBundledSharedDepsOutputs(rootDir)) return false;
   if (!hasValidCliSharedDepsProtocolExports(rootDir)) return false;
-  if (opts.skipSourceFreshnessCheck) return true;
+  if (opts.skipSourceFreshnessCheck || !areCliSharedDepsBuildOutputsStale(rootDir)) return true;
 
-  return !areCliSharedDepsBuildOutputsStale(rootDir);
+  // Incremental compilers can preserve older output mtimes. Only a successful build
+  // with unchanged inputs can override stale timestamps, never failed parity checks.
+  return opts.sourceFreshnessBeforeBuild !== undefined && areCliSharedDepsSourceFreshnessSignaturesEqual(
+    opts.sourceFreshnessBeforeBuild,
+    readCliSharedDepsSourceFreshnessSignature(rootDir),
+  );
 }
 
 type CliSharedDepsHealthReport = Readonly<{
@@ -866,13 +871,11 @@ export async function ensureCliSharedDepsBuilt(
   }
 
   const promise = (async () => {
-    if (hasCliSharedDepsOutputs(rootDir, { skipSourceFreshnessCheck })) {
-      return;
-    }
-
     const runCommand = options.runCommand ?? runLoggedCommand;
     for (let attempt = 1; attempt <= maxBuildAttempts; attempt += 1) {
-      const sourceFreshnessBeforeBuild = readCliSharedDepsSourceFreshnessSignature(rootDir);
+      const sourceFreshnessBeforeBuild = skipSourceFreshnessCheck
+        ? undefined
+        : readCliSharedDepsSourceFreshnessSignature(rootDir);
       await runCommand({
         command: pnpmCommand(),
         args: ['--filter', '@happier-dev/cli', 'run', '--silent', 'build:shared'],
@@ -884,22 +887,7 @@ export async function ensureCliSharedDepsBuilt(
         // Do not cut that operation short with a harness wall-clock deadline.
         timeoutMs: options.buildTimeoutMs ?? null,
       });
-      const sourceFreshnessAfterBuild = readCliSharedDepsSourceFreshnessSignature(rootDir);
-
-      if (hasCliSharedDepsOutputs(rootDir, { skipSourceFreshnessCheck })) {
-        return;
-      }
-
-      if (
-        !skipSourceFreshnessCheck
-        && areCliSharedDepsSourceFreshnessSignaturesEqual(sourceFreshnessBeforeBuild, sourceFreshnessAfterBuild)
-        && hasCliSharedDepsOutputs(rootDir, { skipSourceFreshnessCheck: true })
-      ) {
-        // The canonical full shared-deps build completed against a stable source/config snapshot.
-        // Incremental compilers legitimately preserve mtimes for unchanged sibling entrypoints,
-        // so structural/parity/protocol health is authoritative after that successful build.
-        return;
-      }
+      if (hasCliSharedDepsOutputs(rootDir, { skipSourceFreshnessCheck, sourceFreshnessBeforeBuild })) return;
     }
 
     if (!hasCliSharedDepsOutputs(rootDir, { skipSourceFreshnessCheck })) {
