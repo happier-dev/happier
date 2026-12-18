@@ -116,6 +116,37 @@ describe('Source catalog real SQLite owner', () => {
         });
     });
 
+    it('admits a Team Source repository replacement once when no preview cleanup is configured', async () => {
+        const owner = await account();
+        const team = await db.team.create({ data: { name: 'Source repository', memberships: { create: { accountId: owner.id, role: 'owner' } } } });
+        const created = await inTx(tx => createProjectSourceInTx(tx, owner.id, { serverId, requestKey: crypto.randomUUID(),
+            name: 'Team repository', owner: { kind: 'team', teamId: team.id }, audience: [] }));
+        if (!created.ok) throw new Error(created.error);
+        const sourceId = created.source.id;
+        const repository = {
+            provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+            repository: { nameWithOwner: 'owner/replacement', visibility: 'private' }, protocol: 'https',
+        };
+        await withAuthenticatedTestApp(app => {
+            app.machineDaemonPresence = { in: () => ({ fetchSockets: async () => [] }) };
+            projectSourceRoutes(app);
+        }, async app => {
+            let teamReads = 0;
+            const stop = observeSqliteRequests({ before: request => {
+                if (request.model === 'Team' && request.action === 'findMany') teamReads++;
+            } });
+            try {
+                const saved = await app.inject({ method: 'PATCH', url: `/v1/projects/sources/${sourceId}`,
+                    headers: { 'x-test-user-id': owner.id },
+                    payload: { serverId, sourceId, expectedRevision: created.source.revision, patch: { repository } } });
+                expect(saved.statusCode, saved.body).toBe(200);
+                expect(saved.json()).toMatchObject({ ok: true, source: { id: sourceId, repository: { repository: repository.repository } } });
+            } finally { stop(); }
+            console.info('PATCH Source repository Team reads', teamReads);
+            expect(teamReads).toBe(1);
+        });
+    });
+
     it('reads the exact Source batch once while preserving a private Source refusal and current names', async () => {
         const [owner, other] = await Promise.all([account(), account()]);
         const owned = await inTx(async tx => {

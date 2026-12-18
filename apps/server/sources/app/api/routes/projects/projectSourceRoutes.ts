@@ -147,13 +147,16 @@ export function projectSourceRoutes(app: Fastify, deps: ProjectSourceRouteDeps =
         if (request.body.sourceId !== request.params.id) return reply.code(400).send({ ok: false, error: 'source_invalid' });
         try {
             const authentication = readTeamOperationAuthenticationFromRequest(request);
-            const source = request.body.patch.repository === undefined ? null
-                : await inReadSnapshot(tx => resolveProjectSourceAccessInTx(tx, request.userId, request.body.sourceId, authentication));
-            const repositoryChanged = source?.ok && source.canManage
-                && !isDeepStrictEqual(source.source.repository, request.body.patch.repository ?? undefined);
-            const presetPoolSelectionsByAccount = repositoryChanged && app.machineDaemonPresence
-                ? await resolveDeploymentPreviewRetirementPoolSelections({ projectSourceId: request.body.sourceId,
-                    expectedRevision: request.body.expectedRevision, io: app.machineDaemonPresence }) : undefined;
+            const { sourceId, expectedRevision, patch } = request.body;
+            const presetPoolSelectionsByAccount = patch.repository !== undefined && app.machineDaemonPresence
+                ? await resolveDeploymentPreviewRetirementPoolSelections({
+                    projectSourceId: sourceId, expectedRevision, io: app.machineDaemonPresence,
+                    shouldPrepare: async () => {
+                        const source = await inReadSnapshot(tx => resolveProjectSourceAccessInTx(tx, request.userId, sourceId, authentication));
+                        return source.ok && source.canManage
+                            && !isDeepStrictEqual(source.source.repository, patch.repository ?? undefined);
+                    },
+                }) : undefined;
             const result = await inTx(tx => updateProjectSourceInTx(tx, request.userId, request.body,
                 authentication, presetPoolSelectionsByAccount), { /* Source and preview-role admission span independent rows. */ isolationLevel: "Serializable" });
             return reply.code(resultStatus(result)).send(result);

@@ -275,11 +275,13 @@ export async function resolveDeploymentPreviewRetirementPoolSelections(input: Re
     projectSourceId: string;
     expectedRevision: number;
     io: MachineDaemonPresenceSocketServer;
+    shouldPrepare?: () => Promise<boolean>;
 }>): Promise<DeploymentPreviewRetirementPoolSelections> {
     const candidates = await db.automation.findMany({ where: {
         deploymentEnvironment: { projectSourceId: input.projectSourceId, purpose: 'standard', deletedAt: null },
         deploymentPreviewRole: 'preview_cleanup', deletedAt: null, enabled: true,
     }, select: { id: true, accountId: true } });
+    if (candidates.length === 0 || (input.shouldPrepare && !await input.shouldPrepare())) return new Map();
     const byAccount = new Map<string, string[]>();
     for (const candidate of candidates) {
         const ids = byAccount.get(candidate.accountId) ?? [];
