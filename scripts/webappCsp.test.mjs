@@ -5,12 +5,13 @@ import { readFile, mkdtemp, mkdir, writeFile, rm, chmod } from 'node:fs/promises
 import { execFileSync, spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { precompressUiWebAssets } from '../apps/stack/scripts/build/precompress_ui_web_assets.mjs';
 
 // Exercise the actual nginx configuration emitted by the webapp Dockerfile,
 // without rebuilding Expo or deploying the hosted image.
-test('webapp HTML responses enforce safe directives, report strict hashes and isolate the sandbox policy', async () => {
+test('webapp HTML enforces page script hashes and runs injected config before startup', async () => {
   const dockerfile = await readFile(new URL('../Dockerfile', import.meta.url), 'utf8');
   const webapp = dockerfile.slice(dockerfile.indexOf('AS webapp\n'));
   const command = webapp.slice(webapp.indexOf("RUN echo '"));
@@ -18,6 +19,7 @@ test('webapp HTML responses enforce safe directives, report strict hashes and is
   assert.ok(end > 0);
   const dir = await mkdtemp(join(tmpdir(), 'happier-webapp-csp-'));
   let container;
+  let browser;
   try {
     await chmod(dir, 0o755);
     const htmlDir = join(dir, 'html');
@@ -29,23 +31,29 @@ test('webapp HTML responses enforce safe directives, report strict hashes and is
     const hash = createHash('sha256').update(script).digest('base64');
     const otherScript = 'window.otherPage = true;';
     const otherHash = createHash('sha256').update(otherScript).digest('base64');
-    await writeFile(join(htmlDir, 'index.html'), `<!doctype html><head><script data-launch-shell-theme>${rawScript}</script></head><body>csp-route</body>`);
+    const runtimeConfigPath = join(dir, 'happier-runtime-config.js');
+    const runtimeConfig = 'window.__HAPPIER_WEB_RUNTIME_CONFIG__ = { serverUrl: "https://home.example.test" };';
+    await writeFile(runtimeConfigPath, runtimeConfig);
+    await writeFile(join(htmlDir, 'index.html'), `<!doctype html><head><script data-launch-shell-theme>${rawScript}</script><script defer src="/assets/startup.js"></script></head><body>csp-route</body>`);
     await writeFile(join(htmlDir, 'other.html'), `<html><script>${otherScript}</script><body>other-route</body></html>`);
     await mkdir(join(htmlDir, 'embed'));
     await writeFile(join(htmlDir, 'embed', 'page.html'), `<!doctype html><head><script>${rawScript}</script></head><body>csp-route</body>`);
     const wrapper = '<!doctype html><head></head><body><script>window.guest = true;</script>sandbox-wrapper</body>';
     await writeFile(join(htmlDir, 'mcp-app-sandbox.html'), wrapper);
     await mkdir(join(htmlDir, 'assets'));
+    await writeFile(join(htmlDir, 'assets', 'startup.js'),
+      'document.body.dataset.started = window.launchTheme + " " + window.__HAPPIER_WEB_RUNTIME_CONFIG__.serverUrl;');
     const localeModule = `export const bundle = ${JSON.stringify({ translated: 'locale copy '.repeat(300) })};\n`;
     await writeFile(join(htmlDir, 'assets', 'ja.web.locale.bundle'), localeModule);
     await precompressUiWebAssets({ dir: join(htmlDir, 'assets'), encodings: ['gzip'] });
     execFileSync(process.execPath, ['--conditions=happier-source', '--import', fileURLToPath(new URL('../packages/cli-common/registerSourceRuntime.mjs', import.meta.url)),
       fileURLToPath(new URL('../apps/ui/scripts/writeWebAppCsp.mjs', import.meta.url)), htmlDir, join(dir, 'happier-csp.conf')]);
     const image = process.env.HAPPIER_CSP_NGINX_TEST_IMAGE ?? 'nginxinc/nginx-unprivileged:alpine';
-    container = execFileSync('docker', ['run', '--detach', '--publish', '127.0.0.1::8080',
+    container = execFileSync('docker', ['run', '--detach', '--pull=never', '--publish', '127.0.0.1::8080',
       '--mount', `type=bind,src=${join(dir, 'default.conf')},dst=/etc/nginx/conf.d/default.conf,readonly`,
       '--mount', `type=bind,src=${join(dir, 'happier-csp.conf')},dst=/etc/nginx/conf.d/happier-csp.conf,readonly`,
       '--mount', `type=bind,src=${htmlDir},dst=/usr/share/nginx/html,readonly`,
+      '--mount', `type=bind,src=${runtimeConfigPath},dst=/tmp/happier-runtime-config.js,readonly`,
       '--entrypoint', 'nginx', image, '-g', 'daemon off;'], { encoding: 'utf8' }).trim();
     await new Promise((resolve, reject) => {
       const logs = spawn('docker', ['logs', '--follow', container]);
@@ -65,6 +73,18 @@ test('webapp HTML responses enforce safe directives, report strict hashes and is
       });
     });
     const port = execFileSync('docker', ['port', container, '8080/tcp'], { encoding: 'utf8' }).trim();
+    const injected = await fetch(`http://${port}/happier-runtime-config.js`);
+    assert.equal(injected.status, 200);
+    assert.match(injected.headers.get('content-type') ?? '', /^application\/javascript\b/);
+    assert.equal(await injected.text(), runtimeConfig);
+    const require = createRequire(new URL('../packages/tests/package.json', import.meta.url));
+    const { chromium } = require('@playwright/test');
+    browser = await chromium.launch();
+    const page = await browser.newPage();
+    const navigation = await page.goto(`http://${port}/settings`);
+    assert.equal(navigation?.status(), 200);
+    assert.equal(await page.locator('body').getAttribute('data-started'), 'dark https://home.example.test');
+
     for (const route of ['/', '/settings', '/index.html', '/embed/preview', '/embed/page', '/%65mbed/page', '/%65mbed/preview', '/embedder/session/x']) {
       const response = await fetch(`http://${port}${route}`);
       assert.equal(response.status, 200);
@@ -77,19 +97,22 @@ test('webapp HTML responses enforce safe directives, report strict hashes and is
       const report = response.headers.get('content-security-policy-report-only');
       assert.match(enforced ?? '', /object-src 'none'; base-uri 'self'; form-action 'self'/);
       assert.equal(enforced.includes('frame-ancestors'), !route.startsWith('/embed/'));
-      assert.ok(!enforced.includes('script-src'));
-      assert.ok(report.includes(`'sha256-${hash}'`));
-      assert.ok(!report.includes(`'sha256-${otherHash}'`));
-      assert.match(report, /script-src 'self' blob: 'wasm-unsafe-eval'/);
-      assert.doesNotMatch(report.split(';').find(directive => directive.includes('script-src')), /'unsafe-(?:inline|eval)'/);
+      const scriptDirective = enforced.split(';').map(directive => directive.trim())
+        .find(directive => directive.startsWith('script-src '));
+      assert.ok(scriptDirective, `missing enforced script-src for ${route}`);
+      assert.match(scriptDirective, /^script-src 'self' blob: 'wasm-unsafe-eval'/);
+      assert.ok(scriptDirective.includes(`'sha256-${hash}'`));
+      assert.ok(!scriptDirective.includes(`'sha256-${otherHash}'`));
+      assert.doesNotMatch(scriptDirective, /'unsafe-(?:inline|eval)'/);
+      assert.ok(report.includes(scriptDirective));
       assert.match(report, /connect-src 'self' https: wss: http: ws:/);
       assert.equal(report.includes('frame-ancestors'), !route.startsWith('/embed/'));
     }
     const other = await fetch(`http://${port}/other.html`);
     assert.equal(other.status, 200);
     assert.match(await other.text(), /other-route/);
-    assert.ok(other.headers.get('content-security-policy-report-only').includes(`'sha256-${otherHash}'`));
-    assert.ok(!other.headers.get('content-security-policy-report-only').includes(`'sha256-${hash}'`));
+    assert.ok(other.headers.get('content-security-policy').includes(`'sha256-${otherHash}'`));
+    assert.ok(!other.headers.get('content-security-policy').includes(`'sha256-${hash}'`));
     for (const encoding of ['identity', 'gzip']) {
       const locale = await fetch(`http://${port}/assets/ja.web.locale.bundle`, { headers: { 'accept-encoding': encoding } });
       assert.equal(locale.status, 200);
@@ -107,7 +130,11 @@ test('webapp HTML responses enforce safe directives, report strict hashes and is
     assert.equal(missing.status, 404);
     assert.doesNotMatch(await missing.text(), /csp-route/);
   } finally {
-    if (container) execFileSync('docker', ['rm', '--force', container], { stdio: 'ignore' });
-    await rm(dir, { recursive: true, force: true });
+    try {
+      await browser?.close();
+    } finally {
+      if (container) execFileSync('docker', ['rm', '--force', container], { stdio: 'ignore' });
+      await rm(dir, { recursive: true, force: true });
+    }
   }
 });

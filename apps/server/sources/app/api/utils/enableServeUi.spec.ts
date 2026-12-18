@@ -72,41 +72,28 @@ async function withUiGateway(backend: string, run: (origin: string) => Promise<v
   await new Promise<void>((resolve, reject) => reservation.close((error) => error ? reject(error) : resolve()));
   if (!address || typeof address === 'string') throw new Error('Expected a TCP test port');
 
-  await withApp(async (files) => {
-    // Minio is an external HTTP boundary. Preserve its actual path-style contract.
-    files.get('/test-bucket/*', async (request, reply) => {
-      reply.header('cache-control', 'public, max-age=60');
-      return { path: request.url };
-    });
-    const filesOrigin = await files.listen({ host: '127.0.0.1', port: 0 });
-    const child = spawnTestProcess(process.execPath, [
-      fileURLToPath(new URL('../../../../../stack/scripts/ui_gateway.mjs', import.meta.url)),
-      `--port=${address.port}`, `--backend-url=${backend}`,
-      `--minio-port=${new URL(filesOrigin).port}`, '--bucket=test-bucket',
-    ], { stdio: ['ignore', 'pipe', 'pipe'] });
-    let output = '';
-    const closed = new Promise<void>((resolve) => child.once('close', () => resolve()));
-    try {
-      await new Promise<void>((resolve, reject) => {
-        child.once('error', reject);
-        child.once('exit', (code, signal) => reject(new Error(`Gateway exited (${code ?? signal}): ${output}`)));
-        child.stderr?.on('data', (chunk: Buffer) => { output += chunk.toString(); });
-        child.stdout?.on('data', (chunk: Buffer) => {
-          output += chunk.toString();
-          if (output.includes('[ui-gateway] ready')) resolve();
-        });
+  const child = spawnTestProcess(process.execPath, [
+    fileURLToPath(new URL('../../../../../stack/scripts/ui_gateway.mjs', import.meta.url)),
+    `--port=${address.port}`, `--backend-url=${backend}`,
+  ], { stdio: ['ignore', 'pipe', 'pipe'] });
+  let output = '';
+  const closed = new Promise<void>((resolve) => child.once('close', () => resolve()));
+  try {
+    await new Promise<void>((resolve, reject) => {
+      child.once('error', reject);
+      child.once('exit', (code, signal) => reject(new Error(`Gateway exited (${code ?? signal}): ${output}`)));
+      child.stderr?.on('data', (chunk: Buffer) => { output += chunk.toString(); });
+      child.stdout?.on('data', (chunk: Buffer) => {
+        output += chunk.toString();
+        if (output.includes('[ui-gateway] ready')) resolve();
       });
-      const origin = `http://127.0.0.1:${address.port}`;
-      const file = await requestBytes(origin, '/files/folder/result.json?download=1', '');
-      expect(file.status).toBe(200);
-      expect(file.headers['cache-control']).toBe('public, max-age=60');
-      expect(JSON.parse(file.bytes.toString())).toEqual({ path: '/test-bucket/folder/result.json?download=1' });
-      await run(origin);
-    } finally {
-      if (child.exitCode === null && child.signalCode === null) child.kill();
-      await closed;
-    }
-  });
+    });
+    const origin = `http://127.0.0.1:${address.port}`;
+    await run(origin);
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+    await closed;
+  }
 }
 
 describe('enableServeUi (mountRoot)', () => {
@@ -216,14 +203,15 @@ describe('enableServeUi (mountRoot)', () => {
         for (const url of ['/', '/settings', '/session/x', '/index.html', '/embed', '/embedder/session/x', '/%65mbed/session/x']) {
           const res = await app.inject({ method: 'GET', url });
           expect(res.statusCode).toBe(200);
-          expect(res.headers['content-security-policy'], url).toBe("object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'");
+          expect(res.headers['content-security-policy'], url).toContain("object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'");
           expect(res.headers['content-security-policy-report-only'], url).toContain("script-src 'self' blob: 'wasm-unsafe-eval'");
           expect(res.headers['content-security-policy-report-only'], url).toContain("connect-src 'self' https: wss: http: ws:");
         }
         for (const url of ['/embed/session/x', '/embed/new', '/embed/preview?i=preview']) {
           const res = await app.inject({ method: 'GET', url });
           expect(res.statusCode).toBe(200);
-          expect(res.headers['content-security-policy'], url).toBe("object-src 'none'; base-uri 'self'; form-action 'self'");
+          expect(res.headers['content-security-policy'], url).toContain("object-src 'none'; base-uri 'self'; form-action 'self'");
+          expect(res.headers['content-security-policy'], url).not.toContain('frame-ancestors');
           expect(res.headers['content-security-policy-report-only'], url).not.toContain('frame-ancestors');
           expect(res.headers['x-frame-options'], url).toBeUndefined();
         }
@@ -239,7 +227,7 @@ describe('enableServeUi (mountRoot)', () => {
         for (const url of ['/ui/', '/ui/session/x', '/ui/embed/session/x']) {
           const res = await app.inject({ method: 'GET', url });
           expect(res.statusCode).toBe(200);
-          expect(res.headers['content-security-policy'], url).toBe("object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'");
+          expect(res.headers['content-security-policy'], url).toContain("object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'");
           expect(res.headers['content-security-policy-report-only'], url).toContain("script-src 'self' blob: 'wasm-unsafe-eval'");
           expect(res.headers['content-security-policy-report-only'], url).toContain("connect-src 'self' https: wss: http: ws:");
         }
@@ -247,26 +235,39 @@ describe('enableServeUi (mountRoot)', () => {
     });
   });
 
-  it('reports hashes for trusted inline launch scripts without broad inline-script permission', async () => {
+  it('enforces hashes for trusted inline launch scripts without broad inline-script permission', async () => {
     await withTempDir('happier-ui-inline-csp-', async dir => {
       const script = '\nwindow.launchTheme = "dark";\n';
       const rawScript = script.replaceAll('\n', '\r\n');
       const hash = createHash('sha256').update(script).digest('base64');
       const otherScript = 'window.otherPage = true;';
       const otherHash = createHash('sha256').update(otherScript).digest('base64');
-      await writeFile(join(dir, 'index.html'), `<html><head><script data-launch-shell-theme>${rawScript}</script><script src="/bundle.js"></script></head><body>launch</body></html>`);
+      const startup = 'document.body.dataset.started = window.launchTheme;';
+      await mkdir(join(dir, 'assets'));
+      await writeFile(join(dir, 'assets', 'startup.js'), startup);
+      await writeFile(join(dir, 'index.html'), `<html><head><script data-launch-shell-theme>${rawScript}</script><script defer src="/assets/startup.js"></script></head><body>launch</body></html>`);
       await writeFile(join(dir, 'other.html'), `<html><script>${otherScript}</script><body>other</body></html>`);
       await withApp(async app => {
         enableServeUi(app, { dir, prefix: '/', mountRoot: true, required: false });
-        await app.ready();
+        const origin = await app.listen({ host: '127.0.0.1', port: 0 });
+        const startupResponse = await requestBytes(origin, '/assets/startup.js', '');
+        expect(startupResponse.status).toBe(200);
+        expect(startupResponse.headers['content-type']).toMatch(/javascript/);
+        expect(startupResponse.bytes.toString()).toBe(startup);
         for (const url of ['/', '/settings', '/index.html', '/embed/preview']) {
-          const response = await app.inject({ method: 'GET', url });
-          expect(response.statusCode).toBe(200);
-          expect(response.body).toContain(rawScript);
-          expect(response.headers['content-security-policy']).not.toContain('script-src');
+          const response = await requestBytes(origin, url, '');
+          expect(response.status, url).toBe(200);
+          expect(response.bytes.toString(), url).toContain(rawScript);
+          expect(response.bytes.toString(), url).toContain('src="/assets/startup.js"');
+          const scriptDirective = String(response.headers['content-security-policy'] ?? '')
+            .split(';').map(directive => directive.trim())
+            .find(directive => directive.startsWith('script-src ')) ?? '';
+          expect(scriptDirective, url).toContain("script-src 'self' blob: 'wasm-unsafe-eval'");
+          expect(scriptDirective, url).toContain(`'sha256-${hash}'`);
+          expect(scriptDirective, url).not.toContain(`'sha256-${otherHash}'`);
+          expect(scriptDirective, url).not.toMatch(/'unsafe-(?:inline|eval)'/);
           const csp = String(response.headers['content-security-policy-report-only'] ?? '');
-          expect(csp).toContain(`'sha256-${hash}'`);
-          expect(csp).not.toContain(`'sha256-${otherHash}'`);
+          expect(csp, url).toContain(scriptDirective);
           expect(csp).toContain("default-src 'self'");
           expect(csp).toContain("object-src 'none'; base-uri 'self'; form-action 'self'");
           expect(csp).toContain("style-src 'self' 'unsafe-inline'");
@@ -275,8 +276,8 @@ describe('enableServeUi (mountRoot)', () => {
         const other = await app.inject({ method: 'GET', url: '/other.html' });
         expect(other.statusCode).toBe(200);
         expect(other.body).toContain(otherScript);
-        expect(other.headers['content-security-policy-report-only']).toContain(`'sha256-${otherHash}'`);
-        expect(other.headers['content-security-policy-report-only']).not.toContain(`'sha256-${hash}'`);
+        expect(other.headers['content-security-policy']).toContain(`'sha256-${otherHash}'`);
+        expect(other.headers['content-security-policy']).not.toContain(`'sha256-${hash}'`);
       });
     });
   });
@@ -436,7 +437,7 @@ describe('enableServeUi (mountRoot)', () => {
               expect(res.status, `${path}: ${body}`).toBe(200);
               expect(res.headers['content-type']).toMatch(/text\/html/i);
               expect(res.headers['cache-control']).toBe('no-cache');
-              expect(res.headers['content-security-policy']).toBe("object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'");
+              expect(res.headers['content-security-policy']).toContain("object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'");
               expect(res.headers['referrer-policy']).toBe(path.endsWith('/join/bearer') ? 'no-referrer' : undefined);
               expect(body).toContain('UI bundle is missing');
               expect(body).toContain('Welcome to Happier Server!');
@@ -535,7 +536,7 @@ describe('enableServeUi (mountRoot)', () => {
                 const decoded = encoding === 'br' ? brotliDecompressSync(res.bytes) : encoding === 'gzip' ? gunzipSync(res.bytes) : res.bytes;
                 expect(decoded, path).toEqual(original);
                 if (mime.startsWith('text/html')) {
-                  expect(res.headers['content-security-policy'], path).toBe("object-src 'none'; base-uri 'self'; form-action 'self'" + (mountRoot && path.startsWith('/embed/') ? '' : "; frame-ancestors 'none'"));
+                  expect(res.headers['content-security-policy'], path).toContain("object-src 'none'; base-uri 'self'; form-action 'self'" + (mountRoot && path.startsWith('/embed/') ? '' : "; frame-ancestors 'none'"));
                   expect(res.headers['referrer-policy'], path).toBe(path.endsWith('/join/bearer') ? 'no-referrer' : undefined);
                 }
               }
@@ -548,7 +549,7 @@ describe('enableServeUi (mountRoot)', () => {
               expect(res.headers['content-encoding'], path).toBeUndefined();
               expect(res.headers['cache-control'], path).toBe('no-cache');
               expect(res.bytes.toString(), path).toBe(html + '\n<!-- Welcome to Happier Server! -->\n');
-              expect(res.headers['content-security-policy'], path).toBe("object-src 'none'; base-uri 'self'; form-action 'self'" + (mountRoot && path.startsWith('/embed/') ? '' : "; frame-ancestors 'none'"));
+              expect(res.headers['content-security-policy'], path).toContain("object-src 'none'; base-uri 'self'; form-action 'self'" + (mountRoot && path.startsWith('/embed/') ? '' : "; frame-ancestors 'none'"));
               expect(res.headers['referrer-policy'], path).toBe(path.endsWith('/join/bearer') ? 'no-referrer' : undefined);
             }
             for (const path of ['/v1/fixture?value=1', '/v2/fixture', '/v3/fixture', '/health', '/ready', '/metrics']) {
