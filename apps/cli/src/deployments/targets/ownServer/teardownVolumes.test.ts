@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { projectNativeComposeReview } from '@/workspaces/projectSetup/nativeComposeReview';
-import { readOwnServerPreviewCleanup, readOwnServerTeardownVolumes, settleOwnServerTeardownVolumes } from './teardownVolumes';
+import { readOwnServerPreviewCleanup, readOwnServerTeardownVolumes, observeOwnServerTeardownVolumes, settleOwnServerTeardownVolumes } from './teardownVolumes';
+import { projectDeploymentException } from '../../deploymentFailure';
 import { normalizeActionExecutorThrownError, settleActionOutput } from '@happier-dev/protocol/actions/executor/resultProjection';
 
 describe('native teardown volume disposition', () => {
@@ -103,5 +104,36 @@ describe('native teardown volume disposition', () => {
         expect(await settleOwnServerTeardownVolumes({ resources: [{ id: 'app_data', kind: 'data',
             ownership: 'owned', disposition: 'remove' }], run: async () => ({ exitCode: 1, stdout: '', stderr: 'in use' }) }))
             .toEqual({ kind: 'failed', reason: 'volume_removal_failed' });
+    });
+
+    it('surfaces Docker socket access denial as native_tool_unavailable instead of volume_observation_unavailable', async () => {
+        const socketDenied = {
+            exitCode: 1,
+            stdout: '',
+            stderr: 'permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock: Get "http://%2Fvar%2Frun%2Fdocker.sock/v1.47/volumes": dial unix /var/run/docker.sock: connect: permission denied',
+        };
+        for (const runCheck of [
+            () => readOwnServerTeardownVolumes({ projects: ['app'], machineId: 'machine', run: async () => socketDenied }),
+            () => observeOwnServerTeardownVolumes({
+                resources: [{ id: 'app_data', kind: 'data', machineId: 'machine', ownership: 'owned', disposition: 'remove' }],
+                run: async () => socketDenied,
+            }),
+        ]) {
+            let caught: unknown;
+            try { await runCheck(); } catch (error) { caught = error; }
+            const projected = projectDeploymentException(caught, { phase: 'deployment.teardown.prepare' });
+            expect(projected).toMatchObject({
+                ok: false,
+                errorCode: 'native_tool_unavailable',
+                failureCause: {
+                    phase: 'deployment.teardown.volume_observation',
+                    errorCode: 'deployment_docker_socket_access_denied',
+                    nativeErrorCode: 'EACCES',
+                },
+                details: {
+                    remedy: expect.stringContaining('unix:///var/run/docker.sock'),
+                },
+            });
+        }
     });
 });

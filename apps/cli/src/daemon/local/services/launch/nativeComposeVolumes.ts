@@ -2,11 +2,21 @@ import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/a
 import { isNativeDefinitionRecord as record } from '@/workspaces/projectSetup/nativePackageScripts';
 
 import { readNativeComposeProjectContainers } from './nativeComposeEngine';
+import { readNativeDockerSocketAccessFailure } from './nativeComposeFailure';
 
-type NativeVolumeRun = (args: readonly string[]) => Promise<Readonly<{ exitCode: number | null; stdout: string }>>;
+type NativeVolumeRun = (args: readonly string[]) => Promise<Readonly<{ exitCode: number | null; stdout: string; stderr?: string }>>;
 
-function unavailable(): never {
-    throw createActionExecuteFailureError({ ok: false, errorCode: 'volume_observation_unavailable', error: 'volume_observation_unavailable' });
+export function throwNativeComposeVolumeObservationUnavailable(stderr?: string): never {
+    const socketFailure = stderr
+        ? readNativeDockerSocketAccessFailure(stderr, 'native_tool_unavailable', 'deployment.teardown.volume_observation')
+        : undefined;
+    throw createActionExecuteFailureError(socketFailure ?? {
+        ok: false, errorCode: 'volume_observation_unavailable', error: 'volume_observation_unavailable',
+    });
+}
+
+function unavailable(stderr?: string): never {
+    return throwNativeComposeVolumeObservationUnavailable(stderr);
 }
 
 /** Compose labels, rather than supplied names or prefixes, own volume membership. */
@@ -25,11 +35,11 @@ export async function readNativeComposeProjectVolumeNames(input: Readonly<{
             : Promise.resolve(null),
     ]);
     for (const listed of projectResults) {
-        if (listed.exitCode !== 0) return unavailable();
+        if (listed.exitCode !== 0) return unavailable(listed.stderr);
         for (const name of listed.stdout.trim().split('\n').filter(Boolean)) names.add(name);
     }
     if (input.activatedVolumes?.length && activatedResult) {
-        if (activatedResult.exitCode !== 0) return unavailable();
+        if (activatedResult.exitCode !== 0) return unavailable(activatedResult.stderr);
         const owned = new Set(activatedResult.stdout.trim().split('\n').filter(Boolean));
         for (const name of input.activatedVolumes) if (owned.has(name)) names.add(name);
     }
@@ -48,12 +58,12 @@ export async function readNativeComposeProjectAnonymousVolumeNames(input: Readon
         readNativeComposeProjectContainers(input),
         input.run(['volume', 'ls', '--filter', 'label=com.docker.volume.anonymous', '--format', '{{.Name}}']),
     ]);
-    if (!containers || anonymous.exitCode !== 0) return unavailable();
+    if (!containers || anonymous.exitCode !== 0) return unavailable(anonymous.exitCode !== 0 ? anonymous.stderr : undefined);
     const anonymousNames = new Set(anonymous.stdout.trim().split(/\r?\n/u).filter(Boolean));
     const ids = [...new Set([...containers.values()].flat())];
     if (!ids.length || !anonymousNames.size) return [];
     const inspected = await input.run(['inspect', '--type', 'container', ...ids]);
-    if (inspected.exitCode !== 0) return unavailable();
+    if (inspected.exitCode !== 0) return unavailable(inspected.stderr);
     let rows: unknown;
     try { rows = JSON.parse(inspected.stdout); } catch { return unavailable(); }
     if (!Array.isArray(rows)) return unavailable();

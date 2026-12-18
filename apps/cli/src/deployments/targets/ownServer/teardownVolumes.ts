@@ -6,7 +6,7 @@ import type { DeploymentTeardownResourceV1 } from '@happier-dev/protocol/deploym
 import { DeploymentPreviewCleanupV1Schema, type DeploymentPreviewCleanupV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { NativeComposeActivatedProject, NativeComposeProjectRender } from '@/daemon/local/services/launch/nativeComposeLifecycle';
 import { readNativeComposeProjectAnonymousVolumeNames, readNativeComposeProjectVolumeNames, selectNativeComposePreviewVolumeNames,
-    settleNativeComposeVolumeRemoval } from '@/daemon/local/services/launch/nativeComposeVolumes';
+    settleNativeComposeVolumeRemoval, throwNativeComposeVolumeObservationUnavailable } from '@/daemon/local/services/launch/nativeComposeVolumes';
 
 export type TeardownNativeRun = Parameters<typeof readNativeComposeProjectVolumeNames>[0]['run'];
 
@@ -53,10 +53,9 @@ export async function readOwnServerPreviewCleanup(input: Readonly<{
             && dataTargets.get(service.name)?.has(mount.target)
             ? [{ service: service.name, target: mount.target }] : []));
     const expected = new Map(input.services.flatMap(service => input.activation.nativeIdsForService(service).map(id => [id, service] as const)));
-    const unavailable = (): never => { throw createActionExecuteFailureError({ ok: false, errorCode: 'volume_observation_unavailable', error: 'volume_observation_unavailable' }); };
-    if (!expected.size) return unavailable();
+    if (!expected.size) return throwNativeComposeVolumeObservationUnavailable();
     const inspected = await input.run(['inspect', '--type', 'container', ...expected.keys()]);
-    if (inspected.exitCode !== 0) return unavailable();
+    if (inspected.exitCode !== 0) return throwNativeComposeVolumeObservationUnavailable(inspected.stderr);
     let rows: unknown;
     try { rows = JSON.parse(inspected.stdout); }
     catch (error) { throw withActionFailureCauseDiagnostic(createActionExecuteFailureError({ ok: false,
@@ -75,7 +74,7 @@ export async function observeOwnServerTeardownVolumes(input: Readonly<{
     const removed = input.resources.filter(resource => resource.kind === 'data' && resource.disposition === 'remove');
     if (!removed.length) return 'proved';
     const listed = await input.run(['volume', 'ls', '--format', '{{.Name}}']);
-    if (listed.exitCode !== 0) throw createActionExecuteFailureError({ ok: false, errorCode: 'volume_observation_unavailable', error: 'volume_observation_unavailable' });
+    if (listed.exitCode !== 0) return throwNativeComposeVolumeObservationUnavailable(listed.stderr);
     const present = new Set(listed.stdout.trim().split('\n'));
     return removed.some(resource => present.has(resource.id)) ? 'needed' : 'proved';
 }
