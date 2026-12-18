@@ -3,7 +3,7 @@ import { readReviewedMachineRpcChildFamilyV1 } from '@happier-dev/protocol/machi
 import { readHostAdmittedReviewedChildV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { projectReviewNewRoundRunInvocationV1 } from '@happier-dev/protocol/actions/executor/executionRuns';
 import type { CliActionDepsParams } from './types';
-import { ACTION_ID_FAMILIES_V1, ActionIdSchema, SESSION_ROLLBACK_ACTION_ID_V1, isWorkspaceSyncRelationshipWriteActionId, isLocalServiceStopActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_ID_FAMILIES_V1, ActionIdSchema, SESSION_ROLLBACK_ACTION_ID_V1, isWorkspaceSyncRelationshipWriteActionId, isLocalServiceStopActionIdV1, isReviewScmPreparationEffectV1 } from '@happier-dev/protocol/actions/actionIds';
 import { ACTION_OPERATION_CANCEL_ACTION_ID_V1, ACTION_OPERATION_GET_ACTION_ID_V1, ACTION_OPERATION_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { isProjectWorkspaceSyncOpenActionV1, SESSION_CHECKOUT_REMOVAL_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { HandoffTargetReplacementPreflightV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
@@ -566,6 +566,19 @@ export function createCliMachineActionTransport(
       || childFamily === 'backup_receiver_setup' || childFamily === 'session_project_files_source' || childFamily === 'fleet_vitals'
       ? transportRequester?.credentials : params.credentials;
     if (!credentials) throw new RpcError('An authenticated Machine transport is required.', 'not_authenticated');
+    const context = input.context;
+    const root = context?.externalActionExecutionAuthorization?.binding;
+    const placement = context?.externalActionTarget;
+    // The Run's project target scopes the SCM payload. Both its Machine lookup
+    // and RPC proof spend the original Machine-only Review admission.
+    const signingContext = input.effectActionId
+      && root?.target.kind === 'machine' && !root.target.project
+      && root.target.machineId === input.machineId && root.machineId === input.machineId
+      && root.installationId === params.externalActionMachineInstallationId
+      && placement?.kind === 'machine' && placement.machineId === input.machineId
+      && placement.project?.machineId === input.machineId
+      && isReviewScmPreparationEffectV1(root.actionId, input.effectActionId)
+      ? { ...context, externalActionTarget: root.target } : context;
     return readMachineActionRpcResult(await invoke({
       credentials,
       serverUrl: params.serverHttpBaseUrl,
@@ -575,8 +588,8 @@ export function createCliMachineActionTransport(
       ...(input.requireCurrentMachine ? { requireCurrentMachine: true } : {}),
       ...(requestId ? { requestId } : {}),
       ...(input.reattachOnReconnect ? { reattachOnReconnect: input.reattachOnReconnect } : {}),
-      ...(externalRequest && input.context && input.effectActionId && params.externalActionMachineInstallationId
-        && params.externalActionMachineRequestPrivateKey ? { externalAction: { context: input.context, effectActionId: input.effectActionId,
+      ...(externalRequest && signingContext && input.effectActionId && params.externalActionMachineInstallationId
+        && params.externalActionMachineRequestPrivateKey ? { externalAction: { context: signingContext, effectActionId: input.effectActionId,
           installationId: params.externalActionMachineInstallationId, privateKey: params.externalActionMachineRequestPrivateKey } } : {}),
       ...(input.authorization ? { authorization: input.authorization } : {}),
       ...executionRunAuthorityCeiling({ authority: input.authority ?? input.context?.authority }),

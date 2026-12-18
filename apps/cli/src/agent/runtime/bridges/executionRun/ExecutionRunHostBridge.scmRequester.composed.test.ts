@@ -2,11 +2,22 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import axios from 'axios';
+import nacl from 'tweetnacl';
 import { afterAll, expect, it, vi } from 'vitest';
 import { definePlugin, readPluginErrorRequestIdV1 } from '@happier-dev/plugin-sdk';
 import { createFiniteExecutionRunHostRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
 import { EXECUTION_RUN_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import {
+  EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
+  EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
+  EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
+  ExternalActionExecutionAuthorizationV1Schema,
+  externalActionTargetsEqualV1,
+} from '@happier-dev/protocol/actions/externalActionApi';
+import {
+  decodeExternalActionResolvedTargetV1,
+  verifyExternalActionMachineRequestV1,
+} from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import type { AgentExecutionRunRuntimeContextV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
@@ -55,12 +66,14 @@ afterAll(async () => {
 });
 
 it.each(['owner', 'guest', 'foreign-installation', 'root-owner', 'root-guest', 'root-foreign-installation',
-  'root-stale', 'root-unverified'] as const)(
+  'root-stale', 'root-unverified', 'root-signed-transport', 'root-signed-foreign-installation'] as const)(
   'retains the admitted %s requester from a detached Run through SDK SCM and receiving RPC', async control => runWithRealGitScmRuntime(async () => {
     const repository = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'happier-scm-requester-' });
     const directory = await mkdtemp(join(tmpdir(), 'happier-scm-requester-fixture-'));
     await writeFile(join(repository.rootPath, repository.trackedPath), 'pending review change\n');
     const rootOnly = control.startsWith('root-');
+    const signedTransport = control.startsWith('root-signed-');
+    const signingKeys = nacl.sign.keyPair();
     const guest = control.endsWith('guest');
     const foreign = control.endsWith('foreign-installation');
     const actorAccountId = guest ? 'guest' : 'owner';
@@ -98,7 +111,32 @@ it.each(['owner', 'guest', 'foreign-installation', 'root-owner', 'root-guest', '
           });
         } } }),
       } } });
-    vi.spyOn(axios, 'get').mockRejectedValue(new Error('Unexpected Home read'));
+    const signedLookupTargets = vi.fn<(matchesAdmittedTarget: boolean) => void>();
+    vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+      const path = new URL(String(url)).pathname;
+      if (!signedTransport || path !== '/v1/machines/machine') throw new Error('Unexpected Home read');
+      const headers = config?.headers;
+      const encodedTarget = headers?.[EXTERNAL_ACTION_RESOLVED_TARGET_HEADER];
+      const target = typeof encodedTarget === 'string' ? decodeExternalActionResolvedTargetV1(encodedTarget) : null;
+      // Home verifies the signature over the carried target, then requires that
+      // target to equal the admitted root target exactly.
+      const signedByInstallation = target !== null && verifyExternalActionMachineRequestV1({
+        authorizationToken: String(headers?.[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]),
+        effectActionId: 'scm.status.snapshot',
+        target,
+        installationId: 'installation',
+        requestId: 'scm-requester-root',
+        method: 'GET',
+        path,
+        signature: String(headers?.[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]),
+        publicKey: signingKeys.publicKey,
+      });
+      signedLookupTargets(signedByInstallation && target !== null
+        && externalActionTargetsEqualV1(target, { kind: 'machine', machineId: 'machine' }));
+      // Stop at the Home transport boundary. Other cases exercise the receiving
+      // Machine and repository with the real local transport.
+      throw new Error('End of signed Machine lookup fixture');
+    });
     vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
       const availability = absentAccountPluginAvailabilityHttpResponse(String(url), body);
       if (availability) return availability;
@@ -113,7 +151,9 @@ it.each(['owner', 'guest', 'foreign-installation', 'root-owner', 'root-guest', '
             hostAccountAgent: { accountId: 'owner', custodianAccountId: 'owner', machineId: 'machine', installationId: 'installation' } }),
           read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }),
         },
-        machineActionDirectTargetTransport: { machineId: 'machine', invoke: rpc.invokeLocal.bind(rpc) },
+        ...(signedTransport ? { externalActionHomeBinding: { serverId: 'home', serverIdentityId: 'home',
+          externalActionMachineRequestPrivateKey: signingKeys.secretKey, externalActionMachineInstallationId: 'installation' } }
+          : { machineActionDirectTargetTransport: { machineId: 'machine', invoke: rpc.invokeLocal.bind(rpc) } }),
       }, plugins: [{ manifest: plugin.manifest, replaceExisting: true, files: { 'daemon.mjs': 'export function activate() {}' },
         instantiateCommittedModule: () => ({ activate: plugin.activate }) }] });
     let bridge: ExecutionRunHostBridge | undefined;
@@ -147,7 +187,11 @@ it.each(['owner', 'guest', 'foreign-installation', 'root-owner', 'root-guest', '
         projectLaunchContext: { ingress, isCurrent: () => true, resolveRuntime: async () => null },
       });
       await bridge.waitForTerminal(started.runId);
-      if (control === 'owner' || control === 'root-owner') {
+      if (signedTransport) {
+        // The Home still sees the widened target for a root another installation admitted.
+        expect(signedLookupTargets.mock.calls, JSON.stringify({ failure: String(failure), run: bridge.getPublic(started.runId) })).toEqual([[!foreign]]);
+        expect(verifiedActors).toEqual([]);
+      } else if (control === 'owner' || control === 'root-owner') {
         expect(response, JSON.stringify(bridge.getPublic(started.runId))).toMatchObject({ success: true,
           snapshot: { repo: { isRepo: true, rootPath: repository.rootPath } } });
         expect(verifiedActors).toEqual(rootOnly ? [] : ['owner']);
