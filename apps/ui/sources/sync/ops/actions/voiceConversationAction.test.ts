@@ -37,7 +37,7 @@ import { acknowledgeVoiceSessionRuntimeReady, setVoiceSessionLifecycleController
 import { getVoiceSessionAttemptId, getVoiceSessionPresentedAttemptId, resetVoiceSessionRuntimeStateForTests, setVoiceSessionSnapshot } from '@/voice/session/voiceSessionStore';
 import { registerVoiceAdapters } from '@/voice/session/voiceAdapterRegistry';
 import { createVoiceCaptureAdmissionController } from '@/voice/runtime/input/VoiceCaptureAdmissionController';
-import { useVoiceTargetStore } from '@/voice/runtime/voiceTargetStore';
+import { useVoiceTargetStore, type VoiceAssistantScope } from '@/voice/runtime/voiceTargetStore';
 import { storage } from '@/sync/domains/state/storage';
 import { publishMachineActivity } from '@/sync/domains/machines/machineActivity';
 import { createModalModuleMock } from '@/dev/testkit/mocks/modal';
@@ -75,7 +75,7 @@ import { BUNDLED_FIRST_PARTY_VOICE_CONVERSATION_RUNTIME_ENTRIES } from '@/voice/
 import { createExternalVoiceProviderActivationScope } from '@/voice/registry/externalVoiceProviderActivation.testkit';
 import { getExternalVoiceProviderRegistration } from '@/voice/registry/externalVoiceProviderRegistrations';
 import { OPENAI_REALTIME_DEFAULT_SETTINGS } from '../../../../../../packages/plugins/openai/src/protocol/voice/settings';
-import { writeVoiceProviderSettingsConfig } from '@/sync/domains/settings/voiceSettings';
+import { getCanonicalVoiceProviderSettingsOwner, readVoiceProviderSettingsConfig, writeVoiceProviderSettingsConfig } from '@/sync/domains/settings/voiceSettings';
 import { normalizeVoiceSettingsLocalDelta } from '@/sync/domains/settings/voiceSettingsPersistence';
 import { buildVoiceTranscriptHistorySessionMetadata } from '@/voice/persistence/voiceTranscriptHistorySession';
 import { resolveDeviceLocalSettingsSecretsKey } from '@/auth/storage/deviceLocalSecretKey';
@@ -117,13 +117,15 @@ afterEach(async () => { await standardCleanup(); await resetVoiceSessionRuntimeS
 async function createHarness(start = true, featureEnabled = true, deferActivation = false, originDaemon?: Readonly<{
     machineId: string;
     receive: (payload: SocketRpcRequestPayload) => Promise<unknown>;
-}>) {
+}>, scopeDefault?: VoiceAssistantScope) {
     // Account settings persistence outlives a mounted fixture. Distinct external
     // Home inputs keep each case's versioned bootstrap independent.
     const fixtureOrdinal = ++homeFixtureOrdinal;
     const previousState = storage.getState();
     const entry = BUNDLED_FIRST_PARTY_VOICE_CONVERSATION_RUNTIME_ENTRIES.find(value => value.pluginId === 'happier.voice.openai');
     if (!entry) throw new Error('Missing generated OpenAI contribution');
+    const providerSettings = getCanonicalVoiceProviderSettingsOwner(entry.providerId);
+    if (!providerSettings) throw new Error('Missing generated OpenAI settings owner');
     const recipientContract = createBundledVoiceRecipientContract({ pluginId: entry.pluginId, declaration: entry.declaration });
     if (!recipientContract) throw new Error('Missing generated OpenAI recipient contract');
     const purposes = createConnectedPurposeCatalogHttpBoundary();
@@ -136,8 +138,11 @@ async function createHarness(start = true, featureEnabled = true, deferActivatio
     const deviceStorage = installLocalStorageMock();
     runtimeCleanup.push(async () => { deviceStorage.restore(); browserLocks.restore(); browser.restore(); storage.setState(previousState, true); });
     const contribution = { pluginId: entry.pluginId, localId: entry.declaration.id };
-    const voice = writeVoiceProviderSettingsConfig(previousState.settings.voice, entry.providerId,
-        { ...OPENAI_REALTIME_DEFAULT_SETTINGS, turnDetection: 'manual' });
+    const previousVoice = previousState.settings.voice;
+    const voice = writeVoiceProviderSettingsConfig(scopeDefault
+        ? { ...previousVoice, ui: { ...previousVoice.ui, scopeDefault } }
+        : previousVoice, entry.providerId,
+        { ...providerSettings.defaultConfig, turnDetection: 'manual' });
     const saved = saveAndUseAccountVoiceCredential({ settings: { ...previousState.settings,
         voiceSettingsV1: { ...voice, providerId: entry.providerId }, voice: { ...voice, providerId: entry.providerId } },
         contribution, credentialSlotId: recipientContract.credentialSlot.id, expectedSettingsVersion: 1,
@@ -303,6 +308,8 @@ async function createHarness(start = true, featureEnabled = true, deferActivatio
     const invoke = (action: Parameters<typeof executeVoiceConversationAction>[0], input: unknown) => executeVoiceConversationAction(action, input, { navigate() {} });
     let event = 0;
     return { lifecycle, expectedAttempt, invoke, serverId, providerId: entry.providerId, artifacts, homeRequests: home.httpRequests,
+        providerRequests: () => providerFetch.mock.calls.map(([url]) => new URL(String(url)).pathname),
+        peers: browser.peers, micTracks: browser.micTracks,
         sessionsByHome,
         releaseActivation: () => activationRelease.resolve(undefined),
         activationEntered: activationEntered.promise,
@@ -505,6 +512,8 @@ describe('generated OpenAI conversation Actions through the lifecycle owner', ()
         fixture.releaseActivation();
         await starting;
         expect(fixture.lifecycle.getSnapshot()).toMatchObject({ status: 'disconnected', canStop: false });
+        expect(fixture.providerRequests()).toEqual([]);
+        expect(fixture.micTracks).toHaveLength(0);
     });
 
     it.each(['action', 'lifecycle'] as const)('sequences first Start after real provider activation (%s)', async ingress => {
@@ -1161,8 +1170,10 @@ describe('Action projection of the generated OpenAI applied-selection producer',
             // Changing the next-attempt preference cannot rewrite the already
             // accepted selection published by the real provider preparation.
             const settingsBeforePreference = storage.getState().settings;
+            const config = readVoiceProviderSettingsConfig(settingsBeforePreference.voice, providerId);
+            if (!config) throw new Error('Missing saved OpenAI settings');
             const nextVoice = writeVoiceProviderSettingsConfig(settingsBeforePreference.voice, providerId,
-                { ...OPENAI_REALTIME_DEFAULT_SETTINGS, turnDetection: 'manual', voice: 'coral' });
+                { ...config, voice: 'coral' });
             storage.getState().applySettingsLocal(normalizeVoiceSettingsLocalDelta({ voice: nextVoice }, settingsBeforePreference));
             expect(storage.getState().settings.voiceSettingsV1.credentialBindings).toEqual(settingsBeforePreference.voiceSettingsV1.credentialBindings);
             expect((await invoke('ui.voice_global.get', {})).voice).toHaveProperty('inUseVoice', inUseVoice);
@@ -1180,11 +1191,9 @@ describe('Action projection of the generated OpenAI applied-selection producer',
 
 describe('generated OpenAI conversation Action admission and turn controls', () => {
     it('starts explicit global/session and default intents through the existing idle-target policy', async () => {
-        const { lifecycle, invoke, serverId, explicitServerId, focusedServerId, competingServerId, holdFeatureResponse } = await createHarness(false);
+        const { lifecycle, invoke, serverId, explicitServerId, focusedServerId, competingServerId, holdFeatureResponse,
+            providerRequests, homeRequests, peers, micTracks } = await createHarness(false, true, false, undefined, 'session');
         const previousFocus = getFocusedSessionAddress();
-        storage.setState(state => ({ settings: { ...state.settings,
-            voice: { ...state.settings.voice, ui: { ...state.settings.voice.ui, scopeDefault: 'session' } },
-            voiceSettingsV1: { ...state.settings.voiceSettingsV1, ui: { ...state.settings.voiceSettingsV1.ui, scopeDefault: 'session' } } } }));
         // This fixture omits unrelated host ports: any accidental non-Voice dispatch fails loudly.
         const executor = createActionExecutor(createActionExecutorBoundaryFixture({
             voiceConversationAction: async ({ actionId, input }) => actionId === 'ui.voice_global.conversations.list'
@@ -1193,6 +1202,10 @@ describe('generated OpenAI conversation Action admission and turn controls', () 
         }));
         const actionContext = { surface: 'ui' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const } };
         try {
+            const homeRequestOffset = homeRequests.length;
+            expect((await invoke('ui.voice_global.get', {})).voice.status).toBe('disconnected');
+            expect(providerRequests()).toEqual([]);
+            expect(peers).toHaveLength(0);
             useVoiceTargetStore.getState().setLastFocusedSessionAddress({ serverId: focusedServerId, sessionId: 'default-session' });
             for (const [target, expectedTarget] of [
                 [{ kind: 'session', sessionAddress: { serverId: explicitServerId, sessionId: 'explicit-session' } }, { kind: 'session', sessionAddress: { serverId: explicitServerId, sessionId: 'explicit-session' } }],
@@ -1202,6 +1215,9 @@ describe('generated OpenAI conversation Action admission and turn controls', () 
                 // Each vector starts from an actual focused surface. Explicit
                 // Start legitimately updates last-focused at the binding owner.
                 setFocusedSessionId('default-session', focusedServerId);
+                const providerRequestOffset = providerRequests().length;
+                const peerOffset = peers.length;
+                const trackOffset = micTracks.length;
                 const startResult = await executor.execute('ui.voice_global.start', { target, expectedAttempt: null }, actionContext);
                 expect(startResult.ok, JSON.stringify(startResult)).toBe(true);
                 if (!startResult.ok) throw new Error(startResult.errorCode);
@@ -1215,7 +1231,15 @@ describe('generated OpenAI conversation Action admission and turn controls', () 
                 if (!endResult.ok) throw new Error(endResult.errorCode);
                 expect(VoiceConversationActionOutputSchemas['ui.voice_global.end'].parse(endResult.result))
                     .toMatchObject({ status: 'completed', voice: { status: 'disconnected', canDismissEnded: true } });
+                expect(providerRequests().slice(providerRequestOffset)).toEqual([
+                    '/v1/realtime/client_secrets', '/v1/realtime/calls',
+                ]);
+                expect(peers.slice(peerOffset).map(peer => peer.connectionState)).toEqual(['closed']);
+                expect(micTracks.slice(trackOffset).map(track => track.readyState)).toEqual(['ended']);
+                // The default intent otherwise restarts the presented ended attempt.
+                expect((await invoke('ui.voice_global.dismiss', { expectedAttempt: currentToken, kind: 'ended' })).status).toBe('completed');
             }
+            expect(homeRequests.slice(homeRequestOffset).filter(request => request.path.startsWith('/v1/voice/'))).toEqual([]);
             const hold = holdFeatureResponse();
             const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
             let settled = false;
