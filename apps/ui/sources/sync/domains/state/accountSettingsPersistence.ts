@@ -1,4 +1,4 @@
-import { applySettings, settingsDefaults, settingsParse, type Settings } from '@/sync/domains/settings/settings';
+import { settingsDefaults, settingsParse, type Settings } from '@/sync/domains/settings/settings';
 import { areAccountSettingsJsonValuesEqual } from '@/sync/domains/settings/accountSettingsStructuralEquality';
 import { stripMigratedSessionOrganizationSettings } from '@/sync/domains/settings/parse/accountSettingsLegacyCleanup';
 import {
@@ -134,13 +134,17 @@ const LEGACY_ACCOUNT_SCOPE_SESSION_PRESENTATION_SETTING_KEYS = [
     'serverSelectionActiveTargetId',
 ] as const satisfies readonly (keyof Settings)[];
 
-function pickSettingsKeys(settings: Settings, keys: readonly (keyof Settings)[]): Partial<Settings> {
+function pickSettingsKeys(settings: Partial<Settings>, keys: readonly (keyof Settings)[]): Partial<Settings> {
     const picked: Partial<Settings> = {};
     const pickedRecord = picked as Record<string, unknown>;
     for (const key of keys) {
-        pickedRecord[key] = settings[key];
+        if (Object.hasOwn(settings, key)) pickedRecord[key] = settings[key];
     }
     return picked;
+}
+
+function pickPresentSettings(parsed: Partial<Settings>, raw: unknown): Partial<Settings> {
+    return isPlainRecord(raw) ? pickSettingsKeys(parsed, Object.keys(raw) as (keyof Settings)[]) : {};
 }
 
 function pickNonDefaultLegacySessionPresentationSettings(settings: Settings): Partial<Settings> {
@@ -271,14 +275,12 @@ export function prepareAccountSettingsScopeForActivation(
     const legacyPendingSettingsExists = typeof storage.getString('pending-settings') === 'string';
 
     if (legacySettingsExists && !hasCachedAccountSettings(loadAccountSettings(scope))) {
-        const legacySettings = settingsParse(loadSettings().settings);
-        const migratedSettings = applySettings(
-            settingsDefaults,
-            {
-                ...pickLocalOnlyAccountSettings(legacySettings),
-                ...pickLegacySettingsToPreserveDuringAccountScopeActivation(legacySettings),
-            },
-        );
+        const raw = loadSettings().settings;
+        const legacySettings = settingsParse(raw);
+        const migratedSettings = pickPresentSettings({
+            ...pickLocalOnlyAccountSettings(legacySettings),
+            ...pickLegacySettingsToPreserveDuringAccountScopeActivation(legacySettings),
+        }, raw);
         saveAccountSettingsEnvelope(scope, migratedSettings, null);
     }
 
@@ -333,23 +335,25 @@ export function prepareAccountSettingsScopeForActivation(
                     attemptedLegacyProfileIds: { ...legacyIntent?.attemptedLegacyProfileIds, ...currentIntent?.attemptedLegacyProfileIds },
                     ...(acknowledged ? { acknowledged: true as const } : {}),
                 } : null);
-            savePendingAccountSettings(legacyScope, {});
         }
         if (Object.keys(legacyPendingLocalOnlySettings).length > 0) {
             const current = loadAccountSettings(scope);
             const currentSettings = settingsParse(current.settings);
-            const currentLocalOnlySettings = hasCachedAccountSettings(current)
-                ? pickLocalOnlyAccountSettings(currentSettings)
-                : {};
+            const currentLocalOnlySettings = pickPresentSettings(pickLocalOnlyAccountSettings(currentSettings), current.settings);
             const mergedLocalOnlySettings = mergeSettingsForScopeMigration(
                 legacyPendingLocalOnlySettings,
                 currentLocalOnlySettings,
             );
             saveAccountSettingsEnvelope(
                 scope,
-                applySettings(currentSettings, normalizeMigratedLocalOnlySettings(mergedLocalOnlySettings)),
+                {
+                    ...pickPresentSettings(currentSettings, current.settings),
+                    ...normalizeMigratedLocalOnlySettings(mergedLocalOnlySettings),
+                },
                 current.version,
             );
+        }
+        if (Object.keys(legacyPending).length > 0 || Object.keys(legacyPendingLocalOnlySettings).length > 0) {
             savePendingAccountSettings(legacyScope, {});
         }
 
@@ -359,9 +363,10 @@ export function prepareAccountSettingsScopeForActivation(
         const legacyCachedSettingsAlreadyConsumed = storage.getString(legacyCachedMigrationKey) === '1';
         if (legacyCachedSettingsAlreadyConsumed) continue;
 
-        const legacySettings = settingsParse(loadAccountSettings(legacyScope).settings);
+        const legacyRawSettings = loadAccountSettings(legacyScope).settings;
+        const legacySettings = settingsParse(legacyRawSettings);
         const localOnlyMigration = migrateNestedServerIds(
-            pickLocalOnlyAccountSettings(legacySettings) as Record<string, unknown>,
+            pickPresentSettings(pickLocalOnlyAccountSettings(legacySettings), legacyRawSettings) as Record<string, unknown>,
         );
         const localOnlySettings = localOnlyMigration.settings as Partial<Settings>;
         const legacySessionPresentationMigration = migrateNestedServerIds(
@@ -377,12 +382,11 @@ export function prepareAccountSettingsScopeForActivation(
 
         const current = loadAccountSettings(scope);
         const currentSettings = settingsParse(current.settings);
-        const currentLocalOnlySettings = hasCachedAccountSettings(current)
-            ? pickLocalOnlyAccountSettings(currentSettings)
-            : {};
+        const presentCurrentSettings = pickPresentSettings(currentSettings, current.settings);
+        const currentLocalOnlySettings = pickPresentSettings(pickLocalOnlyAccountSettings(currentSettings), current.settings);
         const mergedLocalOnlySettings = mergeSettingsForScopeMigration(localOnlySettings, currentLocalOnlySettings);
         const currentSessionPresentationSettings = pickSettingsKeys(
-            currentSettings,
+            presentCurrentSettings,
             Object.keys(legacySessionPresentationSettings) as (keyof Settings)[],
         );
         const mergedSessionPresentationSettings = mergeSettingsForScopeMigration(
@@ -398,10 +402,11 @@ export function prepareAccountSettingsScopeForActivation(
             savePendingAccountSettings(scope, mergedPendingSettings);
         }
 
-        const mergedSettings = applySettings(currentSettings, {
+        const mergedSettings = {
+            ...presentCurrentSettings,
             ...normalizeMigratedLocalOnlySettings(mergedLocalOnlySettings),
             ...mergedPendingSettings,
-        });
+        };
         saveAccountSettingsEnvelope(scope, mergedSettings, current.version);
         storage.set(legacyCachedMigrationKey, '1');
     }
@@ -414,11 +419,10 @@ export function prepareAccountSettingsScopeForActivation(
 
         const current = loadAccountSettings(scope);
         if (hasCachedAccountSettings(current)) {
-            const currentSettings = settingsParse(current.settings);
+            const currentSettings = pickPresentSettings(settingsParse(current.settings), current.settings);
             const currentSettingsMigration = migrateNestedServerIds(currentSettings as Record<string, unknown>);
             if (currentSettingsMigration.changed) {
-                const migratedSettings = currentSettingsMigration.settings as Settings;
-                saveAccountSettingsEnvelope(scope, migratedSettings, current.version);
+                saveAccountSettingsEnvelope(scope, currentSettingsMigration.settings as Partial<Settings>, current.version);
                 const changedSettings = pickChangedServerIdentitySessionPresentationSettings(
                     currentSettingsMigration.settings,
                     currentSettingsMigration.changedKeys,
@@ -483,4 +487,13 @@ export function savePendingAccountSettings(scope: AccountSettingsScope, settings
     getPersistenceStorage().set(key, JSON.stringify({ ...sanitizedSettings,
         ...(pendingIntent ? { [THEME_MIGRATION_EDITS_KEY]: pendingIntent } : {}),
     }));
+}
+
+/** Ordinary flushes can lag behind another tab's immediately persisted theme edits. */
+export function savePendingAccountSettingsPreservingTheme(scope: AccountSettingsScope, settings: Partial<Settings>): void {
+    const { themeProfiles: _memoryTheme, ...ordinaryPending } = settings;
+    const persisted = loadPendingAccountSettingsState(scope);
+    const themeProfiles = persisted.settings.themeProfiles;
+    savePendingAccountSettings(scope, themeProfiles ? { ...ordinaryPending, themeProfiles } : ordinaryPending,
+        persisted.themeProfileMigration);
 }

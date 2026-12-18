@@ -132,6 +132,7 @@ import {
 import {
     loadPendingAccountSettings,
     savePendingAccountSettings,
+    savePendingAccountSettingsPreservingTheme,
 } from './domains/state/accountSettingsPersistence';
 import {
     assertSafePendingIdPathSegment,
@@ -1973,7 +1974,7 @@ class Sync {
         }
         this.pendingSettingsDirty = false;
         if (!this.pendingSettingsScope) return;
-        savePendingAccountSettings(this.pendingSettingsScope, this.pendingSettings);
+        savePendingAccountSettingsPreservingTheme(this.pendingSettingsScope, this.pendingSettings);
     }
 
     private schedulePendingSettingsFlush = () => {
@@ -1995,7 +1996,7 @@ class Sync {
             flush: () => {
                 // Persist pending settings for crash/restart safety.
                 if (this.pendingSettingsScope) {
-                    savePendingAccountSettings(this.pendingSettingsScope, this.pendingSettings);
+                    savePendingAccountSettingsPreservingTheme(this.pendingSettingsScope, this.pendingSettings);
                 }
                 // Trigger server sync (can be retried later).
                 this.settingsSync.invalidate();
@@ -5664,15 +5665,14 @@ class Sync {
                 ? this.pendingSettings : null,
             settingsSecretsKey: this.settingsSecretsKey,
             settingsSecretsReadKeys: this.settingsSecretsReadKeys,
-            clearPendingSettings: (nextPendingSettings) => {
-                if (settingsScope) {
-                    savePendingAccountSettings(settingsScope, nextPendingSettings);
-                    if (areAccountSettingsScopesEqual(this.pendingSettingsScope, settingsScope)) {
-                        this.pendingSettings = nextPendingSettings;
-                    }
-                    return;
-                }
-                this.pendingSettings = nextPendingSettings;
+            clearPendingSettings: (nextPendingSettings, themeIntent) => {
+                if (settingsScope) savePendingAccountSettings(settingsScope, nextPendingSettings, themeIntent);
+                if (this.pendingSettingsScope !== settingsScope
+                    && !areAccountSettingsScopesEqual(this.pendingSettingsScope, settingsScope)) return;
+                // The durable checkpoint can outlive this run or be retired by another tab.
+                const { themeProfiles: _themeProfiles, ...ordinaryPending } = nextPendingSettings;
+                this.pendingSettings = themeIntent?.acknowledged && themeIntent.edits.length === 0
+                    ? ordinaryPending : nextPendingSettings;
             },
             onLegacySessionOrganizationImported: ({ pinnedSessionIds }) => {
                 this.handleLegacySessionOrganizationImported({
@@ -5725,9 +5725,10 @@ class Sync {
 
     public prepareAccountSettingsForDaemonSpawn = async (): Promise<PreparedAccountSettingsForDaemonSpawn> => {
         this.flushPendingSettingsForCurrentScopeNow();
+        const capturedScope = this.pendingSettingsScope;
         return await prepareAccountSettingsForDaemonSpawnEngine({
-            settingsScope: this.pendingSettingsScope,
-            pendingSettings: { ...this.pendingSettings },
+            settingsScope: capturedScope,
+            pendingSettings: capturedScope ? loadPendingAccountSettings(capturedScope) : { ...this.pendingSettings },
             getActiveSettingsScope: () => storage.getState().settingsScope,
             getCurrentSettingsVersion: () => storage.getState().settingsVersion,
             flushPendingServerSettings: async () => {
@@ -5737,7 +5738,7 @@ class Sync {
                 const settingsScope = this.pendingSettingsScope;
                 const nextPendingSettings = removeCommittedPendingSettings(this.pendingSettings, submittedPendingSettings);
                 if (settingsScope) {
-                    savePendingAccountSettings(settingsScope, nextPendingSettings);
+                    savePendingAccountSettingsPreservingTheme(settingsScope, nextPendingSettings);
                 }
                 this.pendingSettings = nextPendingSettings;
             },

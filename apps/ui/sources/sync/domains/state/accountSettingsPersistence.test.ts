@@ -214,6 +214,28 @@ describe('accountSettingsPersistence', () => {
         expect(mod.loadPendingAccountSettings(identityScope)).toEqual({ crashReportsOptOut: true });
     });
 
+    it('imports distinct local preferences from successive sparse legacy scopes', async () => {
+        const mod = await loadAccountSettingsPersistenceModule();
+        expect(mod, 'account settings persistence module should exist').not.toBeNull();
+        if (!mod) return;
+
+        const identityScope = { serverId: 'srv_identity', accountId: 'account-a' };
+        const firstLegacyScope = { serverId: 'localhost-18829', accountId: 'account-a' };
+        const secondLegacyScope = { serverId: 'public-host-18829', accountId: 'account-a' };
+        const lastUsedBackendTarget = { kind: 'configuredAcpBackend', backendId: 'review-bot' } as const;
+        mod.savePendingAccountSettings(firstLegacyScope, { lastUsedAgent: 'codex' });
+        mod.savePendingAccountSettings(secondLegacyScope, { lastUsedAgent: 'claude', lastUsedBackendTarget });
+
+        mod.prepareAccountSettingsScopeForActivation(identityScope, [firstLegacyScope, secondLegacyScope]);
+
+        expect(mod.loadAccountSettings(identityScope).settings).toMatchObject({
+            lastUsedAgent: 'codex',
+            lastUsedBackendTarget,
+        });
+        expect(mod.loadPendingAccountSettings(firstLegacyScope)).toEqual({});
+        expect(mod.loadPendingAccountSettings(secondLegacyScope)).toEqual({});
+    });
+
     it('drops host-derived pending migrated organization collections during identity scope activation', async () => {
         const mod = await loadAccountSettingsPersistenceModule();
         expect(mod, 'account settings persistence module should exist').not.toBeNull();
