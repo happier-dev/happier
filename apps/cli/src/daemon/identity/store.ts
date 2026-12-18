@@ -17,8 +17,7 @@ import {
 } from 'node:fs';
 import { dirname } from 'node:path';
 import tweetnacl from 'tweetnacl';
-import { MachineInstallationIdentityV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
-import type { MachineInstallationIdentityV1 } from '@happier-dev/protocol';
+import { MachineInstallationIdentityV1Schema, type MachineInstallationIdentityV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { XWING_DRAFT11_SEED_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
 

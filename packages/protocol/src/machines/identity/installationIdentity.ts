@@ -10,10 +10,11 @@ import {
 } from '../../crypto/ed25519.js';
 import { MachineReplacementReasonSchema } from './machineReplacement.js';
 import { MachineLiveStreamSourceAdmissionBindingV1Schema, type MachineLiveStreamSourceAdmissionBindingV1 } from '../peer/mediation/stream/sourceAdmissionV1.js';
-import { MachineInstallationPublicKeySchema, MachineInstallationPrivateKeySchema,
-    MachineInstallationXWingPublicKeySchema, type MachineInstallationProofV1, validateBase64UrlEncodedBytes,
+import { MachineInstallationPrivateKeySchema,
+    MachineInstallationXWingPublicKeySchema, type MachineInstallationProofV1,
     verifyMachineInstallationProofBytes } from './installationKeySchemas.js';
 export { MachineInstallationPublicKeySchema, MachineInstallationPrivateKeySchema, MachineInstallationProofSignatureSchema,
+    MachineInstallationIdentityV1Schema, type MachineInstallationIdentityV1,
     MachineInstallationProofV1Schema, type MachineInstallationProofV1,
     MachineInstallationPublicIdentityV1Schema, type MachineInstallationPublicIdentityV1 } from './installationKeySchemas.js';
 import { SocketRpcMachineAdmissionContextV1Schema } from '../machineAccessV1.js';
@@ -35,18 +36,6 @@ export {
     computeContentPublicKeyFingerprint,
     type ContentPublicKeyFingerprint,
 } from './contentPublicKeyFingerprint.js';
-export const MachineInstallationIdentityV1Schema = lazyZodSchema(() => z.object({
-    version: z.literal(1),
-    installationId: z.string().check(z.trim(), z.minLength(1)),
-    createdAt: z.number().check(z.int(), z.nonnegative()),
-    publicKey: MachineInstallationPublicKeySchema,
-    privateKey: z.string().check(z.trim(), z.minLength(1)),
-}).check(z.superRefine((identity, ctx) => {
-    validateBase64UrlEncodedBytes(identity.privateKey, 'privateKey', ED25519_SECRET_KEY_BYTES, ctx, ['privateKey']);
-})));
-
-export type MachineInstallationIdentityV1 = z.infer<typeof MachineInstallationIdentityV1Schema>;
-
 export const RequesterSessionCurrentnessPurposeV1Schema = lazyZodSchema(() => z.strictObject({
     kind: z.literal('requester_session_currentness'),
     sessionId: z.string().check(z.minLength(1)),

@@ -86,6 +86,18 @@ export const MachineInstallationPublicIdentityV1Schema = lazyZodSchema(() => z.s
 }));
 export type MachineInstallationPublicIdentityV1 = Readonly<z.infer<typeof MachineInstallationPublicIdentityV1Schema>>;
 
+export const MachineInstallationIdentityV1Schema = lazyZodSchema(() => z.object({
+    version: z.literal(1),
+    installationId: z.string().check(z.trim(), z.minLength(1)),
+    createdAt: z.number().check(z.int(), z.nonnegative()),
+    publicKey: MachineInstallationPublicKeySchema,
+    privateKey: z.string().check(z.trim(), z.minLength(1)),
+}).check(z.superRefine((identity, ctx) => {
+    validateBase64UrlEncodedBytes(identity.privateKey, 'privateKey', ED25519_SECRET_KEY_BYTES, ctx, ['privateKey']);
+})));
+
+export type MachineInstallationIdentityV1 = z.infer<typeof MachineInstallationIdentityV1Schema>;
+
 export const MachineInstallationPrivateKeySchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.superRefine((value, ctx) => {
         validateBase64UrlEncodedBytes(value, 'privateKey', ED25519_SECRET_KEY_BYTES, ctx);
     })));
