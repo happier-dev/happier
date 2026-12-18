@@ -109,6 +109,8 @@ export type SharedSubscriptionStoreConfig<
      * the snapshot, which is right for a domain whose entries and publications share a scope.
      */
     snapshotCoversEntry?: (entryInput: TInput, snapshot: TSnapshot, publishInput: TInput) => boolean;
+    /** Applies facts a partial publication establishes while the rest of the entry refreshes. */
+    applyPartialSnapshot?: (state: TState, entryInput: TInput, snapshot: TSnapshot, publishInput: TInput) => TState;
     /**
      * Optional push half. While an entry has subscribers the store keeps exactly one watch
      * outstanding and re-arms it on every answer, so a domain that supplies this stays fresh
@@ -649,6 +651,9 @@ export function createSharedSubscriptionStore<
                     continue;
                 }
                 if (snapshotCoversEntry && !snapshotCoversEntry(entry.input, snapshot, input)) {
+                    if (config.applyPartialSnapshot) {
+                        setState(entry, config.applyPartialSnapshot(entry.state, entry.input, snapshot, input));
+                    }
                     if (entry.refCount <= 0) continue;
                     if (entry.inFlight) entry.refreshRequested = true;
                     void runRefresh(entry);

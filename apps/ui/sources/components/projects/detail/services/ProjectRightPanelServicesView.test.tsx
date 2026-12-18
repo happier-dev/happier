@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { fileURLToPath } from 'node:url';
+import { StyleSheet } from 'react-native';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LocalServiceLauncherSnapshotV1} from '@happier-dev/protocol/local/services/launcher/v1';
 import type { LocalServicePreviewResourceV1 } from '@happier-dev/protocol/local/services/preview/v1';
@@ -18,11 +19,12 @@ import { readExplicitActionApprovalPreferenceV1 } from '@happier-dev/protocol/ac
 import { createProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { DaemonLocalServiceLauncherSnapshotResponseV1Schema, DaemonLocalServiceLauncherStartRequestV1Schema,
     DaemonLocalServiceLauncherStartResponseV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
-import { DaemonLocalServicePublicPreviewCreateResponseV1Schema } from '@happier-dev/protocol/local/services/public/v1';
+import { DaemonLocalServicePublicPreviewCreateResponseV1Schema, DaemonLocalServicePublicPreviewRevokeResponseV1Schema,
+    LocalServicePublicExposureV1Schema, LocalServicePublicPreviewSnapshotV1Schema } from '@happier-dev/protocol/local/services/public/v1';
 import type { IModal } from '@/modal/types';
 import { buildLocalServiceInventoryRow, buildLocalServiceInventoryState } from '@/dev/testkit/fixtures/localServices';
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
-import { pressTestInstanceAsync, renderScreen, flushHookEffects } from '@/dev/testkit';
+import { createDeferred, pressTestInstanceAsync, renderScreen, flushHookEffects } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -136,26 +138,26 @@ function buildLauncherState() {
     });
 }
 
-function buildPublicPreviewLauncherState() {
+function buildPublicPreviewLauncherState(bindings = [{ id: 'project-feed', previewId: publicPreviewId, port: 3000 }]) {
     const snapshot = buildLocalServiceLauncherSnapshot({
         machineId: 'machine-a',
         accountId: 'project-account',
         sessionId: 'session-a',
         updatedAt: 3_000,
         runTargets: [],
-        inventoryEntries: [buildLocalServiceInventoryRow({ id: 'project-feed', port: 3000,
+        inventoryEntries: bindings.map(({ id, port }) => buildLocalServiceInventoryRow({ id, port,
             classification: { kind: 'vite', displayName: 'Vite', confidence: 'high', lowSignal: false, signals: ['vite'] },
-            provenance: { session: { id: 'session-a' } } })],
-        previewResources: [{
-            previewId: publicPreviewId,
+            provenance: { session: { id: 'session-a' } } })),
+        previewResources: bindings.map(({ previewId, port }) => ({
+            previewId,
             machineId: 'machine-a',
             sessionId: 'session-a',
-            owner: { kind: 'session', id: 'session-a' },
-            target: { scheme: 'http', host: '127.0.0.1', port: 3000 },
+            owner: { kind: 'session' as const, id: 'session-a' },
+            target: { scheme: 'http' as const, host: '127.0.0.1', port },
             initialPath: { pathname: '/', search: '' },
-            display: { title: 'Project feed preview', addressLabel: 'localhost:3000' },
-            originMode: 'host',
-        }],
+            display: { title: 'Project feed preview', addressLabel: `localhost:${port}` },
+            originMode: 'host' as const,
+        })),
     });
     return applyLocalServiceLauncherSnapshot(createLocalServiceLauncherState(), snapshot);
 }
@@ -722,6 +724,162 @@ describe('ProjectRightPanelServicesView', () => {
             protocolVersion: 1, machineId: 'machine-a', targetId: 'inventory:project-feed',
             status: 'succeeded', snapshot: { targets: [] },
         });
+    });
+
+    it('keeps a mounted Revoke in place through a typed failure and settles a successful Retry', async () => {
+        const { t } = await import('@/text');
+        const issuedAt = Date.now();
+        const exposure = LocalServicePublicExposureV1Schema.parse({
+            exposureId: 'services-revoke', previewId: publicPreviewId, sessionId: 'session-a', machineId: 'machine-a',
+            mode: 'secret_link', state: 'active', publicUrl: 'https://preview.example.test/services-revoke',
+            issuedAt, expiresAt: issuedAt + 600_000, auditEventIds: ['audit-issued'], rateLimitProfileId: 'default',
+        });
+        const snapshot = LocalServicePublicPreviewSnapshotV1Schema.parse({
+            v: 1, machineId: exposure.machineId, sessionId: exposure.sessionId, generatedAt: issuedAt,
+            refreshState: 'idle', policy: buildPublicPreviewState().policy, exposures: [exposure], diagnostics: [],
+        });
+        const firstRevoke = createDeferred<unknown>();
+        const refusal = { ok: false, errorCode: 'audit_sink_unavailable', error: 'audit_sink_unavailable' } as const;
+        const revokedAt = issuedAt + 1;
+        let revoked = false;
+        const receiveStatus = async () => {
+            return { ok: true as const, snapshot: revoked ? { ...snapshot, generatedAt: revokedAt, exposures: [] } : snapshot };
+        };
+        let revokeCalls = 0;
+        const revoke = vi.fn(async (_payload: unknown) => {
+            if (++revokeCalls === 1) return firstRevoke.promise;
+            revoked = true;
+            return DaemonLocalServicePublicPreviewRevokeResponseV1Schema.parse({ protocolVersion: 1,
+                exposureId: exposure.exposureId, revokedAt, snapshot: { ...snapshot, previewId: exposure.previewId,
+                    generatedAt: revokedAt, exposures: [{ ...exposure, state: 'revoked', revokedAt }] } });
+        });
+        rpc.machine.mockImplementation(async ({ method, payload }: { method: string; payload: unknown }) => {
+            if (method === RPC_METHODS.DAEMON_LOCAL_SERVICES_PUBLIC_PREVIEW_REVOKE) return revoke(payload);
+            throw new Error(`unexpected_rpc:${method}`);
+        });
+        const runtimeActionExecute = createFrontDoorRuntimeActionExecutor();
+        const screen = await renderScreen(<ProjectRightPanelServicesView machineId="machine-a" serverId={serverId}
+            inventoryState={buildLocalServiceInventoryState({ rows: [] })} launcherState={buildPublicPreviewLauncherState()}
+            publicPreviewStatusClient={receiveStatus} runtimeActionExecute={runtimeActionExecute} />);
+        const row = 'project-rightpanel-services-row:inventory:project-feed';
+        const share = `${row}-public-preview-exposure:${exposure.exposureId}`;
+        try {
+            await screen.pressByTestIdAsync(`${row}-item`);
+            await vi.waitFor(() => expect(screen.findHostByTestId(`${share}-revoke`)).not.toBeNull());
+            const label = t('localServices.publicPreview.revokeConfirmCta');
+            const mounted = screen.findHostByTestId(`${share}-revoke`);
+            const readLabel = () => screen.findHostByTestId(`${share}-revoke`)?.findAll(node =>
+                typeof node.type === 'string' && node.children.includes(label))[0];
+            const mountedLabel = readLabel();
+            expect(mountedLabel).toBeDefined();
+            await screen.pressByTestIdAsync(`${share}-revoke`);
+            await vi.waitFor(() => expect(revoke).toHaveBeenCalledExactlyOnceWith({ machineId: exposure.machineId,
+                previewId: exposure.previewId, sessionId: exposure.sessionId, exposureId: exposure.exposureId }));
+            expect(modalConfirmMock).toHaveBeenCalledOnce();
+            expect(screen.findHostByTestId(`${share}-revoke`)).toBe(mounted);
+            expect(readLabel()).toBe(mountedLabel);
+            expect.soft(StyleSheet.flatten(readLabel()?.props.style)?.opacity, 'pending Revoke label remains visible').not.toBe(0);
+            firstRevoke.resolve(refusal);
+            await flushHookEffects();
+            expect(screen.findHostByTestId(`${share}-failure.action`), 'the typed refusal offers Retry where Revoke was pressed').not.toBeNull();
+            expect(screen.findHostByTestId(`${share}-revoke`)).toBe(mounted);
+            expect(readLabel()).toBe(mountedLabel);
+            expect(screen.getTextContent()).toContain(t('common.retry'));
+            await screen.pressByTestIdAsync(`${share}-failure.details`);
+            expect(screen.getTextContent()).toContain(refusal.errorCode);
+            await screen.pressByTestIdAsync(`${share}-failure.action`);
+            await vi.waitFor(() => expect(screen.findHostByTestId(`${share}-ended`)).not.toBeNull());
+            expect(revoke).toHaveBeenCalledTimes(2);
+            expect(screen.findHostByTestId(`${share}-revoke`)).toBeNull();
+        } finally {
+            firstRevoke.resolve(refusal);
+            await screen.unmount();
+        }
+    });
+
+    it('keeps the stopped Revoke result beside an older live link and across adjacent previews', async () => {
+        const { LocalServicePublicPreviewControls } = await import('@/components/sessions/localServices/LocalServicePublicPreviewControls');
+        const { createLocalServicePublicPreviewActions } = await import('@/components/sessions/localServices/publicPreviewActions');
+        const { selectLocalServiceLaunchTargets } = await import('@/sync/domains/local/services/launch/store');
+        const { invalidateLocalServicePublicPreviewStore } = await import('@/sync/domains/local/services/publicPreview/sharedStore');
+        const { useLocalServicePublicPreviewState } = await import('@/sync/domains/local/services/publicPreview/useLocalServicePublicPreviewState');
+        const sessionId = 'session-a';
+        const scope = { machineId: 'machine-a', serverId, accountId: 'project-account', sessionId };
+        const consolePreviewId = previewIdForInventoryEntry(scope.accountId, scope.machineId, sessionId, 'project-console');
+        const launchTargets = selectLocalServiceLaunchTargets(buildPublicPreviewLauncherState([
+            { id: 'project-feed', previewId: publicPreviewId, port: 3000 },
+            { id: 'project-console', previewId: consolePreviewId, port: 3001 },
+        ]));
+        const now = Date.now();
+        const exposure = (exposureId: string, previewId: string, issuedAt: number, state: 'active' | 'expired' = 'active') =>
+            LocalServicePublicExposureV1Schema.parse({
+                exposureId, previewId, sessionId, machineId: scope.machineId, mode: 'secret_link', state,
+                publicUrl: `https://preview.example.test/${exposureId}`,
+                issuedAt, expiresAt: issuedAt + 600_000, auditEventIds: ['audit-issued'], rateLimitProfileId: 'default',
+            });
+        const older = exposure('feed-older', publicPreviewId, now - 20);
+        const feed = exposure('feed-revoked', publicPreviewId, now - 10);
+        const other = exposure('console-revoked', consolePreviewId, now - 5);
+        const newer = exposure('feed-newer', publicPreviewId, now + 10, 'expired');
+        let generation = now;
+        let exposed = [older, feed, other];
+        const snapshot = (exposures: typeof exposed) => LocalServicePublicPreviewSnapshotV1Schema.parse({
+            v: 1, machineId: scope.machineId, sessionId, generatedAt: generation, refreshState: 'idle',
+            policy: buildPublicPreviewState().policy, exposures, diagnostics: [],
+        });
+        // Only status and revoke transport are substituted. Both paths use the same mounted store.
+        const receiveStatus = async () => ({ ok: true as const, snapshot: snapshot(exposed) });
+        rpc.machine.mockImplementation(async ({ method, payload }: { method: string; payload: { exposureId?: string } }) => {
+            if (method !== RPC_METHODS.DAEMON_LOCAL_SERVICES_PUBLIC_PREVIEW_REVOKE) throw new Error(`unexpected_rpc:${method}`);
+            const row = exposed.find(({ exposureId }) => exposureId === payload.exposureId);
+            if (!row) throw new Error('test exposure was already removed');
+            exposed = exposed.filter(({ exposureId }) => exposureId !== row.exposureId);
+            const revokedAt = ++generation;
+            return DaemonLocalServicePublicPreviewRevokeResponseV1Schema.parse({
+                protocolVersion: 1, exposureId: row.exposureId, revokedAt,
+                snapshot: { ...snapshot([{ ...row, state: 'revoked', revokedAt }]), previewId: row.previewId },
+            });
+        });
+        const actions = createLocalServicePublicPreviewActions({
+            runtimeActionExecute: createFrontDoorRuntimeActionExecutor(), machineId: scope.machineId, serverId, sessionId,
+            expectedAccountId: scope.accountId, copyToClipboard: async () => true,
+        });
+        function MountedControls() {
+            const state = useLocalServicePublicPreviewState({ ...scope, statusClient: receiveStatus });
+            return <LocalServicePublicPreviewControls launchTargets={launchTargets} state={state} actions={actions}
+                shareInActionLine testID="mounted-preview-controls" />;
+        }
+        const screen = await renderScreen(<MountedControls />);
+        const row = ({ exposureId }: typeof feed, suffix: 'revoke' | 'ended') =>
+            screen.findHostByTestId(`mounted-preview-controls-exposure:${exposureId}-${suffix}`);
+        const revoke = async (target: typeof feed) => {
+            const id = `mounted-preview-controls-exposure:${target.exposureId}-revoke`;
+            await vi.waitFor(() => expect(row(target, 'revoke'), `ready for press: ${target.exposureId}`).not.toBeNull());
+            await screen.pressByTestIdAsync(id);
+            await vi.waitFor(() => expect(row(target, 'revoke'), `revoke settled: ${target.exposureId}`).toBeNull());
+        };
+        const refresh = async (rows: typeof exposed) => {
+            exposed = rows;
+            generation++;
+            invalidateLocalServicePublicPreviewStore(scope);
+            await flushHookEffects();
+        };
+        try {
+            await revoke(feed);
+            expect.soft(row(feed, 'ended'), 'the older active sibling keeps the stopped link visible').not.toBeNull();
+            expect(row(older, 'revoke')).not.toBeNull();
+            await revoke(other);
+            expect.soft(row(feed, 'ended'), 'revoking the adjacent preview keeps the first result visible').not.toBeNull();
+            expect(row(other, 'ended')).not.toBeNull();
+            await refresh([older, newer]);
+            expect.soft(row(newer, 'ended'), 'the newer ended link replaces the prior result').not.toBeNull();
+            expect(row(feed, 'ended')).toBeNull();
+            await refresh([older]);
+            expect(row(feed, 'ended')).toBeNull();
+            expect(row(other, 'ended')).not.toBeNull();
+        } finally {
+            await screen.unmount();
+        }
     });
 
     it('creates a public preview through the real Services Action host under the Account UI approval waiver', async () => {

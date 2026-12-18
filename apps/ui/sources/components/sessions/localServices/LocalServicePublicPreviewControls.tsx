@@ -15,6 +15,7 @@ import type {
 import { DEFAULT_LOCAL_SERVICE_TAILNET_SHARE_MAX_TTL_MS_V1 } from '@happier-dev/protocol/local/services/public/v1';
 
 import { IconButton } from '@/components/ui/buttons/IconButton';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Item } from '@/components/ui/lists/Item';
 import { CopiedPill } from '@/components/ui/copy/CopiedPill';
@@ -53,6 +54,7 @@ import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlForm
 import { isActionApprovalRequiredForHome } from '@/sync/domains/settings/actionsSettings';
 import { canRegisterLocalServicePreview, readLaunchPreviewServiceTarget } from '@/sync/domains/local/services/preview/resolveLaunchTarget';
 
+import { LocalServiceActionFailureNotice } from './LocalServiceActionFailureNotice';
 import { useLocalServiceActionRunner, type LocalServiceActionRunner } from './localServiceActionOutcome';
 import type { LocalServiceCapabilityDisabledReasons } from './useLocalServicePublicPreviewFeature';
 import {
@@ -235,27 +237,20 @@ function canPreparePreview(target: PublicPreviewTarget): boolean {
 
 /** The link can no longer be opened by anyone: there is nothing to revoke, and a new one can be shared. */
 function hasExposureEnded(exposure: LocalServicePublicExposureV1, nowMs: number): boolean {
-    return exposure.state === 'stopped' || selectLocalServicePublicExposureExpiry(exposure, nowMs).expired;
+    return exposure.state === 'stopped' || exposure.state === 'revoked' || selectLocalServicePublicExposureExpiry(exposure, nowMs).expired;
 }
 
-/**
- * Every exposure for a preview that is still worth showing.
- *
- * Deliberately NOT `state === 'active'`. Filtering to active is the §9.1 "Expire" defect: the row
- * simply vanished, and the user could not tell whether the link had expired or someone had revoked
- * it. A revoked one is hidden because the user just revoked it and its disappearance IS the
- * confirmation. The last one to end stays and says so until a new link takes its place.
- */
+/** Keep the newest link's result visible alongside any older links that are still live. */
 function visibleExposuresForBinding(
     state: LocalServicePublicPreviewState,
     binding: Parameters<typeof selectLocalServicePublicPreviewRowsForBinding>[1],
 ): readonly LocalServicePublicExposureV1[] {
     const now = Date.now();
-    const exposures = selectLocalServicePublicPreviewRowsForBinding(state, binding)
-        .filter((exposure) => exposure.state !== 'revoked');
+    const exposures = selectLocalServicePublicPreviewRowsForBinding(state, binding);
+    if (exposures.length === 0) return exposures;
+    const latest = exposures.reduce((last, next) => next.issuedAt > last.issuedAt ? next : last);
     const open = exposures.filter((exposure) => !hasExposureEnded(exposure, now));
-    if (open.length > 0) return open;
-    return exposures.length > 0 ? [exposures.reduce((last, next) => next.issuedAt > last.issuedAt ? next : last)] : [];
+    return hasExposureEnded(latest, now) ? [...open, latest] : open;
 }
 
 function countOpenExposures(state: LocalServicePublicPreviewState): number {
@@ -611,37 +606,37 @@ function useExposureEntrance() {
 function ExposureRow(props: Readonly<{
     exposure: LocalServicePublicExposureV1;
     actions: LocalServicePublicPreviewActions;
-    pending: boolean;
-    runAction: ReturnType<typeof useLocalServiceActionRunner>['run'];
+    runCopy: LocalServiceActionRunner['run'];
     testID: string;
 }>): React.ReactElement {
     const styles = stylesheet;
-    const { exposure } = props;
+    const { exposure, actions, runCopy } = props;
     const countdown = useExposureCountdown(exposure);
     const entrance = useExposureEntrance();
     const copyFeedback = useHappierCopyFeedback();
+    const { run: runRevoke, pendingId, failure, dismissFailure } = useLocalServiceActionRunner({ presentation: 'inline' });
     const [revealed, setRevealed] = React.useState(false);
     // Q2/F0-C3: the small plain controls grow a real box-model press frame (react-native-web ignores
     // `hitSlop`, and the desktop app IS the web bundle) bounded by the declared neighbour gap.
     const onCopy = React.useCallback(() => {
         void (async () => {
-            const copied = await props.runAction({
+            const copied = await runCopy({
                 id: `exposure:${exposure.exposureId}`,
                 failureTitle: t('localServices.actions.failureTitle.copyExposure'),
-                action: () => props.actions.copyUrl(exposure),
+                action: () => actions.copyUrl(exposure),
             });
             if (copied) {
                 copyFeedback.markCopied();
             }
         })();
-    }, [copyFeedback, exposure, props]);
+    }, [actions, copyFeedback, exposure, runCopy]);
 
     const onRevoke = React.useCallback(() => {
         void (async () => {
-            await props.runAction({
-                id: `exposure:${exposure.exposureId}`,
+            await runRevoke({
+                id: exposure.exposureId,
                 failureTitle: t('localServices.actions.failureTitle.revokeExposure'),
-                action: () => props.actions.revoke(exposure, {
+                action: () => actions.revoke(exposure, {
                     confirmation: () => Modal.confirm(
                         t('localServices.publicPreview.revokeConfirmTitle'),
                         t('localServices.publicPreview.revokeConfirmMessage', { url: maskPublicUrl(exposure.publicUrl) }),
@@ -650,10 +645,10 @@ function ExposureRow(props: Readonly<{
                 }),
             });
         })();
-    }, [exposure, props]);
+    }, [actions, exposure, runRevoke]);
 
     const temporaryRoute = exposure.temporaryRoute;
-    const stopped = exposure.state === 'stopped';
+    const stopped = exposure.state === 'stopped' || exposure.state === 'revoked';
     const endedReason = stopped
         ? temporaryAddressStoppedSubtitle(exposure.stopReason)
         : countdown.expired ? t('localServices.publicPreview.expiredSubtitle') : null;
@@ -705,7 +700,7 @@ function ExposureRow(props: Readonly<{
                         numberOfLines={1}
                         ellipsizeMode="middle"
                     >
-                        {revealed ? exposure.publicUrl : maskPublicUrl(exposure.publicUrl)}
+                        {revealed && !stopped ? exposure.publicUrl : maskPublicUrl(exposure.publicUrl)}
                     </Text>
                     <View style={styles.actionRow}>
                         <CopiedPill visible={copyFeedback.isCopied()} testID={`${props.testID}-copy-feedback`} />
@@ -720,7 +715,7 @@ function ExposureRow(props: Readonly<{
                                 : t('localServices.publicPreview.revealUrlA11y')}
                             variant="plain"
                             size={24}
-                            disabled={Boolean(temporaryRoute) && !countdown.ready}
+                            disabled={stopped || (Boolean(temporaryRoute) && !countdown.ready)}
                             interactiveTargetGapPx={4}
                             onPress={() => setRevealed((current) => !current)}
                         />
@@ -752,11 +747,19 @@ function ExposureRow(props: Readonly<{
                         display="secondary"
                         title={t('localServices.publicPreview.revokeConfirmCta')}
                         accessibilityLabel={t('localServices.publicPreview.revokeActionA11y')}
-                        loading={props.pending}
+                        leading={<Icon name="link" size={ICON_SIZE.xs} />}
+                        loading={pendingId !== null}
                         onPress={onRevoke}
                     />
                 </View>}
             </View>
+            {failure && endedReason === null ? (
+                <LocalServiceActionFailureNotice
+                    failure={failure}
+                    onDismiss={dismissFailure}
+                    testID={`${props.testID}-failure`}
+                />
+            ) : null}
             {/* The QR carries the secret link, so it appears only once the user reveals the link. */}
             {revealed && countdown.ready ? (
                 <View style={styles.qrRow}>
@@ -859,11 +862,10 @@ export function LocalServicePublicPreviewControls(props: Readonly<{
     reasonsInList?: boolean;
     testID?: string;
 }>): React.ReactElement | null {
-    const runner = useLocalServiceActionRunner();
+    const copyRunner = useLocalServiceActionRunner();
     const capabilityDisabledReasons = props.capabilityDisabledReasons;
     const state = props.state;
     const actions = props.actions;
-
     const targets = React.useMemo(
         (): readonly PublicPreviewTarget[] => (state && actions
             ? props.browserTarget
@@ -907,8 +909,7 @@ export function LocalServicePublicPreviewControls(props: Readonly<{
                     key={`exposure:${exposure.exposureId}`}
                     exposure={exposure}
                     actions={actions}
-                    pending={runner.pendingId === `exposure:${exposure.exposureId}`}
-                    runAction={runner.run}
+                    runCopy={copyRunner.run}
                     testID={`${testID}-exposure:${exposure.exposureId}`}
                 />
             ))}

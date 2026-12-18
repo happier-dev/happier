@@ -10,6 +10,7 @@ import type { LocalServicePreviewServiceTargetV1 } from '@happier-dev/protocol/l
 import { matchesLocalServicePublicPreviewServiceBinding } from './api';
 
 import { readLocalServicePreviewDiagnostics } from '../preview/diagnostics';
+import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
 
@@ -86,6 +87,48 @@ export function applyLocalServicePublicPreviewRefreshFailed(
     };
 }
 
+function exposureBindingKey(row: LocalServicePublicExposureV1): string {
+    return createCanonicalJsonSigningInput(row.serviceTarget ?? [row.sessionId ?? null, row.previewId]);
+}
+
+export function applyLocalServicePublicPreviewRevocation(
+    state: LocalServicePublicPreviewState,
+    revocation: LocalServicePublicExposureV1,
+): LocalServicePublicPreviewState {
+    const current = state.exposuresById.get(revocation.exposureId);
+    if (areExposuresEquivalent(current, revocation)) return state;
+    const exposuresById = new Map(state.exposuresById);
+    exposuresById.set(revocation.exposureId, revocation);
+    reconcileRevokedExposures(state.exposuresById, exposuresById);
+    if (!current && !exposuresById.has(revocation.exposureId)) return state;
+    return {
+        ...state,
+        machineId: revocation.machineId,
+        exposureIds: [...exposuresById.keys()],
+        exposuresById,
+    };
+}
+
+/** A broad status can omit revoked links. Keep each binding's receipt until a newer link replaces it. */
+function reconcileRevokedExposures(
+    previous: ReadonlyMap<string, LocalServicePublicExposureV1>,
+    next: Map<string, LocalServicePublicExposureV1>,
+): void {
+    for (const [id, row] of previous) {
+        if (row.state === 'revoked' && next.get(id)?.state !== 'revoked') next.set(id, row);
+    }
+    const revoked = [...next.values()].filter(row => row.state === 'revoked');
+    if (revoked.length === 0) return;
+    const newestIssuedAt = new Map<string, number>();
+    for (const row of next.values()) {
+        const binding = exposureBindingKey(row);
+        newestIssuedAt.set(binding, Math.max(newestIssuedAt.get(binding) ?? 0, row.issuedAt));
+    }
+    for (const row of revoked) {
+        if ((newestIssuedAt.get(exposureBindingKey(row)) ?? 0) > row.issuedAt) next.delete(row.exposureId);
+    }
+}
+
 export function applyLocalServicePublicPreviewSnapshot(
     state: LocalServicePublicPreviewState,
     snapshot: LocalServicePublicPreviewSnapshotV1,
@@ -93,9 +136,7 @@ export function applyLocalServicePublicPreviewSnapshot(
     if (state.machineId === snapshot.machineId && state.generatedAt !== null
         && snapshot.generatedAt < state.generatedAt) return state;
     const exposuresById = new Map<string, LocalServicePublicExposureV1>();
-    const exposureIds: string[] = [];
     for (const exposure of snapshot.exposures) {
-        exposureIds.push(exposure.exposureId);
         const previous = state.exposuresById.get(exposure.exposureId);
         exposuresById.set(
             exposure.exposureId,
@@ -104,6 +145,8 @@ export function applyLocalServicePublicPreviewSnapshot(
                 : exposure,
         );
     }
+    if (state.machineId === snapshot.machineId) reconcileRevokedExposures(state.exposuresById, exposuresById);
+    const exposureIds = [...exposuresById.keys()];
     const sameIds = state.exposureIds.length === exposureIds.length
         && exposureIds.every((id, index) => id === state.exposureIds[index]);
     const sameRows = sameIds && exposureIds.every(id => exposuresById.get(id) === state.exposuresById.get(id));

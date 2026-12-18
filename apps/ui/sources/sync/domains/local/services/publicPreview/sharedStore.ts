@@ -13,6 +13,7 @@ import { fetchLocalServicePublicPreviewStatusViaMachineRpc } from './machineRpc'
 import {
     applyLocalServicePublicPreviewRefreshFailed,
     applyLocalServicePublicPreviewRefreshStarted,
+    applyLocalServicePublicPreviewRevocation,
     applyLocalServicePublicPreviewSnapshot,
     createLocalServicePublicPreviewState,
     type LocalServicePublicPreviewState,
@@ -129,8 +130,9 @@ const store = createSharedSubscriptionStore<
             && (!entryInput.exposureId || !exposureId || entryInput.exposureId === exposureId);
     },
     // Whether the payload actually describes this entry. A miss refreshes instead of applying.
-    snapshotCoversEntry: (entryInput, snapshot) => {
+    snapshotCoversEntry: (entryInput, snapshot, publishInput) => {
         if (entryInput.machineId !== snapshot.machineId) return false;
+        if (publishInput.exposureId && !entryInput.exposureId) return false;
         if (snapshot.sessionId && entryInput.sessionId !== snapshot.sessionId) return false;
         if (snapshot.previewId && entryInput.previewId !== snapshot.previewId) return false;
         if (entryInput.exposureId) {
@@ -138,6 +140,15 @@ const store = createSharedSubscriptionStore<
                 && snapshot.exposures.every((exposure) => exposure.exposureId === entryInput.exposureId);
         }
         return true;
+    },
+    applyPartialSnapshot: (state, entry, snapshot, published) => {
+        if (!published.exposureId) return state;
+        const revoked = snapshot.exposures.find(row => row.state === 'revoked'
+            && row.exposureId === published.exposureId && row.machineId === entry.machineId
+            && (!entry.sessionId || row.sessionId === entry.sessionId)
+            && (!entry.previewId || row.previewId === entry.previewId)
+            && (!entry.exposureId || row.exposureId === entry.exposureId));
+        return revoked ? applyLocalServicePublicPreviewRevocation(state, revoked) : state;
     },
 });
 
