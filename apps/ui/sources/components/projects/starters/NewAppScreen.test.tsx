@@ -9,6 +9,10 @@ import * as actionFrontDoor from '@/sync/ops/actions/frontDoorRuntimeActionExecu
 
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 
+// The real card and New App render in a Node renderer without a browser document.
+vi.mock('@/utils/web/radixCjs', async () =>
+  (await import('@/dev/testkit/mocks/radixCjs')).createRadixCjsModuleMock());
+
 Reflect.set(globalThis, 'IS_REACT_ACT_ENVIRONMENT', true);
 
 // Wide by default; the phone footer case sets a phone's width.
@@ -521,6 +525,30 @@ it('uses the question head, md flow width, flow step dots in headerTop, and no C
   } finally {
     await screen.unmount();
   }
+});
+
+it.each([390, 1440])('uses the card to scroll New App at %i px, with the heading in the phone scroll only', async (width) => {
+  const { ScrollView } = await import('react-native');
+  const { CustomModal } = await import('@/modal/components/CustomModal');
+  const { newAppDialogPresentation } = await import('./newAppPresentation');
+  const previous = { ...viewport };
+  Object.assign(viewport, { width, height: 844 });
+  try {
+    const presentation = newAppDialogPresentation();
+    const screen = await renderScreen(<CustomModal visible onClose={() => undefined} config={{
+      id: 'new-app-scroll', type: 'custom', component: NewAppScreen,
+      ...presentation, chrome: { ...presentation.chrome, titleTestID: 'new-app-question' },
+    }} />);
+    try {
+      await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.other')).not.toBeNull());
+      const scroller = screen.findByTestId('modal-card-body-scroll');
+      expect(scroller).not.toBeNull();
+      expect(scroller!.findAllByProps({ testID: 'newApp.other' }).length).toBeGreaterThan(0);
+      expect(scroller!.findAllByProps({ testID: 'new-app-question' }).length > 0).toBe(width === 390);
+      expect(screen.findByTestId('newApp.body')!.findAllByType(ScrollView)).toHaveLength(0);
+      expect(screen.findByTestId('newApp.continue')).not.toBeNull();
+    } finally { await screen.unmount(); }
+  } finally { Object.assign(viewport, previous); }
 });
 
 it('keeps the draft across a real close for the app session with Kept from before you closed · Start over (deploy-flow-final-1203 ac-reopen)', async () => {

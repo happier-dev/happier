@@ -122,6 +122,7 @@ export function newAppDialogPresentation(
       // Hold reveal until NewAppScreen mounts and publishes contentReady: true so the card enters once at its settled height.
       contentReady: false,
       testID: 'newApp.dialog',
+      bodyScroll: 'auto' as const,
       scrollHost: 'bounded' as const,
       phonePresentation: 'sheet' as const,
       dimensions: { size: 'md' as const },

@@ -37,12 +37,17 @@ import {
   type NewAppSessionDraftDoor as Door,
 } from './newAppDraftSession';
 import { ItemList } from '@/components/ui/lists/ItemList';
+import { RoundButtonSizeScope } from '@/components/ui/buttons/RoundButton';
+import { PageFrame } from '@/components/ui/layout/PageFrame';
+import { usePopoverScrollSourceRef } from '@/components/ui/popover/PopoverScrollSource';
+import { revealInScrollSource } from '@/components/ui/popover/revealInScrollSource';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { Text } from '@/components/ui/text/Text';
 import { WizardStepDots } from '@/components/onboarding/ui/WizardStepDots';
 import { useThisComputerMachineId } from '@/components/machines/add/useMachineAddPaths';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
+import { useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
 import { useIsBottomSheet } from '@/modal/components/card/sheetDragDismiss';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import type { CustomModalInjectedProps } from '@/modal/types';
@@ -51,6 +56,7 @@ import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { useActiveMachineFacts, useMachineListForServer } from '@/sync/store/hooks';
 import { useMachinePresenceNowMs } from '@/hooks/machine/useMachinePresenceNowMs';
+import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
 import { resolveMachineActionCandidates } from '@/utils/sessions/resolveMachineActionCandidates';
 import { createFrontDoorUiActionExecutor } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
@@ -190,6 +196,9 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   // The page's sections stand on PageFrame's reading column; the pinned bar's contents take the same one.
   const pageMaxWidth = useLayoutMaxWidth('reading');
   const dialog = props.setChrome !== undefined;
+  const flowGutter = useFlowSheetGutterPx();
+  const cardScrollSource = usePopoverScrollSourceRef();
+  const reducedMotion = useReducedMotionPreference();
   const activeScope = useActiveServerAccountScope();
   const explicitServerId = props.prepareRailpack?.scope.serverId
     ?? props.projectSourceServerId
@@ -389,18 +398,15 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   // Back from the chooser the chosen tile is brought into view: on a phone the catalog sits below the fold.
   const [revealChosenApp, setRevealChosenApp] = React.useState(0);
   const bodyScrollRef = React.useRef<ScrollView>(null);
-  const bodyContentRef = React.useRef<View>(null);
   const catalogTilesRef = React.useRef<View>(null);
+  const scrollSource = dialog ? cardScrollSource : bodyScrollRef;
   React.useEffect(() => {
     if (revealChosenApp === 0) return;
     const frame = requestAnimationFrame(() => {
-      const content = bodyContentRef.current;
-      const scroller = bodyScrollRef.current;
-      if (!content || !scroller || !catalogTilesRef.current) return;
-      catalogTilesRef.current.measureLayout(content, (_x, y) => scroller.scrollTo({ y: Math.max(0, y - theme.space.s24), animated: true }));
+      revealInScrollSource(catalogTilesRef.current, scrollSource, { reducedMotion });
     });
     return () => cancelAnimationFrame(frame);
-  }, [revealChosenApp, theme.space.s24]);
+  }, [revealChosenApp, scrollSource, reducedMotion]);
   const catalogApps = React.useMemo(() => {
     const first = appCatalog.items.slice(0, CATALOG_TILES);
     if (!chosenCatalogApp || catalogDoor(chosenCatalogApp) !== door) return first;
@@ -1540,7 +1546,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
 
   return (
     <ServerCredentialAccountScopeBindingProvider serverId={targetServerId} state={scopeBindingState}>
-      <View testID="newApp" style={styles.root} onLayout={(event) => {
+      <View testID="newApp" style={dialog ? undefined : styles.root} onLayout={(event) => {
         const width = Math.round(event.nativeEvent.layout.width);
         setBodyWidth((current) => current === width ? current : width);
       }}>
@@ -1548,9 +1554,13 @@ export const NewAppScreen = React.memo(function NewAppScreen(
             The auto step's catalog read waits on the same sources, so it keeps them read. */}
         <PluginSurfaceProjectionDemand accountScope={scope} presents="allInstallations" sections={REGISTRY_SOURCE_PROJECTION_SECTIONS}
           enabled={step === 'start' || step === 'auto'} />
-        <ItemList ref={bodyScrollRef} innerViewRef={bodyContentRef} testID="newApp.body" style={styles.list}>
-          {body}
-        </ItemList>
+        {dialog ? (
+          <PageFrame testID="newApp.body" content="sections" style={{ paddingHorizontal: flowGutter, paddingBottom: 0 }}>
+            <RoundButtonSizeScope size="normal">{body}</RoundButtonSizeScope>
+          </PageFrame>
+        ) : (
+          <ItemList ref={bodyScrollRef} testID="newApp.body" style={styles.list}>{body}</ItemList>
+        )}
         {dialog || (!primary && !autoSecondary && !making) ? null : (
           <KeyboardStickyFooter>
             {/* On a wide page the bar's contents stand on the page's content column (QA #35), not across the pane. */}
