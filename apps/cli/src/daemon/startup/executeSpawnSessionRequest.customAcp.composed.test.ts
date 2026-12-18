@@ -161,7 +161,12 @@ import { buildAcpConfiguredBackendV1 } from '@happier-dev/protocol/sessions/meta
 import tweetnacl from 'tweetnacl';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ExternalActionExecutionAuthorizationV1Schema, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { sealExternalActionRequesterAccountContextV1, sealManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { bindRestrictedSessionSocketSigningPathV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { sealMachineSessionSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import { decodeStoredCredentials, encodeStoredCredentials } from '@/persistence';
 import { resolveCliAgentStartContextV1 } from '@/session/actions/resolveCliAgentStartContextV1';
 import { resolveSessionRoleRpcOrigin } from '@/session/actions/sessionRoleRpcOrigin';
@@ -178,9 +183,11 @@ import { createPersistedTakeoverAdmissionWaiter } from '@/daemon/spawn/persisted
 import { resolveExternalSessionOperationAccountScope } from '@/session/actions/externalSessions/operationRecordStore';
 import { seedTestServerProfile } from '@/testkit/serverProfiles';
 import { readBundledPluginAvailabilityHttpFixture } from '@/plugins/testkit/bundledPluginAvailabilityHttpFixture';
+import type { StoredCredentials } from '@/persistence';
+import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
 import { createManagedSessionDirectories } from '@/session/creation/managedSessionDirectories';
 import { deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
-import { QualifiedConnectedAccountGroupV4Schema, QualifiedConnectedAccountListResponseV4Schema,
+import { QualifiedConnectedAccountGroupV4Schema, QualifiedConnectedAccountListResponseV4Schema, QualifiedConnectedAccountCredentialSnapshotV4Schema,
   ProviderAccountUsageSnapshotV1Schema, buildProviderAccountUsageRecordId, buildQualifiedPluginContributionKey } from '@happier-dev/protocol';
 import { createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator } from '../connectedServices/runtimeAuth/createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator';
 import { buildInactiveSessionResumeSpawnOptions } from '../sessions/runtimeSnapshot/buildInactiveSessionResumeSpawnOptions';
@@ -4712,6 +4719,288 @@ describe('Custom ACP fresh daemon launch composition', () => {
     expect(result, JSON.stringify(result)).toMatchObject({ type: 'error', errorCode: 'agent_signed_out' });
     expect(reached).toEqual({ births: 0, ownerReads: [], sharedHostUses: 0 });
   });
+
+  // A member starts on this Full Machine and picks their own Anthropic account.
+  // The Machine owner has a sign-in for the same service. Every value is synthetic.
+  const memberKey = 'sk-ant-member-picked-account';
+  async function launchWithPickedAccount(input: Readonly<{ sessionCredentialGrants: boolean; grant: 'served' | 'missing' }>) {
+    const sessionId = 'cmemberpickedaccount00001';
+    const homeId = 'srv_df38_owner';
+    const machineId = 'df38-machine';
+    const custodianAccountId = 'df38-owner';
+    const identity = await readOrCreateInstallationIdentity();
+    const installationXWingPk = await readInstallationXWingPublicKey(identity);
+    const installed = { token: `header.${Buffer.from(JSON.stringify({ sub: custodianAccountId, sid: 'installation-sign-in' })).toString('base64url')}.signature`, encryption: null };
+    await updateMachineRegistration(current => ({ ...current, accountId: custodianAccountId, machineId, confirmedByServer: true }));
+    const scope = { v: 1 as const, homeId, machineId, installationId: identity.installationId };
+    const recipient = { ...scope, accountId: custodianAccountId, installationEd25519Pk: identity.publicKey, installationXWingPk };
+    const recoverySecret = randomBytes(32);
+    const accountMlDsa65Pk = Buffer.from(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret))).toString('base64url');
+    const paired = await signMachineInstallationBindingV1({ payload: recipient, recoverySecret, accountMlDsa65Pk, randomBytes });
+    if (!paired) throw new Error('Expected the installation binding');
+    const dataKey = new Uint8Array(randomBytes(32));
+    const birth = { sessionDataKey: encodeBase64(dataKey),
+      ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'dataKey', machineKey: new Uint8Array(randomBytes(32)) },
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), ownerMetadata: { v: 1 }, randomBytes }),
+      dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', contentRoot: randomBytes(32), purpose: 'session', dataKey, randomBytes })) };
+    const envelope = await sealMachineInstallationDataKeyEnvelopeV1({ dataKey, binding: paired, expected: recipient, accountMlDsa65Pk,
+      scope: { purpose: 'session', sessionId }, randomBytes });
+    if (!envelope) throw new Error('Expected the Session key sealed to this installation');
+    // The Home signs this only when both the member and this Machine are Full.
+    const binding = { actionId: 'session.spawn_new', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'e2ee',
+      accountId: 'another-person', custodianAccountId, serverIdentityId: homeId, machineId, installationId: identity.installationId,
+      requestId: 'another-person-picked-account', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId },
+      restrictedTarget: true, restrictedSessionSpawnCodec: true, restrictedSpawnBeforeActionSelection: [],
+      ...(input.sessionCredentialGrants ? { sessionCredentialGrants: true } : {}) } as const;
+    const { requesterAccountContext } = sealManagedControllerActionCodecV1({
+      authorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed-spawn', binding }),
+      material: { type: 'dataKey', machineKey: new Uint8Array(randomBytes(32)) }, restrictedSessionBirth: birth,
+      invocation: { surface: 'ui', authority: 'present_user', caller: { kind: 'host' } },
+      installationPublicKey: decodeBase64(identity.publicKey, 'base64url'),
+      installationXWing: { publicKey: decodeBase64(installationXWingPk, 'base64url'), kem: await loadXWingDraft11() }, randomBytes });
+    const socketProof = { [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: 'home-signed-spawn',
+      [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: 'session.spawn_new', [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: 'installed-session-signature',
+      [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: 'encoded-machine' };
+    const authorization = { v: 1 as const, token: 'home-signed-spawn', binding, requesterAccountContext,
+      requesterHttpProjection: { accountId: binding.accountId, serverId: 'df38-home', serverIdentityId: homeId,
+        serverHttpBaseUrl: configuration.serverUrl, accountEncryptionMode: 'e2ee' as const, isCurrent: async () => true,
+        createRequestHeaders: async ({ path }: { path: string }): Promise<Readonly<Record<string, string>>> =>
+          // The installation signs the Session's socket and its detail read; nothing else.
+          [bindRestrictedSessionSocketSigningPathV1(sessionId), `/v2/sessions/${sessionId}`].includes(path)
+            ? { ...socketProof, [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: `installed-signature ${path}` } : { 'x-test-action-proof': 'member' } } };
+    retainRestrictedSessionBirthCarrier(authorization, { birth });
+    // The member's device sealed their picked account to this installation for this Session.
+    const grant = await sealMachineSessionSecretGrantV1({ issuer: { homeId, accountId: binding.accountId },
+      subject: { v: 1, kind: 'session', sessionId, machineId, installationId: identity.installationId,
+        credential: { kind: 'connectedService', service: { pluginId: 'happier.agent.claude', localId: 'anthropic' }, accountId: 'member-work' } },
+      installationXWingPublicKey: decodeBase64(installationXWingPk, 'base64url'),
+      content: { kind: 'connectedService', authenticationModeId: 'api-key', credentialRevision: 'csr_abcdefghijklmnopqrstuv',
+        payload: { v: 1, values: { token: memberKey } } }, randomBytes });
+
+    const claude = AgentExecutionTargetV1Schema.parse({ kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } });
+    const executable = await writeExecutableShim({ dir: storage.home, fileName: 'claude', contents: '#!/bin/sh\necho 2.1.322\n' });
+    let bornSession: ReturnType<typeof createSessionRecordFixture> | undefined;
+    const homeCalls: string[] = [];
+    const homeWrites = vi.mocked(axios.post);
+    const writeHome = homeWrites.getMockImplementation()!;
+    homeWrites.mockImplementation(async (url, body, config) => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/sessions') {
+        homeCalls.push('birth');
+        const created = body as { sharedMetadata: { ciphertext: string }; ownerMetadata: unknown; agentState: string | null };
+        bornSession = createSessionRecordFixture({ id: sessionId, encryptionMode: 'e2ee', metadataLayoutVersion: 1, share: null,
+          metadata: created.sharedMetadata.ciphertext, ownerMetadata: created.ownerMetadata as never, agentState: created.agentState });
+        return homeResponse({ created: true, session: { id: sessionId, encryptionMode: 'e2ee' } });
+      }
+      if (path === `/v1/sessions/${sessionId}/machine-secret-grants`) {
+        homeCalls.push('grant read');
+        return homeResponse({ ok: true, grants: input.grant === 'served' ? [grant] : [] });
+      }
+      return await writeHome(url, body, config);
+    });
+    const reads = vi.mocked(axios.get);
+    const readHome = reads.getMockImplementation()!;
+    const ownerReads: string[] = [];
+    reads.mockImplementation(async (url, config) => {
+      const path = new URL(String(url)).pathname;
+      if (path === `/v2/sessions/${sessionId}`) {
+        homeCalls.push('attach');
+        return homeResponse({ session: bornSession, accessKey: { machineEnvelope: encodeBase64(envelope) }, restrictedRuntimeAdmission: { v: 1 } });
+      }
+      // The Machine owner's connected accounts and Settings live here; this launch must not read them.
+      if (/\/(?:settings|entity-rows|connect)(?:\/|$)/u.test(path)) ownerReads.push(path);
+      return await readHome(url, config);
+    });
+    let launched: NodeJS.ProcessEnv | undefined;
+    const prepared = params('alpha', async () => {
+      const bootstrapDirectory = join(storage.home, 'tmp', 'runner-agent-session-bootstraps');
+      const [file] = await readdir(bootstrapDirectory);
+      storage.runnerBootstrapPath = join(bootstrapDirectory, file!);
+      storage.runnerSpawn = (_args, env) => {
+        launched = env;
+        throw new Error('Observed picked-account launch boundary');
+      };
+      return true;
+    });
+    const unusedHost = async (): Promise<never> => { throw new Error('This Session must not join the shared host'); };
+    try {
+      const result = await executeSpawnSessionRequest({ ...prepared, credentials: installed, freshCallerDemand: new AbortController().signal,
+        sessionHost: { prestart: unusedHost, addSession: unusedHost, setIdleWarmth: unusedHost,
+          readIdleHost: unusedHost, stopIdleHost: unusedHost, adoptReattachedSessions: unusedHost },
+        // The Machine owner's own Anthropic sign-in on this computer.
+        processEnv: { ...process.env, HAPPIER_CLAUDE_PATH: executable, ANTHROPIC_API_KEY: 'sk-ant-machine-owner' },
+        options: { ...prepared.options, agentTarget: claude, terminal: { mode: 'plain' },
+          connectedServices: { v: 2, bindingsByServiceId: {
+            'happier.agent.claude/anthropic': { source: 'connected', selection: 'profile', profileId: 'member-work' } } },
+          spawnActionContext: { externalActionExecutionAuthorization: authorization } },
+      });
+      return { result, launched, homeCalls, ownerReads };
+    } finally {
+      homeWrites.mockImplementation(writeHome);
+      reads.mockImplementation(readHome);
+      storage.runnerSpawn = null;
+      storage.runnerBootstrapPath = '';
+    }
+  }
+
+  it("launches another person's Session with the account they picked, never the Machine owner's", async () => {
+    const { result, launched, homeCalls, ownerReads } = await launchWithPickedAccount({ sessionCredentialGrants: true, grant: 'served' });
+    expect(launched?.ANTHROPIC_API_KEY, JSON.stringify(result)).toBe(memberKey);
+    expect(Object.values(launched ?? {})).not.toContain('sk-ant-machine-owner');
+    // One grant read carries the account; nothing reads the Machine owner's Account.
+    expect({ homeCalls, ownerReads }).toEqual({ homeCalls: ['birth', 'grant read', 'attach'], ownerReads: [] });
+  });
+
+  it("refuses another person's start whose picked account has no grant, without falling back to the Machine owner's", async () => {
+    const { result, launched, homeCalls, ownerReads } = await launchWithPickedAccount({ sessionCredentialGrants: true, grant: 'missing' });
+    expect(result, JSON.stringify(result)).toMatchObject({ type: 'error', errorDetail: { code: 'credential_scope_denied' } });
+    expect({ launched, homeCalls, ownerReads }).toEqual({ launched: undefined, homeCalls: ['birth', 'grant read'], ownerReads: [] });
+  });
+
+  it("refuses a picked account before birth when the Home did not sign the start for the person's credentials", async () => {
+    const { result, launched, homeCalls, ownerReads } = await launchWithPickedAccount({ sessionCredentialGrants: false, grant: 'served' });
+    expect(result, JSON.stringify(result)).toMatchObject({ type: 'error', ...unusableCredential });
+    expect({ launched, homeCalls, ownerReads }).toEqual({ launched: undefined, homeCalls: [], ownerReads: [] });
+  });
+
+  // A plain member starting on this Full Machine hands the daemon their own sign-in (the
+  // requester bootstrap). The daemon reads their picked account from their Home as them.
+  // A post-quantum member's start uses the Session grant above; a classic encrypted member's
+  // start is refused at the Home until their first-use upgrade makes them post-quantum.
+  async function launchPlainMemberWithOwnSignIn() {
+    const member = 'df38-member';
+    const sessionId = 'cmemberownsignin000000001';
+    const attribution = { serverId: 'df38-home', accountId: member, machineId: 'df38-machine', installationId: 'member-installation' };
+    const credentials: StoredCredentials = { token: `fixture.${Buffer.from(JSON.stringify({ sub: member })).toString('base64url')}.signature`,
+      encryption: null };
+    const service = { pluginId: 'happier.agent.claude', localId: 'anthropic' };
+    const account = { service, accountId: 'member-work' };
+    const payload = { v: 1, values: { token: memberKey } };
+    const content = sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'plain', payload, randomBytes });
+    const revision = 'csr_abcdefghijklmnopqrstuv';
+    const accountMode = 'plain';
+    const claude = AgentExecutionTargetV1Schema.parse({ kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } });
+    const executable = await writeExecutableShim({ dir: storage.home, fileName: 'claude', contents: '#!/bin/sh\necho 2.1.322\n' });
+    const connectedServices = { v: 2 as const, bindingsByServiceId: {
+      'happier.agent.claude/anthropic': { source: 'connected' as const, selection: 'profile' as const, profileId: account.accountId } } };
+    // Every Home read: path and whose sign-in made it.
+    const homeReads: string[] = [];
+    const bearer = (config: AxiosRequestConfig | undefined) => {
+      const value = AxiosHeaders.from(config?.headers as never).get('Authorization');
+      return value === `Bearer ${credentials.token}` ? 'member' : value === `Bearer ${storage.credentials.token}` ? 'owner' : 'other';
+    };
+    let row: V2SessionByIdResponse['session'] | undefined;
+    const previousPost = vi.mocked(axios.post).getMockImplementation()!;
+    vi.mocked(axios.post).mockImplementation(async (url, body, config) => {
+      const path = new URL(String(url)).pathname;
+      const availability = readBundledPluginAvailabilityHttpFixture(path, body);
+      if (availability) return homeResponse(availability);
+      if (path === '/v2/sessions/lookup-by-tags') return homeResponse({ sessions: [] });
+      if (path === '/v1/sessions') {
+        homeReads.push(`birth:${bearer(config)}`);
+        row = createFixturePlainSession(body, sessionId);
+        return fixturePlainSessionBirthResponse(row, config);
+      }
+      if (path === `/v1/access-keys/${sessionId}/${attribution.machineId}`) return homeResponse({ accessKey: 'placed-machine-control' });
+      if (path === `/v1/sessions/${sessionId}/turns/mutations`) {
+        const mutation = SessionTurnMutationV1Schema.parse(body);
+        return homeResponse({ ok: true, receipt: { v: mutation.v, sessionId, mutationId: mutation.mutationId,
+          action: mutation.action, ...('turnId' in mutation ? { turnId: mutation.turnId } : {}),
+          observedAt: mutation.observedAt, appliedAt: mutation.observedAt, decision: 'applied' } });
+      }
+      homeReads.push(`POST ${path}:${bearer(config)}`);
+      return previousPost(url, body, config);
+    });
+    const previousRead = vi.mocked(axios.get).getMockImplementation()!;
+    vi.mocked(axios.get).mockImplementation(async (url, config) => {
+      const path = new URL(String(url)).pathname;
+      if (path === `/v2/sessions/${sessionId}` && row) return homeResponse({ session: row });
+      if (path === '/v1/account/profile') return homeResponse({ id: member });
+      // The member has saved no Account Settings.
+      if (path === '/v2/account/settings') return homeResponse({ content: null, version: 0 });
+      if (path === '/v1/account/encryption/currentness') return homeResponse(createAccountEncryptionCurrentnessFixture({ mode: accountMode }));
+      if (path.startsWith('/v4/connect/')) {
+        homeReads.push(`${path}:${bearer(config)}`);
+        if (bearer(config) !== 'member') return homeResponse({ error: 'not_found' }, 404);
+        if (path === '/v4/connect/qualified/configuration') return homeResponse(null, 404);
+        if (path === '/v4/connect/qualified/accounts') return homeResponse(QualifiedConnectedAccountListResponseV4Schema.parse({
+          service, accounts: [{ ref: account, status: 'connected', authenticationModeId: 'api-key', revisionSemantics: 'revisioned',
+            credentialRevision: revision, configurationReady: true, configurationRevision: null, scopes: [] }] }));
+        if (path === '/v4/connect/qualified/credential') return homeResponse(QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
+          ref: account, authenticationModeId: 'api-key', revisionSemantics: 'revisioned', credentialRevision: revision,
+          configurationRevision: null, metadata: {}, content }));
+      }
+      return previousRead(url, config);
+    });
+    const originalFetch = globalThis.fetch;
+    vi.stubGlobal('fetch', async (input: string | URL | Request) => {
+      const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
+      if (path === '/v1/account/profile') return Response.json({ id: member });
+      if (path === '/v1/features') return Response.json(FeaturesResponseSchema.parse({ features: {}, capabilities: {
+        encryption: { storagePolicy: 'optional', allowAccountOptOut: true, defaultAccountMode: accountMode },
+      } }));
+      throw new Error(`Unexpected member start Home fetch ${path}`);
+    });
+    let requester: RequesterSessionRuntimeContext | null = null;
+    let launched: NodeJS.ProcessEnv | undefined;
+    try {
+      const prepared = await prepareRequesterSessionBootstrap({ credentials, attribution,
+        homeServerIdentityId: 'srv_df38_owner', boundary: { serverId: 'df38-home', serverHttpBaseUrl: configuration.serverUrl, happyHomeDir: storage.home },
+        verifyMachineAdmissionCurrent: async () => true });
+      if (!prepared) throw new Error('Requester bootstrap preparation failed');
+      prepared.admitted.bindRuntimeMachineAdmissionCurrentness(async () => true);
+      requester = await createRequesterSessionRuntimeContext({ providerAccountUsageStore: createProviderAccountUsageStore(), bootstrap: prepared.admitted,
+        activeServerDir: configuration.activeServerDir, connectedServicesMaterializationBaseDir: join(storage.home, 'connected-services'),
+        resolveQualifiedConnectedAccountV4Support: () => 'indeterminate', coordinatorInput: {
+          machineId: 'df38-machine', machineIdProvider: () => 'df38-machine', runtimeId: 'member-own-sign-in', happyHomeDir: storage.home,
+          logger: { debug() {}, info() {}, warn() {} }, processEnv: { NODE_ENV: 'test',
+            HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED: '0', HAPPIER_CONNECTED_SERVICES_QUOTAS_ENABLED: '0' },
+          trackedSessionsByKey: new Map(), connectedServiceRuntimeRegistry: new ConnectedServiceRuntimeRegistry(),
+        } });
+      if (!requester) throw new Error('Requester runtime preparation failed');
+      const launch = params('alpha', async () => {
+        const bootstrapDirectory = join(storage.home, 'tmp', 'runner-agent-session-bootstraps');
+        const [file] = await readdir(bootstrapDirectory);
+        storage.runnerBootstrapPath = join(bootstrapDirectory, file!);
+        storage.runnerSpawn = (_args, env) => {
+          launched = env;
+          throw new Error('Observed member start launch boundary');
+        };
+        return true;
+      });
+      const sessionCreationTag = deriveSessionCreationTagV1({ callerCreationNamespace: 'member-start', creationKey: 'plain' });
+      const correspondence = SessionCreationCorrespondenceV1Schema.parse({ v: 1, sessionCreationTag, recipe: {
+        execution: { machineId: 'df38-machine', directory: { kind: 'path', path: storage.home } },
+        organization: { folderId: null, tagIds: [] }, agentTarget: claude, connectedServices,
+        modelSelection: null, profileId: null, requestedPermissionMode: null, agentModeId: null,
+        configuration: null, capabilitySelection: null, transcriptStorage: 'persisted', terminal: null,
+        agentSessionStartupInstructionsMarkerV1: null, checkout: null } });
+      // No warm Session host: the Agent's environment is decided before routing, so the runner spawn shows what lands.
+      const result = await executeSpawnSessionRequest({ ...launch, requesterSessionRuntimeContext: requester,
+        // The Machine owner's own Anthropic sign-in on this computer.
+        processEnv: { ...process.env, HAPPIER_CLAUDE_PATH: executable, ANTHROPIC_API_KEY: 'sk-ant-machine-owner' },
+        options: { ...launch.options, agentTarget: claude, terminal: { mode: 'plain' }, connectedServices,
+          requesterSessionBootstrap: prepared.admitted, requesterWorkAttributionV1: attribution,
+          sessionCreationTag, sessionCreationCorrespondence: correspondence } });
+      return { result, launched, homeReads };
+    } finally {
+      if (requester) await releaseUnretainedRequesterSessionRuntimeContext(requester, []);
+      vi.stubGlobal('fetch', originalFetch);
+      vi.mocked(axios.post).mockImplementation(previousPost);
+      vi.mocked(axios.get).mockImplementation(previousRead);
+      storage.runnerSpawn = null;
+      storage.runnerBootstrapPath = '';
+    }
+  }
+
+  it("starts a plain member's Session on this Full Machine with the account they picked, read as them", async () => {
+    const { result, launched, homeReads } = await launchPlainMemberWithOwnSignIn();
+    // The member's own sign-in reads their account from their Home; the Agent gets their key, never the owner's.
+    expect({ key: launched?.ANTHROPIC_API_KEY, homeReads }, JSON.stringify(result)).toEqual({ key: memberKey,
+      homeReads: expect.arrayContaining(['birth:member', '/v4/connect/qualified/credential:member']) });
+    expect(homeReads.filter(read => read.endsWith(':owner'))).toEqual([]);
+    expect(Object.values(launched ?? {})).not.toContain('sk-ant-machine-owner');
+  }, 120_000);
 
   // A daemon prepares every launch under its own credentials. When the ambient
   // Account no longer matches them, a captured takeover is refused before

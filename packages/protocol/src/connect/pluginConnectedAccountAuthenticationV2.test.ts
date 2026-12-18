@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { resolveConnectedAccountAuthenticationModeMachineRequirement, resolveConnectedAccountUsageModelFamily, PluginConnectedAccountAuthenticationModeV2Schema, PluginConnectedAccountConfigurationFieldV2Schema, PluginConnectedAccountDescriptorContributionV2Schema } from './pluginConnectedAccountAuthenticationV2.js';
+import { CONNECTED_ACCOUNT_ACCESS_ONLY_EXPORT_CONTRACT_V1, CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1, projectConnectedAccountLendableMaterialV1, resolveConnectedAccountExportDeclarationV1, resolveConnectedAccountAuthenticationModeMachineRequirement, resolveConnectedAccountUsageModelFamily, PluginConnectedAccountAuthenticationModeV2Schema, PluginConnectedAccountConfigurationFieldV2Schema, PluginConnectedAccountDescriptorContributionV2Schema } from './pluginConnectedAccountAuthenticationV2.js';
 import { ConnectedAccountUiProjectionEntryV1Schema, projectConnectedAccountDescriptorV1 } from './connectedAccountUiProjectionV1.js';
 
 it('preserves an explicitly declared API-key mode through the public catalog descriptor without inferring other manual modes', () => {
@@ -519,5 +519,54 @@ describe('connected-account usage model families', () => {
     expect(resolveConnectedAccountUsageModelFamily(metadata, 'claude-sonnet-5-5-low')).toBe('3p');
     expect(resolveConnectedAccountUsageModelFamily(metadata, 'default')).toBeNull();
     expect(resolveConnectedAccountUsageModelFamily(undefined, 'gemini-4-neon')).toBeNull();
+  });
+});
+
+describe('lendable connected-account material', () => {
+  const accessOnlyExport = {
+    contractVersion: CONNECTED_ACCOUNT_ACCESS_ONLY_EXPORT_CONTRACT_V1,
+    accessTokenKey: 'accessToken', expiresAtMsKey: 'expiresAtMs', metadataKeys: ['providerAccountId', 'idToken'],
+  } as const;
+  const signIn = PluginConnectedAccountAuthenticationModeV2Schema.parse({
+    id: 'oauth', kind: 'oauthDeviceCode', outcomeReconciliation: 'none', accessOnlyExport,
+  });
+  const apiKey = PluginConnectedAccountAuthenticationModeV2Schema.parse({
+    id: 'api-key', kind: 'manual', apiKey: true, outcomeReconciliation: 'none', fields: [],
+    directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
+  });
+  const undeclared = PluginConnectedAccountAuthenticationModeV2Schema.parse({
+    id: 'login', kind: 'manual', outcomeReconciliation: 'none', fields: [],
+  });
+  const stored = { v: 1 as const, values: {
+    accessToken: 'access-1', refreshToken: 'refresh-1', expiresAtMs: '2000', providerAccountId: 'acct-1',
+    idToken: 'id-1', email: 'person@example.test', apiKey: 'sk-1',
+  } };
+  const lend = (mode: typeof signIn, credential = stored, nowMs = 1000) => projectConnectedAccountLendableMaterialV1({
+    ...resolveConnectedAccountExportDeclarationV1(mode, 'oauth'), credential, nowMs,
+  });
+
+  it('lends a sign-in as its access token, expiry and declared facts only, never its refresh token', () => {
+    expect(lend(signIn)).toEqual({ ok: true, credential: { v: 1, values: {
+      accessToken: 'access-1', expiresAtMs: '2000', providerAccountId: 'acct-1', idToken: 'id-1',
+    } } });
+  });
+
+  it('refuses an expired, expiry-less or token-less sign-in instead of lending part of it', () => {
+    expect(lend(signIn, stored, 2000)).toEqual({ ok: false, code: 'access_only_expired' });
+    const { expiresAtMs: _expiry, ...noExpiry } = stored.values;
+    expect(lend(signIn, { v: 1, values: noExpiry })).toEqual({ ok: false, code: 'access_only_expiry_unavailable' });
+    expect(lend(signIn, { v: 1, values: { ...stored.values, accessToken: ' ' } }))
+      .toEqual({ ok: false, code: 'connected_account_not_lendable' });
+  });
+
+  it('lends a static key as stored and refuses a mode that declares no export', () => {
+    expect(projectConnectedAccountLendableMaterialV1({
+      ...resolveConnectedAccountExportDeclarationV1(apiKey, 'token'), credential: stored, nowMs: 1000,
+    })).toEqual({ ok: true, credential: stored });
+    expect(projectConnectedAccountLendableMaterialV1({
+      ...resolveConnectedAccountExportDeclarationV1(undeclared, 'token'), credential: stored, nowMs: 1000,
+    })).toEqual({ ok: false, code: 'connected_account_not_lendable' });
+    // A static-key mode never lends a stored OAuth record through its direct declaration.
+    expect(resolveConnectedAccountExportDeclarationV1(apiKey, 'oauth')).toEqual({});
   });
 });

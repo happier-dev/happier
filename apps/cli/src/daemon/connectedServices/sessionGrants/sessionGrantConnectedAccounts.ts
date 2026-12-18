@@ -1,0 +1,92 @@
+import { PluginError } from '@happier-dev/cli-common/plugins/errors';
+import {
+  createConnectedAccountEstablishedRuntimeOwner,
+  createConnectedAccountPurposeMaterializer,
+  type ConnectedAccountEstablishedRuntimeRegistry,
+} from '@happier-dev/cli-common/connectedAccounts';
+import { QualifiedConnectedAccountPurposeBindingsV1Schema } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
+import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
+import type { ConnectedServiceCredentialRevisionV1, QualifiedConnectedAccountRef } from '@happier-dev/protocol';
+
+import { createConnectedAccountPurposeBindingOwner } from '../purposeBindings/ConnectedAccountPurposeBindingOwner';
+import { createEstablishedAccountReadScope } from '../establishedAccountRead';
+import { observeCurrentConnectedServiceMaterializationPhase } from '../materialize/materializationPhase';
+import type { RestrictedDaemonSessionConnectedServiceGrant } from '../../spawn/readRestrictedDaemonSessionEnvironment';
+
+function outOfScope(): PluginError {
+  return new PluginError({
+    code: 'plugin_connected_account_binding_out_of_scope',
+    message: 'Only the connected account granted to this Session can be used',
+  });
+}
+
+/**
+ * The connected accounts of one Restricted Session birth, read only from the
+ * Session's own grants. The incumbent purpose-binding and established-runtime
+ * owners run unchanged on top of them: the provider runtime materializes the
+ * granted credential, and nothing here lists, reads or writes any Account.
+ * The Machine never refreshes a granted credential.
+ */
+export function createSessionGrantConnectedAccounts<TRegistry extends ConnectedAccountEstablishedRuntimeRegistry>(input: Readonly<{
+  grants: ReadonlyMap<string, RestrictedDaemonSessionConnectedServiceGrant>;
+  reloadController: Readonly<{
+    acquireRuntimeRegistry(): Promise<Readonly<{ registry: TRegistry; release(): Promise<void> }>>;
+    isRuntimeRegistryCurrent(registry: TRegistry): boolean;
+  }>;
+}>) {
+  const grants = [...input.grants.values()];
+  const findGrant = (account: QualifiedConnectedAccountRef) =>
+    grants.find(grant => sameQualifiedConnectedAccountRef(grant.account, account));
+  const established = createConnectedAccountEstablishedRuntimeOwner({
+    reloadController: input.reloadController,
+    readScope: createEstablishedAccountReadScope({}),
+    // Grant content is opened plaintext; it is never an Account envelope.
+    getAccountEncryptionMode: async () => 'plain',
+    readCredential: async ({ ref }) => {
+      const grant = findGrant(ref);
+      return grant ? {
+        ref: grant.account, revisionSemantics: 'revisioned', credentialRevision: grant.content.credentialRevision,
+        authenticationModeId: grant.content.authenticationModeId, configurationRevision: null,
+        content: { t: 'plain', v: grant.content.payload }, metadata: { scopes: [] },
+      } : null;
+    },
+    readConfiguration: async () => null,
+    configuration: {
+      read: async () => null,
+      secrets: {
+        admit: async () => undefined,
+        read: async () => null,
+        has: async () => false,
+      },
+    },
+    openContent: ({ kind, envelope }) => {
+      if (kind !== 'credential' || envelope.t !== 'plain') throw outOfScope();
+      return envelope.v;
+    },
+    sealCredentialContent: () => { throw outOfScope(); },
+    observePhase: observeCurrentConnectedServiceMaterializationPhase,
+  });
+  const owner = createConnectedAccountPurposeBindingOwner({
+    store: Object.freeze({
+      async read() { return QualifiedConnectedAccountPurposeBindingsV1Schema.parse({ v: 1, bindings: [] }); },
+      async update() { throw outOfScope(); },
+      subscribe() { return Object.freeze({ dispose() {} }); },
+    }),
+    async selectTarget() { throw outOfScope(); },
+    async resolveTarget(target) {
+      const grant = target.kind === 'account' ? findGrant(target.account) : undefined;
+      return grant ? Object.freeze({ displayName: grant.account.accountId, account: grant.account }) : null;
+    },
+    materializeAccount: createConnectedAccountPurposeMaterializer(established),
+    async projectTargetAccounts() { throw outOfScope(); },
+    async assertTargetAccountMaterializable() { throw outOfScope(); },
+    async resolveCredentialRevision(account) {
+      return findGrant(account)?.content.credentialRevision ?? null;
+    },
+  });
+  const credentialRevisionsByServiceId = new Map<string, ConnectedServiceCredentialRevisionV1>(
+    [...input.grants].map(([serviceId, grant]) => [serviceId, grant.content.credentialRevision]));
+  return Object.freeze({ owner, credentialRevisionsByServiceId });
+}
+
+export type SessionGrantConnectedAccounts = ReturnType<typeof createSessionGrantConnectedAccounts>;

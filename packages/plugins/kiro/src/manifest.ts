@@ -1,5 +1,6 @@
 import { projectAgentCapabilitiesV2FromDefinition } from '@happier-dev/plugin-sdk/agents';
 import { definePlugin } from '@happier-dev/plugin-sdk';
+import { CONNECTED_ACCOUNT_ACCESS_ONLY_EXPORT_CONTRACT_V1 } from '@happier-dev/plugin-sdk/connected-accounts';
 
 import { detectKiroCliAuthStatus } from './agent/auth/status.js';
 import { AGENT_DEFINITION } from './agent/definition.js';
@@ -9,7 +10,7 @@ import { KIRO_LOCAL_ACP_HISTORY } from './agent/externalSessions/acpHistory.js';
 import { kiroExternalSessionObservation, kiroExternalSessionsContribution } from './agent/externalSessions/contribution.js';
 import { KIRO_LEGACY_CHAT_SOURCE_KIND } from './agent/externalSessions/sourceKinds.js';
 import { createKiroAgentRuntime } from './agent/runtime/factory.js';
-import { KIRO_ACCOUNT_PURPOSE, KIRO_NATIVE_IMPORT_MODE, kiroConnectedAccountRuntime } from './connectedAccounts/runtime.js';
+import { KIRO_ACCOUNT_PURPOSE, KIRO_EXPIRES_AT_MS_KEY, KIRO_NATIVE_IMPORT_MODE, kiroConnectedAccountRuntime } from './connectedAccounts/runtime.js';
 
 const {
   id: KIRO_AGENT_SETTINGS_CONTRIBUTION_ID,
@@ -45,6 +46,9 @@ export const KIRO_PLUGIN = definePlugin({
           defaultModeId: KIRO_NATIVE_IMPORT_MODE,
           modes: [{
             id: KIRO_NATIVE_IMPORT_MODE, kind: 'manual', title: 'Import Kiro CLI sign-in',
+            // The CLI keeps the only refresh grant; a lent copy is the access token, its end and the profile it targets.
+            accessOnlyExport: { contractVersion: CONNECTED_ACCOUNT_ACCESS_ONLY_EXPORT_CONTRACT_V1, accessTokenKey: 'accessToken',
+              expiresAtMsKey: KIRO_EXPIRES_AT_MS_KEY, metadataKeys: ['expiresAt', 'profileArn', 'provider'] },
             credentialKind: 'oauth', credentialOrigin: 'native_import', outcomeReconciliation: 'none',
             fields: [{ id: 'source', title: 'Source', secret: false, default: 'native', schema: { type: 'string', enum: ['native'] } }],
           }],

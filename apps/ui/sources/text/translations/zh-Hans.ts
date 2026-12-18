@@ -9523,6 +9523,9 @@ export const zhHans: TranslationStructure = {
         broker_unavailable: "启动会话时无法连接团队凭据代理。请稍后重试，或联系凭据所有者寻求帮助。",
         provider_incompatible_with_agent: "此智能体不支持所选的凭据类型或经代理的 Team 来源。对于仅支持原生登录的智能体，请使用你自己的登录，或选择支持经代理提供方的智能体。",
         teamCredential: "共享的 Team 凭据拒绝了该请求。",
+        connected_account_not_lendable: "此登录无法借给他人的 Machine 使用。请为本次启动选择 API 密钥，或在你自己的 Machine 上启动。",
+        access_only_expired: "你选择的登录已过期。请在已连接账户中重新连接，然后再次启动。",
+        access_only_expiry_unavailable: "此登录没有记录到期时间，因此无法借给他人的 Machine 使用。请在已连接账户中重新连接，然后再次启动。",
       },
       teamReasoningEffortRefused: ({ allowed, runnable }: { allowed: string; runnable: string }) =>
         `此团队只允许该模型使用 ${allowed} 推理级别，而此智能体支持 ${runnable}。`,

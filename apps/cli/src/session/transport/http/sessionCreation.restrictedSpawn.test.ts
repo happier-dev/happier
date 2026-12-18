@@ -12,7 +12,12 @@ import {
   decodeExternalActionHttpBodyV1,
   verifyExternalActionMachineRequestV1,
 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { deriveRestrictedSpawnSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import { deriveRestrictedSpawnSessionCreationTagV1, projectConnectedServiceSessionGrantContentV1,
+  sealRestrictedSpawnSelectedGrantsV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import { PluginConnectedAccountAuthenticationV2Schema, resolveConnectedAccountExportDeclarationV1 }
+  from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
+import { PLUGIN_MANIFEST as CLAUDE_MANIFEST } from '@happier-dev/plugins-claude/manifest';
+import { PLUGIN_MANIFEST as CODEX_MANIFEST } from '@happier-dev/plugins-codex/manifest';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { computeSessionSecretGrantRequestDigestV1, sealMachineSessionSecretGrantV1,
   SessionSecretGrantRequestV1Schema } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
@@ -156,6 +161,80 @@ describe('installed Restricted Session birth', () => {
         signature,
       })).toBe(true);
     } finally {
+      server.close();
+      server.closeAllConnections();
+    }
+  });
+  it("lends a picked sign-in to another person's Machine without its refresh token, and a static key as stored", async () => {
+    const seed = new Uint8Array(32).fill(29);
+    const recipient = await createXWingDraft11Recipient(seed);
+    recipient.secretKey.fill(0);
+    const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(31));
+    const sessionId = 'lent-session';
+    const nowMs = Date.UTC(2026, 11, 14);
+    const expiresAtMs = String(nowMs + 3_600_000);
+    const signed = { ...binding, target: { kind: 'machine', machineId: binding.machineId },
+      accountEncryptionMode: 'plain', authentication: { kind: 'account', tokenEpoch: 1 }, sessionCredentialGrants: true } as const;
+    const authorization = { v: 1, token: 'fixture-action', binding: signed } satisfies ExternalActionExecutionAuthorizationV1;
+    // The member's stored records, as each Agent's own sign-in stores them: refresh-capable fields included.
+    const picks = [
+      { manifest: CLAUDE_MANIFEST, service: { pluginId: 'happier.agent.claude', localId: 'claude-subscription' }, modeId: 'oauth', kind: 'oauth',
+        values: { accessToken: 'claude-access', refreshToken: 'claude-refresh', expiresAtMs, scopes: 'user:inference',
+          subscriptionType: 'max', providerAccountId: 'claude-acct', providerEmail: 'member@example.test' } },
+      { manifest: CODEX_MANIFEST, service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, modeId: 'oauth', kind: 'oauth',
+        values: { accessToken: 'codex-access', refreshToken: 'codex-refresh', idToken: 'codex-id', expiresAtMs,
+          providerAccountId: 'codex-acct', lastRefreshAtMs: String(nowMs),
+          auth: JSON.stringify({ tokens: { access_token: 'codex-access', refresh_token: 'codex-refresh' } }) } },
+      { manifest: CLAUDE_MANIFEST, service: { pluginId: 'happier.agent.claude', localId: 'anthropic' }, modeId: 'api-key', kind: 'token',
+        values: { token: 'sk-ant-member' } },
+    ] as const;
+    const selected = picks.map(pick => {
+      const descriptor = pick.manifest.contributes.connectedAccountDescriptors?.find(entry =>
+        (entry as { id?: string }).id === pick.service.localId || (entry as { localId?: string }).localId === pick.service.localId);
+      const mode = PluginConnectedAccountAuthenticationV2Schema.parse(descriptor?.authentication)
+        .modes.find(candidate => candidate.id === pick.modeId);
+      if (!mode) throw new Error(`${pick.service.localId} has no ${pick.modeId} sign-in`);
+      const lent = projectConnectedServiceSessionGrantContentV1({ ...resolveConnectedAccountExportDeclarationV1(mode, pick.kind),
+        authenticationModeId: pick.modeId, credentialRevision: `csr_${'b'.repeat(22)}`, credential: { v: 1, values: pick.values }, nowMs });
+      if (!lent.ok) throw new Error(`${pick.service.localId}/${pick.modeId} refused: ${lent.code}`);
+      return { credential: { kind: 'connectedService' as const, service: pick.service, accountId: `${pick.service.localId}-member` },
+        open: async () => lent.content };
+    });
+    const set = await sealRestrictedSpawnSelectedGrantsV1({ binding: signed, sessionId, selected, randomBytes,
+      installation: { installationId: binding.installationId,
+        installationPublicKey: Buffer.from(installation.publicKey).toString('base64url'),
+        installationXWingPublicKey: Buffer.from(recipient.publicKey).toString('base64url') } });
+    if (!set) throw new Error('Expected the picked accounts to seal');
+    const server = createServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ ok: true, grants: set.grants }));
+    }).listen(0, '127.0.0.1');
+    try {
+      await once(server, 'listening');
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Missing fixture address');
+      const opened = await readInstalledRestrictedSessionGrants({ sessionId, binding,
+        serverUrl: `http://127.0.0.1:${address.port}`, installationPrivateKey: Buffer.from(installation.secretKey).toString('base64url'),
+        installationXWingSeed: seed, credentials: selected.map(pick => pick.credential),
+        authorizeRequest: request => createExternalActionAuthorizedRequestHeaders({ ...request, authorization,
+          effectActionId: binding.actionId, target: signed.target, installationId: binding.installationId, privateKey: installation.secretKey }),
+      });
+      const values = [...(opened?.values() ?? [])].map(content => content.kind === 'connectedService' ? content.payload.values : null);
+      expect(values).toEqual([
+        { accessToken: 'claude-access', expiresAtMs, scopes: 'user:inference', subscriptionType: 'max', providerAccountId: 'claude-acct' },
+        { accessToken: 'codex-access', idToken: 'codex-id', expiresAtMs, providerAccountId: 'codex-acct', lastRefreshAtMs: String(nowMs) },
+        { token: 'sk-ant-member' },
+      ]);
+      // Nothing refresh-capable reaches the Machine, at any depth of any delivered value.
+      const keys = (value: unknown): string[] => {
+        if (typeof value === 'string') { try { const parsed: unknown = JSON.parse(value); return typeof parsed === 'object' ? keys(parsed) : []; } catch { return []; } }
+        if (!value || typeof value !== 'object') return [];
+        return Object.entries(value).flatMap(([key, nested]) => [key, ...keys(nested)]);
+      };
+      expect(values.flatMap(keys).filter(key => /refresh/i.test(key) && key !== 'lastRefreshAtMs')).toEqual([]);
+      expect(JSON.stringify(values)).not.toMatch(/refresh-|member@example/);
+    } finally {
+      seed.fill(0);
+      installation.secretKey.fill(0);
       server.close();
       server.closeAllConnections();
     }

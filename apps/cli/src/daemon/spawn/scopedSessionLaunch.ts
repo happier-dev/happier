@@ -56,12 +56,17 @@ export async function resolveScopedSessionCredentialRefusal(input: Readonly<{
   environmentVariables: Readonly<Record<string, string>>;
   /** Grants are opened only by a Session birth; a reopening has none to read. */
   grantedSecrets: SpawnSessionOptions['secretReferenceOverlay'];
+  /** The Home signed this birth as Full on both sides, so the person's one picked account per service arrives as its own grant. */
+  sessionCredentialGrants: boolean;
 }>): Promise<ScopedLaunchRefusal | null> {
   const bindings = ConnectedServicesBindingsIngressSchema.safeParse(input.connectedServices);
   if (!bindings.success) return projectSpawnValidationFailure('connected_service_bindings_invalid');
-  if (Object.values(bindings.data?.bindingsByServiceId ?? {}).some(binding => binding.source !== 'native')) {
+  const picked = Object.values(bindings.data?.bindingsByServiceId ?? {}).filter(binding => binding.source !== 'native');
+  if (picked.some(binding => !input.sessionCredentialGrants || binding.source !== 'connected' || binding.selection !== 'profile')) {
     return refuseScopedSessionCredential();
   }
+  // The picked connected account is the Agent's sign-in.
+  if (picked.length > 0) return null;
   if (!input.agentId) return projectSpawnValidationFailure('requester_agent_credential_isolation_unavailable');
   const agent = input.registry.contributes.agentDefinitionsById.get(input.agentId);
   const selected = [...readAgentCredentialEnvironmentNames(agent)].some(name => Boolean(input.environmentVariables[name]?.trim())

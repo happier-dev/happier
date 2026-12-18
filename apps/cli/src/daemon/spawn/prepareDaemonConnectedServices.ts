@@ -65,6 +65,7 @@ import {
 } from '../connectedServices/runtimeAuth/sensitiveConnectedServiceDiagnosticFields';
 import { shouldResolveConnectedServiceAuthForSpawn } from '../connectedServices/shouldResolveConnectedServiceAuthForSpawn';
 import type { ConnectedAccountPurposeBindingOwner } from '../connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
+import type { SessionGrantConnectedAccounts } from '../connectedServices/sessionGrants/sessionGrantConnectedAccounts';
 import { ConnectedServicesBindingsIngressSchema } from '../connectedServices/parseConnectedServicesBindings';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { expandSpawnProfileEnvironment } from './resolveSpawnChildEnvironment';
@@ -156,6 +157,8 @@ export async function prepareDaemonConnectedServices(input: Readonly<{
     activeServerDir?: string;
     qualifiedConnectedAccountApi?: Parameters<typeof resolveConnectedServiceAuthForSpawn>[0]['qualifiedConnectedAccountApi'];
     connectedAccountsOwner?: Parameters<typeof resolveConnectedServiceAuthForSpawn>[0]['connectedAccountsOwner'];
+    /** A Restricted birth's own granted connected accounts: they replace the Account owner and admission for this launch. */
+    sessionGrantConnectedAccounts?: SessionGrantConnectedAccounts;
     isAccountRuntimeCurrent?: () => Promise<boolean>;
     api: SpawnApi;
     providerAccountUsageStore?: SpawnAccountUsageStore;
@@ -195,6 +198,8 @@ export async function prepareDaemonConnectedServices(input: Readonly<{
         ...(input.managedPurpose || admittedBindings.data ? { connectedServices: admittedBindings.data } : {}),
     };
     const allowNativeAccountCredentials = input.allowNativeAccountCredentials ?? allowsNativeAccountCredentials(input.options);
+    const granted = input.sessionGrantConnectedAccounts;
+    const activatePurposeBindings = granted ? granted.owner.activatePurposeBindings : input.activatePurposeBindings;
     const accountPluginSettingsSource = input.options.requesterSessionBootstrap
         ? createRequesterPluginSettingsSource({ bootstrap: input.options.requesterSessionBootstrap,
             isCurrent: input.isAccountRuntimeCurrent, signal: input.signal })
@@ -305,7 +310,8 @@ export async function prepareDaemonConnectedServices(input: Readonly<{
                 baseDir: input.connectedServicesMaterializationBaseDir,
                 sessionDirectory: options.directory,
                 credentials: input.credentials,
-                connectedAccountsOwner: input.connectedAccountsOwner,
+                connectedAccountsOwner: granted ? granted.owner : input.connectedAccountsOwner,
+                ...(granted ? { grantedCredentialRevisionsByServiceId: granted.credentialRevisionsByServiceId } : {}),
                 allowNativeAccountState: allowNativeAccountCredentials,
                 ...(accountPluginSettingsSource ? { accountPluginSettingsSource } : {}),
                 ...(input.isAccountRuntimeCurrent ? { isAccountRuntimeCurrent: input.isAccountRuntimeCurrent } : {}),
@@ -333,7 +339,7 @@ export async function prepareDaemonConnectedServices(input: Readonly<{
                         contributions: input.pluginRuntimeRegistry.contributes,
                         catalogEntry,
                     }),
-                ...(input.activatePurposeBindings
+                ...(activatePurposeBindings
                     ? {
                         activateQualifiedPurposeBindings: (snapshot) => {
                             const consumer = snapshot.purposes[0]?.consumer;
@@ -342,7 +348,7 @@ export async function prepareDaemonConnectedServices(input: Readonly<{
                                     'connected_account_materialization_consumer_unavailable',
                                 );
                             }
-                            return input.activatePurposeBindings!({
+                            return activatePurposeBindings({
                                 subject: {
                                     kind: 'operation',
                                     operationId: randomUUID(),

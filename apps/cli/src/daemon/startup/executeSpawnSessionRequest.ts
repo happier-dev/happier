@@ -85,6 +85,7 @@ import {
 import { resolveSpawnBackendIdentity } from '../spawn/resolveSpawnBackendIdentity';
 import { projectAccountPluginCensusLaunchError } from '@/plugins/projection/registry/builtIn/enablement';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { createSessionGrantConnectedAccounts, type SessionGrantConnectedAccounts } from '../connectedServices/sessionGrants/sessionGrantConnectedAccounts';
 import { resolveProjectFilesForManagedLaunch } from './projectFilesLaunchSelection';
 import { resolveEffectiveSpawnTerminalRequest, routeSpawnModeAndWaitForWebhook } from '../spawn/routeSpawnModeAndWaitForWebhook';
 import { resolveConnectedServiceAuthForSpawn } from '../connectedServices/resolveConnectedServiceAuthForSpawn';
@@ -831,7 +832,9 @@ export async function executeSpawnSessionRequest(
                 const refusal = await resolveScopedSessionCredentialRefusal({ agentId: catalogAgentId,
                     registry: appliedPluginRuntimeLease.registry, connectedServices: prepared.connectedServices,
                     environmentVariables: profileLaunchEnvironment,
-                    grantedSecrets: normalizedExistingSessionId ? undefined : options.secretReferenceOverlay });
+                    grantedSecrets: normalizedExistingSessionId ? undefined : options.secretReferenceOverlay,
+                    sessionCredentialGrants: !normalizedExistingSessionId
+                        && options.spawnActionContext?.externalActionExecutionAuthorization?.binding.sessionCredentialGrants === true });
                 if (refusal) return await refuseSpawn(refusal);
             }
             // A scoped Session's selected secrets arrive as its own grants, when it is created.
@@ -1282,6 +1285,8 @@ export async function executeSpawnSessionRequest(
             let launchOptions: SpawnSessionOptions = optionsWithProviderIsolation;
             let admittedAgentCliLaunch = cloudAgentCliAdmission;
             let committedLaunchSession: CommittedDaemonLaunchSession | null = null;
+            // A Restricted birth's picked connected accounts, served only from its own grants.
+            let sessionGrantConnectedAccounts: SessionGrantConnectedAccounts | undefined;
             let birthAccountCheckpoint: AccountChangesCheckpoint | undefined;
             if (!normalizedExistingSessionId) {
                 if (resolveEffectiveSpawnTerminalRequest(selectedTerminalRequest, terminalPresentation).requested === 'plain') {
@@ -1368,6 +1373,10 @@ export async function executeSpawnSessionRequest(
                     const values = committed.session.restrictedEnvironment;
                     profileLaunchEnvironment = Object.freeze({ ...profileLaunchEnvironment, ...values });
                     providerDiagnosticRedactionLease.add(Object.values(values));
+                }
+                if (committed.session.restrictedConnectedServices) {
+                    sessionGrantConnectedAccounts = createSessionGrantConnectedAccounts({
+                        grants: committed.session.restrictedConnectedServices, reloadController: pluginReloadController });
                 }
                 if (committed.session.created) {
                     launchResourceScope.register({
@@ -1471,6 +1480,7 @@ export async function executeSpawnSessionRequest(
                     qualifiedConnectedAccountApi: requesterRuntime.qualifiedConnectedAccountApi,
                     isAccountRuntimeCurrent: requesterRuntime.bootstrap.savedSecretOperationContext.isCurrent,
                 } : scopedSession ? { accountSettingsSnapshot: null } : {}),
+                ...(sessionGrantConnectedAccounts ? { sessionGrantConnectedAccounts } : {}),
                 allowNativeAccountCredentials,
                 options: launchOptions,
                 onCredentialPreflightRefused: transitionLaunch?.credentialRefused,
@@ -1671,11 +1681,11 @@ export async function executeSpawnSessionRequest(
                 };
             let sessionPurposeBindingLease: SessionPurposeBindingLease | null =
                 null;
+            const activateSessionPurposeBindings = sessionGrantConnectedAccounts?.owner.activateSessionPurposeBindings
+                ?? params.activateSessionPurposeBindings;
             const activateSessionPurposeBindingLeaseAndAgent = async (
                 canonicalSessionId: string,
             ): Promise<SessionPurposeBindingActivationResult> => {
-                const activateSessionPurposeBindings =
-                    params.activateSessionPurposeBindings;
                 if (
                     sessionPurposeBindingSnapshot.purposes.length === 0
                     || !activateSessionPurposeBindings
@@ -1771,7 +1781,7 @@ export async function executeSpawnSessionRequest(
                 return { ok: true, lease: activatedLease };
             };
             if (sessionPurposeBindingSnapshot.purposes.length > 0) {
-                if (!params.activateSessionPurposeBindings) {
+                if (!activateSessionPurposeBindings) {
                     return await refuseSpawn(projectSpawnValidationFailure('connected_account_session_binding_unavailable'));
                 }
                 if (connectedServiceAuthSessionId) {

@@ -19,6 +19,7 @@ import { DEVIN_AGENT_SETTINGS_CONTRIBUTION } from './agentSettings/definition.js
 
 import { DEVIN_CLOUD_SOURCE_KIND } from './agent/externalSessions/cloud.js';
 import { devinExternalSessionsContribution } from './agent/externalSessions/contribution.js';
+import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 } from '@happier-dev/plugin-sdk/connected-accounts';
 
 const {
   id: DEVIN_AGENT_SETTINGS_CONTRIBUTION_ID,
@@ -69,6 +70,7 @@ export const DEVIN_PLUGIN = definePlugin({
           defaultModeId: 'token',
           modes: [{
             id: 'token', kind: 'manual', title: 'Organization service-user key',
+            directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
             outcomeReconciliation: 'none', browserReachability: 'unreachable', secretCredentialKeys: ['token'],
             credentialFieldKeys: { token: 'token' },
             setup: {
@@ -106,6 +108,7 @@ export const DEVIN_PLUGIN = definePlugin({
             secretCredentialKeys: [...DEVIN_SECRET_CREDENTIAL_KEYS],
           }, {
             id: 'enterprise-seat', kind: 'manual', title: 'Enterprise seat credential', outcomeReconciliation: 'none',
+            directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
             secretCredentialKeys: [...DEVIN_SECRET_CREDENTIAL_KEYS],
             setup: {
               url: 'https://docs.devin.ai/cli/enterprise/devin-auth',
@@ -118,6 +121,7 @@ export const DEVIN_PLUGIN = definePlugin({
             ],
           }, {
             id: DEVIN_PERSONAL_ACCESS_TOKEN_MODE, browserReachability: 'unreachable', kind: 'manual', title: 'Personal access token', outcomeReconciliation: 'none',
+            directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
             secretCredentialKeys: [...DEVIN_SECRET_CREDENTIAL_KEYS],
             credentialFieldKeys: { [DEVIN_PERSONAL_ACCESS_TOKEN_KEY]: DEVIN_PERSONAL_ACCESS_TOKEN_KEY },
             setup: {
@@ -128,6 +132,7 @@ export const DEVIN_PLUGIN = definePlugin({
             fields: [{ id: DEVIN_PERSONAL_ACCESS_TOKEN_KEY, title: 'Personal access token', secret: true, schema: { type: 'string', minLength: 1 } }],
           }, {
             id: 'native-import', kind: 'manual', title: 'Import native login', credentialOrigin: 'native_import',
+            directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
             browserReachability: 'unreachable', outcomeReconciliation: 'none',
             secretCredentialKeys: [...DEVIN_SECRET_CREDENTIAL_KEYS],
             fields: [{ id: 'source', title: 'Source', secret: false, default: 'native',

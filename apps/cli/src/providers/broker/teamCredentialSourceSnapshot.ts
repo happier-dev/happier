@@ -1,5 +1,6 @@
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol';
+import { projectConnectedAccountLendableMaterialV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { compareProviderCanonicalStringsV1 } from '@happier-dev/protocol/providers/canonicalOrderV1';
 import { TEAM_CREDENTIAL_MANUAL_CONNECTED_ACCOUNT_DIRECT_CONTRACT_V1, computeTeamCredentialConnectedAccountSourceVersionV1, computeTeamCredentialPoolMemberSourceVersionV1, computeTeamCredentialProviderCredentialSlotSourceVersionV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
 import type { TeamCredentialDirectMaterialPayloadV1, TeamCredentialSourceBindingV1, TeamCredentialSourceMemberV1 } from '@happier-dev/protocol/teams';
@@ -68,26 +69,17 @@ function connectedAccountMember(
 function accountMaterial(
   snapshot: QualifiedConnectedAccountMaterialSnapshot,
 ): ConnectedAccountDirectMaterial | null {
-  const declaration = snapshot.accessOnlyExport;
-  if (declaration) {
-    if (snapshot.directExportFailure) {
-      throw new QualifiedConnectedAccountMaterialError(snapshot.directExportFailure.code,
-        snapshot.directExportFailure.message ?? snapshot.directExportFailure.code);
-    }
-    const source = snapshot.credential.values;
-    const token = source[declaration.accessTokenKey];
-    const expiry = Number(source[declaration.expiresAtMsKey]);
-    if (!token?.trim() || !Number.isFinite(expiry) || expiry <= Date.now()) return null;
-    const values = Object.fromEntries([declaration.accessTokenKey, declaration.expiresAtMsKey, ...declaration.metadataKeys]
-      .filter(key => source[key] !== undefined).map(key => [key, source[key]]));
-    return Object.freeze({ kind: 'qualified_connected_account', credential: { v: 1, values },
-      configuration: null, authenticationModeId: snapshot.authenticationModeId });
+  if (snapshot.accessOnlyExport && snapshot.directExportFailure) {
+    throw new QualifiedConnectedAccountMaterialError(snapshot.directExportFailure.code,
+      snapshot.directExportFailure.message ?? snapshot.directExportFailure.code);
   }
-  if (!snapshot.directExport) return null;
+  const lendable = projectConnectedAccountLendableMaterialV1({ ...snapshot, nowMs: Date.now() });
+  if (!lendable.ok) return null;
   return Object.freeze({
     kind: 'qualified_connected_account',
-    credential: snapshot.credential,
-    configuration: snapshot.configuration,
+    credential: lendable.credential,
+    // Only a direct (static secret) record carries its configuration.
+    configuration: snapshot.accessOnlyExport ? null : snapshot.configuration,
     authenticationModeId: snapshot.authenticationModeId,
   });
 }

@@ -20,6 +20,7 @@ import { asProtocolZod } from "../plugins/actions/internalProtocolZodAdapter.js"
 import { ProviderAccountUsageRecordKeyV1Schema } from './providerAccountUsagePrimitives.js';
 import { ConnectedServiceCredentialKindSchema, type ConnectedServiceCredentialKind } from './connectedServiceCredentialKind.js';
 import { QualifiedConnectedAccountCredentialKeyV1Schema } from './qualifiedConnectedAccountCredentialKeyV1.js';
+import type { QualifiedConnectedAccountCredentialPayloadV1 } from './qualifiedConnectedAccountContentEnvelope.js';
 
 const PluginConnectedAccountAuthenticationFieldV2Schema =
   lazyZodSchema(() => z.pipe(PluginSettingFieldV2Schema, z.transform((field) => ({
@@ -406,6 +407,51 @@ export function resolveConnectedAccountDirectExportContractV1(
 ): ConnectedAccountDirectExportContractV1 | null {
   if (mode.accessOnlyExport && credentialKind !== 'token') return mode.accessOnlyExport.contractVersion;
   return mode.kind === 'manual' && credentialKind !== 'oauth' ? mode.directExport?.contractVersion ?? null : null;
+}
+
+/** The declaration behind that contract, for the material owner below. */
+export type ConnectedAccountExportDeclarationV1 = Readonly<{
+  accessOnlyExport?: PluginConnectedAccountAccessOnlyExportV1;
+  directExport?: PluginConnectedAccountDirectExportV2;
+}>;
+
+export function resolveConnectedAccountExportDeclarationV1(
+  mode: PluginConnectedAccountAuthenticationModeV2,
+  credentialKind?: ConnectedServiceCredentialKind,
+): ConnectedAccountExportDeclarationV1 {
+  const contract = resolveConnectedAccountDirectExportContractV1(mode, credentialKind);
+  if (contract !== null && contract === mode.accessOnlyExport?.contractVersion) return { accessOnlyExport: mode.accessOnlyExport };
+  if (contract !== null && mode.kind === 'manual' && contract === mode.directExport?.contractVersion) return { directExport: mode.directExport };
+  return {};
+}
+
+export type ConnectedAccountLendableMaterialV1 =
+  | Readonly<{ ok: true; credential: QualifiedConnectedAccountCredentialPayloadV1 }>
+  | Readonly<{ ok: false; code: 'connected_account_not_lendable' | 'access_only_expiry_unavailable' | 'access_only_expired' }>;
+
+/**
+ * What of one person's connected credential may leave their custody, for a Team
+ * or another person's Machine. An access-only mode gives its access token, its
+ * expiry and its declared non-secret metadata, never a refresh credential, and
+ * nothing once expired. A direct mode (a static secret) gives the record as is.
+ * Any other mode gives nothing.
+ */
+export function projectConnectedAccountLendableMaterialV1(input: ConnectedAccountExportDeclarationV1 & Readonly<{
+  credential: QualifiedConnectedAccountCredentialPayloadV1;
+  nowMs: number;
+}>): ConnectedAccountLendableMaterialV1 {
+  const declaration = input.accessOnlyExport;
+  if (declaration) {
+    const source = input.credential.values;
+    const expiry = Number(source[declaration.expiresAtMsKey]);
+    if (!Number.isFinite(expiry) || expiry <= 0) return { ok: false, code: 'access_only_expiry_unavailable' };
+    if (!source[declaration.accessTokenKey]?.trim()) return { ok: false, code: 'connected_account_not_lendable' };
+    if (expiry <= input.nowMs) return { ok: false, code: 'access_only_expired' };
+    const values = Object.fromEntries([declaration.accessTokenKey, declaration.expiresAtMsKey, ...declaration.metadataKeys]
+      .flatMap(key => source[key] === undefined ? [] : [[key, source[key]] as const]));
+    return { ok: true, credential: { v: 1, values } };
+  }
+  return input.directExport ? { ok: true, credential: input.credential } : { ok: false, code: 'connected_account_not_lendable' };
 }
 
 /** Only the selected mode's explicit declaration identifies an API-key account. */

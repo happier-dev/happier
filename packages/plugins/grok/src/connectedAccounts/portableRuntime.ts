@@ -53,15 +53,34 @@ type XaiCredentialStore = ConnectedAccountAuthenticationContext['attemptCredenti
  * transcript collector registers those, and cannot see a token inside the JSON value.
  */
 async function writeXaiCredential(store: XaiCredentialStore, credential: XaiCredential, options?: Readonly<{ signal?: AbortSignal }>) {
-  const secrets = credential.mode === 'api-key' ? { apiKey: credential.accessToken }
-    : { accessToken: credential.accessToken, ...(credential.refreshToken ? { refreshToken: credential.refreshToken } : {}) };
+  // A subscription also keeps a flat, refresh-free projection: what its access-only export lends.
+  const flat: Readonly<Record<string, string | undefined>> = credential.mode === 'api-key' ? { apiKey: credential.accessToken } : {
+    accessToken: credential.accessToken, refreshToken: credential.refreshToken,
+    expiresAtMs: credential.expiresAtMs === undefined ? undefined : String(credential.expiresAtMs),
+    issuer: credential.issuer, clientId: credential.clientId,
+  };
   await Promise.all([
     store.set(XAI_CREDENTIAL_KEY, JSON.stringify(credential), options),
-    ...(['apiKey', 'accessToken', 'refreshToken'] as const).map((key) => {
-      const value = secrets[key as keyof typeof secrets];
+    ...XAI_FLAT_CREDENTIAL_KEYS.map((key) => {
+      const value = flat[key];
       return value ? store.set(key, value, options) : store.delete(key, options);
     }),
   ]);
+}
+const XAI_FLAT_CREDENTIAL_KEYS = ['apiKey', 'accessToken', 'refreshToken', 'expiresAtMs', 'issuer', 'clientId'] as const;
+/**
+ * The stored credential. A Machine lent a subscription holds only the flat access projection
+ * (no sealed JSON, no refresh token), which reads back as a subscription that cannot refresh.
+ */
+async function readStoredXaiCredential(store: Pick<XaiCredentialStore, 'get'>, options?: Readonly<{ signal?: AbortSignal }>): Promise<XaiCredential> {
+  const sealed = await store.get(XAI_CREDENTIAL_KEY, options);
+  if (sealed !== null) return readXaiCredential(sealed);
+  const [accessToken, expiresAtMs, issuer, clientId] = await Promise.all(
+    (['accessToken', 'expiresAtMs', 'issuer', 'clientId'] as const).map(key => store.get(key, options)));
+  const expiry = Number(expiresAtMs);
+  return readXaiCredential(JSON.stringify({ mode: 'subscription', accessToken,
+    ...(expiresAtMs !== null && Number.isFinite(expiry) ? { expiresAtMs: expiry } : {}),
+    ...(issuer ? { issuer } : {}), ...(clientId ? { clientId } : {}) }));
 }
 export async function saveCredential(credential: XaiCredential, context: ConnectedAccountAuthenticationContext): Promise<ConnectedAccountAuthCompletionResult> {
   await writeXaiCredential(context.attemptCredentials, credential);
@@ -77,9 +96,8 @@ export function createXaiPortableConnectedAccountRuntime(): ConnectedAccountRunt
     async testConnection(context, options) {
       const signal = options?.signal ?? context.signal;
       signal.throwIfAborted();
-      const stored = await context.credentials.get(XAI_CREDENTIAL_KEY, { signal });
       let credential: XaiCredential;
-      try { credential = readXaiCredential(stored); }
+      try { credential = await readStoredXaiCredential(context.credentials, { signal }); }
       catch {
         signal.throwIfAborted();
         return { status: 'needsReauth', code: 'xai_credentials_unavailable', reason: 'Reconnect xAI to test its connection.' };
@@ -168,13 +186,13 @@ export function createXaiPortableConnectedAccountRuntime(): ConnectedAccountRunt
       }, async cancel(context) { await context.attemptCredentials.delete(DEVICE_KEY); } },
     } },
     async status(context, options) {
-      const credential = readXaiCredential(await context.credentials.get(XAI_CREDENTIAL_KEY, options));
+      const credential = await readStoredXaiCredential(context.credentials, options);
       return { status: credential.expiresAtMs !== undefined && credential.expiresAtMs <= context.invokedAtMs ? 'expired' : 'connected',
         credentialKind: credential.mode === 'api-key' ? 'token' : 'oauth', ...(credential.expiresAtMs ? { expiresAt: credential.expiresAtMs } : {}) };
     },
     async refresh(context, options) {
       const signal = options?.signal ?? context.signal;
-      const credential = readXaiCredential(await context.credentials.get(XAI_CREDENTIAL_KEY, { signal }));
+      const credential = await readStoredXaiCredential(context.credentials, { signal });
       if (credential.mode === 'api-key') return { status: 'connected', credentialKind: 'token' };
       if (!credential.refreshToken || !credential.clientId) return { status: 'unavailable', diagnostic: diagnostic('xai_refresh_unavailable') };
       try {
@@ -204,11 +222,11 @@ export function createXaiPortableConnectedAccountRuntime(): ConnectedAccountRunt
     },
     async revoke() { return { status: 'remoteUnsupported' }; },
     async quota(context, options) {
-      const credential = readXaiCredential(await context.credentials.get(XAI_CREDENTIAL_KEY, options));
+      const credential = await readStoredXaiCredential(context.credentials, options);
       return fetchXaiQuota({ http: context.services.http, credential, signal: options?.signal ?? context.signal, nowMs: context.invokedAtMs });
     },
     async materialize(request, context, options) {
-      const credential = readXaiCredential(await context.credentials.get(XAI_CREDENTIAL_KEY, options));
+      const credential = await readStoredXaiCredential(context.credentials, options);
       // The tokens inside the stored JSON value, for records saved before the canonical keys existed.
       const secretValues = [credential.accessToken, ...(credential.refreshToken ? [credential.refreshToken] : [])];
       if (request.kind === 'environment') {

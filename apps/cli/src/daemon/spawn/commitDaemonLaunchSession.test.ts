@@ -183,6 +183,7 @@ describe('commitDaemonLaunchSession', () => {
     { mode: 'plain', fixture: 'exact grant', machine: 'signed Restricted' },
     { mode: 'plain', fixture: 'withdrawn selection', machine: 'signed Restricted' },
     { mode: 'e2ee', fixture: 'exact grant', machine: 'signed Restricted' },
+    { mode: 'e2ee', fixture: 'connected grant', machine: 'signed Restricted' },
     { mode: 'e2ee', fixture: 'exact grant', machine: 'unsigned Full' },
     { mode: 'e2ee', fixture: 'unsigned Before selection', machine: 'signed Restricted' },
   ] as const)('reads $fixture after the $mode birth receipt on a $machine Machine', async ({ fixture, mode, machine }) => {
@@ -218,6 +219,18 @@ describe('commitDaemonLaunchSession', () => {
           content: { kind: 'savedSecret', value: 'selected-launch-value' }, randomBytes,
         });
         expect(grant).not.toBeNull();
+        // The member's picked connected account, sealed by their device to this installation for this Session.
+        const connected = fixture === 'connected grant';
+        const service = { pluginId: 'happier.agent.claude', localId: 'anthropic' };
+        const connectedContent = { kind: 'connectedService' as const, authenticationModeId: 'api-key',
+          credentialRevision: 'csr_abcdefghijklmnopqrstuv', payload: { v: 1 as const, values: { token: 'member-token' } } };
+        const connectedGrant = await sealMachineSessionSecretGrantV1({
+          issuer: { homeId, accountId },
+          subject: { v: 1, kind: 'session', sessionId, machineId, installationId,
+            credential: { kind: 'connectedService', service, accountId: 'member-work' } },
+          installationXWingPublicKey: decodeBase64(installed.installationXWingPk, 'base64url'),
+          content: connectedContent, randomBytes,
+        });
         const order: string[] = [];
         let notify: ((source: 'publication') => void) | undefined;
         const unsubscribe = vi.fn();
@@ -235,6 +248,7 @@ describe('commitDaemonLaunchSession', () => {
           ...(unsignedFull ? { restrictedTarget: true } : {}),
           ...(mode === 'e2ee' ? { restrictedSessionSpawnCodec: true,
             ...(fixture === 'unsigned Before selection' ? {} : { restrictedSpawnBeforeActionSelection: [] }) } : {}),
+          ...(connected ? { sessionCredentialGrants: true } : {}),
         } });
         let authorization: ExternalActionExecutionAuthorizationV1 = { ...admittedStart, requesterHttpProjection: { accountId, serverId: configuration.activeServerId, serverIdentityId: homeId,
           serverHttpBaseUrl: 'http://home.test', accountEncryptionMode: mode,
@@ -288,7 +302,8 @@ describe('commitDaemonLaunchSession', () => {
           if (path !== `/v1/sessions/${sessionId}/machine-secret-grants`) throw new Error(`Unexpected POST ${path}`);
           expect(body).toMatchObject({ operation: 'read', sessionId, machineId, installationId });
           order.push('grant read');
-          return { status: 200, data: { ok: true, grants: published && fixture === 'exact grant' ? [grant] : [] } };
+          return { status: 200, data: { ok: true, grants: !published || fixture === 'withdrawn selection' ? []
+            : connected ? [grant, connectedGrant] : [grant] } };
         });
         const detail = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
           const request = new URL(String(url));
@@ -314,6 +329,8 @@ describe('commitDaemonLaunchSession', () => {
               } as NonNullable<SpawnSessionOptions['projectSetupOperation']>,
               spawnActionContext: { externalActionExecutionAuthorization: authorization },
               secretReferenceOverlay: { v: 1, bindings: { PROVIDER_KEY: { ref: formatSharedSavedSecretRefV1(resourceId), revision: 7 } } },
+              ...(connected ? { connectedServices: { v: 2, bindingsByServiceId: {
+                'happier.agent.claude/anthropic': { source: 'connected', selection: 'profile', profileId: 'member-work' } } } } : {}),
             },
           });
           if (fixture === 'unsigned Before selection') {
@@ -326,7 +343,8 @@ describe('commitDaemonLaunchSession', () => {
           notify?.('publication');
           const result = await launch;
           expect(unsubscribe).toHaveBeenCalledOnce();
-          if (fixture === 'exact grant') {
+          if (fixture === 'exact grant' || connected) {
+            // Saved Secrets and connected accounts arrive in the same one grant read.
             expect(order).toEqual(['birth', 'receipt', 'grant read', 'grant read', 'placed attach', 'socket proof']);
             expect(result).toMatchObject({ ok: true, session: { sessionId,
               restrictedEnvironment: { PROVIDER_KEY: 'selected-launch-value' },
@@ -341,6 +359,12 @@ describe('commitDaemonLaunchSession', () => {
               serverUrl: 'http://home.test', reason: 'startup-drain', sessionDetailProof, projection: SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION });
             expect(await readSession(runtime?.detailProof)).toMatchObject({ id: sessionId });
             expect(await readSession()).toBeNull();
+            expect(result.ok && result.session.restrictedConnectedServices
+              && Object.fromEntries(result.session.restrictedConnectedServices)).toEqual(connected
+              ? { 'happier.agent.claude/anthropic': { account: { service, accountId: 'member-work' }, content: connectedContent } }
+              : undefined);
+            // A picked account materializes under the new Session's own identity, as an ordinary birth's does.
+            expect(result.ok && Boolean(result.session.options.connectedServiceMaterializationIdentityV1)).toBe(connected);
           } else {
             expect(detail.mock.calls.map(([url]) => new URL(String(url)).pathname)).not.toContain(`/v2/sessions/${sessionId}`);
             expect(result).toMatchObject({ ok: false, result: { errorDetail: { code: 'credential_scope_denied' } } });

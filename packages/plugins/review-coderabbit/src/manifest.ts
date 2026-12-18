@@ -1,5 +1,6 @@
 import { projectAgentCapabilitiesV2FromDefinition } from '@happier-dev/plugin-sdk/agents';
 import { definePlugin } from '@happier-dev/plugin-sdk';
+import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { AgentRuntimeFactory } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { AGENT_DEFINITION } from './agent/definition.js';
@@ -64,6 +65,8 @@ export const CODERABBIT_PLUGIN = definePlugin({
           id: 'api-key', kind: 'manual', title: 'Agentic API key', apiKey: true,
           outcomeReconciliation: 'none', secretCredentialKeys: [CODERABBIT_NATIVE_AUTH_CONTENT_KEY, 'apiKey'],
           credentialFieldKeys: { apiKey: 'apiKey' },
+          // CLI 0.9.9 stores this login as { type: 'api_key', apiKey, region }: nothing refresh-capable to withhold.
+          directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
           setup: { url: 'https://docs.coderabbit.ai/cli/headless-cli-integration',
             checklist: ['Choose the region where you created the Agentic API key. Processes on the selected Machine may see the key while CodeRabbit signs in.'] },
           fields: [codeRabbitRegionField, { id: 'apiKey', title: 'Agentic API key',

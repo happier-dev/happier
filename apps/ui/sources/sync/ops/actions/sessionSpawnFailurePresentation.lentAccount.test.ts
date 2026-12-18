@@ -1,0 +1,21 @@
+import { describe, expect, it } from 'vitest';
+import { installReactNativeWebMock } from '@/dev/testkit/mocks/reactNative';
+
+installReactNativeWebMock();
+const { SUPPORTED_LANGUAGE_CODES, preloadTranslations, setPreferredLanguageFromSettings, t } = await import('@/text');
+const { resolveSessionSpawnNewActionFailureMessage } = await import('./sessionSpawnFailurePresentation');
+
+// The refusals a member's start gets when the account they picked can't be lent to another person's Machine.
+const LENT_ACCOUNT_REFUSALS = ['connected_account_not_lendable', 'access_only_expired', 'access_only_expiry_unavailable'] as const;
+
+describe("a picked account that can't be lent to another person's Machine", () => {
+  it.each(LENT_ACCOUNT_REFUSALS)('says why %s refused the start, in words, in every language', async (code) => {
+    for (const language of SUPPORTED_LANGUAGE_CODES) {
+      await preloadTranslations(language);
+      setPreferredLanguageFromSettings(language);
+      const message = resolveSessionSpawnNewActionFailureMessage({ ok: false, errorCode: code, error: code }, 'details');
+      expect(message).toBe(t(`session.startFailure.cause.${code}`));
+      expect(message).not.toBe(t('newSession.failedToStart'));
+    }
+  });
+});

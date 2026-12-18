@@ -14873,7 +14873,9 @@ Omission retains the existing manual behavior. Matching Protocol, SDK, server,
 CLI host and declaring plugins reload together; earlier strict development
 readers reject the new declaration/contract. Per the approved direct development
 cut, this adds no wire epoch, capability bit or migration. Existing Accounts
-need reconnect to record the new contract. The inspected `../0.2` frontier
+need reconnect to record the new contract. The same declarations also decide which
+picked connected account a person can lend to a Session on another person's Machine;
+that use reads the mode's current declaration, so it needs no reconnect. The inspected `../0.2` frontier
 `57cd3db058af7767335d6d5a4ed44904460c50bb` has neither affected Connected Account
 schema path and no scoped working changes; no predecessor adapter is added.
 

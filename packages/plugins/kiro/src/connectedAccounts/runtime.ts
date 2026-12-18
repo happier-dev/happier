@@ -5,6 +5,7 @@ import { KIRO_CREDENTIAL_FIELDS, readKiroAcpCredential, readKiroNativeCredential
 
 export const KIRO_NATIVE_IMPORT_MODE = 'native-import';
 export const KIRO_ACCOUNT_PURPOSE = 'primary';
+export const KIRO_EXPIRES_AT_MS_KEY = 'expiresAtMs';
 
 const reconnectMessage = 'Refresh your Kiro CLI sign-in and import it again on its Machine.';
 
@@ -31,7 +32,9 @@ export const kiroConnectedAccountRuntime: ConnectedAccountRuntime = {
         status: 'unavailable', diagnostic: { code: 'kiro_native_import_unavailable', severity: 'error',
           message: 'The selected Machine did not provide a supported, current Kiro CLI sign-in.' },
       };
-      await Promise.all(KIRO_CREDENTIAL_FIELDS.map(key => context.attemptCredentials.set(key, credential[key], { signal })));
+      // The numeric copy of `expiresAt` bounds an access-only copy lent to a Team or another person's Machine.
+      await Promise.all([...KIRO_CREDENTIAL_FIELDS.map(key => context.attemptCredentials.set(key, credential[key], { signal })),
+        context.attemptCredentials.set(KIRO_EXPIRES_AT_MS_KEY, String(Date.parse(credential.expiresAt)), { signal })]);
       return { status: 'connected', credentialKind: 'oauth', displayName: 'Kiro', scopes: [] };
     } },
   } },

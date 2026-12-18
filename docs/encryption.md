@@ -4790,6 +4790,16 @@ Machine and the person's access are both Full, and refuses a caller who supplies
 Without the field Home accepts Saved Secret grants only. The read checks the class
 again: once either side is Restricted, it returns only Saved Secrets.
 
+The person's device opens the picked account and seals only what
+`projectConnectedAccountLendableMaterialV1` returns, the same owner that limits Team
+delivery. An `accessOnlyExport` mode gives its access token, expiry and declared
+public metadata, never its refresh credential. A `directExport` mode gives its key as
+saved. Any other mode, and an expired sign-in, is refused before the Session is
+created. The daemon reads the account only from the Session's grant
+(`apps/cli/src/daemon/connectedServices/sessionGrants/sessionGrantConnectedAccounts.ts`).
+It reads no Account for it, never falls back to the Machine owner's account, and never
+refreshes it.
+
 The daemon launches that Session with its granted values only. The installed
 Account carries the requests and supplies nothing else: no Settings, Agent
 sign-in, connected account, Provider, launch profile or Custom ACP definition

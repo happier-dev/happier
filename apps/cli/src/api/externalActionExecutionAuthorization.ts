@@ -91,11 +91,13 @@ import { deriveDeploymentPrepareSessionSpawnInputV1, DeploymentPrepareInputV1Sch
 import { isSessionActionChildCreationRootV1, readSessionActionChildCreationRpcEffectV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationActionIdsV1';
 import { SessionCreationTargetPreparationRequestV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationTargetPreparationV1';
 import { buildSessionActionChildCreationProofPayloadV1, deriveDeploymentPrepareSessionCreationIdentityV1,
+  projectConnectedServiceSessionGrantContentV1, readRestrictedSpawnConnectedServiceSelectionV1, type RestrictedSpawnSelectedGrantV1,
   readRestrictedSpawnSavedSecretSelectionV1, sealRestrictedSpawnSelectedGrantsV1, sealRestrictedSpawnSessionDataKeyV1,
   verifyRestrictedSpawnSessionRecipientV1,
 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER, SessionSecretGrantResultV1Schema } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
+import { resolveConnectedAccountExportDeclarationV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1, MachineAccessClassV1Schema, type MachineAccessClassV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import type { ActionRequiredAuthority } from '@happier-dev/protocol/actions/metadata';
 import type { SessionInputSourceSessionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -1320,6 +1322,18 @@ export async function prepareOriginalAccountPendingSessionResume(input: Readonly
   }, { personStopHeld: input.personStopHeld });
 }
 
+/** The authentication mode a stored account was established with, from this computer's plugin registry. */
+async function readConnectedAccountAuthenticationMode(service: Readonly<{ pluginId: string; localId: string }>, modeId: string) {
+  const { pluginReloadController } = await import('@/plugins/runtime/reload/singleton');
+  const lease = await pluginReloadController.acquireRuntimeRegistry();
+  try {
+    return lease.registry.connectedAccountContributions?.describe(service)?.descriptor.authentication.modes
+      .find(mode => mode.id === modeId) ?? null;
+  } finally {
+    await lease.release();
+  }
+}
+
 function prepareOriginalAccountAction(
   input: OriginalAccountActionInput & Readonly<{ foreignTargetOnly?: true }>,
 ): Promise<OriginalAccountActionPreparation>;
@@ -2032,6 +2046,7 @@ async function prepareOriginalAccountAction(
     let restrictedInstallationKey: Uint8Array | undefined;
     let installationXWing: Parameters<typeof sealManagedControllerActionCodecV1>[0]['installationXWing'];
     let restrictedSessionDataKey: Uint8Array | undefined;
+    const lentConnectedServices: RestrictedSpawnSelectedGrantV1[] = [];
     if (encryptedRestrictedSpawn && sessionSpawnInstallation) {
       const verified = await verifyRestrictedSpawnSessionRecipientV1({ binding: root, installation: sessionSpawnInstallation });
       if (!verified || !sessionInput?.success) return fail('admission_unavailable', 'dispatch.restricted_spawn_recipient');
@@ -2056,6 +2071,25 @@ async function prepareOriginalAccountAction(
       } catch (error) {
         return parseActionExecuteFailure(error) ?? fail('requester_account_material_unavailable');
       }
+      // Each account picked for a start the Home signed as Full on both sides, read once as this
+      // person and cut to what its mode may lend, before anything starts on the other Machine.
+      const picked = readRestrictedSpawnConnectedServiceSelectionV1({ binding: root, connectedServices: sessionInput.data.connectedServices });
+      if (!picked) return fail('invalid_parameters');
+      for (const { credential } of picked) {
+        const { readQualifiedConnectedAccountCredentialMaterial } = await import('@/daemon/connectedServices/qualifiedConnectedAccountEstablishedRuntimeOwner');
+        const material = await readQualifiedConnectedAccountCredentialMaterial({ credentials: input.credentials,
+          account: { service: credential.service, accountId: credential.accountId },
+          getAccountEncryptionMode: async () => root.accountEncryptionMode ?? 'unknown', signal: input.signal });
+        const mode = material && await readConnectedAccountAuthenticationMode(credential.service, material.snapshot.authenticationModeId);
+        if (!material || !mode) return fail('connected_account_not_lendable');
+        const lent = projectConnectedServiceSessionGrantContentV1({ ...resolveConnectedAccountExportDeclarationV1(mode, material.snapshot.metadata.kind),
+          authenticationModeId: material.snapshot.authenticationModeId, credentialRevision: material.snapshot.credentialRevision,
+          credential: material.credential, nowMs: Date.now() });
+        if (!lent.ok) return fail(lent.code);
+        const { content } = lent;
+        lentConnectedServices.push({ credential, open: async () => content });
+      }
+      if (!await isCurrent()) return fail('admission_unavailable', 'dispatch.lent_connected_accounts');
     }
     const prepareDelivery = async (invocation = input.invocation, signal = input.signal): Promise<Exclude<OriginalAccountActionPreparation, null>> => {
       if (signal?.aborted) return fail('cancelled');
@@ -2184,7 +2218,7 @@ async function prepareOriginalAccountAction(
             const { withExactSavedSecretResourceForOperation } = await import('@/settings/secrets/savedSecretCatalogRead');
             const selectedGrants = await sealRestrictedSpawnSelectedGrantsV1({ binding: root,
               installation: sessionSpawnInstallation, sessionId, randomBytes,
-              selected: selection.map(({ credential }) => ({ credential, open: async () => {
+              selected: [...selection.map(({ credential }) => ({ credential, open: async () => {
                 const { resourceId, resourceRevision: revision } = credential;
                 await checkCurrent();
                 const value = await withExactSavedSecretResourceForOperation({ credentials: input.credentials,
@@ -2192,7 +2226,7 @@ async function prepareOriginalAccountAction(
                   isCurrent: () => !signal?.aborted }, material => material.revision === revision ? material.value : null);
                 await checkCurrent();
                 return value === null ? null : { kind: 'savedSecret' as const, value };
-              } })),
+              } })), ...lentConnectedServices],
             });
             if (!selectedGrants) throw new Error('Selected Session grants are unavailable');
             await checkCurrent();

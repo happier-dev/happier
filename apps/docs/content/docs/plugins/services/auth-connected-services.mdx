@@ -700,6 +700,13 @@ value transformation, runtime validation, or configuration. Configuration-bearin
 modes cannot opt in. This declaration is independent of `directExport`, which
 governs Team export rather than field transformation or Account save admission.
 
+`directExport` and `accessOnlyExport` also decide whether a person can use their
+connected account for a Session on another person's Machine. `directExport` sends the
+saved key. `accessOnlyExport` sends the access token, its expiry and the
+`metadataKeys` you list, so never list a refresh token or a personal detail there.
+Happier doesn't renew a lent token. A mode that declares neither is refused when the
+person starts the Session.
+
 The optional Account Action `connectedServices.accounts.credentials.save` accepts
 an exact `account` reference, `modeId`, and live-only `fields`. Its successful
 receipt is `{ applied: true, account }`, not an authentication-attempt result or

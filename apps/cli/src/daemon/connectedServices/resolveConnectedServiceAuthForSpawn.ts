@@ -1634,9 +1634,37 @@ export function serializeAdmittedConnectedServiceSelections(
   );
 }
 
+/**
+ * A Restricted Session's picked connected accounts arrive as its own grants, each
+ * carrying the credential revision it was read at. Admission is the purpose
+ * authority check alone: no Account is listed or read, and no Pool is resolved.
+ */
+function admitGrantedConnectedServiceAuthForSpawn(params: Pick<SpawnAuthInput,
+  'connectedServicesBindingsRaw' | 'resolveQualifiedPurposeBindingSnapshot'> & Readonly<{
+  grantedCredentialRevisionsByServiceId: ReadonlyMap<ConnectedAccountServiceKey, ConnectedServiceCredentialRevisionV1>;
+}>): ConnectedServiceSpawnAdmission | null {
+  const admittedBindings = ConnectedServicesBindingsIngressSchema.parse(params.connectedServicesBindingsRaw);
+  const selections = parseConnectedServiceBindingSelections(admittedBindings);
+  if (selections.length === 0) return null;
+  const qualifiedPurposeBindingSnapshot = admittedBindings
+    ? params.resolveQualifiedPurposeBindingSnapshot?.(admittedBindings) ?? null : null;
+  assertQualifiedPurposeAuthorityForSelections({ selections, snapshot: qualifiedPurposeBindingSnapshot });
+  const groupSelections = new Map<ConnectedAccountServiceKey, ConnectedServiceResolvedGroupSelection>();
+  const credentialRevisionsByServiceId = new Map(params.grantedCredentialRevisionsByServiceId);
+  return {
+    selections,
+    groupSelections,
+    credentialRevisionsByServiceId,
+    qualifiedPurposeBindingSnapshot,
+    credentialBindings: buildCurrentSpawnCredentialBindings({ selections, groupSelections, credentialRevisionsByServiceId }),
+  };
+}
+
 export async function resolveConnectedServiceAuthForSpawn(params: SpawnAuthInput & Readonly<{
   admittedAuth?: ConnectedServiceSpawnAdmission;
   retainAdmittedAccount?: boolean;
+  /** The Session's own granted credential revisions; set only together with the grant-backed `connectedAccountsOwner`. */
+  grantedCredentialRevisionsByServiceId?: ReadonlyMap<ConnectedAccountServiceKey, ConnectedServiceCredentialRevisionV1>;
 }>): Promise<Readonly<{
   env: Record<string, string>;
   /** Secret values this launch's Connected Account materializations injected or wrote. */
@@ -1659,7 +1687,10 @@ export async function resolveConnectedServiceAuthForSpawn(params: SpawnAuthInput
   }>;
 }> | null> {
   params.signal?.throwIfAborted();
-  const admitted = params.admittedAuth ?? await admitConnectedServiceAuthForSpawn(params);
+  const granted = params.grantedCredentialRevisionsByServiceId;
+  const admitted = params.admittedAuth ?? (granted
+    ? admitGrantedConnectedServiceAuthForSpawn({ ...params, grantedCredentialRevisionsByServiceId: granted })
+    : await admitConnectedServiceAuthForSpawn(params));
   if (!admitted) return null;
   const { selections, qualifiedPurposeBindingSnapshot } = admitted;
   const groupSelections = new Map(admitted.groupSelections);

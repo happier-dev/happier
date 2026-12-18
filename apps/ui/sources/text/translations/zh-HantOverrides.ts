@@ -8164,6 +8164,9 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
               broker_unavailable: "啟動工作階段時無法連線至團隊憑證代理。請稍後再試，或聯絡憑證擁有者尋求協助。",
               provider_incompatible_with_agent: "此代理程式不支援所選的憑證類型或經代理的 Team 來源。對於僅支援原生登入的代理程式，請使用你自己的登入，或選擇支援經代理供應商的代理程式。",
               teamCredential: "共用的 Team 憑證拒絕了該請求。",
+              connected_account_not_lendable: "此登入無法借給他人的 Machine 使用。請為本次啟動選擇 API 金鑰，或在你自己的 Machine 上啟動。",
+              access_only_expired: "你選擇的登入已過期。請在已連結帳戶中重新連結，然後再次啟動。",
+              access_only_expiry_unavailable: "此登入沒有記錄到期時間，因此無法借給他人的 Machine 使用。請在已連結帳戶中重新連結，然後再次啟動。",
             },
             teamReasoningEffortRefused: ({ allowed, runnable }: { allowed: string; runnable: string }) =>
               `此團隊只允許該模型使用 ${allowed} 推理等級，而此代理程式支援 ${runnable}。`,

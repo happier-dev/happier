@@ -12,6 +12,8 @@ import {
   CLAUDE_SUBSCRIPTION_MATERIALIZATION_CONTRACT_V1,
   HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_JSON_ENV,
   HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON_ENV,
+  CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1,
+  CONNECTED_ACCOUNT_ACCESS_ONLY_EXPORT_CONTRACT_V1,
 } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { HookHandler } from '@happier-dev/plugin-sdk/hooks';
 import { CLAUDE_SUBSCRIPTION_OAUTH_PROFILE } from './connectedAccounts/claudeSubscriptionProfile.js';
@@ -66,6 +68,10 @@ import { ANTHROPIC_PROVIDER_CONTRIBUTION } from './provider/contribution.js';
 import { ANTHROPIC_EFFORT_LEVELS, parseClaudeModelCatalog } from './provider/catalog.js';
 import { CLAUDE_CONNECTED_ACCOUNT_SERVICE, ANTHROPIC_CONNECTED_ACCOUNT_SERVICE, ANTHROPIC_API_KEY_ENV } from './connectedAccounts/service.js';
 import { prepareClaudeConnectedAccountLaunchEnvironment, CLAUDE_MODEL_SOURCE_ACCOUNTS, CLAUDE_KIMI_ENVIRONMENT_USES, CLAUDE_KIMI_PURPOSE, prepareClaudeConnectedAccountKeyPreflight } from './agent/runtime/connectedAccountKeys.js';
+
+/** What a Claude subscription sign-in lends to a Team or another person's Machine: the access token, its expiry and plan facts. Never the refresh token or the person's email. */
+const CLAUDE_SUBSCRIPTION_ACCESS_ONLY_EXPORT = { contractVersion: CONNECTED_ACCOUNT_ACCESS_ONLY_EXPORT_CONTRACT_V1,
+  accessTokenKey: 'accessToken', expiresAtMsKey: 'expiresAtMs', metadataKeys: ['scopes', 'subscriptionType', 'rateLimitTier', 'organizationUuid', 'providerAccountId'] } as const;
 
 const resolveClaudeDaemonSpawnPrerequisitesHook: HookHandler = (event, context) =>
   resolveClaudeDaemonSpawnPrerequisites(event, context);
@@ -242,6 +248,7 @@ export const CLAUDE_PLUGIN = definePlugin({
             .setupToken.authenticationModeId,
           modes: [{
             id: CLAUDE_SUBSCRIPTION_MATERIALIZATION_CONTRACT_V1.setupToken.authenticationModeId,
+            directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
             kind: 'manual',
             title: 'Setup token',
             setup: {
@@ -258,6 +265,7 @@ export const CLAUDE_PLUGIN = definePlugin({
             }],
           }, {
             id: CLAUDE_SUBSCRIPTION_MATERIALIZATION_CONTRACT_V1.oauth.authenticationModeId,
+            accessOnlyExport: CLAUDE_SUBSCRIPTION_ACCESS_ONLY_EXPORT,
             kind: 'oauthAuthorizationCode',
             browserReachability: 'unreachable',
             title: 'Sign in with Claude',
@@ -267,6 +275,7 @@ export const CLAUDE_PLUGIN = definePlugin({
             outcomeReconciliation: 'none',
           }, {
             id: CLAUDE_NATIVE_IMPORT_MODE_ID,
+            accessOnlyExport: CLAUDE_SUBSCRIPTION_ACCESS_ONLY_EXPORT,
             kind: 'manual',
             setup: {
               url: 'https://code.claude.com/docs/en/cli-reference',
@@ -299,6 +308,7 @@ export const CLAUDE_PLUGIN = definePlugin({
           modes: [{
             id: 'api-key',
             kind: 'manual',
+            directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
             apiKey: true,
             setup: {
               url: 'https://platform.claude.com/settings/keys',

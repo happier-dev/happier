@@ -16,6 +16,11 @@ import { decodeCanonicalBase64UrlFixedLength } from '../../machines/peer/mediati
 import type { MachineInstallationBindingPayloadV1 } from '../../machines/identity/installationKeySchemas.js';
 import type { MachineSessionSecretGrantContentV1, SessionSecretGrantRequestV1 } from '../../deployments/machineSessionSecretGrantV1.js';
 import type { MachineSessionSecretGrantSubjectV1 } from '../../deployments/machineSecretGrantV1.js';
+import type { ConnectedServiceBindingsV2 } from '../../connect/connectedServiceBindings.js';
+import type { ConnectedServiceCredentialRevisionV1 } from '../../connect/connectedServiceSchemas.js';
+import type { QualifiedConnectedAccountCredentialPayloadV1 } from '../../connect/qualifiedConnectedAccountContentEnvelope.js';
+import { projectConnectedAccountLendableMaterialV1, type ConnectedAccountExportDeclarationV1, type ConnectedAccountLendableMaterialV1 } from '../../connect/pluginConnectedAccountAuthenticationV2.js';
+import { parseQualifiedPluginContributionKey } from '../../plugins/contributionIdentity.js';
 
 /** Logical GET purpose signed by the placed Session socket. */
 export function bindRestrictedSessionSocketSigningPathV1(sessionId: string): string {
@@ -159,6 +164,45 @@ export function readRestrictedSpawnSavedSecretSelectionV1(overlay: SecretReferen
       credential: { kind: 'savedSecret', resourceId: parsed.resourceId, resourceRevision: reference.revision } });
   }
   return selected;
+}
+
+/**
+ * The one connected account picked per service for a start the Home signed as Full on both
+ * sides (`sessionCredentialGrants`). Without that field nothing but Saved Secrets is handed
+ * over. A Pool names several accounts rather than the one for this start, so it refuses.
+ */
+export function readRestrictedSpawnConnectedServiceSelectionV1(input: Readonly<{
+  binding: Readonly<{ sessionCredentialGrants?: true }>;
+  connectedServices: ConnectedServiceBindingsV2 | null | undefined;
+}>) {
+  const selected: { serviceId: string; credential: Extract<SessionGrantCredentialV1, { kind: 'connectedService' }> }[] = [];
+  if (!input.binding.sessionCredentialGrants) return selected;
+  for (const [serviceId, binding] of Object.entries(input.connectedServices?.bindingsByServiceId ?? {})) {
+    if (binding.source !== 'connected') continue;
+    const service = parseQualifiedPluginContributionKey(serviceId);
+    if (binding.selection !== 'profile' || !service) return null;
+    selected.push({ serviceId, credential: { kind: 'connectedService',
+      service: { pluginId: service.pluginId, localId: service.localId }, accountId: binding.profileId } });
+  }
+  return selected;
+}
+
+/**
+ * A connected account the person just opened, as its Session grant carries it:
+ * only what its mode may lend (the export owner), values only, no references.
+ */
+export function projectConnectedServiceSessionGrantContentV1(input: ConnectedAccountExportDeclarationV1 & Readonly<{
+  authenticationModeId: string;
+  credentialRevision: ConnectedServiceCredentialRevisionV1;
+  credential: QualifiedConnectedAccountCredentialPayloadV1;
+  nowMs: number;
+}>): Readonly<{ ok: true; content: Extract<MachineSessionSecretGrantContentV1, { kind: 'connectedService' }> }>
+  | Extract<ConnectedAccountLendableMaterialV1, { ok: false }> {
+  const lendable = projectConnectedAccountLendableMaterialV1(input);
+  if (!lendable.ok) return lendable;
+  if (lendable.credential.secretRefs !== undefined) return { ok: false, code: 'connected_account_not_lendable' };
+  return { ok: true, content: { kind: 'connectedService', authenticationModeId: input.authenticationModeId,
+    credentialRevision: input.credentialRevision, payload: { v: 1, values: { ...lendable.credential.values } } } };
 }
 
 /** One picked credential and the member's own opener for it; `null` means it can't be handed over. */

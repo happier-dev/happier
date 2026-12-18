@@ -1,6 +1,7 @@
 import type { ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { machineSecretGrantSubjectKey } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
-import type { readRestrictedSpawnSavedSecretSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import type { MachineSessionSecretGrantContentV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
+import type { readRestrictedSpawnConnectedServiceSelectionV1, readRestrictedSpawnSavedSecretSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 
 import type { ApiMachineClient } from '@/api/apiMachine';
 import { readOrCreateInstallationXWingSeed } from '@/daemon/identity/store';
@@ -9,26 +10,50 @@ import { readInstalledRestrictedSessionGrants } from '@/session/transport/http/r
 
 import type { readRestrictedSessionHttpAuthority } from './commitRestrictedDaemonSessionBirth';
 
+export type RestrictedDaemonSessionConnectedServiceGrant = Readonly<{
+  account: Readonly<{ service: Readonly<{ pluginId: string; localId: string }>; accountId: string }>;
+  content: Extract<MachineSessionSecretGrantContentV1, { kind: 'connectedService' }>;
+}>;
+
+/** What a Restricted birth's own grants carry: Saved Secret values by name, and each picked connected account's credential by service. */
+export type RestrictedDaemonSessionGrants = Readonly<{
+  environment: Readonly<Record<string, string>>;
+  connectedServices: ReadonlyMap<string, RestrictedDaemonSessionConnectedServiceGrant>;
+}>;
+
+/** One read of the new Session's grants: every selected Saved Secret and connected account, or `null` when any is missing. */
 export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
   sessionId: string;
   binding: ExternalActionExecutionAuthorizationBindingV1;
   authority: NonNullable<ReturnType<typeof readRestrictedSessionHttpAuthority>>;
   token: string;
   selection: NonNullable<ReturnType<typeof readRestrictedSpawnSavedSecretSelectionV1>>;
+  /** The picked connected account per service, delivered as this Session's own grant. */
+  connectedSelection: NonNullable<ReturnType<typeof readRestrictedSpawnConnectedServiceSelectionV1>>;
   onReadiness?: ApiMachineClient['onRestrictedSessionBirthReadiness'];
   remainingStartupMs?: () => number;
   signal?: AbortSignal;
-}>): Promise<Readonly<Record<string, string>> | null> {
-  const { binding, token, authority, sessionId, selection, signal } = input;
+}>): Promise<RestrictedDaemonSessionGrants | null> {
+  const { binding, token, authority, sessionId, selection, connectedSelection, signal } = input;
   const { custodianAccountId, machineId, installationId, serverIdentityId: homeId } = binding;
-  const readSavedSecretEnvironment = (grants: NonNullable<Awaited<ReturnType<typeof readInstalledRestrictedSessionGrants>>>) => {
+  const credentials = [...selection, ...connectedSelection].map(({ credential }) => credential);
+  const readSelectedGrants = (grants: NonNullable<Awaited<ReturnType<typeof readInstalledRestrictedSessionGrants>>>): RestrictedDaemonSessionGrants | null => {
+    const open = (credential: (typeof credentials)[number]) =>
+      grants.get(machineSecretGrantSubjectKey({ v: 1, kind: 'session', sessionId, machineId, installationId, credential }));
     const environment: Record<string, string> = {};
     for (const { name, credential } of selection) {
-      const content = grants.get(machineSecretGrantSubjectKey({ v: 1, kind: 'session', sessionId, machineId, installationId, credential }));
+      const content = open(credential);
       if (content?.kind !== 'savedSecret') return null;
       environment[name] = content.value;
     }
-    return Object.freeze(environment);
+    const connectedServices = new Map<string, RestrictedDaemonSessionConnectedServiceGrant>();
+    for (const { serviceId, credential } of connectedSelection) {
+      const content = open(credential);
+      if (content?.kind !== 'connectedService') return null;
+      connectedServices.set(serviceId, Object.freeze({
+        account: Object.freeze({ service: credential.service, accountId: credential.accountId }), content }));
+    }
+    return Object.freeze({ environment: Object.freeze(environment), connectedServices });
   };
   const confirmed = await readConfirmedRestrictedMachineInstallation({
     scope: { v: 1, homeId, machineId, installationId }, token, serverId: authority.projection.serverId,
@@ -58,11 +83,11 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
       if (readSignal?.aborted) return null;
       const grants = await readInstalledRestrictedSessionGrants({ sessionId, binding,
         serverUrl: authority.projection.serverHttpBaseUrl, installationPrivateKey: confirmed.installation.privateKey,
-        installationXWingSeed: seed, credentials: selection.map(({ credential }) => credential),
+        installationXWingSeed: seed, credentials,
         authorizeRequest: request => authority.authorizeRequest(request, readSignal), signal: readSignal,
       });
-      const environment = grants && readSavedSecretEnvironment(grants);
-      if (environment || publicationBeforeRead || !canAwaitPublication) return environment;
+      const selected = grants && readSelectedGrants(grants);
+      if (selected || publicationBeforeRead || !canAwaitPublication) return selected;
       if (observed !== reading) continue;
       await new Promise<void>(resolve => {
         const resume = () => {

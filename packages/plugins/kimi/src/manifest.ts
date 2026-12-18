@@ -13,6 +13,11 @@ import { KIMI_CONNECTED_ACCOUNT_LAUNCH } from './agent/connectedAccount.js';
 import { createKimiNativeConnectedAccountRuntime } from './connectedAccounts/nativeRuntime.js';
 import { kimiPortableAccountRuntime } from './connectedAccounts/runtime.js';
 import { KIMI_PROVIDER_BINDING_ADAPTER_V1, KIMI_PROVIDER_OWNED_ENV_KEYS } from './agent/providerBinding.js';
+import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1, CONNECTED_ACCOUNT_ACCESS_ONLY_EXPORT_CONTRACT_V1 } from '@happier-dev/plugin-sdk/connected-accounts';
+
+/** What a Kimi sign-in lends: the access token, its expiry, and the API kind, base and device id it was issued for. Never the refresh token or the person's config.toml. */
+const KIMI_ACCESS_ONLY_EXPORT = { contractVersion: CONNECTED_ACCOUNT_ACCESS_ONLY_EXPORT_CONTRACT_V1,
+  accessTokenKey: 'accessToken', expiresAtMsKey: 'expiresAtMs', metadataKeys: ['credentialKind', 'apiKind', 'apiBase', 'deviceId'] } as const;
 
 const KIMI_CODE_CONNECTED_SERVICE_ID = buildQualifiedPluginContributionKey({ pluginId: 'happier.agent.kimi', localId: 'kimi-code' });
 
@@ -67,10 +72,12 @@ export const KIMI_PLUGIN = definePlugin({
           defaultModeId: 'device',
           modes: [{
             id: 'device', kind: 'oauthDeviceCode', title: 'Sign in with Kimi',
+            accessOnlyExport: KIMI_ACCESS_ONLY_EXPORT,
             browserReachability: 'unreachable', outcomeReconciliation: 'none', scopes: [],
             configuration: regionConfiguration,
           }, {
             id: 'api-key', browserReachability: 'unreachable', kind: 'manual', apiKey: true, title: 'API key', outcomeReconciliation: 'none',
+            directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
             credentialOrigin: 'authentication',
             fields: [{ id: 'token', title: 'API key', secret: true, schema: { type: 'string', minLength: 1 } }],
             configuration: { ...regionConfiguration, fields: [...regionConfiguration.fields, {
@@ -79,6 +86,7 @@ export const KIMI_PLUGIN = definePlugin({
             }] },
           }, {
             id: 'native-import', kind: 'manual', title: 'Import Kimi login',
+            accessOnlyExport: KIMI_ACCESS_ONLY_EXPORT,
             browserReachability: 'unreachable', credentialOrigin: 'native_import', outcomeReconciliation: 'none',
             fields: [{ id: 'source', title: 'Source', secret: false, default: 'native', schema: { type: 'string', enum: ['native'] } }],
           }],

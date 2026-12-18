@@ -8,7 +8,7 @@ import { openMachineInstallationDataKeyEnvelopeV1 } from '../../machines/identit
 import { encodeCanonicalBase64Url } from '../../machines/peer/mediation/strictBase64Url.js';
 import { formatSharedSavedSecretRefV1 } from '../../account/settings/savedSecretReferenceV1.js';
 import { openMachineSessionSecretGrantV1 } from '../../deployments/machineSessionSecretGrantV1.js';
-import { readRestrictedSpawnSavedSecretSelectionV1, sealRestrictedSpawnSelectedGrantsV1,
+import { readRestrictedSpawnConnectedServiceSelectionV1, readRestrictedSpawnSavedSecretSelectionV1, sealRestrictedSpawnSelectedGrantsV1,
   sealRestrictedSpawnSessionDataKeyV1 } from './sessionCreationAuthorizationV1.js';
 
 const randomBytes = (length: number) => globalThis.crypto.getRandomValues(new Uint8Array(length));
@@ -57,6 +57,20 @@ describe('credentials a person picks for a start on another person\'s Machine', 
     expect(readRestrictedSpawnSavedSecretSelectionV1(overlay({ PROVIDER_KEY: { ref: savedSecret.ref, revision: 7 },
       OLD_KEY: { ref: savedSecret.ref, revision: 6 } }))).toBeNull();
     expect(readRestrictedSpawnSavedSecretSelectionV1(overlay({ PROVIDER_KEY: { ref: savedSecret.ref } }))).toBeNull();
+  });
+
+  it('hands over the picked connected account only when the Home signed Full on both sides', () => {
+    const connectedServices = { v: 2 as const, bindingsByServiceId: {
+      'happier.agent.claude/claude': { source: 'connected' as const, selection: 'profile' as const, profileId: 'work' },
+      'happier.agent.codex/codex': { source: 'native' as const },
+    } };
+    expect(readRestrictedSpawnConnectedServiceSelectionV1({ binding: { sessionCredentialGrants: true }, connectedServices }))
+      .toEqual([{ serviceId: 'happier.agent.claude/claude', ...connected }]);
+    // Restricted on either side: the Home leaves the field out, so no sign-in is handed over.
+    expect(readRestrictedSpawnConnectedServiceSelectionV1({ binding: {}, connectedServices })).toEqual([]);
+    // A Pool names several accounts, not the one picked for this start.
+    expect(readRestrictedSpawnConnectedServiceSelectionV1({ binding: { sessionCredentialGrants: true }, connectedServices: { v: 2,
+      bindingsByServiceId: { 'happier.agent.claude/claude': { source: 'connected', selection: 'group', groupId: 'pool' } } } })).toBeNull();
   });
 
   it('seals each picked credential to the installation for this one Session, or nothing when one is unavailable', async () => {

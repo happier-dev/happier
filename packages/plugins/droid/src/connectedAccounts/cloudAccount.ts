@@ -1,5 +1,5 @@
 import { isRecord, type PluginAccountApi, type PluginConnectedAccountDefinition } from '@happier-dev/plugin-sdk';
-import { createManualTokenConnectedAccount } from '@happier-dev/plugin-sdk/connected-accounts';
+import { createManualTokenConnectedAccount, CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 } from '@happier-dev/plugin-sdk/connected-accounts';
 
 import { FACTORY_CLOUD_ACCOUNT, FACTORY_CLOUD_ORIGIN } from './cloudIdentity.js';
 
@@ -25,6 +25,7 @@ export const factoryCloudAccountDescriptor: PluginConnectedAccountDefinition = {
       account: { artifactId: 'connected-account-authentication', exportName: 'activate' },
       defaultModeId: 'token',
       modes: [{ id: 'token', kind: 'manual', apiKey: true, title: 'Factory API key', outcomeReconciliation: 'none',
+        directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
         secretCredentialKeys: ['token'], credentialFieldKeys: { token: 'token' },
         fields: [{ id: 'token', title: 'Factory API key', secret: true, schema: { type: 'string', minLength: 1 } }],
       }],

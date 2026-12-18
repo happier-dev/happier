@@ -37,6 +37,18 @@ describe('Kiro connectedAccountRuntime W75 perf cost contract', () => {
       } as never,
     );
     expect(result.status).toBe('connected');
-    expect(maxInFlight).toBe(4);
+    // One write per stored key: the CLI's four fields and the numeric expiry.
+    expect(maxInFlight).toBe(5);
+  });
+
+  it('stores the sign-in\'s end as epoch milliseconds, so a lent copy carries a bounded expiry', async () => {
+    const stored = new Map<string, string>();
+    const mode = kiroConnectedAccountRuntime.authentication.modes[KIRO_NATIVE_IMPORT_MODE]!;
+    if (mode.kind !== 'manual') throw new Error('Expected manual mode');
+    await mode.complete({ fields: { source: 'native' } }, {
+      signal: new AbortController().signal,
+      attemptCredentials: { async set(key: string, value: string) { stored.set(key, value); } },
+    } as never);
+    expect(stored.get('expiresAtMs')).toBe(String(Date.parse(stored.get('expiresAt') ?? '')));
   });
 });

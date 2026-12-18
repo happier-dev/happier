@@ -10,6 +10,12 @@ import { GROK_PREFLIGHT_SESSION_CONTROLS } from './agent/preflight/models.js';
 import { createGrokAgentRuntime } from './agent/runtime/factory.js';
 import { grokExternalSessionObservation, grokExternalSessionsContribution } from './agent/externalSessions/contribution.js';
 import { GROK_PROVIDER_BINDING_ADAPTER_V1, GROK_PROVIDER_OWNED_ENV_KEYS } from './agent/providerBinding.js';
+import { CONNECTED_ACCOUNT_ACCESS_ONLY_EXPORT_CONTRACT_V1, CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 } from '@happier-dev/plugin-sdk/connected-accounts';
+
+// A subscription lends its flat access projection (portableRuntime.ts writeXaiCredential): never the refresh token,
+// email or subject. issuer and clientId name the sign-in's OAuth client; they are not secrets.
+const XAI_SUBSCRIPTION_ACCESS_ONLY_EXPORT = { contractVersion: CONNECTED_ACCOUNT_ACCESS_ONLY_EXPORT_CONTRACT_V1,
+  accessTokenKey: 'accessToken', expiresAtMsKey: 'expiresAtMs', metadataKeys: ['issuer', 'clientId'] } as const;
 
 
 const installScript = 'curl -fsSL https://x.ai/cli/unified/install.sh | GROK_CHANNEL=stable bash';
@@ -63,12 +69,16 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
             id: 'device', kind: 'oauthDeviceCode', title: 'Sign in with Grok',
             browserReachability: 'unreachable', outcomeReconciliation: 'none',
             scopes: [...XAI_DEVICE_SCOPES],
+            accessOnlyExport: XAI_SUBSCRIPTION_ACCESS_ONLY_EXPORT,
           }, {
             id: 'api-key', browserReachability: 'unreachable', kind: 'manual', apiKey: true, title: 'xAI API key',
+            directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
             credentialOrigin: 'authentication', outcomeReconciliation: 'none',
             fields: [{ id: 'apiKey', title: 'xAI API key', secret: true, schema: { type: 'string', minLength: 1 } }],
           }, {
             id: 'native-import', browserReachability: 'unreachable', kind: 'manual', title: 'Import Grok login',
+            // Only the access projection, whatever kind was recorded: an imported login may carry a refresh token.
+            accessOnlyExport: XAI_SUBSCRIPTION_ACCESS_ONLY_EXPORT,
             credentialOrigin: 'native_import', outcomeReconciliation: 'none',
             fields: [{ id: 'source', title: 'Source', secret: false, default: 'native', schema: { type: 'string', enum: ['native'] } }],
           }],

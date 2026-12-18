@@ -1,5 +1,9 @@
-import type { ConnectedAccountPurposeDeclaration, PluginConnectedAccountDescriptorContributionV2 } from '@happier-dev/plugin-sdk/connected-accounts';
-import { MUSE_ACCOUNT_SERVICE } from '@happier-dev/plugin-sdk/connected-accounts';
+import type { ConnectedAccountPurposeDeclaration, PluginConnectedAccountAccessOnlyExportV1, PluginConnectedAccountDescriptorContributionV2 } from '@happier-dev/plugin-sdk/connected-accounts';
+import { MUSE_ACCOUNT_SERVICE, CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1, CONNECTED_ACCOUNT_ACCESS_ONLY_EXPORT_CONTRACT_V1 } from '@happier-dev/plugin-sdk/connected-accounts';
+
+/** What a Muse sign-in lends: the account token, its expiry and the login facts the Muse CLI reads. Never the inference key or the person's name or email. */
+const MUSE_ACCESS_ONLY_EXPORT: PluginConnectedAccountAccessOnlyExportV1 = { contractVersion: CONNECTED_ACCOUNT_ACCESS_ONLY_EXPORT_CONTRACT_V1,
+  accessTokenKey: 'accountToken', expiresAtMsKey: 'expiresAtMs', metadataKeys: ['credentialMode', 'nativeApiBaseUrl', 'nativeObtainedVia', 'nativeMechanism', 'nativeExpiresAt', 'nativeSubsActive'] };
 
 export {
   MUSE_ACCOUNT_SERVICE,
@@ -31,14 +35,17 @@ export const museAccountDescriptor = {
     modes: [
       // Meta's device endpoint rejects the browser preflight; native apps keep Account execution.
       { id: 'device', kind: 'oauthDeviceCode', title: 'Sign in with Meta', scopes: [], outcomeReconciliation: 'none', browserReachability: 'unreachable',
+        accessOnlyExport: MUSE_ACCESS_ONLY_EXPORT,
         secretCredentialKeys: [...MUSE_SECRET_CREDENTIAL_KEYS] },
       { id: 'api-key', browserReachability: 'unreachable', kind: 'manual', apiKey: true, title: 'API key', outcomeReconciliation: 'none',
+        directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
         // Meta documents dashboard keys at dev.meta.ai: shown once, prefixed LLM_ (research/MUSE-AUTH-REFERENCES-1112 §F).
         setup: { url: 'https://dev.meta.ai/', checklist: ['Sign in at [dev.meta.ai] and create an API key.', 'Copy it now, Meta shows it only once, and paste it here.'] },
         credentialFieldKeys: { apiKey: 'inferenceKey' },
         fields: [{ id: 'apiKey', title: 'Meta API key', schema: { type: 'string', minLength: 1 }, secret: true,
           presentation: { placeholder: 'LLM_…' } }] },
       { id: 'native-import', browserReachability: 'unreachable', kind: 'manual', title: 'Import native login', credentialOrigin: 'native_import', outcomeReconciliation: 'none',
+        accessOnlyExport: MUSE_ACCESS_ONLY_EXPORT,
         secretCredentialKeys: [...MUSE_SECRET_CREDENTIAL_KEYS],
         fields: [{ id: 'source', title: 'Source', schema: { type: 'string', enum: ['native'] }, secret: false, default: 'native',
           presentation: { control: 'select', options: [{ value: 'native', title: 'Muse login' }] } }] },

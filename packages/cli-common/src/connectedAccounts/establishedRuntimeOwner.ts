@@ -1,4 +1,4 @@
-import { resolveConnectedAccountDirectExportContractV1, type ConnectedAccountDirectExportProjectionV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
+import { resolveConnectedAccountDirectExportContractV1, resolveConnectedAccountExportDeclarationV1, type ConnectedAccountDirectExportProjectionV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { QualifiedConnectedAccountCredentialSnapshotV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
@@ -635,7 +635,8 @@ export function createConnectedAccountEstablishedRuntimeOwner<
       await registryLease.release();
     }
     const directExportContract = resolveConnectedAccountDirectExportContractV1(mode, snapshots.credential.metadata.kind);
-    const accessOnlyExport = directExportContract === mode.accessOnlyExport?.contractVersion ? mode.accessOnlyExport : undefined;
+    const exportDeclaration = resolveConnectedAccountExportDeclarationV1(mode, snapshots.credential.metadata.kind);
+    const { accessOnlyExport } = exportDeclaration;
     const expiryUnavailable = () => {
       if (!accessOnlyExport) return false;
       const expiry = Number(credential.values[accessOnlyExport.expiresAtMsKey]);
@@ -743,8 +744,7 @@ export function createConnectedAccountEstablishedRuntimeOwner<
       credential,
       configuration,
       ...(directExportFailure ? { directExportFailure } : {}),
-      ...(exportProjection.directExportContract === mode.accessOnlyExport?.contractVersion ? { accessOnlyExport: mode.accessOnlyExport } : {}),
-      ...(mode.kind === 'manual' && exportProjection.directExportContract === mode.directExport?.contractVersion ? { directExport: mode.directExport } : {}),
+      ...exportDeclaration,
       authenticationModeId,
       credentialRevision: snapshots.credential.credentialRevision,
       configurationRevision: snapshots.credential.configurationRevision,

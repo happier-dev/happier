@@ -3,6 +3,7 @@ import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ConnectedAccountAuthenticationContext, ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
+import { projectConnectedAccountLendableMaterialV1, resolveConnectedAccountExportDeclarationV1 } from '@happier-dev/protocol/connect/pluginConnectedAccountAuthenticationV2';
 import { createXaiConnectedAccountRuntime } from './runtime.js';
 import { PLUGIN_MANIFEST } from '../manifest.js';
 
@@ -81,6 +82,53 @@ describe('xAI OAuth discovery and refresh', () => {
     const purpose = PLUGIN_MANIFEST.contributes.agents?.find(agent => agent.id === 'grok')?.connectedAccounts?.[0];
     expect(purpose?.credentialKinds).toContain(connected.credentialKind);
     expect(JSON.parse(f.saved.get('xaiCredential') ?? 'null')).toMatchObject({ accessToken: 'fake-granted' });
+  });
+  it("lends a device sign-in to another person's Machine without its refresh token, and that Machine launches from what it got", async () => {
+    const f = fixture('device'); const runtime = createXaiConnectedAccountRuntime();
+    const mode = runtime.authentication.modes.device;
+    if (mode.kind !== 'oauthDeviceCode') throw new Error('Expected device mode');
+    const replies = [
+      { device_authorization_endpoint: 'https://auth.example/device', token_endpoint: 'https://auth.example/token' },
+      { device_code: 'fake-device', user_code: 'FAKE', verification_uri: 'https://auth.example/verify', expires_in: 600 },
+      { access_token: 'fake-lent-access', refresh_token: 'fake-kept-refresh', expires_in: 3600 },
+      { sub: 'fake-user', email: 'member@example.test' },
+    ];
+    f.request.mockImplementation(async () => ({ status: 200, headers: {},
+      body: new TextEncoder().encode(JSON.stringify(replies.shift())) }));
+    await mode.begin(f.context);
+    expect(await mode.poll(f.context)).toMatchObject({ status: 'connected', credentialKind: 'oauth' });
+    const modes = PLUGIN_MANIFEST.contributes.connectedAccountDescriptors?.find(entry => entry.id === 'xai')?.authentication?.modes ?? [];
+    const lend = (id: string, kind: 'oauth' | 'token' | undefined, values: Readonly<Record<string, string>>) => {
+      const declared = modes.find(candidate => candidate.id === id);
+      if (!declared) throw new Error(`Expected the ${id} mode`);
+      return projectConnectedAccountLendableMaterialV1({ ...resolveConnectedAccountExportDeclarationV1(declared, kind),
+        credential: { v: 1, values }, nowMs: 2000 });
+    };
+    const lent = lend('device', 'oauth', Object.fromEntries(f.saved));
+    expect(lent).toEqual({ ok: true, credential: { v: 1, values: {
+      accessToken: 'fake-lent-access', expiresAtMs: '3601000', issuer: 'https://auth.x.ai', clientId: expect.any(String) } } });
+    if (!lent.ok) throw new Error('Expected lent material');
+    expect(JSON.stringify(lent)).not.toMatch(/fake-kept-refresh|member@example/u);
+
+    // The other Machine holds only the lent values.
+    const other = fixture('device');
+    for (const [key, value] of Object.entries(lent.credential.values)) await other.credentials.set(key, value);
+    expect(await runtime.materialize({ kind: 'environment', keys: ['GROK_CONNECTED_ACCOUNT_MODE', 'XAI_OAUTH_TOKEN'] }, other.read))
+      .toEqual({ kind: 'environment', env: { GROK_CONNECTED_ACCOUNT_MODE: 'subscription', XAI_OAUTH_TOKEN: 'fake-lent-access' },
+        secretValues: ['fake-lent-access'] });
+    const home = await runtime.materialize({ kind: 'files', fileIds: ['auth.json'] }, other.read);
+    if (home.kind !== 'files') throw new Error('Expected the selected native file');
+    expect(Object.values(JSON.parse(new TextDecoder().decode(home.files['auth.json'])))).toEqual([
+      expect.objectContaining({ key: 'fake-lent-access', auth_mode: 'oidc', expires_at: new Date(3601000).toISOString() })]);
+    expect(await runtime.refresh({ ...other.read, stagedCredentials: other.credentials } as unknown as Parameters<ConnectedAccountRuntime['refresh']>[0]))
+      .toMatchObject({ status: 'unavailable', diagnostic: { code: 'xai_refresh_unavailable' } });
+
+    // A native import whose kind was never recorded is lent access-only too, never as stored.
+    const imported = { xaiCredential: JSON.stringify({ mode: 'subscription', accessToken: 'fake-import', refreshToken: 'fake-import-refresh' }),
+      accessToken: 'fake-import', refreshToken: 'fake-import-refresh' };
+    expect(lend('native-import', undefined, imported)).toEqual({ ok: false, code: 'access_only_expiry_unavailable' });
+    expect(lend('native-import', 'oauth', { ...imported, expiresAtMs: '9000' })).toEqual({ ok: true,
+      credential: { v: 1, values: { accessToken: 'fake-import', expiresAtMs: '9000' } } });
   });
   it('discovers once per device attempt and preserves polling under the attempt owner', async () => {
     const f = fixture('device'); const runtime = createXaiConnectedAccountRuntime();

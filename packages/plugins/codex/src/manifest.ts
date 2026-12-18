@@ -1,5 +1,5 @@
 import { projectAgentCapabilitiesV2FromDefinition } from '@happier-dev/plugin-sdk/agents';
-import { HAPPIER_PROFILE_IMPORT_FIELD } from '@happier-dev/plugin-sdk/connected-accounts';
+import { HAPPIER_PROFILE_IMPORT_FIELD, CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1, CONNECTED_ACCOUNT_ACCESS_ONLY_EXPORT_CONTRACT_V1 } from '@happier-dev/plugin-sdk/connected-accounts';
 import { CODEX_CLOUD_ORIGIN, OPENAI_CODEX_CONNECTED_ACCOUNT_SERVICE } from './connectedAccounts/service.js';
 import { buildQualifiedPluginContributionKey, definePlugin } from '@happier-dev/plugin-sdk';
 import { OPENAI_CODEX_OAUTH_PROFILE } from './connectedAccounts/openAiCodexProfile.js';
@@ -56,6 +56,14 @@ import {
   CODEX_WORKSPACE_ACCESS_TOKEN_ORIGIN, CODEX_WORKSPACE_ACCESS_TOKEN_PURPOSE,
   CODEX_WORKSPACE_ACCESS_TOKEN_SERVICE, codexWorkspaceAccessTokenAccount,
 } from './connectedAccounts/workspaceAccessToken.js';
+
+/**
+ * What a ChatGPT sign-in lends: the access token, its expiry, the account id and the id token. The id token is a
+ * signed identity assertion that can't refresh; it carries the provider email, which the lent access token can
+ * already fetch. Never the refresh token.
+ */
+const OPENAI_CODEX_ACCESS_ONLY_EXPORT = { contractVersion: CONNECTED_ACCOUNT_ACCESS_ONLY_EXPORT_CONTRACT_V1,
+  accessTokenKey: 'accessToken', expiresAtMsKey: 'expiresAtMs', metadataKeys: ['idToken', 'providerAccountId', 'lastRefreshAtMs'] } as const;
 
 
 const CODEX_REALTIME_VOICE_PRIVACY_DISCLOSURE = Object.freeze({
@@ -159,6 +167,7 @@ export const CODEX_PLUGIN = definePlugin({
           defaultModeId: 'oauth',
           modes: [{
             id: 'oauth',
+            accessOnlyExport: OPENAI_CODEX_ACCESS_ONLY_EXPORT,
             browserReachability: 'unreachable',
             kind: 'oauthAuthorizationCode',
             title: 'Sign in with ChatGPT',
@@ -168,6 +177,7 @@ export const CODEX_PLUGIN = definePlugin({
             outcomeReconciliation: 'none',
           }, {
             id: 'device',
+            accessOnlyExport: OPENAI_CODEX_ACCESS_ONLY_EXPORT,
             browserReachability: 'unreachable',
             kind: 'oauthDeviceCode',
             scopes: [...OPENAI_CODEX_OAUTH_PROFILE.scopes],
@@ -175,6 +185,7 @@ export const CODEX_PLUGIN = definePlugin({
           }, {
             id: 'native-import',
             kind: 'manual',
+            accessOnlyExport: OPENAI_CODEX_ACCESS_ONLY_EXPORT,
             setup: {
               url: 'https://developers.openai.com/codex/auth',
               checklist: ['On the computer you will import from, run codex login and complete the ChatGPT sign-in.', 'Choose that computer in Happier to import its saved Codex login.'],
@@ -210,6 +221,7 @@ export const CODEX_PLUGIN = definePlugin({
           defaultModeId: 'token',
           modes: [{
             id: 'token', kind: 'manual', title: 'Codex workspace access token',
+            directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
             outcomeReconciliation: 'none',
             setup: {
               url: 'https://learn.chatgpt.com/docs/enterprise/access-tokens',

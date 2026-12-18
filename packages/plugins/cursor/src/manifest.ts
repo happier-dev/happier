@@ -1,6 +1,6 @@
 import { projectAgentCapabilitiesV2FromDefinition } from '@happier-dev/plugin-sdk/agents';
 import { definePlugin } from '@happier-dev/plugin-sdk';
-import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 } from '@happier-dev/plugin-sdk/connected-accounts';
+import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1, CONNECTED_ACCOUNT_ACCESS_ONLY_EXPORT_CONTRACT_V1 } from '@happier-dev/plugin-sdk/connected-accounts';
 
 import { AGENT_DEFINITION } from './agent/definition.js';
 import { interpretCursorCliAuthCommand } from './agent/auth/status.js';
@@ -13,6 +13,10 @@ import { cursorExternalSessionObservation, cursorExternalSessionsContribution } 
 import { CURSOR_CLOUD_HISTORY_PURPOSE_ID, CURSOR_CLOUD_ORIGIN, CURSOR_CLOUD_SOURCE_KIND, CURSOR_CONNECTED_ACCOUNT_LAUNCH, CURSOR_NATIVE_PURPOSE_ID } from './agent/connectedAccount.js';
 import { CURSOR_CLOUD_ACCOUNT_SERVICE, CURSOR_CLOUD_SESSION_PURPOSE } from './agent/cloudIdentity.js';
 import { cursorConnectedAccountRuntime, cursorPortableAccountRuntime } from './connectedAccounts/runtime.js';
+
+/** What a Cursor subscription sign-in lends: the access token, its expiry and its kind (which picks the subscription path). Never the refresh token. */
+const CURSOR_SUBSCRIPTION_ACCESS_ONLY_EXPORT = { contractVersion: CONNECTED_ACCOUNT_ACCESS_ONLY_EXPORT_CONTRACT_V1,
+  accessTokenKey: 'accessToken', expiresAtMsKey: 'expiresAtMs', metadataKeys: ['credentialKind'] } as const;
 
 const {
   id: CURSOR_AGENT_SETTINGS_CONTRIBUTION_ID,
@@ -76,6 +80,7 @@ export const CURSOR_PLUGIN = definePlugin({
           modes: [{
             // api2.cursor.sh/auth/poll omits browser CORS permission; native apps keep Account execution.
             id: 'subscription', kind: 'oauthDeviceCode', title: 'Sign in with Cursor', scopes: [], outcomeReconciliation: 'none', browserReachability: 'unreachable',
+            accessOnlyExport: CURSOR_SUBSCRIPTION_ACCESS_ONLY_EXPORT,
           }, {
             id: 'api-key', kind: 'manual', apiKey: true, title: 'API key',
             setup: {
@@ -89,6 +94,7 @@ export const CURSOR_PLUGIN = definePlugin({
             fields: [{ id: 'token', title: 'Cursor API key', schema: { type: 'string', minLength: 1 }, secret: true }],
           }, {
             id: 'native-import', browserReachability: 'unreachable', kind: 'manual', title: 'Import Cursor login', credentialOrigin: 'native_import', outcomeReconciliation: 'none',
+            accessOnlyExport: CURSOR_SUBSCRIPTION_ACCESS_ONLY_EXPORT,
             setup: {
               url: 'https://forum.cursor.com/t/errsecitemnotfound-couldnt-find-your-saved-login-in-the-macos-keychain/167325/7',
               checklist: [

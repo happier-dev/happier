@@ -119,6 +119,16 @@ async function importNativeLogin(context: ConnectedAccountAuthenticationContext,
 
 type NativeLogin = { kind: 'oauth' } | { kind: 'token'; apiKey: string };
 
+/** CLI 0.9.9's `auth login --api-key` file, exactly: `{ type: 'api_key', apiKey, region }` (SECURITY-REVIEW-B 19:30). */
+function isStaticApiKeyLogin(auth: Uint8Array): boolean {
+  let parsed: unknown;
+  try { parsed = JSON.parse(Buffer.from(auth).toString('utf8')); } catch { return false; }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+  const record = parsed as Record<string, unknown>;
+  return Object.keys(record).sort().join(',') === 'apiKey,region,type' && record.type === 'api_key'
+    && typeof record.apiKey === 'string' && typeof record.region === 'string';
+}
+
 async function completeNativeLogin(
   region: string | undefined,
   credential: NativeLogin,
@@ -153,16 +163,20 @@ async function completeNativeLogin(
     if (status.kind !== 'authenticated') return unavailableForMode();
     const auth = await readNativeAuth(directory.path, signal);
     if (!auth) return unavailableForMode();
+    // The recorded kind decides whether this login may be lent to a Team or another person's Machine: only a
+    // static key is. An API key login counts as one only in the file shape CLI 0.9.9 writes; anything more (a
+    // later CLI's refresh token, say) records as a sign-in, which still works here but stays with its owner.
+    const kind = credential.kind === 'token' && isStaticApiKeyLogin(auth) ? 'token' as const : 'oauth' as const;
     await Promise.all([
       stageCodeRabbitNativeAuth(context.attemptCredentials, auth, { signal }),
       ...(credential.kind === 'token' ? [
         // Register the exact input for the host's transcript redaction even if a future
         // vendor login file uses a different property name or stores an exchanged token.
         context.attemptCredentials.set('apiKey', credential.apiKey, { signal }),
-        context.attemptCredentials.set('credentialKind', credential.kind, { signal }),
+        ...(kind === 'token' ? [context.attemptCredentials.set('credentialKind', kind, { signal })] : []),
       ] : []),
     ]);
-    return { status: 'connected' as const, credentialKind: credential.kind, displayName: 'CodeRabbit', scopes: [] };
+    return { status: 'connected' as const, credentialKind: kind, displayName: 'CodeRabbit', scopes: [] };
   } catch (error) {
     signal.throwIfAborted();
     if (credential.kind === 'oauth') throw error;

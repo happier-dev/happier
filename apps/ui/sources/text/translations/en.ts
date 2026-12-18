@@ -10674,6 +10674,9 @@ const enSession = {
       broker_unavailable: "The Team credential broker couldn’t be reached for this start. Try again shortly or ask the credential’s owner for help.",
       provider_incompatible_with_agent: "This Agent does not support the selected credential kind or brokered Team source. For a native-only Agent, use your own login or choose an Agent that supports brokered providers.",
       teamCredential: 'The shared Team credential refused the request.',
+      connected_account_not_lendable: 'This sign-in can’t be lent to another person’s Machine. Pick an API key for this start, or start it on your own Machine.',
+      access_only_expired: 'The sign-in you picked has expired. Reconnect it in Connected Accounts, then start again.',
+      access_only_expiry_unavailable: 'This sign-in doesn’t record when it ends, so it can’t be lent to another person’s Machine. Reconnect it in Connected Accounts, then start again.',
       // Isolation causes share errors.agentIsolationUnavailable in the presentation owner.
     } satisfies Record<AgentStartupFailureCode | RequesterSessionRuntimeRefusalCode
       | Exclude<keyof typeof SESSION_PREPARATION_FAILURE_PREVIEWS,

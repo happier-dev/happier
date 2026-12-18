@@ -3,7 +3,8 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
-import { listConnectedAccountSecretCredentialKeysV1 } from '@happier-dev/protocol/connect/pluginConnectedAccountAuthenticationV2';
+import { listConnectedAccountSecretCredentialKeysV1, projectConnectedAccountLendableMaterialV1,
+  resolveConnectedAccountExportDeclarationV1 } from '@happier-dev/protocol/connect/pluginConnectedAccountAuthenticationV2';
 import type { ConnectedAccountAuthenticationContext, ConnectedAccountReadContext, ConnectedAccountCredentialStore } from '@happier-dev/plugin-sdk/connected-accounts';
 import { describe, expect, it, vi } from 'vitest';
 import { PLUGIN_MANIFEST } from './manifest.js';
@@ -100,6 +101,65 @@ describe('CodeRabbit vendor-owned manual login and selected native home', () => 
     expect(listConnectedAccountSecretCredentialKeysV1(mode).get('apiKey')).toBe('apiKey');
   });
 
+  // What CodeRabbit CLI 0.9.9 writes for `auth login --api-key` (characterized in a temp home).
+  const CLI_099_API_KEY_LOGIN = { type: 'api_key', apiKey: 'synthetic-agentic-key', region: 'us' };
+  it.each([
+    ['exactly as CodeRabbit CLI 0.9.9 writes it', CLI_099_API_KEY_LOGIN, true],
+    // A later CLI could add fields to that file; only the closed shape leaves its owner (SECURITY-REVIEW-B 19:30).
+    ['never once its login file holds anything more, such as a refresh token', { ...CLI_099_API_KEY_LOGIN, refreshToken: 'synthetic-refresh' }, false],
+  ] as const)("lends an Agentic API key login to another person's Machine %s", async (_case, login, lendable) => {
+    const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
+    try {
+      const runtime = kit.registration('connectedAccountDescriptors', 'coderabbit-account');
+      const mode = runtime?.authentication.modes['api-key'];
+      if (mode?.kind !== 'manual') throw new Error('Expected the Agentic API key mode');
+      const auth = JSON.stringify(login);
+      const values = new Map<string, string>();
+      const credentials: ConnectedAccountCredentialStore = {
+        async get(name) { return values.get(name) ?? null; },
+        async set(name, value) { values.set(name, value); },
+        async delete(name) { values.delete(name); },
+      };
+      const context = {
+        signal: new AbortController().signal, attemptCredentials: credentials, credentials,
+        services: { logger: { debug() {}, info() {}, warn() {}, error() {} }, exec: {
+          async run(request: { args?: readonly string[]; env?: Readonly<Record<string, string>> }) {
+            const home = request.env?.HOME ?? '';
+            if (request.args?.includes('login')) {
+              await mkdir(join(home, '.coderabbit'), { recursive: true });
+              await writeFile(join(home, '.coderabbit/auth.json'), auth, { mode: 0o600 });
+            }
+            return { termination: { observed: { kind: 'exit', exitCode: 0 } },
+              stdout: new TextEncoder().encode('{"type":"status","phase":"auth","authenticated":true}') };
+          } } },
+      } as unknown as ConnectedAccountAuthenticationContext & ConnectedAccountReadContext;
+      // The person's own use works either way; the kind the completion records decides lending.
+      const completed = await mode.complete({ fields: { region: 'us', apiKey: 'synthetic-agentic-key' } }, context);
+      if (completed.status !== 'connected') throw new Error('Expected the API key login to connect');
+      const stored = { v: 1 as const, values: Object.fromEntries(values) };
+      const modes = PLUGIN_MANIFEST.contributes.connectedAccountDescriptors
+        ?.find(candidate => candidate.id === 'coderabbit-account')?.authentication?.modes ?? [];
+      const lend = (id: string, kind: 'token' | 'oauth') => {
+        const declared = modes.find(candidate => candidate.id === id);
+        if (!declared) throw new Error(`Expected the ${id} mode`);
+        return projectConnectedAccountLendableMaterialV1({ ...resolveConnectedAccountExportDeclarationV1(declared, kind),
+          credential: stored, nowMs: Date.now() });
+      };
+      const lent = lend('api-key', completed.credentialKind === 'token' ? 'token' : 'oauth');
+      if (lendable) {
+        expect(lent).toEqual({ ok: true, credential: stored });
+        expect(Object.keys(stored.values).filter(key => /refresh/iu.test(key))).toEqual([]);
+      } else {
+        expect(lent).toEqual({ ok: false, code: 'connected_account_not_lendable' });
+      }
+      // Browser sign-ins stay on their Machine (ORCH-RUNTIME 17:57).
+      expect([lend('native-login', 'oauth'), lend('native-import', 'oauth')])
+        .toEqual(Array(2).fill({ ok: false, code: 'connected_account_not_lendable' }));
+    } finally {
+      await kit.dispose();
+    }
+  });
+
   it.each(['connected', 'vendor-refused', 'launch-failed', 'launch-threw'] as const)(
     'keeps the Agentic API key inside the login boundary when %s',
     async scenario => {
@@ -111,7 +171,7 @@ describe('CodeRabbit vendor-owned manual login and selected native home', () => 
         const mode = runtime?.authentication.modes['api-key'];
         if (mode?.kind !== 'manual') throw new Error('Expected the Agentic API key mode');
         const key = 'synthetic-agentic-key-never-observable';
-        const auth = JSON.stringify({ apiKey: key, region: 'eu' });
+        const auth = JSON.stringify({ type: 'api_key', apiKey: key, region: 'eu' });
         const values = new Map<string, string>();
         const credentials: ConnectedAccountCredentialStore = {
           async get(name) { return values.get(name) ?? null; },

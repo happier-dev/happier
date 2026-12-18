@@ -36,9 +36,11 @@ import { buildSessionCreationTerminalSpawnErrorResult } from '../sessions/onHapp
 import { mapExistingSessionAttachFailureToSpawnError } from './resolveSpawnBackendIdentity';
 import { commitRestrictedDaemonSessionBirth, readRestrictedSessionHttpAuthority } from './commitRestrictedDaemonSessionBirth';
 import { isScopedSessionLaunch } from './scopedSessionLaunch';
-import { readRestrictedDaemonSessionEnvironment } from './readRestrictedDaemonSessionEnvironment';
+import { readRestrictedDaemonSessionEnvironment, type RestrictedDaemonSessionGrants } from './readRestrictedDaemonSessionEnvironment';
 import { resolveRestrictedDaemonSessionAttach } from './resolveRestrictedDaemonSessionAttach';
-import { bindRestrictedSessionSocketSigningPathV1, readRestrictedSpawnSavedSecretSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import { bindRestrictedSessionSocketSigningPathV1, readRestrictedSpawnConnectedServiceSelectionV1,
+  readRestrictedSpawnSavedSecretSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import { ConnectedServicesBindingsIngressSchema } from '../connectedServices/parseConnectedServicesBindings';
 import { readHttpStatus } from '@/api/client/httpStatusError';
 
 
@@ -58,6 +60,8 @@ export type CommittedDaemonLaunchSession = Readonly<{
   options: SpawnSessionOptions;
   releaseNativeBindingOnLaunchFailure?: () => Promise<void>;
   restrictedEnvironment?: Readonly<Record<string, string>>;
+  /** Each picked connected account's credential, opened from this Session's own grant; never read from an Account. */
+  restrictedConnectedServices?: RestrictedDaemonSessionGrants['connectedServices'];
 }>;
 
 /**
@@ -110,10 +114,17 @@ export async function commitDaemonLaunchSession(input: Readonly<{
     const authority = readRestrictedSessionHttpAuthority(authorization, token);
     const selection = options.secretReferenceOverlay
       ? readRestrictedSpawnSavedSecretSelectionV1(options.secretReferenceOverlay) : [];
-    if (!authority || !selection) return refuse();
+    const connectedServices = ConnectedServicesBindingsIngressSchema.safeParse(options.connectedServices);
+    const connectedSelection = connectedServices.success
+      ? readRestrictedSpawnConnectedServiceSelectionV1({ binding: authorization.binding, connectedServices: connectedServices.data })
+      : null;
+    if (!authority || !selection || !connectedSelection) return refuse();
+    // A picked connected account materializes under this new Session's own identity, as an ordinary birth's does.
+    const mintedIdentity = connectedSelection.length > 0 ? resolveConnectedServiceMaterializationIdentityForSpawn({ options }) : undefined;
     const birth = await commitRestrictedDaemonSessionBirth({ authorization, authority, token, signal,
       metadata: buildCommittedLaunchMetadata({ options, directory: input.directory,
-        agentModeId: input.agentModeId, agentModeUpdatedAt: input.agentModeUpdatedAt }),
+        agentModeId: input.agentModeId, agentModeUpdatedAt: input.agentModeUpdatedAt,
+        ...(mintedIdentity ? { materializationIdentity: mintedIdentity } : {}) }),
     }).catch(error => {
       const status = readHttpStatus(error);
       if (status === 401 || status === 403 || status === 404 || status === 409) return null;
@@ -123,11 +134,11 @@ export async function commitDaemonLaunchSession(input: Readonly<{
     const bindingWork = input.onCommitted?.({ sessionId: birth.sessionId, created: birth.created });
     offerBirthReceipt(birth.sessionId);
     await bindingWork;
-    const environment = await readRestrictedDaemonSessionEnvironment({
-      sessionId: birth.sessionId, binding: authorization.binding, authority, token, selection, signal,
+    const grants = await readRestrictedDaemonSessionEnvironment({
+      sessionId: birth.sessionId, binding: authorization.binding, authority, token, selection, connectedSelection, signal,
       onReadiness: input.onRestrictedBirthReadiness, remainingStartupMs: options.projectSetupOperation?.remainingStartupMs,
     });
-    if (environment === null) return refuse();
+    if (grants === null) return refuse();
     const attach = await resolveRestrictedDaemonSessionAttach({
       sessionId: birth.sessionId, binding: authorization.binding, authority, token, signal,
     });
@@ -140,9 +151,12 @@ export async function commitDaemonLaunchSession(input: Readonly<{
     const creationOutcome = { disposition: birth.created ? 'created' as const : 'rejoined' as const,
       organizationPlacement: birth.organizationPlacement };
     const { secretReferenceOverlay: _selectedGrants, ...launchOptions } = options;
+    // A rejoined birth carries no identity here; the existing-Session identity owner refuses it visibly.
+    const identity = birth.created ? mintedIdentity : undefined;
     return { ok: true, session: {
       sessionId: birth.sessionId, created: birth.created, sessionCreationOutcome: creationOutcome,
-      restrictedEnvironment: environment,
+      restrictedEnvironment: grants.environment,
+      ...(grants.connectedServices.size > 0 ? { restrictedConnectedServices: grants.connectedServices } : {}),
       attachPayload: { ...attach.attachPayload,
         restrictedSessionRuntime: { sessionId: birth.sessionId, machineId: authorization.binding.machineId,
           accountId: authorization.binding.accountId, serverId: authority.projection.serverId,
@@ -151,6 +165,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
         snapshot: { ...attach.attachPayload.snapshot, sessionCreationOutcome: creationOutcome },
       },
       options: { ...launchOptions, existingSessionId: birth.sessionId,
+        ...(identity ? { connectedServiceMaterializationIdentityV1: identity } : {}),
         attachMetadataIdentityPolicy: launchOptions.attachMetadataIdentityPolicy ?? 'replace_with_runtime_identity' },
     } };
   }

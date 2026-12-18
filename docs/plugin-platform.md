@@ -13093,6 +13093,10 @@ authentication attempt. Its applied receipt acknowledges storage, not provider
 authentication. Machine-backed submission keeps the existing attempt contract;
 Team `directExport` does not grant this Account-save eligibility.
 
+`directExport` and `accessOnlyExport` also decide whether a person can lend their
+connected account to a Session on another person's Machine. A mode that declares
+neither can't be lent.
+
 The Codex and Claude token-exchange owners classify HTTP 429 and unsuccessful
 server responses as `outcomeUnknown`, preserving the host's retryable health
 path. Authentication rejection still requires reconnecting. Codex stages a

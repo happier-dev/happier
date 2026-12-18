@@ -215,6 +215,11 @@ function presentSessionCreationRefusal(code: string): string | null {
     switch (code) {
         case 'session_team_credential_binding_rejected':
             return t('session.startFailure.cause.teamCredential');
+        // The account a member picked for a start on another person's Machine (the export owner's refusals).
+        case 'connected_account_not_lendable':
+        case 'access_only_expired':
+        case 'access_only_expiry_unavailable':
+            return t(`session.startFailure.cause.${code}`);
         case 'session_access_authentication_required':
         case 'session_access_authentication_unavailable':
         case 'session_access_subject_not_found':

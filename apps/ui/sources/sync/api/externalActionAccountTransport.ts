@@ -17,7 +17,8 @@ import { readRequesterProviderMachineActionRoleV1 } from '@happier-dev/protocol/
 import { projectApiTokenSessionSpawnAdmissionV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { SessionSpawnNewActionInputV2Schema, admitSessionSpawnNewTargetedAuthoringInputV2, projectPresentSessionSpawnFirstInputCreationTagV1, type SessionSpawnNewActionAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
-import { readRestrictedSpawnSavedSecretSelectionV1, sealRestrictedSpawnSelectedGrantsV1, sealRestrictedSpawnSessionDataKeyV1,
+import { projectConnectedServiceSessionGrantContentV1, readRestrictedSpawnConnectedServiceSelectionV1, readRestrictedSpawnSavedSecretSelectionV1,
+    sealRestrictedSpawnSelectedGrantsV1, sealRestrictedSpawnSessionDataKeyV1, type RestrictedSpawnSelectedGrantV1,
     verifyRestrictedSpawnSessionRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { createSessionOwnerMetadataV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { buildScopedSessionBirthMetadata } from '@happier-dev/agents/session/state/metadataWriters';
@@ -72,6 +73,10 @@ import { readMachineRows } from '@/sync/api/machines/machineRowsApi';
 import { getCachedServerFeaturesSnapshot, getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
 import { readSavedSecretReferenceInContext } from '@/sync/api/account/apiSavedSecretCatalog';
+import { readQualifiedConnectedAccountCredentialMaterial } from '@happier-dev/cli-common/connectedAccounts';
+import { createUiConnectedAccountCredentialPersistence } from '@/sync/ops/connectedAccounts/connectedAccountCredentialPersistence';
+import { readUiAccountConnectedServiceDeclarations } from '@/sync/domains/connectedServices/accountDeclarations';
+import { resolveConnectedAccountExportDeclarationV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { MachineTargetV1Schema, type MachineAccessRefusalCodeV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { prepareUiManagedWorkflowPlacement } from '@/sync/api/machines/managedPresetAcquireOrigin';
@@ -544,6 +549,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     let candidateAuthorization: string | undefined;
     let spawnAuthorization: ExternalActionExecutionAuthorizationV1 | undefined;
     let restrictedSessionDataKey: Uint8Array | undefined;
+    const lentConnectedServices: RestrictedSpawnSelectedGrantV1[] = [];
     const invalid = params.invalidResponseCode ?? 'invalid_action_output';
     const custody = params.machineCustody;
     const receivingMachineId = binding.target.kind === 'machine' ? binding.target.machineId : custody?.sessionReceiverMachineId;
@@ -797,6 +803,36 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     if (params.signal?.aborted || isActionAccountScopeChangedError(error)) throw error;
                     return parseActionExecuteFailure(error) ?? failure('requester_account_material_unavailable');
                 }
+                // Each account picked for a start the Home signed as Full on both sides, read once as this
+                // person and cut to what its mode may lend, before anything starts on the other Machine.
+                const picked = readRestrictedSpawnConnectedServiceSelectionV1({ binding: root, connectedServices: spawnInput.connectedServices });
+                if (!picked) return failure('invalid_parameters');
+                const persistence = picked.length > 0 ? createUiConnectedAccountCredentialPersistence(account, params.signal) : null;
+                const declarations = picked.length > 0 ? readUiAccountConnectedServiceDeclarations(account.accountLifetime) : [];
+                for (const { credential } of picked) {
+                    const material = persistence && await readQualifiedConnectedAccountCredentialMaterial({
+                        account: { service: credential.service, accountId: credential.accountId },
+                        getAccountEncryptionMode: () => persistence.content.resolveAccountMode(),
+                        readCredential: ({ ref }) => persistence.readCredential(ref),
+                        openCredentialContent: (mode, envelope) => persistence.content.open('credential', mode, envelope),
+                        // A key the credential holds by reference goes to the Machine as its value only.
+                        secrets: { async admit() {}, async read(reference) {
+                            const secret = await readSavedSecretReferenceInContext(account, reference, params.signal);
+                            return secret.ok ? secret.value : null;
+                        } },
+                        signal: params.signal,
+                    });
+                    const mode = material && declarations.find(declaration => declaration.service.pluginId === credential.service.pluginId
+                        && declaration.service.localId === credential.service.localId)?.descriptor.authentication.modes
+                        .find(candidate => candidate.id === material.snapshot.authenticationModeId);
+                    if (!material || !mode) return failure('connected_account_not_lendable');
+                    const lent = projectConnectedServiceSessionGrantContentV1({ ...resolveConnectedAccountExportDeclarationV1(mode, material.snapshot.metadata.kind),
+                        authenticationModeId: material.snapshot.authenticationModeId, credentialRevision: material.snapshot.credentialRevision,
+                        credential: material.credential, nowMs: Date.now() });
+                    if (!lent.ok) return failure(lent.code);
+                    const { content } = lent;
+                    lentConnectedServices.push({ credential, open: async () => content });
+                }
             }
         }
         let executionAuthorization = signedAuthorization;
@@ -979,12 +1015,12 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 if (!selection) throw new Error('Expected revision-pinned Saved Secrets for the installed Session');
                 const selectedGrants = await sealRestrictedSpawnSelectedGrantsV1({
                     binding: authorization.binding, installation, sessionId, randomBytes: getRandomBytes,
-                    selected: selection.map(({ ref, credential }) => ({ credential, open: async () => {
+                    selected: [...selection.map(({ ref, credential }) => ({ credential, open: async () => {
                         const revision = credential.resourceRevision;
                         const material = await readSavedSecretReferenceInContext(current, ref, publishSignal,
                             { expectedRevision: revision, requireManage: false });
                         return material.ok && material.revision === revision ? { kind: 'savedSecret' as const, value: material.value } : null;
-                    } })),
+                    } })), ...lentConnectedServices],
                 });
                 if (selectedGrants === null) throw new Error('Selected Session grants are unavailable');
                 current.assertCurrent();

@@ -10145,6 +10145,9 @@ localTailscale: {
         broker_unavailable: "セッションの起動時に、チームの資格情報ブローカーに接続できませんでした。少し待ってからもう一度試すか、資格情報の所有者に相談してください。",
         provider_incompatible_with_agent: "このエージェントは、選択した認証情報の種類またはブローカー経由の Team ソースに対応していません。ネイティブ専用のエージェントでは自分のログインを使うか、ブローカー経由のプロバイダーに対応したエージェントを選んでください。",
         teamCredential: "共有された Team の認証情報がリクエストを拒否しました。",
+        connected_account_not_lendable: "このサインインは他の人の Machine に貸し出せません。この開始には API キーを選ぶか、自分の Machine で開始してください。",
+        access_only_expired: "選んだサインインの有効期限が切れています。接続済みアカウントで再接続してから、もう一度開始してください。",
+        access_only_expiry_unavailable: "このサインインには有効期限が記録されていないため、他の人の Machine に貸し出せません。接続済みアカウントで再接続してから、もう一度開始してください。",
       },
       teamReasoningEffortRefused: ({ allowed, runnable }: { allowed: string; runnable: string }) =>
         `このモデルでチームが許可する推論レベルは ${allowed} のみです。このエージェントは ${runnable} に対応しています。`,

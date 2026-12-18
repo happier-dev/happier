@@ -496,6 +496,9 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
         })) throw new Error('connected_service_materialization_root_unsafe');
       }
       const nativeRoot = durableTarget ?? params.rootDir;
+      // Another person's launch never reads this computer's native login, so it
+      // always gets its own home, even when its sign-in is only an environment key.
+      const requesterOwnedHome = params.allowNativeAccountState === false;
       const durableNativeHome = nativeRoot !== params.rootDir;
       const prepareNativeHome = async (existingManifest: Awaited<ReturnType<typeof readConnectedServiceStateSharingManifest>> | undefined) => {
         signalController.signal.throwIfAborted();
@@ -746,7 +749,8 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
         const nativePurposes = (projectionOnly ? [] : snapshot?.fileMaterializationPurposes ?? [])
           .filter(scope => snapshot?.bindings.some(binding =>
             qualifiedPurposeKey(binding.purpose) === qualifiedPurposeKey(scope.purpose)));
-        if (nativePurposes.length === 0 && !nativeHomeSelection.prepareWithoutFiles && !params.nativeHomeOnly && !params.agentLaunchTarget && !params.legacyV021 && !projectionOnly) {
+        if (nativePurposes.length === 0 && !nativeHomeSelection.prepareWithoutFiles && !params.nativeHomeOnly && !params.agentLaunchTarget && !params.legacyV021 && !projectionOnly
+          && !requesterOwnedHome) {
           return;
         }
         const existingHome = await lstat(nativeRoot).catch((error: unknown) => {
@@ -884,7 +888,7 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
             snapshot, producedPurposeKeys, includeNativeHomeUses: true,
           });
           if (Object.keys(nativeHomeFiles).length === 0 && !nativeHomeSelection.prepareWithoutFiles && !params.nativeHomeOnly && !params.agentLaunchTarget
-            && !params.legacyV021 && !projectionOnly) {
+            && !params.legacyV021 && !projectionOnly && !requesterOwnedHome) {
             await restoreCredentials();
             for (const key of Object.keys(env)) delete env[key];
             Object.assign(env, previousEnvironment);
