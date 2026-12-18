@@ -278,7 +278,9 @@ it('writes held Alice picker skin tone while Bob is focused and refuses the reti
     const replacement = await TokenStorage.setCredentialsForServerUrlWithRollback(sourceHome.serverUrl, { serverId: alice.serverId },
         { token: createAccountTokenForTests('picker-alice-replacement', { currentAccount: true }) });
     if (!replacement) throw new Error('Credential boundary refused replacement');
-    onTestFinished(() => replacement.rollback());
+    onTestFinished(async () => {
+        await replacement.rollback();
+    });
     expect(binding.isCurrent()).toBe(false);
     expect(await retainedWrite({ anchor: 'transcript.expressionSkinTone' }, 'medium', { confirmed: true }))
         .toMatchObject({ ok: false, errorCode: 'action_account_scope_changed' });

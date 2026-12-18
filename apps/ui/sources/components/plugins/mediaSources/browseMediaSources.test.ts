@@ -221,10 +221,11 @@ it('browses the approved Iconify sets and keeps starter art available with the H
 
 it('reaches contributed sources only for the mounted Account and passes their refusal through', async () => {
     let builtInMediaEnabled = true;
+    const { happierCloud } = createRootLayoutFeaturesResponse().features;
     const fixture = await createArtifactInventoryDemandHarness({
         handleRequest: async url => url.pathname === '/v1/features' || url.pathname === '/v1/features/authenticated'
             ? Response.json(createRootLayoutFeaturesResponse({
-                features: { happierCloud: { builtInContentServices: { enabled: builtInMediaEnabled } } },
+                features: { happierCloud: { ...happierCloud, builtInContentServices: { enabled: builtInMediaEnabled } } },
             }))
             : null,
     });
@@ -233,10 +234,10 @@ it('reaches contributed sources only for the mounted Account and passes their re
         if (!lifetime) throw new Error('Expected the mounted Home Account lifetime');
         const { serverId } = lifetime.scope;
         await getServerFeaturesSnapshot({ serverId, force: true });
-        const media = createGifMediaSourceFixture({ serverId });
+        const media = createGifMediaSourceFixture();
         try {
             const other = { ...lifetime, scope: { ...lifetime.scope, accountId: 'someone-else' } };
-            const sources = { op: 'sources', kinds: ['gif'] } as const;
+            const sources: PluginUiBrowseMediaRequestV1 = { op: 'sources', kinds: ['gif'] };
             expect(await mountPage(lifetime, { ...media.context, accountLifetime: other })(sources)).toEqual({ kind: 'sources', sources: [] });
 
             const browse = mountPage(lifetime, { ...media.context, accountLifetime: lifetime });
