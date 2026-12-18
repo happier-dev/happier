@@ -474,7 +474,7 @@ async function finalizeAdmittedCommit({
   const changedRows = commitChangedPaths({ repo, base, tree: originalTree });
   const changedPaths = changedRows.map(({ path }) => path);
   const { isRollingGeneratedOutput, checkRollingGeneratedFreshness, mayCheckGeneratedFreshness, renderRuntimeGeneratedOutputs,
-    runtimeGeneratedInputsChanged, recordedGeneratedInputsChanged, rollingGeneratedInputsChanged,
+    runtimeGeneratedInputsChanged, recordedGeneratedInputsChanged, rollingGeneratedInputsChanged, protocolProjectionChanged,
     isRollingDeferredProductOutput,
     isProductGeneratedOutput, renderRegisteredProductOutputs, renderBundledProductOutputs } = await import('./commitTreeEntryLoads.mjs');
   const rollingOutput = path => isRollingGeneratedOutput(path)
@@ -520,6 +520,7 @@ async function finalizeAdmittedCommit({
   };
   const replay = {};
   let previous;
+  let previousBundle;
   const prepare = async (head, retainedOutputs = [], intervening, preparedRuntime, preparedBundle, previousRuntime) => {
     if (rollingGeneratedOutputs && head !== base && !intervening) {
       const moved = commitChangedPaths({ repo, base, tree: head }).map(({ path }) => path);
@@ -573,16 +574,21 @@ async function finalizeAdmittedCommit({
     if (usesRollingWriter && !rollingGeneratedOutputs) {
       if (!runtime) {
         const started = performance.now();
+        let refusedInputs;
         try {
           const options = { repo, base: head, tree, paths: changedPaths, env: process.env };
           const bundled = preparedBundle ?? await renderBundledProductOutputs({
-            ...options, scopedOnly, previous: previousRuntime?.bundled,
+            ...options, scopedOnly, previous: previousBundle,
           });
           if (bundled?.requiresFullPreparation) return bundled;
           if (bundled?.findings?.length) return { gate: refusal('bundled manifest generation', bundled.findings) };
+          // A later writer can fail. The bundle planner compares its own
+          // source tree on retry, independently of the remaining writers.
+          previousBundle = bundled;
           const bundleEntries = (bundled?.files ?? []).map(([path, content]) => [path,
             content === null ? null : decodeOutput({ mode: '100644', content })]);
           const bundledTree = replaceOutputs(tree, bundleEntries, env);
+          const bundledMs = Math.round(performance.now() - started);
           const paths = new Set([...changedPaths, ...bundleEntries.map(([path]) => path)]);
           const translations = !bundled?.translations;
           let inline;
@@ -601,6 +607,7 @@ async function finalizeAdmittedCommit({
           if (!inline) {
             const rendered = await renderRuntimeGeneratedOutputs({
               ...options, tree: bundledTree, translations, scopedOnly: scopedOnly && !bundled, paths: [...paths],
+              recordRefusedInputs: inputs => { refusedInputs = inputs; },
             });
             if (rendered.requiresFullPreparation) return rendered;
             actionRoutingMs = rendered.actionRoutingMs;
@@ -610,7 +617,8 @@ async function finalizeAdmittedCommit({
             inline = { tree: bundledTree, paths, translations, entries, inputs: rendered.inputs, verified: rendered.verified };
           }
           const inlineTree = replaceOutputs(bundledTree, inline.entries, env);
-          const projections = await renderRegisteredProductOutputs({ ...options, tree: inlineTree, rollingOwnsOutputs: true }, previousRuntime?.dto);
+          const inlineMs = Math.round(performance.now() - started) - bundledMs;
+          const projections = await renderRegisteredProductOutputs({ ...options, tree: inlineTree, rollingOwnsOutputs: true }, previousRuntime?.projections);
           const projectedEntries = projections.entries.map(([path, output]) => [
             path, output === null ? null : decodeOutput(output),
           ]);
@@ -622,23 +630,25 @@ async function finalizeAdmittedCommit({
           const repaired = replaceOutputs(inlineTree, projectedEntries, env);
           const changed = new Set(commitChangedPaths({ repo, base: tree, tree: repaired }).map(({ path }) => path));
           const staleProducts = suppliedProducts.filter(path => changed.has(path));
-          if (staleProducts.length) return { gate: refusal('runtime generated outputs',
-            staleProducts.map(path => `${path}: prepared copy differs from the owning renderer`)) };
           const bundledInputs = bundled ? [...bundled.inputs, ...bundleEntries.map(([path]) => path)] : [];
           // Only the renderer's own changes can authorize an exact checkout
           // update. Packet-supplied paths retain ordinary deletion protection.
           for (const path of packetPaths) changed.delete(path);
-          runtime = { entries, bundled, bundledInputs, inline, dto: projections.dto, renderedPaths: changed,
+          runtime = { entries, bundled, bundledInputs, inline, projections, renderedPaths: changed, staleProducts,
             inputs: [...bundledInputs, ...projections.inputs, ...inline.inputs] };
           tree = repaired;
-          if (entries.length || runtime.inputs.length) reportCommitPublicationSegment('runtime-generated', {
-            candidate, head, elapsedMs: Math.round(performance.now() - started), actionRoutingMs, entryCount: entries.length,
-          });
+          if (entries.length || runtime.inputs.length) {
+            const elapsedMs = Math.round(performance.now() - started);
+            reportCommitPublicationSegment('runtime-generated', {
+              candidate, head, elapsedMs, bundledMs, inlineMs, registeredMs: elapsedMs - bundledMs - inlineMs,
+              protocolReused: projections === previousRuntime?.projections, actionRoutingMs, entryCount: entries.length,
+            });
+          }
         } catch (error) {
           const staleTooling = currentTooling('runtime-generated');
           if (staleTooling) return staleTooling;
           if (dependencyRefreshWriterBusy(error) || (!dry && error?.code === COMMIT_GATE_DISK_LOW)) throw error;
-          return { gate: refusal('runtime generated outputs', [
+          return { refusedInputs, gate: refusal('runtime generated outputs', [
             error.message, ...suppliedProducts.map(path => `${path}: not verified`),
           ]) };
         }
@@ -647,6 +657,9 @@ async function finalizeAdmittedCommit({
     // A later refusal cannot undo the renderer's successful work. Keep it
     // for the existing input comparison if the parent moves during checks.
     if (!intervening && runtime) previous = { head, runtime };
+    // Reuse the renderer's work, never an approval of mismatched packet bytes.
+    if (runtime?.staleProducts.length) return { runtime, gate: refusal('runtime generated outputs',
+      runtime.staleProducts.map(path => `${path}: prepared copy differs from the owning renderer`)) };
     const importFindings = rollingGeneratedOutputs ? [] : undefined;
     const replayGate = await runCommitGate({ repo, base: head, tree, syntaxBase, env: process.env, replay, intervening, importFindings, git,
       onCheck: (check, elapsedMs) => reportCommitPublicationSegment('replay-check', {
@@ -664,7 +677,7 @@ async function finalizeAdmittedCommit({
             || [...failedImports.missingDirectories].some(dir => path.startsWith(dir + '/'))));
         if (required.length) return await prepare(head, required, undefined, runtime);
       }
-      return { gate: replayGate };
+      return { gate: replayGate, runtime };
     }
     if (!usesRollingWriter) {
       const paths = replay.checked.paths.map(({ path }) => path);
@@ -693,7 +706,7 @@ async function finalizeAdmittedCommit({
     && (rollingGeneratedOutputs ? Boolean(rollingGeneratedInputs)
       : usesRollingWriter || changedPaths.every(path => !BUNDLED_MANIFEST_ASSET.test(path)));
   const packetPaths = new Set(changedPaths);
-  const rebaseWithoutWorker = async (head, currentHead, { retainedOutputs, runtime }) => {
+  const rebaseWithoutWorker = async (head, currentHead, { retainedOutputs, runtime, refusedInputs, gate }) => {
     const intervening = commitChangedPaths({ repo, base: head, tree: currentHead, git });
     if (intervening.some(({ path }) => packetPaths.has(path) || DEPENDENCY_INPUT.test(path) || compilerConfig.test(path))) return;
     // Preparation already checked supplied manifests against their renderer and
@@ -707,19 +720,29 @@ async function finalizeAdmittedCommit({
     if (rollingGeneratedOutputs && await rollingGeneratedInputsChanged({
       repo, tree: currentHead, paths: movedPaths, inputs: rollingGeneratedInputs, git,
     })) return;
+    if (await protocolProjectionChanged({ repo }, runtime?.projections, movedPaths)) return;
     if (replay.protocolInputs && recordedGeneratedInputsChanged(replay.protocolInputs, movedPaths)) return;
+    // A parser refusal depends only on its captured sources. Selecting another
+    // writer on the newer parent cannot repair the rejected spec.
+    if (refusedInputs && recordedGeneratedInputsChanged(refusedInputs, movedPaths)) return;
     if (runtime?.inputs.length && runtimeGeneratedInputsChanged({
       repo, base: head, tree: currentHead, paths: movedPaths, inputs: runtime.inputs, git, conservative: true,
     })) return;
-    if (replay.passed) {
+    const imports = gate?.check === 'local import closure' ? replay.failedImports : replay.passed;
+    if (imports) {
+      if (gate && (imports.observe.workingSourcesUnstable
+        || [...imports.observe.workingSources.values()].some(digest => digest !== null))) return;
       reportCommitPublicationSegment('lock-step-start', { candidate, head: currentHead, step: 'import inputs' });
-      if (!canReuseCommitImportCheck({ git, base: currentHead, prior: replay.passed, intervening })) return;
+      if (!canReuseCommitImportCheck({ git, base: currentHead, prior: imports, intervening })) return;
     }
+    // A refusal can only be returned, never applied or published.
+    if (gate) return checkTooling(currentHead, 'repeated-refusal') ?? { gate };
     reportCommitPublicationSegment('lock-step-start', { candidate, head: currentHead, step: 'apply checked packet' });
     return await prepare(currentHead, retainedOutputs, intervening, runtime);
   };
   const publish = prepared => {
-    if (prepared.gate || prepared.requiresFullPreparation) return prepared;
+    if (prepared.gate) return { gate: prepared.gate };
+    if (prepared.requiresFullPreparation) return prepared;
     const { commit, head, tree, importFindings } = prepared;
     if (!dry) {
       reportCommitPublicationSegment('lock-step-start', { candidate, head, step: 'publish' });
@@ -778,9 +801,9 @@ async function finalizeAdmittedCommit({
       let bundled;
       if (previous?.runtime) {
         const moved = commitChangedPaths({ repo, base: previous.head, tree: head }).map(({ path }) => path);
-        if (!runtimeGeneratedInputsChanged({
+        if (!moved.some(path => suppliedProducts.includes(path)) && !runtimeGeneratedInputsChanged({
           repo, base: previous.head, tree: head, paths: moved, inputs: previous.runtime.inputs,
-        })) {
+        }) && !await protocolProjectionChanged({ repo }, previous.runtime.projections, moved)) {
           runtime = previous.runtime;
           reportCommitPublicationSegment('runtime-generated-reused', { candidate, head, checkedHead: previous.head });
         } else if (previous.runtime.bundledInputs.length
@@ -793,6 +816,7 @@ async function finalizeAdmittedCommit({
         .then(value => ({ value }), error => ({ error }));
       return prepared;
     };
+    let priorRefusal;
     do {
       // A retry keeps the packet's preparation admission. A moved HEAD can
       // reuse checked output under the lock, or trigger a new render here.
@@ -813,7 +837,12 @@ async function finalizeAdmittedCommit({
       let indexInterrupted = false;
       result = await finalize(head, async currentHead => {
         if (currentHead !== head) {
-          if (workerFree && prepared.value?.commit) {
+          const gate = prepared.value?.gate;
+          const comparable = (gate?.check === 'runtime generated outputs' && (prepared.value.refusedInputs?.length || prepared.value.runtime?.inputs.length))
+            || (gate?.check === 'local import closure' && replay.failedImports);
+          const lastRefusal = priorRefusal;
+          priorRefusal = undefined;
+          if (workerFree && (prepared.value?.commit || comparable)) {
             const started = performance.now();
             let rebased;
             replayDeadline = started + PUBLICATION_LOCK_WAIT_NOTICE_MS;
@@ -829,7 +858,10 @@ async function finalizeAdmittedCommit({
             } finally {
               replayDeadline = undefined;
             }
-            if (rebased && rebased.gate?.check !== 'stale_base') {
+            // Retain a diagnostic only across an unrelated move. A relevant
+            // input change or a different finding starts the comparison over.
+            if (rebased && comparable && rebased.gate === gate) priorRefusal = JSON.stringify([gate.check, gate.findings]);
+            if (rebased && (!priorRefusal || priorRefusal === lastRefusal) && rebased.gate?.check !== 'stale_base') {
               const published = publish(rebased);
               reportCommitPublicationSegment('lock-replayed', {
                 candidate, head, currentHead, heldMs: Math.round(performance.now() - started),
@@ -840,6 +872,7 @@ async function finalizeAdmittedCommit({
           reportCommitPublicationSegment('prepare-retry', {
             candidate, head, currentHead,
             reason: 'parent-moved-after-prepare',
+            refusedCheck: prepared.value?.gate?.check,
           });
           return { retryOrigin: true };
         }

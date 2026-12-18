@@ -72,7 +72,7 @@ import { createCliSourceLoader } from '../../../../packages/cli-common/cliSource
 import { resolveWorkspaceSource } from '../../../../packages/cli-common/sourceRuntimeEntries.mjs';
 import { readAgentNativeHomeEnvironmentKeys } from '../../src/plugins/authoring/agentNativeHomeEnvironmentKeys.ts';
 import { projectPackedSessionRunnerModulePath } from '../../src/plugins/authoring/projectPackedSessionRunnerModulePath.ts';
-import { parseBundledPluginPublicationFailures } from '../../../../packages/cli-common/bundledPluginPublicationPolicy.mjs';
+import { isPluginTestSupportPath, parseBundledPluginPublicationFailures } from '../../../../packages/cli-common/bundledPluginPublicationPolicy.mjs';
 import {
   resolveWorkspaceBundleLockPath,
   withWorkspaceBundleLock,
@@ -2199,9 +2199,14 @@ async function readBundledAgentRuntimeFacts(params: Readonly<{
     rootPath: params.packageRoot,
     // Publication shares the existing invocation-scoped source graph for the
     // activation entry and runner leaves, including workspace source exports.
-    loadModule: async (entryPath) => await importPluginAuthorRuntimeModules(async (sourceImport) => (
-      (await sourceImport(pathToFileURL(entryPath).href, import.meta.url)) as import('../../src/plugins/runtime/loadPluginModule').PluginModuleNamespace
-    )),
+    loadModule: async (entryPath) => {
+      if (isPluginTestSupportPath(relative(params.packageRoot, entryPath))) {
+        throw new Error('Bundled plugin runtime entries must not load test support modules.');
+      }
+      return importPluginAuthorRuntimeModules(async (sourceImport) => (
+        (await sourceImport(pathToFileURL(entryPath).href, import.meta.url)) as import('../../src/plugins/runtime/loadPluginModule').PluginModuleNamespace
+      ));
+    },
     authority: {
       kind: 'bundled_first_party',
       pluginId: params.manifest.id,

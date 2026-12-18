@@ -763,7 +763,7 @@ test('SDK support changes publish real DTO aliases', async t => {
 test('an SDK edit still renders Protocol exports without running the unrelated Action compiler', async t => {
   const sdk = 'packages/plugin-sdk/src/deploymentTargets.ts';
   const output = 'packages/protocol/src/plugins/ui/hostProvidedProtocolModules.generated.ts';
-  const { repo, tree: base, write } = miniatureRevision(t, {
+  const { repo, tree: base, write, git } = miniatureRevision(t, {
     'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
     'packages/cli-common/registerSourceRuntime.mjs': '',
     'packages/protocol/package.json': '{"name":"@happier-dev/protocol"}',
@@ -771,17 +771,41 @@ test('an SDK edit still renders Protocol exports without running the unrelated A
     'packages/plugin-sdk/scripts/generateActionTypeMap.mjs': 'throw Error("unnecessary Action derivation");',
     'packages/protocol/scripts/generate-embedded-feature-policies.mjs': 'export function writeEmbeddedFeaturePolicies() {}',
     'packages/protocol/scripts/hostProvidedModules.mjs': "export const HOST_PROVIDED_MODULES_FILE = 'src/plugins/ui/hostProvidedProtocolModules.generated.ts';",
-    'packages/protocol/scripts/generate-exports.mjs': `import { writeFileSync } from 'node:fs'; writeFileSync('${output}', 'projected');`,
+    'packages/protocol/scripts/generate-exports.mjs': `import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+      appendFileSync(process.env.PROTOCOL_EXPORT_TEST_RUNS, 'run\\n');
+      if (readFileSync('${output}', 'utf8') !== 'projected') writeFileSync('${output}', 'projected');`,
     [output]: 'old',
     [sdk]: 'export const deployment = true;',
   });
   write(sdk, 'export const deployment = false;');
   execFileSync('git', ['add', sdk], { cwd: repo });
   const tree = execFileSync('git', ['write-tree'], { cwd: repo, encoding: 'utf8' }).trim();
-  const options = { repo, base, tree, paths: [sdk], env: process.env };
+  const runs = path.join(repo, 'runs');
+  const options = { repo, base, tree, paths: [sdk], env: { ...process.env, PROTOCOL_EXPORT_TEST_RUNS: runs } };
   assert.equal(await publicationRenderScope(options), 'full');
-  const { entries, inputs } = await renderRegisteredProductOutputs(options);
+  const { publishDependencyRefreshMarker } = await import('../../apps/stack/scripts/utils/proc/dependency_refresh.mjs');
+  await publishDependencyRefreshMarker({ installDir: repo, identity: 'initial' });
+  const previous = await renderRegisteredProductOutputs(options);
+  const { entries, inputs } = previous;
   assert.deepEqual(entries, [[output, { mode: '100644', content: Buffer.from('projected').toString('base64') }]]);
+  // A new parent can force the bundled renderer to run again without changing the host projection.
+  let last = previous;
+  const replay = async (file, content) => {
+    write(file, content);
+    git('add', file);
+    last = await renderRegisteredProductOutputs({ ...options, tree: git('write-tree') }, last);
+    return last;
+  };
+  assert.deepEqual((await replay('apps/cli/src/session.ts', 'export const session = true;')).entries, entries);
+  assert.equal(fs.readFileSync(runs, 'utf8'), 'run\n');
+  assert.deepEqual((await replay('apps/cli/package.json', '{"name":"@happier-dev/cli"}')).entries, entries);
+  assert.equal(fs.readFileSync(runs, 'utf8'), 'run\nrun\n');
+  await replay('pnpm-lock.yaml', 'lockfileVersion: 9');
+  assert.equal(fs.readFileSync(runs, 'utf8'), 'run\nrun\nrun\n');
+  await publishDependencyRefreshMarker({ installDir: repo, identity: 'replacement' });
+  assert.deepEqual((await replay('apps/cli/src/session.ts', 'export const session = false;')).entries, entries);
+  assert.equal(fs.readFileSync(runs, 'utf8'), 'run\nrun\nrun\nrun\n');
+  assert.deepEqual((await replay(output, 'projected')).entries, []);
   const { runtimeGeneratedInputsChanged } = await import('./commitTreeEntryLoads.mjs');
   const rerender = path => runtimeGeneratedInputsChanged({ ...options, inputs, paths: [path] });
   assert.equal(rerender('scripts/workspaces/commitPackageTypecheck.mjs'), false);
@@ -1470,9 +1494,11 @@ for (const boardReplay of [false, true]) test(boardReplay
   const log = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'plugin-selection-')), 'runs');
   t.after(() => fs.rmSync(path.dirname(log), { recursive: true, force: true }));
   const suite = 'packages/tests/suites/core-e2e/server.slow.e2e.test.ts';
+  const harness = 'packages/tests/scripts/run-extended-db-docker.mjs';
   const { repo, tree: base, write, git } = miniatureRevision(t, {
     'packages/tests/package.json': '{"name":"@happier-dev/tests","type":"module"}',
     [suite]: 'export const title = "initial";',
+    [harness]: 'export const title = "initial";',
     'apps/cli/package.json': '{"name":"@fixture/cli","type":"module"}',
     'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common","devDependencies":{"@happier-dev/tests":"workspace:*"}}',
     'packages/cli-common/registerSourceRuntime.mjs': 'export {};',
@@ -1486,7 +1512,9 @@ for (const boardReplay of [false, true]) test(boardReplay
     'apps/cli/src/unrelated.ts': 'export const unrelated = 0;',
     'apps/cli/src/banner.ts': '',
     [cli]: 'export const title = "initial";',
-    [design]: 'export { title } from "../../../../apps/cli/src/pluginTitle.ts";',
+    'packages/plugins/design/src/fixture.test-support.ts': 'import "../../../../apps/cli/src/unrelated.ts";',
+    'packages/plugins/design/src/title.test-support.ts': 'export { title } from "../../../../apps/cli/src/pluginTitle.ts";',
+    [design]: 'export { title } from "./title.test-support.ts";',
     'packages/plugins/reader/src/manifest.ts': 'export { title } from "../../design/src/manifest.ts";',
     'packages/plugins/peer/src/manifest.ts': 'export const title = "peer";',
     [output]: 'initial',
@@ -1495,7 +1523,9 @@ for (const boardReplay of [false, true]) test(boardReplay
       import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
       import '../../../../packages/protocol/src/shared.ts';
       import { title as label } from '../../../../packages/plugins/reader/src/manifest.ts';
+      import { getCompileCacheDir } from 'node:module';
       const title = label + readFileSync('apps/cli/src/banner.ts', 'utf8');
+      writeFileSync(${JSON.stringify(log + '.cache')}, getCompileCacheDir() ?? '');
       const selected = process.argv.filter((_, i) => process.argv[i - 1] === '--workspace');
       appendFileSync(${JSON.stringify(log)}, selected.sort().join(',') + '\\n');
       // Only a full publication writes the Protocol native-home projection.
@@ -1511,7 +1541,8 @@ for (const boardReplay of [false, true]) test(boardReplay
     write(file, source);
     git('add', file);
     return await renderBundledProductOutputs({
-      repo, base, tree: git('write-tree'), paths: [shared], env: process.env, previous,
+      repo, base, tree: git('write-tree'), paths: [shared], previous,
+      env: { ...process.env, NODE_DISABLE_COMPILE_CACHE: undefined, NODE_COMPILE_CACHE: undefined },
     });
   };
   const expected = title => new Map([output, native].map(file => [file, Buffer.from(title).toString('base64')]));
@@ -1538,8 +1569,13 @@ for (const boardReplay of [false, true]) test(boardReplay
   }
   const initial = await render(shared, 'export const value = 1;');
   assert.deepEqual(initial.files, []);
+  const cache = fs.readFileSync(log + '.cache', 'utf8');
+  assert.ok(cache, 'multi-plugin inspectors should share compiled code for the render');
+  assert.equal(fs.existsSync(cache), false, 'the completed render must release its compile cache');
   const first = await render('apps/cli/src/unrelated.ts', 'export const unrelated = 1;', initial);
   assert.deepEqual(first.files, []);
+  assert.equal(fs.readFileSync(log, 'utf8').trim().split('\n').length, 1,
+    'a CLI import used only by a standalone test helper must not repeat the bundled writer');
   const trace = log + '.trace';
   const originalTrace = process.env.GIT_TRACE2_EVENT;
   const unrelatedRetry = async (previous, value) => {
@@ -1577,10 +1613,17 @@ for (const boardReplay of [false, true]) test(boardReplay
   const unrelated = await render(suite, 'export const title = "unrelated";', next);
   assert.equal(fs.readFileSync(log, 'utf8').trim().split('\n').length, 5,
     'a captured E2E suite outside the import graph must not repeat the bundled writer');
-  const reader = await render(design, 'export { title } from "../../../tests/suites/core-e2e/server.slow.e2e.test.ts";', unrelated);
+  const harnessChange = await render(harness, 'export const title = "from harness";', unrelated);
+  assert.equal(fs.readFileSync(log, 'utf8').trim().split('\n').length, 5,
+    'editing the unrelated test launcher must not repeat the bundled writer');
+  const reader = await render(design, 'export { title } from "../../../tests/suites/core-e2e/server.slow.e2e.test.ts";', harnessChange);
   assert.deepEqual(new Map(reader.files), expected('unrelated'));
   const reached = await render(suite, 'export const title = "imported";', reader);
   assert.deepEqual(new Map(reached.files), expected('imported'));
+  const linked = await render(suite, 'export { title } from "../../scripts/run-extended-db-docker.mjs";', reached);
+  assert.deepEqual(new Map(linked.files), expected('from harness'));
+  const updated = await render(harness, 'export const title = "updated harness";', linked);
+  assert.deepEqual(new Map(updated.files), expected('updated harness'));
 });
 
 test('a bundled product render refusal reports the plugin failure record', async t => {

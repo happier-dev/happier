@@ -6,16 +6,62 @@ import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { planBundledManifestCheck } from './commitTreeEntryLoads.mjs';
 
-test('shared source only selects plugins whose imports reach it, including removed targets', async t => {
+function selectionRepo(t) {
   const repo = mkdtempSync(join(tmpdir(), 'happier-plugin-selection-'));
   t.after(() => rmSync(repo, { recursive: true, force: true }));
-  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  const git = (...args) => execFileSync('git', [
+    '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', ...args,
+  ], { cwd: repo, encoding: 'utf8' }).trim();
   const write = (path, contents) => {
     const file = join(repo, path);
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, contents);
   };
   git('init', '-q');
+  return { git, repo, write };
+}
+
+test('shared manifest scripts only select readers while export changes still select dependents', async t => {
+  const { git, repo, write } = selectionRepo(t);
+  const path = 'packages/shared/package.json';
+  const launcher = 'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts';
+  write(launcher, 'export const generate = () => {};');
+  const manifest = { name: '@happier-dev/shared', exports: { './entry': './v1.js' } };
+  const record = source => {
+    write(path, source);
+    git('add', '.');
+    git('commit', '-qm', 'manifest fixture');
+    return git('rev-parse', 'HEAD');
+  };
+  for (const id of ['one', 'two']) {
+    write(`packages/plugins/${id}/package.json`, JSON.stringify({
+      name: `@happier-dev/plugins-${id}`, devDependencies: { [manifest.name]: 'workspace:*' },
+    }));
+  }
+  const invalid = record('{');
+  const base = record(JSON.stringify(manifest));
+  const scripts = { test: 'node --test' };
+  const updated = record(JSON.stringify({ ...manifest, scripts }));
+  const selected = async (before, tree) => [
+    ...(await planBundledManifestCheck({ repo, base: before, tree, paths: [path] }))?.selected ?? [],
+  ].sort();
+  const both = ['plugins-one', 'plugins-two'];
+  assert.deepEqual(await selected(base, updated), []);
+  assert.deepEqual(await selected(undefined, updated), both);
+  assert.deepEqual(await selected(invalid, updated), both);
+  const redirected = record(JSON.stringify({ ...manifest, scripts, exports: { './entry': './v2.js' } }));
+  assert.deepEqual(await selected(base, redirected), both);
+
+  write('packages/plugins/one/src/manifest.ts', "export const metadata = import('../../../shared/package.json');");
+  const reader = record(JSON.stringify({ ...manifest, scripts }));
+  assert.deepEqual(await selected(reader, record(JSON.stringify(manifest))), ['plugins-one']);
+  write(launcher, "readFileSync('packages/shared/package.json');");
+  const generator = record(JSON.stringify(manifest));
+  assert.deepEqual(await selected(generator, record(JSON.stringify({ ...manifest, scripts }))), both);
+});
+
+test('shared source only selects plugins whose imports reach it, including removed targets', async t => {
+  const { git, repo, write } = selectionRepo(t);
   const used = 'packages/shared/src/used.ts';
   const unused = 'packages/shared/src/unused.ts';
   const global = 'packages/shared/src/generator.ts';

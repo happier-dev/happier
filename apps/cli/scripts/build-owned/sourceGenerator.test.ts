@@ -178,6 +178,27 @@ describe('bundled generator preparation process boundary', () => {
     await run('check');
   }, 120_000);
 
+  it('refuses a dynamically registered test-support runner before evaluating it', async () => {
+    const { packageRoot, repoRoot, run } = fixture;
+    const entry = join(packageRoot, 'src/index.ts');
+    const source = readFileSync(entry, 'utf8');
+    const marker = join(repoRoot, 'runner-evaluated');
+    const helper = join(packageRoot, 'src/agent/runtime/runner.test-support.ts');
+    writeFileSync(helper, [
+      "import { writeFileSync } from 'node:fs';",
+      `writeFileSync(${JSON.stringify(marker)}, 'loaded');`,
+      "export { createCustomAcpAgentRuntime } from './factory.js';",
+    ].join('\n'));
+    try {
+      writeFileSync(entry, source.replace("module: './agent/runtime/factory'", "module: './agent/runtime/runner.test-support.js'"));
+      await expect(run('check')).rejects.toThrow(/@happier-dev\/plugins-selected/u);
+      expect(existsSync(marker)).toBe(false);
+    } finally {
+      writeFileSync(entry, source);
+      rmSync(helper);
+    }
+  }, 120_000);
+
   it('rejects a stale semantic projection while another publisher owns the lease', async () => {
     const { repoRoot, projection, published, run, nonwaitingPreload: preload } = fixture;
     try {

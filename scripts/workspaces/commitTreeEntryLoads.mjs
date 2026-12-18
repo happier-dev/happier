@@ -6,6 +6,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, posix, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { isPluginTestSupportPath } from '../../packages/cli-common/bundledPluginPublicationPolicy.mjs';
 import { isPublicRuntimeImportDiagnostic, isRuntimeImportProgressLine, probeRuntimeImport } from '../../apps/stack/scripts/utils/proc/runtimeImportProbe.mjs';
 import { readProcessJobScopeOomCount } from '../../apps/stack/scripts/utils/proc/admission_memory.mjs';
 import { withJsonOwnerFileLock } from '../../apps/stack/scripts/utils/proc/jsonOwnerFileLock.mjs';
@@ -14,6 +15,7 @@ import { readBundledPluginPublicationFailures } from './bundledPluginPublication
 import { BUNDLED_MANIFEST_ASSET, selectBundledManifestChecks } from './commitPluginManifests.mjs';
 import { COMMIT_GATE_DISK_LOW } from './commitGateScratch.mjs';
 import { projectionInspectionConcurrency } from './commitWriterLock.mjs';
+import { DEPENDENCY_INPUT } from './commitLockfile.mjs';
 import { COMMIT_SOURCE_PATH, commitChangedPaths, createRevisionViewReader, rootsDependingOnSources } from './commitProducerClosure.mjs';
 import { parsePnpmWorkspacePackages } from '../../apps/stack/scripts/utils/proc/workspace_package_manifests.mjs';
 import { SERVER_GENERATED_CLIENT_INPUTS, SERVER_SCHEMA_SYNC, serverGeneratedClientPaths } from '../../apps/stack/scripts/build/server_generated_clients.mjs';
@@ -686,10 +688,11 @@ async function bundledPluginsReadingSharedSource({ repo, git, base, tree, paths,
       },
     }).length) return new Set(bundled.keys());
 
-    // Include all plugin authoring sources. The generator chooses additional
-    // entrypoints using the evaluated declaration (Agent, UI, daemon, voice).
+    // Test helpers are not standalone plugin entries. Keep following them
+    // transitively if a production entry imports one.
     const candidates = git(['ls-tree', '-r', '--name-only', '-z', rev, '--', ...pluginRoots])
-      .toString().split('\0').filter(path => COMMIT_SOURCE_PATH.test(path) && !TEST_OR_DOC.test(path));
+      .toString().split('\0').filter(path => COMMIT_SOURCE_PATH.test(path) && !TEST_OR_DOC.test(path)
+        && !isPluginTestSupportPath(path.replace(/^packages\/plugins\/[^/]+\//u, '')));
     const affected = rootsDependingOnSources({
       roots: candidates, changed: runtimePaths, view, runtimeOnly: true, follow: followBundledCommandImport,
     });
@@ -712,6 +715,21 @@ async function bundledWorkspaceEntries(workspaces) {
   }));
 }
 
+// Scripts do not redirect workspace imports. Compare the remaining fields in
+// order because the first matching condition in an exports map wins.
+function onlyWorkspaceScriptsChanged(git, base, path, workspaces) {
+  if (!base) return false;
+  try {
+    const { scripts: before, ...previous } = JSON.parse(git(['cat-file', 'blob', `${base}:${path}`]));
+    const current = workspaces.get(previous.name);
+    if (!current || current.root !== posix.dirname(path)) return false;
+    const { scripts: after, ...next } = current.manifest;
+    return JSON.stringify(before) !== JSON.stringify(after) && JSON.stringify(previous) === JSON.stringify(next);
+  } catch {
+    return false;
+  }
+}
+
 export async function planBundledManifestCheck({ repo, git = gitAt(repo), base, tree, paths, includeOutputChanges }) {
   const { selected, sharedRoots, generatorChanged } = selectBundledManifestChecks(paths, { includeOutputChanges });
   if (!selected.size && !sharedRoots.size && !generatorChanged) return;
@@ -723,7 +741,9 @@ export async function planBundledManifestCheck({ repo, git = gitAt(repo), base, 
     if (bundled.size) {
       // A package export map can redirect an import without touching either
       // resolved source file, so keep the workspace dependency check for it.
-      const packageManifests = new Set(paths.filter(path => path.endsWith('/package.json')).map(posix.dirname));
+      // Keep these manifests in sharedSources for direct imports and generator reads.
+      const packageManifests = new Set(paths.filter(path => path.endsWith('/package.json')
+        && !(sharedRoots.has(posix.dirname(path)) && onlyWorkspaceScriptsChanged(git, base, path, workspaces))).map(posix.dirname));
       const generatorPackages = [...workspaces].filter(([, { root }]) =>
         !root.startsWith('packages/plugins/') && graph.commitInputs.workspaceRoots.test(root)).map(([name]) => name);
       const manifestAffects = names => packageManifests.size && [...workspaceSourcePackageClosure(workspaces, names)]
@@ -1394,7 +1414,7 @@ export function runtimeGeneratedInputsChanged(options) {
   return runtimeInputScope(options) !== 'none';
 }
 
-export async function renderRuntimeGeneratedOutputs({ repo, base, tree, paths, env, translations = true, scopedOnly }) {
+export async function renderRuntimeGeneratedOutputs({ repo, base, tree, paths, env, translations = true, scopedOnly, recordRefusedInputs }) {
   const git = gitAt(repo);
   const selected = runtimeGeneratedSelection(repo, git, base, tree, paths);
   if (!translations) selected.translations = false;
@@ -1452,7 +1472,14 @@ export async function renderRuntimeGeneratedOutputs({ repo, base, tree, paths, e
     }
     if (selected.api) {
       const { projectTrackedBrowserSource } = await import(pathToFileURL(join(dir, SDK_API_SURFACE_ENTRY)).href);
-      generated.push([SDK_BROWSER_OUTPUT, await projectTrackedBrowserSource({ packageRoot: join(dir, SDK_ROOT) })]);
+      try {
+        generated.push([SDK_BROWSER_OUTPUT, await projectTrackedBrowserSource({ packageRoot: join(dir, SDK_ROOT) })]);
+      } catch (error) {
+        // Browser publication reads package-local specs. Unrelated plugin
+        // inspection inputs must not keep an invalid spec in preparation.
+        if (error instanceof SyntaxError) recordRefusedInputs?.(generatedOutputInputs(git, tree, { api: true }));
+        throw error;
+      }
     }
     if (selected.toolchain) {
       const result = await probeRuntimeImport({ entrypoint: join(dir, SDK_TOOLCHAIN_ENTRY),
@@ -1541,9 +1568,10 @@ async function planBundledReplay({ repo, git, base, tree, paths, previous }) {
     || moved.some(path => !COMMIT_SOURCE_PATH.test(path) || isPluginProductOutput(path))) return;
   // The SDK capture includes rolling type declarations. Keep them in the
   // runtime import walk below, but the manifest writer does not read them directly.
-  // Workspace devDependencies also capture the E2E suites. Like SDK declarations,
-  // they still participate in the import walk and literal input check below.
+  // Workspace devDependencies also capture the test launchers and E2E suites.
+  // Check their source through the same import walk and literal inputs below.
   const other = moved.filter(path => !isPluginSource(path) && !isSdkActionDtoOutput(path)
+    && !path.startsWith('packages/tests/scripts/')
     && !(path.startsWith('packages/tests/suites/') && TEST_OR_DOC.test(path)));
   if (recordedGeneratedInputsChanged(direct, other)
     || other.some(path => !/^(?:apps\/(?:cli\/src|ui\/sources|stack\/scripts)\/|scripts\/(?:(?:board|release|pipeline|testing)\/|workspaces\/commit))/u.test(path))) return;
@@ -1629,6 +1657,8 @@ export async function renderBundledProductOutputs({ repo, base, tree, paths, env
     const result = scoped && publication.selected.size === 1
       ? await render({ ...env, HAPPIER_SOURCE_RUNTIME_TRANSFORM_DIR: '' })
       : await withEntryLoadScratch(env, defaultRoot(), scratch => render({ ...env,
+        // Isolated inspectors load the same modules. Share bytecode only within this render.
+        NODE_COMPILE_CACHE: join(scratch.P03_COMMIT_TREE_WORK_DIR, 'bytecode'),
         HAPPIER_SOURCE_RUNTIME_TRANSFORM_DIR: scratch.P03_COMMIT_TREE_WORK_DIR }));
     if (result.status !== 'passed') {
       let diagnostic = result.loadError?.message ?? 'No producer diagnostic';
@@ -1657,22 +1687,35 @@ export async function renderBundledProductOutputs({ repo, base, tree, paths, env
   });
 }
 
-export async function renderRegisteredProductOutputs(options, previousDto) {
+export async function protocolProjectionChanged({ repo, installDir = repo, env }, previous, moved) {
+  if (!previous?.protocolOnly) return false;
+  return !previous.installed || moved.some(path => DEPENDENCY_INPUT.test(path) || isRootResolutionFile(path))
+    || recordedGeneratedInputsChanged(previous.inputs, moved)
+    || previous.installed !== await generatedInstalledInputs({ installDir, env });
+}
+
+export async function renderRegisteredProductOutputs(options, previous) {
   const { repo, tree, paths, env } = options;
   const git = gitAt(repo);
   const selected = registeredGeneratedOutputChecks(git, tree, paths, options.base);
   const { protocolExports } = selected;
   const dto = selected.dto && !(options.rollingOwnsOutputs && canDeferSdkDeclarations(paths)
     && git(['ls-tree', '--name-only', tree, '--', CATALOG_METADATA_ENTRY]).length);
-  const entries = dto || protocolExports ? await renderSelectedGeneratedOutputs({
-    ...options, productFamilies: { dto, protocolExports, previousDto },
-  }) : [];
+  // Compare the actual post-routing trees. Changes outside the mounted capture
+  // cannot affect Protocol exports unless they change resolution or membership.
+  const protocolOnly = protocolExports && !dto;
+  if (protocolOnly && previous?.protocolOnly) {
+    const moved = commitChangedPaths({ repo, base: previous.tree, tree }).map(({ path }) => path);
+    if (!await protocolProjectionChanged(options, previous, moved)) return previous;
+  }
+  const inputs = dto || protocolExports ? generatedOutputInputs(git, tree, { dto, protocolExports }) : [];
+  const productFamilies = { dto, protocolExports, previousDto: previous?.dto, inputs };
+  const entries = dto || protocolExports ? await renderSelectedGeneratedOutputs({ ...options, productFamilies }) : [];
   const verified = path => (dto && isActionDtoOutput(path)) || (protocolExports && isHostModuleProjection(path));
   // Retain a DTO delta only when it was produced from the unmodified Protocol tree.
   const retainedDto = dto && protocolExports && entries.every(([path]) => isActionDtoOutput(path))
     ? { tree, entries } : undefined;
-  return { entries: entries ?? [], verified, dto: retainedDto, inputs: dto || protocolExports
-    ? generatedOutputInputs(git, tree, { dto, protocolExports }) : [] };
+  return { entries: entries ?? [], verified, dto: retainedDto, inputs, tree, protocolOnly, installed: productFamilies.installed };
 }
 
 export async function renderRollingGeneratedOutputs({ catalogOnly, onFailure, onIsolation, ...options }) {
@@ -1709,6 +1752,11 @@ async function renderSelectedGeneratedOutputs(options) {
   const prepared = await prepareGeneratedOutputCheck({ ...options, render: true });
   if (!prepared) return null;
   return await withMountedCommitTree(prepared.context, async ({ dir }) => {
+    const { productFamilies } = options;
+    if (productFamilies?.protocolExports && !productFamilies.dto) {
+      // Read the generation inside the same dependency lease as the writer.
+      productFamilies.installed = await generatedInstalledInputs(prepared.context);
+    }
     await prepareGeneratedOutputInputs(dir, options.env);
     return await prepared.run(dir);
   });
@@ -1726,7 +1774,7 @@ async function prepareGeneratedOutputCheck({ repo, tree, paths, env, installDir 
     ? { protocolExports: selected.protocolExports }
     : productFamilies ?? (rollingFamilies ? Object.fromEntries(rollingFamilies.map(family => [family, selected[family]])) : selected);
   if (!website && !api && !toolchain && !dto && !protocolExports && !workflowStarters) return;
-  const capturePaths = generatedOutputInputs(git, tree, { website, api, toolchain, dto, protocolExports, workflowStarters });
+  const capturePaths = productFamilies?.inputs ?? generatedOutputInputs(git, tree, { website, api, toolchain, dto, protocolExports, workflowStarters });
   recordInputs?.(capturePaths);
   // Some candidate fixture trees lack optional root config. An absent checked output
   // is different: its producer must see the absence and return a drift finding.
@@ -2001,7 +2049,7 @@ async function withMountedCommitTree({ repo, tree, installDir, root, env, signal
 }
 
 /** One tree: derive its generated inputs, then load the graphs. */
-async function actionDtoInstalledInputs({ installDir, env }) {
+async function generatedInstalledInputs({ installDir, env }) {
   const { readDependencyPublicationState } = await import(new URL('apps/stack/scripts/utils/proc/dependency_refresh.mjs', tooling).href);
   const state = await readDependencyPublicationState({ installDir, env });
   if (!state.identity || state.writerActive || state.generation !== state.completedGeneration) return null;
@@ -2021,6 +2069,7 @@ function actionDtoInputRoots(git, tree) {
     'scripts/workspaces/commitProducerClosure.mjs', 'scripts/workspaces/commitSharedIndex.mjs'];
 }
 
+const isRootResolutionFile = path => /^[^/]*\.(?:json|d\.[cm]?ts)$/u.test(path);
 const ROOT_RESOLUTION_PATHS = [':(top,glob)*.json', ':(top,glob)*.d.ts', ':(top,glob)*.d.cts', ':(top,glob)*.d.mts'];
 
 function firstGeneratorInputChange(git, base, head, inputs) {
@@ -2067,7 +2116,7 @@ async function actionDtoVerdictFile({ repo, tree, root, env }, installed) {
   const records = git(['ls-tree', '-z', tree, '--', ...actionDtoInputRoots(git, tree)]);
   const rootResolution = git(['ls-tree', '-z', tree]).toString().split('\0').filter(line => {
     const [header, path] = line.split('\t');
-    return header.includes(' blob ') && /(?:\.json$|\.d\.[cm]?ts$)/u.test(path);
+    return header.includes(' blob ') && isRootResolutionFile(path);
   });
   const key = createHash('sha256').update(records).update(JSON.stringify([
     rootResolution, installed, process.versions, process.platform, process.arch,
@@ -2120,16 +2169,16 @@ async function loadTreeGraphs({ repo, tree, ids, installDir, root, env, signal, 
 }
 
 async function loadWithActionDtoVerdict(context, ids, load) {
-  const installed = await actionDtoInstalledInputs(context);
+  const installed = await generatedInstalledInputs(context);
   const file = installed ? await actionDtoVerdictFile(context, installed) : null;
-  const cached = file && await actionDtoInstalledInputs(context) === installed ? readActionDtoVerdict(file) : null;
+  const cached = file && await generatedInstalledInputs(context) === installed ? readActionDtoVerdict(file) : null;
   const missing = cached ? ids.filter(id => id !== ACTION_DTO_GRAPH) : ids;
   const loaded = missing.length ? await load(missing) : { failures: [], results: [] };
   if (cached) {
     context.timings.actionDtoCacheHit = true;
     loaded.results.push({ ...cached.result, elapsedMs: 0 });
     if (cached.failure) loaded.failures.push(cached.failure);
-  } else if (file && installed === await actionDtoInstalledInputs(context)) {
+  } else if (file && installed === await generatedInstalledInputs(context)) {
     const result = loaded.results.find(row => row.graph === ACTION_DTO_GRAPH);
     const failure = loaded.failures.find(row => row.graph === ACTION_DTO_GRAPH);
     const temporary = `${file}.${process.pid}.tmp`;

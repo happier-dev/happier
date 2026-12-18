@@ -3,6 +3,7 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { builtinModules } from 'node:module';
 
 import ts from 'typescript';
+import { isPluginTestSupportPath } from '../../../../packages/cli-common/bundledPluginPublicationPolicy.mjs';
 
 import { publicFeatureProtocolPackageSpecifiers } from '../../../../packages/plugin-sdk/src/featureProtocolPackagePolicy.ts';
 import { isAuthorPackageExport } from '../../../api-governance/authorExports.mjs';
@@ -264,14 +265,6 @@ function resolveRelativeImport(importerFilePath: string, specifier: string): str
   return path.posix.normalize(path.posix.join(importerDir, specifier));
 }
 
-function isTestSupportImportSpecifier(specifier: string): boolean {
-  const normalized = normalizeRepoPath(specifier);
-  const segments = normalized.split('/');
-  const basename = segments.at(-1) ?? '';
-  return segments.some((segment) => segment === 'test-support' || segment === 'testkit')
-    || /\.(?:test-support|testkit)(?:\.[^/]*)?$/u.test(basename);
-}
-
 function isProductionPluginSource(filePath: string): boolean {
   return filePath.includes('/src/')
     && !/\.d\.[cm]?ts$/u.test(filePath)
@@ -415,7 +408,7 @@ function forbiddenImport(
     return violation('forbidden-apps-import', 'Extension packages must not import from apps/**; use shared workspace packages or injected context.');
   }
   if (specifier.startsWith('.')) {
-    if (isTestSupportImportSpecifier(specifier)) {
+    if (isPluginTestSupportPath(specifier)) {
       return violation('forbidden-test-support-import', 'Plugin production code must not import test-support or testkit modules.');
     }
     const resolved = resolveRelativeImport(filePath, specifier);

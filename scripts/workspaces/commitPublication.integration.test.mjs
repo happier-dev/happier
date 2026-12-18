@@ -446,8 +446,8 @@ test('rolling generated publication keeps its first lock turn after unrelated HE
   assert.equal(git('show', 'HEAD:' + projection), 'new docs');
 });
 
-for (const change of ['add', 'delete']) {
-  test('Protocol source ' + change + ' reuses the export check on its first publication turn', async t => {
+for (const change of ['add', 'delete', 'refresh']) {
+  test('Protocol source ' + change + ' repeats the export check only after dependency replacement', async t => {
     allowFixtureCapture(t);
     const path = 'packages/protocol/src/actions/fixture.ts';
     const { repo, git, base, commit } = fixture(t, {
@@ -463,21 +463,26 @@ for (const change of ['add', 'delete']) {
         export const HOST_PROVIDED_MODULE_LOADERS_FILE = 'src/plugins/ui/hostProvidedProtocolModuleLoaders.generated.ts';
       `,
     });
+    const { publishDependencyRefreshMarker } = await import('../../apps/stack/scripts/utils/proc/dependency_refresh.mjs');
+    await publishDependencyRefreshMarker({ installDir: repo, identity: 'original' });
     git('branch', '-m', 'v0.3');
     if (change === 'delete') git('update-index', '--force-remove', '--', path);
-    const candidate = change === 'add' ? commit(path, 'export const added = 1;')
+    const candidate = change !== 'delete' ? commit(path, 'export const added = 1;')
       : git('commit-tree', git('write-tree'), '-p', base, '-m', 'fix: remove Protocol module\n\nLane: FIXTURE');
     git('read-tree', base);
     const winner = commit('elsewhere.md', 'unrelated source publication');
     let turns = 0;
     const result = await finalizeFrozenCommit({ repo, candidate }, undefined, async (_, publish) => {
-      if (++turns === 1) git('update-ref', 'HEAD', winner, base);
+      if (++turns === 1) {
+        git('update-ref', 'HEAD', winner, base);
+        if (change === 'refresh') await publishDependencyRefreshMarker({ installDir: repo, identity: 'replaced' });
+      }
       return await publish();
     });
     assert.ok(result.commit, JSON.stringify(result));
-    assert.equal(turns, 1);
+    assert.equal(turns, change === 'refresh' ? 2 : 1);
     assert.equal(git('rev-parse', 'HEAD^'), winner);
-    assert.equal(git('diff', '--name-status', 'HEAD^', 'HEAD'), (change === 'add' ? 'A' : 'D') + '\t' + path);
+    assert.equal(git('diff', '--name-status', 'HEAD^', 'HEAD'), (change !== 'delete' ? 'A' : 'D') + '\t' + path);
   });
 }
 
@@ -494,6 +499,62 @@ test('the rolling publisher names a runtime file submitted with informational ou
   assert.ok(result.gate.findings.some(finding => finding.includes(map)));
   assert.equal(git('rev-parse', ref), base);
 });
+
+async function publishAcrossTwoWriters({ repo, git, base, candidate, commit, ref }, repair) {
+  git('read-tree', base);
+  const first = commit('other.txt', 'first writer');
+  const next = repair ? commit(...repair) : commit('other.txt', 'second writer');
+  const parent = git('commit-tree', next + '^{tree}', '-p', first, '-m', 'second writer');
+  let turns = 0;
+  const result = await finalizeFrozenCommit({ repo, candidate, ref }, undefined, async (_, run) => {
+    if (++turns === 1) git('update-ref', ref, first, base);
+    else if (turns === 2) git('update-ref', ref, parent, first);
+    return await run();
+  });
+  return { result, turns, parent };
+}
+
+for (const outcome of ['unrelated writers', 'repaired spec', 'missing file']) {
+  test('a repeated SDK spec refusal with ' + outcome, async t => {
+    const repaired = outcome === 'repaired spec';
+    allowFixtureCapture(t);
+    const producer = 'packages/plugin-sdk/src/machineSetup.ts';
+    const spec = 'packages/plugin-sdk/src/actions/index.public.ts';
+    const parser = new URL('../../packages/plugin-sdk/scripts/publicationSpecExports.mjs', import.meta.url);
+    const { repo, git, base, commit } = fixture(t, {
+      [producer]: 'export const original = 1;',
+      [spec]: "export { x } from 'foreign-package';",
+      'apps/ui/sources/text/bundledPluginTranslationKeys.generated.ts': 'export {};',
+      'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts': 'export {};',
+      'packages/plugins/example/src/other.ts': 'export const value = 1;',
+      'packages/plugin-sdk/package.json': '{"name":"@happier-dev/plugin-sdk"}',
+      'packages/plugin-sdk/src/index.browser.ts': 'export {};',
+      'packages/plugin-sdk/scripts/apiSurfaceCli.mjs': `
+        import { readFileSync } from 'node:fs';
+        import { readPublicationSpecExports } from ${JSON.stringify(parser.href)};
+        export async function projectTrackedBrowserSource() {
+          if (${outcome === 'missing file'}) readFileSync('missing-spec.ts');
+          const contents = readFileSync(new URL('../src/actions/index.public.ts', import.meta.url), 'utf8');
+          await readPublicationSpecExports({ contents, sourceModule: 'src/actions/index.public.ts' }, {});
+          return 'export {};';
+        }
+      `,
+    });
+    const ref = 'refs/heads/v0.3';
+    git('update-ref', ref, base);
+    const candidate = commit(producer, 'export const changed = 1;');
+    const { result, turns, parent } = await publishAcrossTwoWriters({ repo, git, base, candidate, commit, ref },
+      repaired ? [spec, 'export {};'] : ['packages/plugins/example/src/other.ts', 'export const value = 2;']);
+    if (repaired) {
+      assert.ok(result.commit, JSON.stringify(result));
+      assert.equal(git('rev-parse', ref + '^'), parent);
+    } else {
+      assert.equal(turns, outcome === 'missing file' ? 3 : 2);
+      assert.match(result.gate.findings.join(' '), outcome === 'missing file' ? /ENOENT/u : /foreign-package/u);
+      assert.equal(git('rev-parse', ref), parent);
+    }
+  });
+}
 
 test('a public SDK rename can land with its required generated browser export', async t => {
   allowFixtureCapture(t);
@@ -937,7 +998,10 @@ test('publication times a plugin render that writes no files and skips timing fo
     .map(line => JSON.parse(line.slice(line.indexOf('\t') + 1)));
   assert.deepEqual(renders.map(row => row.candidate), [candidate]);
   assert.equal(renders[0].entryCount, 0);
-  assert.ok(renders[0].elapsedMs >= 0);
+  const { elapsedMs, bundledMs, inlineMs, registeredMs, protocolReused } = renders[0];
+  assert.ok(bundledMs >= 0 && inlineMs >= 0 && registeredMs >= 0);
+  assert.equal(bundledMs + inlineMs + registeredMs, elapsedMs);
+  assert.equal(protocolReused, false);
 });
 
 test('a scoped packet keeps its ordinary render seat through a stale tooling reload', async t => {
@@ -993,7 +1057,7 @@ test('only a single bundled plugin source change can share quick preparation cap
 });
 
 for (const scenario of ['source only', 'shared dependency', 'stale copies', 'reuse bundle', 'rerender bundle', 'membership changed',
-  'same viewer input', 'changed viewer input', 'expanded viewer input', 'verified manifest', 'changed decoder',
+  'same viewer input', 'changed viewer input', 'expanded viewer input', 'refused viewer input', 'verified manifest', 'changed decoder',
   'unrelated CLI source', 'unrelated Stack source', 'packaging-only source', 'also imported tooling source',
   'unrelated plugin source', 'packet-imported plugin source', 'unselected reader of CLI source',
   'unrelated SDK declaration source', 'packet-imported SDK declaration source',
@@ -1003,6 +1067,7 @@ for (const scenario of ['source only', 'shared dependency', 'stale copies', 'reu
     const viewerReplay = scenario.endsWith('viewer input');
     const changedViewer = scenario === 'changed viewer input';
     const expandedViewer = scenario === 'expanded viewer input';
+    const refusedViewer = scenario === 'refused viewer input';
     const suppliedManifest = scenario === 'verified manifest' || scenario === 'changed decoder';
     const appSourceReplay = scenario.endsWith(' source');
     const pluginReplay = scenario.endsWith(' plugin source');
@@ -1083,6 +1148,7 @@ for (const scenario of ['source only', 'shared dependency', 'stale copies', 'reu
         [viewerWriter]: `
           import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
           appendFileSync(${JSON.stringify(renderLog + '.viewer')}, 'render\\n');
+          if (${refusedViewer}) throw new Error('viewer writer refused');
           const asset = readFileSync(${JSON.stringify(asset)}, 'utf8');
           const title = asset.includes('after latest') ? 'after latest' : 'after';
           for (const file of ${JSON.stringify(viewerOutputs)}) {
@@ -1173,11 +1239,14 @@ for (const scenario of ['source only', 'shared dependency', 'stale copies', 'reu
       // The bundle repairs the parent's manifest back to the exact previous
       // bytes. Its presence in the output delta newly selects the viewer.
       if (expandedViewer) commit(asset, encoded('before'));
-      if (viewerReplay || scenario === 'rerender bundle') parent = commit(pluginMetadata, 'export const label = " latest";');
+      if (refusedViewer) parent = commit('shared.txt', 'unrelated parent change');
+      else if (viewerReplay || scenario === 'rerender bundle') parent = commit(pluginMetadata, 'export const label = " latest";');
       if (scenario === 'membership changed') parent = commit('packages/plugins/design/package.json',
         '{"name":"@happier-dev/plugins-design","happier":{"pluginScaffold":{"shipping":"reservation_only"}}}');
     }
     const releases = [];
+    const anotherParent = refusedViewer ? git('commit-tree', commit('shared.txt', 'another unrelated change') + '^{tree}',
+      '-p', parent, '-m', 'another writer') : undefined;
     if (scenario === 'membership changed') {
       const { acquireCommitPreparation, commitGateLockPath } = await import(lockModule);
       writeFileSync(renderLog + '.holders', commitGateLockPath(repo) + '.prepare');
@@ -1187,6 +1256,7 @@ for (const scenario of ['source only', 'shared dependency', 'stale copies', 'reu
     const result = await finalizeFrozenCommit({ repo, candidate, ref }, undefined, (options, run) => {
       releases.splice(0).forEach(release => release());
       if (turns++ === 0 && parent) git('update-ref', ref, parent, base);
+      else if (turns === 2 && anotherParent) git('update-ref', ref, anotherParent, parent);
       return withCommitLock(options, run);
     });
     if (staleCopy) {
@@ -1194,6 +1264,13 @@ for (const scenario of ['source only', 'shared dependency', 'stale copies', 'reu
       assert.ok(result.gate.findings.some(finding => finding.includes(asset)));
       assert.ok(result.gate.findings.some(finding => finding.includes(entry)));
       assert.equal(git('rev-parse', ref), base);
+    } else if (refusedViewer) {
+      assert.equal(result.gate?.check, 'runtime generated outputs', JSON.stringify(result));
+      assert.equal(git('rev-parse', ref), anotherParent);
+      assert.deepEqual(readFileSync(renderLog + '.viewer', 'utf8').trim().split('\n'), ['render', 'render', 'render'],
+        'an unclassified process failure must retry even when its diagnostic repeats');
+      assert.deepEqual(readFileSync(renderLog, 'utf8').trim().split('\n'), ['render'],
+        'retry the failing writer without discarding its unchanged upstream bundle');
     } else if (scenario === 'changed decoder') {
       assert.equal(result.gate?.check, 'bundled plugin declaration assets', JSON.stringify(result));
       assert.match(result.gate.findings.join(' '), /new decoder rejects the asset/u);
@@ -2759,16 +2836,11 @@ for (const fixed of [false, true]) {
   test('a refused import after rendering ' + (fixed ? 'recovers when the producer lands' : 'survives unrelated parent movement without repeating work'), async t => {
     const { repo, git, base, commit, ref, dto, expected } = protectedRenderFixture(t);
     const candidate = commit('apps/example/consumer.mjs', "export { missing } from './producer.mjs';\n");
-    git('read-tree', base);
-    const parent = fixed ? commit('apps/example/producer.mjs', 'export const missing = 1;\n')
-      : commit('unrelated.txt', 'first concurrent writer');
-    let turns = 0;
     const logs = [];
     t.mock.method(console, 'error', line => logs.push(String(line)));
-    const result = await finalizeFrozenCommit({ repo, candidate, ref }, undefined, async (_, run) => {
-      if (turns++ === 0) git('update-ref', ref, parent, base);
-      return await run();
-    });
+    const { result, turns, parent } = await publishAcrossTwoWriters({ repo, git, base, candidate, commit, ref },
+      fixed && ['apps/example/producer.mjs', 'export const missing = 1;\n']);
+    assert.equal(turns, fixed ? 3 : 2);
     if (fixed) {
       assert.ok(result.commit, JSON.stringify(result));
       assert.equal(git('rev-parse', ref + '^'), parent);
@@ -2782,6 +2854,37 @@ for (const fixed of [false, true]) {
     assert.equal(logs.filter(line => line.includes('"check":"local import closure"')).length, fixed ? 2 : 1);
   });
 }
+
+test('a refused import after two writers defers to changed gate tooling', async t => {
+  const { repo, git, base, commit } = fixture(t);
+  const ref = 'refs/heads/v0.3';
+  git('update-ref', ref, base);
+  const candidate = commit('consumer.mjs', "export { missing } from './producer.mjs';\n");
+  const { result, parent } = await publishAcrossTwoWriters({ repo, git, base, candidate, commit, ref },
+    ['scripts/workspaces/commitGate.mjs', 'export const updated = true;']);
+  assert.equal(result.gate?.reason?.code, 'stale_publication_tooling', JSON.stringify(result));
+  assert.equal(git('rev-parse', ref), parent);
+});
+
+test('a stale supplied DTO stays refused across unrelated publication without repeating the writer', async t => {
+  const { repo, git, base, commit, ref, dto } = protectedRenderFixture(t);
+  const candidate = commit(dto, 'export type Example = "stale";');
+  git('read-tree', base);
+  const parent = commit('unrelated.txt', 'concurrent writer');
+  const logs = [];
+  t.mock.method(console, 'error', line => logs.push(String(line)));
+  let turns = 0;
+  const result = await finalizeFrozenCommit({ repo, candidate, ref }, undefined, async (_, run) => {
+    if (turns++ === 0) git('update-ref', ref, parent, base);
+    return await run();
+  });
+  assert.equal(result.gate?.check, 'runtime generated outputs', JSON.stringify(result));
+  assert.deepEqual(result.gate.findings, [dto + ': prepared copy differs from the owning renderer']);
+  assert.equal(git('rev-parse', ref), parent);
+  assert.equal(logs.filter(line => line.includes('"segment":"runtime-generated-reused"')).length, 1,
+    'unchanged renderer inputs should reuse output without treating stale packet bytes as verified');
+  assert.ok(logs.some(line => line.includes('"segment":"prepare-retry"') && line.includes('"refusedCheck":"runtime generated outputs"')));
+});
 
 const protectedRenderTest = (outcome, refuses) => test('after two moved parents a rendering packet ' + outcome, async t => {
   const { repo, git, base, commit, candidate, ref, dto, expected } = protectedRenderFixture(t, refuses);
