@@ -6,7 +6,7 @@ import { Modal } from '@/modal';
 import { t } from '@/text';
 
 import type { LocalServicePublicPreviewActions } from './publicPreviewActions';
-import type { LocalServiceLogOccurrence } from './localServiceOccurrenceActions';
+import { readLocalServiceLogOccurrence, type LocalServiceLogOccurrence } from './localServiceOccurrenceActions';
 import type {
   ServiceRowCopyUrlHandler,
   ServiceRowForgetHandler,
@@ -129,14 +129,11 @@ export function resolveLocalServiceEntryActions(
     isLocalServiceSupervisorControlled(row.target) &&
     (row.status === 'running' || row.status === 'failed') &&
     Boolean(handlers.onRestartManagedService);
+  const logOccurrence = handlers.onShowServiceLogs ? readLocalServiceLogOccurrence(row.target) : null;
   return {
     open,
     showTerminal: row.target.terminalView && handlers.onShowServiceTerminal ? row.target : null,
-    showLogs: row.target.sourceClass?.kind === 'managed_service' && handlers.onShowServiceLogs
-      ? { machineId: row.target.machineId, serviceId: row.target.id,
-          expectedGeneration: row.target.sourceClass.managedServiceId, name: row.target.title, workspace: row.target.workspace,
-          ...(restartManaged ? { restartTarget: row.target } : {}) }
-      : null,
+    showLogs: logOccurrence && restartManaged ? { ...logOccurrence, restartTarget: row.target } : logOccurrence,
     start:
       primary?.kind === 'start' && handlers.onStartLauncherTarget
         ? primary.target

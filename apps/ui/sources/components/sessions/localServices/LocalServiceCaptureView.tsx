@@ -106,6 +106,7 @@ export function LocalServiceCaptureView(
     occurrenceFault?: LocalServiceOccurrenceFault | null;
     /** Offered while capture waits for its first request: opening the app is what makes one (lab dbCapture-empty). */
     openApp?: LocalServiceOpenApp | null;
+    nativeLogs?: React.ReactNode;
     testID: string;
   }>,
 ): React.ReactElement {
@@ -468,6 +469,7 @@ export function LocalServiceCaptureView(
           onOpenApproval={approval.openApproval}
         />
       ) : null}
+      {view === 'logs' && openedLogTrace === null ? props.nativeLogs : null}
       <View style={styles.lines}>
         {enabled === false && bodyKind === 'list' ? (
           <SurfaceFreshnessLine

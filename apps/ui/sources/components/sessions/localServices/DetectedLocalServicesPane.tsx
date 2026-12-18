@@ -438,7 +438,7 @@ type DetectedLocalServicesPaneProps = Readonly<{
      * A capture view's body in place of the Servers list; the page header and the bar stay. It receives this
      * checkout's running app to open, from the same row model the Servers list draws.
      */
-    viewBody?: ((openApp: LocalServiceOpenApp | null) => React.ReactNode) | null;
+    viewBody?: ((openApp: LocalServiceOpenApp | null, serviceRows: readonly ServiceRow[]) => React.ReactNode) | null;
     publicPreviewState?: LocalServicePublicPreviewState | null;
     /** The preview-access snapshot, when the host already holds it (a specimen); rows read the shared store otherwise. */
     previewState?: LocalServicePreviewState;
@@ -877,7 +877,7 @@ function DetectedLocalServicesPaneBody(props: DetectedLocalServicesPaneProps): R
                 <ConstrainedScreenContent>
                     {pageHeader}
                     {scopeBar}
-                    {props.viewBody(openApp)}
+                    {props.viewBody(openApp, rows)}
                 </ConstrainedScreenContent>
             </ScrollView>
         );

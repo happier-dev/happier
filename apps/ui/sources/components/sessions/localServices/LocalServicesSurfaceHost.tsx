@@ -22,7 +22,7 @@ import { t } from '@/text';
 
 import { DetectedLocalServicesPane } from './DetectedLocalServicesPane';
 import { isLocalServiceSupervisorControlled } from './localServiceEntryActions';
-import { selectLocalServiceOccurrenceTarget, type LocalServiceLogOccurrence } from './localServiceOccurrenceActions';
+import { readLocalServiceLogOccurrence, selectLocalServiceOccurrenceTarget, type LocalServiceLogOccurrence } from './localServiceOccurrenceActions';
 import { resolveListenersLostService, resolveLocalServiceOccurrenceFault } from '@/sync/domains/local/services/serviceFailure';
 import type { DescribeServiceDeclaration, ServiceRow } from '@/sync/domains/local/services/serviceRow';
 import type { ServiceRowOpenHandler } from './ServiceRowView';
@@ -32,9 +32,11 @@ import { useLocalServicePresentationFeatures } from './useLocalServicePublicPrev
 import { WorktreePortsLine } from './WorktreePortsLine';
 import { useProjectCommandOutputHostScope } from '@/components/inbox/actionOperations/projectCommandOutputHost';
 import { DATABASE_CAPTURE_RESOURCE_REF_V1 } from '@happier-dev/database-protocol';
+import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { resolveWorkspaceRefByAddress } from '@/sync/domains/workspaces/workspaceRefs';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
+import { SelectionListFilterChips } from '@/components/ui/selectionList/SelectionListFilterChips';
 import { useProjectContext } from '@/components/projects/useProjectContext';
 import { useProjectAccountWorkspaceRef } from '@/sync/domains/workspaces/projectAccountRows';
 import { readPluginUiResourceProjection } from '@/sync/domains/plugins/ui/projection';
@@ -207,7 +209,10 @@ export function LocalServicesSurfaceHost(props: LocalServicesSurfaceHostProps): 
     const restartLostService = React.useMemo(() => listenersLost && restartListenersLost && isLocalServiceSupervisorControlled(listenersLost.target)
         ? { name: listenersLost.target.title, run: async () => restartListenersLost(listenersLost.target) } : undefined,
     [listenersLost, restartListenersLost]);
-    const viewBody = worktree && shownView !== 'servers' ? (openApp: LocalServiceOpenApp | null) => (
+    const viewBody = worktree && shownView !== 'servers' ? (
+        openApp: LocalServiceOpenApp | null,
+        serviceRows: readonly ServiceRow[],
+    ) => (
         <React.Suspense fallback={null}>
             <LazyLocalServiceCaptureView
                 lifetime={captureLifetime}
@@ -217,6 +222,16 @@ export function LocalServicesSurfaceHost(props: LocalServicesSurfaceHostProps): 
                 machineName={machine.sentenceName ?? t('machine.thisMachineInSentence')}
                 onShowServers={showServers}
                 openApp={openApp}
+                nativeLogs={shownView === 'logs' && serverId && checkout ? (
+                    <WorktreeNativeLogs
+                        key={checkout.id}
+                        serverId={serverId}
+                        checkout={checkout}
+                        serviceRows={serviceRows}
+                        machineName={machine.sentenceName ?? t('machine.thisMachineInSentence')}
+                        active={presented && !entryActions.logOccurrence}
+                    />
+                ) : null}
                 occurrenceFault={listenersLost?.fault}
                 restartSelectedService={restartLostService}
                 testID={`${props.testID}-capture`}
@@ -296,6 +311,49 @@ export function LocalServicesSurfaceHost(props: LocalServicesSurfaceHostProps): 
             />
         ) : null}
     </>);
+}
+
+function WorktreeNativeLogs(props: Readonly<{
+    serverId: string;
+    checkout: WorkspaceRefV1;
+    serviceRows: readonly ServiceRow[];
+    machineName: string;
+    active: boolean;
+}>): React.ReactElement | null {
+    const { checkout, serviceRows } = props;
+    const occurrences = React.useMemo(() => serviceRows.flatMap(row => {
+        const occurrence = readLocalServiceLogOccurrence(row.target);
+        return occurrence?.workspace && resolveWorkspaceRefByAddress([checkout], occurrence.workspace).kind === 'resolved'
+            ? [occurrence] : [];
+    }), [checkout, serviceRows]);
+    const [selectedId, setSelectedId] = React.useState<string | null>(null);
+    const selected = occurrences.find(occurrence => occurrence.serviceId === selectedId) ?? occurrences[0];
+    if (!selected) return null;
+    return (
+        <>
+            <SelectionListFilterChips placement="inline" filters={[{
+                id: 'worktree-native-logs-service',
+                testID: 'worktree-native-logs-service',
+                label: t('machineServices.logs.title'),
+                valueLabel: selected.name,
+                selectedId: selected.serviceId,
+                ...(occurrences.length > 1 ? {
+                    options: occurrences.map(occurrence => ({ id: occurrence.serviceId, label: occurrence.name })),
+                    onChange: setSelectedId,
+                } : {}),
+            }]} />
+            <ServiceOccurrenceLogs
+                key={JSON.stringify([selected.serviceId, selected.expectedGeneration])}
+                serverId={props.serverId}
+                machineId={selected.machineId}
+                machineName={props.machineName}
+                serviceId={selected.serviceId}
+                expectedGeneration={selected.expectedGeneration}
+                name={selected.name}
+                active={props.active}
+            />
+        </>
+    );
 }
 
 function LocalServiceLogsCompanion({ serverId, occurrence, capture, occurrenceFault, restartSelectedService, effectReview, onClose, testID }: Readonly<{

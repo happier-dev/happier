@@ -21,6 +21,18 @@ export type LocalServiceLogOccurrence = Readonly<{
   restartTarget?: LocalServiceLaunchTarget;
 }>;
 
+/** Native output is always addressed to the supervisor's exact occurrence. */
+export function readLocalServiceLogOccurrence(target: LocalServiceLaunchTarget): LocalServiceLogOccurrence | null {
+  if (target.sourceClass?.kind !== 'managed_service') return null;
+  return {
+    machineId: target.machineId,
+    serviceId: target.id,
+    expectedGeneration: target.sourceClass.managedServiceId,
+    name: target.title,
+    workspace: target.workspace,
+  };
+}
+
 /**
  * The launcher feed's current target for exactly this occurrence: its service and its native generation. A
  * replaced generation or a sibling Service is a different occurrence and reads as none.

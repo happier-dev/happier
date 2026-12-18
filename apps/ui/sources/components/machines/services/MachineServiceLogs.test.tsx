@@ -15,7 +15,7 @@ import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/proto
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, type HomeDomainAnswer } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance, type HomeDomainAnswer } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppRuntimeHarness';
 import { createMachineReadBatchResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
@@ -38,6 +38,8 @@ const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 const { MachineServiceLogs } = await import('./MachineServiceLogs');
 const { LocalServicesSurfaceHost } = await import('@/components/sessions/localServices/LocalServicesSurfaceHost');
+// Preload the real lazy tab so opening it measures the mounted viewer, including on a cold test worker.
+await import('@/components/sessions/localServices/LocalServiceCaptureView');
 const { ItemRowActions } = await import('@/components/ui/lists/ItemRowActions');
 const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
 const { applyLocalServiceLauncherSnapshot, createLocalServiceLauncherState } = await import('@/sync/domains/local/services/launch');
@@ -350,7 +352,8 @@ describe('Machine service shared log viewer', () => {
         } finally { await screen.unmount(); }
     });
 
-    it.each(['machine', 'workspace'] as const)('%s logs retain admitted redacted lines through follow, pause, resume and a source change, then release hidden demand', async surface => {
+    it.each(['machine', 'workspace', 'worktree tab with native output', 'worktree tab with both sources'] as const)(
+        '%s logs retain admitted redacted lines through follow, pause, resume and a source change, then release hidden demand', async surface => {
         const actionId = 'machines.services.logs.read';
         const actionPath = `/v1/actions/${actionId}`;
         const first: ManagedServiceNativeLogResultV1 = { kind: 'page', page: {
@@ -422,6 +425,22 @@ describe('Machine service shared log viewer', () => {
             capabilities: { start: false, stop: true, restart: false, logs: true, accounting: false } };
         const props = { serverId, machineId: 'machine', machineName: 'Development machine', service };
         const workspace = { serverId, machineId: 'machine', workspaceId: 'checkout', rootPath: '/repo' };
+        const worktreeTab = surface === 'worktree tab with native output' || surface === 'worktree tab with both sources';
+        const includeSdkLog = surface === 'worktree tab with both sources';
+        const source = { kind: 'worktree', serverId: HOME_IDENTITY, machineId: workspace.machineId,
+            projectId: WORKTREE.projectId, workspaceId: workspace.workspaceId } as const;
+        const { pluginId, contributionId } = DATABASE_CAPTURE_RESOURCE_REF_V1;
+        const projection: PluginUiProjectionModel = {
+            ...EMPTY_PLUGIN_UI_PROJECTION,
+            resourcesById: { [`${pluginId}/${contributionId}`]: { id: contributionId, pluginId, resourceKind: 'config', scope: 'surface' } },
+        };
+        const coverage = { lostObservations: 0, reason: null };
+        const invoke: TelemetryCaptureInvoke = async () => ({ ok: true, source, coverage, enabled: true });
+        const sdkLog = { id: 'sdk-log', worktree: workspace.workspaceId, kind: 'log', source: 'otlp',
+            at: Date.now(), bodyPrefix: 'SDK startup record', bodyPrefixTruncated: false };
+        const transport = createTelemetryCaptureFixtureTransport(async call =>
+            call.actionId === DATABASE_CAPTURE_STATUS_ACTION_ID_V1
+                ? invoke(call) : { ok: true, source, items: includeSdkLog ? [sdkLog] : [] }, () => coverage);
         const inventoryState = buildLocalServiceInventoryState({ rows: [] });
         const launcherState = applyLocalServiceLauncherSnapshot(createLocalServiceLauncherState(), {
             v: 1, machineId: 'machine', updatedAt: 1, targets: [{
@@ -434,12 +453,29 @@ describe('Machine service shared log viewer', () => {
         const render = (active: boolean) => surface === 'machine'
             ? <MachineServiceLogs {...props} active={active} />
             : <PluginSurfaceFocusEligibilityProvider active={active}>
-                <LocalServicesSurfaceHost machineId="machine" serverId={serverId} workspaceRoot="/repo"
-                    inventoryState={inventoryState} launcherState={launcherState} testID="workspace-services" />
+                <TelemetryCaptureFixtureProvider invoke={invoke} transport={transport}>
+                    <LocalServicesSurfaceHost machineId="machine" serverId={serverId} workspaceRoot="/repo"
+                        inventoryState={inventoryState} launcherState={launcherState} testID="workspace-services"
+                        {...(worktreeTab ? { workspaceRefId: workspace.workspaceId, pluginUiProjection: projection } : {})} />
+                </TelemetryCaptureFixtureProvider>
               </PluginSurfaceFocusEligibilityProvider>;
         const screen = await renderScreen(render(true));
         try {
-            if (surface === 'workspace') {
+            if (worktreeTab) {
+                await waitForHomeGovernance(() => expect(screen.findByTestId('workspace-services-view:logs')).not.toBeNull());
+                expect([firstReads, watchOpens]).toEqual([0, 0]);
+                act(() => { screen.pressByTestId('workspace-services-view:logs'); });
+                const captureLoaded = includeSdkLog ? 'telemetry.capture.logs.card' : 'telemetry.capture.logs.empty';
+                await waitForHomeGovernance(() => expect(screen.findByTestId(captureLoaded)).not.toBeNull());
+                if (includeSdkLog) expect(screen.getTextContent()).toContain('SDK startup record');
+                await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('first [REDACTED]'));
+                await waitForHomeGovernance(() => expect(watchOpens).toBe(1));
+                expect(firstReads).toBe(1);
+                act(() => { screen.pressByTestId('workspace-services-view:servers'); });
+                await waitForHomeGovernance(() => expect(watchCloses).toBe(1));
+                expect(transport.watchers).toBe(0);
+                return;
+            } else if (surface === 'workspace') {
                 await vi.waitFor(() => expect(screen.getTextContent()).toContain('Worker'));
                 expect([firstReads, watchOpens]).toEqual([0, 0]);
                 const shownLogsAction = () => screen.findAllByType(ItemRowActions).flatMap(menu => (menu.props as ItemRowActionsProps).actions)
