@@ -1,13 +1,16 @@
 import * as React from 'react';
-import { Platform } from 'react-native';
+import { Linking, Platform, TextInput } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { HAPPIER_CLOUD_ORIGIN } from '@happier-dev/cli-common/happierCloud';
 import type { AccountPlanResponseV1 } from '@happier-dev/protocol';
+import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
 import { AccountSupporterPutRequestV1Schema, SupporterCodeV1Schema, type SupporterRecordFactsV1 } from '@happier-dev/protocol/plans/supporterV1';
 
 import { renderScreen } from '@/dev/testkit';
+import { pressTestInstanceAsync } from '@/dev/testkit/render/renderScreen';
+import { Item } from '@/components/ui/lists/Item';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntime';
@@ -17,6 +20,7 @@ import { resetLeavingSessionsResourceForTests } from '@/sync/domains/session/ret
 import { getActiveServerSnapshot, HAPPIER_CLOUD_SERVER_URL } from '@/sync/domains/server/serverProfiles';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { t } from '@/text';
+import { Modal } from '@/modal';
 
 import { PlanSupporterScreen } from './PlanSupporterScreen';
 
@@ -242,6 +246,174 @@ describe('PlanSupporterScreen › Restore purchases', () => {
                 await screen.unmount();
             }
         } finally {
+            binding.dispose();
+            await homes.reset();
+        }
+    });
+});
+
+describe('Dev Purchases', () => {
+    const platformOS = Platform.OS;
+    const productId = 'plus.monthly';
+    const offer = {
+        id: 'plus',
+        name: 'Plus',
+        limits: freeWithStoreOffer().limits,
+        prices: [{ interval: 'month', currency: 'usd', amountMinor: 699, storeProductId: productId }],
+    } as const;
+
+    beforeEach(() => {
+        Platform.OS = 'ios';
+        vi.mocked(Modal.alert).mockClear();
+        resetAccountPlanResourceForTests();
+    });
+
+    afterEach(() => {
+        Platform.OS = platformOS;
+    });
+
+    it('labels retained signed billing facts as stale on refresh failure, then recovers or clears them', async () => {
+        const { default: PurchasesDevScreen } = await import('@/app/(app)/dev/purchases');
+        const homes = createHomeGovernanceHarness();
+        installHomeGovernanceBoundaries(homes);
+        const accountId = 'dev-purchases-refresh';
+        const serverId = await homes.addHome({
+            name: 'Cloud', serverUrl: HAPPIER_CLOUD_ORIGIN, accountId,
+            accountEncryptionMode: 'plain', currentAccount: true, active: true,
+        });
+        const binding = await activateStorageAccountScope({ accountId, serverId });
+        const features = createRootLayoutFeaturesResponse({ features: { plans: { enabled: true, paid: { enabled: true } } } });
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+        homes.answer(serverId, '/v1/features', { body: features });
+        const free = freeWithStoreOffer();
+        const plus: AccountPlanResponseV1 = {
+            ...free,
+            plan: { id: 'plus', name: 'Plus', via: 'account', source: 'polar', endsAt: null, renews: true, graceEndsAt: null, overdue: false },
+            supporter: { active: true, since: 1000, number: 125, recurringSince: null },
+            offers: { ...free.offers!, plans: [{ ...offer, prices: [...offer.prices] }] },
+        };
+        let response: { status?: number; body: unknown } = { body: plus };
+        homes.answer(serverId, 'GET /v1/account/plan', { select: () => response });
+        try {
+            const screen = await renderScreen(<PurchasesDevScreen />);
+            const refresh = () => pressTestInstanceAsync(
+                screen.findAllByType(Item).find(node => node.props.title === 'Refresh Purchases'), 'Refresh Purchases',
+            );
+            const stalePrefix = t('planSurface.refreshFailedLine', { time: '' }).trim();
+            try {
+                await vi.waitFor(() => expect(screen.getTextContent()).toContain('Plus'));
+                expect(screen.getTextContent()).toContain('Purchase Product');
+                response = { status: 503, body: {} };
+                await refresh();
+                expect(screen.getTextContent()).toContain(stalePrefix);
+                expect(screen.getTextContent()).toContain('Plus');
+                expect(screen.getTextContent()).toContain('Active');
+                expect(screen.getTextContent()).toContain('Purchase Product');
+
+                response = { body: free };
+                await screen.pressByTestIdAsync('account-plan-refresh-retry');
+                expect(screen.getTextContent()).toContain('Free');
+                expect(screen.getTextContent()).not.toContain(stalePrefix);
+
+                response = { status: 404, body: {} };
+                await refresh();
+                expect(screen.getTextContent()).toContain(t('planSurface.readFailedTitle'));
+                expect(screen.getTextContent()).not.toContain('Free');
+                expect(screen.getTextContent()).not.toContain('Purchase Product');
+                expect(screen.getTextContent()).not.toContain(stalePrefix);
+                const reads = homes.requestsFor('/v1/account/plan');
+                expect(reads).toHaveLength(4);
+                expect(reads.every(request => request.token !== null)).toBe(true);
+            } finally {
+                await screen.unmount();
+            }
+        } finally {
+            binding.dispose();
+            await homes.reset();
+        }
+    });
+
+    it('presents the typed capacity refusal when a selected Store offer fills before checkout', async () => {
+        const { default: PurchasesDevScreen } = await import('@/app/(app)/dev/purchases');
+        const homes = createHomeGovernanceHarness();
+        installHomeGovernanceBoundaries(homes);
+        const accountId = 'dev-purchases-checkout';
+        const serverId = await homes.addHome({
+            name: 'Cloud', serverUrl: HAPPIER_CLOUD_ORIGIN, accountId,
+            accountEncryptionMode: 'plain', currentAccount: true, active: true,
+        });
+        const binding = await activateStorageAccountScope({ accountId, serverId });
+        const features = createRootLayoutFeaturesResponse({ features: { plans: { enabled: true, paid: { enabled: true } } } });
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+        homes.answer(serverId, '/v1/features', { body: features });
+        homes.answer(serverId, '/v1/features/authenticated', { body: features });
+        const free = freeWithStoreOffer();
+        let full = false;
+        homes.answer(serverId, 'GET /v1/account/plan', { select: () => ({
+            body: { ...free, offers: { ...free.offers, plans: [{ ...offer, full }] } },
+        }) });
+        try {
+            const screen = await renderScreen(<PurchasesDevScreen />);
+            try {
+                await vi.waitFor(() => expect(screen.getTextContent()).toContain('Purchase Product'));
+                await act(async () => screen.root.findByType(TextInput).props.onChangeText(productId));
+                full = true;
+                await pressTestInstanceAsync(screen.findAllByType(Item).find(node => node.props.title === 'Purchase'), 'Purchase');
+                expect(Modal.alert).toHaveBeenCalledWith('Purchase Failed', t('planSurface.planFullRefusal'));
+                expect(homes.requestsFor('/v1/account/plan')).toHaveLength(2);
+                expect(homes.requestsFor('/v1/billing/checkout')).toHaveLength(0);
+            } finally {
+                await screen.unmount();
+            }
+        } finally {
+            binding.dispose();
+            await homes.reset();
+        }
+    });
+
+    it('keeps the product ID while the person finishes an Apple referral checkout', async () => {
+        const { default: PurchasesDevScreen } = await import('@/app/(app)/dev/purchases');
+        const homes = createHomeGovernanceHarness();
+        installHomeGovernanceBoundaries(homes);
+        const accountId = 'dev-purchases-apple-referral';
+        const serverId = await homes.addHome({
+            name: 'Cloud', serverUrl: HAPPIER_CLOUD_ORIGIN, accountId,
+            accountEncryptionMode: 'plain', currentAccount: true, active: true,
+        });
+        const binding = await activateStorageAccountScope({ accountId, serverId });
+        const features = createRootLayoutFeaturesResponse({ features: { plans: { enabled: true, paid: { enabled: true } } } });
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+        homes.answer(serverId, '/v1/features', { body: features });
+        homes.answer(serverId, '/v1/features/authenticated', { body: features });
+        await homes.setActionPolicy(serverId, BILLING_CHECKOUT_OPEN_ACTION_ID_V1, 'ui', 'allowed');
+        const free = freeWithStoreOffer();
+        homes.answer(serverId, 'GET /v1/account/plan', {
+            body: { ...free, offers: { ...free.offers, plans: [offer] } },
+        });
+        homes.answer(serverId, 'POST /v1/billing/referral-offer', {
+            body: { kind: 'apple_offer_code', appId: '123456789', code: 'FIXTURECODE' },
+        });
+        const openURL = vi.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
+        try {
+            const screen = await renderScreen(<PurchasesDevScreen />);
+            try {
+                await vi.waitFor(() => expect(screen.getTextContent()).toContain('Purchase Product'));
+                const productEntry = () => screen.root.findByType(TextInput);
+                await act(async () => productEntry().props.onChangeText(productId));
+                await pressTestInstanceAsync(screen.findAllByType(Item).find(node => node.props.title === 'Purchase'), 'Purchase');
+                expect(homes.requestsFor('/v1/billing/referral-offer')).toEqual([
+                    expect.objectContaining({ input: { planId: 'plus', store: 'app_store' }, token: expect.any(String) }),
+                ]);
+                expect(openURL).toHaveBeenCalledExactlyOnceWith('https://apps.apple.com/redeem?ctx=offercodes&id=123456789&code=FIXTURECODE');
+                expect(productEntry().props.value).toBe(productId);
+                expect(Modal.alert).toHaveBeenCalledWith('Checkout Opened', expect.any(String));
+                expect(homes.requestsFor('/v1/account/plan')).toHaveLength(2);
+                expect(homes.requestsFor('/v1/billing/checkout')).toHaveLength(0);
+            } finally {
+                await screen.unmount();
+            }
+        } finally {
+            openURL.mockRestore();
             binding.dispose();
             await homes.reset();
         }

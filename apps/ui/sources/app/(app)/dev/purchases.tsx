@@ -1,15 +1,19 @@
 import * as React from 'react';
-import { readPlanStoreProductId } from '@happier-dev/protocol/plans/accountPlanV1';
+import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
+import { BillingCheckoutOpenResultV1Schema, readPlanStoreProductId } from '@happier-dev/protocol/plans/accountPlanV1';
 import { View, TextInput } from 'react-native';
 import { Stack } from 'expo-router';
+import { formatPlanCheckoutActionError } from '@/components/plans/planSurfaceCopy';
+import { AccountPlanRefreshNotice } from '@/components/settings/plans/AccountPlanRefreshNotice';
 import { usePlanSurfaceAvailability } from '@/components/settings/plans/usePlanSurfaceVisibility';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { refreshAccountPlan, useAccountPlan } from '@/sync/domains/plans/accountPlanResource';
-import { openPlanCheckout, supportsStoreCheckout } from '@/sync/domains/purchases/purchaseFlow';
+import { supportsStoreCheckout } from '@/sync/domains/purchases/purchaseFlow';
 import { readNativePurchaseStore } from '@/sync/engine/purchases/syncPurchases';
-import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
+import { captureActiveServerAccountScopeLifetime, getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
+import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { Typography } from '@/constants/Typography';
 import { Modal } from '@/modal';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
@@ -37,7 +41,7 @@ export default function PurchasesDevScreen() {
 }
 
 function PurchasesDevContent() {
-    const { data, status } = useAccountPlan(entry => entry);
+    const { data, status, readAtMs } = useAccountPlan(entry => entry);
     const readFailed = status === 'error' || status === 'unavailable';
 
     // State for purchase form
@@ -46,33 +50,45 @@ function PurchasesDevContent() {
     const [showOfferings, setShowOfferings] = React.useState(false);
     const offerings = data?.offers;
     const store = readNativePurchaseStore();
+    const actions = React.useMemo(createDefaultActionExecutor, []);
 
     const handlePurchase = async () => {
-        if (!productId.trim()) {
+        const selectedProductId = productId.trim();
+        if (!selectedProductId) {
             Modal.alert('Error', 'Please enter a product ID');
+            return;
+        }
+
+        const scope = captureActiveServerAccountScopeLifetime();
+        const plan = store
+            ? offerings?.plans.find(candidate => candidate.prices.some(price => readPlanStoreProductId(price, store) === selectedProductId))
+            : undefined;
+        const price = store && plan?.prices.find(candidate => readPlanStoreProductId(candidate, store) === selectedProductId);
+        if (!scope?.isCurrent() || !plan || !price || !supportsStoreCheckout()) {
+            Modal.alert('Purchase Failed', 'This Home does not offer this store product');
             return;
         }
 
         setIsPurchasing(true);
         try {
-            const scope = getActiveServerAccountScope();
-            const plan = store
-                ? offerings?.plans.find(candidate => candidate.prices.some(price => readPlanStoreProductId(price, store) === productId.trim()))
-                : undefined;
-            const price = store && plan?.prices.find(candidate => readPlanStoreProductId(candidate, store) === productId.trim());
-            if (!scope || !plan || !price || !supportsStoreCheckout()) {
-                Modal.alert('Purchase Failed', 'This Home does not offer this store product');
+            const result = await actions.executeConfirmed(
+                BILLING_CHECKOUT_OPEN_ACTION_ID_V1,
+                { offerId: plan.id, interval: price.interval },
+                { surface: 'ui', serverId: scope.scope.serverId, expectedAccountId: scope.scope.accountId },
+            );
+            if (!scope.isCurrent()) return;
+            if (!result.ok) {
+                Modal.alert('Purchase Failed', formatPlanCheckoutActionError(result.errorCode));
                 return;
             }
-            const result = await openPlanCheckout({ plan, interval: price.interval, accountId: scope.accountId });
-            if (typeof result === 'object' && 'storePurchaseCompleted' in result) {
+            if (BillingCheckoutOpenResultV1Schema.parse(result.result).storePurchaseCompleted) {
                 Modal.alert('Success', 'Purchase completed successfully');
                 setProductId('');
             } else {
-                Modal.alert('Purchase Failed', 'The store purchase did not complete');
+                Modal.alert('Checkout Opened', 'Finish the purchase on the page that opened.');
             }
-        } catch (e) {
-            console.error('Error purchasing product', e);
+        } catch {
+            if (scope.isCurrent()) Modal.alert('Purchase Failed', formatPlanCheckoutActionError(undefined));
         } finally {
             setIsPurchasing(false);
         }
@@ -88,6 +104,7 @@ function PurchasesDevContent() {
 
     return (
         <>
+            <AccountPlanRefreshNotice status={status} readAtMs={readAtMs} />
             {/* Server Account Plan Truth */}
             <ItemGroup
                 title="Account Plan"

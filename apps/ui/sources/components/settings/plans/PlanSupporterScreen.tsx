@@ -1,5 +1,3 @@
-import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
-const PLAN_REFRESH_TIME_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({ hour: '2-digit', minute: '2-digit' });
 import * as React from 'react';
 import { ActivityIndicator, Platform, View, type LayoutChangeEvent } from 'react-native';
 import { useIsFocused, useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -19,6 +17,7 @@ import { openSupporterGitHubLink } from '@/components/plans/offer/openSupporterG
 import { PlanIntervalSwitch } from '@/components/plans/offer/PlanIntervalSwitch';
 import { PlanLadder, planLadderFootnote } from '@/components/plans/offer/PlanLadder';
 import { showPlanUpgradeSheet } from '@/components/plans/offer/PlanUpgradeSheet';
+import { AccountPlanRefreshNotice } from './AccountPlanRefreshNotice';
 import { CompanyPassGroup, PlanAddOns } from './PlanAddOns';
 import { GoldChip } from './GoldChip';
 import { PlanQuotaSection } from './PlanQuotaSection';
@@ -578,14 +577,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
         <ItemList pageColumn={paidPlans ? 'wide' : 'reading'} style={styles.list} testID="plan-supporter-screen">
             <View onLayout={onLayout}>{hero}</View>
 
-            {entry.status === 'error' && entry.readAtMs ? (
-                <ItemGroup surface="none" header="none"><BareSectionContent><View style={styles.staleRow}>
-                    <Text style={styles.staleText}>
-                        {t('planSurface.refreshFailedLine', { time: formatWithCachedDateTimeFormatter(entry.readAtMs, undefined, PLAN_REFRESH_TIME_OPTIONS) })}
-                    </Text>
-                    <RoundButton size="small" display="inverted" title={t('planSurface.retry')} action={refreshAccountPlan} />
-                </View></BareSectionContent></ItemGroup>
-            ) : null}
+            <AccountPlanRefreshNotice status={entry.status} readAtMs={entry.readAtMs} />
 
             {paidPlans ? <PlanQuotaSection data={data} /> : null}
 
@@ -1047,15 +1039,6 @@ const styles = StyleSheet.create((theme) => ({
         color: theme.colors.text.secondary,
         maxWidth: 230,
         textAlign: 'center',
-    },
-    staleRow: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: 8,
-    },
-    staleText: {
-        ...Typography.variant('body'),
-        color: theme.colors.text.secondary,
     },
     stateBody: {
         padding: 24,
