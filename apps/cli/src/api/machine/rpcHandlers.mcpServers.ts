@@ -28,7 +28,7 @@ import { selectRequesterMcpEnvironment } from '@/mcp/runtime/requesterMcpEnviron
 import { McpServerProbeError, probeMcpStdioServerTools, type McpServerProbeResult, type McpServerProbeTool } from '@/mcp/servers/probeMcpStdioServerTools';
 import { readMcpToolVisibilityV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolVisibilityV1';
 import { MCP_APP_CLIENT_CAPABILITIES } from '@/mcp/mcpAppClientCapabilities';
-import { connectRemoteMcpClient, createRemoteMcpOutputRedaction, type RemoteBridgeConfig } from '@/mcp/bridges/connectRemoteMcpClient';
+import type { RemoteBridgeConfig } from '@/mcp/bridges/connectRemoteMcpClient';
 import { RemoteMcpAuthenticationRequiredError } from '@/mcp/bridges/remoteMcpAuthenticationFailure';
 import { createCliMcpServerStoreForOperation } from '@/settings/mcp/mcpServerStore';
 import { redactMcpServerProbeError } from '@/mcp/servers/redactMcpServerProbeError';
@@ -75,7 +75,10 @@ async function probeMcpRemoteServerTools(params: Readonly<{
   params.signal?.throwIfAborted();
   await params.assertCurrent?.();
   params.signal?.throwIfAborted();
-  const { getDisplayName } = await import('@modelcontextprotocol/sdk/shared/metadataUtils.js');
+  const [{ getDisplayName }, { connectRemoteMcpClient, createRemoteMcpOutputRedaction }] = await Promise.all([
+    import('@modelcontextprotocol/sdk/shared/metadataUtils.js'),
+    import('@/mcp/bridges/connectRemoteMcpClient'),
+  ]);
   const outputRedaction = createRemoteMcpOutputRedaction(params.config);
   let client: Awaited<ReturnType<typeof connectRemoteMcpClient>> | undefined;
   let phase: 'connect' | 'list_tools' = 'connect';
