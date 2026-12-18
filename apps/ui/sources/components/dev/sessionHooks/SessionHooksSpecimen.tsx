@@ -34,8 +34,9 @@ const SCENES: Readonly<Record<string, Scene>> = {
     readonly: { hooks: CODEX_HOOKS.map(hook => ({ ...hook, source: 'Muse', policyReadOnly: true })) },
     loading: {},
     empty: { hooks: [] },
-    unsupported: { failure: { kind: 'host', code: 'unsupported' } },
-    failed: { failure: { kind: 'host', code: 'operation_failed' } },
+    unsupported: { failure: { kind: 'host', diagnostic: { code: 'unsupported', retryable: false } } },
+    failed: { failure: { kind: 'host', diagnostic: { code: 'operation_failed', retryable: true } } },
+    'failed-without-retry': { hooks: FILE_HOOKS, failure: { kind: 'host', diagnostic: { code: 'operation_failed', retryable: false } } },
     stopped: { running: false },
     offline: { hooks: FILE_HOOKS, offlineMachine: 'MacBook Pro' },
 };

@@ -258,7 +258,9 @@ it('says a change waits for a restart only where the host says so', async () => 
 it.each([
     { name: 'an Agent without hook support', answer: { ok: false, diagnostic: { code: 'unsupported', retryable: false } } satisfies ManagedSessionHookResultV1,
         testID: 'session-setup-hooks-failure', title: 'sessionHooks.unsupported', retries: false },
-    { name: 'a vendor read that failed', answer: { ok: false, diagnostic: { code: 'operation_failed', retryable: false } } satisfies ManagedSessionHookResultV1,
+    { name: 'a vendor read that cannot be retried', answer: { ok: false, diagnostic: { code: 'operation_failed', retryable: false } } satisfies ManagedSessionHookResultV1,
+        testID: 'session-setup-hooks-failure', title: 'sessionHooks.readFailed', retries: false },
+    { name: 'a vendor read that can be retried', answer: { ok: false, diagnostic: { code: 'operation_failed', retryable: true } } satisfies ManagedSessionHookResultV1,
         testID: 'session-setup-hooks-failure', title: 'sessionHooks.readFailed', retries: true },
     { name: 'a Session RPC that could not be delivered', answer: 'unreachable', testID: 'session-setup-hooks-failure', title: null, retries: true },
     { name: 'no hooks', answer: { ok: true, operation: 'list', sessionId: SESSION, hooks: [] } satisfies ManagedSessionHookResultV1,

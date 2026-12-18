@@ -31,14 +31,14 @@ function scopeLabel(scope: ManagedSessionHookInventoryRowV1['scope']): string | 
     }
 }
 
-function describeReadFailure(failure: SessionHooksReadFailure): Readonly<{ title: string; kind: 'error' | 'unavailable'; canRetry: boolean }> {
-    if (failure.kind === 'action') return { kind: 'error', canRetry: true,
+function describeReadFailure(failure: SessionHooksReadFailure): Readonly<{ title: string; kind: 'error' | 'unavailable' }> {
+    if (failure.kind === 'action') return { kind: 'error',
         title: resolveActionExecutionFailureMessage(failure.result, t('sessionHooks.readFailed')) ?? t('sessionHooks.readFailed') };
-    switch (failure.code) {
-        case 'unsupported': return { kind: 'unavailable', title: t('sessionHooks.unsupported'), canRetry: false };
-        case 'permission_denied': return { kind: 'unavailable', title: t('errors.permissionDenied'), canRetry: false };
-        case 'session_unavailable': return { kind: 'unavailable', title: t('sessionHooks.notRunning'), canRetry: true };
-        default: return { kind: 'error', title: t('sessionHooks.readFailed'), canRetry: true };
+    switch (failure.diagnostic.code) {
+        case 'unsupported': return { kind: 'unavailable', title: t('sessionHooks.unsupported') };
+        case 'permission_denied': return { kind: 'unavailable', title: t('errors.permissionDenied') };
+        case 'session_unavailable': return { kind: 'unavailable', title: t('sessionHooks.notRunning') };
+        default: return { kind: 'error', title: t('sessionHooks.readFailed') };
     }
 }
 
@@ -54,14 +54,15 @@ export type SessionHooksContentProps = Omit<SessionHooksState, 'pendingHookId'> 
 
 /** The host's list as rows: name, when it runs, where it comes from, and one switch where the host lets it change. */
 export function SessionHooksContent(props: SessionHooksContentProps) {
-    const { hooks } = props;
-    const failure = props.failure ? describeReadFailure(props.failure) : null;
+    const { hooks, failure: readFailure } = props;
+    const failure = readFailure ? describeReadFailure(readFailure) : null;
+    const canRetry = readFailure?.kind === 'action' || readFailure?.diagnostic.retryable === true;
     const retry = { action: { label: t('common.retry'), onPress: props.onRetry } };
     // One line says why the list can't be read or changed now; the last-known rows stay under it.
     const state = !props.running ? <SurfaceStateCard testID={`${TEST_ID}-not-running`} size="line" kind="unavailable" title={t('sessionHooks.notRunning')} />
         : props.offlineMachine ? <SurfaceStateCard testID={`${TEST_ID}-offline`} size="line" kind="unavailable"
             title={t('capabilities.session.sheet.offline', { machine: props.offlineMachine })} {...retry} />
-            : failure ? <SurfaceStateCard testID={`${TEST_ID}-failure`} size="line" kind={failure.kind} title={failure.title} {...(failure.canRetry ? retry : {})} />
+            : failure ? <SurfaceStateCard testID={`${TEST_ID}-failure`} size="line" kind={failure.kind} title={failure.title} {...(canRetry ? retry : {})} />
                 : null;
     if (!hooks) return state ?? <SkeletonRows testID={`${TEST_ID}-loading`} rows={2} accessibilityLabel={t('sessionHooks.title')} />;
     if (hooks.length === 0) return state ?? <SurfaceStateCard testID={`${TEST_ID}-empty`} size="line" kind="empty" title={t('sessionHooks.empty')} />;

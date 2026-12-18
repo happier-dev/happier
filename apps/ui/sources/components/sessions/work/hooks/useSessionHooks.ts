@@ -17,10 +17,10 @@ import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 import { t } from '@/text';
 
 type FailedAction = Extract<ActionExecuteResult, { ok: false }>;
-/** Why the list could not be read: the Session host's own typed refusal, or the Action that never reached it. */
+/** A typed refusal from the Session host, or an Action that did not return a usable list. */
 export type SessionHooksReadFailure =
-    | Readonly<{ kind: 'host'; code: ManagedSessionHookFailureV1['diagnostic']['code'] }>
-    | Readonly<{ kind: 'action'; result: FailedAction }>;
+    | Readonly<{ kind: 'host'; diagnostic: ManagedSessionHookFailureV1['diagnostic'] }>
+    | Readonly<{ kind: 'action'; result: FailedAction | null }>;
 
 export type SessionHooksState = Readonly<{
     /** The last list the host gave; kept while it is read again. */
@@ -30,7 +30,7 @@ export type SessionHooksState = Readonly<{
 }>;
 
 const INITIAL: SessionHooksState = { hooks: null, failure: null, pendingHookId: null };
-const OPERATION_FAILED: SessionHooksReadFailure = { kind: 'host', code: 'operation_failed' };
+const READ_FAILED: SessionHooksReadFailure = { kind: 'action', result: null };
 
 function describeRefusedChange(code: ManagedSessionHookFailureV1['diagnostic']['code']): string {
     switch (code) {
@@ -78,7 +78,7 @@ export function useSessionHooks(sessionId: string, serverId: string): SessionHoo
         const current = ++latestRead.current;
         // Trying again with nothing to show is a first load again; rows stay under the line that explains them.
         setState(previous => previous.hooks || !previous.failure ? previous : { ...previous, failure: null });
-        let failure: SessionHooksReadFailure | null = OPERATION_FAILED;
+        let failure: SessionHooksReadFailure | null = READ_FAILED;
         let hooks: SessionHooksState['hooks'] = null;
         try {
             const result = await executeForPresentation(MANAGED_SESSION_HOOKS_ACTION_ID_V1, { sessionId, operation: 'list' });
@@ -86,7 +86,7 @@ export function useSessionHooks(sessionId: string, serverId: string): SessionHoo
             if (!result.ok) failure = { kind: 'action', result };
             else {
                 const answer = ManagedSessionHookResultV1Schema.safeParse(result.result).data;
-                if (answer && !answer.ok) failure = { kind: 'host', code: answer.diagnostic.code };
+                if (answer && !answer.ok) failure = { kind: 'host', diagnostic: answer.diagnostic };
                 else if (answer?.operation === 'list') {
                     failure = null;
                     hooks = answer.hooks;
