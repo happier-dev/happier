@@ -96,6 +96,8 @@ export type PluginAccountInstalledPluginInstallation = Readonly<{
     declaration: PluginPortableReleaseManifestV1 | null;
     /** Full discovery facts; first-paint presentation manifests do not prove absent contributors. */
     contributorDeclaration: PluginPortableReleaseManifestV1 | null;
+    /** Exact placement facts from the complete manifest or its bundled discovery index. */
+    actionPlacements?: PluginHostBundledUiDeclaration['actionPlacements'];
     /** Unavailable source-bound content is settled, but does not prove absent capabilities. */
     declarationState: 'known' | 'preparing' | 'unavailable';
     /** Manifest knowledge alone does not prove projected renderer descriptors. */
@@ -1215,6 +1217,7 @@ function readInstalledPluginRows(state: AvailabilityProjectionState, scope: Serv
         const contributorDeclaration = release?.normalizedManifest ?? materialization.declaredManifest
             ?? bundle?.normalizedManifest ?? null;
         const declaration = contributorDeclaration ?? bundle?.presentationManifest ?? null;
+        const actionPlacements = contributorDeclaration?.contributes.actions ?? bundle?.actionPlacements;
         let uiModel = incumbent && sameMaterializationRowUnclocked(incumbent.materialization, materialization) && incumbent.declaration === declaration
             && incumbent.release === release ? incumbent.uiModel : undefined;
         if (!uiModel) {
@@ -1266,6 +1269,7 @@ function readInstalledPluginRows(state: AvailabilityProjectionState, scope: Serv
             && incumbent.materialization === materialization
             && incumbent.declaration === declaration
             && incumbent.contributorDeclaration === contributorDeclaration
+            && incumbent.actionPlacements === actionPlacements
             && incumbent.declarationState === declarationState
             && incumbent.uiDeclarationState === uiDeclarationState
             && incumbent.release === release
@@ -1277,6 +1281,7 @@ function readInstalledPluginRows(state: AvailabilityProjectionState, scope: Serv
                 materialization,
                 declaration,
                 contributorDeclaration,
+                actionPlacements,
                 declarationState,
                 uiDeclarationState,
                 release,

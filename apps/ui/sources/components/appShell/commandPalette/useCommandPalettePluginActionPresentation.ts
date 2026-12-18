@@ -50,9 +50,9 @@ export function CommandPalettePluginActionProjectionDemand() {
     const demands = React.useMemo(() => {
         const byTarget = new Map<string, { target: MachineAdministrationTargetV1; sections: Set<string> }>();
         if (installed?.kind === 'available') for (const plugin of installed.plugins) for (const installation of plugin.installations) {
-            const declaration = installation.declaration;
-            // An unknown source-bound declaration cannot prove that it has no Actions.
-            if (declaration && !declaration.contributes?.actions?.some(hasGlobalPalettePlacement)) continue;
+            const { actionPlacements } = installation;
+            // A missing placement index cannot prove that a source-bound plugin has no palette Actions.
+            if (actionPlacements && !actionPlacements.some(hasGlobalPalettePlacement)) continue;
             const { serverIdentityId, machineId } = installation.materialization;
             const key = JSON.stringify([serverIdentityId, machineId]);
             let demand = byTarget.get(key);

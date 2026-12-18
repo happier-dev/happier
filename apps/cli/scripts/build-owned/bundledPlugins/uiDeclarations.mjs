@@ -122,6 +122,9 @@ export async function projectBundledPluginUiFirstPaintDeclaration(declaration) {
       ...(confirmVerb ? { confirmVerb } : {}),
       ...(irreversible ? { irreversible } : {}),
     }));
+  // Search needs placement facts even when Action labels and executable declarations stay lazy.
+  const actionPlacements = contributes.actions.flatMap(({ scopes, surfaces, placementBindings }) =>
+    placementBindings?.length ? [{ scopes, surfaces, placementBindings }] : []);
   const healthCheckKindTitles = (contributes.healthCheckKinds ?? []).map(({ id, title }) =>
     ({ id, title: resolvePluginLocalizedStringV2Text(title) }));
   const presentationManifest = { ...normalizedManifest, contributes: {
@@ -161,7 +164,7 @@ export async function projectBundledPluginUiFirstPaintDeclaration(declaration) {
     entries[id] = { ...entry, ...(entry.bundles ? { bundles: Object.fromEntries(Object.entries(entry.bundles)
       .map(([locale, bundle]) => [locale, Object.fromEntries(Object.entries(bundle).filter(([key]) => keys.has(key)))])) } : {}) };
   }
-  return { ...identity, entriesById: entries, presentationManifest,
+  return { ...identity, entriesById: entries, presentationManifest, actionPlacements,
     ...(deferDesignDetails ? {} : { artifactGraphs }),
     ...(actionPresentations.length > 0 ? { actionPresentations } : {}),
     ...(healthCheckKindTitles.length > 0 ? { healthCheckKindTitles } : {}),

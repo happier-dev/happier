@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
     PluginContributesV2Schema} from '@happier-dev/protocol/plugins/contributions/v2';
 import {
@@ -29,6 +29,7 @@ import {
 
 import { createDeferred, createRenderCommitCounter, flushHookEffects, renderScreen, standardCleanup,
     useRenderCommitCounter } from '@/dev/testkit';
+import { installBundledPluginUiDeclarationsForTests } from '@/dev/testkit/mocks/bundledPluginUiAssets';
 import * as projectionCurrentness from '@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness';
 import { forgetPluginUiProjectionAdmissionSnapshots, pluginUiProjectionAdmissionTargetKey,
     readPluginUiProjectionAdmissionSnapshot, savePluginUiProjectionAdmissionSnapshot } from '@/sync/domains/plugins/ui/projectionWarmCache';
@@ -506,6 +507,33 @@ vi.mock('@/sync/domains/local/services/preview/platform', () => ({
     resolveLocalServicePreviewPlatform: () => localServicePreviewPlatformState.platform,
 }));
 
+
+let restorePackagedSearchDeclarations: (() => void) | undefined;
+
+beforeAll(async () => {
+    const { projectBundledPluginUiDeclaration, projectBundledPluginUiFirstPaintDeclaration } = await import(
+        '../../../../../cli/scripts/build-owned/bundledPlugins/uiDeclarations.mjs'
+    );
+    const declarations = await Promise.all(['acme.palette-cost', 'acme.session-cost'].map(async pluginId => {
+        const full = await projectBundledPluginUiDeclaration({
+            packageName: '@happier-dev/plugins-' + pluginId, packageVersion: '1.0.0', artifactGraphs: [],
+            manifest: { schemaVersion: 2, id: pluginId, version: '1.0.0', displayName: pluginId,
+                runtime: { apiVersion: 1 }, contributes: { actions: [searchDemandAction(pluginId)] } },
+        });
+        return projectBundledPluginUiFirstPaintDeclaration(full);
+    }));
+    restorePackagedSearchDeclarations = installBundledPluginUiDeclarationsForTests(declarations);
+});
+afterAll(() => restorePackagedSearchDeclarations?.());
+
+function searchDemandAction(pluginId: string) {
+    return pluginId === 'acme.palette-cost'
+        ? { id: 'open', title: 'Find this catalogue', scopes: ['global'], surfaces: ['ui'],
+            placementBindings: ['commandPalette'], execution: { target: 'client', platforms: ['web'],
+                client: { artifactId: 'catalogue', exportName: 'activate' } }, dangerLevel: 'safe' }
+        : { id: 'session-task', title: 'Other Session Action', scopes: ['session'], surfaces: ['ui'],
+            placementBindings: [], execution: { target: 'daemon' }, dangerLevel: 'safe' };
+}
 
 const initialPersistentStorageState = persistentStorage.getState();
 
@@ -2361,7 +2389,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
         expect(artifactByteRead).toHaveBeenCalledTimes(2);
     });
 
-    it('does not describe unrelated Session Actions or Resources when global Search opens', async () => {
+    it('finds a cold bundled Action without describing unrelated Actions or Resources in global Search', async () => {
         const { AppShellPluginUiProjectionProvider } = await import('./AppShellPluginUiProjection');
         const { CommandPalettePluginActionProjectionDemand } =
             await import('@/components/appShell/commandPalette/useCommandPalettePluginActionPresentation');
@@ -2369,24 +2397,24 @@ describe('AppShellPluginUiProjectionProvider', () => {
         const paletteId = 'acme.palette-cost';
         const sessionId = 'acme.session-cost';
         storageState.machines = [createLiveMachine(machineId)];
-        const action = { id: 'open', title: 'Find this catalogue', scopes: ['global'], surfaces: ['ui'],
-            placementBindings: ['commandPalette'], execution: { target: 'daemon' }, dangerLevel: 'safe' };
-        const sessionAction = { ...action, id: 'session-task', title: 'Other Session Action', scopes: ['session'],
-            placementBindings: [] };
+        persistentStorage.setState({ settingsScope: captureActiveServerAccountScopeLifetime()!.scope });
+        const { ensureBundledPluginUiDeclarationsLoaded } = await import('@/sync/domains/plugins/availability/projection');
+        await ensureBundledPluginUiDeclarationsLoaded();
+        const action = searchDemandAction(paletteId);
+        const sessionAction = searchDemandAction(sessionId);
         let availability!: PluginAccountAvailabilitySnapshot;
         const origin = installSelectedAppScopePluginFixture({ machineId, pluginId: paletteId,
-            contributes: PluginContributesV2Schema.parse({ actions: [action] }),
+            releaseMetadataPending: true,
             observeSnapshot: snapshot => { availability = snapshot; },
         });
-        const materialization = availability.materializations[0]!;
+        const materialization = { ...availability.materializations[0]!, sourceClass: 'bundledFirstParty' as const,
+            portableRelease: false, archiveDigestSha256: undefined };
         const sessionMaterialization = { ...materialization, pluginId: sessionId, materializationId: 'session-cost-install',
-            sourceClass: 'localPath' as const, portableRelease: false,
-            declaredManifest: PluginPortableReleaseManifestV1Schema.parse({ schemaVersion: 2, id: sessionId, version: '1.0.0',
-                displayName: sessionId, runtime: { apiVersion: 1 }, contributes: { actions: [sessionAction] } }),
+            sourceClass: 'bundledFirstParty' as const,
         };
         const lifetime = captureActiveServerAccountScopeLifetime()!;
         const materializations = [materialization, sessionMaterialization];
-        replacePluginAccountAvailabilityProjection({ scope: lifetime.scope, snapshot: { ...availability, materializations,
+        replacePluginAccountAvailabilityProjection({ scope: lifetime.scope, snapshot: { ...availability, intentReads: [], materializations,
             snapshots: [{ serverIdentityId: origin.serverIdentityId, machineId, materializations }],
         } });
         await publishMachineInventoryForTest(lifetime.scope, storageState.machines);
@@ -2394,7 +2422,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
             protocolVersion: 1, projectionDigest: 'a'.repeat(64),
             projection: PluginProjectionV2Schema.parse({ v: 2, generation: 1,
                 installedPackagesById: Object.fromEntries([paletteId, sessionId].map(id => [id, {
-                    id, displayName: id, version: '1.0.0', enabled: true, source: { kind: 'localPath', locator: '/plugins/' + id },
+                    id, displayName: id, version: '1.0.0', enabled: true, source: { kind: 'bundledFirstParty', locator: '/plugins/' + id },
                 }])),
                 actionsById: {
                     ...Object.fromEntries(Array.from({ length: 16 }, (_, index) => {
@@ -2428,11 +2456,15 @@ describe('AppShellPluginUiProjectionProvider', () => {
         onTestFinished(() => screen.unmount());
         expect(replies).toHaveLength(0);
         await screen.update(view(true));
-        await vi.waitFor(() => expect(replies.some(reply => reply.includes('Find this catalogue'))).toBe(true));
-        await flushHookEffects();
+        await flushHookEffects({ cycles: 12 });
+        expect(replies.filter(reply => reply.includes('Find this catalogue'))).toHaveLength(1);
         expect(replies.filter(reply => reply.includes('Other Session Action') || reply.includes('unused-session-resource-'))).toHaveLength(0);
-        await screen.update(view(false));
         const count = replies.length;
+        expect(count).toBe(1);
+        await screen.update(view(true));
+        await flushHookEffects();
+        expect(replies).toHaveLength(count);
+        await screen.update(view(false));
         await act(async () => projectionRefreshState.publish());
         await flushHookEffects();
         expect(replies).toHaveLength(count);

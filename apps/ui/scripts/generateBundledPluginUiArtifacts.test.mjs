@@ -148,7 +148,8 @@ test('Cold Home publishes Design navigation and defers Action and declaration bo
     placementBindings: [], dangerLevel: 'safe', inputSchema: { type: 'object', additionalProperties: false } };
   manifest.contributes.actions = [
     { ...action, execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } } },
-    { ...action, id: 'guide', title: 'Design guide title for Action review', execution: { target: 'daemon' } },
+    { ...action, id: 'guide', title: 'Design guide title for Action review', scopes: ['global'],
+      placementBindings: ['commandPalette'], execution: { target: 'daemon' } },
   ];
   await writeFile(manifestPath, JSON.stringify(manifest));
 
@@ -158,6 +159,8 @@ test('Cold Home publishes Design navigation and defers Action and declaration bo
   assert.equal(discovery.pluginId, 'happier.design');
   assert.equal(discovery.presentationManifest.contributes.actions.length, 0);
   assert.equal(discovery.actionPresentations, undefined);
+  assert.deepEqual(JSON.parse(JSON.stringify(discovery.actionPlacements ?? [])),
+    [{ scopes: ['global'], surfaces: ['ui'], placementBindings: ['commandPalette'] }]);
   assert.equal(discovery.normalizedManifest, undefined);
   assert.equal(discovery.artifactGraphs, undefined);
   assert.ok(!output.includes('title for Action review'));
