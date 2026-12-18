@@ -9826,6 +9826,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `fromDay` (text, required): From day
 - `toDay` (text, required): To day
+- `view` (select): View
 
 ## `home.economics.fixedCosts.apply`
 
@@ -18545,6 +18546,23 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `machineId` (text): Computer
 - `action` (text): Action
 - `shown` (json, required): Shown
+
+## `providers.models.unload`
+
+**Unload Provider model instance** — No additional description is published.
+
+- Safety: `danger`; side effect: `external`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `cli`, `agent`, `mcp`, `rpc`, `api`.
+
+### Input guidance
+
+- `connectionId` (text): Provider connection
+- `machineId` (text): Computer
+- `instanceId` (text, required): Loaded instance ID
+- `action` (text): Action
 
 ## `providers.models.visibility.bulk`
 
