@@ -16424,6 +16424,7 @@ settingsSession: {
               ready: "Gotowe",
               evicted: "Wyładowano",
               error: "Instalacja nie powiodła się",
+              stopped: "Pobieranie zatrzymane",
               unknown: "Status niedostępny",
           },
       },

@@ -16590,6 +16590,7 @@ settingsSession: {
               ready: "Listo",
               evicted: "Descargado",
               error: "Error de instalación",
+              stopped: "Descarga detenida",
               unknown: "Estado no disponible",
           },
       },

@@ -16106,6 +16106,7 @@ settingsSession: {
               ready: "就绪",
               evicted: "已卸载",
               error: "安装失败",
+              stopped: "下载已停止",
               unknown: "状态不可用",
           },
       },

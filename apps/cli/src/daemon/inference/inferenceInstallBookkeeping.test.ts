@@ -435,6 +435,32 @@ describe('inferenceInstallBookkeeping', () => {
     });
   });
 
+  it('records a requester-cancelled install as cancelled, not failed, across a reload', async () => {
+    const rootDir = mkdtempSync(join(tmpdir(), 'happier-inference-install-bookkeeping-'));
+    const stateFilePath = join(rootDir, 'installs.json');
+    const bookkeeping = createInferenceInstallBookkeeping({ stateFilePath });
+    const cancel = new AbortController();
+
+    await expect(bookkeeping.install({
+      modelId: 'parakeet-v3',
+      version: '1',
+      manifestHash: 'c'.repeat(64),
+      cancelSignal: cancel.signal,
+      performInstall: async () => {
+        cancel.abort();
+        throw new DOMException('Download cancelled', 'AbortError');
+      },
+    })).rejects.toThrow('Download cancelled');
+
+    const expected = {
+      state: 'error',
+      lastError: 'inference_install_cancelled',
+      progress: { phase: 'error', progress: 1, message: 'inference_install_cancelled' },
+    };
+    await expect(bookkeeping.status('parakeet-v3')).resolves.toMatchObject(expected);
+    await expect(createInferenceInstallBookkeeping({ stateFilePath }).status('parakeet-v3')).resolves.toMatchObject(expected);
+  });
+
   it('preserves the previously installed manifest identity and trusted integrity diagnostic when a reinstall fails', async () => {
     const rootDir = mkdtempSync(join(tmpdir(), 'happier-inference-install-bookkeeping-'));
     const bookkeeping = createInferenceInstallBookkeeping({

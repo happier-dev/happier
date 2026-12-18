@@ -15676,6 +15676,7 @@ settingsSession: {
                     ready: "A punt",
                     evicted: "Descarregat",
                     error: "Ha fallat la instal·lació",
+                    stopped: "Baixada aturada",
                     unknown: "Estat no disponible",
                 },
             },

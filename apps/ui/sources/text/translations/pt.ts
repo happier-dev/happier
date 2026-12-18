@@ -16701,6 +16701,7 @@ settingsSession: {
               ready: "Pronto",
               evicted: "Descarregado",
               error: "Falha na instalação",
+              stopped: "Transferência interrompida",
               unknown: "Status indisponível",
           },
       },

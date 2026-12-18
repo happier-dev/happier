@@ -32,6 +32,8 @@ import {
     useDaemonVoiceModelCatalogState,
     type DaemonVoiceModelCatalogErrorCode,
 } from '@/voice/settings/panels/modelCatalog/useDaemonVoiceModelCatalogState';
+import { isUnfinishedInstall } from '@/voice/settings/panels/modelCatalog/buildModelCatalogRows';
+import { modelCatalogStateLabel } from '@/voice/settings/panels/modelCatalog/formatModelCatalogRowDetail';
 import { useViewportClass } from '@/utils/platform/useViewportClass';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
@@ -418,12 +420,13 @@ function LocalModelItem(props: Readonly<{
     const testID = `local-model-${row.packId}`;
     const size = sizeBytes !== null ? formatSize(sizeBytes) : null;
     const downloading = row.state === 'downloading' || props.actionInFlight;
-    const installLabel = row.state === 'error' ? t('common.retry')
+    const installLabel = isUnfinishedInstall(row.state) ? t('common.retry')
         : size === null ? t('localModels.download')
             : t('settingsVoice.local.models.downloadSize', { size });
     const use = [taskLabel(task), licenseLabel].filter(Boolean).join(' · ');
     const subtitle = [props.compact && size && !downloading ? `${use} · ${size}` : use,
-        row.state === 'error' ? row.lastError : null].filter(Boolean).join('\n');
+        row.state === 'error' ? row.lastError
+            : row.state === 'stopped' ? modelCatalogStateLabel(row.state) : null].filter(Boolean).join('\n');
 
     const progressLine = downloading && row.progress !== null ? (
         <View style={styles.progress} testID={`${testID}-progress`}>

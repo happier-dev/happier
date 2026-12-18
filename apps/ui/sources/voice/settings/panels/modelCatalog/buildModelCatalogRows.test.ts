@@ -292,6 +292,16 @@ describe('buildModelCatalogRows', () => {
     expect(row.canRemove).toBe(true);
   });
 
+  it('maps a requester-cancelled install to a stopped row that can be resumed or discarded', () => {
+    const sttPack = listModelPackCatalogEntries('stt_sherpa')[0]!.packId;
+    const row = buildModelCatalogRows({
+      statuses: [status(sttPack, { installState: 'error', lastError: 'inference_install_cancelled' })],
+      selectedSttPackId: null,
+      selectedTtsPackId: null,
+    }).stt.find((candidate) => candidate.packId === sttPack)!;
+    expect(row).toMatchObject({ state: 'stopped', canInstall: true, canRemove: true });
+  });
+
   it('keeps retry and remove available after a failed reinstall retains live bytes', () => {
     const sttPack = listModelPackCatalogEntries('stt_sherpa')[0]!.packId;
     const row = buildModelCatalogRows({

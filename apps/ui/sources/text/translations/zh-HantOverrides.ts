@@ -13555,6 +13555,7 @@ settingsSession: {
                     ready: "就緒",
                     evicted: "已卸載",
                     error: "安裝失敗",
+                    stopped: "下載已停止",
                     unknown: "狀態無法使用",
                 },
             },

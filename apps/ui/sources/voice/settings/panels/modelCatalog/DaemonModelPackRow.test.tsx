@@ -15,7 +15,7 @@ import { answerVoiceModelCatalogRpcRequest } from '@/dev/testkit/harness/voiceMo
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 
-import type { ModelCatalogRow } from './buildModelCatalogRows';
+import { buildModelCatalogRows, type ModelCatalogRow } from './buildModelCatalogRows';
 
 vi.mock('socket.io-client', async (importOriginal) => (
     await import('@/dev/testkit/harness/serverAccountConnectionHarness')
@@ -160,6 +160,30 @@ describe('DaemonModelPackRow', () => {
         expect(await detailOf(base)).toBeUndefined();
         expect(await detailOf({ ...base, packId: 'pack-failed', state: 'error', lastError: 'Network lost' }))
             .toBe(t('settingsVoice.local.models.state.error'));
+    });
+
+    it('shows a cancelled download as stopped, with Retry and Discard and no failure styling or code', async () => {
+        const entry = listModelPackCatalogEntries('stt_sherpa')[0]!;
+        const row = buildModelCatalogRows({
+            statuses: [DaemonVoiceInferenceModelStatusSchema.parse({
+                packId: entry.packId, kind: entry.kind, model: entry.model, executionSupport: ['daemon'],
+                runtimeFamily: entry.runtimeFamily, runtimeSupported: true, installState: 'error',
+                lastError: 'inference_install_cancelled', updatedAtMs: 0,
+            })],
+            selectedSttPackId: null,
+            selectedTtsPackId: null,
+        }).stt.find((candidate) => candidate.packId === entry.packId)!;
+        const { tree } = await renderScreen(
+            <DaemonModelPackRow row={row} actionInFlight={false}
+                onSetDefault={() => undefined} onInstall={() => undefined} onRemove={() => undefined} />,
+        );
+        const item = tree.root.findAll((node) => node.props.testID === `voice-model-row-${entry.packId}` && 'title' in node.props)[0];
+        expect(item.props.detail).toBe(t('settingsVoice.local.models.state.stopped'));
+        expect(item.props.destructive).toBe(false);
+        expect(String(item.props.subtitle ?? '')).not.toContain('inference_install');
+        expect(tree.root.findAllByProps({ testID: `voice-model-remove-${entry.packId}` })[0]?.props.accessibilityLabel)
+            .toContain(t('common.discard'));
+        expect(tree.root.findAllByProps({ testID: `voice-model-install-${entry.packId}` }).length).toBeGreaterThan(0);
     });
 
     it('keeps an accessible cancel action visible for the active install', async () => {

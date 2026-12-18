@@ -16645,6 +16645,7 @@ settingsSession: {
                     ready: 'Bereit',
                     evicted: 'Entladen',
                     error: 'Installation fehlgeschlagen',
+                    stopped: 'Download angehalten',
                     unknown: 'Status nicht verfügbar',
                 },
             },

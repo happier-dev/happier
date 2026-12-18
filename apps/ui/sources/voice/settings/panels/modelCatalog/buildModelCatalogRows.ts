@@ -1,5 +1,7 @@
-import type {
-  DaemonVoiceInferenceModelStatus} from '@happier-dev/protocol/daemon/voiceInference';
+import {
+  DAEMON_VOICE_INFERENCE_INSTALL_CANCELLED_ERROR,
+  type DaemonVoiceInferenceModelStatus,
+} from '@happier-dev/protocol/daemon/voiceInference';
 import type {
   ModelPackCatalogEntry} from '@happier-dev/protocol/modelPacks/catalog';
 import type {
@@ -29,6 +31,8 @@ export type ModelCatalogRowState =
   | 'ready'
   | 'evicted'
   | 'error'
+  /** The person cancelled the download; Retry resumes it and Discard reclaims the partial files. */
+  | 'stopped'
   | 'unsupported'
   /**
    * Daemon status could not be fetched, so the pack's true install/readiness is
@@ -37,6 +41,11 @@ export type ModelCatalogRowState =
    * mutation can never fire against an unreachable/unhealthy daemon.
    */
   | 'unknown';
+
+/** A failed or cancelled install attempt: the row offers Retry and Discard. */
+export function isUnfinishedInstall(state: ModelCatalogRowState): boolean {
+  return state === 'error' || state === 'stopped';
+}
 
 export type ModelCatalogRow = Readonly<{
   packId: string;
@@ -104,8 +113,9 @@ function resolveRowState(status: DaemonVoiceInferenceModelStatus | undefined): {
   if (status.installState === 'installing') {
     return { state: 'downloading', progress: status.progress?.progress ?? null };
   }
+  const attemptState = status.lastError === DAEMON_VOICE_INFERENCE_INSTALL_CANCELLED_ERROR ? 'stopped' : 'error';
   if (status.installState === 'error') {
-    return { state: 'error', progress: null };
+    return { state: attemptState, progress: null };
   }
   if (status.installState === 'not_installed') {
     return { state: 'not_installed', progress: null };
@@ -114,7 +124,7 @@ function resolveRowState(status: DaemonVoiceInferenceModelStatus | undefined): {
   // daemon reports `installed` plus the separate attempt error so the row can
   // offer both retry and remove without inferring disk state from error text.
   if (status.lastError) {
-    return { state: 'error', progress: null };
+    return { state: attemptState, progress: null };
   }
   // installState === 'installed': prefer live readiness when available.
   switch (status.runtimeState) {
@@ -227,11 +237,11 @@ export function buildModelCatalogRowsForKind(
       canInstall: entry.publicationAvailable
         && (actionFailed
           ? actionError?.operation === 'install'
-          : installed || state === 'not_installed' || state === 'error'),
+          : installed || state === 'not_installed' || isUnfinishedInstall(state)),
       canRemove: actionFailed
         ? actionError?.operation === 'install'
           || (actionError?.operation === 'remove' && installedByDaemon)
-        : installed || installedByDaemon || state === 'error',
+        : installed || installedByDaemon || isUnfinishedInstall(state),
       canSetDefault: !statusUnavailable && runtimeSupported && installed
         && (entry.kind === 'tts_sherpa' || entry.streamingCapable),
       licenseReview: status?.licenseReview ?? null,

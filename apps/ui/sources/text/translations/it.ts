@@ -16810,6 +16810,7 @@ settingsSession: {
               ready: "Pronto",
               evicted: "Scaricato",
               error: "Installazione non riuscita",
+              stopped: "Download interrotto",
               unknown: "Stato non disponibile",
           },
       },

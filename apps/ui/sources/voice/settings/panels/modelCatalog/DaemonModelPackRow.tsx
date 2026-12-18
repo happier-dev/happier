@@ -12,7 +12,7 @@ import { resolveCanonicalModelPackId } from '@happier-dev/protocol/modelPacks/ca
 import type { ModelPackKind } from '@happier-dev/protocol/modelPacks/manifest';
 
 import type { ModelCatalogRow } from './buildModelCatalogRows';
-import { buildModelCatalogRows } from './buildModelCatalogRows';
+import { buildModelCatalogRows, isUnfinishedInstall } from './buildModelCatalogRows';
 import { formatModelCatalogRowDetail, formatModelCatalogRowFacts, formatModelCatalogRowValue } from './formatModelCatalogRowDetail';
 import { useDaemonVoiceModelCatalogController } from './DaemonVoiceModelCatalogContext';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -35,9 +35,9 @@ export function DaemonModelPackRow(props: Readonly<{
     const isUnsupported = row.state === 'unsupported';
     const showRemove = row.canRemove;
     const installed = row.state === 'installed' || row.state === 'ready' || row.state === 'warming' || row.state === 'evicted';
-    const isDiscard = row.state === 'error';
+    const isDiscard = isUnfinishedInstall(row.state);
     const actionLabel = isDiscard ? t('common.discard') : t('common.remove');
-    const installLabel = row.state === 'error' ? t('common.retry')
+    const installLabel = isDiscard ? t('common.retry')
         : installed ? t('common.update') : t('settingsVoice.local.models.download');
 
     const install = (event?: { stopPropagation?: () => void }) => {

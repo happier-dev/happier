@@ -18741,6 +18741,7 @@ const enSettingsVoice = {
         ready: 'Ready',
         evicted: 'Unloaded',
         error: 'Install failed',
+        stopped: 'Download stopped',
         unknown: 'Status unavailable',
       },
     },

@@ -16464,6 +16464,7 @@ settingsSession: {
               ready: "Prêt",
               evicted: "Déchargé",
               error: "Échec de l’installation",
+              stopped: "Téléchargement arrêté",
               unknown: "État indisponible",
           },
       },

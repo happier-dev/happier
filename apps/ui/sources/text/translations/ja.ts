@@ -16874,6 +16874,7 @@ settingsSession: {
               ready: "準備完了",
               evicted: "アンロード済み",
               error: "インストール失敗",
+              stopped: "ダウンロードを停止しました",
               unknown: "ステータスを取得できません",
           },
       },
