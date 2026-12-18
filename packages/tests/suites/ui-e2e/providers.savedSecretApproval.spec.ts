@@ -46,7 +46,7 @@ test('approves a CLI Provider using its newly saved key and keeps a refused requ
                 const otherSecret = await saveSecret(other, 'Other Account key');
                 const cli = (label: string, args: string[]) => runCliJson({
                     testDir, label, cliHomeDir: machine.homeDir, serverUrl: fixture.actionServerApiUrl,
-                    webappUrl: fixture.server.baseUrl, env: { NODE_OPTIONS: fixture.sourceOptions },
+                    webappUrl: fixture.server.baseUrl, env: { ...process.env, NODE_OPTIONS: fixture.sourceOptions },
                     args: ['providers', ...args, '--json'],
                     launchOptions: { preferSourceEntrypoint: true, skipSharedDepsBuild: true },
                 });
