@@ -1,7 +1,11 @@
 import type { MachineInstallationPairingCandidateV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import axios from '@/api/client/credentialAxios';
 import type { AxiosRequestConfig } from 'axios';
-import { createHomeCredentialDestinationV1, isHomeCredentialDestinationAllowedV1 } from '@happier-dev/protocol/auth/accountDirectory';
+import {
+  createHomeCredentialDestinationV1,
+  isHomeCredentialDestinationAllowedV1,
+  type HomeCredentialDestinationV1,
+} from '@happier-dev/protocol/auth/accountDirectory';
 import { normalizeServerIdentityIdCapability } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 import type { HomeConnectionDescriptorV1, HomeCredentialDestinationSelectionV1 } from '@happier-dev/protocol';
 import type { ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
@@ -170,6 +174,19 @@ export function resolveAuthenticatedExactHomeConnectionDescriptorObservation(par
   return { kind: 'available', descriptor };
 }
 
+function matchesObservedHomeCredentialDestination(
+  retained: HomeCredentialDestinationV1,
+  descriptor: HomeConnectionDescriptorV1,
+  publicFirstContact: boolean,
+): boolean {
+  const observed = createHomeCredentialDestinationV1(descriptor);
+  if (!publicFirstContact) return JSON.stringify(observed) === JSON.stringify(retained);
+  // Public discovery may omit private Iroh endpoints. Any advertised endpoint
+  // must already be pinned, and HTTPS destinations still match exactly.
+  return observed.irohEndpointIds.every(id => retained.irohEndpointIds.includes(id))
+    && JSON.stringify({ ...observed, irohEndpointIds: retained.irohEndpointIds }) === JSON.stringify(retained);
+}
+
 /**
  * Verifies the acquired first-contact runtime before request/status/claim and again after claim.
  * The loopback runtime origin is transport-only; credential authority comes from the authenticated
@@ -179,7 +196,7 @@ export function verifyTerminalAuthEnrollmentRuntime(params: Readonly<{
   target: ResolvedHomeTarget;
   runtime: TerminalAuthEnrollmentRuntime;
   snapshot: CliServerFeaturesSnapshot;
-  /** Only pre-claim callers may accept an absent advisory public descriptor. */
+  /** Only first contact may use absent or redacted public discovery. */
   phase?: HomeAuthorityMismatchFacts['authorityPhase'];
 }>): VerifiedTerminalAuthEnrollmentRuntime {
   normalizedOrigin(params.runtime.runtimeOrigin);
@@ -213,8 +230,7 @@ export function verifyTerminalAuthEnrollmentRuntime(params: Readonly<{
   const observedDescriptor = params.snapshot.status === 'ready'
     ? params.snapshot.features.homeConnectionDescriptor
     : undefined;
-  // Public discovery is read-only and may legitimately have no committed
-  // descriptor yet. Trust still comes from the selected input and acquired
+  // Public discovery may redact private Iroh endpoints or omit the descriptor. Trust still comes from the selected input and acquired
   // endpoint, never from a public response. Post-claim callers remain exact,
   // including when their authenticated request falls back to public features.
   const publicFirstContact = params.phase === 'first_contact'
@@ -233,8 +249,9 @@ export function verifyTerminalAuthEnrollmentRuntime(params: Readonly<{
     authorityReason = 'identity';
   } else if (observedDescriptor && observedDescriptor.homeServerIdentityId !== params.target.homeServerIdentityId) {
     authorityReason = 'descriptor_identity';
-  } else if (observedDescriptor && JSON.stringify(createHomeCredentialDestinationV1(observedDescriptor))
-    !== JSON.stringify(params.target.credentialDestination)) {
+  } else if (observedDescriptor && !matchesObservedHomeCredentialDestination(
+    params.target.credentialDestination, observedDescriptor, publicFirstContact,
+  )) {
     authorityReason = 'destination';
   } else if (!isHomeCredentialDestinationAllowedV1(params.target.credentialDestination, selectedDestination)) {
     authorityReason = 'destination_not_allowed';

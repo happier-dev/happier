@@ -1725,6 +1725,12 @@ and dequeue route checks retain that Home; local executor and HTTP credentials
 retain their captured profile. The shared Account Action target guard applies the
 same exact binding without replacing signed-request or cryptographic Home checks.
 
+For forced CLI sign-in to a previously enrolled Home, first contact keeps the
+saved Home identity and credential destination. The public Home descriptor may
+omit private Iroh endpoints. Any advertised Iroh endpoint must already be pinned,
+the HTTPS destinations must match, and the acquired carrier must be allowed by
+the saved target. Verification after claim requires the full destination to match.
+
 Daemon authenticated startup establishes an exact descriptor for a saved URL-only
 profile through `server/serverProfiles.ts#refreshServerProfileHomeConnectionDescriptor`
 before exposing Project Open. This covers credentials seeded, copied, or restored

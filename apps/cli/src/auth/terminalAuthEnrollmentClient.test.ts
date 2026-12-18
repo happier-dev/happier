@@ -99,6 +99,28 @@ describe('terminal auth enrollment client', () => {
     expect(classifyServerEndpointError(failure).retryable).toBe(false);
   });
 
+  it('accepts a redacted public descriptor through the retained Home carrier on first contact', () => {
+    const snapshot = readyFeatures({ provenance: 'public',
+      descriptor: { ...DESCRIPTOR, endpoints: [DESCRIPTOR.endpoints[0]!] } });
+    const runtime = {
+      runtimeOrigin: DESCRIPTOR.canonicalServerUrl,
+      carrier: 'https' as const,
+      authenticatedCredentialDestination: { kind: 'https' as const, applicationUrl: DESCRIPTOR.canonicalServerUrl },
+    };
+    expect(() => verifyTerminalAuthEnrollmentRuntime({
+      target: STRICT_TARGET, runtime, snapshot, phase: 'first_contact',
+    })).not.toThrow();
+    const substituted = readyFeatures({ provenance: 'public', descriptor: {
+      ...DESCRIPTOR, endpoints: [DESCRIPTOR.endpoints[0]!, { kind: 'iroh', endpointId: 'b'.repeat(64) }],
+    } });
+    expect(() => verifyTerminalAuthEnrollmentRuntime({
+      target: STRICT_TARGET, runtime, snapshot: substituted, phase: 'first_contact',
+    })).toThrow(expect.objectContaining({ code: 'HOME_AUTHORITY_MISMATCH', authorityReason: 'destination' }));
+    expect(() => verifyTerminalAuthEnrollmentRuntime({
+      target: STRICT_TARGET, runtime, snapshot, phase: 'post_claim',
+    })).toThrow(expect.objectContaining({ code: 'HOME_AUTHORITY_MISMATCH', authorityReason: 'destination' }));
+  });
+
   it('drops private or unknown authority reasons at the safe auth failure boundary', () => {
     const failure = Object.assign(new Error('https://private.invalid token=private-token srv_private'), {
       code: 'HOME_AUTHORITY_MISMATCH', authorityReason: 'https://private.invalid',
