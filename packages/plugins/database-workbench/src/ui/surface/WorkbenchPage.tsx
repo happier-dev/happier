@@ -61,7 +61,7 @@ import {
 import { decodeWorkbenchSubPath, type WorkbenchPlace, type WorkbenchSavedQueryIntent, type WorkbenchTargetDisplay } from './subPath.js';
 import { OpenSavedQueryIntent, savedQueryBadgeWord, useSavedQueryList, useSavedQueryTeams } from './SavedQueries.js';
 import { savedQueryRef, type SavedQuery } from '../savedQueries.js';
-import { openWorkbenchPage } from './openWorkbenchPage.js';
+import { openWorkbenchDescriptorPage, openWorkbenchPage } from './openWorkbenchPage.js';
 import { isOneTimeConnectionTarget, workbenchTargetKey } from '../../targetIdentity.js';
 import { databaseEngineName, databaseFacts } from './engines.js';
 
@@ -226,7 +226,7 @@ function DatabaseCatalogue({ hostApi }: Pick<RenderContext, 'hostApi'>) {
         description={teamId ? undefined : t('plugins.database.catalogue.emptyDetail', 'Connect a database from Dev servers to add it here.')} /> : null}
       {page?.targets.map(descriptor => <Item key={workbenchTargetKey(descriptor.target)} title={descriptor.label}
         icon={<Icon name="database" tone="secondary" />} subtitle={databaseFacts(descriptor)} showChevron
-        onPress={() => { void openWorkbenchPage(hostApi, descriptor).catch(setOpenError); }} />)}
+        onPress={() => { void openWorkbenchDescriptorPage(hostApi, descriptor).catch(setOpenError); }} />)}
       {nextCursor ? <Item title={t('plugins.database.catalogue.next', 'More connections')} showChevron
         onPress={() => { setOpenError(undefined); readPage(nextCursor); }} /> : null}
     </ItemGroup>

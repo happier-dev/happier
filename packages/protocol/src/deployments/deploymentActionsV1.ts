@@ -1298,6 +1298,21 @@ export type DeploymentReceiptResultV1 = z.infer<typeof DeploymentReceiptResultV1
 export type DeploymentEnvironmentGetInputV1 = z.infer<typeof DeploymentEnvironmentGetInputV1Schema>;
 export type DeploymentReceiptGetInputV1 = z.infer<typeof DeploymentReceiptGetInputV1Schema>;
 export type DeploymentEnvironmentListInputV1 = z.infer<typeof DeploymentEnvironmentListInputV1Schema>;
+
+/** Read once through the Home inventory's existing page and result contract. */
+export async function* readDeploymentEnvironmentInventoryPagesV1(
+  input: Omit<DeploymentEnvironmentListInputV1, 'cursor'>,
+  read: (input: DeploymentEnvironmentListInputV1) => Promise<unknown>,
+): AsyncGenerator<z.infer<typeof DeploymentEnvironmentListResultV1Schema> | z.infer<typeof ActionExecuteFailureSchema>> {
+  let cursor: string | null = null;
+  do {
+    const value = await read({ ...input, ...(cursor ? { cursor } : {}) });
+    const failure = ActionExecuteFailureSchema.safeParse(value);
+    const page = failure.success ? failure.data : DeploymentEnvironmentListResultV1Schema.parse(value);
+    yield page;
+    cursor = page.ok ? page.nextCursor : null;
+  } while (cursor);
+}
 /** Metadata selects the existing preview controller before original Action mint.
  * Admission still owns provenance, eligibility and authority on that controller. */
 export async function resolveDeploymentPreviewExecutionMachineIdV1(

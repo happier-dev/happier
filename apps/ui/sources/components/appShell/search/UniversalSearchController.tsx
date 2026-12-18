@@ -1053,7 +1053,16 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
     }, [accountLifetime]);
     const clientRegistrationRevision = usePluginUiClientExecutableRegistrationRevision();
     const localizePluginText = usePluginLocalizedTextResolver({ projection: pluginProjection.pluginUiProjection });
+    const catalogueProjection = appShellProjectionMatchesScope ? appShellPluginProjection.pluginUiProjection : null;
+    const catalogueProjectionRef = React.useRef(catalogueProjection);
+    catalogueProjectionRef.current = catalogueProjection;
+    const readCurrentCatalogueProjection = React.useCallback(() => catalogueProjectionRef.current, []);
     const pluginSections = React.useMemo(() => buildPluginSearchProviderSections({
+        catalogueProjection: {
+            projection: catalogueProjection,
+            scope: { serverId: scope.serverId, machineId: null, interactionEnabled: appShellPluginProjection.interactionEnabled },
+            readCurrent: readCurrentCatalogueProjection,
+        },
         projection: pluginProjection.pluginUiProjection,
         homeMachines: pluginSearchHomeMachines,
         localize: localizePluginText,
@@ -1068,7 +1077,7 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
         readCurrentUiContext: currentUiContextReader?.readCurrentUiContext,
         openSurface: pluginNavigationBinding?.openSurface,
         onCommitActivation: (activate) => { committedPluginActivationRef.current = activate; },
-    }), [accountLifetime, clientRegistrationRevision, currentUiContextReader, localizePluginText, pluginAccount.revision, pluginNavigationBinding?.openSurface, pluginProjection, pluginScopeIsCurrent, pluginSearchHomeMachines, scope.machineId, scope.serverId]);
+    }), [accountLifetime, appShellPluginProjection.interactionEnabled, catalogueProjection, clientRegistrationRevision, currentUiContextReader, localizePluginText, pluginAccount.revision, pluginNavigationBinding?.openSurface, pluginProjection, pluginScopeIsCurrent, pluginSearchHomeMachines, readCurrentCatalogueProjection, scope.machineId, scope.serverId]);
 
     const accountIdByServerId = React.useMemo(() => new Map(
         [...credentialBindings].map(([serverId, binding]) => [serverId, binding.accountId]),

@@ -478,6 +478,8 @@ export type SelectionListDynamicSection<TInvocation = unknown, TContext = unknow
      * the raw input.
      */
     seedFromInput?: (input: string) => string;
+    /** Keep an unchanged seed's request while the host filters its rows against new input. */
+    refreshOnInputChange?: false;
     /**
      * Optional virtualization hint consumed by `SelectionListVirtualizedSection`
      * when the dynamic section's resolved rows are rendered. Defaults to `'auto'`.

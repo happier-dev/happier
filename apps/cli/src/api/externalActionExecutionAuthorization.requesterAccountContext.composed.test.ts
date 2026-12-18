@@ -1968,7 +1968,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     });
   });
 
-  it.each(['same', 'installation', 'target', 'account', 'home', 'automation', 'api-token', 'child-defaults', 'caller-constraints'] as const)('reuses disclosed requester custody only for its exact installed target (%s)', async mismatch => {
+  it.each(['same', 'installation', 'target', 'account', 'home', 'automation', 'api-token', 'child-defaults', 'parent-policy', 'caller-constraints'] as const)('reuses disclosed requester custody only for its exact installed target (%s)', async mismatch => {
     await withConfiguredDaemonTestHome({ prefix: 'ordinary-child-custody-' }, async () => {
       const events: string[] = [];
       const target = await home('plain', events, { originalOwnAction: 'agents.models.list' });
@@ -1979,8 +1979,11 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
         authority: mismatch === 'automation' ? 'account_automation' as const : 'present_user' as const,
         ...(mismatch === 'caller-constraints' ? { workspaceWrites: 'deny' as const } : {}) };
       const sessionCreationDefaults = { context: {}, authoredChoices: {} };
-      const retainedInvocation = mismatch === 'same' || mismatch === 'child-defaults' || mismatch === 'caller-constraints'
-        ? { ...invocation, sessionCreationDefaults } : invocation;
+      const retainedInvocation = mismatch === 'parent-policy'
+        ? { ...invocation, requesterPolicy: { actionId: 'agents.models.list' as const,
+          requestId: 'parent-request', approvalRequired: false, settingsVersion: 0 } }
+        : mismatch === 'same' || mismatch === 'child-defaults' || mismatch === 'caller-constraints'
+          ? { ...invocation, sessionCreationDefaults } : invocation;
       const source = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'already-admitted-parent', binding: {
         accountId: 'bob', custodianAccountId: 'alice', authentication: { kind: 'account', tokenEpoch: 7 },
         accountEncryptionMode: 'plain', serverIdentityId: homeIdentityId,
@@ -2007,7 +2010,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
           invocation: mismatch === 'child-defaults' ? { ...invocation, sessionCreationDefaults }
             : mismatch === 'caller-constraints' ? { ...invocation, workspaceWrites: 'allow' } : invocation,
           requesterCustody: requester.authorization });
-        if (mismatch === 'same') {
+        if (mismatch === 'same' || mismatch === 'parent-policy') {
           expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: ownMachineResult });
           expect(events).toContain('dispatch');
           const delivered = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());

@@ -129,6 +129,8 @@ export const DatabaseDescriptorV1Schema = z.strictObject({
         environment: z.optional(z.enum(['development', 'preview', 'production'])),
         /** The admitted Environment name when the origin label names the managed provider. */
         environmentName: z.optional(z.string()),
+        /** The Project name disclosed to the catalogue requester. */
+        projectName: z.optional(z.string()),
     }),
     capabilities: z.array(DatabaseCapabilityV1Schema),
     access: z.optional(DatabaseAccessSummaryV1Schema),

@@ -138,7 +138,7 @@ import { isDeploymentDomainDnsActionIdV1, isDeploymentEnvironmentMetadataReadAct
     DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, DEPLOYMENT_DATA_SIZE_ACTION_ID_V1, DEPLOYMENT_PREPARE_SESSION_CHILD_ROLE_V1, DEPLOYMENT_LOGS_READ_ACTION_ID_V1, DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1, DEPLOYMENT_RECEIPT_LIST_ACTION_ID_V1, DEPLOYMENT_DEPLOY_ACTION_ID_V1,
     DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { readDeploymentReferenceServiceListEnvironmentIdV1, readDeploymentReviewedChildV1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
-import { DATABASE_PLUGIN_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1, TELEMETRY_COSTS_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { DATABASE_PLUGIN_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1, TELEMETRY_COSTS_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { DATABASE_CONNECTION_COLLECTION_ID_V1, SAVED_DATABASE_QUERY_COLLECTION_ID_V1 } from '@happier-dev/database-protocol/v1';
 import { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_ACTION_IDS, ARTIFACT_GET_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -1837,10 +1837,19 @@ function isUsageCollectorHttpPurpose(binding: ExternalActionExecutionAuthorizati
         && isExternalActionAuthorizationBoundToEnvelope(child, { actionId: ACTION_INVOKE_ACTION_ID_V1, machineId, envelope });
 }
 
+/** Both read Actions spend the existing Environment inventory under their original signed requester. */
+function isRequesterEnvironmentInventoryEffect(binding: ExternalActionExecutionAuthorizationBindingV1, effectActionId: string): boolean {
+    return effectActionId === DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1
+        && (isUsageAppCallsReadParentActionIdV1(binding.actionId)
+            || binding.actionId === ACTION_INVOKE_ACTION_ID_V1
+                && binding.contributedActionId === DATABASE_TARGETS_LIST_ACTION_ID_V1
+                && binding.deploymentReadAdmission === undefined);
+}
+
 /** Private Usage evidence reads retain their original signed Action root. */
 function isPersonalUsageReadEffect(binding: ExternalActionExecutionAuthorizationBindingV1, effectActionId: string): boolean {
     const rootActionId = binding.actionId;
-    if (effectActionId === DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1 || effectActionId === USAGE_PRICE_ACTION_IDS.get) {
+    if (effectActionId === USAGE_PRICE_ACTION_IDS.get) {
         return isUsageAppCallsReadParentActionIdV1(rootActionId);
     }
     if (effectActionId === ACTION_INVOKE_ACTION_ID_V1) return readUsageAppCallsTokenGrant(binding) !== undefined;
@@ -2305,6 +2314,7 @@ async function readSignedChildPurpose(binding: ExternalActionExecutionAuthorizat
         workflowDiscussion: isWorkflowDiscussionPreparationEffect(binding.actionId, effectActionId),
         workflowDeploymentRead: isWorkflowDeploymentApprovalScopeReadEffect(binding, effectActionId),
         memory: isMemoryExposureReadEffect(binding.actionId, effectActionId),
+        environmentInventory: isRequesterEnvironmentInventoryEffect(binding, effectActionId),
         personalUsage: isPersonalUsageReadEffect(binding, effectActionId),
         coachMcp: effectActionId === MCP_RULES_SET_ACTION_ID_V1
             && (binding.actionId === USAGE_COACH_APPLY_ACTION_ID || binding.actionId === USAGE_COACH_UNDO_ACTION_ID),
@@ -2361,7 +2371,7 @@ async function readSignedChildPurpose(binding: ExternalActionExecutionAuthorizat
                 || Object.values(sibling).some(Boolean) || crossesEffectFamily || templateDeployEffect));
     const usesRootCredential = managedProvisionerCatalog || managedExecWake !== undefined || deploymentReferenceServices || databaseReadAccessBindings || telemetryFunnelEnvironmentUpdate || Boolean(rolloutRecoveryScope) || sibling.docDecision || templateDeployEffect || sibling.deploymentRead || sibling.projectSessionDefaults || movePreparationEffect
         || reviewedSetupRead || sibling.registryRead || sibling.secondOpinion || sibling.memory || reviewedManagedAcquirePurpose || sibling.machineSetupPlanRead
-        || sibling.declaredEffect || sibling.personalUsage || sibling.personalSavedSecret || sibling.connectedCredentialPromotion
+        || sibling.declaredEffect || sibling.environmentInventory || sibling.personalUsage || sibling.personalSavedSecret || sibling.connectedCredentialPromotion
         || sibling.publicProfile || prepareSession !== null || deploymentWorkspaceRead
         || sibling.projectSetupSet || sibling.projectPrepareReview || sibling.reviewWorkflowAction || sibling.reviewScmPreparation || machineGrantSetRead;
     const analyticsWorkbenchRead = isAnalyticsWorkbenchHttpRead(binding, effectActionId, proof);
@@ -5259,21 +5269,25 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
         return mutation?.success === true && typeof mutation.data.expectedRevision === 'number' && mutation.data.content !== null
             && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, mutation.data));
     }
+    if (verified.signedChildPurpose.sibling.environmentInventory) {
+        const tokenGrant = readUsageAppCallsTokenGrant(verified.binding);
+        if (tokenGrant) {
+            const list = DeploymentEnvironmentListInputV1Schema.safeParse(proof.routeInput);
+            if (!list.success || list.data.serverId !== verified.binding.serverIdentityId || !list.data.environmentIds?.length
+                || Object.keys(list.data).some(key => !['serverId', 'environmentIds', 'cursor'].includes(key))) return false;
+            const scopedTargets = tokenGrant.targets;
+            if (scopedTargets && !list.data.environmentIds.every(id => scopedTargets.environments?.includes(id))) {
+                return refuseScopedTokenGrant(proof, 'environment_not_granted');
+            }
+        } else if (verified.binding.actionId === ACTION_INVOKE_ACTION_ID_V1 && isTargetRestrictedTokenBinding(verified.binding)) {
+            return refuseScopedTokenGrant(proof, 'target_not_granted');
+        }
+        return isAccountActionHttpOperation(verified.effectActionId, proof);
+    }
     if (verified.signedChildPurpose.sibling.personalUsage) {
         const tokenGrant = readUsageAppCallsTokenGrant(verified.binding);
         const scopedTargets = tokenGrant?.targets;
         if (verified.effectActionId === ACTION_INVOKE_ACTION_ID_V1) return isUsageCollectorHttpPurpose(verified.binding, proof);
-        if (verified.effectActionId === DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1) {
-            if (tokenGrant) {
-                const list = DeploymentEnvironmentListInputV1Schema.safeParse(proof.routeInput);
-                if (!list.success || list.data.serverId !== verified.binding.serverIdentityId || !list.data.environmentIds?.length
-                    || Object.keys(list.data).some(key => !['serverId', 'environmentIds', 'cursor'].includes(key))) return false;
-                if (scopedTargets && !list.data.environmentIds.every(id => scopedTargets.environments?.includes(id))) {
-                    return refuseScopedTokenGrant(proof, 'environment_not_granted');
-                }
-            }
-            return isAccountActionHttpOperation(verified.effectActionId, proof);
-        }
         if (verified.effectActionId === USAGE_PRICE_ACTION_IDS.get) return isAccountActionHttpOperation(verified.effectActionId, proof);
         if (verified.effectActionId === 'connectedServices.quota.get') return !scopedTargets
             && isQuotaReadHttpPurpose(verified.binding, proof, !tokenGrant);

@@ -112,7 +112,12 @@ const runtime = createDatabaseRuntime({
                     ...(nextCursor ? { nextCursor } : {}),
                 };
             }
-            return listDatabaseConnectionDescriptors({ accountId: requester.accountId, teamId, projectKey, cursor }, context);
+            const saved = listDatabaseConnectionDescriptors({ accountId: requester.accountId, teamId, projectKey, cursor }, context);
+            // Linked Environments belong to the personal catalogue. Its saved-connection cursor pages only saved rows.
+            if (teamId || projectKey || cursor || !context.services.deploymentDatabases) return saved;
+            const [connections, linked] = await Promise.all([saved, context.services.deploymentDatabases.listTargets(input)]);
+            return { ...connections, targets: [...connections.targets, ...linked.targets],
+                completeness: linked.completeness.complete ? connections.completeness : linked.completeness };
         }
         return worktreeTargets.list({ input: { scope: input.scope }, ...worktreeRequest(context) });
     },

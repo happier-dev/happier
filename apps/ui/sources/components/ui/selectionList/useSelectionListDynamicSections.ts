@@ -358,7 +358,8 @@ export function useSelectionListDynamicSections(params: {
             // new request for this section. Keep its pending or settled work intact.
             if (previousInputs?.resolverKey === currentResolverKey
                 && previousInputs.seed === seed && previousInputs.visible === isVisible
-                && previousInputs.inputValue === inputValue && previousInputs.inputBehavior === inputBehavior) continue;
+                && (section.refreshOnInputChange === false
+                    || (previousInputs.inputValue === inputValue && previousInputs.inputBehavior === inputBehavior))) continue;
             lastInputsByIdRef.current.set(id, { resolverKey: currentResolverKey, seed, visible: isVisible, inputValue, inputBehavior });
 
             // R16a (was R9 blocker 2): if the section's EXPLICIT `resolverKey`

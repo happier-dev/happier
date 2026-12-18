@@ -1130,6 +1130,10 @@ export function buildUniversalSearchBaseSections(
     }
 
     for (const section of input.pluginSections) {
+        if (section.resultFiltering !== 'provider') {
+            sections.push({ kind: 'dynamic', ...section });
+            continue;
+        }
         // Query-result motion and first-load truth are host presentation policy,
         // not plugin descriptor policy. Keep every admitted plugin section on
         // the same high-frequency Search behavior as built-in providers.

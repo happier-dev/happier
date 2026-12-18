@@ -3,6 +3,9 @@ import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { decodeWorkbenchSubPath, encodeWorkbenchPageSubPath, type WorkbenchPlace, type WorkbenchSavedQueryIntent } from './subPath.js';
 import { ENVIRONMENT_WORKBENCH_PAGE_VIEW_ID, WORKBENCH_PAGE_VIEW_ID } from './views.js';
 
+export { databaseOriginName } from './engines.js';
+export { workbenchTargetKey } from '../../targetIdentity.js';
+
 /** Read the Environment address carried by a Workbench route intent. */
 export function readEnvironmentWorkbenchAddress(view: string, subPath: string) {
     if (view !== ENVIRONMENT_WORKBENCH_PAGE_VIEW_ID) return null;

@@ -13032,6 +13032,13 @@ snapshot does not carry it. Surfaces that omit the field publish unchanged.
 Publishers use matching SDK, Protocol and app builds under the unpublished
 direct cut, because an earlier strict build refuses the unknown field.
 
+In unreleased 0.3, the closed Workbench database descriptor can include
+`origin.projectName` for a linked database in the personal catalogue. The Home
+Environment inventory supplies the requester-visible Project name. Workbench
+and the command palette use matching SDK and host builds under the unpublished
+direct cut. Descriptors without a disclosed Project still parse. The field
+changes no stored data or access rules.
+
 In unreleased 0.3, a working SCM snapshot and its Projects List projection can
 carry a typed repository-identification refusal and the Connected Accounts
 purpose that can resolve it. Review Start carries the same purpose in its

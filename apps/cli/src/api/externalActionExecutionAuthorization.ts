@@ -3619,8 +3619,8 @@ export function readExternalActionRequesterInvocation(context: ActionExecutorCon
 
 /**
  * Project a child requester invocation from an admitted parent requester or
- * fallback Action context. Strips parent-only consent, review, attribution and
- * Session-creation defaults while preserving Agent Session provenance.
+ * fallback Action context. Strips parent-bound consent, review, attribution,
+ * policy and Session-creation defaults while preserving Agent Session provenance.
  */
 export function projectChildExternalActionRequesterInvocation(input: Readonly<{
   retainedInvocation?: ExternalActionRequesterInvocationV1;
@@ -3634,6 +3634,7 @@ export function projectChildExternalActionRequesterInvocation(input: Readonly<{
       actionRequestAttributionV1: _attribution,
       sessionCreationDefaults: _creationDefaults,
       selectedProviderConnection: _selectedProviderConnection,
+      requesterPolicy: _policy,
       ...caller
     } = input.retainedInvocation;
     return caller;

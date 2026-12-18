@@ -1,4 +1,4 @@
-import { DeploymentEnvironmentListResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { readDeploymentEnvironmentInventoryPagesV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { UsageAnalyticsQueryRequest, UsageAnalyticsQueryResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { UsageModelPriceReadResultSchema } from '@happier-dev/protocol/usage/usageModelPriceDelivery';
 import type { UsageModelPriceCatalog, UsageModelPriceOverridesV1 } from '@happier-dev/protocol/usage/usageModelPriceSchemas';
@@ -37,15 +37,9 @@ export async function listUsageAppEnvironments(
   environmentIds?: readonly string[],
 ): Promise<readonly UsageAppEnvironment[]> {
   const environments: UsageAppEnvironment[] = [];
-  let cursor: string | null = null;
-  do {
-    const read = DeploymentEnvironmentListResultV1Schema.parse(
-      await execute(
-        'deployments.environments.list',
-        { serverId, ...(environmentIds === undefined ? {} : { environmentIds }), ...(cursor ? { cursor } : {}) },
-        signal ? { signal } : undefined,
-      ),
-    );
+  const pages = readDeploymentEnvironmentInventoryPagesV1({ serverId, ...(environmentIds === undefined ? {} : { environmentIds }) },
+    input => execute('deployments.environments.list', input, signal ? { signal } : undefined));
+  for await (const read of pages) {
     if (!read.ok)
       throw failure('errorCode' in read && typeof read.errorCode === 'string' ? read.errorCode : 'deployment_unavailable');
     const projects = new Map(
@@ -62,8 +56,7 @@ export async function listUsageAppEnvironments(
         collectorMachineId: item.telemetryMachineId,
       });
     }
-    cursor = read.nextCursor;
-  } while (cursor);
+  }
   return environments;
 }
 

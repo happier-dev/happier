@@ -8061,6 +8061,108 @@ describe("external Action execution authorization", () => {
         } finally { await app.close(); }
     });
 
+    it('lists only requester-readable Environments under the signed Workbench catalogue Action', async () => {
+        const fixture = await createFixture({ qualifiedPat: false });
+        const requester = await createFixture({ qualifiedPat: false });
+        const serverId = await getOrCreateServerIdentityId();
+        await db.machine.update({ where: { id: fixture.machine.id }, data: {
+            active: true, operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } },
+            operationProtocolCapabilitiesRevision: 1,
+        } });
+        await db.machineGrant.create({ data: { principalKind: 'account', machineId: fixture.machine.id,
+            accountId: requester.account.id, accessLevel: 'admin', createdByAccountId: fixture.account.id } });
+        const requesterToken = await auth.createToken(requester.account.id, undefined,
+            { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        const sourceFor = async (accountId: string) => {
+            const source = await inTx(tx => createProjectSourceInTx(tx, accountId, {
+                serverId, requestKey: crypto.randomUUID(), name: 'Database project', audience: [],
+            }));
+            if (!source.ok) throw new Error(source.error);
+            return source.source.id;
+        };
+        const defineEnvironment = async (projectSourceId: string, accountId: string, title: string) => {
+            const artifact = await createArtifact({ actorUserId: accountId, artifactId: crypto.randomUUID(),
+                header: decodeBase64(encodePlainArtifactStoredContent({ kind: 'deployment-environment.v1', title })),
+                body: decodeBase64(encodePlainArtifactStoredContent({ body: JSON.stringify(createDeploymentEnvironmentDetailV1().content) })),
+                dataEncryptionKey: decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) });
+            if (!artifact.ok) throw new Error(artifact.error);
+            return db.deploymentEnvironment.create({ data: {
+                projectSourceId, createdByAccountId: accountId, controllerMachineId: fixture.machine.id,
+                contentArtifactId: artifact.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1,
+                protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers', referencedSavedSecretRevisions: [],
+            } });
+        };
+        const ownSource = await sourceFor(requester.account.id);
+        const visible = await defineEnvironment(ownSource, requester.account.id, 'Requester database');
+        const hidden = await defineEnvironment(ownSource, fixture.account.id, 'Unreadable Environment');
+        const foreign = await defineEnvironment(await sourceFor(fixture.account.id), fixture.account.id, 'Installed Account database');
+        const defineLink = async (environmentId: string, accountId: string) => {
+            const artifact = await createArtifact({ actorUserId: accountId, artifactId: crypto.randomUUID(),
+                header: decodeBase64(encodePlainArtifactStoredContent({ kind: 'deployment-target-link.v1', title: 'Linked database' })),
+                body: decodeBase64(encodePlainArtifactStoredContent({ body: '{}' })),
+                dataEncryptionKey: decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) });
+            if (!artifact.ok) throw new Error(artifact.error);
+            return db.deploymentTargetLink.create({ data: {
+                environmentId, createdByAccountId: accountId, role: 'data', sourceKind: 'plugin',
+                pluginId: 'happier.deploy.supabase', contributionLocalId: 'database', targetKind: 'postgres', state: 'configured',
+                contentArtifactId: artifact.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1,
+            } });
+        };
+        const [visibleLink] = await Promise.all([
+            defineLink(visible.id, requester.account.id),
+            defineLink(hidden.id, fixture.account.id),
+            defineLink(foreign.id, fixture.account.id),
+        ]);
+
+        const { DATABASE_TARGETS_LIST_ACTION_ID_V1 } =
+            await import('@happier-dev/protocol/actions/actionIdsDatabaseV1');
+        const { DeploymentEnvironmentListHttpResultV1Schema } =
+            await import('@happier-dev/protocol/deployments/deploymentActionsV1');
+        const { app } = await createApp(fixture.team.id, false, undefined, undefined, false, registerDeploymentRoutes);
+        try {
+            const effectActionId = 'deployments.environments.list';
+            const spec = getActionSpec(effectActionId);
+            if (!spec.serverTransport) throw new Error('Environment inventory requires a Home transport');
+            const { method, path } = bindHomeDomainHttpRequestV1({ transport: spec.serverTransport, inputSchema: spec.inputSchema,
+                input: spec.inputSchema.parse({ serverId, dataTargetLinks: true }) });
+            const expectInventory = (payload: unknown) => {
+                const page = DeploymentEnvironmentListHttpResultV1Schema.parse(payload);
+                expect(page).toMatchObject({ ok: true, nextCursor: null });
+                if (!page.ok) throw new Error(page.errorCode);
+                const ids = page.items.map(({ id }) => id);
+                expect(ids).toEqual([visible.id]);
+                expect(ids).not.toContain(hidden.id);
+                expect(ids).not.toContain(foreign.id);
+                expect(page.dataTargetLinks?.map(({ id }) => id)).toEqual([visibleLink.id]);
+            };
+
+            const control = await app.inject({ method, url: path, headers: { authorization: `Bearer ${requesterToken}` } });
+            expect(control.statusCode, control.body).toBe(200);
+            expectInventory(control.json());
+
+            const invoke = (token: string) => mint(app, fixture, 'action.invoke', {
+                ...fixture.envelope, requestId: crypto.randomUUID(),
+                input: { action: parseQualifiedPluginActionId(DATABASE_TARGETS_LIST_ACTION_ID_V1), input: { scope: { kind: 'catalog' } } },
+            }, token);
+            const read = (root: ExternalActionExecutionAuthorizationV1) => app.inject({
+                method, url: path, headers: machineHeaders({ authorizationToken: root.token,
+                    effectActionId, method, path, body: undefined, privateKey: fixture.keyPair.secretKey }),
+            });
+            const catalogue = await invoke(requesterToken);
+            expect(catalogue.binding).toMatchObject({ accountId: requester.account.id, custodianAccountId: fixture.account.id });
+            const signed = await read(catalogue);
+            expect(signed.statusCode, signed.body).toBe(200);
+            expectInventory(signed.json());
+
+            const restricted = await auth.createApiToken({ accountId: fixture.account.id, tokenId: crypto.randomUUID(),
+                label: await preparePlainAccountApiTokenLabel(fixture.account.id, 'Machine only'),
+                grant: { ...API_TOKEN_FULL_GRANT_V1, targets: { sessions: [], machines: [fixture.machine.id] } } });
+            const refused = await read(await invoke(restricted.token));
+            expect(refused.statusCode, refused.body).toBe(403);
+            expect(refused.json()).toMatchObject({ error: 'credential_scope_denied', details: { reason: 'target_not_granted' } });
+        } finally { await app.close(); }
+    });
+
     it('reads only a guest’s published Usage quota on a shared Machine', async () => {
         const fixture = await createFixture({ qualifiedPat: false });
         const guest = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });

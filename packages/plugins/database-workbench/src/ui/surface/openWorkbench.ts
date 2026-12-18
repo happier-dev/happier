@@ -31,8 +31,7 @@ const historyClearInput = defineProtocolObject({ address }, { policy: 'closed' }
 const unavailable = { status: 'unavailable' } as const;
 const unavailableSchema = defineProtocolObject({ status: defineProtocolLiteral(unavailable.status) }, { policy: 'closed' });
 const place = defineProtocolObject(placeFields, { policy: 'closed' }).optional();
-// No operand is the person's own "Open database": the command palette and toolbar cannot name a database, so the
-// Action opens the catalogue where they choose one.
+// The generic Open database command opens the catalogue. A database row carries its exact selection.
 const inputSchema = defineProtocolUnion([
     defineProtocolObject({ descriptor: DatabaseDescriptorV1Schema, place }, { policy: 'closed' }),
     defineProtocolObject({ target: DatabaseWorktreeTargetV1Schema, place }, { policy: 'closed' }),

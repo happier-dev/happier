@@ -10,14 +10,19 @@ import {
     type DatabaseOperationInputV1,
     type DatabaseOperationResultV1,
     DatabaseStatsEnableInputV1Schema,
+    DatabaseTargetsListResultV1Schema,
     type DatabaseTargetsListInputV1,
 } from '@happier-dev/plugin-sdk/database';
 import { readAutomationDatabaseSubjectV1 } from '@happier-dev/plugin-sdk/automations';
 import type { AutomationDatabaseFindingSubjectV1 } from '@happier-dev/plugin-sdk/events';
 import { builtinDatabaseCapabilities } from '@happier-dev/databases/capabilities';
-import { DATABASE_CAPTURE_CLEAR_ACTION_ID_V1, isTelemetryCollectorDestructiveActionV1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { DATABASE_CAPTURE_CLEAR_ACTION_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1, isTelemetryCollectorDestructiveActionV1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { databaseActionOperationClass } from '@happier-dev/protocol/actions/databaseActionMetadata';
-import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { deriveActionChildRequestIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
+import { readExternalActionBindingAuthority } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { readDeploymentEnvironmentInventoryPagesV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { enableOwnServerPostgresqlStatisticsForHost } from './ownServer/dataRoleBootstrap';
 import { withOwnServerDataQueryNativeForHost } from './ownServer/dataQueryNative';
 import { openOwnServerDatabaseConnectionForHost } from './ownServer/databaseConnection';
@@ -45,17 +50,19 @@ import { createManagedReadAccessForHost } from './managedReadAccessForHost';
 import { bindReviewedReadLoginForHost } from './bindReviewedReadLoginForHost';
 import { readHostAdmittedReviewedParentV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
-import { resolveRequesterSavedSecretActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRequesterAccountActionContext, resolveRequesterSavedSecretActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readSavedSecretMaterializerForOperation, SavedSecretOperationAdmissionError } from '@/settings/secrets/savedSecretCatalogRead';
 import { logger } from '@/ui/logger';
 import { LaunchSecretReferenceOverlayError, materializeSavedSecretReferenceBinding } from '@/settings/secrets/secretReferenceOverlay';
 import { createSharedSavedSecretForOperation } from '@/settings/secrets/createSharedSavedSecretForOperation';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { dispatchOriginalAccountAction, projectChildExternalActionRequesterInvocation } from '@/api/externalActionExecutionAuthorization';
+
 import { hasRequesterTelemetryArtifact, readOwnAccountTelemetryArtifact, readRequesterTelemetryArtifact } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 
 type AttachmentHost = Pick<DeploymentTargetRoleAdmissionHost, 'serverId' | 'machineId' | 'installationId'
-    | 'credentialOwnerAccountId' | 'credentials' | 'serverHttpBaseUrl' | 'readEnvironment' | 'readReceipt' | 'assertCurrent'> & Readonly<{
+    | 'credentialOwnerAccountId' | 'credentials' | 'serverHttpBaseUrl' | 'readEnvironment' | 'listEnvironmentInventory' | 'readReceipt' | 'assertCurrent'> & Readonly<{
         readConnectedAccountPurposes?(retainCleanup?: PluginInvocationServicesSeed['retainCleanup']):
             Readonly<{ owner: ConnectedAccountPurposeBindingOwner }> | null
             | Promise<Readonly<{ owner: ConnectedAccountPurposeBindingOwner }> | null>;
@@ -472,6 +479,85 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
                 environmentId: signedAccess?.policyEnvironmentId ?? environment.id, revision: signedAccess?.policyRevision ?? environment.revision } };
         },
         async listTargets(request) {
+            if (request.scope.kind === 'catalog') {
+                const unavailable = { complete: false, reason: 'transport_unproven' } as const;
+                const targets: DatabaseDescriptorV1[] = [];
+                const signal = input.seed.signal;
+                if (!context) return { targets, completeness: unavailable };
+                const captured = { ...context, signal };
+                const host = await input.readHost(captured);
+                if (!host?.listEnvironmentInventory || host.credentialOwnerAccountId !== input.seed.admittedRequesterAccountId) {
+                    return { targets, completeness: unavailable };
+                }
+                const readInventory = host.listEnvironmentInventory;
+                const sessionChild = captured.executeOrdinaryChildAction;
+                const requester = readRequesterAccountActionContext(captured.externalActionExecutionAuthorization);
+                const caller = input.seed.initiatingActionCaller ?? captured.actionCaller;
+                const authority = binding ? readExternalActionBindingAuthority(binding, captured.authority) : captured.authority;
+                const invocation = projectChildExternalActionRequesterInvocation({ retainedInvocation: requester?.invocation,
+                    fallbackContext: { ...captured, ...(caller ? { actionCaller: caller } : {}) }, authority });
+                // The exact child re-enters the original Session or Account Action owner.
+                // A credential-scoped root cannot switch to the daemon's bearer credential.
+                const canDispatchAccountChild = !captured.externalActionCredential && (!binding || 'authentication' in binding)
+                    && !binding?.sessionActionOrigin && !binding?.workflowActionOrigin
+                    && caller?.kind !== 'session' && caller?.kind !== 'workflowRun';
+                if (!sessionChild && (!invocation || !canDispatchAccountChild)) return { targets, completeness: unavailable };
+                const action = parseQualifiedPluginActionId(DATABASE_TARGETS_LIST_ACTION_ID_V1)!;
+                const parentRequestId = input.seed.requestId ?? context.actionRequestId ?? input.seed.correlationId;
+                let position = 0;
+                let completeness: DatabaseCompletenessV1 = { complete: true };
+                const pages = readDeploymentEnvironmentInventoryPagesV1({ serverId: host.serverId, dataTargetLinks: true },
+                    request => readInventory(request, captured));
+                for await (const page of pages) {
+                    if (!page.ok) return { targets, completeness: unavailable };
+                    if (page.coverage === 'partial') completeness = unavailable;
+                    const environments = new Map(page.items.map(row => [row.id, row]));
+                    const projects = new Map(page.projectSources?.map(row => [row.id, row.name]));
+                    // Each admitted data link has one controller. The exact Action owns provider discovery and admission.
+                    const reads = (page.dataTargetLinks ?? []).flatMap(link => {
+                        const row = environments.get(link.environmentId);
+                        if (!row?.controllerMachineId) {
+                            completeness = unavailable;
+                            return [];
+                        }
+                        const environment = { serverId: row.serverId, projectSourceId: row.projectSourceId, environmentId: row.id };
+                        const exactInput = { action, input: { scope: {
+                            kind: 'environment', environment, selection: { kind: 'managed_link', targetLinkId: link.id },
+                        } } };
+                        const target = { kind: 'machine' as const, machineId: row.controllerMachineId };
+                        const requestId = deriveActionChildRequestIdV1({ parentRequestId,
+                            parentActionId: ACTION_INVOKE_ACTION_ID_V1, childActionId: ACTION_INVOKE_ACTION_ID_V1,
+                            position: position++ });
+                        const result = sessionChild
+                            ? sessionChild(ACTION_INVOKE_ACTION_ID_V1, exactInput, { actionRequestId: requestId, externalActionTarget: target, signal })
+                            : dispatchOriginalAccountAction({ actionId: ACTION_INVOKE_ACTION_ID_V1, input: exactInput, requestId, target,
+                                credentials: host.credentials, authority: invocation?.authority, invocation,
+                                serverIdentityId: host.serverId, serverHttpBaseUrl: host.serverHttpBaseUrl,
+                                ...(requester ? { isCurrent: requester.isCurrent } : {}), signal });
+                        return [{ result, projectName: projects.get(row.projectSourceId) }];
+                    });
+                    const replies = await Promise.allSettled(reads.map(read => read.result));
+                    signal.throwIfAborted();
+                    for (const [index, reply] of replies.entries()) {
+                        if (reply.status === 'rejected' || !reply.value.ok) {
+                            completeness = unavailable;
+                            continue;
+                        }
+                        const result = DatabaseTargetsListResultV1Schema.safeParse(reply.value.result);
+                        if (!result.success) {
+                            completeness = unavailable;
+                            continue;
+                        }
+                        const projectName = reads[index]?.projectName;
+                        for (const descriptor of result.data.targets) {
+                            targets.push(projectName === undefined ? descriptor
+                                : { ...descriptor, origin: { ...descriptor.origin, projectName } });
+                        }
+                        if (!result.data.completeness.complete) completeness = result.data.completeness;
+                    }
+                }
+                return { targets, completeness };
+            }
             if (request.scope.kind !== 'environment') return { targets: [], completeness: { complete: true } };
             const { selection, environment } = request.scope;
             const admission = await readEnvironment(request.scope, selection?.kind === 'managed_link' ? selection.targetLinkId : undefined,

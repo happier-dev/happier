@@ -626,7 +626,7 @@ export default {
           time: 'Step 1',
           station: 'Discover',
           title: 'Your databases, already listed',
-          text: 'Dev databases from your worktrees (Where Happier looked names the dotenv files it checked), deployed Environments and linked Neon, Supabase or Railway databases show up on their own. Open a .sqlite, .db or .sqlite3 file from any Files list in the read-only SQLite viewer, connect others privately from Saved Secrets, and share them with a Team from the Databases rail.',
+          text: 'Find saved connections and linked Neon, Supabase or Railway databases by name in the command palette. Each linked result opens its exact Project Environment database. Dev servers shows databases from your worktrees, and Where Happier looked names the dotenv files it checked. Open a .sqlite, .db or .sqlite3 file from any Files list in the read-only SQLite viewer, connect others privately from Saved Secrets, and share them with a Team from the Databases rail.',
           pic: { ...FIND_DEV, crop: [880, 200, 1880, 1300], alt: 'Database Workbench listing local worktree dev databases and deployed Environments.' },
         },
         {
