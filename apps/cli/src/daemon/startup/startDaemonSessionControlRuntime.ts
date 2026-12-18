@@ -8531,50 +8531,12 @@ export async function startDaemonSessionControlRuntime(
       },
       logDebug: (message, error) => logger.debug(message, error),
     });
-  const runtimeAuthRecoveryStormEvents: number[] = [];
-  const runtimeAuthRecoveryStormWindowMs = resolvePositiveIntEnv(
-    params.processEnv
-      .HAPPIER_CONNECTED_SERVICES_RUNTIME_AUTH_RECOVERY_STORM_WINDOW_MS,
-    60_000,
-    { min: 1_000, max: 60 * 60_000 },
-  );
-  const runtimeAuthRecoveryStormThreshold = resolvePositiveIntEnv(
-    params.processEnv
-      .HAPPIER_CONNECTED_SERVICES_RUNTIME_AUTH_RECOVERY_STORM_THRESHOLD,
-    5,
-    { min: 1, max: 1_000 },
-  );
-  const runtimeAuthRecoveryStormDelayMs = resolvePositiveIntEnv(
-    params.processEnv
-      .HAPPIER_CONNECTED_SERVICES_RUNTIME_AUTH_RECOVERY_STORM_DELAY_MS,
-    30_000,
-    { min: 1_000, max: 60 * 60_000 },
-  );
   const runtimeAuthRecoveryJitterMaxMs = resolvePositiveIntEnv(
     params.processEnv
       .HAPPIER_CONNECTED_SERVICES_RUNTIME_AUTH_RECOVERY_JITTER_MS,
     250,
     { min: 1, max: 60_000 },
   );
-  const shouldCountRuntimeAuthRecoveryAsLocalServerStorm = (
-    classification: RuntimeAuthRecoveryDiagnostic['errorClassification'],
-  ): boolean => {
-    if (classification?.retryable !== true) return false;
-    return (
-      classification.kind === 'timeout' ||
-      classification.kind === 'network' ||
-      classification.kind === 'server_error'
-    );
-  };
-  const pruneRuntimeAuthRecoveryStormEvents = (nowMs: number): void => {
-    const cutoffMs = nowMs - runtimeAuthRecoveryStormWindowMs;
-    while (
-      runtimeAuthRecoveryStormEvents.length > 0 &&
-      (runtimeAuthRecoveryStormEvents[0] ?? 0) < cutoffMs
-    ) {
-      runtimeAuthRecoveryStormEvents.shift();
-    }
-  };
   const recordRuntimeAuthRecoveryDiagnostic = (
     diagnostic: RuntimeAuthRecoveryDiagnostic,
   ): void => {
@@ -8599,16 +8561,6 @@ export async function startDaemonSessionControlRuntime(
       });
     }
     if (
-      diagnostic.event === 'runtime_auth_recovery_enqueue' &&
-      shouldCountRuntimeAuthRecoveryAsLocalServerStorm(
-        diagnostic.errorClassification,
-      )
-    ) {
-      const nowMs = Date.now();
-      pruneRuntimeAuthRecoveryStormEvents(nowMs);
-      runtimeAuthRecoveryStormEvents.push(nowMs);
-    }
-    if (
       diagnostic.event === 'runtime_auth_recovery_dead_letter' ||
       diagnostic.event === 'runtime_auth_recovery_terminal'
     ) {
@@ -8616,9 +8568,6 @@ export async function startDaemonSessionControlRuntime(
         '[DAEMON RUN] Connected-service runtime-auth recovery stopped',
         diagnostic,
       );
-    }
-    if (diagnostic.event === 'runtime_auth_recovery_success') {
-      runtimeAuthRecoveryStormEvents.length = 0;
     }
   };
   const resolveCurrentRuntimeAuthFailureSourceForSession: NonNullable<
@@ -9379,24 +9328,6 @@ export async function startDaemonSessionControlRuntime(
             });
           }),
         );
-      },
-      gate: () => {
-        const nowMs = Date.now();
-        pruneRuntimeAuthRecoveryStormEvents(nowMs);
-        if (
-          runtimeAuthRecoveryStormEvents.length <
-          runtimeAuthRecoveryStormThreshold
-        ) {
-          return { status: 'open' as const };
-        }
-        return {
-          status: 'delayed' as const,
-          retryAtMs:
-            nowMs +
-            runtimeAuthRecoveryStormDelayMs +
-            Math.floor(Math.random() * runtimeAuthRecoveryJitterMaxMs),
-          reason: 'local_server_storm',
-        };
       },
       recordDiagnostic: recordRuntimeAuthRecoveryDiagnostic,
     });

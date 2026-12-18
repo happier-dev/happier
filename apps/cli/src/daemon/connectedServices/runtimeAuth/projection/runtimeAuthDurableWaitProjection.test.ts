@@ -11,12 +11,10 @@ describe('durable runtime-auth wait presentation', () => {
   it.each([null, 60_000])('publishes the actual scheduled wait with reset %s through the daemon delivery owner', async (resetsAtMs) => {
     const directory = await mkdtemp(join(tmpdir(), 'runtime-auth-projection-'));
     const diagnostics: RuntimeAuthRecoveryDiagnostic[] = [];
-    let delayAtMs: number | null = null;
     const scheduler = new RuntimeAuthRecoveryScheduler({
       nowMs: () => 1_000,
       durableStore: createRecoveryIntentFileStore(join(directory, 'recovery.json')),
       recordDiagnostic: (event) => { diagnostics.push(event); },
-      gate: () => delayAtMs === null ? { status: 'open' } : { status: 'delayed', retryAtMs: delayAtMs, reason: 'local_server_storm' },
       recover: async () => ({ status: 'no_eligible_member', groupExhausted: true }),
     });
     try {
@@ -59,17 +57,12 @@ describe('durable runtime-auth wait presentation', () => {
           result: { status: 'no_eligible_member', groupExhausted: true },
         });
       });
-      expect(await scheduler.drainPendingVisibleEvents(async () => {})).toBe(1);
-      delayAtMs = 120_000;
-      diagnostics.length = 0;
-      await scheduler.wake({ sessionId: 'session', reason: 'manual' });
-      expect(diagnostics.some((event) => event.event === 'runtime_auth_recovery_delayed' && event.transcriptEvent)).toBe(true);
       const delayedProjections: unknown[] = [];
       await scheduler.drainPendingVisibleEvents(async (delivery) => {
         delayedProjections.push({ sessionUsageLimitRecoveryV1: buildRuntimeAuthUsageLimitRecoveryProjection(delivery.recoveryIntent) });
       });
       expect(delayedProjections).toEqual([expect.objectContaining({
-        sessionUsageLimitRecoveryV1: expect.objectContaining({ nextCheckAtMs: delayAtMs }),
+        sessionUsageLimitRecoveryV1: expect.objectContaining({ nextCheckAtMs: 90_000 }),
       })]);
     } finally {
       scheduler.dispose();

@@ -1,5 +1,5 @@
 import '@/testkit/async/mockNodeTimers';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import type { ConnectedServiceRuntimeFailureClassification } from './types';
 import { handleConnectedServiceRuntimeAuthFailure } from './handleConnectedServiceRuntimeAuthFailure';
@@ -31,9 +31,6 @@ type RuntimeAuthRecoveryModule = Readonly<{
       resumePromptMode?: 'standard' | 'off' | 'custom';
       recoveryInvocationSource?: 'scheduler_retry';
     }) => Promise<unknown>;
-    gate?: (input: { sessionId: string; intent: unknown }) =>
-      | { status: 'open' }
-      | { status: 'delayed'; retryAtMs: number; reason: string };
     recordDiagnostic?: (event: unknown) => void;
     durableStore?: DurableBackoffRecoveryStore<RuntimeAuthRecoveryIntent>;
   }) => {
@@ -2972,51 +2969,31 @@ describe('RuntimeAuthRecoveryScheduler', () => {
       expect(scheduler.read('credential-retry')).toMatchObject({ status: 'waiting', failurePhase: 'apply' });
     });
 
-  it('delays retry during a local-server storm and keeps retryable failures pending', async () => {
+  it('starts each due intent once and honors its own backoff before the next start', async () => {
     const { RuntimeAuthRecoveryScheduler } = await loadModule();
-    const diagnostics: unknown[] = [];
-    const recover = vi.fn(async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000);
+    const recover = vi.fn(async (_input: { sessionId: string }) => {
       throw new Error('timeout of 5000ms exceeded');
     });
-    let nowMs = 2_000;
-    const delayed = new RuntimeAuthRecoveryScheduler({
-      nowMs: () => nowMs,
-      recover,
-      gate: () => ({ status: 'delayed', retryAtMs: 32_000, reason: 'local_server_storm' }),
-      recordDiagnostic: (event) => diagnostics.push(event),
-    });
-    await delayed.enqueueHandlerFailure({
-      sessionId: 'sess_1',
-      switchesThisTurn: 0,
-      classification: usageLimitClassification(),
-      error: new Error('timeout of 5000ms exceeded'),
-    });
+    const scheduler = new RuntimeAuthRecoveryScheduler({ nowMs: Date.now, baseBackoffMs: 1_000, recover });
+    onTestFinished(() => { scheduler.dispose(); vi.useRealTimers(); });
+    const sessionIds = ['first', 'second', 'third'];
+    for (const sessionId of sessionIds) {
+      await expect(scheduler.enqueueHandlerFailure({
+        sessionId,
+        classification: usageLimitClassification(),
+        error: new Error('timeout of 5000ms exceeded'),
+      })).resolves.toMatchObject({ status: 'scheduled', nextRetryAtMs: 2_000 });
+    }
 
-    nowMs = 3_000;
-    await expect(delayed.wake({ sessionId: 'sess_1', reason: 'timer' })).resolves.toEqual({ status: 'waiting' });
+    await vi.advanceTimersByTimeAsync(999);
     expect(recover).not.toHaveBeenCalled();
-    expect(delayed.read('sess_1')).toMatchObject({
-      status: 'waiting',
-      nextRetryAtMs: 32_000,
-      lastError: 'local_server_storm',
-    });
-
-    const deadLetter = new RuntimeAuthRecoveryScheduler({
-      nowMs: () => 3_000,
-      recover,
-      recordDiagnostic: (event) => diagnostics.push(event),
-    });
-    await deadLetter.enqueueHandlerFailure({
-      sessionId: 'sess_2',
-      switchesThisTurn: 0,
-      classification: usageLimitClassification(),
-      error: new Error('timeout of 5000ms exceeded'),
-    });
-    await expect(deadLetter.wake({ sessionId: 'sess_2', reason: 'timer' })).resolves.toEqual({ status: 'waiting' });
-    expect(deadLetter.read('sess_2')).toMatchObject({ status: 'waiting', attemptCount: 1 });
-    expect(diagnostics).toEqual(expect.arrayContaining([
-      expect.objectContaining({ event: 'runtime_auth_recovery_delayed', sessionId: 'sess_1' }),
-    ]));
+    await vi.advanceTimersByTimeAsync(1);
+    expect(recover.mock.calls.map(([input]) => input.sessionId).sort()).toEqual(sessionIds);
+    for (const sessionId of sessionIds) {
+      expect(scheduler.read(sessionId)).toMatchObject({ status: 'waiting', attemptCount: 1 });
+    }
   });
 
   it('preserves same-key attempt state across repeated reports without dead-lettering', async () => {

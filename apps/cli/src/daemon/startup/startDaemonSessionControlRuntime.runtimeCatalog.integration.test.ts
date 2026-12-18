@@ -21779,16 +21779,18 @@ describe('startDaemonSessionControlRuntime', () => {
         ).toBe(sourceAuthorization);
     });
 
-    it('keeps provider limit recovery work out of the local server storm gate', async () => {
-        const stageRuntimeAuthRecoveryTranscriptEvent = vi.fn(async () => ({
-            persisted: true as const,
-            delivered: false,
-        }));
-        handleConnectedServiceRuntimeAuthFailureForSessionMock.mockClear();
-        handleConnectedServiceRuntimeAuthFailureForSessionMock.mockImplementation(async () => ({
-            handled: false,
-            reason: 'unhandled',
-        }));
+    it('attempts a due account quota reset after unrelated transient recovery enqueues', async () => {
+        const stageRuntimeAuthRecoveryTranscriptEvent = vi.fn(async () => ({ persisted: true as const, delivered: false }));
+        vi.useFakeTimers({ toFake: ['Date'] });
+        const startAtMs = Date.now();
+        const resetAtMs = startAtMs + 1_000;
+        const credentialReads: string[] = [];
+        const homeGet = vi.spyOn(axios, 'get').mockImplementation(async (url) => {
+            const path = new URL(String(url)).pathname;
+            if (path === '/v4/connect/qualified/credential') credentialReads.push(path);
+            return { status: 404, data: null };
+        });
+        onTestFinished(() => { homeGet.mockRestore(); vi.useRealTimers(); });
         await startDaemonSessionControlRuntime({
             machineId: 'machine-1',
             credentials: {
@@ -21799,6 +21801,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 stageTranscriptEvent: stageRuntimeAuthRecoveryTranscriptEvent,
             },
             api: {
+                getAccountEncryptionMode: async () => 'plain',
                 getConnectedServiceAuthGroup: vi.fn(),
                 updateConnectedServiceAuthGroupActiveProfile: vi.fn(),
             } as never,
@@ -21818,85 +21821,48 @@ describe('startDaemonSessionControlRuntime', () => {
             requestShutdown: vi.fn(),
             processEnv: {
                 HAPPIER_CONNECTED_SERVICES_RUNTIME_AUTH_RECOVERY_STORM_THRESHOLD: '2',
-                HAPPIER_CONNECTED_SERVICES_RUNTIME_AUTH_RECOVERY_STORM_DELAY_MS: '1000',
+                HAPPIER_CONNECTED_SERVICES_RUNTIME_AUTH_RECOVERY_BASE_DELAY_MS: '10000',
                 HAPPIER_CONNECTED_SERVICES_RUNTIME_AUTH_RECOVERY_JITTER_MS: '1',
             },
         });
 
-        const controlServerInput = vi.mocked(startDaemonControlServer).mock.calls.at(-1)?.[0];
-        const runtimeAuthRecoveryScheduler = controlServerInput?.runtimeAuthRecoveryScheduler as
-            | {
-                beginClassifiedFailure: (input: {
-                    sessionId: string;
-                    switchesThisTurn: number;
-                    classification: {
-                        kind: 'usage_limit';
-                        serviceId: string;
-                        profileId: string | null;
-                        groupId: string | null;
-                        resetsAtMs: null;
-                        retryAfterMs: null;
-                        limitCategory: 'usage_limit';
-                        quotaScope: 'account';
-                        providerLimitId: string;
-                        planType: null;
-                        rateLimits: null;
-                        source: 'structured_provider_error';
-                    };
-                }) => Promise<unknown>;
-                wake: (input: { sessionId: string; reason: 'manual' }) => Promise<Readonly<{ status: string }>>;
-            }
+        const scheduler = vi.mocked(startDaemonControlServer).mock.calls.at(-1)?.[0].runtimeAuthRecoveryScheduler as
+            | import('../connectedServices/runtimeAuth/RuntimeAuthRecoveryScheduler').RuntimeAuthRecoveryScheduler
             | undefined;
-        expect(runtimeAuthRecoveryScheduler).toBeDefined();
+        if (!scheduler) throw new Error('Runtime-auth recovery scheduler was not installed');
+        onTestFinished(() => scheduler.dispose());
 
-        const providerLimitClassification = {
-            kind: 'usage_limit',
-            serviceId: 'openai-codex',
-            profileId: 'primary',
-            groupId: 'codex-main',
-            resetsAtMs: null,
-            retryAfterMs: null,
-            limitCategory: 'usage_limit',
-            quotaScope: 'account',
-            providerLimitId: 'weekly',
-            planType: null,
-            rateLimits: null,
-            source: 'structured_provider_error',
+        const unrelated = {
+            kind: 'usage_limit', serviceId: 'happier.agent.codex/openai-codex', profileId: 'primary', groupId: 'pool',
+            quotaScope: 'account', resetsAtMs: null, retryAfterMs: null, limitCategory: 'usage_limit', providerLimitId: 'weekly',
+            action: null, planType: null, rateLimits: null, source: 'structured_provider_error',
         } as const;
+        for (const id of ['unrelated-timeout-a', 'unrelated-timeout-b']) {
+            await expect(scheduler.enqueueHandlerFailure({ sessionId: id, switchesThisTurn: 0,
+                classification: unrelated, error: new Error('timeout of 5000ms exceeded'),
+            })).resolves.toMatchObject({ status: 'scheduled' });
+            expect(scheduler.read(id)).toMatchObject({ status: 'waiting', nextRetryAtMs: startAtMs + 10_000 });
+        }
+        const target = { ...unrelated, profileId: 'separate', groupId: null, resetsAtMs: resetAtMs };
+        const sessionId = 'distinct-account-reset';
+        const intake = await scheduler.beginClassifiedFailure({ sessionId, switchesThisTurn: 0, classification: target });
+        if (intake.status !== 'scheduled') throw new Error('Account reset recovery was not admitted');
+        await scheduler.settleResultByKey({ sessionId, ...target, expectedAttemptId: intake.attemptId,
+            classificationResetsAtMs: resetAtMs, classificationFailureKind: 'usage_limit',
+            result: { status: 'no_eligible_member', groupExhausted: true },
+        });
+        expect(scheduler.read(sessionId)).toMatchObject({ status: 'waiting', nextRetryAtMs: resetAtMs });
+        const readsBeforeReset = credentialReads.length;
+        vi.setSystemTime(resetAtMs);
 
-        await runtimeAuthRecoveryScheduler!.beginClassifiedFailure({
-            sessionId: 'sess-provider-limit-a',
-            switchesThisTurn: 0,
-            classification: providerLimitClassification,
-        });
-        await runtimeAuthRecoveryScheduler!.beginClassifiedFailure({
-            sessionId: 'sess-provider-limit-b',
-            switchesThisTurn: 0,
-            classification: providerLimitClassification,
-        });
-        await runtimeAuthRecoveryScheduler!.beginClassifiedFailure({
-            sessionId: 'sess-provider-limit-target',
-            switchesThisTurn: 0,
-            classification: providerLimitClassification,
-        });
+        await scheduler.wake({ sessionId, reason: 'timer' });
 
-        handleConnectedServiceRuntimeAuthFailureForSessionMock.mockClear();
-        const wakeResult = await runtimeAuthRecoveryScheduler!.wake({
-            sessionId: 'sess-provider-limit-target',
-            reason: 'manual',
-        });
-
-        expect(wakeResult.status).not.toBe('waiting');
-        expect(handleConnectedServiceRuntimeAuthFailureForSessionMock).toHaveBeenCalledTimes(1);
-        expect(stageRuntimeAuthRecoveryTranscriptEvent).not.toHaveBeenCalledWith(expect.objectContaining({
-                sessionId: 'sess-provider-limit-target',
-                data: expect.objectContaining({
-                    status: 'retry_scheduled',
-                    diagnostic: expect.objectContaining({
-                        reason: 'local_server_storm',
-                    }),
-                }),
-        }));
+        // The real continuation checks the distinct Account binding at Home.
+        // A missing binding then settles as superseded, preserving the existing admission check.
+        expect(credentialReads).toHaveLength(readsBeforeReset + 1);
+        for (const id of ['unrelated-timeout-a', 'unrelated-timeout-b']) {
+            expect(scheduler.read(id)).toMatchObject({ status: 'waiting', nextRetryAtMs: startAtMs + 10_000 });
+        }
     });
 
     it('keeps exact provider-outcome proof waits pending when tracked activity cannot be provider-verified', async () => {

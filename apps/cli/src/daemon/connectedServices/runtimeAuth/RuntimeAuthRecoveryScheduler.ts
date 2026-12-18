@@ -1021,9 +1021,6 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
       interruptedOriginId?: string;
     }>) => Promise<unknown>;
     continueAfterUsageLimitReset?: (intent: RuntimeAuthRecoveryIntent, context: { probeRequired: boolean }) => Promise<unknown>;
-    gate?: (input: { sessionId: string; intent: RuntimeAuthRecoveryIntent }) =>
-      | Readonly<{ status: 'open' }>
-      | Readonly<{ status: 'delayed'; retryAtMs: number; reason: string }>;
     recordDiagnostic?: (event: RuntimeAuthRecoveryDiagnostic) => void;
     durableStore?: DurableBackoffRecoveryStore<RuntimeAuthRecoveryIntent>;
   }>) {
@@ -1333,9 +1330,6 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
           };
         }
       },
-      gate: deps.gate
-        ? ({ intent }) => deps.gate!({ sessionId: intent.sessionId, intent })
-        : undefined,
       clearOnSuccess: false,
       onSuccess: async ({ intent }) => {
         if (!intent.attemptId) {
