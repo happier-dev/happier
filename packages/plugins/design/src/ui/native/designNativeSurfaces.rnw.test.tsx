@@ -16,7 +16,7 @@ import {
   createSurfaceContextFixture,
   type PluginUiTestkit,
 } from '@happier-dev/plugin-sdk/testing';
-import type { SurfaceContext } from '@happier-dev/plugin-sdk/ui';
+import type { PluginUiActionFailureV1, SurfaceContext } from '@happier-dev/plugin-sdk/ui';
 import { PluginUiHostPresentationScope } from '@happier-dev/plugin-ui/advanced';
 import { projectHappierUiEnvironment } from '@happier-dev/plugin-ui/environment';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
@@ -1394,6 +1394,47 @@ describe('Project Design tab (native)', () => {
     expect(view.opened).toHaveLength(1);
     expect(view.opened[0]).toMatchObject({ view: DESIGN_STUDIO_ID, input: LAUNCH });
     expect(readDesignStudioRoute(view.opened[0]?.subPath)).toMatchObject({ ref });
+  });
+
+  it('lets the host present the repository checkout refusal with its typed recovery data', async () => {
+    const details = { reason: 'checkout_missing' };
+    const failureCause = { phase: 'execution_authorization', errorClass: 'Error', errorCode: null, httpStatus: null } as const;
+    const recovery = 'Reconnect the Machine with this checkout.';
+    const presented = vi.fn(({ failure }: { failure: PluginUiActionFailureV1 }) => ({
+      reason: failure.errorCode === 'source_unavailable' ? recovery : 'Unexpected checkout refusal.',
+      nextStep: null, technicalDetails: [],
+    }));
+    const view = await mount(renderProject, respond({
+      [DESIGN_ACTION_IDS.listRepo]: () => {
+        throw new PluginError({ code: 'source_unavailable', details, failureCause });
+      },
+    }), { target }, undefined, undefined, presented);
+
+    expect.soft(view.text(), 'REPO_CATALOG_TYPED_RECOVERY').toContain(recovery);
+    expect(presented).toHaveBeenCalledWith(expect.objectContaining({
+      failure: expect.objectContaining({ errorCode: 'source_unavailable', details, failureCause }),
+    }));
+  });
+
+  it('shows the repository list failure once and retries without a recovery detail', async () => {
+    let available = false;
+    const hostFallback = 'Request failed.';
+    const view = await mount(renderProject, respond({
+      [DESIGN_ACTION_IDS.listRepo]: () => {
+        if (!available) throw new PluginError({ code: 'internal_error', details: { requestId: 'repository-list-request' } });
+        return { works: [] };
+      },
+    }), { target }, undefined, undefined, () => ({
+      reason: hostFallback, nextStep: null, technicalDetails: [],
+    }));
+
+    const failure = 'Repository designs could not be listed';
+    expect(view.text().split(failure), 'REPO_CATALOG_SINGLE_FAILURE').toHaveLength(2);
+    expect(view.text(), 'REPO_CATALOG_SINGLE_FAILURE').not.toContain(hostFallback);
+    available = true;
+    await view.press('Retry');
+    expect(view.text()).toContain('No designs in this checkout');
+    expect(view.text()).not.toContain(failure);
   });
 
   it('Refresh from repo re-reads a repo-made system’s checkout once and opens the save flow only when the repo changed', async () => {

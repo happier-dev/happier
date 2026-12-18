@@ -1,9 +1,9 @@
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
-import { presentActionFailure, readHostedWebArtifactBinaryClient } from '@happier-dev/plugin-sdk/ui';
+import { readHostedWebArtifactBinaryClient } from '@happier-dev/plugin-sdk/ui';
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '../actions/designActionIds.js';
 import type { DesignRepoRef } from '../actions/designRepoContracts.js';
 import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
-import { buildQualifiedPluginContributionKey, isPluginError, isRecord, PluginError, readPluginErrorRequestIdV1, type JsonValue } from '@happier-dev/plugin-sdk';
+import { buildQualifiedPluginContributionKey, isPluginError, isRecord, PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 import { DiscussionListResultV1Schema, isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import { ArtifactRevisionV1Schema, type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
 import { PluginUiActionOperationHostReadResultV1ProtocolSchema } from '@happier-dev/plugin-sdk/protocol';
@@ -21,7 +21,7 @@ import { designStudioRepoWorkPath, designStudioSystemPath, designStudioWorkPath,
 import { readRepoDesignEditor } from './repoDesignEditor.js';
 import { designMixApplyInput, designMixPart, type DesignMixPart, type DesignMixPinned } from './editor/designNavigation.js';
 import type { DesignPanelCandidateSelection } from './mountDesignPanelWidget.js';
-import { readableDesignMessage } from './designMessages.js';
+import { designActionFailureWords, presentDesignActionFailure, readableDesignMessage } from './designMessages.js';
 import { mountDesignStudioView, type DesignStudioView } from './systems/mountDesignStudioViews.js';
 
 /** A mount may retire while an issued host read still has no receipt. */
@@ -76,27 +76,8 @@ export async function mountDesignPage(context: RenderContext) {
         retry.hidden = !recovery;
     }
 
-    function presentFailure(cause: PluginError, failureSignal: AbortSignal) {
-        if (typeof hostApi.presentActionFailure !== 'function') return;
-        const message = readableDesignMessage(cause.data.message);
-        const requestId = readPluginErrorRequestIdV1(cause);
-        return presentActionFailure(hostApi, {
-            ok: false, errorCode: cause.code,
-            ...(message === undefined ? {} : { message }),
-            ...(requestId === undefined ? {} : { requestId }),
-            ...(cause.details === undefined ? {} : { details: cause.details }),
-            ...(cause.data.remediation === undefined ? {} : { remediation: cause.data.remediation }),
-            ...(cause.data.failureCause === undefined ? {} : { failureCause: cause.data.failureCause }),
-        }, { signal: failureSignal });
-    }
-
-    /** The host's reason and next step for a refusal, as the one sentence the editor and the Studio views show. */
-    async function failureWords(error: PluginError, failureSignal: AbortSignal) {
-        const result = await presentFailure(error, failureSignal);
-        if (!result) return undefined;
-        const messages = new Set([readableDesignMessage(result.reason), readableDesignMessage(result.nextStep ?? undefined)].filter(Boolean));
-        return messages.size > 0 ? [...messages].join(' ') : undefined;
-    }
+    const failureWords = (error: PluginError, failureSignal: AbortSignal) =>
+        designActionFailureWords(hostApi, error, failureSignal);
 
     function unavailable(error: unknown, recovery = retryOpen, fallback = 'Design work could not be opened.') {
         if (signal.aborted) return;
@@ -106,7 +87,7 @@ export async function mountDesignPage(context: RenderContext) {
         if (!cause) return;
         const current = new AbortController();
         presentation = current;
-        void presentFailure(cause, AbortSignal.any([signal, current.signal]))?.then(result => {
+        void presentDesignActionFailure(hostApi, cause, AbortSignal.any([signal, current.signal]))?.then(result => {
             if (!signal.aborted && !current.signal.aborted) status.textContent = readableDesignMessage(result.reason) ?? message ?? fallback;
         }, () => {});
     }

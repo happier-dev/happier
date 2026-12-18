@@ -1,5 +1,7 @@
 import { SessionInputHandoffResultV1Schema, type ActionSessionAddressV1 } from '@happier-dev/plugin-sdk/sessions';
+import { readPluginErrorRequestIdV1 } from '@happier-dev/plugin-sdk';
 import { isPluginError, type PluginError } from '@happier-dev/plugin-sdk/errors';
+import { presentActionFailure, type PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 
 /** A message a person can read: never `internal_error` or a bare error code (a PluginError without its own message). */
 export function readableDesignMessage(message: string | undefined) {
@@ -13,6 +15,28 @@ export function errorMessage(error: unknown, fallback: string) {
 
 /** The host's words for a refused Action. */
 export type PresentDesignFailure = (error: PluginError, signal: AbortSignal) => Promise<string | undefined>;
+
+export function presentDesignActionFailure(hostApi: PluginUiHostApi, cause: PluginError, signal: AbortSignal) {
+    if (typeof hostApi.presentActionFailure !== 'function') return;
+    const message = readableDesignMessage(cause.data.message);
+    const requestId = readPluginErrorRequestIdV1(cause);
+    return presentActionFailure(hostApi, {
+        ok: false, errorCode: cause.code,
+        ...(message === undefined ? {} : { message }),
+        ...(requestId === undefined ? {} : { requestId }),
+        ...(cause.details === undefined ? {} : { details: cause.details }),
+        ...(cause.data.remediation === undefined ? {} : { remediation: cause.data.remediation }),
+        ...(cause.data.failureCause === undefined ? {} : { failureCause: cause.data.failureCause }),
+    }, { signal });
+}
+
+/** The host's reason and next step for a refused Design Action. */
+export async function designActionFailureWords(hostApi: PluginUiHostApi, error: PluginError, signal: AbortSignal) {
+    const result = await presentDesignActionFailure(hostApi, error, signal);
+    if (!result) return undefined;
+    const messages = new Set([readableDesignMessage(result.reason), readableDesignMessage(result.nextStep ?? undefined)].filter(Boolean));
+    return messages.size > 0 ? [...messages].join(' ') : undefined;
+}
 
 /** Why a step failed: the host's words for a refused Action, else the step's own sentence. */
 export async function failureText(error: unknown, fallback: string, presentFailure: PresentDesignFailure | undefined, signal: AbortSignal) {

@@ -5,11 +5,11 @@ import type { z } from 'zod/v4';
 
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import { DESIGN_REPO_DIRECTORY, DESIGN_REPO_MANIFEST, DesignRepoListResultSchema, type DesignRepoRef } from '../../actions/designRepoContracts.js';
+import { designActionFailureWords, failureText, readableDesignMessage } from '../designMessages.js';
 import type { DesignStudioProject } from '../designStudioRoutes.js';
-import { errorText } from './designNativeActions.js';
 
 type RepoWork = z.infer<typeof DesignRepoListResultSchema>['works'][number];
-type Catalog = Readonly<{ rows: readonly RepoWork[]; error?: string }>;
+type Catalog = Readonly<{ rows: readonly RepoWork[]; error?: string | null }>;
 const EMPTY: readonly RepoWork[] = [];
 const repoWorkKey = (work: RepoWork) => work.ref.path;
 
@@ -45,9 +45,18 @@ export function ProjectRepositoryDesigns({ hostApi, checkout, onOpen }: Readonly
           return previous?.rows === rows && previous.error === undefined ? previous : { rows };
         });
       })
-      .catch((error: unknown) => {
+      .catch(async (error: unknown) => {
         if (controller.signal.aborted) return;
-        const message = errorText(error, 'Repository designs could not be listed.');
+        const message = await failureText(error, '', async (cause, signal) => {
+          // A request reference alone gives the host no recovery to present.
+          if (cause.code === 'internal_error' && !readableDesignMessage(cause.data.message)
+            && cause.data.remediation === undefined && cause.data.failureCause === undefined
+            && Object.keys(cause.details ?? {}).every((key) => key === 'requestId')) {
+            return undefined;
+          }
+          return designActionFailureWords(hostApi, cause, signal);
+        }, controller.signal) || null;
+        if (controller.signal.aborted) return;
         setCatalog((previous) => previous?.error === message ? previous : { rows: previous?.rows ?? EMPTY, error: message });
       });
     return () => controller.abort();
@@ -70,8 +79,8 @@ export function ProjectRepositoryDesigns({ hostApi, checkout, onOpen }: Readonly
           renderItem={renderWork}
         />
       ) : null}
-      {catalog?.error ? (
-        <ErrorState layout="line" title="Repository designs could not be listed" description={catalog.error} onRetry={refresh} />
+      {catalog?.error !== undefined ? (
+        <ErrorState layout="line" title="Repository designs could not be listed" description={catalog.error ?? undefined} onRetry={refresh} />
       ) : catalog === undefined ? (
         <LoadingState layout="line" title="Loading repository designs" />
       ) : catalog.rows.length === 0 ? (
