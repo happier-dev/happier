@@ -9,6 +9,7 @@ import { findMachineAgentInventoryItemForTargetV1, MachinesAgentsListOutputSchem
 
 import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { isRecord } from '@happier-dev/protocol/common/records';
+import { SessionMessagesPageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { MCP_SERVER_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/mcp/servers/actionSchemasV1';
 import { formatMcpToolWireNameV1, ResolvedMcpToolIdentityV1Schema } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
@@ -28,7 +29,7 @@ import {
   type ConnectedServiceRecoveryTokenServer,
   type StartedConnectedServicesClaudeDaemonFixture,
 } from '../../src/testkit/connectedServicesRecovery';
-import { createIsolatedFakeClaudeControlShim, fakeClaudeFixturePath, readFakeClaudeLogEvents, waitForFakeClaudeInvocation, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
+import { createIsolatedFakeClaudeControlShim, fakeClaudeEchoResponseText, fakeClaudeFixturePath, readFakeClaudeLogEvents, waitForFakeClaudeInvocation, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
 import { decryptLegacyBase64 } from '../../src/testkit/messageCrypto';
 import { fetchAllMessages, fetchSessionV2 } from '../../src/testkit/sessions';
 import { readDecryptedSessionMetadataV2 } from '../../src/testkit/sessionHandoffMetadata';
@@ -40,6 +41,10 @@ import { waitFor } from '../../src/testkit/timing';
 import { initGitRepo } from '../../src/testkit/uiE2e/gitRepoFixtures';
 import { runCliJson } from '../../src/testkit/uiE2e/cliJson';
 import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
+import { applyTrustedLocalPluginFixture } from '../../src/testkit/externalSessionLiveLifecycleFixture';
+import { bindSessionMcpAgent } from '../../src/testkit/sessionMcpAgent';
+import { createUserScopedSocketCollector } from '../../src/testkit/socketClient';
+import { fetchJson } from '../../src/testkit/http';
 import { addFriend, setUsername } from '../../src/testkit/socialFriends';
 import { daemonControlPostJson } from '../../src/testkit/daemon/controlServerClient';
 import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema, ExecutionRunWaitResultSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
@@ -563,6 +568,162 @@ it('reads and waits for an attached Run after its Session host exits on SQLite',
       ]));
     }
   } finally {
+    await project.stop();
+  }
+}, 0);
+
+it('claims approved ordinary plugin input and stores its reply under the same Account', async () => {
+  const testDir = run.testDir('ordinary-plugin-input-transcript');
+  const project = await startProjectDaemonFixture({ testDir, dbProvider: 'sqlite', daemonAuthentication: 'existing-terminal',
+    serverEnv: {
+      HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+      HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain',
+    } });
+  let socket: ReturnType<typeof createUserScopedSocketCollector> | undefined;
+  try {
+    const account = await project.createAccount('ordinary-plugin-owner', { encryptionMode: 'plain' });
+    const other = await project.createAccount('ordinary-plugin-other-requester', { encryptionMode: 'plain' });
+    const accountId = readAccountIdFromToken(account.credentials.token);
+    const otherId = readAccountIdFromToken(other.credentials.token);
+    expect(accountId).toBeTruthy();
+    expect(otherId).toBeTruthy();
+    expect(accountId).not.toBe(otherId);
+    const vendor = await createIsolatedFakeClaudeControlShim({ testDir, invocationId: randomUUID(),
+      scenario: 'echo-user-text', captureEnvironmentKeys: [], logFullStdin: true });
+    const machine = await project.enrollDaemon(account, { env: { HAPPIER_CLAUDE_PATH: vendor.executablePath } });
+    const { sessionId } = await project.assertKnownGoodSessionControl(account, machine);
+    await bindSessionMcpAgent({ sessionId, logPath: vendor.logPath,
+      executeAsPerson: await project.resolveSessionControlExecute(account, machine) });
+    const readSession = () => fetchSessionV2(project.server.baseUrl, account.auth.token, sessionId);
+    await waitFor(async () => (await readSession()).latestTurnStatus === 'completed',
+      { context: 'the ordinary plugin Session is ready' });
+
+    const pluginId = 'acme.ordinary-session-input';
+    const localId = 'deliver';
+    const pluginRoot = resolve(testDir, 'session-input-plugin.ts');
+    await writeFile(pluginRoot, `
+      import { definePlugin } from '@happier-dev/plugin-sdk';
+      import { deliverSessionInputV1 } from '@happier-dev/plugin-sdk/sessions';
+
+      const authored = definePlugin({
+        id: ${JSON.stringify(pluginId)}, version: '1.0.0',
+        actions: { ${localId}: {
+          title: 'Deliver an ordinary Session message',
+          scopes: ['global'], surfaces: ['agent', 'mcp', 'cli'], dangerLevel: 'writesLocal',
+          confirmation: { title: 'Deliver this Session message?' },
+          confirmationWhen: { presentUserUi: true, cli: true },
+          inputSchema: { type: 'object', additionalProperties: false,
+            required: ['serverId', 'sessionId', 'idempotencyKey'],
+            properties: { serverId: { type: 'string' }, sessionId: { type: 'string' }, idempotencyKey: { type: 'string' } } },
+          async run(input, context) {
+            let receipt = null;
+            let failure = null;
+            const status = await deliverSessionInputV1({
+              execute: (action, value, options) => context.services.actions.execute(action, value, options),
+              sessionId: input.sessionId, serverId: input.serverId, idempotencyKey: input.idempotencyKey,
+              signal: context.signal,
+              buildInput: () => ({ kind: 'input', text: 'Reply to plugin input ' + input.idempotencyKey, attachments: [] }),
+              onResult: result => { receipt = result; },
+              onFailure: detail => { failure = detail; },
+            });
+            return { status, receipt, failure };
+          },
+        } },
+      });
+      export const { manifest, activate } = authored;
+    `);
+    await applyTrustedLocalPluginFixture({ pluginRoot, pluginId, interactionId: 'session-input-plugin',
+      daemonPort: machine.daemon.state.httpPort, controlToken: machine.daemon.state.controlToken });
+
+    const serverId = project.serverId;
+    const makeInvocation = (idempotencyKey: string) => ({ action: { pluginId, localId },
+      input: { serverId, sessionId, idempotencyKey } });
+    const readRows = async () => {
+      const transcript = await fetchJson<unknown>(`${project.server.baseUrl}/v1/sessions/${sessionId}/messages?afterSeq=0`, {
+        headers: { authorization: `Bearer ${account.auth.token}` },
+      });
+      expect(transcript.status).toBe(200);
+      const page = SessionMessagesPageV1Schema.parse(transcript.data);
+      expect(page.hasMore).toBe(false);
+      return page.messages;
+    };
+    const pluginText = (key: string) => `Reply to plugin input ${key}`;
+    const inputRows = (rows: Awaited<ReturnType<typeof readRows>>, text: string) => rows.filter(row => {
+      const record = row.content.t === 'plain' ? row.content.v : undefined;
+      return isRecord(record) && record.role === 'user' && isRecord(record.content)
+        && record.content.type === 'text' && record.content.text === text;
+    });
+
+    const refusedKey = randomUUID();
+    const baseline = await readSession();
+    const denied = await dispatchOriginalAccountAction({ actionId: 'action.invoke', input: makeInvocation(refusedKey),
+      requestId: randomUUID(), target: { kind: 'machine', machineId: machine.target.machineId },
+      credentials: other.credentials, serverHttpBaseUrl: project.actionServerApiUrl, serverIdentityId: serverId });
+    expect.soft(denied, 'ungranted requester placement refusal').toMatchObject({ ok: false, errorCode: 'access_denied',
+      effectAttempted: false, failureCause: { phase: 'dispatch.machine_selection' } });
+    expect.soft(inputRows(await readRows(), pluginText(refusedKey))).toHaveLength(0);
+    expect.soft((await readSession()).pendingVersion).toBe(baseline.pendingVersion);
+
+    socket = createUserScopedSocketCollector(project.server.baseUrl, account.auth.token);
+    const updates = socket;
+    updates.connect();
+    await waitFor(() => updates.isConnected(), { context: 'owner observes Session Pending updates' });
+    const pendingChanges = () => updates.getEvents().flatMap(event => {
+      const body = event.kind === 'update' ? event.payload.body : undefined;
+      if (!body) return [];
+      return isRecord(body) && body.t === 'pending-changed' && (body.sid ?? body.sessionId) === sessionId ? [body] : [];
+    });
+    const idempotencyKey = randomUUID();
+    const message = pluginText(idempotencyKey);
+    const before = await readSession();
+    const { executeWithApproval } = await account.actionsFromEnrolledCli(machine);
+    const approvals = new Set<string>();
+    const delivered = await executeWithApproval('action.invoke', makeInvocation(idempotencyKey), async (artifactId, signal) => {
+      expect(inputRows(await readRows(), message)).toHaveLength(0);
+      expect((await readSession()).pendingVersion).toBe(before.pendingVersion);
+      approvals.add(artifactId);
+      const decision = await account.withPersonActionClient(person => person('approval.request.decide', {
+        artifactId, decision: 'approve',
+      }, { signal }), { surface: 'coreAction' });
+      expect(decision.ok, 'signed person decides the owner’s Ask').toBe(true);
+      return decision;
+    }, { defaultSessionId: sessionId, externalActionTarget: { kind: 'machine', machineId: machine.target.machineId,
+      project: { machineId: machine.target.machineId, directory: machine.workspaceDir } } });
+    expect(approvals.size, 'one signed person decision').toBe(1);
+    const outcome = delivered.ok && isRecord(delivered.result) ? delivered.result : undefined;
+    const receipt = SessionMessageSendResultV1Schema.safeParse(outcome?.receipt);
+    expect(outcome, delivered.ok ? 'plugin SDK receipt' : delivered.errorCode).toMatchObject({ status: 'accepted', failure: null });
+    if (!receipt.success || receipt.data.status !== 'accepted') throw new Error('Approved plugin input has no accepted receipt');
+
+    await waitFor(() => pendingChanges().some(change => change.pendingCount === 1),
+      { context: 'Home publishes one Pending input for the exact Session' });
+    const deliveredPrompt = await waitForFakeClaudeUserText(vendor.logPath, prompt => prompt.includes(message));
+    const expectedReply = fakeClaudeEchoResponseText(deliveredPrompt);
+    await waitFor(async () => {
+      const session = await readSession();
+      return session.latestTurnId !== before.latestTurnId && session.latestTurnStatus === 'completed' && session.pendingCount === 0;
+    }, { context: 'the ordinary Session claims the input and completes its next turn' });
+    expect(await readSession()).toMatchObject({ id: sessionId, active: true });
+    const changes = pendingChanges();
+    expect(changes).toContainEqual(expect.objectContaining({ pendingCount: 1, changedByAccountId: accountId }));
+    expect(changes.some(change => typeof change.pendingCount === 'number' && change.pendingCount > 1)).toBe(false);
+    const rows = await readRows();
+    const inputs = inputRows(rows, message);
+    expect(inputs).toEqual([expect.objectContaining({ localId: receipt.data.localId })]);
+    expect(inputRows(rows, pluginText(refusedKey))).toHaveLength(0);
+    const readReplies = (transcript: typeof rows) => transcript.filter(row => inputs.some(input => row.seq > input.seq)
+      && row.content.t === 'plain' && isRecord(row.content.v) && row.content.v.role === 'agent'
+      && JSON.stringify(row.content.v.content).includes(expectedReply));
+    await waitFor(async () => readReplies(await readRows()).length > 0, { context: 'the native provider reply to the claimed input is stored in Home' }).catch(async cause => {
+      const laterRows = (await readRows()).filter(row => inputs.some(input => row.seq > input.seq));
+      const outcomes = laterRows.map(row => ({ role: row.messageRole, mode: row.content.t,
+        matchedEcho: row.content.t === 'plain' && JSON.stringify(row.content.v).includes(expectedReply) }));
+      throw new Error(`Stored reply missing after claim: ${JSON.stringify(outcomes)}`, { cause });
+    });
+    expect(readReplies(await readRows()), 'one stored reply to the claimed plugin input').toHaveLength(1);
+    console.info('ordinary plugin input: one Ask, one Pending, one claimed transcript input, one stored reply, ungranted requester refused');
+  } finally {
+    socket?.disconnect();
     await project.stop();
   }
 }, 0);
