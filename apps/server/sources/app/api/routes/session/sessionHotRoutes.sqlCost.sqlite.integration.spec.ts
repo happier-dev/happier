@@ -7,6 +7,7 @@ import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lig
 import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
 import { createSessionMessage } from '@/app/session/sessionWriteService';
 import { registerSessionListingRoutes } from './registerSessionListingRoutes';
+import { sessionPendingRoutes } from './pendingRoutes';
 
 describe('Session hot routes SQL cost cuts (SQLite integration)', () => {
     let harness: LightSqliteHarness;
@@ -25,6 +26,47 @@ describe('Session hot routes SQL cost cuts (SQLite integration)', () => {
     afterAll(async () => {
         vi.unstubAllEnvs();
         await harness?.close();
+    });
+
+    it('reads Pending activation and placement together only for an admitted Machine target', async () => {
+        const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const session = await db.session.create({
+            data: { accountId: owner.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain', pendingCount: 1, pendingVersion: 1 },
+        });
+        const receipt = { v: 1, issuer: 'authenticatedAccount', actorAccountId: owner.id, sessionRelationship: 'owner' } as const;
+        const content = { t: 'plain', v: { text: 'queued' } } as const;
+        const pending = await db.sessionPendingMessage.create({ data: {
+            sessionId: session.id, localId: 'input', status: 'queued', position: 0, content,
+            requestedAction: { v: 1, kind: 'enqueue' }, messageRole: 'user', authorAccountId: owner.id,
+            inputAdmissionReceipt: receipt,
+        } });
+        await withAuthenticatedTestApp(sessionPendingRoutes, async app => {
+            const read = async () => {
+                const { result, summary } = await captureSqlTelemetry(() => app.inject({
+                    method: 'GET', url: `/v2/sessions/${session.id}/pending`,
+                    headers: { 'x-test-user-id': owner.id, 'x-happier-account-stored-content-protocol': '4' },
+                }));
+                expect(result.statusCode, result.body).toBe(200);
+                expect(result.json()).toMatchObject({ pending: [{ localId: 'input', content,
+                    accountActor: { accountId: owner.id }, status: 'queued' }] });
+                expect(result.json().pending[0]).not.toHaveProperty('activationHoldReason');
+                const selects = (table: string) => summary?.sqlFingerprints
+                    ?.filter(fp => fp.verb === 'SELECT' && fp.table === table)
+                    .reduce((count, fp) => count + fp.count, 0);
+                return { sql: summary?.sqlCount, orm: summary?.ormCount, tx: summary?.txCount,
+                    session: selects('Session'), keys: selects('AccessKey') };
+            };
+            const ordinary = await read();
+            await db.sessionPendingMessage.update({ where: { id: pending.id }, data: {
+                inputAdmissionReceipt: { ...receipt, admittedTarget: {
+                    accountId: owner.id, sessionId: session.id, homeId: 'home', machineId: 'missing', installationId: 'old',
+                } },
+            } });
+            const stale = await read();
+            console.info('PENDING_READ_SQL', JSON.stringify({ ordinary, stale }));
+            expect(ordinary).toMatchObject({ session: 1, keys: 0, tx: 0 });
+            expect(stale).toMatchObject({ session: 2, keys: 1, tx: 1 });
+        });
     });
 
     it('reads personal relations for viewer detail but skips them for the same runtime snapshot', async () => {

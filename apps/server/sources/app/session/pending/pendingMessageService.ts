@@ -45,7 +45,7 @@ import type { PendingResetStartsReadInputV1, PendingResetStartsReadResultV1 } fr
 import type { CallerInputConstraintsV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
 import type { PendingMessageWithdrawOutcomeV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import type { PendingMessageRow, PendingMessageRowRaw } from "@/app/session/pending/mapPendingMessageRow";
-import { projectSessionMessageAccountActors, resolveSessionMessageAccountActor } from "@/app/session/messages/projectSessionMessageAccountActors";
+import { projectSessionMessageAccountActors, resolveSessionMessageAccountActor, SESSION_MESSAGE_ACTOR_PROFILE_BATCH_SIZE } from "@/app/session/messages/projectSessionMessageAccountActors";
 import { db, getActivePrismaRuntime } from "@/storage/db";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { storageSql } from "@/storage/storageSql";
@@ -461,9 +461,25 @@ async function projectPendingMessageRows(reader: Pick<Tx, "account">, rows: read
     return rows.map((row, index) => mapPendingMessageRow(row, actors[index]));
 }
 
+/** Only managed wake diagnostics and autonomous check-in roots need more than author profiles. */
+export function needsPendingSessionHydration(rows: readonly PendingMessageRowRaw[]): boolean {
+    return rows.some(row => row.status === 'queued' && (
+        (row.deliveryState == null && row.providerAction == null
+            && readStoredSessionInputAdmissionReceipt(row.inputAdmissionReceipt)?.admittedTarget != null)
+        || (row.deliveryState === 'blocked' && row.deliveryBlockedReason === 'autonomous_check_in'
+            && row.autonomousExchangeRootSessionId && row.autonomousExchangeRootLocalId)
+    ));
+}
+
 async function projectPendingSessionMessageRows(sessionId: string, actorAccountId: string, rows: readonly PendingMessageRowRaw[],
     authentication: SessionAccessAuthentication): Promise<PendingMessageRow[]> {
     if (rows.length === 0) return [];
+    if (!needsPendingSessionHydration(rows)) {
+        // At most one actor per row. Keep a coherent snapshot for multi-batch profile reads.
+        return inReadSnapshot(tx => projectPendingMessageRows(tx, rows), {
+            singleStatementRead: rows.length <= SESSION_MESSAGE_ACTOR_PROFILE_BATCH_SIZE,
+        });
+    }
     return inReadSnapshot(async tx => {
         const pending = await projectPendingMessageRows(tx, rows);
         const holds = await readPendingActivationHoldReasonsInTx(tx, { sessionId, actorAccountId, rows });

@@ -5,7 +5,7 @@ import {
 } from "@/app/account/profile/accountDisplayProfile";
 import { warn } from "@/utils/logging/log";
 import { inTx } from "@/storage/inTx";
-import { portableQueryChunks } from '@/storage/portableQueryChunks';
+import { portableQueryChunks, portableQueryMaxChunkSize } from '@/storage/portableQueryChunks';
 import { getResolvedLazyDefinitionValue } from '@happier-dev/protocol/lazyZodSchema';
 import { SessionMessageAccountActorV1Schema, type SessionMessageAccountActorV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageAccountActorV1';
 import { parseSessionMessageRole } from '@/app/session/messageRole/resolveSessionMessageRole';
@@ -55,6 +55,10 @@ function projectAccountActor(
         ...(accessibility === undefined ? {} : { accessibility }),
     });
 }
+
+// SQLite's unbounded findMany also binds its LIMIT/OFFSET transport values.
+const profileQueryBindings = { bindingsPerValue: 1, fixedBindings: 2 } as const;
+export const SESSION_MESSAGE_ACTOR_PROFILE_BATCH_SIZE = portableQueryMaxChunkSize(profileQueryBindings);
 
 type AccountDisplayProfileReader = Readonly<{
     account: {
@@ -117,8 +121,7 @@ export async function projectAuthenticatedAccountActorsById(
     if (uniqueAccountIds.length === 0) return new Array<SessionMessageAccountActorV1 | null>(length).fill(null);
 
     const accounts: Awaited<ReturnType<AccountDisplayProfileReader['account']['findMany']>>[number][] = [];
-    // SQLite's unbounded findMany also binds its LIMIT/OFFSET transport values.
-    for (const ids of portableQueryChunks({ values: uniqueAccountIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+    for (const ids of portableQueryChunks({ values: uniqueAccountIds, ...profileQueryBindings })) {
         accounts.push(...await reader.account.findMany({
             where: { id: { in: [...ids] } },
             select: ACCOUNT_DISPLAY_PROFILE_SELECT,

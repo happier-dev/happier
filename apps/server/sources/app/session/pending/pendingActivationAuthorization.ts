@@ -155,7 +155,9 @@ export async function readPendingActivationHoldReasonsInTx(tx: Tx, input: Readon
 }>): Promise<ReadonlyMap<string, PendingActivationHoldReasonV1>> {
     const holds = new Map<string, PendingActivationHoldReasonV1>();
     if (input.rows.length === 0) return holds;
-    const session = await tx.session.findUnique({ where: { id: input.sessionId }, select: withSessionContentSelect(AUTHORIZATION_SELECT) }).then(decodeSessionStoredContent);
+    const session = await tx.session.findUnique({ where: { id: input.sessionId },
+        select: withSessionContentSelect({ ...AUTHORIZATION_SELECT, id: true, runtimeMachineTarget: true }),
+    }).then(decodeSessionStoredContent);
     if (!session || session.accountId !== input.actorAccountId) return holds;
     const activation = mapPendingActivationAuthorization(session);
     const waitingRequestId = activation?.status === 'waiting' && activation.managedWakeTargetV1
@@ -189,7 +191,9 @@ export async function readPendingActivationHoldReasonsInTx(tx: Tx, input: Readon
     }
     if (targetGroups.size === 0) return holds;
     const groups = [...targetGroups.values()];
-    const currentFlags = await areCurrentSessionInputMachineTargetsInTx(tx, groups.map(group => group.target));
+    const currentFlags = await areCurrentSessionInputMachineTargetsInTx(tx, groups.map(group => group.target), {
+        loadedSessions: new Map([[session.id, session]]),
+    });
     for (let index = 0; index < groups.length; index += 1) {
         if (!currentFlags[index]) continue;
         const group = groups[index]!;

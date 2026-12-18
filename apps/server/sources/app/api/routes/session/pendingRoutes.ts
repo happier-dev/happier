@@ -16,6 +16,7 @@ import {
     enqueuePendingMessage,
     enqueuePendingTemplateOnboarding,
     listPendingMessages,
+    needsPendingSessionHydration,
     listOwnedPendingResetStartReceivers,
     listPendingResetStarts,
     listPendingResetStartsForSource,
@@ -46,7 +47,6 @@ import {
     resolveSessionAccessForOperation,
     type PostgresSessionAccessRawRow,
 } from "@/app/session/access/sessionAccess";
-import { readStoredSessionInputAdmissionReceipt } from "@/app/session/messages/sessionInputAdmission";
 import { mapPendingMessageRow, type PendingMessageRowRaw } from "@/app/session/pending/mapPendingMessageRow";
 import { getDbProviderFromEnv, resolveDbSqlDialect } from "@/config/databaseProvider";
 import { inTx } from "@/storage/inTx";
@@ -376,25 +376,7 @@ ORDER BY op."__ord" ASC NULLS LAST`;
         });
     }
 
-    // Fall back to listPendingMessages only when owner-scoped managed-wake hold
-    // or autonomous_check_in root hydration needs additional table reads.
-    if (sessionAccessRow.accountId === params.actorUserId && pendingRows.length > 0) {
-        const needsExtraHydration = pendingRows.some(row => {
-            if (row.status !== "queued") return false;
-            if (row.deliveryState === null && row.providerAction === null
-                && readStoredSessionInputAdmissionReceipt(row.inputAdmissionReceipt)?.admittedTarget != null) {
-                return true;
-            }
-            if (row.deliveryState === "blocked"
-                && row.deliveryBlockedReason === "autonomous_check_in"
-                && row.autonomousExchangeRootSessionId
-                && row.autonomousExchangeRootLocalId) {
-                return true;
-            }
-            return false;
-        });
-        if (needsExtraHydration) return null;
-    }
+    if (sessionAccessRow.accountId === params.actorUserId && needsPendingSessionHydration(pendingRows)) return null;
 
     const rawProfiles = firstRow.authorProfiles;
     const parsedProfiles: readonly AccountDisplayProfileRow[] = rawProfiles === null
