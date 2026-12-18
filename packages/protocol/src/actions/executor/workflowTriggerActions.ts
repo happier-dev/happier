@@ -11,6 +11,7 @@ import { AutomationTriggerIdSchema } from '../../automations/automationTriggerId
 import { validateAutomationActionOccurrenceFilterV1 } from '../../automations/automationActionOccurrenceV1.js';
 import { isDeploymentReceiptEventSourceV1, readDeploymentReceiptEventSubjectV1 } from '../../deployments/deploymentReceiptEventsV1.js';
 import { HealthCheckSourceConfigV1Schema, isMachineHealthCheckEventSourceV1, readHealthCheckEventSubjectV1 } from '../../deployments/healthCheckSourceV1.js';
+import { isFolderFileArrivedEventRefV1 } from '../../plugins/events/machineServiceObservationV1.js';
 import type { AutomationEventTriggerDefinitionStoredPayloadV1 } from '../../automations/automationEventV1.js';
 import { createActionAutomationPrivateMatchingV1 } from './actionAutomationPrivateMatching.js';
 import type { ActionAutomationPrepareMatchingV1 } from './actionAutomationAdmission.js';
@@ -501,6 +502,16 @@ export async function readWorkflowTriggerSessionCapabilities(
   const decision = SessionGoalRolePolicyDecisionV1Schema.safeParse(role !== null
     && typeof role === 'object' && 'rolePolicy' in role ? role.rolePolicy : undefined);
   return { nativeGoalOwner, ...(decision.success ? { rolePolicy: decision.data } : {}) };
+}
+
+function isFolderWatchTrigger(trigger: { kind: string; eventRef?: { pluginId: string; localId: string } }): boolean {
+  return trigger.kind === 'pluginEvent' && trigger.eventRef !== undefined && isFolderFileArrivedEventRefV1(trigger.eventRef);
+}
+
+function resolveTriggerUpdateEnablement(row: AutomationDefinitionDetail, triggerId: string | undefined, enabled: boolean | undefined) {
+  const enablingDisabledSet = triggerId !== undefined && enabled === true && !row.enabled;
+  const setEnabled = enablingDisabledSet || (triggerId === undefined ? enabled ?? row.enabled : row.enabled);
+  return { enablingDisabledSet, setEnabled };
 }
 
 export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDependencies): WorkflowTriggerActions {
@@ -1198,6 +1209,28 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
           ...(row.assignments[0]?.priority === undefined ? {} : { priority: row.assignments[0].priority }) }] : [],
       ...changes,
     }, row, undefined, caller?.signal);
+  async function requiresFolderWatchReview(row: AutomationDefinitionDetail, update: WorkflowTriggerUpdateRequestV1) {
+    const { enabled, trigger } = update.patch;
+    if (!resolveTriggerUpdateEnablement(row, update.triggerId, enabled).setEnabled) return false;
+    if (update.triggerId === undefined) {
+      return !row.enabled && row.triggers.some(candidate => candidate.enabled && isFolderWatchTrigger(candidate));
+    }
+    const previous = row.triggers.find(candidate => candidate.id === update.triggerId);
+    if (!previous || !(enabled ?? previous.enabled) || !isFolderWatchTrigger(trigger ?? previous)) return false;
+    if (!row.enabled || !previous.enabled || !isFolderWatchTrigger(previous)) return true;
+    if (trigger?.kind !== 'pluginEvent' || previous.kind !== 'pluginEvent') return false;
+    if (trigger.observationTransport.kind !== 'checkpointedPull' || previous.observation.kind !== 'checkpointedPull') return true;
+    const nextWatcher = trigger.observationTransport.watcherMaterializationRef;
+    const watcher = previous.observation.watcher;
+    if (!watcher || nextWatcher.machineId !== watcher.machineId || nextWatcher.pluginId !== watcher.pluginId
+      || nextWatcher.materializationId !== watcher.materializationId || trigger.sourceContractVersion !== previous.sourceContractVersion) return true;
+    // A caller-supplied sealed replacement does not expose its authored source facts at admission.
+    if ('triggerDefinitionEnvelope' in trigger) return true;
+    if (!deps.openPluginEventTrigger) return true;
+    const retained = await deps.openPluginEventTrigger(row, previous);
+    return trigger.sourceInstanceId !== retained.sourceInstanceId || !sameStrictJsonValue(trigger.sourceConfig, retained.sourceConfig);
+  }
+
   const actions = {
     prepareActionMatching: (accountId: string) => createActionAutomationPrivateMatchingV1({ accountId,
       readDefinition: findRetained,
@@ -1212,6 +1245,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       if (args.actionId === WORKFLOW_TRIGGER_ADD_ACTION_ID) {
         const input = parseWorkflowActionInput(WorkflowTriggerAddRequestV1Schema, args.input);
         return { workflowTriggerMutationAdmission: { actionId: args.actionId,
+          ...(input.trigger.enabled !== false && isFolderWatchTrigger(input.trigger) ? { reviewsFolderWatch: true as const } : {}),
           changesProfile: 'subject' in input.trigger && input.trigger.subject?.kind === 'approvalProfile' } };
       }
       const update = args.actionId === WORKFLOW_TRIGGER_UPDATE_ACTION_ID
@@ -1223,6 +1257,8 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       const incumbentProfile = row.triggers.some(trigger => (input.triggerId === undefined || trigger.id === input.triggerId)
         && 'subjectKind' in trigger && trigger.subjectKind === 'approvalProfile');
       const next = update?.patch.trigger;
+      const reviewsFolderWatch = update && row.templateVersion === update.expectedRevision
+        && await requiresFolderWatchReview(row, update);
       const runId = args.context.actionCaller?.kind === 'workflowRun' || args.context.actionCaller?.kind === 'automationRun'
         ? args.context.actionCaller.runId : undefined;
       const firing = args.actionId === WORKFLOW_TRIGGER_REMOVE_ACTION_ID && input.triggerId !== undefined
@@ -1232,6 +1268,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         && firing.sessionId === row.scopeSessionId
         ? { automationId: row.id, triggerId: firing.triggerId, lifetimeSessionId: firing.sessionId } : undefined;
       return { workflowTriggerMutationAdmission: { actionId: args.actionId, row,
+        ...(reviewsFolderWatch ? { reviewsFolderWatch: true as const } : {}),
         ...(exactFiringCleanup === undefined ? {} : { exactFiringCleanup }), changesProfile: incumbentProfile
         || update?.patch.approvalProfileChoice !== undefined
         || next !== undefined && 'subject' in next && next.subject?.kind === 'approvalProfile' } };
@@ -1791,6 +1828,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       const row = await read(input.automationId, scope?.sessionId, caller);
       if (row.templateVersion !== input.expectedRevision) refuse('currentness_conflict', { revision: row.templateVersion });
       if (input.triggerId && !row.triggers.some((item) => item.id === input.triggerId)) refuse('content_unavailable');
+      const { enablingDisabledSet, setEnabled } = resolveTriggerUpdateEnablement(row, input.triggerId, input.patch.enabled);
       const { approvalProfileId: echoedProfile, approvalProfileChosen: _echoedChoice,
         approvalProfileChoice, ...patch } = input.patch;
       if (row.observationOnly) {
@@ -1798,7 +1836,6 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         const { cloudDataView, enabled, trigger, intervalStartsAt, ...otherChanges } = patch;
         if (scope || Object.keys(otherChanges).length > 0 || approvalProfileChoice !== undefined
           || (cloudDataView === undefined && trigger !== undefined && trigger.kind !== 'pluginEvent')) refuse('invalid_input');
-        const enablingDisabledSet = input.triggerId !== undefined && enabled === true && !row.enabled;
         const triggers = retainedTriggers(row).map((item, index) => item.triggerId === input.triggerId
           ? { ...item, ...(enabled === undefined ? {} : { enabled }), ...(trigger === undefined ? {} : { trigger }),
               ...(intervalStartsAt === undefined ? {} : { intervalStartsAt }) }
@@ -1808,7 +1845,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
           { observationOnly: { ...row.observationOnly, templateVersion }, cloudDataView }, caller?.signal);
         return writeResult(await deps.automations.reconcile(row.id, { expectedTemplateVersion: row.templateVersion,
           name: row.name, description: row.description,
-          enabled: enablingDisabledSet ? true : input.triggerId === undefined ? enabled ?? row.enabled : row.enabled,
+          enabled: setEnabled,
           ...(cloudDataView === undefined ? {} : { cloudDataView }),
           assignments: [], triggers, removedTriggers: [], ...arming }, row, undefined, caller?.signal), input.triggerId);
       }
@@ -1843,7 +1880,6 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       }
       // A per-trigger switch enables that trigger, not enabled siblings hidden
       // behind a disabled set. Conversion does not change the person's enabled state.
-      const enablingDisabledSet = input.triggerId !== undefined && enabled === true && !row.enabled;
       const disabledSiblings = new Set<string>();
       const triggers = retainedTriggers(row).map((item, index) => {
         if (item.triggerId === input.triggerId) return { ...item,
@@ -1854,8 +1890,6 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         }
         return item;
       });
-      const setEnabled = enablingDisabledSet ? true
-        : input.triggerId === undefined && enabled !== undefined ? enabled : row.enabled;
       const triggerWrites: TriggerWrite[] = [];
       for (const item of triggers) {
         if (item.trigger) {

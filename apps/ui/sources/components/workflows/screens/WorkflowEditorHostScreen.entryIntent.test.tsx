@@ -7,7 +7,7 @@ import { reportCollectionLayout } from '@/dev/testkit/harness/collectionLayoutHa
 import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
 import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { authoringMemoryDefaults } from '@/sync/store/domains/authoringMemory';
-import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { getActionSpec} from '@happier-dev/protocol/actions/actionSpecs';
 import { type WorkflowDefinitionGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { createWorkflowDefinitionFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
@@ -189,7 +189,7 @@ it('expands a sentence with no verb into the editable empty draft', async () => 
     expectNoWorkflowWrites();
 });
 
-it('saves an observed Folder draft with its exact disabled trigger after cancelling activation', async () => {
+it('saves an observed Folder draft with its exact disabled trigger after undoing staged activation', async () => {
     const { AUTHORING_MEMORY_ROUTE_V1, AuthoringMemoryMutationRequestV1Schema, buildWorkflowProjectMemoryKeyV1 } =
         await import('@happier-dev/protocol/account/authoringMemory');
     const { AutomationTriggerEventDeclarationsRequestSchema, AutomationTriggerEventDeclarationsResponseSchema } =
@@ -200,7 +200,6 @@ it('saves an observed Folder draft with its exact disabled trigger after cancell
     const { prepareWorkflowSentenceEditorEntry } = await import('../authoring/workflowSentenceAuthoring');
     const { listWorkflowDefinitions, getWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
     const { listWorkflowTriggerSets } = await import('@/sync/domains/workflows/workflowTriggerActions');
-    const { Modal } = await import('@/modal');
     const { WorkflowEditorBody } = await import('./WorkflowEditorBody');
     const starter = getWorkflowStarterExamplesV1().find(example => example.key === 'summarize-arrived-file');
     const lifetime = captureActiveServerAccountScopeLifetime();
@@ -256,16 +255,12 @@ it('saves an observed Folder draft with its exact disabled trigger after cancell
         if (!control) throw new Error('Expected the observed trigger toggle');
         return control;
     };
-    const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValueOnce(false);
-    try {
-        expect(toggle().props.value).toBe(false);
-        await act(async () => { toggle().props.onValueChange(true); });
-        expect(confirm).toHaveBeenCalledOnce();
-        expect(toggle().props.value).toBe(false);
-        expectNoWorkflowWrites();
-    } finally {
-        confirm.mockRestore();
-    }
+    expect(toggle().props.value).toBe(false);
+    await act(async () => { toggle().props.onValueChange(true); });
+    expect(toggle().props.value, 'Folder switch stages activation before Save').toBe(true);
+    expectNoWorkflowWrites();
+    await act(async () => { toggle().props.onValueChange(false); });
+    expect(toggle().props.value).toBe(false);
     // The new artifact id addresses its own placement memory. Accept only that row at the Home boundary.
     const readyMemoryRow = home.subscribe(() => {
         const artifact = home.requests.at(-1);
@@ -308,6 +303,187 @@ it('saves an observed Folder draft with its exact disabled trigger after cancell
     expect(history?.props.href).toEqual({ pathname: '/workflows', params: {
         serverId: lifetime.scope.serverId, trigger: savedSet.automationId, triggerId: savedTrigger.id, view: 'history',
     } });
+    await screen.unmount();
+});
+
+it.each([false, true])('Folder Watch switch Save reviews once and persists only if approved (%s)', async (approved) => {
+    const { AutomationDefinitionDetailSchema, AutomationTriggerEventDeclarationsRequestSchema,
+        AutomationTriggerEventDeclarationsResponseSchema } = await import('@happier-dev/protocol/automations/automationApiV3');
+    const { createWorkflowAutomationHttpBoundary, createWorkflowAutomationDetailFixture,
+        createWorkflowAutomationTriggerDetailFixture } = await import('@/dev/testkit/harness/workflowAutomationHttpBoundary');
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { WorkflowEditorBody } = await import('./WorkflowEditorBody');
+    const { getWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+    const { AUTHORING_MEMORY_ROUTE_V1, AuthoringMemoryListResponseV1Schema, buildWorkflowProjectMemoryKeyV1 } =
+        await import('@happier-dev/protocol/account/authoringMemory');
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (!lifetime) throw new Error('Expected the Folder editor Account');
+    const project = { machineId: 'machine-1', directory: '/repo/project' };
+    const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+    const machine = createMachineFixture({ id: project.machineId, accessClass: 'full', active: true, activeAt: Date.now() });
+    home.answer(serverId, `GET /v1/machines/${machine.id}`, { body: {
+        machine: createPlainMachineRowFixture({ id: machine.id, accountId: lifetime.scope.accountId, machine }),
+    } });
+    await publishMachineInventoryForTest(lifetime.scope, [machine]);
+    const automationId = '00000000-0000-4000-8000-000000000311';
+    const triggerId = '00000000-0000-4000-8000-000000000312';
+    const eventRef = { pluginId: 'happier.machine.services', localId: 'folder-file-arrived' };
+    const trigger = { kind: 'pluginEvent', enabled: false, eventRef,
+        sourceInstanceId: 'selected-inbox', sourceContractVersion: 1,
+        displayLabel: '/files/inbox', sourceConfig: { v: 1, machineId: project.machineId, directoryPath: '/files/inbox' },
+        maximumObservationAgeMs: null, filter: null, observationTransport: {
+            kind: 'checkpointedPull', watcherMaterializationRef: {
+                pluginId: eventRef.pluginId, machineId: project.machineId, materializationId: 'machine-services-installation',
+            },
+        } } as const;
+    const automation = createWorkflowAutomationHttpBoundary();
+    const initial = createWorkflowAutomationDetailFixture({ id: automationId, revision: 1, workflowDefinitionId: DEFINITION_ID });
+    if (initial.executionRecipe?.v !== 2 || initial.executionRecipe.workflow.t !== 'plain') throw new Error('Expected a plain Workflow fixture');
+    const retained = AutomationDefinitionDetailSchema.parse({ ...initial,
+        executionRecipe: { ...initial.executionRecipe, workflow: { t: 'plain', v: {
+            ...initial.executionRecipe.workflow.v, workspace: { directory: project.directory }, inputs: { topic: 'folder' },
+        } } },
+        triggers: [createWorkflowAutomationTriggerDetailFixture(automationId, { kind: 'new', triggerId, trigger })],
+    });
+    automation.rows.set(automationId, retained);
+    // Seed only the persistent HTTP boundary; admission, codecs, editor and approval remain real.
+    for (const route of ['POST /v3/automations/query', 'GET /v3/automations',
+        `GET /v3/automations/${automationId}`, `PUT /v3/automations/${automationId}`]) {
+        home.answer(serverId, route, { select: async (input, request) => {
+            const declaration = AutomationTriggerEventDeclarationsRequestSchema.safeParse(input);
+            if (route === 'POST /v3/automations/query' && declaration.success) return { body:
+                AutomationTriggerEventDeclarationsResponseSchema.parse({ triggerEvents: [{ event: eventRef,
+                    payloadSchema: { type: 'object', properties: { relativePath: { type: 'string' } },
+                        required: ['relativePath'], additionalProperties: false } }] }) };
+            const response = await automation.handle(new URL(request.url), request.init);
+            if (!response) throw new Error('Expected an Automation HTTP request');
+            return { status: response.status, body: await response.json() };
+        } });
+    }
+    // The existing saved placement is unchanged by this trigger-only Save.
+    const memoryRow = { key: buildWorkflowProjectMemoryKeyV1(DEFINITION_ID), revision: 1,
+        content: { t: 'plain', v: project } } as const;
+    home.answer(serverId, `GET ${AUTHORING_MEMORY_ROUTE_V1}`, {
+        body: AuthoringMemoryListResponseV1Schema.parse({ rows: [memoryRow] }),
+    });
+    home.answer(serverId, `GET ${AUTHORING_MEMORY_ROUTE_V1}/${encodeURIComponent(memoryRow.key)}`, {
+        body: { status: 'present', revision: memoryRow.revision, content: memoryRow.content },
+    });
+    storage.getState().applyAuthoringMemory({ workflowProjectTargetsByDefinitionId: { [DEFINITION_ID]: project } });
+    const screen = await renderScreen(<WorkflowEditorHostScreen accountLifetime={lifetime}
+        source={{ kind: 'saved', definitionId: DEFINITION_ID }} />, { wrapper: EditorPaneWrapper });
+    await waitForHomeGovernance(() => expect(screen.findByType(WorkflowEditorBody).props.draftStore.get().name).toBe('Release check'));
+    await act(async () => { screen.findByType(WorkflowEditorBody).props.onChangeView('sentence'); });
+    const detailId = `workflow-editor-sentence-trigger:saved:${triggerId}-detail`;
+    await waitForHomeGovernance(() => expect(screen.findByTestId(detailId)).not.toBeNull());
+    await screen.pressByTestIdAsync(detailId);
+    const toggleId = `workflow-editor-trigger:saved:${triggerId}-toggle`;
+    const unsavedId = `workflow-editor-trigger:saved:${triggerId}-unsaved`;
+    const { t } = await import('@/text');
+    const toggle = () => {
+        const node = screen.findAll(node => node.props.testID === toggleId && typeof node.props.onValueChange === 'function')[0];
+        if (!node) throw new Error('Expected the saved Folder switch');
+        return node;
+    };
+    const expectStagedActivation = () => {
+        // The text is adjacent to the real switch, not just the global Save status.
+        expect(toggle().parent?.findAll(node => node.props.testID === unsavedId
+            && node.props.children === t('workflows.page.saveStatus.unsaved')).length ?? 0).toBeGreaterThan(0);
+    };
+    const before = await getWorkflowDefinition({ definitionId: DEFINITION_ID });
+    home.requests.splice(0);
+    expect(toggle().props.value).toBe(false);
+    expect(screen.findByTestId(unsavedId)).toBeNull();
+    await act(async () => { toggle().props.onValueChange(true); });
+    expect(toggle().props.value, 'Folder switch stages activation before Save').toBe(true);
+    expectStagedActivation();
+    expect(visibleModals()).toEqual([]);
+    expect(home.requests.filter(request => request.method !== 'GET'
+        && request.path.startsWith(AUTHORING_MEMORY_ROUTE_V1))).toEqual([]);
+    expectNoWorkflowWrites();
+    await screen.pressByTestIdAsync('workflow-editor-save');
+    await waitForHomeGovernance(() => expect(visibleModals()).toHaveLength(1));
+    expectNoWorkflowWrites();
+    const review = visibleModals()[0]!;
+    if (review.type === 'custom') expect(review).toMatchObject({ props: {
+        actionId: 'workflow.trigger.update', actionArgs: {
+            automationId, triggerId, expectedRevision: 1, patch: { enabled: true },
+        },
+    } });
+    const answerId = review.type === 'custom'
+        ? (approved ? 'actions.confirmation-review.decision-approve' : 'modal-card-close')
+        : `web-modal-${approved ? 'confirm' : 'cancel'}`;
+    expect(screen.findByType(WorkflowEditorBody).props.savePending).toBe(true);
+    await waitForHomeGovernance(() => expect(screen.findByTestId(answerId)).not.toBeNull());
+    await screen.pressByTestIdAsync(answerId);
+    await waitForHomeGovernance(() => expect(screen.findByType(WorkflowEditorBody).props.savePending).toBe(false));
+    const status = screen.findByType(WorkflowEditorBody).props.saveStatus;
+    expect(status.kind, JSON.stringify({ status, requests: home.requests.map(({ method, path }) => ({ method, path })) }))
+        .toBe(approved ? 'saved' : 'failed');
+    expect(visibleModals()).toEqual([]);
+    expect(home.requests.filter(request => request.method !== 'GET'
+        && request.path.startsWith(AUTHORING_MEMORY_ROUTE_V1))).toEqual([]);
+    expect(automation.creates).toHaveLength(0);
+    expect(automation.patches).toHaveLength(0);
+    expect(automation.reconciles).toHaveLength(approved ? 1 : 0);
+    expect(automation.rows.get(automationId)?.triggers).toMatchObject([{ id: triggerId, enabled: approved, eventRef }]);
+    if (approved) {
+        expect(automation.reconciles[0]?.input.triggers).toMatchObject([{ triggerId, enabled: true }]);
+        expect(screen.findByType(WorkflowEditorBody).props.saveStatus.kind).toBe('saved');
+        expect(screen.findByTestId(unsavedId)).toBeNull();
+
+        const { updateWorkflowTrigger } = await import('@/sync/domains/workflows/workflowTriggerActions');
+        const { readAccountStoredPluginEventTriggerV1 } = await import('@happier-dev/protocol/actions/executor/workflowTriggerAccountHost');
+        const identity = { automationId, triggerId };
+        const unattended = { surface: 'ui', interactivePresentation: 'unavailable' } as const;
+        const armed = automation.rows.get(automationId)!;
+        const { enabled: _enabled, ...definition } = trigger;
+        const filterOnly = { ...identity, expectedRevision: armed.templateVersion, patch: { trigger: {
+            ...definition, filter: { v: 1, all: [{ field: '/relativePath', op: 'eq', value: 'ready.md' }] },
+        } } } satisfies Parameters<typeof updateWorkflowTrigger>[0];
+        const filtered = await updateWorkflowTrigger(filterOnly, { accountLifetime: lifetime, context: unattended });
+        expect(visibleModals()).toEqual([]);
+        expect(automation.reconciles).toHaveLength(2);
+        const beforeMove = automation.rows.get(automationId);
+        const move = { ...identity, expectedRevision: filtered.set.revision, patch: { trigger: {
+            ...filterOnly.patch.trigger, sourceConfig: { ...trigger.sourceConfig, directoryPath: '/files/next' }, displayLabel: '/files/next',
+        } } };
+        await expect(updateWorkflowTrigger(move, { accountLifetime: lifetime, context: unattended }))
+            .rejects.toMatchObject({ rawCode: 'action_interactive_review_required' });
+        expect(automation.rows.get(automationId)).toEqual(beforeMove);
+        expect(automation.reconciles).toHaveLength(2);
+
+        const moving = updateWorkflowTrigger(move, { accountLifetime: lifetime });
+        // The rejected Action must remain observable while the renderer waits for its review.
+        void moving.catch(() => {});
+        await waitForHomeGovernance(() => expect(visibleModals()).toHaveLength(1));
+        expect(automation.reconciles).toHaveLength(2);
+        const moveReview = visibleModals()[0]!;
+        if (moveReview.type === 'custom') expect(moveReview).toMatchObject({ props: {
+            actionId: 'workflow.trigger.update', actionArgs: move,
+        } });
+        await screen.pressByTestIdAsync(moveReview.type === 'custom'
+            ? 'actions.confirmation-review.decision-approve' : 'web-modal-confirm');
+        const moved = await moving;
+        expect(moved.set.triggers).toMatchObject([{ id: triggerId, enabled: true }]);
+        expect(visibleModals()).toEqual([]);
+        expect(automation.reconciles).toHaveLength(3);
+        const stored = readAccountStoredPluginEventTriggerV1(automation.rows.get(automationId)!, triggerId, {
+            kind: 'available', witness: { mode: 'plain', version: 0, contentKeyFingerprint: null },
+        });
+        expect(stored.definition).toMatchObject({ sourceConfig: move.patch.trigger.sourceConfig, filter: filterOnly.patch.trigger.filter });
+    } else {
+        expectNoWorkflowWrites();
+        expect(automation.rows.get(automationId)).toEqual(retained);
+        // The recoverable draft is visibly unsaved beside its switch; the retained row stays off.
+        expect(toggle().props.value).toBe(true);
+        expectStagedActivation();
+        expect(screen.findByTestId('workflow-editor-save-status-text')?.props.children)
+            .toBe(t('workflows.page.saveStatus.failed'));
+        expect(screen.getTextContent()).toContain(t('workflows.page.saveStatus.failed'));
+        expect(screen.findByTestId('workflow-editor-save-retry')).not.toBeNull();
+    }
+    expect(await getWorkflowDefinition({ definitionId: DEFINITION_ID })).toEqual(before);
     await screen.unmount();
 });
 

@@ -4627,7 +4627,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           : contextualUiConfirmation === undefined ? {} : { defaultUiConfirmation: contextualUiConfirmation }),
         // Only executor-proved consequences pass a boolean; settings and host facts reach the router,
         // which applies its centralized default when a host supplies no settings. (F7)
-        requiredByPolicy: childReviewRequired ? true : reviewAdmitted ? undefined : context.bypassApprovals ? false
+        requiredByPolicy: childReviewRequired ? true : reviewAdmitted ? undefined
+          : ctx.workflowTriggerMutationAdmission?.reviewsFolderWatch === true ? true : context.bypassApprovals ? false
           : visualAdmission?.networkCreationApprovalRequired === true ? true : undefined,
         ...(deps.readApprovalOwner?.(actionId, context) === 'receiver'
           || requesterAppReview

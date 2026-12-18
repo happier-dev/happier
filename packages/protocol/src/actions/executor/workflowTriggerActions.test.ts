@@ -1799,6 +1799,134 @@ const deploymentEventTrigger = { kind: 'pluginEvent' as const, enabled: true,
     machineId: project.machineId, materializationId: 'github-install', pluginId: 'happier.scm.forge.github' } },
   filter: null, maximumObservationAgeMs: null };
 
+it('keeps a paused Folder observation off when an MCP caller adds a disabled draft of the same source', async () => {
+  const f = fixture();
+  const creates = vi.fn(f.deps.automations.create);
+  const reconciles = vi.fn(f.deps.automations.reconcile);
+  const host = createAccountWorkflowTriggerActions({
+    automations: { ...f.deps.automations, create: creates, reconcile: reconciles,
+      listDetails: async input => {
+        const query = AutomationDefinitionDetailsRequestSchema.parse({ ...input, details: true });
+        return AutomationDefinitionDetailsResponseSchema.parse({
+          automations: [...f.rows.values()].filter(row => query.automationIds?.includes(row.id)), nextCursor: null,
+        });
+      },
+    },
+    resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
+    randomBytes: length => new Uint8Array(length).fill(3), resolveWorkflow: f.deps.resolveWorkflow,
+    newId: () => crypto.randomUUID(),
+  });
+  const eventRef = { pluginId: 'happier.machine.services', localId: 'folder-file-arrived' };
+  const input = {
+    observationOnly: { kind: 'observationOnly' as const,
+      deploymentEnvironment: { serverId: 'home', projectSourceId: 'project', environmentId: 'staging' } },
+    trigger: { ...deploymentEventTrigger, eventRef, sourceInstanceId: 'selected-inbox',
+      sourceConfig: { v: 1, machineId: project.machineId, directoryPath: '/files/inbox' },
+      observationTransport: { kind: 'checkpointedPull' as const,
+        watcherMaterializationRef: { pluginId: eventRef.pluginId, machineId: project.machineId, materializationId: 'services' } } },
+  };
+  const added = await host.add(input);
+  await host.update({ automationId: added.set.automationId, expectedRevision: added.set.revision, patch: { enabled: false } });
+  const paused = structuredClone(f.rows.get(added.set.automationId));
+  expect(paused?.enabled).toBe(false);
+  expect(paused?.triggers[0]?.enabled).toBe(true);
+  creates.mockClear();
+  reconciles.mockClear();
+  const result = await f.executor(host).execute('workflow.trigger.add', {
+    ...input, trigger: { ...input.trigger, enabled: false },
+  }, { surface: 'mcp', authority: 'account_automation', interactivePresentation: 'unavailable',
+    actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'workflow.trigger.add': ['mcp'] } }) });
+  expect(result).toMatchObject({ ok: true });
+  expect(f.rows.get(added.set.automationId)?.enabled).toBe(false);
+  expect(f.rows.get(added.set.automationId)).toEqual(paused);
+  expect(creates).not.toHaveBeenCalled();
+  expect(reconciles).not.toHaveBeenCalled();
+});
+
+it.each(['exact', 'folder', 'watcher', 'child-off'] as const)(
+  'applies an approved Folder Add to the exact paused source or refuses unchanged (%s)', async (variant) => {
+    const f = fixture();
+    const creates = vi.fn(f.deps.automations.create);
+    const reconciles = vi.fn(f.deps.automations.reconcile);
+    const host = createAccountWorkflowTriggerActions({
+      automations: { ...f.deps.automations, create: creates, reconcile: reconciles,
+        listDetails: async input => {
+          const query = AutomationDefinitionDetailsRequestSchema.parse({ ...input, details: true });
+          return AutomationDefinitionDetailsResponseSchema.parse({
+            automations: [...f.rows.values()].filter(row => query.automationIds?.includes(row.id)), nextCursor: null,
+          });
+        },
+      },
+      resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
+      randomBytes: length => new Uint8Array(length).fill(3), resolveWorkflow: f.deps.resolveWorkflow,
+      newId: () => crypto.randomUUID(),
+    });
+    const eventRef = { pluginId: 'happier.machine.services', localId: 'folder-file-arrived' };
+    const input = {
+      observationOnly: { kind: 'observationOnly' as const,
+        deploymentEnvironment: { serverId: 'home', projectSourceId: 'project', environmentId: 'staging' } },
+      trigger: { ...deploymentEventTrigger, eventRef, sourceInstanceId: 'selected-inbox',
+        sourceConfig: { v: 1, machineId: project.machineId, directoryPath: '/files/inbox' },
+        observationTransport: { kind: 'checkpointedPull' as const,
+          watcherMaterializationRef: { pluginId: eventRef.pluginId, machineId: project.machineId, materializationId: 'services' } } },
+    };
+    const added = await host.add(input);
+    if (variant === 'child-off') {
+      await host.update({ automationId: added.set.automationId, triggerId: added.triggerId,
+        expectedRevision: added.set.revision, patch: { enabled: false } });
+    }
+    const beforePause = f.rows.get(added.set.automationId)!;
+    await host.update({ automationId: added.set.automationId,
+      expectedRevision: beforePause.templateVersion, patch: { enabled: false } });
+    const paused = structuredClone(f.rows.get(added.set.automationId));
+    expect(paused?.enabled).toBe(false);
+    expect(paused?.triggers).toMatchObject([{ id: added.triggerId, enabled: variant !== 'child-off' }]);
+    creates.mockClear();
+    reconciles.mockClear();
+    let approval: ApprovalRequest | null = null;
+    const executor = f.executor(host, {
+      readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1,
+        actions: { 'workflow.trigger.add': { approvalRequiredSurfaces: ['cli'] } } }),
+      approvalsCreate: async ({ request }) => { approval = request; return { artifactId: 'folder-review' }; },
+      approvalsGet: async () => approval,
+      approvalsUpdate: async ({ request }) => { approval = request; return { ok: true }; },
+      isApprovalExecutionOriginCurrent: async () => true,
+    });
+    const request = { ...input, trigger: { ...input.trigger,
+      sourceConfig: { ...input.trigger.sourceConfig, directoryPath: variant === 'folder' ? '/files/other' : '/files/inbox' },
+      observationTransport: { ...input.trigger.observationTransport,
+        watcherMaterializationRef: { ...input.trigger.observationTransport.watcherMaterializationRef,
+          machineId: variant === 'watcher' ? 'other-machine' : project.machineId } },
+    } };
+    const context = { surface: 'ui' as const, authority: 'present_user' as const, serverId: 'home',
+      runtimeAccountId: 'owner', actionRequestId: 'folder-add-review', actionCaller: { kind: 'host' as const } };
+    expect(await executor.execute('workflow.trigger.add', request, { ...context, surface: 'cli' }))
+      .toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    expect(f.rows.get(added.set.automationId)).toEqual(paused);
+    await executor.execute('approval.request.decide', { artifactId: 'folder-review', decision: 'approve' },
+      { ...context, actionRequestId: 'folder-add-decision' });
+    const terminal = ApprovalRequestV2Schema.parse(approval);
+    expect(terminal.execution?.ok).toBe(variant === 'exact');
+    if (variant === 'exact') {
+      if (!terminal.execution?.ok) throw new Error('Expected the exact Folder Add receipt');
+      const receipt = WorkflowTriggerWriteResultV1Schema.parse(terminal.execution.result);
+      expect(receipt).toMatchObject({ triggerId: added.triggerId, set: { automationId: added.set.automationId, enabled: true } });
+      expect(f.rows.get(added.set.automationId)?.triggers).toEqual(paused?.triggers);
+      expect(f.rows.get(added.set.automationId)?.triggers).toMatchObject([{ id: added.triggerId, enabled: true }]);
+      expect(reconciles).toHaveBeenCalledOnce();
+    } else {
+      expect(terminal.execution).toMatchObject({ ok: false, errorCode: 'invalid_input', details: { issues: [{
+        path: variant === 'folder' ? '/trigger/sourceConfig'
+          : variant === 'watcher' ? '/trigger/observationTransport' : '/trigger/enabled',
+      }] } });
+      expect(f.rows.get(added.set.automationId)).toEqual(paused);
+      expect(reconciles).not.toHaveBeenCalled();
+    }
+    expect(f.rows.size).toBe(1);
+    expect(creates).not.toHaveBeenCalled();
+  },
+);
+
 describe('Account source watcher assignment', () => {
   it.each(['profile:event', null] as const)('reopens a saved Event profile choice %s and marks an unavailable definition', async defaultApprovalProfileId => {
     const f = fixture();

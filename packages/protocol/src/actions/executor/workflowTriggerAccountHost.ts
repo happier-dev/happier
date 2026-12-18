@@ -16,6 +16,7 @@ import {
   type AdmittedAutomationAccountEncryptionV1,
 } from '../../automations/automationAccountCurrentnessV1.js';
 import { AutomationSourceSelectorIdV1Schema } from '../../automations/automationEventJsonBoundsV1.js';
+import { isFolderFileArrivedEventRefV1 } from '../../plugins/events/machineServiceObservationV1.js';
 import { pluginJsonValuesEqual } from '../../plugins/contributions/jsonSchemaValues.js';
 import { arePluginMachineMaterializationRefsEqual } from '../../machines/administration/pluginMachineExecutionOriginV1.js';
 import type { PluginMachineMaterializationRefV1 } from '../../plugins/availability/materializationRefV1.js';
@@ -730,7 +731,8 @@ function createAccountWorkflowTriggerActionOwner(params: WorkflowTriggerAccountH
     } while (cursor);
     // Automatic Environment enrollment replays retain its admitted baseline.
     // Explicit source edits still pass the shared configuration consistency owner.
-    if (reusable) return reusable;
+    // Folder Add must apply the source and watcher the person reviewed, including on reuse.
+    if (reusable && !candidates.some(candidate => isFolderFileArrivedEventRefV1(candidate.eventRef))) return reusable;
     for (const candidate of candidates) {
       for (const existing of retained) {
         if (!sameSourcePlugin(existing.eventRef, candidate.eventRef)
@@ -750,6 +752,7 @@ function createAccountWorkflowTriggerActionOwner(params: WorkflowTriggerAccountH
       // replacement against its own old revision or ignoring retained siblings.
       retained.push(candidate);
     }
+    return reusable;
   };
   const openPullRequest = (binding: AutomationTriggerDefinitionBindingV1, envelope: unknown,
     current: AvailableAutomationAccountEncryptionV1, storedRead = false, predecessorHistory?: RecoverySelectedResealHistory) => {
@@ -1055,7 +1058,13 @@ if (trigger.kind === 'sessionLifecycle') {
             const source = requestedEvent(input.automationId, item.triggerId, 0, item.trigger, current);
             return source ? [source] : [];
           }), current, reuse) : undefined;
-        if (existing?.enabled) return existing;
+        if (existing && requested?.kind === 'pluginEvent' && requested.enabled !== false
+          && isFolderFileArrivedEventRefV1(requested.eventRef) && !existing.triggers[0]?.enabled) {
+          unavailable('invalid_input', { issues: [{ code: 'invalid_input', path: '/trigger/enabled', severity: 'error',
+            message: 'This saved Folder Watch is off. Edit the saved trigger to turn it on.',
+          }] });
+        }
+        if (existing && (existing.enabled || requested?.enabled === false)) return existing;
         if (existing) {
           const nextScopes = requesterScopes({ ...existing, enabled: true });
           return commitRequesterScopes(requesterScopes(existing), nextScopes, async () => materializePrivateDetail(

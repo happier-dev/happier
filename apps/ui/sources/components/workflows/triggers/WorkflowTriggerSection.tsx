@@ -6,6 +6,7 @@ import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback
 import type { JsonValue} from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { createWorkflowActionTriggerEventDeclarationV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
+import { isFolderFileArrivedEventRefV1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows';
 import type { AutomationArmingReadbackV1 } from '@happier-dev/protocol/automations/automationApiV3';
 import type { WorkflowInputDefinition } from '@happier-dev/protocol/workflows/workflowV1';
@@ -440,6 +441,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
             : catalog.status === 'unavailable' ? t('workflows.triggers.card.pluginTriggersUnavailable', { machine: catalogMachineName })
                 : t('workflows.triggers.card.pluginTriggersLoading', { machine: catalogMachineName });
     const pendingRows = pending.map(item => {
+        const eventRef = item.when.kind === 'pluginEvent' ? item.when.value?.eventRef ?? item.when.eventRef : undefined;
         const native = item.nativeEvent;
         const name = native === undefined ? null : machineNamesById[native.machineId] ?? null;
         const selected = readSelectedPluginStart(item.when);
@@ -450,7 +452,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
             : item.when.kind !== 'pluginEvent' ? null
                 : selected?.failure ? resolvePluginEventSourceFailureCopy(selected.failure) ?? t('automations.form.trigger.sourceUnavailable')
                     : catalog.status === 'ready' && selected !== null ? null : catalogReason;
-        return { item, reason,
+        return { item, reason, unsaved: eventRef !== undefined && isFolderFileArrivedEventRefV1(eventRef),
             title: native !== undefined ? formatWorkflowMachineEventTitle(native, name)
                 : startTitle(item.when) || (environment !== undefined ? t('workflows.triggers.guided.starter.deploymentFailed')
                     : item.when.kind === 'pluginEvent' ? t('automations.form.trigger.chooseEvent') : ''),
@@ -490,6 +492,8 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                     title={edited !== undefined ? startTitle(edited) : formatTriggerSummary(row.trigger)}
                     when={when}
                     enabled={row.enabled}
+                    unsaved={row.trigger.kind === 'pluginEvent' && isFolderFileArrivedEventRefV1(row.trigger.eventRef)
+                        && (row.kind === 'new' || row.changed)}
                     incomplete={edited !== undefined}
                     startOptions={when === null ? startOptions : buildWorkflowTriggerStartOptions(catalog.events,
                         { when, title: formatTriggerSummary(row.trigger, { form: 'name' }) }, props.startContext)}
@@ -511,7 +515,8 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                     onChangeWhen={(next) => editRow(row, next)}
                     onRemove={() => removeRow(row)}
                     {...(edited !== undefined ? {} : { onToggleEnabled: () => {
-                        if (row.enabled || row.trigger.kind !== 'pluginEvent') {
+                        // Folder Watch review is bound to the exact Action mutation on Save.
+                        if (row.enabled || row.trigger.kind !== 'pluginEvent' || isFolderFileArrivedEventRefV1(row.trigger.eventRef)) {
                             toggleEnabled(row);
                             return;
                         }
@@ -529,9 +534,9 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                 />
             );
         }),
-        ...pendingRows.map(({ item, title, nativeSourceName, incomplete }) => (
+        ...pendingRows.map(({ item, title, nativeSourceName, incomplete, unsaved }) => (
             <WorkflowTriggerBlock key={`new:${item.clientId}`} testID={`${props.testIDPrefix}-trigger:new:${item.clientId}`}
-                title={title} when={item.when} enabled={item.enabled ?? true} incomplete={incomplete}
+                title={title} when={item.when} enabled={item.enabled ?? true} incomplete={incomplete} unsaved={unsaved}
                 startOptions={buildWorkflowTriggerStartOptions(catalog.events, { when: item.when, title }, props.startContext)}
                 initialEventSeed={item.eventSeed} initialEventEditSeed={item.eventEditSeed} nativeSourceName={nativeSourceName}
                 {...(incomplete ? {} : { onToggleEnabled: () => setPending(current => current.map(candidate =>

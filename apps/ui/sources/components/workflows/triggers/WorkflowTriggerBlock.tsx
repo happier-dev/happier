@@ -172,6 +172,8 @@ export function WorkflowTriggerBlock(
     title: string;
     when: TriggerWhenValue | null;
     enabled: boolean;
+    /** The trigger draft has changes that Save has not applied. */
+    unsaved?: boolean;
     /** The When is not complete yet, so Save does not include it. */
     incomplete: boolean;
     /** Every start the When select offers (Time, Sessions, the Machine's plugin Events). */
@@ -310,6 +312,9 @@ export function WorkflowTriggerBlock(
         onValueChange={() => props.onToggleEnabled?.()}
         accessibilityLabel={title}
       />}
+      {props.unsaved && !props.incomplete ? <Text
+        testID={`${props.testID}-unsaved`} style={styles.note} accessibilityLiveRegion="polite"
+      >{t('workflows.page.saveStatus.unsaved')}</Text> : null}
       <WorkflowBlockActionsMenu
         blockLabel={title}
         actions={actions}
