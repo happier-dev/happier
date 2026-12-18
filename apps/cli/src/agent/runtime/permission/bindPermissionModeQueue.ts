@@ -88,7 +88,7 @@ export type InFlightSteerController = StructuredInputCatalogReaders & Readonly<{
     callbacks?: Readonly<{ onProviderPromptAccepted?: () => void }>,
   ) => Promise<void>;
   /** Cancel the active provider turn before executing an `interrupt_and_send` Pending action. */
-  cancelActiveTurn?: (() => Promise<void>) | undefined;
+  cancelActiveTurn?: ((opts?: Readonly<{ expectedTurnToken?: unknown }>) => Promise<void>) | undefined;
   /**
    * OPTIONAL capability (lane Q): apply a config delta to the RUNNING turn so a config-carrying
    * message can still steer. Backends that cannot own mid-turn config changes (e.g. Codex —
@@ -232,7 +232,11 @@ export function registerPermissionModeMessageQueueBinding(opts: {
           if (!steer?.cancelActiveTurn) {
             throw new Error('active-turn cancellation is unavailable');
           }
-          await steer.cancelActiveTurn();
+          if (claimedInterruptTurnToken !== undefined) {
+            await steer.cancelActiveTurn({ expectedTurnToken: claimedInterruptTurnToken });
+          } else {
+            await steer.cancelActiveTurn();
+          }
           if (!isCurrentBinding(session, messageBindingGeneration)) return;
           pushToQueueBestEffort('send');
         } catch {

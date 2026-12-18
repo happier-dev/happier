@@ -353,7 +353,7 @@ export type OpenCodeServerRuntimeClient = Readonly<{
     model: OpenCodeModelRef;
     auto?: boolean;
   }) => Promise<void>;
-  sessionAbort: (opts: { sessionId: string }) => Promise<void>;
+  sessionAbort: (opts: { sessionId: string; signal?: AbortSignal }) => Promise<void>;
   sessionFork: (opts: { sessionId: string; messageId?: string }) => Promise<OpenCodeSession>;
   permissionList: () => Promise<unknown[]>;
   questionList: () => Promise<unknown[]>;
@@ -1577,7 +1577,7 @@ async function createOpenCodeServerRuntimeClientUnderLock(
         timeoutMs: httpTimeoutMs,
       });
     },
-    sessionAbort: async ({ sessionId }) => {
+    sessionAbort: async ({ sessionId, signal }) => {
       const api = await ensureApiGeneration();
       await fetchJson<void>({
         url: buildUrl(baseUrl, `${api.kind === 'v2' ? '/api' : ''}/session/${encodeURIComponent(sessionId)}/${api.kind === 'v2' ? 'interrupt' : 'abort'}`, api.kind === 'v2' ? undefined : { directory: resolveDirectory() }),
@@ -1586,6 +1586,7 @@ async function createOpenCodeServerRuntimeClientUnderLock(
         // V2 `session.interrupt` declares no payload and parses strictly; V1 `abort` expects one.
         ...(api.kind === 'v2' ? {} : { body: {} }),
         timeoutMs: httpTimeoutMs,
+        ...(signal ? { signal } : {}),
       });
     },
     sessionFork: async ({ sessionId, messageId }) => {

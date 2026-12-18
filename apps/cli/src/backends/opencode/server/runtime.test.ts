@@ -13952,15 +13952,24 @@ describe('buildOpenCodeRetryStatusError', () => {
 describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gating, and multi-message reconciliation', () => {
   it('starts the active-turn pending pump once prompt_async dispatches and gates steerability during permissions', async () => {
     const client = createFakeClient();
-    const session = createFakeSession();
+    let agentState: AgentState = { requests: {}, completedRequests: {} };
+    const session = { ...createFakeSession(), getAgentStateSnapshot: () => agentState };
+    const permissionSession = createMutableApiSessionClientFixture({
+      overrides: {
+        sessionId: session.sessionId,
+        getAgentStateSnapshot: () => agentState,
+        updateAgentState: async (updater) => {
+          agentState = updater(agentState);
+        },
+        updateAgentStateRequestSettlement: async (updater) => {
+          agentState = updater(agentState);
+        },
+      },
+    });
+    const permissionHandler = new ProviderEnforcedPermissionHandler(permissionSession, { logPrefix: '[Test]' });
+    const respondToPermission = (payload: unknown) => permissionSession.rpcHandlerManager.invokeLocal('permission', payload);
     const availabilityEvents: boolean[] = [];
     const pumpSignals: AbortSignal[] = [];
-    let releasePermission!: (decision: { decision: 'approved' }) => void;
-    const permissionHandler = {
-      handleToolCall: vi.fn(() => new Promise<{ decision: 'approved' }>((resolve) => {
-        releasePermission = resolve;
-      })),
-    };
     let resolvePumpStarted!: () => void;
     const pumpStarted = new Promise<void>((resolve) => {
       resolvePumpStarted = resolve;
@@ -13971,7 +13980,7 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
       session,
       messageBuffer: new MessageBuffer(),
       mcpServers: {},
-      permissionHandler: permissionHandler as unknown as ProviderEnforcedPermissionHandler,
+      permissionHandler,
       onThinkingChange: vi.fn(),
       pendingQueue: {
         drainPending: vi.fn(async () => ({ materialized: 0, stoppedReason: 'no_pending' as const })),
@@ -14040,6 +14049,7 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
         },
       },
     });
+    await expect.poll(() => Object.keys(agentState.requests ?? {})).toContain('perm_1');
     expect(runtime.canSteerPrompt()).toBe(false);
     expect(pumpSignals[0]?.aborted).toBe(true);
     expect(availabilityEvents).toEqual([false, true, false]);
@@ -14051,8 +14061,8 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
     })).rejects.toThrow(/not currently steerable/i);
     expect(rejectedHook).toHaveBeenCalledTimes(1);
 
-    // Answering the permission re-opens steerability and restarts the active-turn pump.
-    releasePermission({ decision: 'approved' });
+    // Answering the permission through the real RPC boundary re-opens steerability and restarts the active-turn pump.
+    await respondToPermission({ id: 'perm_1', approved: true, decision: 'approved' });
     await expect.poll(() => runtime.canSteerPrompt()).toBe(true);
     expect(pumpSignals).toHaveLength(2);
     expect(availabilityEvents).toEqual([false, true, false, true]);
@@ -16971,6 +16981,112 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
         await runtime.cancel().catch(() => {});
         await turn1Promise?.catch(() => undefined);
         await turn2Promise?.catch(() => undefined);
+        await runtime.reset().catch(() => {});
+      }
+    } finally {
+      restoreEnv();
+    }
+  });
+
+  it('requires confirmed provider abort in cancelActiveTurnForInterrupt before tearing down local turn for Pending interrupt_and_send', async () => {
+    const restoreEnv = withEnvForTest({
+      HAPPIER_OPENCODE_SERVER_STATUS_POLL_ENABLED: '0',
+      HAPPIER_OPENCODE_SERVER_ABORT_TIMEOUT_MS: '40',
+    });
+    const client = createFakeClient();
+    const session = createFakeSession();
+    const runtime = createOpenCodeServerRuntime({
+      directory: '/tmp',
+      session,
+      messageBuffer: new MessageBuffer(),
+      mcpServers: {},
+      permissionHandler: createFakePermissionHandler() as unknown as ProviderEnforcedPermissionHandler,
+      onThinkingChange: vi.fn(),
+    }, {
+      createClient: async () => client as unknown as OpenCodeServerRuntimeClient,
+    });
+
+    let promptPromise: Promise<void> | null = null;
+    try {
+      try {
+        await runtime.startOrLoad({});
+        runtime.beginTurn();
+        promptPromise = (runtime as unknown as {
+          sendPromptWithMeta: (params: { text: string; localId: string }) => Promise<void>;
+        }).sendPromptWithMeta({ text: 'long task', localId: 'local-interrupt-confirm-u1' });
+        let settlement: 'pending' | 'resolved' | 'rejected' = 'pending';
+        void promptPromise.then(
+          () => {
+            settlement = 'resolved';
+          },
+          () => {
+            settlement = 'rejected';
+          },
+        );
+        await expect.poll(() => client.sessionPromptAsync.mock.calls.length).toBe(1);
+        const turn1Token = runtime.getActiveTurnToken();
+        expect(turn1Token).not.toBeNull();
+
+        // 1. Mismatched expectedTurnToken refuses to call sessionAbort.
+        await expect(runtime.cancelActiveTurnForInterrupt({ expectedTurnToken: { stale: true } }))
+          .rejects.toThrow(/changed before interrupt/i);
+        expect(client.sessionAbort).not.toHaveBeenCalled();
+        expect(settlement).toBe('pending');
+        expect(runtime.canSteerPrompt()).toBe(true);
+
+        // 2. Rejected sessionAbort (even if OpenCode emitted a live session.error during the attempt)
+        // throws and keeps local turn active without emitting duplicate turn_aborted markers.
+        client.sessionAbort.mockImplementationOnce(async () => {
+          await client.__emit({
+            directory: '/tmp',
+            payload: {
+              type: 'session.error',
+              properties: { sessionID: 'ses_1', error: { name: 'AbortError', data: { message: 'aborted' } } },
+            },
+          });
+          throw new Error('503 interrupt failed');
+        });
+        await expect(runtime.cancelActiveTurnForInterrupt({ expectedTurnToken: turn1Token }))
+          .rejects.toThrow(/503 interrupt failed/i);
+        expect(settlement).toBe('pending');
+        expect(runtime.getActiveTurnToken()).toBe(turn1Token);
+        expect(runtime.canSteerPrompt()).toBe(true);
+        expect(sentAgentMessagesOfType(session, 'turn_aborted')).toHaveLength(0);
+
+        // 3. Timed-out sessionAbort aborts the HTTP signal, throws, and keeps local turn active.
+        let observedAbortSignal: AbortSignal | undefined;
+        client.sessionAbort.mockImplementationOnce((opts?: unknown) => {
+          observedAbortSignal = (opts && typeof opts === 'object' && 'signal' in opts)
+            ? (opts as { signal?: AbortSignal }).signal
+            : undefined;
+          return new Promise<void>(() => {});
+        });
+        await expect(runtime.cancelActiveTurnForInterrupt({ expectedTurnToken: turn1Token }))
+          .rejects.toThrow(/did not confirm/i);
+        expect(observedAbortSignal?.aborted).toBe(true);
+        expect(settlement).toBe('pending');
+        expect(runtime.getActiveTurnToken()).toBe(turn1Token);
+        expect(runtime.canSteerPrompt()).toBe(true);
+
+        // 4. Confirmed sessionAbort (even when OpenCode emits AbortError session.error during abort)
+        // does not reject the turn early or emit duplicate turn_aborted markers; tears down cleanly.
+        client.sessionAbort.mockImplementationOnce(async () => {
+          await client.__emit({
+            directory: '/tmp',
+            payload: {
+              type: 'session.error',
+              properties: { sessionID: 'ses_1', error: { name: 'AbortError', data: { message: 'aborted' } } },
+            },
+          });
+        });
+        await expect(runtime.cancelActiveTurnForInterrupt({ expectedTurnToken: turn1Token }))
+          .resolves.toBeUndefined();
+        await expect.poll(() => settlement).toBe('rejected');
+        expect(runtime.canSteerPrompt()).toBe(false);
+        expect(sentAgentMessagesOfType(session, 'turn_aborted')).toHaveLength(0);
+      } finally {
+        await runtime.cancel().catch(() => {});
+        await promptPromise?.catch(() => undefined);
         await runtime.reset().catch(() => {});
       }
     } finally {

@@ -93,6 +93,7 @@ type RuntimeForLoop = {
   reset: () => Promise<void>;
   getSessionId: () => string | null;
   cancel: (options?: AgentCancelOptions) => Promise<void>;
+  cancelActiveTurnForInterrupt?: (options?: Readonly<{ expectedTurnToken?: unknown }>) => Promise<void>;
   setSessionMode: (modeId: string) => Promise<void>;
   clearSessionModeOverride?: () => Promise<void>;
   applyPermissionModeInPlace?: () => Promise<boolean>;
@@ -472,10 +473,14 @@ export async function runStandardAcpProvider(
         throw error;
       }
     },
-    cancelActiveTurn: async () => {
+    cancelActiveTurn: async (cancelOpts) => {
       const runtime = runtimeForInFlightSteer;
       if (!runtime) {
         throw new Error('active-turn cancellation is not available');
+      }
+      if (typeof runtime.cancelActiveTurnForInterrupt === 'function') {
+        await runtime.cancelActiveTurnForInterrupt(cancelOpts);
+        return;
       }
       await runtime.cancel();
     },

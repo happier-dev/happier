@@ -616,6 +616,8 @@ export function createOpenCodeServerRuntime(params: {
   const observedRemoteTextMessageIds = new Set<string>();
   let suppressSessionErrorAbortNotificationForSessionId: string | null = null;
   let abortSuppressionGeneration = 0;
+  let confirmedInterruptInFlightForSessionId: string | null = null;
+  let confirmedInterruptSuppressionGeneration = 0;
   const turnChangeCollector = new TurnChangeSetCollector({
     provider,
     snapshotUnifiedDiff: true,
@@ -1759,6 +1761,21 @@ export function createOpenCodeServerRuntime(params: {
       && suppressSessionErrorAbortNotificationForSessionId === targetSessionId
     ) {
       suppressSessionErrorAbortNotificationForSessionId = null;
+    }
+  };
+
+  const armConfirmedInterruptErrorSuppression = (targetSessionId: string): number => {
+    confirmedInterruptSuppressionGeneration += 1;
+    confirmedInterruptInFlightForSessionId = targetSessionId;
+    return confirmedInterruptSuppressionGeneration;
+  };
+
+  const clearConfirmedInterruptErrorSuppression = (targetSessionId: string, generation: number): void => {
+    if (
+      confirmedInterruptSuppressionGeneration === generation
+      && confirmedInterruptInFlightForSessionId === targetSessionId
+    ) {
+      confirmedInterruptInFlightForSessionId = null;
     }
   };
 
@@ -4655,6 +4672,12 @@ export function createOpenCodeServerRuntime(params: {
           && !handledChildQuestionReplyKeys.has(requestKey)
           && sidechainIdByRemoteSessionId.get(req.sessionID) === owningChild
         ) {
+          if (!wasAlreadyUnconfirmed) {
+            logger.warnFile('[OpenCodeServer] Child question reply failed; scheduling recovery retry', {
+              sessionId: req.sessionID,
+              requestId: req.id,
+            });
+          }
           unconfirmedChildQuestionReplyKeys.add(requestKey);
           if (!opts?.fromInventoryRefresh || !wasAlreadyUnconfirmed) {
             scheduleAuthoritativeRequestInventoryRefresh?.();
@@ -4737,6 +4760,12 @@ export function createOpenCodeServerRuntime(params: {
           && !handledChildPermissionReplyKeys.has(requestKey)
           && sidechainIdByRemoteSessionId.get(req.sessionID) === owningChild
         ) {
+          if (!wasAlreadyUnconfirmed) {
+            logger.warnFile('[OpenCodeServer] Child permission reply failed; scheduling recovery retry', {
+              sessionId: req.sessionID,
+              requestId: req.id,
+            });
+          }
           unconfirmedChildPermissionReplyKeys.add(requestKey);
           if (!opts?.fromInventoryRefresh || !wasAlreadyUnconfirmed) {
             scheduleAuthoritativeRequestInventoryRefresh?.();
@@ -5549,6 +5578,12 @@ export function createOpenCodeServerRuntime(params: {
         });
         return;
       }
+      if (confirmedInterruptInFlightForSessionId === sessionID) {
+        // An active Pending `interrupt_and_send` is awaiting provider abort confirmation:
+        // do not eagerly reject the local turn or emit duplicate abort markers until
+        // `cancelActiveTurnForInterrupt` confirms the abort and owns teardown.
+        return;
+      }
       if (turnPromptActive && !isExpectedExplicitCancelError) {
         // OpenCode publishes session.error before it marks the assistant message terminal and then
         // publishes idle. Treat this live frame as a nonterminal hint: the exact-parent authoritative
@@ -5778,6 +5813,8 @@ export function createOpenCodeServerRuntime(params: {
     beginTurn(): void {
       abortSuppressionGeneration += 1;
       suppressSessionErrorAbortNotificationForSessionId = null;
+      confirmedInterruptSuppressionGeneration += 1;
+      confirmedInterruptInFlightForSessionId = null;
       turnInFlight = true;
       currentTurnInstanceToken = {};
       promptDispatchedForActiveTurn = false;
@@ -6841,6 +6878,121 @@ export function createOpenCodeServerRuntime(params: {
       }
     },
 
+    async cancelActiveTurnForInterrupt(opts?: Readonly<{ expectedTurnToken?: unknown }>): Promise<void> {
+      if (!sessionId) {
+        throw new Error('OpenCode session is not active');
+      }
+      const expectedTurnToken = opts?.expectedTurnToken;
+      const checkTurnTokenStillTarget = (): 'proceed' | 'already_idle' => {
+        if (expectedTurnToken === undefined) return 'proceed';
+        if (currentTurnInstanceToken === null) return 'already_idle';
+        if (expectedTurnToken === null || currentTurnInstanceToken !== expectedTurnToken) {
+          throw new Error('OpenCode active turn changed before interrupt');
+        }
+        return 'proceed';
+      };
+      if (checkTurnTokenStillTarget() === 'already_idle') return;
+      const cancelledSessionId = sessionId;
+      const targetTurnToken = currentTurnInstanceToken;
+      const targetTurnDeferred = turnDeferred;
+      const isStillTargetTurn = (): boolean => (
+        sessionId === cancelledSessionId
+        && turnDeferred === targetTurnDeferred
+        && currentTurnInstanceToken === targetTurnToken
+      );
+      const cancelledProviderTurnId =
+        turnInFlight || turnDeferred || turnPromptActive || activeLifecycleMarkerId
+          ? ensureActiveLifecycleMarkerId()
+          : null;
+      const checkStillTargetAfterAbort = (): 'proceed' | 'already_idle' => {
+        if (sessionId !== cancelledSessionId) {
+          throw new Error('OpenCode session changed during interrupt');
+        }
+        if (isStillTargetTurn()) return 'proceed';
+        if (currentTurnInstanceToken === null && turnDeferred === null) return 'already_idle';
+        throw new Error('OpenCode active turn changed during interrupt');
+      };
+      let interruptSuppressionGeneration: number | null = null;
+      turnCancelInFlightCount += 1;
+      syncInFlightSteerState();
+      try {
+        const c = await ensureClient();
+        if (sessionId !== cancelledSessionId) {
+          throw new Error('OpenCode session changed before interrupt');
+        }
+        if (checkTurnTokenStillTarget() === 'already_idle') return;
+        if (!isStillTargetTurn()) {
+          throw new Error('OpenCode active turn changed before interrupt');
+        }
+
+        interruptSuppressionGeneration = armConfirmedInterruptErrorSuppression(cancelledSessionId);
+        const abortController = new AbortController();
+        let abortTimer: ReturnType<typeof setTimeout> | null = null;
+        let abortError: unknown = null;
+        let abortTimedOut = false;
+        try {
+          abortTimer = setTimeout(() => {
+            abortController.abort(new Error(`OpenCode interrupt timed out after ${abortTimeoutMs}ms`));
+          }, abortTimeoutMs);
+          abortTimer.unref?.();
+          const abortPromise = c.sessionAbort({ sessionId: cancelledSessionId, signal: abortController.signal });
+          // Prevent late rejection from becoming an unhandledRejection if the local timeout race wins.
+          void abortPromise.catch(() => {});
+          await Promise.race([
+            abortPromise,
+            new Promise<never>((_resolve, reject) => {
+              abortController.signal.addEventListener('abort', () => {
+                abortTimedOut = true;
+                reject(new Error(`OpenCode interrupt did not confirm within ${abortTimeoutMs}ms`));
+              }, { once: true });
+            }),
+          ]);
+        } catch (error) {
+          abortError = error;
+        } finally {
+          if (abortTimer) clearTimeout(abortTimer);
+        }
+
+        if (abortError !== null) {
+          logger.warnFile('[OpenCodeServer] Pending interrupt_and_send abort did not confirm; refusing to release replacement send', {
+            sessionId: cancelledSessionId,
+            timedOut: abortTimedOut,
+            error: abortError instanceof Error ? abortError.message : String(abortError),
+          });
+          throw abortError;
+        }
+
+        if (checkStillTargetAfterAbort() === 'already_idle') return;
+
+        setThinking(false);
+        await flushAndClearStreamWriters({ reason: 'abort', interruptedReason: 'cancelled' });
+        if (checkStillTargetAfterAbort() === 'already_idle') return;
+        if (cancelledProviderTurnId) {
+          await surfacePrimarySessionRuntimeIssue({
+            cause: 'cancelled',
+            provider,
+            providerTurnId: cancelledProviderTurnId,
+            session: params.session,
+          }).catch((error) => {
+            logger.debug('[opencode] Failed to persist explicit turn cancellation (non-fatal)', error);
+          });
+        }
+        if (checkStillTargetAfterAbort() === 'already_idle') return;
+        rejectTurn(new Error('OpenCode session aborted'));
+        resetRuntimeState();
+        foregroundToolTracker.resetForProviderSession(cancelledSessionId);
+      } finally {
+        if (interruptSuppressionGeneration !== null) {
+          clearConfirmedInterruptErrorSuppression(cancelledSessionId, interruptSuppressionGeneration);
+        }
+        turnCancelInFlightCount = Math.max(0, turnCancelInFlightCount - 1);
+        syncInFlightSteerState();
+        if (turnCancelInFlightCount === 0 && idleSignalSeen && turnPromptActive && turnDeferred) {
+          void maybeResolveTurnOnIdleSignal();
+        }
+      }
+    },
+
     async reset(): Promise<void> {
       if (resetInFlight) return resetInFlight;
       const acquisition = clientAcquisition;
@@ -6883,6 +7035,8 @@ export function createOpenCodeServerRuntime(params: {
         pendingStepUsageRecovery = null;
         omitCustomMessageIdForResumedSession = false;
         suppressSessionErrorAbortNotificationForSessionId = null;
+        confirmedInterruptSuppressionGeneration += 1;
+        confirmedInterruptInFlightForSessionId = null;
         for (const key of Object.keys(configOverrides)) delete configOverrides[key];
         // Acquisition owns disposal when reset overtakes it, before any caller can use its client.
         await acquisition?.promise.catch(() => {});
