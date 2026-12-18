@@ -29,6 +29,7 @@ export type ProjectSourcesActionInputById = {
             kind: 'starter';
             starterId: string;
             sourceId?: string | undefined;
+            version?: string | undefined;
         };
         starterSourceId?: string | undefined;
         resume?: ActionDtoShape_3df56c3c010bcc24;
