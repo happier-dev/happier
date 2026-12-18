@@ -17,6 +17,7 @@ import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountS
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useVoiceExecutionMachineId } from '@/voice/credentials/useExecutionMachinePresentation';
 import {
     getMachineContributionRegistryProjectionRevision,
@@ -141,19 +142,13 @@ export function useDaemonVoiceModelCatalogState(params?: Readonly<{
     useCurrentUiContextMountedCommand(cancellationCommand, t('common.cancel'));
 
     const refreshCatalog = React.useCallback(async (requireNewObservation = false) => {
+        const signal = readLifetimeRef.current?.signal;
+        if (!signal || signal.aborted || (followsInventory && !requireNewObservation)) return;
         const sequence = ++refreshSequenceRef.current;
-        if (!enabledRef.current) {
-            setActionState({ actionPackId: null, actionError: null });
-            return;
-        }
         try {
-            if (followsInventory && !requireNewObservation) return;
-            const signal = readLifetimeRef.current?.signal;
-            if (!signal || signal.aborted) return;
             const statuses = followsInventory ? await observation.refreshInventory()
                 : await observation.read({ client, requireNewObservation, signal });
-            if (!statuses) return;
-            if (refreshSequenceRef.current !== sequence) return;
+            if (!statuses || signal.aborted || refreshSequenceRef.current !== sequence) return;
             setActionState((current) => {
                 const failedStatus = current.actionError
                     ? statuses.find((status) => status.packId === current.actionError?.packId)
@@ -168,20 +163,14 @@ export function useDaemonVoiceModelCatalogState(params?: Readonly<{
         } catch {
             // The shared observation retains the typed read failure.
         }
-    }, [client, enabled, followsInventory, observation]);
+    }, [client, followsInventory, observation]);
     const refresh = React.useCallback(() => refreshCatalog(true), [refreshCatalog]);
-
-    React.useEffect(() => {
-        // Enabling Account policy makes its cached refusal recoverable. Refresh
-        // discovery once; an admitted install keeps its existing lifetime.
-        if (enabled && daemonInferenceEnabled && observation.getSnapshot().errorCode === 'feature_disabled') {
-            void refreshCatalog(true);
-        }
-    }, [enabled, daemonInferenceEnabled, observation, refreshCatalog]);
 
     React.useEffect(() => account?.onRetire(observation.invalidate).dispose, [account, observation]);
 
     React.useEffect(() => {
+        if (!enabled) return;
+        // An admitted mutation can still reconcile its result while the layout is hidden.
         const controller = new AbortController();
         readLifetimeRef.current = controller;
         return () => {
@@ -189,10 +178,6 @@ export function useDaemonVoiceModelCatalogState(params?: Readonly<{
             controller.abort();
         };
     }, [observation, enabled]);
-
-    React.useEffect(() => {
-        if (enabled && observed.stale && !observed.loading && observed.errorCode === null) void refreshCatalog();
-    }, [enabled, observed.stale, observed.loading, observed.errorCode, refreshCatalog]);
 
     React.useEffect(() => {
         // Refs used by async owners represent committed lifecycle state. Never
@@ -204,14 +189,12 @@ export function useDaemonVoiceModelCatalogState(params?: Readonly<{
             // Observation identity already isolates Account/Machine/revision.
             // Mutation custody stays local to the committed controller.
             setActionState({ actionPackId: null, actionError: null });
-            void refreshCatalog();
             return () => {
                 enabledRef.current = false;
                 refreshSequenceRef.current += 1;
                 // The action promise can outlive this hook owner. Invalidate
-                // it at the same lifecycle boundary as status refreshes so a
-                // late mutation cannot update state or start a new daemon RPC
-                // after unmount (or after this client/scope is replaced).
+                // it so a late mutation cannot update state or start a new
+                // daemon RPC after unmount or after this scope is replaced.
                 actionScopeGenerationRef.current += 1;
                 activeActionTokenRef.current = null;
                 activeActionAbortControllerRef.current?.abort();
@@ -229,13 +212,35 @@ export function useDaemonVoiceModelCatalogState(params?: Readonly<{
         };
     }, [enabled, params?.refreshKey, refreshCatalog]);
 
+    const refreshOnPresentation = useEventCallback(() => {
+        // A displayed inventory needs to clear a cached policy refusal before
+        // subscribing. Finite reads can share the next batched request.
+        const retryInventory = followsInventory && daemonInferenceEnabled
+            && observation.getSnapshot().errorCode === 'feature_disabled';
+        void refreshCatalog(retryInventory);
+    });
     const presentation = useLayoutPresentationSignal();
+    const refreshPresentedCatalog = React.useCallback((requireNewObservation = false) => {
+        if (presentation.get()) void refreshCatalog(requireNewObservation);
+    }, [presentation, refreshCatalog]);
     React.useEffect(() => {
         if (!enabled) return;
         return followSignal(presentation, (presented) => {
-            if (presented) return observation.watchInstallProgress({ client, includeIdlePacks: isLocalModels });
+            if (!presented) return;
+            refreshOnPresentation();
+            return observation.watchInstallProgress({ client, includeIdlePacks: isLocalModels });
         });
-    }, [client, enabled, isLocalModels, observation, presentation]);
+    }, [client, enabled, isLocalModels, observation, params?.refreshKey, presentation, refreshOnPresentation]);
+
+    React.useEffect(() => {
+        if (enabled && daemonInferenceEnabled && observation.getSnapshot().errorCode === 'feature_disabled') {
+            refreshPresentedCatalog(followsInventory);
+        }
+    }, [enabled, daemonInferenceEnabled, followsInventory, observation, refreshPresentedCatalog]);
+
+    React.useEffect(() => {
+        if (enabled && observed.stale && !observed.loading && observed.errorCode === null) refreshPresentedCatalog();
+    }, [enabled, observed.stale, observed.loading, observed.errorCode, refreshPresentedCatalog]);
 
     const runAction = React.useCallback(async (
         packId: string,

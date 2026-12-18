@@ -97,7 +97,7 @@ const ADVANCED_AGENT_SETTINGS = [
 ] as const;
 
 const AGENT_SETTINGS = [...ENGINE_SETTINGS, SETTINGS.customAgent, SETTINGS.permissionIntent, SETTINGS.verbosity,
-  SETTINGS.rootSessionPolicy, ...ADVANCED_AGENT_SETTINGS] as const;
+  ...ADVANCED_AGENT_SETTINGS] as const;
 const THINK_SETTINGS = [SETTINGS.conversationMode, ...AGENT_SETTINGS, SETTINGS.greeting] as const;
 
 type Stage = 'hear' | 'think' | 'speak';
@@ -351,7 +351,6 @@ function VoiceAgentRows(props: Readonly<{
   const catalog = useVoiceAgentCatalog(props.executionMachineId, props.serverId);
   const settingsScope = useAccountSettingsScope();
   const legacyChatActions = useMountedActionExecution(settingsScope);
-  const [openMenu, setOpenMenu] = React.useState<null | 'rootSessionPolicy'>(null);
   const [advancedExpanded, setAdvancedExpanded] = React.useState(false);
   const needsProviderChatSelection = cfg.agent.providerChat?.status === 'needs_selection'
     || cfg.agent.providerChat?.status === 'migration_required' && cfg.agent.providerChat.reason === 'provider_catalog_import_required';
@@ -455,48 +454,19 @@ function VoiceAgentRows(props: Readonly<{
           options={permissionOptions}
         />
       </SettingAnchor>
-      <HappierFieldRow>
-        <SettingAnchor setting={SETTINGS.verbosity}>
-          <SegmentedChoiceItem
-            title={t(SETTINGS.verbosity.titleKey)}
-            subtitleLines={0}
-            testIDPrefix="settings.voice.local.mediatorVerbosity"
-            value={cfg.agent.verbosity}
-            onChange={(next) => setAgent({ verbosity: next })}
-            options={[
-              { id: 'short', label: t('settingsVoice.pages.conversations.repliesShort') },
-              { id: 'balanced', label: t('settingsVoice.pages.conversations.repliesBalanced') },
-            ]}
-          />
-        </SettingAnchor>
-        <SettingAnchor setting={SETTINGS.rootSessionPolicy}>
-          <DropdownMenu
-            testID="settings.voice.local.rootSessionPolicy"
-            open={openMenu === 'rootSessionPolicy'}
-            onOpenChange={(next) => setOpenMenu(next ? 'rootSessionPolicy' : null)}
-            variant="selectable"
-            search={false}
-            selectedId={cfg.agent.rootSessionPolicy}
-            showCategoryTitles={false}
-            matchTriggerWidth={true}
-            connectToTrigger={true}
-            rowKind="item"
-            popoverBoundaryRef={props.popoverBoundaryRef}
-            itemTrigger={{ title: t(SETTINGS.rootSessionPolicy.titleKey), showSelectedSubtitle: false }}
-            items={[
-              { id: 'continue', title: t('settingsVoice.local.conversation.rootSessionPolicy.continueTitle'),
-                subtitle: t('settingsVoice.local.conversation.rootSessionPolicy.continueSubtitle') },
-              { id: 'new', title: t('settingsVoice.local.conversation.rootSessionPolicy.newTitle'),
-                subtitle: t('settingsVoice.local.conversation.rootSessionPolicy.newSubtitle') },
-            ]}
-            onSelect={(id) => {
-              setOpenMenu(null);
-              // Changing what the next Start does never touches the conversation that is running now.
-              if (id === 'continue' || id === 'new') setAgent({ rootSessionPolicy: id });
-            }}
-          />
-        </SettingAnchor>
-      </HappierFieldRow>
+      <SettingAnchor setting={SETTINGS.verbosity}>
+        <SegmentedChoiceItem
+          title={t(SETTINGS.verbosity.titleKey)}
+          subtitleLines={0}
+          testIDPrefix="settings.voice.local.mediatorVerbosity"
+          value={cfg.agent.verbosity}
+          onChange={(next) => setAgent({ verbosity: next })}
+          options={[
+            { id: 'short', label: t('settingsVoice.pages.conversations.repliesShort') },
+            { id: 'balanced', label: t('settingsVoice.pages.conversations.repliesBalanced') },
+          ]}
+        />
+      </SettingAnchor>
       <SettingAnchor setting={SETTINGS.greeting}>
         <VoiceGreetingItem value={resolveVoiceWelcomeSelection(voice.welcome)} />
       </SettingAnchor>

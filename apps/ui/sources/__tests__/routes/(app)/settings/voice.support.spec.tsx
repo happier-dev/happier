@@ -268,6 +268,17 @@ describe('VoiceSettingsScreen (voice settings UX)', () => {
         expect(account!.writes).toEqual([]);
     });
 
+    it.each(['off', 'local_direct'] as const)('reveals the Voice lifetime prerequisite on search with %s selected', async (providerId) => {
+        voiceState.providerId = providerId;
+        const setting = VOICE_CONVERSATIONS_SETTINGS.settings.rootSessionPolicy;
+        routeParamsRef.current = { setting: setting.anchor };
+        const screen = await renderVoiceSettings("conversations");
+        expect(findItemByTestId(screen, 'settings.voice.searchPrerequisite')?.props.disabled).toBe(true);
+        expect(screen.findByTestId(`setting-reveal.${setting.anchor}`)).toBeTruthy();
+        expect(screen.findByTestId('settings.voice.conversations.rootSessionPolicy')).toBeFalsy();
+        expect(account!.writes).toEqual([]);
+    });
+
     it('reveals Hands-free timing through its switch while Hands-free is off', async () => {
         voiceState.providerId = 'local_conversation';
         const setting = VOICE_CONVERSATIONS_SETTINGS.settings.silenceMs;

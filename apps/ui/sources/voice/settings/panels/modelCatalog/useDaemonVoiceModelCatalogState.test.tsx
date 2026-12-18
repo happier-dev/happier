@@ -1157,6 +1157,104 @@ describe('useDaemonVoiceModelCatalogState', () => {
         }
     });
 
+    it('reconciles an admitted install whose reply fails while its retained layout is hidden', async () => {
+        const admitted = createDeferred<AbortSignal>();
+        const reply = createDeferred<unknown>();
+        const progress = createDeferred<unknown>();
+        let installedOnMachine = false;
+        respond = (request, context) => {
+            if (request.method.endsWith('.install')) {
+                admitted.resolve(context.signal);
+                return reply.promise;
+            }
+            if (request.method.endsWith('.status') && request.params && typeof request.params === 'object'
+                && 'waitForInstallChange' in request.params) return progress.promise;
+            const model = status(STT_PACK, { installState: installedOnMachine ? 'installed' : 'not_installed' });
+            return answerVoiceModelCatalogRpcRequest(request, [model]);
+        };
+        const catalog = <TestHarness refreshKey="machine-a" />;
+        const layout = (active: boolean) => <PluginSurfaceFocusEligibilityProvider active={active}>
+            {catalog}
+        </PluginSurfaceFocusEligibilityProvider>;
+        const screen = await renderScreen(layout(true));
+        try {
+            await settle();
+            const { action } = await start(screen.tree);
+            const installSignal = await Promise.race([admitted.promise, action.then(() => null)]);
+            expect(installSignal).not.toBeNull();
+            expect(state(screen.tree).actionPackId).toBe(STT_PACK);
+            await screen.update(layout(false));
+            expect(installSignal?.aborted).toBe(false);
+            const readsBeforeReply = catalogReads().length;
+            await act(async () => {
+                installedOnMachine = true;
+                reply.resolve(DaemonVoiceInferenceModelsInstallResponseSchema.parse({
+                    ok: false, error: 'the install response was lost', errorCode: 'request_timeout',
+                }));
+                await action;
+            });
+            await settle();
+            expect(catalogReads()).toHaveLength(readsBeforeReply + 1);
+            expect(state(screen.tree)).toMatchObject({ installState: 'installed', actionPackId: null, actionError: null });
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('reads a replacement catalog once when a retained hidden layout is shown', async () => {
+        const catalog = <TestHarness refreshKey="machine-a" />;
+        const layout = (active: boolean) => <PluginSurfaceFocusEligibilityProvider active={active}>
+            {catalog}
+        </PluginSurfaceFocusEligibilityProvider>;
+        const screen = await renderScreen(layout(true));
+        try {
+            await settle();
+            expect(state(screen.tree).installState).toBe('not_installed');
+            expect(catalogReads()).toHaveLength(1);
+            await screen.update(layout(false));
+            catalogReply([status(STT_PACK, { installState: 'installed' })]);
+            await act(async () => publishMachineContributionRegistryProjectionInvalidation({
+                machineId: 'machine-a', serverId: storage.getState().settingsScope!.serverId,
+            }, 'authority'));
+            await settle();
+            expect(catalogReads()).toHaveLength(1);
+            await screen.update(layout(true));
+            await settle();
+            expect(catalogReads()).toHaveLength(2);
+            expect(state(screen.tree).installState).toBe('installed');
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('defers recovery from a disabled feature until a retained layout reopens', async () => {
+        const setFeature = (enabled: boolean) => {
+            const { settings } = storage.getState();
+            storage.getState().applySettingsLocal({ featureToggles: { ...settings.featureToggles, 'voice.daemonInference': enabled } });
+        };
+        setFeature(false);
+        const catalog = <TestHarness refreshKey="machine-a" />;
+        const layout = (active: boolean) => <PluginSurfaceFocusEligibilityProvider active={active}>
+            {catalog}
+        </PluginSurfaceFocusEligibilityProvider>;
+        const screen = await renderScreen(layout(true));
+        try {
+            await settle();
+            expect(state(screen.tree).errorCode).toBe('feature_disabled');
+            expect(catalogReads()).toHaveLength(0);
+            await screen.update(layout(false));
+            await act(async () => setFeature(true));
+            await settle();
+            expect(catalogReads()).toHaveLength(0);
+            await screen.update(layout(true));
+            await settle();
+            expect(catalogReads()).toHaveLength(1);
+            expect(state(screen.tree)).toMatchObject({ errorCode: null, installState: 'not_installed' });
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('surfaces an unchanged wait reply and issues no redundant follow-up read', async () => {
         const pending = createDeferred<unknown>();
         let reads = 0;

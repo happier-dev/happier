@@ -378,7 +378,11 @@ export function useVoiceConversationsReadinessModel(props: {
   const purposes = useConnectedAccountCatalog('purposes', settingsScope);
   const connectedPurposes = purposes.status === 'ready' && !purposes.stale ? purposes.value : null;
   // Home's setup tile mounts this model: it consumes only the references its rows resolve.
-  const accountProfile = useProfile();
+  const accountProfile = useProfile((profile) => ({
+    connectedAccountsV4: profile.connectedAccountsV4,
+    connectedAccountGroupsV4: profile.connectedAccountGroupsV4,
+    connectedServicesV2: profile.connectedServicesV2,
+  }), ['connectedAccountsV4', 'connectedAccountGroupsV4', 'connectedServicesV2']);
   const hasConnectedEntities = (accountProfile.connectedAccountsV4?.length ?? 0) > 0
     || (accountProfile.connectedAccountGroupsV4?.length ?? 0) > 0
     || (accountProfile.connectedServicesV2?.some((service) => service.profiles.length > 0) ?? false);

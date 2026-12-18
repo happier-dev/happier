@@ -764,6 +764,39 @@ describe('VoiceProviderSection', () => {
         expect(observedAccounts.length - idleRenders).toBe(0);
     });
 
+    it('ignores unrelated Profile updates but observes the first Connected Service', async () => {
+        const { useVoiceConversationsReadinessModel } = await import('./VoiceProviderSection');
+        const { CONNECTED_PRESENTATION_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/connect/connectedAccountPresentationRowsV1');
+        const { voice } = accountFixture.settings;
+        let renders = 0;
+        function ReadinessProbe() {
+            useVoiceConversationsReadinessModel({ voice, setVoice: accountFixture.replaceVoice,
+                happierVoiceSupported: true, platformOs: 'web' });
+            renders += 1;
+            return null;
+        }
+        const screen = await renderScreen(<ReadinessProbe />);
+        try {
+            await act(async () => {});
+            const baseline = renders;
+            const profile = storage.getState().profile;
+            await act(async () => storage.getState().applyProfile({ ...profile, supporterRingVisible: !profile.supporterRingVisible }));
+            expect(renders - baseline, 'renders after an unrelated Profile preference changed').toBe(0);
+
+            const metadataReads = () => accountFixture.request.mock.calls.filter(([url, request]) =>
+                new URL(String(url)).pathname === CONNECTED_PRESENTATION_ROWS_ROUTE_V1 && request?.method === 'GET');
+            expect(metadataReads()).toHaveLength(0);
+            await act(async () => storage.getState().applyProfile(AccountProfileSchema.parse({ ...storage.getState().profile,
+                connectedServicesV2: [{ serviceId: 'openai-codex', profiles: [{ profileId: 'work', status: 'connected', kind: 'oauth' }] }],
+            })));
+            expect(renders - baseline).toBeGreaterThan(0);
+            expect(metadataReads()).toHaveLength(1);
+            expect(accountFixture.writes).toHaveLength(0);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('does not render a second declarative settings writer for a provider-owned settings section', async () => {
         const { VoiceProviderSection } = await import('./VoiceProviderSection');
         const screen = await renderScreen(React.createElement(VoiceProviderSection, {

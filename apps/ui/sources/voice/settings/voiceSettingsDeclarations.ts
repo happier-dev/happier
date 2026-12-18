@@ -70,6 +70,11 @@ export const VOICE_CONVERSATIONS_SETTINGS = defineSettingsPage({
                 greeting: { storage: voiceGreetingBinding },
             },
         },
+        start: {
+            settings: {
+                rootSessionPolicy: { storage: voiceLocalConversationBinding('agent.rootSessionPolicy') },
+            },
+        },
         duringConversation: {
             titleKey: 'settingsVoice.pages.conversations.duringConversationTitle',
             settings: {
@@ -127,7 +132,6 @@ export const VOICE_CONVERSATIONS_SETTINGS = defineSettingsPage({
                 commitModelSource: { storage: voiceLocalConversationBinding('agent.commitModelSource') },
                 commitModelId: { storage: voiceLocalConversationBinding('agent.commitModelId') },
                 verbosity: { storage: voiceLocalConversationBinding('agent.verbosity') },
-                rootSessionPolicy: { storage: voiceLocalConversationBinding('agent.rootSessionPolicy') },
             },
         },
         agentLifecycle: {

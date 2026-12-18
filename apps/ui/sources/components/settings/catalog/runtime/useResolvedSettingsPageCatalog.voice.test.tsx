@@ -54,7 +54,7 @@ it('does not re-parse the selected voice service config on renders and Store pub
     expect(parse).toHaveBeenCalledTimes(0);
 });
 
-it('refreshes the root language search label when the same selected service envelope becomes unavailable', async () => {
+it('finds common Voice settings and refreshes the language label when the selected service envelope becomes unavailable', async () => {
     const beforeStorage = storage.getState();
     onTestFinished(() => storage.setState(beforeStorage, true));
     const { TokenStorage } = await import('@/auth/storage/tokenStorage');
@@ -92,6 +92,12 @@ it('refreshes the root language search label when the same selected service enve
     expect(hook.getCurrent().search('Waitng sound')).toEqual(expect.arrayContaining([
         expect.objectContaining({ setting: expect.objectContaining({ anchor: 'voiceConversations.audibleWaitingCue' }) }),
     ]));
+    const lifetimeAnchor = 'voiceConversations.rootSessionPolicy';
+    const lifetimeResults = hook.getCurrent().search(t('settingsVoice.local.conversation.rootSessionPolicy.title'))
+        .filter((item) => item.setting?.anchor === lifetimeAnchor);
+    expect(lifetimeResults).toHaveLength(1);
+    expect(lifetimeResults[0]?.route).toBe(`/settings/voice/conversations?setting=${lifetimeAnchor}`);
+    expect(lifetimeResults[0]?.setting?.path.at(-1)).toBe(t('settingsVoice.intents.conversations.title'));
     // A service's own control says which service it belongs to: "Voice conversations · ElevenLabs Voice".
     const agentId = hook.getCurrent().search('ElevenLabs Agent ID')
         .find((item) => item.setting?.anchor.startsWith(`voiceConversations.provider.${providerId}.`));

@@ -946,15 +946,31 @@ describe('LocalConversationSection', () => {
     }
   });
 
-  it('offers the conversation lifetime choice beside Replies, outside Advanced, and saves the picked one', async () => {
+  it('leaves the conversation lifetime choice to Conversations, keeping Replies in Think', async () => {
+    const screen = await renderThink(createLocalConversationVoice({ conversationMode: 'agent', agent: { agentSource: 'agent', rootSessionPolicy: 'continue' } }));
+    expect(findSegmentedChoiceByTitle(screen, t(VOICE_CONVERSATIONS_SETTINGS.settings.verbosity.titleKey))).not.toBeNull();
+    expect(findDropdownByItemTriggerTitle(screen, t('settingsVoice.local.conversation.rootSessionPolicy.title'))).toBeNull();
+  });
+
+  it('offers the conversation lifetime choice in Conversations for an executable Voice and saves the picked one', async () => {
+    const { VoiceConversationStartSection } = await import('./VoiceConversationStartSection');
     const setVoice = vi.fn();
-    const screen = await renderThink(createLocalConversationVoice({ conversationMode: 'agent', agent: { agentSource: 'agent', rootSessionPolicy: 'continue' } }), setVoice);
+    const screen = await renderSettingsView(<VoiceConversationStartSection setVoice={setVoice}
+      voice={createLocalConversationVoice({ conversationMode: 'agent', agent: { agentSource: 'agent', rootSessionPolicy: 'continue' } })} />);
     const policy = findDropdownByItemTriggerTitle(screen, t('settingsVoice.local.conversation.rootSessionPolicy.title'));
+    expect(policy).not.toBeNull();
     expect(policy?.props.selectedId).toBe('continue');
     expect(policy?.props.items.map((item: DropdownMenuItem) => item.id)).toEqual(['continue', 'new']);
     act(() => policy?.props.onSelect('new'));
     expect(setVoice).toHaveBeenCalledTimes(1);
     expect(readLocalConversationVoiceSettings(setVoice.mock.calls[0]![0]).agent.rootSessionPolicy).toBe('new');
+  });
+
+  it('offers no conversation lifetime choice when Voice talks straight to the session', async () => {
+    const { VoiceConversationStartSection } = await import('./VoiceConversationStartSection');
+    const screen = await renderSettingsView(<VoiceConversationStartSection setVoice={vi.fn()}
+      voice={createLocalConversationVoice({ conversationMode: 'direct_session' })} />);
+    expect(findDropdownByItemTriggerTitle(screen, t('settingsVoice.local.conversation.rootSessionPolicy.title'))).toBeNull();
   });
 
   it('does not expose the retired Voice-owned Chat endpoint or credential controls', async () => {

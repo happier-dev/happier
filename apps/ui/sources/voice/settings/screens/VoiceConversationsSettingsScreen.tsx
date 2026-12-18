@@ -10,6 +10,7 @@ import { useScrollRectIntoViewRegistry } from '@/components/ui/scroll/useScrollR
 import { t } from '@/text';
 import { BundledConversationSettingsSection } from '@/voice/settings/panels/BundledConversationSettingsSection';
 import { LocalConversationSection } from '@/voice/settings/panels/LocalConversationSection';
+import { VoiceConversationStartSection } from '@/voice/settings/panels/VoiceConversationStartSection';
 import { VoiceExecutionMachineSection } from '@/voice/settings/panels/VoiceExecutionMachineSection';
 import { VoiceConversationLanguageSection } from '@/voice/settings/panels/VoiceConversationLanguageSection';
 import { DaemonVoiceModelCatalogProvider } from '@/voice/settings/panels/modelCatalog/DaemonVoiceModelCatalogContext';
@@ -109,6 +110,8 @@ export function VoiceConversationsSettingsScreen() {
           </View>
           {/* An External Realtime service that runs through a machine names it in place (lab v12: no header chip). */}
           <VoiceExecutionMachineSection voice={voice} setVoice={setVoice} intent="conversations" presentation="inline" />
+          {/* VI-LIFE: what Start does belongs to every Voice that keeps a conversation, not to Your own stack only. */}
+          <VoiceConversationStartSection voice={voice} setVoice={setVoice} popoverBoundaryRef={popoverBoundaryRef} />
           {/* Lab C1/C2: Language follows the service (and a realtime service's own fields), before Hear. */}
           <VoiceConversationLanguageSection voice={voice} setVoice={setVoice} popoverBoundaryRef={popoverBoundaryRef} />
           <VoiceDuringConversationSection voice={voice} setVoice={setVoice} />
