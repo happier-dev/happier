@@ -1524,8 +1524,16 @@ for (const boardReplay of [false, true]) test(boardReplay
     assert.deepEqual(new Map(linked.files), expected('unrelated'));
     const changed = await render(board, 'export const title = "from board";', linked);
     assert.deepEqual(new Map(changed.files), expected('from board'));
-    await render('scripts/board/banner.mjs', '// updated', changed);
+    const literal = await render('scripts/board/banner.mjs', '// updated', changed);
     assert.equal(fs.readFileSync(log + '.banner', 'utf8'), '// updated');
+    const afterLiteral = await render(board, 'export const title = "still linked";', literal);
+    assert.deepEqual(new Map(afterLiteral.files), expected('still linked'));
+    fs.unlinkSync(path.join(repo, board));
+    git('add', board);
+    const removed = await render(cli, 'export const title = "local";', afterLiteral);
+    assert.deepEqual(new Map(removed.files), expected('local'));
+    const afterRemoval = await render(cli, 'export const title = "new local";', removed);
+    assert.deepEqual(new Map(afterRemoval.files), expected('new local'));
     return;
   }
   const initial = await render(shared, 'export const value = 1;');
@@ -1534,24 +1542,30 @@ for (const boardReplay of [false, true]) test(boardReplay
   assert.deepEqual(first.files, []);
   const trace = log + '.trace';
   const originalTrace = process.env.GIT_TRACE2_EVENT;
-  let second;
-  try {
-    process.env.GIT_TRACE2_EVENT = trace;
-    second = await render('apps/cli/src/unrelated.ts', 'export const unrelated = 2;', first);
-  } finally {
-    if (originalTrace === undefined) delete process.env.GIT_TRACE2_EVENT;
-    else process.env.GIT_TRACE2_EVENT = originalTrace;
-  }
+  const unrelatedRetry = async (previous, value) => {
+    let result;
+    try {
+      process.env.GIT_TRACE2_EVENT = trace;
+      result = await render('apps/cli/src/unrelated.ts', `export const unrelated = ${value};`, previous);
+    } finally {
+      if (originalTrace === undefined) delete process.env.GIT_TRACE2_EVENT;
+      else process.env.GIT_TRACE2_EVENT = originalTrace;
+    }
+    const reads = fs.readFileSync(trace, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+      .filter(event => event.event === 'start' && event.argv[1] === 'cat-file');
+    assert.equal(reads.length, 0, 'unrelated source edits must not reread the plugin graph');
+    return result;
+  };
+  const second = await unrelatedRetry(first, 2);
   assert.deepEqual(second.files, []);
-  const reads = fs.readFileSync(trace, 'utf8').trim().split('\n').map(line => JSON.parse(line))
-    .filter(event => event.event === 'start' && event.argv[1] === 'cat-file');
-  assert.equal(reads.length, 0, 'unrelated source edits must not reread the plugin graph');
   const literal = await render('apps/cli/src/banner.ts', '// banner', second);
   assert.deepEqual(new Map(literal.files), expected('initial// banner'));
   write('apps/cli/src/banner.ts', '');
   git('add', 'apps/cli/src/banner.ts');
   const cliChange = await render(cli, 'export const title = "updated by CLI";', second);
   assert.deepEqual(new Map(cliChange.files), expected('updated by CLI'));
+  const warm = await unrelatedRetry(cliChange, 3);
+  assert.deepEqual(new Map(warm.files), expected('updated by CLI'));
   write(cli, 'export const title = "initial";');
   git('add', cli);
   const changed = await render(design, 'export const title = "latest";', initial);

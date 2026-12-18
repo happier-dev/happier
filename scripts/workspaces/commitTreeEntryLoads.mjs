@@ -662,7 +662,6 @@ async function bundledPluginsReadingSharedSource({ repo, git, base, tree, paths,
   for (const view of views) {
     const rev = view.tree;
     const generator = view.read(entry) ?? '';
-    if (observe && view === candidate) observe.generator = generator;
     // These imports use the source runtime's canonical workspace loader, so
     // they are roots alongside the static imports of the generator itself.
     const generatorRoots = [entry, ...[...generator.matchAll(
@@ -698,6 +697,9 @@ async function bundledPluginsReadingSharedSource({ repo, git, base, tree, paths,
       const root = /^packages\/plugins\/[^/]+/u.exec(file)?.[0];
       if (root) result.add(root);
     }
+    // Only a completed candidate traversal describes the next retry. A literal
+    // or generator hit exits early, and deletions also walk the old tree.
+    if (observe && views.length === 1) observe.generator = generator;
   }
   return new Set([...bundled].filter(([, { root }]) => result.has(root)).map(([name]) => name));
 }
@@ -1570,7 +1572,7 @@ async function planBundledReplay({ repo, git, base, tree, paths, previous }) {
   const affected = await bundledPluginsReadingSharedSource({
     repo, git, base: previous.sourceTree, tree, paths: moved, bundled, observe,
   });
-  return { plan, reuse: !affected.size, walk: observe && { files: observe.files, generator: observe.generator } };
+  return { plan, reuse: !affected.size, walk: observe?.generator === undefined ? undefined : { files: observe.files, generator: observe.generator } };
 }
 
 export async function renderBundledProductOutputs({ repo, base, tree, paths, env, scopedOnly, previous }) {
@@ -1647,7 +1649,7 @@ export async function renderBundledProductOutputs({ repo, base, tree, paths, env
       if (before.get(path)?.stamp === after.get(path)?.stamp) return [];
       return [[path, after.has(path) ? readFileSync(join(dir, path)).toString('base64') : null]];
     });
-    return { files, sourceTree: tree, sourcePaths: new Set(paths),
+    return { files, sourceTree: tree, sourcePaths: new Set(paths), walk: replay?.walk,
       selected: scoped ? publication.selected : undefined,
       inputs: [...new Set([...inputs, ...(plan?.inputs ?? []), ...productPaths])],
       translations: productPaths.has(PLUGIN_TRANSLATION_KEYS),
