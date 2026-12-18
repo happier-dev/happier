@@ -17,7 +17,6 @@ import { readSessionAuthoredDisplayV1 } from '@happier-dev/protocol/sessions/met
 import { SessionMetadataTuplePatchV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { HappyError } from '@/utils/errors/errors';
-import type { IModal } from '@/modal';
 import {
     createModelBackedSessionItemTestComponent,
     type ModelBackedSessionItemTestProps,
@@ -51,11 +50,8 @@ vi.mock('react-native-gesture-handler/ReanimatedSwipeable', () => ({
 
 
 
-const modalConfirmSpy = vi.hoisted(() => vi.fn(async () => true));
 let hideInactiveSessions = false;
 let rejectFirstArchive = false;
-
-const modalAlertSpy = vi.hoisted(() => vi.fn<IModal['alert']>());
 
 installSessionShellCommonModuleMocks({
     reactNative: async () => {
@@ -67,14 +63,13 @@ installSessionShellCommonModuleMocks({
         const realText = await vi.importActual<typeof import('@/text')>('@/text');
         return { ...createTextModuleMock(), t: realText.t, tLoose: realText.tLoose };
     },
-    modal: async () => {
-        const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
-        return createModalModuleMock({ confirmResult: true,
-            spies: { alert: modalAlertSpy, confirm: modalConfirmSpy },
-        }).module;
-    },
+    modal: () => vi.importActual<typeof import('@/modal')>('@/modal'),
     storage: async (importOriginal) => importOriginal(),
 });
+
+const { Modal } = await import('@/modal');
+const modalConfirmSpy = vi.spyOn(Modal, 'confirm');
+const modalAlertSpy = vi.spyOn(Modal, 'alert');
 
 // The common presentation harness must not replace the registered state owner.
 vi.doUnmock('@/sync/domains/state/storage');
@@ -82,6 +77,7 @@ vi.doUnmock('@/hooks/session/useDraft');
 vi.doUnmock('@/agents/registry/registryUiBehavior');
 // Real menu dependencies retain Socket consumers, so install the SDK boundary first.
 const network = await installSessionOpsNetworkBoundary();
+const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
 const { formatHappierDataBytes } = await import('@happier-dev/plugin-ui/presentation');
 const { createMachineFixture, createPlainAccountEncryptionCurrentnessFixture, createRootLayoutFeaturesResponse, createSessionFixture, pressTestInstanceAsync, renderScreen: renderCanonicalScreen, standardCleanup } = await import('@/dev/testkit');
 const { getSessionStatus } = await import('@/utils/sessions/sessionUtils');
@@ -291,9 +287,8 @@ describe('SessionItem server-scoped mutations', () => {
         expect(items.map(item => item.id)).toContain(SESSION_ACTION_CLEAR_STATUS_ID);
         const select = entry === 'context' ? menu!.handleContextMenuSelect : menu!.handleMoreMenuSelect;
         await act(async () => { await select(SESSION_ACTION_CLEAR_STATUS_ID); });
-        await vi.waitFor(() => expect(refuseMetadataPatch).toHaveBeenCalledOnce());
-
-        await vi.waitFor(() => expect(modalAlertSpy).toHaveBeenCalledWith(expect.any(String), expect.any(String),
+        await waitForHomeGovernance(() => expect(refuseMetadataPatch, 'Clear status reached the scoped Home').toHaveBeenCalledOnce());
+        await waitForHomeGovernance(() => expect(modalAlertSpy).toHaveBeenCalledWith(expect.any(String), expect.any(String),
             expect.arrayContaining([expect.objectContaining({ quiet: true, onPress: expect.any(Function) })])));
         const details = modalAlertSpy.mock.lastCall?.[2]?.find(button => button.quiet === true);
         details?.onPress?.();
@@ -405,8 +400,9 @@ describe('SessionItem server-scoped mutations', () => {
 
         await openRowMenu(screen, sessionId);
         await pressRowMenuAction(screen, SESSION_ACTION_DELETE_ID);
-        await vi.waitFor(() => expect(modalAlertSpy).toHaveBeenCalledWith(t('common.error'), error, expect.any(Array)));
-        expect(mutationOrder).toEqual(['delete']);
+        await waitForHomeGovernance(() => expect(modalConfirmSpy, 'Delete reached native confirmation').toHaveBeenCalledOnce());
+        await waitForHomeGovernance(() => expect(mutationOrder, 'confirmed Delete reached the exact Home').toEqual(['delete']));
+        await waitForHomeGovernance(() => expect(modalAlertSpy).toHaveBeenCalledWith(t('common.error'), error, expect.any(Array)));
         expect(storage.getState().sessions[sessionId]).toBeDefined();
     });
 
@@ -482,7 +478,7 @@ describe('SessionItem server-scoped mutations', () => {
         mutationOrder.length = 0;
         deleteReplies.length = 0;
         rejectFirstArchive = false;
-        modalConfirmSpy.mockReset().mockResolvedValue(true);
+        vi.spyOn(Modal, 'confirm').mockReset().mockResolvedValue(true);
         modalAlertSpy.mockClear();
         storage.setState({ sessions: {}, sessionListRowsByServerId: {}, machines: {}, machineListByServerId: {} });
     });

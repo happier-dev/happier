@@ -8,7 +8,9 @@ import { SessionListQueryV1Schema } from '@happier-dev/protocol/sessions/listing
 
 import { createDeferred, createMachineFixture, createRenderCommitCounter, createSessionFixture, pressTestInstanceAsync, renderScreen, standardCleanup, useRenderCommitCounter } from '@/dev/testkit';
 import { createSessionMessagesFixture, createToolCallMessageFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
-import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainSessionByIdResponseFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createSocketIoBoundaryStub } from '@/dev/testkit/mocks/socketIo';
+import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { selectSessionReportSubtree } from './reportSubtree';
 import { installSessionSubagentCommonModuleMocks } from '@/components/sessions/agents/sessionSubagentTestHelpers';
@@ -20,6 +22,7 @@ import type { PresentationService } from '@happier-dev/plugin-sdk/interactions';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const routerPush = vi.hoisted(() => vi.fn());
+const modalAlert = vi.hoisted(() => vi.fn());
 const routeParams = vi.hoisted(() => ({ current: {} as Record<string, string> }));
 const deviceDimensions = vi.hoisted(() => ({ width: 390, height: 844, scale: 1, fontScale: 1 }));
 // External authors use this public service contract; the real host schema and mounted bridge consume it below.
@@ -31,6 +34,10 @@ const workIntents = {
 } satisfies Record<string, Parameters<PresentationService['present']>[0]>;
 
 installSessionSubagentCommonModuleMocks({
+    modal: async () => {
+        const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+        return createModalModuleMock({ spies: { alert: modalAlert } }).module;
+    },
     storage: () => vi.importActual<typeof import('@/sync/domains/state/storage')>('@/sync/domains/state/storage'),
     reactNative: async () => {
         const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -70,6 +77,9 @@ const { PaneHeaderActions } = await import('@/components/appShell/panes/PaneHead
 const { SurfaceStateSizeProvider } = await import('@/components/ui/surfaces/surfaceStateSize');
 const { useSessionAgentActivity } = await import('@/hooks/session/useSessionAgentActivity');
 const { SessionWorkSourcesProvider, useSessionWorkSources, useSessionWorkSourcesOwner } = await import('./sessionWorkSources');
+// The tray loads its real inline body and form lazily. Warm their cold module graph during collection.
+await import('@/components/tools/shell/views/ToolInlineBody');
+await import('@/components/tools/renderers/workflow/AskUserQuestionView');
 const { SessionWorkView } = await import('./SessionWorkView');
 const { SessionWorkMapDetailsView } = await import('./SessionWorkMapDetailsView');
 const { SessionPresentedSurfacePresentationTarget } = await import('@/components/sessions/companion/presentation/SessionPresentedSurfacePresentationTarget');
@@ -161,38 +171,15 @@ describe('phone Work List → Map', () => {
         const { AppSessionTranscriptSourceProvider } = await import('@/components/sessions/transcript/source/appSessionTranscriptSource');
         const { listPendingUserActionRequests } = await import('@/utils/sessions/sessionUtils');
         const answers: unknown[] = [];
-        const connection = await restoreServerAccountForTest({
-            serverUrl: 'https://work-run-answer.test', serverIdentityId: 'srv_work_run_answer', accountId: 'account',
-            configureSocket(socket) {
-                configureConnectedServerSocketBoundary(socket);
-                vi.spyOn(socket, 'timeout').mockReturnValue(socket);
-                socket.emitWithAck = async (event, payload) => {
-                    if (event !== SOCKET_RPC_EVENTS.CALL) return { ok: true };
-                    if (payload.method !== 'lead:' + RPC_METHODS.SESSION_USER_ACTION_ANSWER) {
-                        return { ok: true, result: { ok: false, errorCode: 'invalid_parameters' } };
-                    }
-                    const parsed = SessionUserActionAnswerRpcParamsV1Schema.safeParse(payload.params);
-                    if (!parsed.success) return { ok: true, result: { ok: false, errorCode: 'invalid_parameters' } };
-                    answers.push(parsed.data);
-                    return { ok: true, result: { ok: true } };
-                };
-            },
-            request: async url => {
-                const path = new URL(String(url)).pathname;
-                if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
-                if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
-                if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
-                return Response.json({}, { status: 404 });
-            },
-        });
-        const initial = storage.getState();
-        const { serverId } = connection;
+        const requests: string[] = [];
+        const calls: Array<{ method: string; parameters: string }> = [];
+        modalAlert.mockClear();
         const requestId = buildRunScopedExecutionPermissionRequestId({
             runId: 'run_side_conversation', controllerOccurrenceId: 'occurrence', providerRequestId: 'side-conversation-question',
         });
         const turnId = 'worker-turn';
         const createdAt = Date.now();
-        const lead = createSessionFixture({ id: 'lead', serverId, ...workingTurn(), agentState: { requests: {
+        const session = createSessionFixture({ id: 'lead', encryptionMode: 'plain', ...workingTurn(), agentState: { requests: {
             [requestId]: {
                 tool: 'AskUserQuestion', kind: 'user_action', source: 'session.needs_you.raise', turnId, createdAt,
                 questionV1: { mode: 'wait', type: 'decision', lasting: false },
@@ -203,12 +190,54 @@ describe('phone Work List → Map', () => {
                 }] },
             },
         } } });
+        const response = createPlainSessionByIdResponseFixture(session);
+        const machineId = session.metadata?.machineId;
+        if (!machineId) throw new Error('Expected the parent Session Machine');
+        const machine = createPlainMachineRowFixture({ id: machineId, accountId: 'account' });
+        const { emitWithAck } = createSocketIoBoundaryStub();
+        const connection = await restoreServerAccountForTest({
+            serverUrl: 'https://work-run-answer.test', serverIdentityId: 'srv_work_run_answer', accountId: 'account',
+            configureSocket(socket) {
+                configureConnectedServerSocketBoundary(socket);
+                vi.spyOn(socket, 'timeout').mockReturnValue(socket);
+                socket.emitWithAck = async (event, payload) => {
+                    if (event !== SOCKET_RPC_EVENTS.CALL) return emitWithAck(event, payload);
+                    calls.push({ method: payload.method, parameters: typeof payload.params });
+                    if (payload.method !== 'lead:' + RPC_METHODS.SESSION_USER_ACTION_ANSWER) {
+                        return { ok: true, result: { ok: false, errorCode: 'invalid_parameters' } };
+                    }
+                    const parsed = SessionUserActionAnswerRpcParamsV1Schema.safeParse(payload.params);
+                    if (!parsed.success) return { ok: true, result: { ok: false, errorCode: 'invalid_parameters' } };
+                    answers.push(parsed.data);
+                    return { ok: true, result: { ok: true } };
+                };
+            },
+            request: async (url, init) => {
+                const path = new URL(String(url)).pathname;
+                requests.push(`${init?.method ?? 'GET'} ${path}`);
+                if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+                if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+                if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
+                if (path === '/v2/sessions/lead') return Response.json(response);
+                if (path === '/v1/machines') return Response.json([machine]);
+                if (path === `/v1/machines/${machineId}`) return Response.json({ machine });
+                if (path === '/v1/machines/read-batch' && init?.method === 'POST') {
+                    return createMachineReadBatchResponseFixture(init.body, id => id === machineId ? machine : null);
+                }
+                return null;
+            },
+        });
+        const initial = storage.getState();
+        const { serverId } = connection;
+        const lead = { ...session, serverId };
         storage.getState().applySessions([lead]);
+        const questionRequests = listPendingUserActionRequests(lead, []);
+        expect(questionRequests.map(request => request.id)).toEqual([requestId]);
         const screen = await renderScreen(
             <AppPaneProvider>
                 <AppSessionTranscriptSourceProvider sessionId="lead" serverId={serverId}>
                     <AgentInputPermissionRequests sessionId="lead" serverId={serverId}
-                        metadata={lead.metadata} permissionRequests={[]} questionRequests={listPendingUserActionRequests(lead, [])}
+                        metadata={lead.metadata} permissionRequests={[]} questionRequests={questionRequests}
                         permissionLocationsById={new Map()} canApprovePermissions maxHeightPx={300}
                         onContentSizeChange={() => {}} onLayout={() => {}} onScroll={() => {}} />
                 </AppSessionTranscriptSourceProvider>
@@ -217,15 +246,33 @@ describe('phone Work List → Map', () => {
             });
         try {
             await waitForHomeGovernance(() => expect(storage.getState().socketStatus).toBe('connected'));
-            expect(screen.findHostByTestId('ask-user-question.option:0:0')?.props.accessibilityState.disabled).toBe(false);
-            await pressTestInstanceAsync(screen.findHostByTestId('ask-user-question.option:0:0'), 'Plain text');
-            await pressTestInstanceAsync(screen.findByTestId('ask-user-question.submit'), 'Submit');
-            await vi.waitFor(() => expect(answers).toEqual([expect.objectContaining({
-                id: requestId, turnId, requestCreatedAt: createdAt, approved: true, answers: { format: ['plain'] },
-            })]));
+            const option = await waitForHomeGovernance(() => {
+                const choice = screen.findHostByTestId('ask-user-question.option:0:0');
+                expect(choice, screen.getTextContent()).toBeTruthy();
+                return choice;
+            });
+            expect(option?.props.accessibilityState?.disabled).not.toBe(true);
+            await pressTestInstanceAsync(option, 'Plain text');
+            const submit = screen.findByTestId('ask-user-question.submit');
+            expect(submit, screen.getTextContent()).not.toBeNull();
+            expect(submit?.props.accessibilityState?.disabled).not.toBe(true);
+            await pressTestInstanceAsync(submit, 'Submit');
+            await waitForHomeGovernance(() => {
+                const alert = modalAlert.mock.lastCall;
+                if (alert) {
+                    const technical = alert[2]?.find((button: { quiet?: boolean }) => button.quiet);
+                    technical?.onPress?.();
+                    const diagnostic = modalAlert.mock.lastCall?.[1];
+                    expect.fail(`Question refused before its receipt: ${diagnostic}`);
+                }
+                expect(answers, JSON.stringify({ requests: [...new Set(requests)], calls })).toEqual([expect.objectContaining({
+                    id: requestId, turnId, requestCreatedAt: createdAt, approved: true, answers: { format: ['plain'] },
+                })]);
+            });
         } finally {
             await screen.unmount();
             storage.setState(initial, true);
+            await connection.dispose();
         }
     });
     it('moves a Side Conversation with a pending Run question from Working into a Needs you card', async () => {
