@@ -16,6 +16,7 @@ import type { CredentialAuthorityKind } from '@/auth/context/credentialAuthority
 import type { ServerFetch } from '@/sync/http/client';
 import { classifyHttpMutationRequestFailure } from '@/sync/http/mutationRequestOutcome';
 import { changesProjectSourceAudienceV1, prepareProjectSourceUpdateV1, type ProjectSourceArtifactReadOptionsV1 } from '@happier-dev/protocol/projects/sources/projectSourceAttachmentAdmissionV1';
+import { isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
 import { withUiPromptLibraryArtifactReader } from '@/sync/ops/promptLibrary/promptLibraryArtifactStore';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -196,8 +197,12 @@ export function createProjectSourceActionDeps(account: SourceAccountPort, option
             return inSourceHome(input.serverId, async () => {
                 if (input.patch.attachment?.kind === 'attach' || changesProjectSourceAudienceV1(input)) {
                     account.assertCurrent();
+                    const opened = context?.surface === 'ui' && account.credentialAuthorityKind === 'account'
+                        && isPresentUserHostInvocation(context) ? context.openedProjectSourceForUpdate : undefined;
+                    const openedSource = opened?.accountId === account.accountId
+                        && areServerProfileIdentifiersEquivalent(opened.serverId, account.serverId) ? opened.source : undefined;
                     const admission = await prepareProjectSourceUpdateV1({
-                        input, signal: context?.signal,
+                        input, openedSource, signal: context?.signal,
                         readSource: () => request(`/v1/projects/sources/${encodeURIComponent(input.sourceId)}?serverId=${encodeURIComponent(input.serverId)}`,
                             'GET', undefined, ProjectSourcesReadOutputV1Schema, context),
                         readArtifact: async (ref, options) => {

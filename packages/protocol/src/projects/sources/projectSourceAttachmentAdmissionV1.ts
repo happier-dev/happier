@@ -2,7 +2,7 @@ import type { z } from '../../zodRuntimePolicy.js';
 import type { PromptArtifactRefV1 } from '../../prompts/library/promptArtifactRefsV1.js';
 import { WIDGET_SURFACE_ARTIFACT_KIND_V1 } from '../../widgets/widgetSurfaceArtifactV1.js';
 import { SourceAttachmentV1Schema, type SourceAttachmentV1, type ProjectSourcePublicationPatchV1,
-  type ProjectSourcesUpdateInputV1, type ProjectSourcesReadOutputV1, type ProjectSourcesFailureV1, type ProjectDesignSystemAttachmentV1 } from './projectSourceV1.js';
+  type ProjectSourcesUpdateInputV1, type ProjectSourceV1, type ProjectSourcesReadOutputV1, type ProjectSourcesFailureV1, type ProjectDesignSystemAttachmentV1 } from './projectSourceV1.js';
 import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '../../artifacts/artifactKindV1.js';
 import { parseActionExecuteFailure, type ActionExecuteFailure } from '../../actions/actionExecutionResult.js';
 import { PROJECT_SETUP_ARTIFACT_KIND_V1 } from '../projectSetupV1.js';
@@ -66,6 +66,7 @@ export async function admitProjectSourceAttachmentV1(input: Readonly<{
 export async function prepareProjectSourceUpdateV1(input: Readonly<{
   input: ProjectSourcesUpdateInputV1;
   signal?: AbortSignal;
+  openedSource?: ProjectSourceV1;
   readSource(): Promise<ProjectSourcesReadOutputV1 | ActionExecuteFailure>;
   readArtifact: Parameters<typeof admitProjectSourceAttachmentV1>[0]['readArtifact'];
 }>): Promise<Readonly<{ ok: true }> | ProjectSourcesFailureV1 | ActionExecuteFailure> {
@@ -81,10 +82,14 @@ export async function prepareProjectSourceUpdateV1(input: Readonly<{
   if (intent?.kind === 'attach' && intent.attachment.purpose === 'setup') setup = intent.attachment;
   else if (changesProjectSourceAudienceV1(input.input)) {
     input.signal?.throwIfAborted();
-    const current = await input.readSource();
-    input.signal?.throwIfAborted();
-    if (!current.ok) return current;
-    setup = current.source.attachments?.find(attachment => attachment.purpose === 'setup');
+    let source = input.openedSource;
+    if (!source || source.id !== sourceId || source.revision !== input.input.expectedRevision) {
+      const current = await input.readSource();
+      input.signal?.throwIfAborted();
+      if (!current.ok) return current;
+      source = current.source;
+    }
+    setup = source.attachments?.find(attachment => attachment.purpose === 'setup');
     if (setup && intent?.kind === 'detach' && intent.purpose === 'setup'
       && setup.ref.artifactId === intent.ref.artifactId && setup.ref.kind === intent.ref.kind
       && (setup.ref.serverId ?? serverId) === (intent.ref.serverId ?? serverId)) setup = undefined;

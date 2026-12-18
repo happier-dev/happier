@@ -716,6 +716,9 @@ export type ActionExecutorContext = Readonly<{
   prepareAdmittedExecutionOrigin?: () => ReturnType<NonNullable<ActionExecutorDeps['prepareApprovalExecutionOriginContext']>>;
   /** Exact host-local Preset selection for initial Pool binding; never Action/RPC input or admission authority. */
   managedPresetOrigin?: import('../../machines/managed/managedMachinePresetV1.js').ManagedMachinePresetAcquireOriginV1;
+  /** The editor's admitted Source revision, used only to select publication attachments. Never Action/RPC input. */
+  openedProjectSourceForUpdate?: Readonly<{ serverId: string; accountId: string;
+    source: import('../../projects/sources/projectSourceV1.js').ProjectSourceV1 }>;
   /** Mounted recipient-catalog facts, scoped to their Home. Host-only presentation; never Action/RPC input. */
   teamCredentialPresentation?: Readonly<{ serverId: string;
     sources: readonly import('../specs/teamCredentialApproval.js').TeamCredentialApprovalSource[] }>;
