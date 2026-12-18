@@ -167,8 +167,11 @@ export async function admitSessionLifecycleAutomationRunsTx(params: Readonly<{
             const initiator = params.sourceTurnFacts?.initiator;
             admitPrimary = initiator === "user" || initiator === "agent_session";
             if (!admitPrimary && providerLimitOccurrence === null) return [];
-            // A user or agent_session turn is never workflow-originated, so we already proved originRunId === null.
-            resolvedOriginRunId = null;
+            // Provider-limit-only workflow failures retain their source Run's same immutable causal origin;
+            // user and agent_session turns are never workflow-originated.
+            resolvedOriginRunId = initiator === "workflow"
+                ? params.sourceTurnFacts?.workflowInvocation?.runId ?? null
+                : null;
         }
         // Attention already has the candidate Turn and the locked Session writer's latest Turn.
         if (occurrence.event === "userActionRequired" && params.sourceLatestTurnId !== occurrence.sourceTurnId) return [];
@@ -196,33 +199,46 @@ export async function admitSessionLifecycleAutomationRunsTx(params: Readonly<{
                 ? parseStoredSessionTurnFacts(sourceTurn).workflowInvocation?.runId ?? null
                 : null;
         }
+        const rowsByAccount = new Map<string, SessionLifecycleCandidateRow[]>();
+        const providerLimitRowsByAccount = new Map<string, SessionLifecycleCandidateRow[]>();
+        for (const row of rows) {
+            const accountId = row.automation.accountId;
+            const accountRows = rowsByAccount.get(accountId);
+            if (accountRows) accountRows.push(row);
+            else rowsByAccount.set(accountId, [row]);
+            if (providerLimitOccurrence !== null && selectsLifecycleEvent(row, providerLimitOccurrence.event)) {
+                const providerLimitRows = providerLimitRowsByAccount.get(accountId);
+                if (providerLimitRows) providerLimitRows.push(row);
+                else providerLimitRowsByAccount.set(accountId, [row]);
+            }
+        }
+        const causeChain = admitPrimary || providerLimitRowsByAccount.size > 0
+            ? await readAutomationRunCauseChainTx(
+                params.tx,
+                resolvedOriginRunId === undefined
+                    ? await readAutomationLifecycleOriginRunIdTx(params.tx, occurrence)
+                    : resolvedOriginRunId,
+            )
+            : null;
         const admitForAccount = async (tx: Tx, accountId: string, accountRows: readonly SessionLifecycleCandidateRow[]) => {
-            const providerLimitRows = providerLimitOccurrence === null ? []
-                : accountRows.filter(row => selectsLifecycleEvent(row, providerLimitOccurrence.event));
+            if (causeChain === null) return [];
+            const providerLimitRows = providerLimitRowsByAccount.get(accountId) ?? [];
             // An account's specific failure must be considered before its
             // general terminal event can expire a current-turn trigger.
             const providerLimitAdmissions = providerLimitOccurrence !== null && providerLimitRows.length > 0
                 ? await admitSessionLifecycleCandidatesTx({
                     ...params, tx, accountId, occurrence: providerLimitOccurrence, rows: providerLimitRows,
                     sourceProjectId: params.sourceSession.projectKey,
-                    resolvedOriginRunId: params.sourceTurnFacts?.initiator === "workflow"
-                        ? params.sourceTurnFacts.workflowInvocation?.runId ?? null : null,
+                    causeChain,
                 }) : [];
             if (!admitPrimary) return providerLimitAdmissions;
             const primaryAdmissions = await admitSessionLifecycleCandidatesTx({
-                ...params, tx, accountId, occurrence, resolvedOriginRunId, rows: accountRows,
+                ...params, tx, accountId, occurrence, causeChain, rows: accountRows,
                 sourceProjectId: params.sourceSession.projectKey,
             });
             return [...providerLimitAdmissions, ...primaryAdmissions];
         };
 
-        const rowsByAccount = new Map<string, SessionLifecycleCandidateRow[]>();
-        for (const row of rows) {
-            const accountId = row.automation.accountId;
-            const accountRows = rowsByAccount.get(accountId);
-            if (accountRows) accountRows.push(row);
-            else rowsByAccount.set(accountId, [row]);
-        }
         const ownRows = rowsByAccount.get(params.accountId) ?? [];
         rowsByAccount.delete(params.accountId);
         if (rowsByAccount.size > 0) {
@@ -251,6 +267,7 @@ type LockedScopedTriggerState = Readonly<{
     revision: number;
     remainingOccurrences: number | null;
 }>;
+type AutomationRunCauseChain = Awaited<ReturnType<typeof readAutomationRunCauseChainTx>>;
 
 /**
  * Lock all candidate scoped triggers in sorted ID order in one batched operation
@@ -311,31 +328,49 @@ async function admitSessionLifecycleCandidatesTx(params: Readonly<{
     accountId: string;
     occurrence: SessionLifecycleOccurrence;
     sourceProjectId?: string | null;
-    resolvedOriginRunId?: string | null;
+    causeChain: AutomationRunCauseChain;
     rows: readonly SessionLifecycleCandidateRow[];
     presetPoolSelections?: SessionLifecyclePoolSelections;
 }>): Promise<ReadonlyArray<SessionLifecycleAdmissionResult>> {
     const { occurrence, rows } = params;
 
-    const originRunId = rows.length === 0
-        ? null
-        : params.resolvedOriginRunId !== undefined
-            ? params.resolvedOriginRunId
-            : await readAutomationLifecycleOriginRunIdTx(params.tx, occurrence);
-    const causeChain = originRunId !== null
-        ? await readAutomationRunCauseChainTx(params.tx, originRunId)
-        : null;
     // OD-D3-1: Block all transitive userActionRequired -> userActionRequired causal cascades
     // across triggers (A -> B as well as cycles A -> A) without consuming trigger budget.
-    if (occurrence.event === "userActionRequired" && causeChain?.sessionLifecycleEvents.has("userActionRequired")) {
+    if (occurrence.event === "userActionRequired" && params.causeChain.sessionLifecycleEvents.has("userActionRequired")) {
         return [];
     }
-    const originTriggerIds = causeChain?.triggerIds ?? new Set<string>();
+    const originTriggerIds = params.causeChain.triggerIds;
+    const evaluatedRows: Array<Readonly<{
+        listedRow: SessionLifecycleCandidateRow;
+        stored: ReturnType<typeof decodeAutomationSessionLifecycleConfiguration>;
+        selected: boolean;
+        enabled: boolean;
+        matchesFilter: boolean;
+        expiresCurrentTurn: boolean;
+    }>> = [];
+    for (const listedRow of rows) {
+        if (originTriggerIds.has(listedRow.id)) continue;
+        const stored = decodeAutomationSessionLifecycleConfiguration(listedRow);
+        const definition = stored.definition;
+        const isCurrentTurn = definition.policy.kind === "currentTurn";
+        if (isCurrentTurn && (!("sourceTurnId" in occurrence) || definition.policy.sourceTurnId !== occurrence.sourceTurnId)) continue;
+        const selected = definition.events.includes(occurrence.event);
+        const enabled = listedRow.enabled && listedRow.automation.enabled;
+        const matchesFilter = matchesAutomationSessionLifecycleFilter(definition.filter, occurrence.facts);
+        evaluatedRows.push({
+            listedRow,
+            stored,
+            selected,
+            enabled,
+            matchesFilter,
+            expiresCurrentTurn: isCurrentTurn && isTerminalLifecycleEvent(occurrence.event) && (!selected || !enabled || !matchesFilter),
+        });
+    }
     const lockedScopedById = await lockScopedAutomationTriggersBatchInTx(
         params.tx,
         params.accountId,
-        rows.flatMap((listedRow) => (
-            !originTriggerIds.has(listedRow.id) && listedRow.automation.scopeSessionId !== null
+        evaluatedRows.flatMap(({ listedRow, selected, enabled, matchesFilter, expiresCurrentTurn }) => (
+            listedRow.automation.scopeSessionId !== null && (expiresCurrentTurn || selected && enabled && matchesFilter)
                 ? [listedRow.id]
                 : []
         )),
@@ -357,23 +392,14 @@ async function admitSessionLifecycleCandidatesTx(params: Readonly<{
         scoped: LockedScopedTriggerState | null;
         cause: ReturnType<typeof buildLifecycleCause>;
     }> = [];
-    for (const listedRow of rows) {
-        if (originTriggerIds.has(listedRow.id)) continue;
+    for (const { listedRow, stored: listedStored, selected, enabled, matchesFilter, expiresCurrentTurn } of evaluatedRows) {
         const scoped = listedRow.automation.scopeSessionId !== null
             ? (lockedScopedById.get(listedRow.id) ?? null) : null;
+        if (scoped !== null && scoped.revision !== listedRow.revision) continue;
         const row = scoped ? { ...listedRow, ...scoped } : listedRow;
-        const stored = decodeAutomationSessionLifecycleConfiguration(row);
+        const stored = scoped === null ? listedStored : { ...listedStored, remainingOccurrences: row.remainingOccurrences };
         const definition = stored.definition;
-        const matchesFilter = matchesAutomationSessionLifecycleFilter(definition.filter, occurrence.facts);
-        const isCurrentTurn = definition.policy.kind === "currentTurn";
-        if (
-            definition.policy.kind === "currentTurn"
-            && (!("sourceTurnId" in occurrence) || definition.policy.sourceTurnId !== occurrence.sourceTurnId)
-        ) continue;
-
-        const selected = definition.events.includes(occurrence.event);
-        const enabled = row.enabled && row.automation.enabled;
-        if (isCurrentTurn && isTerminalLifecycleEvent(occurrence.event) && (!selected || !enabled || !matchesFilter)) {
+        if (expiresCurrentTurn) {
             toExpireCurrentTurn.push({ row });
             continue;
         }
