@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import { watch } from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { defaultBoard, isBoardBroadcast } from './postBoardEntry.mjs';
 import { createSharedBoardReader } from './sharedReader.mjs';
@@ -38,8 +39,8 @@ function hasUnheldRows(lines) {
       || !/\b(?:held by|assigned to|picked up by|live holder)\b/i.test(line)));
 }
 
-async function main() {
-  const { values } = parseArgs({ options: {
+export async function watchBoard(args, { signal, onActions } = {}) {
+  const { values } = parseArgs({ args, options: {
     board: { type: 'string', multiple: true }, name: { type: 'string', multiple: true },
     'self-name': { type: 'string', multiple: true },
     seen: { type: 'string' }, reports: { type: 'string', multiple: true },
@@ -49,13 +50,13 @@ async function main() {
   } });
   const heartbeat = Number(values['heartbeat-ms']);
   const actionOnly = values['action-only'];
-  if (!values.name?.length || !values.seen || !Number.isSafeInteger(heartbeat) || heartbeat <= 0) throw new Error(usage);
+  if (!values.name?.length || !values.seen || (!signal && (!Number.isSafeInteger(heartbeat) || heartbeat <= 0))) throw new Error(usage);
   const resolvedBoards = await Promise.all((values.board ?? [defaultBoard]).map(async board => {
     try { return await fs.realpath(board); }
     catch (error) { if (error.code !== 'ENOENT') throw error; return path.resolve(board); }
   }));
   const boards = [...new Set(resolvedBoards)];
-  const roots = [...new Set((values.reports ?? ['lanes/*.md']).map((root) => path.resolve(root.replace(/[\\/]\*\.md$/, ''))))];
+  const roots = [...new Set((values.reports ?? (onActions ? [] : ['lanes/*.md'])).map((root) => path.resolve(root.replace(/[\\/]\*\.md$/, ''))))];
   const names = new Set(values.name);
   // Recipient subscriptions include watched lanes; they are not caller identities.
   const selfNames = new Set([values.name[0], ...(values['self-name'] ?? [])]);
@@ -115,6 +116,8 @@ async function main() {
   };
   async function scan(initial, changed) {
     let wake = false;
+    const actions = [];
+    const emit = line => onActions ? actions.push(line) : process.stdout.write(line + '\n');
     const silent = baseline;
     // Establish report baselines before emitting initial board headings. A caller
     // can act on delivered output immediately without racing report initialization.
@@ -157,7 +160,7 @@ async function main() {
         await record({ report: file, line, ...(digest && { digest }) });
         const terminal = /^[A-Z][A-Z_]{2,}\b/.test(verdict) && !/^(?:IN[ _]PROGRESS|RUNNING)\b/.test(verdict);
         if (!silent && (partial ? hasUnheldRows(lines) : terminal)) {
-          process.stdout.write(`${file}: ${line}\n`);
+          emit(`${file}: ${line}`);
           wake = true;
         }
       }
@@ -181,6 +184,9 @@ async function main() {
         const actionAddressed = entries.some((entry) => entry.role === 'act' && addressed(entry));
         const firstAddressed = addressed(entries[0]);
         let wakesNow;
+        if (onActions && (!directlyAddressed || !entries.some(entry => addressed(entry) && entry.role !== 'info'))) {
+          continue;
+        }
         if (actionOnly) {
           wakesNow = actionAddressed
             || (['ASK', 'HOLD', 'LIFTED'].includes(kind) && !isRoleTagged && firstAddressed)
@@ -195,7 +201,7 @@ async function main() {
             || (!elsewhere && ['ASK', 'URGENT', 'HOLD', 'LIFTED', 'RULING'].includes(kind)) || wakeRegex?.test(heading));
         }
         const shouldWake = !selfNames.has(sender) && wakesNow;
-        if (!actionOnly || shouldWake) process.stdout.write(heading + '\n');
+        if (!actionOnly || shouldWake) emit(heading);
         if (shouldWake) wake = true;
       }
     }
@@ -207,9 +213,13 @@ async function main() {
       baseline = false;
       baselineItems.length = 0;
     }
-    return wake;
+    if (onActions && actions.length && !signal.aborted) onActions(actions);
+    return wake && !onActions;
   }
-  const timer = setTimeout(() => { expiry.abort(); notify?.(); }, heartbeat);
+  const stop = () => { expiry.abort(); notify?.(); };
+  const timer = signal ? undefined : setTimeout(stop, heartbeat);
+  signal?.addEventListener('abort', stop, { once: true });
+  if (signal?.aborted) stop();
   try {
     for (const board of boards) observe(path.dirname(board), board, (filename) => filename === path.basename(board));
     for (const root of roots) {
@@ -231,8 +241,11 @@ async function main() {
     }
   } finally {
     clearTimeout(timer);
+    signal?.removeEventListener('abort', stop);
     for (const { watcher } of watchers.values()) watcher.close();
   }
 }
 
-main().catch((error) => { console.error(error.message); process.exitCode = 1; });
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  watchBoard(process.argv.slice(2)).catch((error) => { console.error(error.message); process.exitCode = 1; });
+}
