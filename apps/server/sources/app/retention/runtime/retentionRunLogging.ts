@@ -33,3 +33,14 @@ export function logRetentionSweepFailed(params: {
         `Retention sweep failed (${params.reason})`,
     );
 }
+
+export function logRetentionScanCheckpointFailed(params: { ruleId: string; error: unknown }) {
+    logError(
+        {
+            module: 'retention-worker',
+            ruleId: params.ruleId,
+            error: params.error instanceof Error ? params.error.message : String(params.error),
+        },
+        'Could not save retention scan progress',
+    );
+}

@@ -15,12 +15,18 @@ export function createSessionToolOutputRetentionRule(table?: LimitTable): Retent
         return domain.mode === 'delete_older_than' ? domain.days : null;
     }, ({ days, sessionRetentionDays, sessionWhere }) => {
         let after: { createdAt: Date; id: string } | undefined;
-        return async ({ policy, batchSize, maxCandidatesPerRulePerRun, shouldContinue, dryRun, now }) => {
+        return async ({ policy, batchSize, maxCandidatesPerRulePerRun, shouldContinue, dryRun, now, scanCursor }) => {
             const preview = dryRun || (cloud && !isSessionRetentionEnforcing(policy, now));
             const notice = cloud && sessionRetentionDays != null
                 ? resolveSessionRetentionNoticeIdentity(policy, sessionRetentionDays)
                 : null;
             if (cloud && !preview && !notice) return { id, deleted: 0, hasMore: false };
+            if (scanCursor) {
+                const separator = scanCursor.indexOf(':');
+                const createdAt = new Date(Number(scanCursor.slice(0, separator)));
+                const id = scanCursor.slice(separator + 1);
+                if (separator > 0 && id && Number.isFinite(createdAt.getTime())) after = { createdAt, id };
+            }
             const cutoff = new Date(now.getTime() - days * RETENTION_DAY_MS);
             const take = Math.min(batchSize, maxCandidatesPerRulePerRun ?? batchSize);
             const rows = await db.sessionMessage.findMany({
@@ -58,7 +64,8 @@ export function createSessionToolOutputRetentionRule(table?: LimitTable): Retent
                 after = { createdAt: row.createdAt, id: row.id };
                 examined += 1;
             }
-            return { id, deleted, candidatesExamined: examined, hasMore: examined < rows.length || rows.length === take };
+            return { id, deleted, candidatesExamined: examined, hasMore: examined < rows.length || rows.length === take,
+                nextScanCursor: after ? `${after.createdAt.getTime()}:${after.id}` : undefined };
         };
-    });
+    }, ({ dryRun, policy, now }) => !dryRun && (!cloud || isSessionRetentionEnforcing(policy, now)));
 }

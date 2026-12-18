@@ -2,6 +2,7 @@ import type { RetentionPolicy } from '@/app/retention/config/retentionPolicyType
 
 import { resolveSweepLimitTable } from './retentionTierBatches';
 import { createRetentionRuleRegistry } from './retentionRuleRegistry';
+import { logRetentionScanCheckpointFailed } from './retentionRunLogging';
 
 type RetentionRuleStopReason = 'exhausted' | 'time_budget' | 'row_budget' | 'candidate_budget' | 'stalled';
 
@@ -113,5 +114,13 @@ export async function runRetentionSweep(params: {
         for (const id of active) details[id]!.stopReason = 'time_budget';
     }
 
+    // Publish only the progress actually examined, once under the sweep's existing lock.
+    for (const rule of registry) {
+        try {
+            await rule.checkpoint?.();
+        } catch (error) {
+            logRetentionScanCheckpointFailed({ ruleId: rule.id, error });
+        }
+    }
     return { deleted, byRule, details };
 }

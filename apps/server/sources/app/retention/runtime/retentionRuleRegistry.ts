@@ -41,6 +41,7 @@ export type RetentionRule = Readonly<{
     id: string;
     intrinsicExpiry?: true;
     scheduledMaintenance?: true;
+    checkpoint?: () => Promise<void>;
     run: (params: {
         policy: RetentionPolicy;
         batchSize: number;
@@ -62,19 +63,20 @@ const RETENTION_RULE_FACTORIES = Object.freeze({
         return domain.mode === 'keep_forever' ? null : domain.inactivityDays;
     }, ({ days, sessionWhere }) => {
         let afterSessionId: string | undefined;
-        return async ({ policy, batchSize, dryRun, maxDeletesPerRulePerRun, now }) => {
+        return async ({ policy, batchSize, dryRun, maxDeletesPerRulePerRun, maxCandidatesPerRulePerRun, scanCursor, now }) => {
             const { mode } = policy.domains.sessions;
             if (mode === 'keep_forever') return { id: 'sessions', deleted: 0 };
             const cutoff = new Date(now.getTime() - days * 86_400_000);
             const result = await runSessionRetentionRule({
-                cutoff, batchSize, mode, dryRun: dryRun || !isSessionRetentionEnforcing(policy, now),
-                afterSessionId, maxDeletesPerRulePerRun, sessionWhere, now,
+                cutoff, batchSize: Math.min(batchSize, maxCandidatesPerRulePerRun ?? batchSize),
+                mode, dryRun: dryRun || !isSessionRetentionEnforcing(policy, now),
+                afterSessionId: scanCursor ?? afterSessionId, maxDeletesPerRulePerRun, sessionWhere, now,
                 notice: resolveSessionRetentionNoticeIdentity(policy, days),
             });
             afterSessionId = result.nextSessionId ?? undefined;
-            return { id: 'sessions', ...result };
+            return { id: 'sessions', ...result, nextScanCursor: afterSessionId };
         };
-    }),
+    }, ({ dryRun, policy, now }) => !dryRun && isSessionRetentionEnforcing(policy, now)),
     sessionSidechainMessages: (table?: LimitTable): RetentionRule => retainByAccountTier('sessionSidechainMessages', 'subagentRetentionDays', table, policy => {
         const domain = resolveEffectiveRetentionDomains(policy).sessionSidechainMessages;
         return domain.mode === 'delete_older_than' ? domain.days : null;
