@@ -403,6 +403,7 @@ async function resolveMachineFromServer(params: Parameters<ResolveMachine>[0]): 
         replacedByMachineId: true,
         operationProtocolCapabilities: true,
         operationProtocolCapabilitiesRevision: true,
+        active: true,
     } as const;
     const admittedRow = retainedHandoff || finiteRoot
         ? await db.machine.findUnique({
@@ -482,7 +483,12 @@ async function resolveMachineFromServer(params: Parameters<ResolveMachine>[0]): 
     if (
         params.requiredExternalActionExecutionAuthorization === true
         && !hasCurrentExternalActionAuthorization
-    ) return "external_action_update_required";
+    ) {
+        // A Machine whose daemon has never published capabilities and is not connected is
+        // unreachable, not outdated; a connected daemon without the leaf needs an update.
+        return machine.operationProtocolCapabilitiesRevision === null && machine.active !== true
+            ? "unavailable" : "external_action_update_required";
+    }
     if (params.requiredSessionInputAdmissionProtocolVersion !== undefined && !supportsMachineSessionInputAdmissionProtocolVersion(
         machine.operationProtocolCapabilities,
         params.requiredSessionInputAdmissionProtocolVersion,

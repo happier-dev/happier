@@ -172,6 +172,13 @@ describe('external Action mint availability classification', () => {
             expect(findMachine.mock.calls.filter(([query]) => query.where.id === machine.id)).toHaveLength(1);
             await db.machine.update({ where: { id: machine.id }, data: { operationProtocolCapabilitiesRevision: 0 } });
             expect(await dispatch(request)).toMatchObject({ kind: 'placement_error', code: 'encrypted_action_unsupported' });
+            // A daemon that never published capabilities and is not connected is unreachable, not outdated.
+            await db.machine.update({ where: { id: machine.id }, data: {
+                operationProtocolCapabilitiesRevision: null, active: false } });
+            expect(await dispatch(request)).toMatchObject({ kind: 'placement_error', code: 'target_unavailable' });
+            // A connected daemon that never published the leaf still needs an update.
+            await db.machine.update({ where: { id: machine.id }, data: { active: true } });
+            expect(await dispatch(request)).toMatchObject({ kind: 'placement_error', code: 'encrypted_action_unsupported' });
             await db.machine.update({ where: { id: machine.id }, data: {
                 installationId: crypto.randomUUID(), operationProtocolCapabilitiesRevision: 1,
             } });
