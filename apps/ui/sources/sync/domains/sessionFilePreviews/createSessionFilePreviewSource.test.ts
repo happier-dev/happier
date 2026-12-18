@@ -400,16 +400,19 @@ describe('createSessionFilePreviewSource', () => {
         expect(previewUnavailableCard(resolvePreviewUnavailable(result), 'clip.mp4')).toMatchObject({ kind: 'error', retryable: true });
     });
 
-    it('deletes a native bytes destination cancelled while writing', async () => {
+    it.each([false, true])('preserves a native preview cancellation when cache deletion fails: %s', async deletionFails => {
         Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
         const controller = new AbortController();
+        if (deletionFails) {
+            nativeFiles.current!.deleteFile.mockImplementationOnce(() => { throw new Error('Cache file could not be removed'); });
+        }
         nativeFiles.current!.writes.mockImplementationOnce(() => controller.abort());
         const result = await createBytesPreviewSource({
             bytes: new Uint8Array([1, 2, 3]), fileName: 'cancelled.svg', mimeType: 'image/svg+xml', maxBytes: 3,
             signal: controller.signal,
         });
         expect(result).toEqual({ ok: false, error: 'Preview request cancelled' });
-        expect(nativeFiles.current!.files.size).toBe(0);
+        expect(nativeFiles.current!.files.size).toBe(deletionFails ? 1 : 0);
     });
 
     it('materializes an Android MP4 through the encrypted prepared workspace carrier without an image/text limit', async () => {

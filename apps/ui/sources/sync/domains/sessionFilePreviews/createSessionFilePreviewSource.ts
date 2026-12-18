@@ -97,7 +97,8 @@ async function createPreviewSource(input: Readonly<{
         if (!nativeSink) return;
         const sink = nativeSink;
         nativeSink = null;
-        await sink.cleanup();
+        // The native sink reports cleanup failures separately from the preview result.
+        await sink.cleanup().catch(() => {});
     };
 
     const destination = {
