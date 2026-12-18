@@ -343,6 +343,7 @@ describe('Local History native keep', () => {
             let sourceAvailable = true;
             let discoveries = 0;
             let censuses = 0;
+            let retentionReads = 0;
             await writeFile(logPath, '{"fixture":true}\n');
             await utimes(logPath, old, old);
             const notices: Array<number | null> = [];
@@ -363,6 +364,7 @@ describe('Local History native keep', () => {
                 },
                 retention: {
                     async read() {
+                        retentionReads++;
                         return { currentDays: 30, never: false, defaultDays: 30, minDays: 1, neverDays: 36500, presets: [30, 90], writable: true };
                     },
                 },
@@ -403,6 +405,7 @@ describe('Local History native keep', () => {
             }] });
             expect(censuses).toBe(0);
             discoveries = 0;
+            retentionReads = 0;
             expect(await restarted.status({ includeTotals: true })).toMatchObject({
                 sources: [{ source: source.key, count: 1 }],
                 keptDueAtMs: expectedNotice,
@@ -410,6 +413,7 @@ describe('Local History native keep', () => {
             });
             expect(discoveries).toBe(1);
             expect(censuses).toBe(1);
+            expect(retentionReads).toBe(1);
             await utimes(logPath, new Date(time), new Date(time));
             expect(await restarted.due()).toEqual({ rows: [] });
             expect(notices).toEqual([expectedNotice, null]);

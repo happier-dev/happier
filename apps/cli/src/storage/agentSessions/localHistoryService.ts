@@ -212,10 +212,10 @@ export function createLocalHistoryService(deps: Readonly<{
         }));
     }
 
-    async function readDue(signal?: AbortSignal, discoveredSources?: readonly LocalHistorySource[]): Promise<LocalHistoryDueListResultV1> {
+    async function readDue(signal?: AbortSignal, discoveredSources?: readonly LocalHistorySource[]) {
         const dateNow = now();
-        return kept.change<LocalHistoryDueListResultV1>(async records => {
-            if (records.length === 0) return { records, dueAtMs: null, value: { rows: [] } };
+        return kept.change<{ due: LocalHistoryDueListResultV1; retentionRows: RetentionRows }>(async records => {
+            if (records.length === 0) return { records, dueAtMs: null, value: { due: { rows: [] }, retentionRows: [] } };
             signal?.throwIfAborted();
             const sources = discoveredSources ?? await discover([...new Set(records.map(record => record.agentId))], signal);
             const retentionRows = await retentionForRecords(records, sources, signal);
@@ -257,8 +257,11 @@ export function createLocalHistoryService(deps: Readonly<{
             const incomplete = next.records.some(record => record.noticeAtMs != null && record.noticeAtMs <= dateNow
                 && !periods.has(localHistorySourceKey(record)));
             return { ...next, value: {
-                rows: rowsBySource.flat().sort((a, b) => a.leavesAtMs! - b.leavesAtMs!),
-                ...(incomplete ? { incomplete: true } : {}),
+                due: {
+                    rows: rowsBySource.flat().sort((a, b) => a.leavesAtMs! - b.leavesAtMs!),
+                    ...(incomplete ? { incomplete: true } : {}),
+                },
+                retentionRows,
             } };
         });
     }
@@ -268,10 +271,21 @@ export function createLocalHistoryService(deps: Readonly<{
         const previewOnly = preview && !input.includeTotals ? preview.source : undefined;
         const discovered = await discover(previewOnly ? [previewOnly.agentId] : undefined, signal);
         const sources = previewOnly ? discovered.filter(source => sameSource(source.key, previewOnly)) : discovered;
-        const [retentionRows, snapshot] = await Promise.all([
-            Promise.all(sources.map(source =>
-                readLocalHistorySource(source, () => readRetention(source, signal), signal))),
+        const dueAtMs = kept.dueAtMs();
+        const due = input.includeTotals && dueAtMs !== null && dueAtMs <= now() ? readDue(signal, sources) : null;
+        const statusRetention = Promise.resolve(due).then(checked => {
+            // Reuse policies acquired by the due-list owner inside the kept-store change.
+            const checkedPolicies = new Map(checked?.retentionRows.map(({ source, retention }) =>
+                [localHistorySourceKey(source.key), retention]));
+            return Promise.all(sources.map(source => readLocalHistorySource(source, async () => {
+                const prior = checkedPolicies.get(localHistorySourceKey(source.key));
+                return prior !== undefined ? prior : await readRetention(source, signal);
+            }, signal)));
+        });
+        const [retentionRows, snapshot, dueRead] = await Promise.all([
+            statusRetention,
             input.includeTotals ? inventory.readSnapshot(signal, sources) : [],
+            due,
         ]);
         // How many logs the Agent would remove at its next cleanup after a shorter period, Kept ones whose touch is
         // older included. A longer period removes none, so it has no count.
@@ -301,10 +315,7 @@ export function createLocalHistoryService(deps: Readonly<{
             }
             totals.set(localHistorySourceKey(outcome.source.key), { count: outcome.value.length, sizeBytes });
         }
-        const dueAtMs = kept.dueAtMs();
-        const leavingSoonCount = input.includeTotals && dueAtMs !== null && dueAtMs <= now()
-            ? (await readDue(signal, sources)).rows.length
-            : undefined;
+        const leavingSoonCount = dueRead?.due.rows.length;
         return {
             sources: retentionRows.map(outcome => {
                 const { source } = outcome;
@@ -398,7 +409,7 @@ export function createLocalHistoryService(deps: Readonly<{
         return result;
     }
 
-    return { inventory, status, list, due: (_input?: unknown, signal?: AbortSignal) => readDue(signal), keep, letGo, setRetention, refreshKeptNotices,
+    return { inventory, status, list, due: async (_input?: unknown, signal?: AbortSignal) => (await readDue(signal)).due, keep, letGo, setRetention, refreshKeptNotices,
         dispose() {
             lifetime.abort();
             for (const stop of watches.values()) stop();
