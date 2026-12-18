@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import type {
   AgentSessionRuntimeEvent,
   AgentSessionActiveInputBinding,
@@ -11,7 +12,7 @@ import type {
 
 import { readAcpSessionModeIntentFromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 import { applyAcpSessionModeIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
-import type { Metadata } from '@/api/types';
+import type { AgentState, Metadata } from '@/api/types';
 
 import { isProviderSourceModelCatalogConfidenceUsable } from '@/providers/modelManagement/sourceCatalog';
 import { updateAgentStateBestEffort } from '@/api/session/sessionWritesBestEffort';
@@ -26,7 +27,7 @@ export type NativeAgentSessionPublications = Readonly<{
   modelsSource: AgentSessionModelsSource;
   modesSource: AgentSessionModesSource;
   readActiveInputBinding(): AgentSessionActiveInputBinding | null;
-  publishRuntimeSteerStatus(supported: boolean, available: boolean, observedAt: number): void;
+  publishRuntimeSteerStatus(supported: boolean, available: boolean, observedAt: number | 'open'): void;
   observeCatalogChange(event: Extract<AgentSessionRuntimeEvent, { kind: 'catalog-changed' }>, runtimeIncarnationId: string): void;
   dispose(): void;
 }>;
@@ -136,13 +137,12 @@ export function createNativeAgentSessionPublications(params: Readonly<{
     ...(snapshot.observedAt === undefined ? {} : { observedAt: snapshot.observedAt }),
     ...(snapshot.currentModeId === undefined ? {} : { currentModeId: snapshot.currentModeId }),
   }));
-  const projectActiveInputStatus = (supported: boolean, status: AgentSessionActiveInputStatus): void => {
+  const projectActiveInputStatus = (supported: boolean, status: AgentSessionActiveInputStatus, reuseUnchangedStamp = false): void => {
     if (!params.session) return;
     updateAgentStateBestEffort(
       params.session,
-      (state) => ({
-        ...state,
-        capabilities: {
+      (state) => {
+        const capabilities: NonNullable<AgentState['capabilities']> = {
           ...(state.capabilities ?? {}),
           inFlightSteer: supported,
           inFlightSteerSupported: supported,
@@ -156,8 +156,14 @@ export function createNativeAgentSessionPublications(params: Readonly<{
           inFlightConfigApplySupported: status.inFlightConfigurationApplySupported,
           pendingInputInterruptAndRunLocalId: status.pendingInputInterruptAndRunLocalId,
           pendingInputInterruptAndRunStateAt: status.pendingInputInterruptAndRunStateAt,
-        },
-      }),
+        };
+        // Compare only the flat capabilities in the admitted tuple. A failed
+        // open or a changed binding must still publish the actual observation.
+        const previousAt = state.capabilities?.inFlightSteerStateAt;
+        if (reuseUnchangedStamp && typeof previousAt === 'number'
+          && isDeepStrictEqual(state.capabilities, { ...capabilities, inFlightSteerStateAt: previousAt })) return state;
+        return { ...state, capabilities };
+      },
       `[${params.agentId}]`,
       'native_agent_active_input_status',
     );
@@ -244,13 +250,13 @@ export function createNativeAgentSessionPublications(params: Readonly<{
       projectActiveInputStatus(supported, {
         steerAvailable: available,
         steerUnavailableReason: null,
-        stateUpdatedAtMs: observedAt,
+        stateUpdatedAtMs: observedAt === 'open' ? Date.now() : observedAt,
         terminalComposerDraftPresent: false,
         terminalComposerClearSupported: false,
         inFlightConfigurationApplySupported: false,
         pendingInputInterruptAndRunLocalId: null,
         pendingInputInterruptAndRunStateAt: null,
-      });
+      }, !supported && observedAt !== 'open');
     },
     dispose,
   });

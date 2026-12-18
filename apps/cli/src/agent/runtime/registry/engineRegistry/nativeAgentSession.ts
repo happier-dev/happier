@@ -2471,7 +2471,7 @@ export function createNativeAgentSessionOperations(
     const runtimeSteerSupport = declaredSteer ? session.inFlightSteerSupported : undefined;
     const readRuntimeSteerSupport = () => runtimeSteerSupport === true && !activeControlUnavailable();
     const isRuntimeSteerAvailable = () => readRuntimeSteerSupport() && invariant.read().activeTurnId !== null;
-    const publishRuntimeSteerStatus = (observedAt: number) => {
+    const publishRuntimeSteerStatus = (observedAt: number | 'open') => {
         if (runtimeSteerSupport === undefined) return;
         publications?.publishRuntimeSteerStatus(readRuntimeSteerSupport(), isRuntimeSteerAvailable(), observedAt);
     };
@@ -3262,7 +3262,7 @@ export function createNativeAgentSessionOperations(
     const activeControlUnavailable = (): boolean => disposeStarted
         || invariant.read().runtimeEnded
         || directFacets?.context.signal.aborted === true;
-    publishRuntimeSteerStatus(Date.now());
+    publishRuntimeSteerStatus('open');
     const runGoalMutation = (effect: (context: AgentSessionGoalControlContext) => Promise<AgentSessionGoalMutationResult>): Promise<AgentSessionGoalMutationResult> => inputDispatch.inLock(async (): Promise<AgentSessionGoalMutationResult> => {
         // Join the incumbent host turn's completion, including its ordered
         // publications. A failed turn can still leave a usable native Session.

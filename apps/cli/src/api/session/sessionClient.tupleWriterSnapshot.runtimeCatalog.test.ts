@@ -1,3 +1,6 @@
+import type { AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
+import { createNativeAgentSessionOperations } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession';
+import { createNativeAgentSessionPublications } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionPublications';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios from 'axios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -419,6 +422,114 @@ describe('ApiSessionClient owner tuple writer snapshot', () => {
     await pendingWrite;
     expect(bindingWhileWritePending).toEqual(sessionModelSelectionV2TeamBindingIntent(selection));
     expect({ sessionReads, currentnessReads }).toEqual(reads);
+  });
+
+  it.each([false, true])('persists unsupported steering once per runtime and retries an unacknowledged opening (refused=%s)', async refused => {
+    const owner = createOwnerSession('unsupported-steer', 'e2ee');
+    row = owner.row;
+    serve(owner.currentness);
+    const client = createClient(owner.session, owner.credentials);
+    // Join the same tuple lock after best-effort writes without changing the state.
+    const drain = () => client.updateAgentState(state => state);
+    const open = (supported: boolean) => {
+      const signal = new AbortController().signal;
+      const publications = createNativeAgentSessionPublications({
+        session: client, agentId: 'steer-test', supportsInFlightSteer: true, isCurrent: () => true, signal,
+      });
+      let emit!: (event: AgentSessionRuntimeEvent) => void;
+      const runtime = createNativeAgentSessionOperations({
+        inFlightSteerSupported: supported,
+        send: async () => ({ status: 'admitted' as const }),
+        watch(listener) { emit = listener; return { dispose() {} }; },
+        dispose: async () => {},
+      }, row.id, undefined, undefined, undefined, undefined, undefined, {
+        // The native runtime is the transport boundary. No Agent controls are invoked.
+        context: { signal } as AgentSessionRuntimeContext, cwd: '/repo', connectedAccounts: [],
+        capabilities: { open: ['create'], delivery: ['newTurn', 'steer'], cancel: false },
+        cancellation: { declared: false }, configuration: { declared: false }, compaction: { capability: null },
+      }, publications);
+      runtime.subscribeRuntimeEvents(() => {});
+      return { runtime, emit, publications };
+    };
+    if (refused) vi.mocked(axios.patch).mockResolvedValueOnce({ status: 409, data: { code: 'metadata_privacy_upgrade_required' } });
+    const first = open(false);
+    await drain();
+    const openedAt = client.getAgentStateSnapshot()?.capabilities?.inFlightSteerStateAt;
+    if (refused) expect(openedAt == null).toBe(true);
+    else expect(openedAt).toEqual(expect.any(Number));
+    await first.runtime.sendTurnPrompt('start', { localId: 'input', turnId: 'turn' });
+    const base = { sessionId: row.id, turnId: 'turn' };
+    const sentAt = Date.now() + 1;
+    first.emit({ sessionId: row.id, sequence: 1, emittedAtMs: sentAt, kind: 'input-accepted',
+      inputIds: ['input'], delivery: { kind: 'newTurn', turnId: 'turn' } });
+    first.emit({ ...base, sequence: 2, emittedAtMs: sentAt + 1, kind: 'turn-start', startedBy: 'host' });
+    first.emit({ ...base, sequence: 3, emittedAtMs: sentAt + 2, kind: 'turn-complete' });
+    await drain();
+    expect(axios.patch).toHaveBeenCalledTimes(refused ? 2 : 1);
+    expect(client.getAgentStateSnapshot()?.capabilities).toMatchObject({
+      inFlightSteerSupported: false, inFlightSteerStateAt: refused ? expect.any(Number) : openedAt,
+    });
+
+    // Explicit active-input owners require fresh timestamps even if steering stays blocked.
+    const active = first.publications.services.activeInput;
+    const observed = sentAt + 3;
+    const binding = active.bind({
+      isTurnInFlight: () => false, canSteer: () => false, onPromptQueued() {},
+      applyPermissionIntentDuringTurn: () => { throw new Error('unexpected permission change'); },
+      clearTerminalComposer: request => {
+        if (request.expectedStateAtMs !== observed + 1) throw new Error('stale composer observation');
+        return { ok: true, status: 'cleared' };
+      },
+      interruptPendingInputAndRun: () => { throw new Error('unexpected interrupt'); },
+    });
+    const draft = { steerAvailable: false, steerUnavailableReason: 'user_terminal_draft' as const,
+      terminalComposerDraftPresent: true, terminalComposerClearSupported: true,
+      inFlightConfigurationApplySupported: false, pendingInputInterruptAndRunLocalId: null,
+      pendingInputInterruptAndRunStateAt: null };
+    active.publishStatus({ ...draft, stateUpdatedAtMs: observed });
+    active.publishStatus({ ...draft, stateUpdatedAtMs: observed + 1 });
+    await drain();
+    expect(client.getAgentStateSnapshot()?.capabilities).toMatchObject({
+      terminalComposerDraftPresent: true, terminalComposerClearSupported: true, inFlightSteerStateAt: observed + 1,
+    });
+    expect(axios.patch).toHaveBeenCalledTimes(refused ? 4 : 3);
+    const expectedStateAtMs = client.getAgentStateSnapshot()?.capabilities?.inFlightSteerStateAt;
+    if (typeof expectedStateAtMs !== 'number') throw new Error('missing published draft stamp');
+    expect(await first.runtime.clearTerminalComposer?.({ sessionId: row.id, expectedStateAtMs }))
+      .toMatchObject({ ok: true, status: 'cleared' });
+    await binding.dispose();
+    first.publications.publishRuntimeSteerStatus(false, false, observed + 2);
+    await drain();
+    expect(client.getAgentStateSnapshot()?.capabilities).toMatchObject({
+      terminalComposerDraftPresent: false, terminalComposerClearSupported: false, inFlightSteerStateAt: observed + 2,
+    });
+    await first.runtime.resetOrDisposeRuntime('runtime_recovery');
+    first.publications.dispose();
+
+    // A replacement must publish its own observation even for the same support bit.
+    await client.updateAgentState(state => ({ ...state, capabilities: { ...state.capabilities, inFlightSteerStateAt: 1 } }));
+    const beforeReplacement = vi.mocked(axios.patch).mock.calls.length;
+    if (refused) vi.mocked(axios.patch).mockResolvedValueOnce({ status: 409, data: { code: 'metadata_privacy_upgrade_required' } });
+    const replacement = open(false);
+    await drain();
+    expect(axios.patch).toHaveBeenCalledTimes(beforeReplacement + 1);
+    if (refused) {
+      // The old timestamp cannot authorize a draft clear. The next supported open must still write.
+      replacement.publications.publishRuntimeSteerStatus(false, false, Date.now());
+      await drain();
+      expect(client.getAgentStateSnapshot()?.capabilities).toMatchObject({
+        inFlightSteerStateAt: 1, terminalComposerDraftPresent: false, terminalComposerClearSupported: false,
+      });
+    } else {
+      expect(client.getAgentStateSnapshot()?.capabilities?.inFlightSteerStateAt).toBeGreaterThan(1);
+    }
+    await replacement.runtime.resetOrDisposeRuntime('runtime_recovery');
+    replacement.publications.dispose();
+    const enabled = open(true);
+    await drain();
+    expect(client.getAgentStateSnapshot()?.capabilities?.inFlightSteerSupported).toBe(true);
+    await enabled.runtime.resetOrDisposeRuntime('runtime_recovery');
+    enabled.publications.dispose();
   });
 
   it('keeps a changed Account encryption admission closed at the write boundary', async () => {
