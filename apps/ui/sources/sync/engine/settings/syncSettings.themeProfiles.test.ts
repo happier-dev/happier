@@ -214,6 +214,24 @@ describe('account theme library migration', () => {
         }
     });
 
+    it('keeps the acknowledgement while a background sync cannot retire the claimed device library', async () => {
+        const pending = queueLibrary([profile('local', 'Edited local')]);
+        savePendingAccountSettings(scope, pending, {
+            edits: [], legacyProfileIds: { local: 'local' }, acknowledged: true,
+        });
+        serverLibrary = [profile('local', 'Edited local')];
+        storage.setState({ settingsScope: { serverId: 'other-home', accountId: 'another-account' } });
+        const encryption = await createEncryptionFromAuthCredentials(credentials);
+
+        await syncSettings({ credentials, encryption, settingsScope: scope, pendingSettings: pending,
+            clearPendingSettings: next => savePendingAccountSettings(scope, next) });
+
+        expect(loadLocalSettings().themeProfiles.profiles).toEqual([profile('local')]);
+        expect(loadPendingAccountSettingsState(scope).themeProfileMigration).toMatchObject({
+            acknowledged: true, legacyProfileIds: { local: 'local' },
+        });
+    });
+
     it('rebases a newer in-flight edit and selection through the acknowledged legacy collision map', async () => {
         serverLibrary = [profile('local', 'Other device')];
         const pending = queueLibrary([profile('local', 'First edit')]);

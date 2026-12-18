@@ -15,6 +15,7 @@ import { getSupportedThemeProfileImportFormats, importThemeProfileFromJson } fro
 import { nativePickFiles, type NativePickedFile } from '@/utils/files/nativePickFiles';
 import { nowThemeProfileTimestamp, upsertThemeProfile } from './themeProfileScreenUtils';
 import { Icon } from '@/components/ui/icons/Icon';
+import { useMountedRef } from '@/hooks/ui/useMountedRef';
 
 async function readPickedThemeFile(entry: NativePickedFile): Promise<string> {
     if (entry.kind === 'web') {
@@ -28,6 +29,7 @@ export const ThemeProfileImportScreen = React.memo(function ThemeProfileImportSc
     const { theme } = useUnistyles();
     const styles = stylesheet;
     const router = useRouter();
+    const mounted = useMountedRef();
     const [themeProfiles, setThemeProfiles] = useThemeProfilesMutable();
     const [json, setJson] = React.useState('');
     const [error, setError] = React.useState<string | null>(null);
@@ -50,10 +52,10 @@ export const ThemeProfileImportScreen = React.memo(function ThemeProfileImportSc
         setError(null);
         setWarnings(result.warnings.length);
         const accepted = await setThemeProfiles(upsertThemeProfile(themeProfiles, result.profile));
-        if (accepted?.state.profiles.some(profile => profile.id === result.profile.id) && result.warnings.length === 0) {
+        if (mounted.current && accepted?.state.profiles.some(profile => profile.id === result.profile.id) && result.warnings.length === 0) {
             router.back();
         }
-    }, [json, router, setThemeProfiles, themeProfiles]);
+    }, [json, mounted, router, setThemeProfiles, themeProfiles]);
 
     const pickFile = React.useCallback(async () => {
         try {

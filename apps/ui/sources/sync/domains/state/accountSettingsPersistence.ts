@@ -50,6 +50,10 @@ function accountSettingsKey(scope: AccountSettingsScope): string {
     return `account-settings:v2:${accountSettingsScopeKeySuffix(scope)}`;
 }
 
+export function hasPersistedAccountSettings(scope: AccountSettingsScope): boolean {
+    return getPersistenceStorage().getString(accountSettingsKey(scope)) !== undefined;
+}
+
 function pendingAccountSettingsKey(scope: AccountSettingsScope): string {
     return `pending-account-settings:v2:${accountSettingsScopeKeySuffix(scope)}`;
 }
@@ -225,10 +229,10 @@ function normalizeMigratedLocalOnlySettings(settings: Partial<Settings>): Partia
 
 function saveAccountSettingsEnvelope(
     scope: AccountSettingsScope,
-    settings: Settings,
+    settings: Partial<Settings>,
     version: number | null,
 ): void {
-    const sanitizedSettings = stripMigratedSessionOrganizationSettings(settings as Record<string, unknown>) as Settings;
+    const sanitizedSettings = stripMigratedSessionOrganizationSettings(settings as Record<string, unknown>);
     getPersistenceStorage().set(accountSettingsKey(scope), JSON.stringify({ settings: sanitizedSettings, version }));
 }
 
@@ -253,17 +257,20 @@ export function saveAccountSettings(scope: AccountSettingsScope, settings: Setti
     saveAccountSettingsEnvelope(scope, settings, version);
 }
 
+function hasCachedAccountSettings({ settings, version }: ReturnType<typeof loadAccountSettings>): boolean {
+    return version !== null || (isPlainRecord(settings) && Object.keys(settings).length > 0);
+}
+
 export function prepareAccountSettingsScopeForActivation(
     scope: AccountSettingsScope,
     legacyScopes: readonly AccountSettingsScope[] = [],
 ): void {
     const storage = getPersistenceStorage();
-    const scopedSettingsExists = typeof storage.getString(accountSettingsKey(scope)) === 'string';
     const legacySettingsExists = typeof storage.getString('settings') === 'string';
     const scopedPendingSettingsExists = typeof storage.getString(pendingAccountSettingsKey(scope)) === 'string';
     const legacyPendingSettingsExists = typeof storage.getString('pending-settings') === 'string';
 
-    if (!scopedSettingsExists && legacySettingsExists) {
+    if (legacySettingsExists && !hasCachedAccountSettings(loadAccountSettings(scope))) {
         const legacySettings = settingsParse(loadSettings().settings);
         const migratedSettings = applySettings(
             settingsDefaults,
@@ -371,8 +378,7 @@ export function prepareAccountSettingsScopeForActivation(
 
         const current = loadAccountSettings(scope);
         const currentSettings = settingsParse(current.settings);
-        const currentEnvelopeExists = typeof storage.getString(accountSettingsKey(scope)) === 'string';
-        const currentLocalOnlySettings = currentEnvelopeExists
+        const currentLocalOnlySettings = hasCachedAccountSettings(current)
             ? pickLocalOnlyAccountSettings(currentSettings)
             : {};
         const mergedLocalOnlySettings = mergeSettingsForScopeMigration(localOnlySettings, currentLocalOnlySettings);
@@ -407,9 +413,8 @@ export function prepareAccountSettingsScopeForActivation(
             savePendingAccountSettings(scope, currentPendingMigration.settings as Partial<Settings>);
         }
 
-        const currentEnvelopeExists = typeof storage.getString(accountSettingsKey(scope)) === 'string';
-        if (currentEnvelopeExists) {
-            const current = loadAccountSettings(scope);
+        const current = loadAccountSettings(scope);
+        if (hasCachedAccountSettings(current)) {
             const currentSettings = settingsParse(current.settings);
             const currentSettingsMigration = migrateNestedServerIds(currentSettings as Record<string, unknown>);
             if (currentSettingsMigration.changed) {
@@ -438,6 +443,9 @@ export function prepareAccountSettingsScopeForActivation(
             }
         }
     }
+    // Account reset retires the scoped envelope. Create it at admission so work
+    // queued by this Account can distinguish retirement from a different Home's startup state.
+    if (!hasPersistedAccountSettings(scope)) saveAccountSettingsEnvelope(scope, {}, null);
 }
 
 export function loadPendingAccountSettingsState(scope: AccountSettingsScope): Readonly<{

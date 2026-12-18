@@ -563,6 +563,10 @@ export function saveLocalSettings(
         const previous = loadLocalSettings();
         const delta = typeof edit === 'function' ? edit(previous) : edit;
         if (!delta) return;
+        if (Object.keys(delta).length === 0) {
+            onSaved?.(previous, previous);
+            return;
+        }
         const next = applyLocalSettings(previous, delta);
         writeLocalSettings(next);
         onSaved?.(previous, next);

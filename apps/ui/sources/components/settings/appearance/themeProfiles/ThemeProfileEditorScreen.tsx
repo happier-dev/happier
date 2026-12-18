@@ -13,6 +13,7 @@ import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropd
 import { SettingsActionFooter } from '@/components/ui/settingsSurface/SettingsActionFooter';
 import { Text, TextInput } from '@/components/ui/text/Text';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
+import { useMountedRef } from '@/hooks/ui/useMountedRef';
 import { Modal } from '@/modal';
 import { useLocalSetting } from '@/sync/domains/state/storage';
 import { t } from '@/text';
@@ -96,6 +97,7 @@ export const ThemeProfileEditorScreen = React.memo(function ThemeProfileEditorSc
     const { theme } = useUnistyles();
     const styles = stylesheet;
     const router = useRouter();
+    const mounted = useMountedRef();
     const params = useLocalSearchParams();
     const reduceMotion = useReducedMotionPreference();
     const themePreference = useLocalSetting('themePreference');
@@ -226,8 +228,8 @@ export const ThemeProfileEditorScreen = React.memo(function ThemeProfileEditorSc
         });
         const accepted = await setThemeProfiles(upsertThemeProfile(themeProfiles, profile));
         const route = savedThemeProfileEditorRoute(id, accepted);
-        if (route) router.push(route);
-    }, [draft, profileDisplayName, router, setThemeProfiles, themeProfiles]);
+        if (mounted.current && route) router.push(route);
+    }, [draft, mounted, profileDisplayName, router, setThemeProfiles, themeProfiles]);
 
     const exportProfile = React.useCallback(() => {
         if (!draft) return;
@@ -308,8 +310,8 @@ export const ThemeProfileEditorScreen = React.memo(function ThemeProfileEditorSc
             if (!await editSession.setThemeProfiles(nextThemeProfiles)) return;
             applyCommittedAppearance();
         }
-        router.back();
-    }, [applyCommittedAppearance, draft, router]);
+        if (mounted.current) router.back();
+    }, [applyCommittedAppearance, draft, mounted, router]);
 
     const previewThemeProfiles = React.useMemo(() => {
         if (!draft || readonly) return themeProfiles;
@@ -337,8 +339,8 @@ export const ThemeProfileEditorScreen = React.memo(function ThemeProfileEditorSc
         const nextThemeProfiles = removeThemeProfile(editSession.themeProfiles, draft.id);
         if (!await editSession.setThemeProfiles(nextThemeProfiles)) return;
         applyCommittedAppearance();
-        router.back();
-    }, [applyCommittedAppearance, draft, readonly, router]);
+        if (mounted.current) router.back();
+    }, [applyCommittedAppearance, draft, mounted, readonly, router]);
 
     React.useEffect(() => {
         if (!draft || !previewThemeProfiles || readonly || hasInvalidColor || hasInvalidProfileName || hasProfileLimitReached) return;

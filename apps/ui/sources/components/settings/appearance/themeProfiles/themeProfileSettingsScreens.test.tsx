@@ -684,6 +684,34 @@ describe('Theme profile import and export screens', () => {
         expect(getThemeProfiles().profiles[0]?.overrides.light['background.canvas']).toBe('#123456');
     });
 
+    it('does not navigate from an import screen that closed while saving', async () => {
+        const screen = await renderImportScreen();
+        const waiting = createDeferred<void>();
+        const resume = createDeferred<void>();
+        await act(async () => screen.changeTextByTestId('settings-theme-profile-import-json',
+            exportThemeProfileToJson(baseProfile('background-import'))));
+        const submit = screen.findByTestId('settings-theme-profile-import-submit')?.props.onPress;
+        expect(submit).toBeTypeOf('function');
+        vi.stubGlobal('window', {});
+        vi.stubGlobal('document', {});
+        vi.stubGlobal('navigator', { locks: { request: async (_name: string, write: () => void) => {
+            waiting.resolve();
+            await resume.promise;
+            return write();
+        } } });
+        const saving = Promise.resolve(submit());
+        try {
+            expect(await Promise.race([waiting.promise.then(() => 'waiting'), saving.then(() => 'saved')])).toBe('waiting');
+            await screen.unmount();
+        } finally {
+            resume.resolve();
+            await saving;
+            vi.unstubAllGlobals();
+        }
+        expect(getThemeProfiles().profiles).toHaveLength(1);
+        expect(shared.routerBack).not.toHaveBeenCalled();
+    });
+
     it('imports a native theme JSON file with the File API', async () => {
         const json = exportThemeProfileToJson(baseProfile('shared', { light: { 'background.canvas': '#123456' }, dark: {} }));
         shared.fileSystemFiles.set('file:///cache/theme.json', json);

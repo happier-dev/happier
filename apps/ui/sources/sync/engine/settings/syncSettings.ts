@@ -574,7 +574,10 @@ export async function syncSettings(params: SyncSettingsParams): Promise<void> {
         if (settingsScope && current) {
             const { themeProfiles: _checkpoint, ...otherSettings } = nextPendingSettings;
             const { themeProfileMigration: intent } = current;
-            const completed = intent?.acknowledged && intent.edits.length === 0;
+            const local = loadLocalSettings();
+            const retainsDeviceBackup = areAccountSettingsScopesEqual(local.themeProfileLegacyAccountScope, settingsScope)
+                && local.themeProfiles.profiles.length > 0;
+            const completed = intent?.acknowledged && intent.edits.length === 0 && !retainsDeviceBackup;
             nextPendingSettings = !completed && current.settings.themeProfiles
                 ? { ...otherSettings, themeProfiles: current.settings.themeProfiles } : otherSettings;
             savePendingAccountSettings(settingsScope, nextPendingSettings, completed ? null : intent);

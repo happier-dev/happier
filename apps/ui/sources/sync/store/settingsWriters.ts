@@ -2,7 +2,7 @@ import type { ThemeProfilesLocalStateV1 } from '@/theme/profiles/themeProfileTyp
 import { areAccountSettingsJsonValuesEqual } from '../domains/settings/accountSettingsStructuralEquality';
 import { areThemeProfileScopesEqual, canUseLegacyThemeProfiles, createThemeProfileMigrationEdits, encodeThemeProfileSelection, rebaseThemeProfileUiChange, resolveAccountThemeProfileView, type ThemeProfileView } from '../domains/settings/themeProfiles';
 import { areAccountSettingsScopesEqual } from '../domains/settings/scope/accountSettingsScope';
-import { loadActiveAccountSettingsScope, loadPendingAccountSettingsState } from '../domains/state/accountSettingsPersistence';
+import { hasPersistedAccountSettings, loadPendingAccountSettingsState } from '../domains/state/accountSettingsPersistence';
 import { isBrowserLocalSettingsRuntime, loadLocalSettings } from '../domains/state/persistence';
 import React from 'react';
 
@@ -63,8 +63,7 @@ export async function applyThemeProfilesFromUi(
     throw new Error('This theme edit belongs to an inactive account');
   }
   const canCommit = () => areThemeProfileScopesEqual(scope, getStorage().getState().settingsScope)
-    // Another tab can clear Account persistence before this tab retires its own projection.
-    && (!scope || !isBrowserLocalSettingsRuntime() || loadActiveAccountSettingsScope() !== null);
+    && (!scope || !isBrowserLocalSettingsRuntime() || hasPersistedAccountSettings(scope));
   const local = loadLocalSettings();
   if (scope && !local.themeProfileLegacyAccountScope && local.themeProfiles.profiles.length > 0) {
     rebaseThemeProfileUiChange(before, value, captureThemeProfileView(state, local));
@@ -103,7 +102,7 @@ export async function applyThemeProfilesFromUi(
     const selection = includesUnclaimedLibrary ? null : encodeThemeProfileSelection(next, view.legacyProfileIds);
     if (!areAccountSettingsJsonValuesEqual(current.themeProfileSelection, selection)) delta.themeProfileSelection = selection;
     accepted = true;
-    return Object.keys(delta).length > 0 ? delta : null;
+    return delta;
   }, { source: 'ui' });
   const current = getStorage().getState();
   return accepted && canCommit() ? captureThemeProfileView(current) : null;

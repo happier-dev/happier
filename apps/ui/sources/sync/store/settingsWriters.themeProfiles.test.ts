@@ -8,6 +8,7 @@ import { resolveAccountThemeProfileView } from '@/sync/domains/settings/themePro
 import { sync } from '@/sync/sync';
 import { applyThemeProfilesFromUi } from './settingsWriters';
 import { getPersistenceStorage, loadLocalSettings } from '@/sync/domains/state/persistence';
+import { saveActiveAccountSettingsScope } from '@/sync/domains/state/accountSettingsPersistence';
 import type { ThemeProfileV1 } from '@/theme/profiles/themeProfileTypes';
 
 // Load the real Sync owner through Vitest so Expo dependencies use its platform adapters.
@@ -133,11 +134,42 @@ describe('theme profile UI edit basis', () => {
             const queued = applyThemeProfilesFromUi({ ...before.state, activeProfileIds: { light: null, dark: 'premiumDark' } }, before);
             // This tab has not yet observed the other tab's account reset.
             getPersistenceStorage().clearAll();
+            storage.getState().activateSettingsScope({ serverId: 'other-home', accountId: 'other-account' });
+            storage.setState({ settingsScope: scope });
             browser.release();
             await queued;
             expect(loadLocalSettings().themeProfileSelection).toBeNull();
         } finally {
             browser.restore();
         }
+    });
+
+    it('can save when another Home clears the shared startup marker', async () => {
+        const scope = { serverId: 'server', accountId: 'account' };
+        storage.getState().activateSettingsScope(scope);
+        const before = resolveAccountThemeProfileView({ profiles: [], legacy: localSettingsDefaults.themeProfiles,
+            selection: null, legacyScope: null, scope });
+        const browser = holdBrowserWrites();
+        try {
+            const queued = applyThemeProfilesFromUi(before.state, before, 'dark');
+            saveActiveAccountSettingsScope(null);
+            browser.release();
+            await expect(queued).resolves.toMatchObject({ scope });
+            expect(loadLocalSettings().themePreference).toBe('dark');
+        } finally {
+            browser.restore();
+        }
+    });
+
+    it('reflects an accepted theme choice already persisted by a different tab', async () => {
+        storage.setState({ settingsScope: null });
+        await storage.getState().applyLocalSettings({ themePreference: 'dark' });
+        storage.setState(state => ({ localSettings: { ...state.localSettings, themePreference: 'light' } }));
+        const before = resolveAccountThemeProfileView({ profiles: [], legacy: localSettingsDefaults.themeProfiles,
+            selection: null, legacyScope: null, scope: null });
+
+        await applyThemeProfilesFromUi(before.state, before, 'dark');
+
+        expect(storage.getState().localSettings.themePreference).toBe('dark');
     });
 });

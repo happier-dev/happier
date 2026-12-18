@@ -12,6 +12,7 @@ import type { ItemAction } from '@/components/ui/lists/itemActions';
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { useApplyThemeSelection } from '@/components/settings/appearance/useApplyThemeSelection';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
+import { useMountedRef } from '@/hooks/ui/useMountedRef';
 import { Modal } from '@/modal';
 import { useLocalSetting } from '@/sync/domains/state/storage';
 import { t } from '@/text';
@@ -35,6 +36,7 @@ const createProfileName = (count: number): string => t('settingsAppearance.theme
 export const ThemeProfilesSettingsScreen = React.memo(function ThemeProfilesSettingsScreen() {
     const { theme } = useUnistyles();
     const router = useRouter();
+    const mounted = useMountedRef();
     const reduceMotion = useReducedMotionPreference();
     const themePreference = useLocalSetting('themePreference');
     const [themeProfiles, setThemeProfiles, themeProfileView] = useThemeProfilesMutable();
@@ -66,8 +68,8 @@ export const ThemeProfilesSettingsScreen = React.memo(function ThemeProfilesSett
         });
         const accepted = await setThemeProfiles(upsertThemeProfile(themeProfiles, profile));
         const route = savedThemeProfileEditorRoute(id, accepted);
-        if (route) router.push(route);
-    }, [profileLimitReached, router, setThemeProfiles, themeProfiles]);
+        if (mounted.current && route) router.push(route);
+    }, [mounted, profileLimitReached, router, setThemeProfiles, themeProfiles]);
 
     const selectBaseTheme = React.useCallback((mode: ThemeProfileMode) => {
         applyThemeSelection(setActiveThemeProfileForMode(themeProfiles, mode, null));
