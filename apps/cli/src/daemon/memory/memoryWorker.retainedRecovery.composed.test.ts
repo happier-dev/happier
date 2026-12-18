@@ -5,18 +5,21 @@ import * as ownerEnvelopes from '@happier-dev/protocol/sessions/metadata/session
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import * as persistence from '@/persistence';
+import { withCliReadRecoveryHistory } from '@/api/client/accountKvJsonTransport';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { persistTerminalEnrollmentCredential } from '@/auth/persistTerminalEnrollmentCredential';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { buildSessionMetadataEnvelopeCreateFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
+import { fetchSessionsPage } from '@/session/transport/http/sessionsHttp';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { writeMemorySettingsToDisk } from '@/settings/memorySettings';
 import { CLI_HOME_SELECTION_ENV_KEYS, createTwiceReplacedRecoveryAccount, startReplacedRecoveryHome } from '@/testkit/auth/rotatedRecoveryAccount';
-import { createCurrentSessionProjectionRecordFixture, createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
+import { createCurrentSessionProjectionRecordFixture, createSessionNotificationContextFixture, createSessionRuntimeManagedSubtreeRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
+import { readMemorySessionLocality } from './inventory/refreshMemoryInventory';
 import { openSummaryShardIndexDb } from './summaryShardIndexDb';
 import { startMemoryWorker } from './testkit/startMemoryWorker';
 
@@ -96,6 +99,26 @@ async function pairedMemoryDaemon(dir: string) {
 }
 
 describe('memory on a Machine paired again after two recovery-key replacements', () => {
+  it('excludes an unreadable V1 recipient without borrowing the owner’s recovery history', async () => {
+    await withTempDir('rotated-memory-', async dir => {
+      const d = await pairedMemoryDaemon(dir);
+      await d.store('retained', d.original);
+      const session = (await fetchSessionsPage({ token, activeOnly: false, limit: 1 })).sessions[0]!;
+      // Change only the access projection. The same envelope is recoverable for its owner.
+      const { effectiveAccess } = createSessionRuntimeManagedSubtreeRecordFixture({ id: session.id });
+      const input = { credentials: d.credentials, machineId, accountEncryptionMode: 'e2ee' as const };
+      await withCliReadRecoveryHistory({ credentials: d.credentials }, async history => {
+        const reads = vi.spyOn(history, 'read');
+        try {
+          expect(await readMemorySessionLocality({ ...input, session: { ...session, effectiveAccess } }, history)).toBe(false);
+          expect(reads.mock.calls.length).toBe(0);
+          expect(await readMemorySessionLocality({ ...input, session }, history)).toBe(true);
+          expect(reads.mock.calls.length).toBe(1);
+        } finally { reads.mockRestore(); }
+      });
+    });
+  });
+
   it('retains a historical owner on this Machine even when shared presentation cannot open', async () => {
     await withTempDir('rotated-memory-', async dir => {
       const d = await pairedMemoryDaemon(dir);
