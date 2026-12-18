@@ -533,11 +533,14 @@ export function createActionOperationRunner(deps: Readonly<{
               return executionResult;
             }
           }
+          let completedBirth: ReturnType<typeof sessionBirth.destinationRef>;
           if (action.actionId === 'session.spawn_new') {
             const settlement = SessionSpawnNewActionResultV1Schema.safeParse(
               executionResult.ok ? executionResult.result : executionResult.details,
             );
-            if (settlement.success) sessionBirth.retainDestination(request.scope, operationId, settlement.data);
+            if (settlement.success && executionResult.ok && settlement.data.type === 'success') {
+              completedBirth = sessionBirth.destinationRef(request.scope, operationId, settlement.data);
+            } else if (settlement.success) sessionBirth.retainDestination(request.scope, operationId, settlement.data);
             if (settlement.success && settlement.data.type === 'error') {
               sessionBirth.settleFailure(operationId, settlement.data);
               return executionResult;
@@ -610,7 +613,7 @@ export function createActionOperationRunner(deps: Readonly<{
           if (!executionResult.ok && executionResult.errorCode === 'cancelled' && !isUnconfirmedMoveStop()) {
             deps.store.cancel(operationId, failureResult);
           } else if (executionResult.ok) {
-            deps.store.succeed(operationId, executionResult.result);
+            deps.store.succeed(operationId, executionResult.result, completedBirth);
             settleReviewedIsolationPredecessors({ store: deps.store, scope: request.scope, action, operationId,
               requestInput: request.input, result: executionResult.result, isActive: heldId => active.has(heldId) });
             const completed = deps.store.get(request.scope, operationId)?.domainRef;

@@ -697,12 +697,13 @@ export function createActionOperationStore(options?: Readonly<{
       }));
     },
 
-    succeed(operationId: string, result: unknown): ActionOperationSnapshotV1 | null {
+    succeed(operationId: string, result: unknown, completedBirth?: Extract<ActionOperationDomainRefV1, { kind: 'spawnAttempt' }>): ActionOperationSnapshotV1 | null {
       return mutate(operationId, (current) => {
         const settledAt = lifecycleTime(current);
         const { observation: _observation, setupReview: _review, error: _error, ...settled } = current;
         return {
           ...settled,
+          ...(completedBirth ? { domainRef: completedBirth } : {}),
           revision: current.revision + 1,
           state: 'succeeded',
           startedAt: current.startedAt ?? settledAt,

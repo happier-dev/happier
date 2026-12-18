@@ -1249,7 +1249,9 @@ describe('finite host operation custody', () => {
     expect(await runtime.handlers.cancel({ operationId: 'cancelled-spawn' })).toEqual({ kind: 'already_settled' });
   });
   it.each(['born', 'pending', 'refused', 'cancelled'] as const)('observes uncertain Session birth on retirement and read: %s', async outcome => {
+    const published: number[] = [];
     const runtime = createHostActionOperationRuntime({ machineId: 'guest', resolveAccountId: async () => 'requester',
+      publishSnapshot: snapshot => { published.push(snapshot.revision); },
       generateOperationId: () => 'birth-observation' });
     let visible = false;
     let reads = 0;
@@ -1273,8 +1275,9 @@ describe('finite host operation custody', () => {
       execute: context => executor.execute('session.spawn_new', input, { ...context, surface: 'cli', authority: 'present_user',
         presentUserConfirmation: { actionId: 'session.spawn_new' } }) });
     expect(reads).toBe(1);
+    const beforeRead = published.length;
     visible = true;
-    const [read] = await Promise.all([runtime.handlers.getV2({ operationId: 'birth-observation' }),
+    const [read, legacy] = await Promise.all([runtime.handlers.getV2({ operationId: 'birth-observation' }),
       runtime.handlers.get({ operationId: 'birth-observation' })]);
     expect(read).toMatchObject({ kind: 'found', operation: {
       state: outcome === 'born' ? 'succeeded' : outcome === 'refused' ? 'failed' : outcome === 'cancelled' ? 'cancelled' : 'running',
@@ -1283,6 +1286,12 @@ describe('finite host operation custody', () => {
     } });
     expect(reads).toBe(2);
     expect(launches).toBe(1);
+    if (outcome === 'born' && read.kind === 'found') {
+      expect(published.slice(beforeRead)).toEqual([read.operation.revision]);
+      expect(predecessorOperationGet.parse(legacy)).toMatchObject({ kind: 'found', operation: {
+        state: 'succeeded', revision: read.operation.revision, domainRef: { kind: 'spawnAttempt', id: 'lost-birth-response' },
+      } });
+    }
     if (outcome !== 'pending') {
       await runtime.handlers.getV2({ operationId: 'birth-observation' });
       expect(reads).toBe(2);
@@ -1331,9 +1340,18 @@ describe('finite host operation custody', () => {
       if (first === 'terminal') expect(observed).not.toHaveProperty('first');
       expect(executions).toBe(1);
       expect(admissions).toBe(0);
-      expect(runtime.store.get({ accountId: 'requester', machineId: 'guest', sessionId: 'requesting-session' }, 'committed-spawn-operation')).toMatchObject({ state: 'running',
+      const scope = { accountId: 'requester', machineId: 'guest', sessionId: 'requesting-session' };
+      const committed = runtime.store.get(scope, 'committed-spawn-operation');
+      expect(committed).toMatchObject({ state: 'running',
         scope: { sessionId: 'requesting-session' },
         domainRef: { kind: 'spawnAttempt', id: 'committed-creation', destinationSessionId: 'created-session' } });
+      if (!committed) throw new Error('Expected committed Session');
+      const observedRevisions: number[] = [];
+      const unsubscribe = runtime.store.subscribe(() => {
+        const snapshot = runtime.store.get(scope, committed.operationId);
+        if (snapshot) observedRevisions.push(snapshot.revision);
+      });
+      const next = runtime.runner.waitForTerminal(scope, committed.operationId, undefined, { sinceRevision: committed.revision });
       release();
       await expect(terminal).resolves.toMatchObject({ ok: true, result: { type: 'success',
         initialInput: { status: 'accepted', localId: 'original-owned-input' } } });
@@ -1342,12 +1360,17 @@ describe('finite host operation custody', () => {
       expect(preObservationSpawnResult.parse(legacyResult.result)).toMatchObject({ type: 'success', sessionId: 'created-session' });
       await opted;
       await original;
-      expect(await runtime.handlers.getV2({ operationId: 'committed-spawn-operation' })).toMatchObject({ kind: 'found', operation: {
-        state: 'succeeded', scope: { sessionId: 'requesting-session' },
+      unsubscribe();
+      const settled = await next;
+      expect(settled).toMatchObject({
+        state: 'succeeded', revision: committed.revision + 1, scope: { sessionId: 'requesting-session' },
         domainRef: { kind: 'spawnAttempt', id: 'committed-creation', destinationSessionId: 'created-session', firstTurnLocalId: 'original-owned-input' },
-      } });
+      });
+      expect(observedRevisions).toEqual([committed.revision + 1]);
+      expect(await runtime.handlers.getV2({ operationId: committed.operationId })).toEqual({ kind: 'found', operation: settled });
       expect(predecessorOperationGet.parse(await runtime.handlers.get({ operationId: 'committed-spawn-operation' })))
-        .toMatchObject({ kind: 'found', operation: { domainRef: { kind: 'spawnAttempt', id: 'committed-creation' } } });
+        .toMatchObject({ kind: 'found', operation: { revision: committed.revision + 1, state: 'succeeded',
+          domainRef: { kind: 'spawnAttempt', id: 'committed-creation' } } });
       expect(admissions).toBe(1);
       expect(executions).toBe(1);
     } finally { release(); await original; }
