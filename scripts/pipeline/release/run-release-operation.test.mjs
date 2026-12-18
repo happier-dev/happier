@@ -635,7 +635,7 @@ test('approved production CI waivers run server-only and web-only releases throu
     const dispatch = join(dir, 'validation-dispatch.json');
     const candidates = join(dir, 'validation-runs.json');
     const reads = join(dir, 'validation-reads');
-    const title = ['RELEASE source validation', sha, 'dev', 'stable', 'true', 'false', 'false', 'false', 'false'].join(' ');
+    const title = ['RELEASE source validation', sha, 'dev', 'stable', 'true', 'false', 'false', 'false', 'false', 'false'].join(' ');
     const exact = {
       id: 43, display_title: title, status: 'completed', conclusion: 'success',
       head_branch: 'dev', event: 'workflow_dispatch', actor: { login: 'happier-release-bot[bot]' },

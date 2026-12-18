@@ -582,6 +582,10 @@ evidence the waiver does not cover. When source validation is needed, the
 coordinator looks for a successful or active release-bot run on the trusted
 control branch with the same source SHA, source branch, profile and check
 inputs. The release log links the run it uses.
+When the release needs source binary smoke and exact CI did not run it, one
+shared source-validation run starts alongside candidate builds. CLI and server
+promotion still require both source smoke and verification of their own signed
+candidate. Other candidate suites keep their product-specific requirements.
 Hotfix releases require exact-SHA CI.
 Use `--dry-run` with that intent to build unsigned candidates. Windows, Linux
 ARM64 PTY, and npm work are dispatched to hosted placement jobs. Dev reports

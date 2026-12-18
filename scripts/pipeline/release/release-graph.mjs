@@ -2,8 +2,13 @@ import { selectsMobileNative, selectsMobileSubmit, shouldPublishUiWeb } from './
 import { BUNDLE_CANDIDATE_PLATFORMS } from '../tauri/bundle-candidate.mjs';
 import { CLI_BINARY_TARGETS } from '../../../packages/cli-common/src/componentArtifacts/targets.ts';
 import { formatPublicReleaseChannel, normalizePublicReleaseChannel } from './lib/public-release-rings.mjs';
+import { resolveReleaseValidationPlan } from '../release-validation/resolve-validation-plan.mjs';
 
 const windows = { id: 'shared:windows-launcher', placement: 'windows', trusted: false, deps: [], build: true };
+export const SOURCE_BINARY_SMOKE_NODE_ID = 'shared:source-binary-smoke';
+const sourceBinarySmoke = {
+  id: SOURCE_BINARY_SMOKE_NODE_ID, placement: 'release-source-validation', workflow: 'release-source-validation.yml', trusted: false, deps: [],
+};
 const armPty = { id: 'cli:linux-arm64-pty', placement: 'linux-arm64', trusted: false, deps: [], build: true };
 const builds = CLI_BINARY_TARGETS.map(({ os, arch }) => {
   const target = `${os}-${arch}`;
@@ -178,8 +183,24 @@ function deploymentRequested(admitted, component) {
 }
 
 export const RELEASE_NODES = Object.freeze([
-  windows, armPty, ...builds, sign, publish, verify, validate, promote, ...componentNodes, ...uiReleaseNodes, uiAssetBuild, uiAssetPublish, ...deploymentNodes, npm, snapshot, verifyRolling, main, latest, issues, syncDev,
+  sourceBinarySmoke, windows, armPty, ...builds, sign, publish, verify, validate, promote, ...componentNodes, ...uiReleaseNodes, uiAssetBuild, uiAssetPublish, ...deploymentNodes, npm, snapshot, verifyRolling, main, latest, issues, syncDev,
 ].map((node) => Object.freeze({ ...node, deps: Object.freeze(node.deps) })));
+
+export function releaseValidationPlanInputs(request, products) {
+  const { overrides } = request.dispatch ?? {};
+  const risks = request.verificationRisks ?? request.risks;
+  const csv = (suites) => suites.split(',').map((id) => id.trim()).filter(Boolean);
+  return {
+    profileId: request.profile,
+    hasCliCandidate: products.includes('cli'),
+    hasServerCandidate: products.includes('server'),
+    hasPublishedRelayPredecessor: request.environment === 'production',
+    risks: { cliUpgrade: Boolean(risks?.cliUpgrade), sessionContinuity: Boolean(risks?.sessionContinuity),
+      relayUpgrade: Boolean(risks?.relayUpgrade) },
+    includeSuiteIds: csv(request.includeValidationSuites ?? overrides?.includeValidationSuiteIds.join(',') ?? ''),
+    waiveSuiteIds: csv(request.waiveValidationSuites ?? overrides?.waiveValidationSuiteIds.join(',') ?? ''),
+  };
+}
 
 export function canRunReleaseNodeInPlace(node, { mode, platform, env }) {
   if (node.placement === 'coordinator') return true;
@@ -268,6 +289,7 @@ export function planGraph(admitted, { dryRun = false, resumeNodeIds, requestedNo
   const publishesUiAssets = !dev && (products['ui-web'] || uiIds.size > 0);
   const selected = RELEASE_NODES.filter((node) => {
     if (resumedIds) return resumedIds.has(node.id);
+    if (node.id === sourceBinarySmoke.id) return false;
     const [product, phase] = node.id.split(':');
     if (deploymentNodes.some(({ id }) => id === node.id)) return deployIds.has(node.id);
     if (product === 'release-notes') return publishesUiAssets;
@@ -288,6 +310,12 @@ export function planGraph(admitted, { dryRun = false, resumeNodeIds, requestedNo
   if (resumedIds && selected.length !== resumedIds.size) {
     throw new Error('[release] resume contains unknown node IDs');
   }
+  const smokeConsumers = !dryRun && admitted.profile
+    && (resumedIds?.has(sourceBinarySmoke.id) || !resumedIds && !admitted.sourceBinarySmokeValidated)
+    ? selected.filter((node) => node.workflow === 'release-verify.yml'
+      && resolveReleaseValidationPlan(releaseValidationPlanInputs(admitted, [node.id.split(':')[0]])).run_binary_smoke === 'true')
+    : [];
+  if (!resumedIds && smokeConsumers.length) selected.unshift(sourceBinarySmoke);
   const runnable = dryRun ? selected.filter((node) => canBuildBeforeSourceValidation(node) && node.id !== uiAssetBuild.id) : selected;
   const selectedIds = new Set(runnable.map(({ id }) => id));
   const requiredProducts = runnable.filter((entry) => (!entry.nonBlocking || entry.requiredDispatch)
@@ -306,6 +334,7 @@ export function planGraph(admitted, { dryRun = false, resumeNodeIds, requestedNo
         : resumedIds ? admitted.resumeDockerProducts?.includes('server') : buildRelay)),
       ...(publishesBeforeIssueAdvance(node) ? [snapshot.id] : []),
       ...(needsUiAssets(node) ? [uiAssetPublish.id] : []),
+      ...(smokeConsumers.includes(node) ? [sourceBinarySmoke.id] : []),
       ...(node.id === main.id ? [...deploymentNodes.map(({ id }) => id), uiAssetPublish.id, ...uiReleaseNodes.filter((entry) => !entry.nonBlocking || entry.requiredDispatch).map(({ id }) => id)] : []),
       ...(node.id === issues.id && dev ? requiredProducts.map(({ id }) => id) : []),
     ]

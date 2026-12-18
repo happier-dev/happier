@@ -15,7 +15,7 @@ import { admitRelease } from './admit-release.mjs';
 import { dispatchReleaseDeploy } from './release-deploy-node.mjs';
 import { resolveRollingPublishVersion, validateExactRollingPublishVersion } from './lib/rolling-version-allocation.mjs';
 import { getPublicReleaseRingEntry, normalizePublicReleaseChannel, resolveEmbeddedPolicyForChannel, resolveUiWebBuildEnvForChannel } from './lib/public-release-rings.mjs';
-import { canBuildBeforeSourceValidation, devIosNodeIds, npmCandidateNodes, npmProductsForNode, releaseNodeVersion, RELEASE_NODES, RELEASE_PRODUCT_MANIFESTS } from './release-graph.mjs';
+import { canBuildBeforeSourceValidation, devIosNodeIds, npmCandidateNodes, npmProductsForNode, releaseNodeVersion, releaseValidationPlanInputs, RELEASE_NODES, RELEASE_PRODUCT_MANIFESTS, SOURCE_BINARY_SMOKE_NODE_ID } from './release-graph.mjs';
 import { createReleaseNodeExecutor, nodeArtifact, runReleaseProcess } from './release-node.mjs';
 import { signingDependencyProfile } from './install-signing-dependencies.mjs';
 import { runRelease } from './release-runner.mjs';
@@ -417,22 +417,23 @@ export async function runReleaseOperation(input, {
   const writeEnv = async () => ({ ...allowlistReleaseBuildEnv(process.env), GH_TOKEN: await token() });
   const resolveCommand = async () => createGitHubCommand(await writeEnv());
   const hostedRunnerRetry = { readChecks: createGitHubCommand(process.env) };
-  const dispatchSourceValidation = async ({ sourceSha, sourceBranch, profile, needs, reuse }) => {
+  const dispatchSourceValidation = async ({ sourceSha, sourceBranch, profile, needs, reuse, onRun }) => {
     const inputs = {
       source_sha: sourceSha, source_branch: sourceBranch, validation_profile: profile,
-      run_contracts: String(needs.contracts), run_mysql: String(Boolean(needs.mysql)),
+      run_contracts: String(Boolean(needs.contracts)), run_mysql: String(Boolean(needs.mysql)),
       run_platform: String(Boolean(needs.platform)), run_trust_roots: String(Boolean(needs.trustRoots)),
       reuse_schtasks: String(reuse.self_host_schtasks === 'success'),
+      run_binary_smoke: String(Boolean(needs.binarySmoke)),
     };
     const run = await dispatchAndAwaitRun('release-source-validation.yml', inputs, {
-      repository: input.repository, ref: input.workflowRef ?? 'dev', resolveCommand, detach: true,
+      repository: input.repository, ref: input.workflowRef ?? 'dev', resolveCommand, onRun, detach: true,
       // Ordered as in release-source-validation.yml's run-name.
       reuse: { actor: 'happier-release-bot[bot]', title: `RELEASE source validation ${Object.values(inputs).join(' ')}` },
     });
     console.log(`[release] Source validation ${run.url}`);
     return async () => {
       await awaitHostedRun(run, { repository: input.repository, resolveCommand });
-      return { validatedSourceSha: sourceSha, sourceContractsResult: needs.contracts ? 'success' : reuse.source_contracts_production,
+      return { hostedRun: run, validatedSourceSha: sourceSha, sourceContractsResult: needs.contracts ? 'success' : reuse.source_contracts_production,
         gates: { mysql: needs.mysql ? 'success' : reuse.mysql_result,
           platform: needs.platform ? 'success' : reuse.platform_result,
           trustRoots: needs.trustRoots ? 'success' : reuse.trust_roots_result } };
@@ -479,6 +480,9 @@ export async function runReleaseOperation(input, {
   const dispatchNodes = (group, { admitted: request, out, onRun, detach }) =>
     dispatchAndAwaitRun('release.yml', projectHostedReleaseNodeInputs(group, request, out),
       { repository: request.repository, ref: input.workflowRef ?? 'dev', resolveCommand, onRun, detach, runnerRetry: hostedRunnerRetry });
+  const sourceSmokeResult = (request, hostedRun) => ({
+    [SOURCE_BINARY_SMOKE_NODE_ID]: { sourceSha: request.sourceSha, ...(hostedRun && { hostedRun }) },
+  });
   const readNodeResults = async (run, group, context) => {
     const results = await readResults(run, group, context);
     if (!results['server:promote']?.retryFreshRunner) return results;
@@ -538,21 +542,21 @@ export async function runReleaseOperation(input, {
     }, { GITHUB_TOKEN: process.env.GH_TOKEN || process.env.GITHUB_TOKEN || execFileSync('gh', ['auth', 'token'], { encoding: 'utf8' }).trim() }),
     dispatch: async (group, context) => {
       const { admitted: request, out, onRun, detach } = context;
+      if (group[0].id === SOURCE_BINARY_SMOKE_NODE_ID) {
+        if (request.sourceBinarySmokeValidated) return sourceSmokeResult(request);
+        const awaitSourceSmoke = await dispatchSourceValidation({
+          sourceSha: request.sourceSha, sourceBranch: request.sourceBranch, profile: 'stable',
+          needs: { binarySmoke: true }, reuse: {}, onRun,
+        });
+        const { hostedRun } = await awaitSourceSmoke();
+        return sourceSmokeResult(request, hostedRun);
+      }
       if (group[0].workflow === 'release-verify.yml') {
-        const { overrides } = request.dispatch ?? {};
-        const risks = request.verificationRisks ?? request.risks;
-        const include = request.includeValidationSuites ?? overrides?.includeValidationSuiteIds.join(',') ?? '';
-        const waive = request.waiveValidationSuites ?? overrides?.waiveValidationSuiteIds.join(',') ?? '';
         const products = group.map(({ id }) => id.split(':')[0]);
-        const csv = (suites) => suites.split(',').map((id) => id.trim()).filter(Boolean);
+        const validationInputs = releaseValidationPlanInputs(request, products);
+        const sourceBinarySmokeValidated = Boolean(request.sourceBinarySmokeValidated || out(SOURCE_BINARY_SMOKE_NODE_ID));
         const plan = resolveReleaseValidationPlan({
-          profileId: request.profile,
-          hasCliCandidate: products.includes('cli'), hasServerCandidate: products.includes('server'),
-          hasPublishedRelayPredecessor: request.environment === 'production',
-          sourceBinarySmokeValidated: request.sourceBinarySmokeValidated,
-          risks: { cliUpgrade: Boolean(risks?.cliUpgrade), sessionContinuity: Boolean(risks?.sessionContinuity),
-            relayUpgrade: Boolean(risks?.relayUpgrade) },
-          includeSuiteIds: csv(include), waiveSuiteIds: csv(waive),
+          ...validationInputs, sourceBinarySmokeValidated,
         });
         if (!hasAdditionalReleaseValidationSuites(plan)) {
           return Object.fromEntries(group.map(({ id }, index) => {
@@ -568,12 +572,12 @@ export async function runReleaseOperation(input, {
             return [`candidate_${product.replace('-', '_')}_version`, out(`${product}:verify`).version];
           })),
           candidate_source_sha: request.sourceSha,
-          source_binary_smoke_validated: String(Boolean(request.sourceBinarySmokeValidated)),
-          risk_cli_upgrade: String(Boolean(risks?.cliUpgrade)),
-          risk_session_continuity: String(Boolean(risks?.sessionContinuity)),
-          risk_relay_upgrade: String(Boolean(risks?.relayUpgrade)),
-          include_validation_suites: include,
-          waive_validation_suites: waive,
+          source_binary_smoke_validated: String(sourceBinarySmokeValidated),
+          risk_cli_upgrade: String(validationInputs.risks.cliUpgrade),
+          risk_session_continuity: String(validationInputs.risks.sessionContinuity),
+          risk_relay_upgrade: String(validationInputs.risks.relayUpgrade),
+          include_validation_suites: validationInputs.includeSuiteIds.join(','),
+          waive_validation_suites: validationInputs.waiveSuiteIds.join(','),
         }, { repository: request.repository, ref: input.workflowRef ?? 'dev', resolveCommand, onRun, detach: true });
         return awaitValidation(run, group, context);
       }
@@ -583,6 +587,10 @@ export async function runReleaseOperation(input, {
     },
     inspectHostedRun: async (run, { repository }) => readHostedRun(run, { repository, command: await resolveCommand() }),
     reattach: async (run, group, context) => {
+      if (group[0].id === SOURCE_BINARY_SMOKE_NODE_ID) {
+        await awaitHostedRun(run, { repository: context.admitted.repository, resolveCommand });
+        return sourceSmokeResult(context.admitted, run);
+      }
       if (group[0].workflow === 'release-verify.yml') return awaitValidation(run, group, context);
       const settled = await awaitHostedRun(run, {
         repository: context.admitted.repository, resolveCommand,

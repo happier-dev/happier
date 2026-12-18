@@ -9,6 +9,7 @@ run-name: >-
   ${{ github.event.inputs.run_platform }}
   ${{ github.event.inputs.run_trust_roots }}
   ${{ github.event.inputs.reuse_schtasks }}
+  ${{ github.event.inputs.run_binary_smoke }}
 
 on:
   workflow_dispatch:
@@ -37,6 +38,9 @@ on:
       reuse_schtasks:
         required: true
         type: boolean
+      run_binary_smoke:
+        type: boolean
+        default: false
 
 permissions:
   actions: read
@@ -93,8 +97,8 @@ jobs:
       run_db_contract_mysql: true
 
   platform:
-    name: Platform service validation
-    if: ${{ github.actor == 'happier-release-bot[bot]' && inputs.run_platform }}
+    name: Source binary and platform validation
+    if: ${{ github.actor == 'happier-release-bot[bot]' && (inputs.run_platform || inputs.run_binary_smoke) }}
     permissions:
       contents: read
       pull-requests: read
@@ -121,16 +125,16 @@ jobs:
       run_stress: false
       run_release_contracts: false
       run_installers_smoke: false
-      run_binary_smoke: false
+      run_binary_smoke: ${{ inputs.run_binary_smoke }}
       run_build_smoke: false
       run_cli_update_continuity: false
       run_daemon_continuity: false
       run_session_continuity: false
       run_release_assets_docker: false
-      run_self_host_systemd: true
-      run_self_host_launchd: true
-      run_self_host_schtasks: ${{ !inputs.reuse_schtasks }}
-      run_self_host_daemon: true
+      run_self_host_systemd: ${{ inputs.run_platform }}
+      run_self_host_launchd: ${{ inputs.run_platform }}
+      run_self_host_schtasks: ${{ inputs.run_platform && !inputs.reuse_schtasks }}
+      run_self_host_daemon: ${{ inputs.run_platform }}
 
   trust_roots:
     name: Installer and updater trust-root validation
