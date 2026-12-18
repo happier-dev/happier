@@ -120,6 +120,18 @@ from a paired terminal is refused before anything is created. Plain Accounts
 send no packet, so a custom Agent or a launch profile stays unavailable to them
 on another person's Machine.
 
+## Plugin Workflow sources on offline Machines (unreleased 0.3)
+
+When a plugin Workflow's assigned Machine is unreachable, the trigger Action
+returns that set with `health: source_unavailable` and the optional typed
+`sourceUnavailableCode`. The other sets remain available, and the unreachable
+set keeps its identity until the Machine reconnects. A missing definition
+still follows the ordinary source cleanup path. Load matching 0.3 Protocol,
+SDK and Action readers before returning the new field to the strict
+development readers. Stored Workflow triggers retain their existing formats.
+The inspected 0.2 frontier `fa460d79ed6` has no corresponding trigger result
+module.
+
 ## In-Session MCP tool discovery (unreleased 0.3)
 
 When a client selects MCP `2026-07-28`, the daemon's MCP bridge includes

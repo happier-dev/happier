@@ -1,4 +1,5 @@
 import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES } from '../../crypto/accountMlDsa65.js';
+import { RpcError } from '../../rpc/errors.js';
 import { admitAccountWritePolicy } from '../../crypto/accountScopedCipher.js';
 import { bundledUsageModelPriceCatalog } from '../../usage/usageModelPriceCatalog.js';
 import { describe, expect, it, vi } from 'vitest';
@@ -4294,6 +4295,39 @@ describe('workflow trigger Automation composition', () => {
     const reader = createWorkflowTriggerActions({ ...deps, resolveWorkflow: async () => { throw failure; } });
     await expect(reader.list({ workflow })).rejects.toBe(failure);
     await expect(reader.list(WorkflowTriggerListRequestV1Schema.parse({ scope: 'account_source_unavailable' }))).rejects.toBe(failure);
+  });
+  it('keeps other Automations readable when the assigned plugin Workflow Machine is offline', async () => {
+    const { deps } = fixture();
+    const pluginRef = 'plugin:external.workflow/weekly-review';
+    let reachable = true;
+    const readPluginWorkflows = vi.fn(async () => {
+      if (!reachable) throw new RpcError('Machine offline', 'machine_offline');
+      return [{ workflow: pluginRef, pluginId: 'external.workflow', version: '1', title: 'Weekly review', definition }];
+    });
+    const actions = createWorkflowTriggerActions({ ...deps, resolveWorkflow: async (ref, selection) => {
+      if (ref !== pluginRef) return deps.resolveWorkflow(ref);
+      expect(selection?.project?.machineId).toBe(project.machineId);
+      const source = await resolveWorkflowDefinitionRefV1(ref, { readPluginWorkflows });
+      if (!source) throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' });
+      return source;
+    } });
+    const saved = await actions.add({ workflow: pluginRef, project, trigger });
+    const independent = await actions.add({ target: { kind: 'inline', definition }, project, trigger });
+    reachable = false;
+    readPluginWorkflows.mockClear();
+
+    const list = WorkflowTriggerListResultV1Schema.parse(await actions.list({ scope: 'account_all' }));
+    expect(list.sets).toEqual(expect.arrayContaining([
+      expect.objectContaining({ automationId: saved.set.automationId, sourceUnavailableCode: 'machine_offline' }),
+      expect.objectContaining({ automationId: independent.set.automationId, health: 'available' }),
+    ]));
+    expect(readPluginWorkflows).toHaveBeenCalledOnce();
+    expect(await actions.list({ scope: 'account_source_unavailable' })).toEqual({ sets: [] });
+
+    reachable = true;
+    const reopened = await actions.list({ automationId: saved.set.automationId });
+    expect(reopened.sets).toMatchObject([{ automationId: saved.set.automationId, health: 'available' }]);
+    expect(reopened.sets[0]).not.toHaveProperty('sourceUnavailableCode');
   });
   it('uses the Automation owner filters for workflow, inline and scoped reads and deletion', async () => {
     const { deps } = fixture();

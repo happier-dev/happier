@@ -1556,6 +1556,7 @@ export type WorkflowsActionResultById = {
             sourceSavedBy?: ActionDtoShape_21583f7362cf6a1f;
             sourceSavedAt?: number | undefined;
             scopeSessionId?: null | string | undefined;
+            sourceUnavailableCode?: 'machine_offline' | 'machine_unavailable' | 'target_unavailable' | undefined;
             observationOnly?: ActionDtoShape_5c42a882e6e6cf0b;
             hostedDataViewArtifactId?: string | undefined;
             hostedDataViewDeliveryReview?: ActionDtoShape_354f05bd2f75cdfb;
@@ -1719,6 +1720,7 @@ export type WorkflowsActionResultById = {
             sourceSavedBy?: ActionDtoShape_21583f7362cf6a1f;
             sourceSavedAt?: number | undefined;
             scopeSessionId?: null | string | undefined;
+            sourceUnavailableCode?: 'machine_offline' | 'machine_unavailable' | 'target_unavailable' | undefined;
             observationOnly?: ActionDtoShape_5c42a882e6e6cf0b;
             hostedDataViewArtifactId?: string | undefined;
             hostedDataViewDeliveryReview?: ActionDtoShape_354f05bd2f75cdfb;
@@ -1822,6 +1824,7 @@ export type WorkflowsActionResultById = {
             sourceSavedBy?: ActionDtoShape_21583f7362cf6a1f;
             sourceSavedAt?: number | undefined;
             scopeSessionId?: null | string | undefined;
+            sourceUnavailableCode?: 'machine_offline' | 'machine_unavailable' | 'target_unavailable' | undefined;
             observationOnly?: ActionDtoShape_5c42a882e6e6cf0b;
             hostedDataViewArtifactId?: string | undefined;
             hostedDataViewDeliveryReview?: ActionDtoShape_354f05bd2f75cdfb;
@@ -1930,6 +1933,7 @@ export type WorkflowsActionResultById = {
             sourceSavedBy?: ActionDtoShape_21583f7362cf6a1f;
             sourceSavedAt?: number | undefined;
             scopeSessionId?: null | string | undefined;
+            sourceUnavailableCode?: 'machine_offline' | 'machine_unavailable' | 'target_unavailable' | undefined;
             observationOnly?: ActionDtoShape_5c42a882e6e6cf0b;
             hostedDataViewArtifactId?: string | undefined;
             hostedDataViewDeliveryReview?: ActionDtoShape_354f05bd2f75cdfb;

@@ -1,3 +1,4 @@
+import { MACHINE_REQUEST_REACHABILITY_FAILURE_CODES_V1 } from '../../machines/machineReachabilityV1.js';
 import * as zMini from '../../zodRuntimePolicy.js';
 import { ManagedGithubRepositoryIdV1Schema, ManagedGithubRepositoryHookSaveResultV1Schema, ManagedSep3415WebhookSaveResultV1Schema } from '../../automations/automationEventSetupResultV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
@@ -489,6 +490,8 @@ const OpenedActionTriggerDetailSchema = lazyZodSchema(() => z.extend(AutomationA
   z.pick(AutomationActionTriggerProjectionSchema, {
     id: true, revision: true, enabled: true, createdAt: true, updatedAt: true, reachesOthers: true,
   }).shape));
+const sourceUnavailableCodeSchema = () => zMini.enum(MACHINE_REQUEST_REACHABILITY_FAILURE_CODES_V1);
+
 export const WorkflowTriggerSetV1Schema: z.ZodMiniObject<{
   name: z.ZodMiniOptional<z.ZodMiniString<string>>;
   updatedAt: z.ZodMiniOptional<z.ZodMiniNumber<number>>;
@@ -505,6 +508,7 @@ export const WorkflowTriggerSetV1Schema: z.ZodMiniObject<{
   enabled: z.ZodMiniBoolean<boolean>;
   scopeSessionId: zMini.ZodMiniOptional<zMini.ZodMiniNullable<ProtocolZodSchema<string, string>>>;
   health: z.ZodMiniEnum<{ available: 'available'; source_unavailable: 'source_unavailable' }>;
+  sourceUnavailableCode: z.ZodMiniOptional<ReturnType<typeof sourceUnavailableCodeSchema>>;
   observationOnly: z.ZodMiniOptional<typeof AutomationObservationOnlyDefinitionV1Schema>;
   hostedDataViewArtifactId: typeof AutomationDefinitionDetailSchema.shape.hostedDataViewArtifactId;
   hostedDataViewDeliveryReview: typeof AutomationDefinitionDetailSchema.shape.hostedDataViewDeliveryReview;
@@ -554,6 +558,7 @@ export const WorkflowTriggerSetV1Schema: z.ZodMiniObject<{
   automationId: asProtocolZod(AutomationIdV1Schema), revision: Revision, enabled: z.boolean(),
   scopeSessionId: zMini.optional(zMini.nullable(asProtocolZod(SessionIdSchema))),
   health: z.enum(['available', 'source_unavailable']),
+  sourceUnavailableCode: z.optional(sourceUnavailableCodeSchema()),
   observationOnly: z.optional(AutomationObservationOnlyDefinitionV1Schema),
   hostedDataViewArtifactId: AutomationDefinitionDetailSchema.shape.hostedDataViewArtifactId,
   hostedDataViewDeliveryReview: AutomationDefinitionDetailSchema.shape.hostedDataViewDeliveryReview,
@@ -694,8 +699,8 @@ export type WorkflowTriggerRunNowRequestV1 = z.infer<typeof WorkflowTriggerRunNo
 export type WorkflowTriggerSetV1 = z.infer<typeof WorkflowTriggerSetV1Schema>;
 
 /** Unavailable saved sources retain their Account cleanup path; legacy copies keep their own review flow. */
-export function isWorkflowTriggerSourceGoneV1(set: Pick<WorkflowTriggerSetV1, 'health' | 'legacy'>): boolean {
-  return set.health === 'source_unavailable' && set.legacy === undefined;
+export function isWorkflowTriggerSourceGoneV1(set: Pick<WorkflowTriggerSetV1, 'health' | 'legacy' | 'sourceUnavailableCode'>): boolean {
+  return set.health === 'source_unavailable' && set.legacy === undefined && set.sourceUnavailableCode === undefined;
 }
 
 const SessionId = asProtocolZod(SessionIdSchema);

@@ -1,5 +1,6 @@
 import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
@@ -1862,6 +1863,94 @@ describe('createCliActionDeps workflow boundary', () => {
       await expect(actions.execute('workflow.run.get', { runId }, context))
         .resolves.toMatchObject({ ok: false, errorCode: 'storage_unavailable' });
     }
+  });
+
+  it('schedules a bundled Workflow using the selected Project Machine source from a cold terminal', async () => {
+    const credentials = { token: workflowAccountPersonToken, encryption: null };
+    const project = { machineId: 'machine-1', directory: '/machine/repo' };
+    const identity = { pluginId: 'happier.fixture', localId: 'weekly-review' };
+    const workflow = 'plugin:happier.fixture/weekly-review';
+    const definition = { id: identity.localId, title: 'Weekly review', definition: { version: 1,
+      blocks: [{ kind: 'action', id: 'check', actionId: 'notifications.notify_me',
+        input: { message: { kind: 'literal', value: 'Review complete' } } }],
+    } };
+    let saved: ReturnType<typeof AutomationDefinitionDetailSchema.parse> | undefined;
+    const baseGet = http.get.getMockImplementation()!;
+    http.get.mockImplementation(async (url: string) => {
+      if (url.includes('/v3/automations?')) {
+        const automations = saved ? [{ ...saved, triggers: saved.triggers.map(({ triggerDefinitionEnvelope, ...trigger }) => trigger) }] : [];
+        return { status: 200, data: { automations, nextCursor: null } };
+      }
+      if (url.endsWith('/v1/machines/machine-1')) return { status: 200, data: { machine: {
+        id: project.machineId, kind: 'persistent', accessClass: 'full', active: true, revokedAt: null, replacedByMachineId: null,
+        metadata: JSON.stringify({ machineId: project.machineId }), metadataVersion: 1,
+        daemonState: '{}', daemonStateVersion: 1,
+        access: { custodian: { accountId: 'account-1', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
+      } } };
+      return baseGet(url);
+    });
+    let visibleOnMachine = true;
+    machineRpc.mockImplementation(async ({ method, machineId, request }) => {
+      expect(method).toBe(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE);
+      expect(machineId).toBe(project.machineId);
+      expect(request).toEqual({ machineId, selection: 'workflowSource', workflowSource: identity });
+      const id = buildQualifiedPluginContributionKey(identity);
+      return { protocolVersion: 1, projection: { v: 2, generation: 1, familiesById: {
+        workflows: { family: 'workflows', entriesById: visibleOnMachine ? { [id]: {
+          id, pluginId: identity.pluginId, pluginVersion: '1.0.0', definition,
+        } } : {} },
+      }, installedPackagesById: {}, agentsById: {}, actionsById: {}, resourcesById: {}, settingsById: {}, diagnostics: [] } };
+    });
+    http.post.mockImplementation(async (url: string) => {
+      expect(url).toMatch(/\/v3\/automations\/query$/);
+      return { status: 200, data: { automations: saved ? [saved] : [], nextCursor: null } };
+    });
+    let submitted = 0;
+    http.request.mockImplementation(async ({ data, method, url }: { data: unknown; method: string; url: string }) => {
+      if (method === 'GET' && url.endsWith(AUTOMATION_ACTION_INDEX_HTTP_PATH_V1)) return { status: 200, data: { v: 1, rows: [] } };
+      if (method === 'GET' && saved && url.endsWith(`/v3/automations/${saved.id}`)) return { status: 200, data: saved };
+      expect(method).toBe('POST');
+      submitted++;
+      const input = AutomationDefinitionCreateRequestSchema.parse(data);
+      saved = AutomationDefinitionDetailSchema.parse({
+        id: input.automationId, name: input.name, description: input.description ?? null, enabled: input.enabled,
+        targetType: null, existingSessionId: null, templateVersion: 1, lastRunAt: null, createdAt: 1, updatedAt: 1,
+        workflowDefinitionId: input.workflowDefinitionId, scopeSessionId: null, executionRecipe: input.executionRecipe,
+        assignments: input.assignments?.map(assignment => ({ ...assignment, enabled: assignment.enabled ?? true,
+          priority: assignment.priority ?? 0, updatedAt: 1 })) ?? [],
+        triggers: input.triggers.map(item => ({ ...item.trigger, id: item.triggerId, revision: 0,
+          createdAt: 1, updatedAt: 1, remainingOccurrences: 1, nextRunAt: null, triggerDefinitionEnvelope: null })),
+      });
+      return { status: 200, data: saved };
+    });
+    const deps = createCliActionDeps({ token: credentials.token, credentials,
+      resolveServerFeaturesSnapshot: () => enabledFeatures, sessionId: 'cli-global', mode: 'plain', ctx: null });
+    const executor = createActionExecutor({
+      ...deps,
+      readActionsSettings: context => ActionsSettingsV1Schema.parse({ v: 1, ...context.actionsSettings,
+        approvalWaivedSurfaces: { ...context.actionsSettings?.approvalWaivedSurfaces, 'workflow.trigger.add': ['cli'] },
+      }),
+    });
+    const request = {
+      project, workflow, trigger: { kind: 'schedule', enabled: true,
+        schedule: { kind: 'cron', scheduleExpr: '0 9 * * *', everyMs: null, timezone: 'UTC' } },
+    };
+    const response = await executor.execute('workflow.trigger.add', request, { surface: 'cli', authority: 'present_user' });
+    expect(response, JSON.stringify(response)).toMatchObject({
+      ok: true, result: { set: { target: { kind: 'workflow', ref: workflow }, project, health: 'available' } },
+    });
+    expect(machineRpc).toHaveBeenCalledTimes(1);
+    const sourceGone = () => executor.execute('workflow.trigger.list', { scope: 'account_source_unavailable' },
+      { surface: 'cli', authority: 'present_user' });
+    const available = await sourceGone();
+    expect(available, JSON.stringify(available)).toMatchObject({ ok: true, result: { sets: [] } });
+    visibleOnMachine = false;
+    await expect(sourceGone()).resolves.toMatchObject({ ok: true, result: { sets: [
+      { automationId: saved?.id, health: 'source_unavailable' },
+    ] } });
+    const refused = await executor.execute('workflow.trigger.add', request, { surface: 'cli', authority: 'present_user' });
+    expect(refused, JSON.stringify(refused)).toMatchObject({ ok: false, errorCode: 'source_unavailable' });
+    expect(submitted).toBe(1);
   });
 
   it('saves a paused Session Automation in the mapped Machine workspace', async () => {

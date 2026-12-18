@@ -32,9 +32,17 @@ Cut stock greetings and promotional filler such as “excited to announce,” �
 
 ## Campaign context and weekly learning
 
-Read the latest editable takeaways Artifact from the opt-in `social-weekly-learning`
-Workflow when the request includes one. Use the Artifact's coverage and feedback
-window when interpreting results. Leave unsupported counts unknown.
+When drafting for a campaign that uses weekly learning, use `workflow.trigger.list`
+with `workflow: plugin:happier.social/social-weekly-learning`. If several schedules
+match, ask which one belongs to this draft. Use `workflow.run.list` for that
+`automationId` with `origin: automation`, `states: [succeeded]`, and `limit: 1`.
+Open the selected Run with `workflow.run.get`. If an older Run has no final
+result, read the learning step with `workflow.run.invocations.list` and
+`includeContent: true`. Use the reported `artifactId` with `artifact.get` to open
+the current takeaways, including edits. Use the Artifact's coverage and feedback
+window when drafting, and leave unsupported counts unknown. If there is no
+completed Run or readable Artifact, draft from verified campaign context. Use the
+ordinary publication approval for the new copy.
 
 Read the saved campaign's `keywordListIds` through the Social queue. Use
 `seo/keywords/list` under the current requester to resolve those IDs against the

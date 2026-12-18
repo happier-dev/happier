@@ -194,7 +194,7 @@ export function createCliWorkflowTriggerActions(params: Readonly<{
     ...(params.pullRequests ? { pullRequests: params.pullRequests } : {}),
     ...(params.nativeAccount ? { nativeAccount: params.nativeAccount } : {}),
     ...(params.deploymentAction ? { deploymentAction: params.deploymentAction } : {}),
-    resolveWorkflow: (ref) => onServer(() => params.resolveWorkflow(ref)),
+    resolveWorkflow: (ref, selection) => onServer(() => params.resolveWorkflow(ref, selection)),
     readWorkflowChildBodyVersions: (artifactIds, signal) => onServer(async () => {
       const headers = await createCredentialedAccountArtifactStore(params.credentials).readHeaders(artifactIds, { signal, prepareRecipients: false });
       return headers.map(header => header.status === 'fulfilled' ? header.value?.bodyVersion : undefined);

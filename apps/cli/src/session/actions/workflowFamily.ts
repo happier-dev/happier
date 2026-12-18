@@ -20,7 +20,10 @@ import { isExecutionRunTerminalStatus } from '@happier-dev/protocol/execution/ru
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import { resolveWorkflowRunDataKeyV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
 import { resolveWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionResolverV1';
-import { formatWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
+import { formatWorkflowDefinitionRefV1, parseWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
+import { projectWorkflowPluginSourceV1 } from '@happier-dev/protocol/workflows/workflowPluginSourceContractV1';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { ActionExecutorDeps, ActionExecutorContext, WorkflowActionExecuteArgs, PersistedBackendTargetRefV2 } from '@happier-dev/protocol';
 import { writePersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { WorkflowStepExecutionSelectionSchema, WorkflowIngressContextV1Schema } from '@happier-dev/protocol/workflows/workflowV1';
@@ -70,7 +73,7 @@ import { type createCliBoundSessionMetadataReader, type resolveCliActionCallerSe
 import type { getExecutionRun } from '@/session/services/executionRuns';
 import type { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { resolveBackendTargetFromSessionMetadata } from '@/session/backendTargets/resolveBackendTargetFromSessionMetadata';
 import type { resolveWorkspaceRefById } from '@/workspaces/workspaceRefsV1';
 import type { isServerFeaturesProbeRetryable, CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
@@ -271,9 +274,29 @@ export function createCliWorkflowFamily(
         },
       },
       ...(params.serverHttpBaseUrl ? { serverHttpBaseUrl: params.serverHttpBaseUrl } : {}),
-      resolveWorkflow: async (ref) => {
+      resolveWorkflow: async (ref, selection) => {
+        const machineId = selection?.project?.machineId;
+        const caller = selection?.caller;
         const resolved = await resolveWorkflowDefinitionRefV1(ref, {
-          readPluginWorkflows: workflowDefinitions.readPluginWorkflows,
+          signal: caller?.signal,
+          readPluginWorkflows: machineId && params.machineActionDirectTargetTransport?.machineId !== machineId
+            ? async (workflow, signal) => {
+              const source = workflow ? parseWorkflowDefinitionRefV1(workflow) : null;
+              if (source?.kind !== 'plugin') return [];
+              const raw = await callMachineAction({
+                machineId, serverId: params.serverId ?? configuration.activeServerId,
+                method: RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE,
+                request: { machineId, selection: 'workflowSource', workflowSource: source.contribution },
+                exactMachine: true, requireCurrentMachine: true, context: caller, authority: caller?.authority, signal,
+              });
+              const result = DaemonContributionRegistryProjectionDescribeResponseSchema.safeParse(raw);
+              if (!result.success) return [];
+              const entry = result.data.projection.familiesById.workflows?.entriesById[buildQualifiedPluginContributionKey(source.contribution)];
+              return entry?.pluginId ? [projectWorkflowPluginSourceV1({
+                pluginId: entry.pluginId, pluginVersion: entry.pluginVersion, definition: entry.definition,
+              })] : [];
+            }
+            : workflowDefinitions.readPluginWorkflows,
           readArtifact: (definitionId, signal) => workflowDefinitions.read({ definitionId, ...(signal ? { signal } : {}) }),
         });
         if (!resolved) throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' });

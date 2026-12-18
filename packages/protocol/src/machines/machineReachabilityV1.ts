@@ -73,17 +73,21 @@ export function isMachineReachableV1(input: Readonly<{
  * UI and CLI readers feed this verdict to `isMachineReachableV1`.
  */
 export function isMachineRequestReachabilityFailureV1(error: unknown): boolean {
+    return readMachineRequestReachabilityFailureCodeV1(error) !== undefined;
+}
+
+export const MACHINE_REQUEST_REACHABILITY_FAILURE_CODES_V1 = ['target_unavailable', 'machine_unavailable', 'machine_offline'] as const;
+export type MachineRequestReachabilityFailureCodeV1 = typeof MACHINE_REQUEST_REACHABILITY_FAILURE_CODES_V1[number];
+
+function isReachabilityCode(value: string | undefined): value is MachineRequestReachabilityFailureCodeV1 {
+    return MACHINE_REQUEST_REACHABILITY_FAILURE_CODES_V1.some(code => code === value);
+}
+
+export function readMachineRequestReachabilityFailureCodeV1(error: unknown): MachineRequestReachabilityFailureCodeV1 | undefined {
     const rpcErrorCode = readRpcErrorCode(error);
-    if (rpcErrorCode === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE) return false;
-    if (rpcErrorCode === 'target_unavailable' || rpcErrorCode === 'machine_unavailable' || rpcErrorCode === 'machine_offline'
-        || isRpcMachineAdmissionUnavailableError(error)) {
-        return true;
-    }
-    if (!error || typeof error !== 'object') return false;
-    const code = 'code' in error ? String(error.code ?? '') : '';
-    // A caller deadline measures waiting, not target availability. Slow domain
-    // work can exhaust it while presence and unrelated operations stay healthy.
-    return code === 'target_unavailable'
-        || code === 'machine_unavailable'
-        || code === 'machine_offline';
+    if (rpcErrorCode === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE) return undefined;
+    if (isReachabilityCode(rpcErrorCode)) return rpcErrorCode;
+    if (isRpcMachineAdmissionUnavailableError(error)) return 'machine_unavailable';
+    const code = error && typeof error === 'object' && 'code' in error ? String(error.code ?? '') : undefined;
+    return isReachabilityCode(code) ? code : undefined;
 }
