@@ -21,7 +21,7 @@ import {
     captureActiveServerAccountScopeLifetime,
     type ActiveServerAccountScopeLifetime,
 } from '@/sync/domains/scope/activeServerAccountScope';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { captureServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import type { ExactPluginMaterializations, PluginAccountAvailabilitySnapshot } from '@/sync/domains/plugins/availability/reader';
@@ -129,14 +129,14 @@ function assertIntentResponseIdentity(input: Readonly<{
     }
 }
 
-function defaultDependencies(): ActivePluginAccountAvailabilityProjectionHydratorDependencies {
+function defaultDependencies(addressedLifetime?: ServerAccountScopeLifetime): ActivePluginAccountAvailabilityProjectionHydratorDependencies {
     return {
         // Keep the active-scope import behind the invocation boundary. Sync
         // constructs this hydrator while the sync/store module graph is still
         // initializing, so eagerly reading the imported binding creates a TDZ
         // cycle even though no Availability read has started yet.
-        captureLifetime: () => captureActiveServerAccountScopeLifetime(),
-        getServerSnapshot: () => {
+        captureLifetime: addressedLifetime ? () => addressedLifetime : () => captureActiveServerAccountScopeLifetime(),
+        getServerSnapshot: addressedLifetime ? () => ({ serverId: addressedLifetime.scope.serverId, generation: 0 }) : () => {
             const snapshot = getActiveServerSnapshot();
             return { serverId: snapshot.serverId, generation: snapshot.generation };
         },
@@ -180,8 +180,9 @@ async function postIntentList(
  */
 export function createActivePluginAccountAvailabilityProjectionHydrator(
     overrides: Partial<ActivePluginAccountAvailabilityProjectionHydratorDependencies> = {},
+    addressedLifetime?: ServerAccountScopeLifetime,
 ): ActivePluginAccountAvailabilityProjectionHydrator {
-    const defaults = defaultDependencies();
+    const defaults = defaultDependencies(addressedLifetime);
     const dependencies: ActivePluginAccountAvailabilityProjectionHydratorDependencies = {
         ...defaults,
         ...overrides,

@@ -7,7 +7,8 @@ import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugin
 import { EMPTY_PLUGIN_UI_EXECUTION_ORIGIN_CANDIDATES, readCurrentAppShellPluginUiProjection, readCurrentAppShellPluginUiExecutionOriginCandidates,
     subscribeCommittedAppShellPluginUiExecutionOriginCandidates } from '@/components/appShell/plugins/committedPluginUiProjection';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
-import { useActivePluginAccountAvailabilityReleaseClassifier } from '@/sync/domains/plugins/availability/projection';
+import { ensureAddressedPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
+import { ScopedPluginUiOriginPublicationContext } from '@/components/plugins/projection/useScopedPluginUiProjection';
 import { usePluginMachineExecutionOriginSelection } from '@/sync/domains/machines/administration/usePluginExecutionOriginSelection';
 import { createPluginUiProjectedActionResolver, type PluginUiPhysicalSurfacePlacementProjection, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 import { readPluginUiContributionSupplies } from '@/sync/domains/plugins/ui/projectionUnion';
@@ -141,7 +142,8 @@ export function usePluginSurfaceExecutionOrigin(params: Readonly<{
 }>) {
     const presented = useLayoutPresentationActive();
     const active = params.enabled && presented;
-    const classifyRelease = useActivePluginAccountAvailabilityReleaseClassifier(params.pluginId, active);
+    const addressed = React.useContext(ScopedPluginUiOriginPublicationContext);
+    const accountLifetime = addressed?.accountLifetime ?? captureActiveServerAccountScopeLifetime();
     const checkout = params.surfaceTarget?.kind === 'project' ? params.surfaceTarget.checkout : undefined;
     const projectMachineId = checkout?.machineId;
     const projectServerIdentityId = checkout ? resolvePortableServerIdentityForRoutingId(checkout.serverId) : null;
@@ -154,17 +156,24 @@ export function usePluginSurfaceExecutionOrigin(params: Readonly<{
     const contextualTarget = params.contextualTarget !== undefined ? params.contextualTarget : projectTarget;
     // Uncontextual selection is plugin-scoped, like the shell's Administration
     // reporter. An accepted contextual target uses that same selection owner.
-    const readCurrentCandidates = React.useCallback(() => readCurrentAppShellPluginUiExecutionOriginCandidates(params.pluginId), [params.pluginId]);
+    const readCurrentCandidates = React.useCallback(() => addressed
+        ? addressed.publication.readExecutionOriginCandidates(params.pluginId) ?? EMPTY_PLUGIN_UI_EXECUTION_ORIGIN_CANDIDATES
+        : readCurrentAppShellPluginUiExecutionOriginCandidates(params.pluginId), [addressed, params.pluginId]);
     const readPresentedCandidates = React.useCallback(() => active ? readCurrentCandidates()
         : EMPTY_PLUGIN_UI_EXECUTION_ORIGIN_CANDIDATES, [active, readCurrentCandidates]);
-    const subscribeCandidates = React.useCallback((listener: () => void) => active
-        ? subscribeCommittedAppShellPluginUiExecutionOriginCandidates(params.pluginId, listener) : () => {}, [active, params.pluginId]);
+    const subscribeCandidates = React.useCallback((listener: () => void) => {
+        if (!active) return () => {};
+        if (!addressed) return subscribeCommittedAppShellPluginUiExecutionOriginCandidates(params.pluginId, listener);
+        const release = addressed.publication.acquireExecutionOriginDemand(params.pluginId);
+        const unsubscribe = addressed.publication.subscribe(listener);
+        return () => { unsubscribe(); release(); };
+    }, [active, addressed, params.pluginId]);
     const supplied = React.useSyncExternalStore(subscribeCandidates, readPresentedCandidates, readPresentedCandidates);
     const readSourceCandidates = React.useCallback(() => readCurrentCandidates().sourceCandidates, [readCurrentCandidates]);
     const readMachineRejections = React.useCallback(() => readCurrentCandidates().machineRejections, [readCurrentCandidates]);
     const readDeclaredDefaultOrigins = React.useCallback(() => readCurrentCandidates().declaredDefaultOrigins, [readCurrentCandidates]);
     const selection = usePluginMachineExecutionOriginSelection({
-        pluginId: params.pluginId, enabled: active, classifyRelease,
+        pluginId: params.pluginId, enabled: active, accountLifetime: addressed?.accountLifetime,
         includeMachineCandidates: params.includeMachineCandidates,
         ...supplied, readSourceCandidates, readMachineRejections, readDeclaredDefaultOrigins,
         contextualTarget,
@@ -174,7 +183,6 @@ export function usePluginSurfaceExecutionOrigin(params: Readonly<{
         ? readPluginUiContributionSupplies(params.entry).find(supply => supply.executionOrigin
             && arePluginMachineExecutionOriginsEqual(supply.executionOrigin, selection.selectedOrigin!)) ?? null
         : null, [params.entry, selection.selectedOrigin]);
-    const accountLifetime = captureActiveServerAccountScopeLifetime();
     const choiceKey = JSON.stringify([params.pluginId, selection.storedTarget ?? null,
         contextualTarget === undefined ? 'automatic' : contextualTarget]);
     const lastSelectedSupply = React.useRef<Readonly<{
@@ -263,7 +271,7 @@ export function usePluginSurfaceExecutionOrigin(params: Readonly<{
     // Only this plugin's slices: a mounted surface never loads the Machine's whole catalogue.
     const binding = params.entry?.binding;
     const projectionDemand = usePluginExecutionOriginProjectionDemand(!presented && exactInstallation !== undefined ? null : demandTarget,
-        { sections: params.sections ?? (binding?.kind === 'destination' && binding.container === 'appPage'
+        { accountLifetime: addressed?.accountLifetime, sections: params.sections ?? (binding?.kind === 'destination' && binding.container === 'appPage'
             ? mountedPluginUiSections(params.pluginId) : pluginUiSections(params.pluginId)) });
     // Showing the same page again acquires its projection. Keep its artifact
     // during that read only for the same positively selected supplier.
@@ -294,9 +302,8 @@ export function usePluginSurfaceExecutionOrigin(params: Readonly<{
             || !arePluginMachineExecutionOriginsEqual(fresh.origin, selectedSupply.executionOrigin)) return false;
         // Other suppliers may still be establishing. Read the Account's
         // declaration, then require this exact supplier's current authority.
-        const projection = accountLifetime ? readCurrentAppShellPluginUiProjection({
-            scope: accountLifetime.scope, declarationsOnly: true,
-        }) : null;
+        const projection = addressed ? addressed.publication.getSnapshot().pluginUiProjection
+            : accountLifetime ? readCurrentAppShellPluginUiProjection({ scope: accountLifetime.scope, declarationsOnly: true }) : null;
         const entry = params.entry && projection
             ? projection.surfacePlacementsById[params.entry.id] ?? projection.settingsPagesById[params.entry.id]
                 ?? projection.composerControlsById[params.entry.id] ?? projection.composerRegionsById[params.entry.id]
@@ -308,7 +315,7 @@ export function usePluginSurfaceExecutionOrigin(params: Readonly<{
                 && supply.serverId === selectedSupply.serverId
                 && supply.phase === 'current' && supply.interactionEnabled
             ));
-    }, [accountLifetime, params.entry, selectedSupply, selection.resolveExecutionOrigin]);
+    }, [accountLifetime, addressed, params.entry, selectedSupply, selection.resolveExecutionOrigin]);
     // Administration owns whether this candidate list is still loading.
     // Its pending election can report unknown before the census settles.
     const unverified = selection.state.kind === 'unavailable'
@@ -337,7 +344,9 @@ export function usePluginSurfaceExecutionOrigin(params: Readonly<{
             machineIdsByHome.set(origin.serverIdentityId, machineIds);
         }
         const sync = getSyncSingleton();
-        const refreshes = [sync.refreshPluginAccountAvailability([params.pluginId])];
+        const refreshes: Promise<unknown>[] = [addressed
+            ? ensureAddressedPluginAccountAvailability(addressed.accountLifetime, params.pluginId)
+            : sync.refreshPluginAccountAvailability([params.pluginId])];
         for (const [serverId, machineIds] of machineIdsByHome) {
             refreshes.push(sync.refreshMachines({ serverId, machineIds: [...machineIds], reconcileMissing: true }));
         }
@@ -350,8 +359,9 @@ export function usePluginSurfaceExecutionOrigin(params: Readonly<{
         for (const [serverId, machineIds] of machineIdsByHome) {
             for (const machineId of machineIds) publishMachineContributionRegistryProjectionInvalidation({ serverId, machineId }, 'refresh');
         }
-    }, [accountLifetime, contextualTarget, params.pluginId, selection.candidates, selection.storedTarget]);
+    }, [accountLifetime, addressed, contextualTarget, params.pluginId, selection.candidates, selection.storedTarget]);
     return { selection, selectedSupply, machinePresentationOrigin, loading, unverified, retry, isExecutionOriginCurrent,
         machineProjection,
+        canChooseMachine: addressed === null,
         machineActionsById: projectionDemand.phase === 'ready' ? projectionDemand.inputs?.pluginUiProjection?.actionsById ?? null : null };
 }

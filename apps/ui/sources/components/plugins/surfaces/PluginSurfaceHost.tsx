@@ -165,6 +165,7 @@ import type { LocalServicePreviewPlatform } from '@/sync/domains/local/services/
 import {
     EMPTY_PLUGIN_UI_PROJECTION,
     createPluginUiProjectedActionResolver,
+    readCompletePluginUiResourceDeclarations,
 } from '@/sync/domains/plugins/ui/projection';
 import type {
     PluginUiHostedWebProjection,
@@ -196,7 +197,8 @@ import {
 } from '@/sync/domains/plugins/ui/artifactAdoption';
 import type { PluginAccountHostedArtifactPublicationResult } from '@/sync/domains/plugins/availability/accountHostedArtifactPublication';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
-import { readPluginAccountAvailability, useActivePluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/projection';
+import { ScopedPluginUiOriginPublicationContext } from '@/components/plugins/projection/useScopedPluginUiProjection';
+import { readPluginAccountAvailability, usePluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/projection';
 import type { PluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/reader';
 import { readPluginActionInputSelectionPresenceSnapshot, type PluginActionInputSelectionSnapshot } from './pluginActionInputSelectionFacts';
 import {
@@ -377,6 +379,7 @@ function TargetedPluginSurfaceReadyDiagnostic(props: Readonly<{
 type PluginHostApiProviderPrivateResourceProps = React.ComponentProps<typeof PluginHostApiProvider> & Readonly<{
     accountLifetime?: DeclarativeDocumentSourceMountScope['accountLifetime'];
     resourceStoreGeneration?: string;
+    resourceStore?: PluginUiResourceStore;
     mountedPluginId?: string;
     composerRef?: ComposerRefV1;
     surfaceActivity?: Readonly<{ active: boolean }>;
@@ -896,6 +899,7 @@ function DeclarativePluginSurfaceWithDocumentSource(
             hostApi={hostApiAdapter.api}
             accountLifetime={documentMountScope.accountLifetime}
             resourceStoreGeneration={documentMountScope.occurrenceId}
+            resourceStore={props.controller.resourceStore}
             mountedPluginId={documentMountScope.pluginId}
             surfaceActivity={{ active: readsActive }}
             {...(props.composerRef === undefined ? {} : { composerRef: props.composerRef })}
@@ -2022,7 +2026,8 @@ function PluginSurfaceHostMount(props: Readonly<(
     const needsAccountExecutionDeclaration = !hasEmbeddedRendererMount && accountExecutionOrigin !== null
         && (renderer.kind === 'reactNative' || renderer.kind === 'hostedWeb'
             || (renderer.kind === 'declarative' && renderer.model === undefined));
-    const availabilityReader = useActivePluginAccountAvailabilityReader(mountedPluginId, { exact: true, observeOnly: !layoutPresented });
+    const addressed = React.useContext(ScopedPluginUiOriginPublicationContext);
+    const availabilityReader = usePluginAccountAvailabilityReader(addressed?.accountLifetime.scope, mountedPluginId, { exact: true, observeOnly: !layoutPresented });
     const [declarationLoad, setDeclarationLoad] = React.useState<Readonly<{
         reader: PluginAccountAvailabilityReader;
         pluginId: string;
@@ -2163,7 +2168,8 @@ function PluginSurfaceHostMount(props: Readonly<(
         contextualTarget: props.contextualExecutionTarget,
         surfaceTarget: surfaceScope.declared && surfaceScope.targetKind === 'project' ? projectContext?.target : undefined,
     });
-    const openMachinePicker = usePluginMachineExecutionOriginPickerOpener(mountedPluginId);
+    const openFocusedMachinePicker = usePluginMachineExecutionOriginPickerOpener(mountedPluginId);
+    const openMachinePicker = pluginExecution.canChooseMachine ? openFocusedMachinePicker : null;
     const pagePicker = usePluginMachineExecutionOriginPagePicker(ephemeralMachineChoice ? mountedPluginId : undefined);
     const addMachineAction = useAddMachineAction(router);
     // Unverified or offline, the recovery is the same: retry, or choose another Machine (lab: nothing is a dead end).
@@ -2271,9 +2277,9 @@ function PluginSurfaceHostMount(props: Readonly<(
     });
     // Follow the Account owner for this mount so the next demand uses the
     // replacement lifetime, including when the same active Account returns.
-    const routedAccountBindings = useServerCredentialAccountScopeBindings(serverId ? [serverId] : []);
-    const activeAccountLifetime = useActiveServerAccountScopeLifetime(!serverId);
-    const accountLifetime: ActiveServerAccountScopeLifetime | null = serverId
+    const routedAccountBindings = useServerCredentialAccountScopeBindings(!addressed && serverId ? [serverId] : []);
+    const activeAccountLifetime = useActiveServerAccountScopeLifetime(!addressed && !serverId);
+    const accountLifetime: ActiveServerAccountScopeLifetime | null = addressed ? addressed.accountLifetime : serverId
         ? routedAccountBindings.values().next().value ?? null
         : activeAccountLifetime;
     const reactNativeFeatureEnabled = useFeatureEnabled('plugins.ui.reactNativeBundles', {
@@ -2904,6 +2910,15 @@ function PluginSurfaceHostMount(props: Readonly<(
     }, [appShellPluginUiProjection]);
     const subscribeClientExecutableAdmission = appShellPluginUiProjection.subscribe;
     const contextualTargetRefusal = needsMachineExecution ? pluginExecution.selection.contextualTargetRefusal : undefined;
+    // A points-free mount follows the selected supplier's Resource section.
+    // Its separate mounted-Action reply does not answer Resource coverage.
+    const pointsFreeResourceOccurrence = pointlessTargetedContributions
+        ? mountedMachineSupply?.occurrenceId ?? (!accountUnionMount ? mountedTarget?.occurrenceId : undefined)
+        : undefined;
+    const pointsFreeResourceProjection = accountUnionMount ? pluginExecution.machineProjection : mountedPluginUiProjection;
+    const pointsFreeResourceDeclarations = React.useMemo(() => pointsFreeResourceOccurrence
+        ? readCompletePluginUiResourceDeclarations(pointsFreeResourceProjection, baseControllerFacts.pluginId, pointsFreeResourceOccurrence)
+        : undefined, [baseControllerFacts.pluginId, pointsFreeResourceOccurrence, pointsFreeResourceProjection]);
     const controllerFacts = Object.freeze({
         ...baseControllerFacts,
         isHostCurrent: pluginRetired ? isDisabledPluginSurfaceCurrent : baseControllerFacts.isHostCurrent,
@@ -2913,7 +2928,8 @@ function PluginSurfaceHostMount(props: Readonly<(
             : baseControllerFacts.resourceContext ? { ...baseControllerFacts.resourceContext,
                 ...(resolvedSurfaceTarget.resolved ? { target: resolvedSurfaceTarget.target } : {}) } : ordinaryResourceContext,
         resourceDeclarations: targetedMount?.request.mount.mount.resourceDeclarations
-            ?? currentMountedTargetRead?.resourceDeclarationsByPluginId?.[baseControllerFacts.pluginId],
+            ?? currentMountedTargetRead?.resourceDeclarationsByPluginId?.[baseControllerFacts.pluginId]
+            ?? pointsFreeResourceDeclarations,
         actionInputSelectionFactsKey,
         // Only this mount's own target read knows which Machine answer was unreadable.
         machineDeclarationReadFailure: targetedContributions !== null && targetedContributions === mountedTargetedContributions
@@ -4571,7 +4587,7 @@ function PluginSurfaceHostMount(props: Readonly<(
             pluginUiProjection={mountedPresentationUiProjection} pluginUiMachineId={machineId ?? null}
             accountLifetime={accountLifetime ?? undefined} isCurrent={controller.isCurrent}
             contextKey={surfaceTargetAuthorityKey ?? undefined}>
-            {showsExecutionOriginSelector || (ephemeralMachineChoice && machineRecovery) ? (
+            {pluginExecution.canChooseMachine && (showsExecutionOriginSelector || (ephemeralMachineChoice && machineRecovery)) ? (
                 <WidgetFrameHeaderAction>{inHeader => {
                     const chip = <PluginMachineExecutionOriginSelectorView selection={pluginExecution.selection}
                         // A picker's chip answers its host's "Choose another Machine"; placements keep their own picker.

@@ -126,7 +126,10 @@ module.exports.activate = function(api) { api.actions.register("read", async (_i
     try { return await context.services.actions.execute({ pluginId: "happier.fixture", localId: "wait" }, {}); }
     catch (error) { return { code: error.code }; }
 }); };`),
-    machineRpc: vi.fn<(request: Readonly<{ method: string; payload: unknown }>) => unknown>(),
+    machineRpc: vi.fn<(request: Pick<
+        Parameters<typeof import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc').machineRpcWithServerScope>[0],
+        'method' | 'machineId' | 'serverId' | 'payload'
+    >) => unknown>(),
 }));
 
 // The app-package inventory and native asset IO are the physical bundle boundary.
@@ -1786,5 +1789,212 @@ it('keeps the Account page usable when its optional contribution points belong t
         expect(JSON.parse(screen.tree.root.findByProps({ testID: 'account-page-result' }).props.children))
             .toEqual({ surface: 'ui', caller: 'plugin' });
         expect(packaged.machineRpc).not.toHaveBeenCalled();
+    } finally { await screen.unmount(); }
+});
+
+it('opens an installed Review page and its daemon document on the addressed Home with another Account focused', async () => {
+    const { ArtifactDetailScreen } = await import('@/app/(app)/artifacts/[id]');
+    const { DestinationInstanceContext } = await import('@/components/appShell/workspace/destinationInstanceContext');
+    const { artifactViewRoute } = await import('@/components/artifacts/artifactBrowserModel');
+    const { areServerProfileIdentifiersEquivalent } = await import('@/sync/domains/server/serverProfiles');
+    const { createPluginContributionIdentity } = await import('@happier-dev/protocol/plugins/contribution-identity');
+    const { createStablePluginDeclarativeModel, projectPluginUiPresentationEntriesV1 } =
+        await import('@happier-dev/protocol/plugins/contributions/ui');
+    const { RPC_METHODS } = await import('@happier-dev/protocol/rpc/methods');
+    const { PluginProjectionV2Schema, DaemonPluginUiDeclaredResourceReadRequestSchema, DaemonPluginUiResourceReadResponseSchema } =
+        await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
+    const { PLUGIN_DECLARATIVE_DOCUMENT_CONTENT_TYPE_V1 } = await import('@happier-dev/protocol/plugins/contributions/ui/declarativeDocument');
+    const { computePluginUiArtifactSha256DigestV1 } = await import('@happier-dev/protocol/plugins/ui');
+    const { encodeBase64 } = await import('@/encryption/base64');
+    const machineId = 'review-machine';
+    const homeIdentity = 'srv_contextual_review';
+    const accountId = 'review-owner';
+    const pluginId = 'acme.review-overlay';
+    const localId = 'overview';
+    const resourceId = 'overview-document';
+    const reviewId = 'addressed-review';
+    const inaccessibleId = 'another-person-review';
+    const machine = createMachineFixture({ id: machineId, active: true, activeAt: Date.now() });
+    await account.restore({ accountId: 'focused-person', machines: [], features: enabledPluginFeatures,
+        serverIdentityId: 'srv_review_focused' });
+    const serverId = await account.addHome({ name: 'Addressed reviews', serverUrl: 'https://addressed-reviews.test',
+        accountId, serverIdentityId: homeIdentity, active: false, features: enabledPluginFeatures, machines: [machine] });
+    const custody = { kind: 'development' as const, registeredRootId: 'review-overlay-source' };
+    const origin = { serverIdentityId: homeIdentity, sourceRef: { machineId, pluginId, sourceCustody: custody } };
+    const occurrenceId = 'review-overlay-installation';
+    const manifest = PluginPortableReleaseManifestV1Schema.parse({ schemaVersion: 2, id: pluginId, version: '1.0.0',
+        displayName: 'Review overlay', runtime: { apiVersion: 1 }, contributes: {
+            resources: [{ id: resourceId, source: 'dynamic', kind: 'config', scope: 'surface',
+                contentType: PLUGIN_DECLARATIVE_DOCUMENT_CONTENT_TYPE_V1, maxBytes: 512 * 1024, execution: { target: 'daemon' } }],
+            ui: { views: [{ id: localId, title: 'Review overview', container: 'appPage',
+                target: { kind: 'app', context: 'review' }, renderer: localId }],
+            renderers: [{ id: localId, kind: 'declarative', root: { kind: 'text', text: 'Static fallback' },
+                documentSource: { kind: 'resource', resourceId } }] },
+        } });
+    const declaredUiEntries = projectPluginPortableUiDeclarationsV1(manifest, [], occurrenceId);
+    const materialization = PluginMachineMaterializationV1Schema.parse({ pluginId, version: manifest.version, machineId,
+        serverIdentityId: homeIdentity, materializationId: occurrenceId, sourceClass: 'localPath', portableRelease: false,
+        enabled: true, trustState: 'trusted', observedAt: 1, uiArtifacts: [], declaredManifest: manifest, declaredUiEntries });
+    account.home.answer(serverId, `POST ${PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list']}`, {
+        body: { availabilityCursor: 1, pluginIds: [], intentReads: [], failedPluginIds: [], nextCursor: null },
+    });
+    account.home.answer(serverId, `POST ${PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']}`, {
+        body: { availabilityCursor: 1, inventoryComplete: true, releases: [],
+            snapshots: [{ serverIdentityId: homeIdentity, machineId, materializations: [materialization] }] },
+    });
+    // The Home publishes portable declarations. The live daemon projects the
+    // selected occurrence's Resource capability after registering its handler.
+    const ui = manifest.contributes.ui;
+    const renderer = ui.renderers[0]!;
+    const toContribution = <T extends Readonly<{ id: string }>>(definition: T) => ({
+        pluginId, pluginVersion: manifest.version, definition,
+        identity: createPluginContributionIdentity({ pluginId, localId: definition.id }),
+    });
+    const views = ui.views.map(toContribution);
+    const runtimeEntries: Record<string, import('@happier-dev/protocol/plugins/contributions/ui').PluginUiProjectedEntryCandidate> = {};
+    projectPluginUiPresentationEntriesV1({
+        registry: { uiRenderersV2: ui.renderers.map(toContribution), uiViewsV2: views },
+        entriesById: runtimeEntries,
+        modelsByRendererKey: { [`${pluginId}\0${renderer.id}`]: createStablePluginDeclarativeModel({
+            pluginId, occurrenceId, renderer, settings: [], actions: [], destinations: views.map(view => view.identity),
+        }) },
+        resourceCapabilityForPlugin: id => ({ readable: id === pluginId, dynamic: id === pluginId }),
+    });
+    const wire = PluginProjectionV2Schema.parse({ v: 2, generation: 1,
+        installedPackagesById: { [pluginId]: { id: pluginId, displayName: manifest.displayName, version: manifest.version,
+            enabled: true, source: { kind: 'localPath', locator: custody.registeredRootId }, occurrenceId, executionOrigin: origin,
+            sourceCustody: custody, declaresContributionPoints: false } },
+        resourcesById: { [`${pluginId}/${resourceId}`]: {
+            id: resourceId, pluginId, occurrenceId, executionOrigin: origin, resourceKind: 'config',
+            scope: 'surface', contentType: PLUGIN_DECLARATIVE_DOCUMENT_CONTENT_TYPE_V1, execution: { target: 'daemon' },
+        } },
+        familiesById: { pluginUi: { family: 'pluginUi', entriesById: Object.fromEntries(
+            Object.entries(runtimeEntries).map(([id, entry]) => [id, { ...entry, occurrenceId, executionOrigin: origin }])) } },
+    });
+    const data = 'Daemon document from the addressed Review Home';
+    const resourceReads: Array<{ machineId: string; serverId: string | null; context: unknown }> = [];
+    packaged.machineRpc.mockImplementation(request => {
+        if (request.machineId !== machineId || !areServerProfileIdentifiersEquivalent(request.serverId, serverId)) return undefined;
+        if (request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+            return { protocolVersion: 1, projection: wire };
+        }
+        if (request.method !== RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ) return undefined;
+        const payload = DaemonPluginUiDeclaredResourceReadRequestSchema.parse(request.payload);
+        resourceReads.push({ machineId: request.machineId, serverId: request.serverId ?? null, context: payload.context });
+        const bytes = new TextEncoder().encode(JSON.stringify({ version: 1, root: { kind: 'text', text: data } }));
+        return DaemonPluginUiResourceReadResponseSchema.parse({
+            ok: true, resource: payload.resource, kind: 'config', contentType: PLUGIN_DECLARATIVE_DOCUMENT_CONTENT_TYPE_V1,
+            digest: computePluginUiArtifactSha256DigestV1(bytes), bytesBase64: encodeBase64(bytes),
+        });
+    });
+    const body = JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2, reviewerIds: [], runs: [] }] });
+    for (const [id, owner] of [[reviewId, accountId], [inaccessibleId, 'another-person']] as const) {
+        account.home.artifacts(serverId).replaceStoredRow(createPlainArtifactHttpFixture({ id, sourceServerId: serverId,
+            title: id, isDecrypted: true, header: { kind: 'review.v1', v: 1, reviewId: id, title: id }, body,
+            ownerAccountId: owner, access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 }, owner));
+    }
+    account.home.answer(serverId, '/v1/reviews/comments', { body: { items: [], cursor: null } });
+    account.home.answer(serverId, '/v1/reviews/get', { body: { review: { reviewId, projectSourceId: null, workflowId: null,
+        subjectKind: 'repository', sourceKind: 'direct', state: 'completed', currentRoundOrdinal: 1, startedAt: 1, finishedAt: 2,
+        createdAt: 1, updatedAt: 2, counts: { total: 0, needsDecision: 0 } },
+    human: { reviewId, roundOrdinal: 1, requests: [], verdicts: [], needsYou: { reviewId, roundOrdinal: 1,
+        reason: 'review_needs_you', needsYou: false, requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: false } } } });
+    const navigation = { push: vi.fn<(href: import('expo-router').Href) => void>(), replace: () => {}, back: () => {} };
+    const render = (href: string) => {
+        const url = new URL(href, 'https://app.test');
+        const id = url.pathname.split('/').at(-1)!;
+        return <AppPaneProvider><AppShellPluginUiProjectionProvider>
+            <DestinationInstanceContext.Provider value={{ tabId: 'review', pathname: '/artifacts/[id]', focused: true, visible: true,
+                isFocused: () => true, navigation, ref: { kind: 'route', params: { id, ...Object.fromEntries(url.searchParams) } } }}>
+                <ArtifactDetailScreen key={id} />
+            </DestinationInstanceContext.Provider>
+        </AppShellPluginUiProjectionProvider></AppPaneProvider>;
+    };
+    const screen = await renderScreen(render(artifactViewRoute(reviewId, { serverId })));
+    const menuAction = () => screen.findAll(node => Array.isArray(node.props.menu)).flatMap(node =>
+        node.props.menu as Array<{ id: string; disabled?: boolean; onSelect(): void }>).find(item => item.id === `plugin:${pluginId}:${localId}`);
+    try {
+        await waitForHomeGovernance(() => expect(menuAction()?.disabled).toBe(false));
+        expect(storage.getState().profileScope?.accountId).toBe('focused-person');
+        await act(async () => menuAction()?.onSelect());
+        const href = String(navigation.push.mock.lastCall?.[0]);
+        expect(areServerProfileIdentifiersEquivalent(new URL(href, 'https://app.test').searchParams.get('serverId'), serverId)).toBe(true);
+        await screen.update(render(href));
+        await waitForHomeGovernance(() => expect(screen.getTextContent(), JSON.stringify({
+            diagnostics: screen.findAll(node => typeof node.props.diagnosticCode === 'string').map(node => node.props.diagnosticCode),
+            rpcMethods: packaged.machineRpc.mock.calls.map(([request]) => request.method),
+        })).toContain(data));
+        expect(resourceReads).not.toHaveLength(0);
+        for (const read of resourceReads) {
+            expect(areServerProfileIdentifiersEquivalent(read.serverId, serverId)).toBe(true);
+            expect(read).toMatchObject({ machineId, context: { kind: 'surface', review: { kind: 'page', reviewId } } });
+        }
+        const admittedReads = resourceReads.length;
+        await screen.update(render(`${artifactViewRoute(inaccessibleId, { serverId })}&pluginId=${pluginId}&localId=${localId}`));
+        await waitForHomeGovernance(() => expect(account.home.requests.some(request => request.serverId === serverId && (request.path === `/v1/artifacts/${inaccessibleId}`
+            || (request.path === '/v1/artifacts/read' && JSON.stringify(request.input).includes(inaccessibleId))))).toBe(true));
+        await waitForHomeGovernance(() => expect(screen.findByTestId('artifact:notFound')).toBeTruthy());
+        expect(screen.getTextContent()).not.toContain(data);
+        expect(resourceReads).toHaveLength(admittedReads);
+    } finally { await screen.unmount(); }
+});
+
+it('refreshes the addressed Home census after a plugin change while its Machine inventory is incomplete', async () => {
+    const { readPluginAccountAvailability, usePluginAccountUiProjectionInputs } = await import('./projection');
+    const { readCurrentServerCredentialAccountScopeLifetime } = await import('@/sync/domains/scope/serverCredentialAccountScope');
+    const { useServerCredentialAccountScopeBinding } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
+    const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+    const { buildPluginDomainAccountChangeEntityId } = await import('@happier-dev/protocol/changes/pluginDomain');
+    const accountId = 'census-owner';
+    const serverIdentityId = 'srv_incomplete_census';
+    const machineId = 'reported-machine';
+    const pendingMachineId = 'pending-machine';
+    await account.restore({ accountId: 'other-focused-account', machines: [], features: enabledPluginFeatures });
+    const serverId = await account.addHome({ name: 'Addressed census', serverUrl: 'https://addressed-census.test',
+        accountId, serverIdentityId, features: enabledPluginFeatures,
+        machines: [createMachineFixture({ id: machineId }), createMachineFixture({ id: pendingMachineId })] });
+    const materialsPath = PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read'];
+    const intentsPath = PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list'];
+    const materialsRequests = () => account.home.requests.filter(request => request.serverId === serverId
+        && request.method === 'POST'
+        && new URL(request.path, 'https://addressed-census.test').pathname === materialsPath);
+    account.home.answer(serverId, `POST ${intentsPath}`, {
+        body: { availabilityCursor: 1, pluginIds: [], intentReads: [], failedPluginIds: [], nextCursor: null },
+    });
+    const snapshot = (id: string) => ({ serverIdentityId, machineId: id, materializations: [] });
+    account.home.answer(serverId, `POST ${materialsPath}`, { body: {
+        availabilityCursor: 1, inventoryComplete: false, releases: [], snapshots: [snapshot(machineId)],
+    } });
+    function AddressedCensus() {
+        const { binding } = useServerCredentialAccountScopeBinding(serverId);
+        usePluginAccountUiProjectionInputs(binding?.scope ?? null, { addressedCensus: true });
+        return null;
+    }
+    const screen = await renderWithAppProviders(<AddressedCensus />);
+    try {
+        let scope = readCurrentServerCredentialAccountScopeLifetime(serverId)?.scope;
+        await waitForHomeGovernance(() => {
+            scope = readCurrentServerCredentialAccountScopeLifetime(serverId)?.scope;
+            expect(scope?.accountId).toBe(accountId);
+        });
+        const reported = () => scope && readPluginAccountAvailability(scope).readUiProjectionInputs()?.reportedMachines
+            ?.map(machine => machine.machineId);
+        await waitForHomeGovernance(() => expect(reported()).toEqual([machineId]));
+        expect(storage.getState().profileScope?.accountId).toBe('other-focused-account');
+        const before = materialsRequests().length;
+        account.home.answer(serverId, `POST ${materialsPath}`, { body: {
+            availabilityCursor: 2, inventoryComplete: true, releases: [],
+            snapshots: [snapshot(machineId), snapshot(pendingMachineId)],
+        } });
+        const changedPlugin = buildPluginDomainAccountChangeEntityId({
+            pluginDomain: 'availability', pluginId: 'acme.changed-plugin',
+        });
+        await act(async () => publishHomeAccountChange(serverId, [changedPlugin], {
+            source: 'socket', changeKinds: ['pluginDomain'],
+        }));
+        await waitForHomeGovernance(() => expect(materialsRequests().length).toBeGreaterThan(before));
+        const firstRefresh = PluginAvailabilityMaterializationsReadActionInputV1Schema.parse(materialsRequests()[before]?.input);
+        expect(firstRefresh.pluginIds).toBeUndefined();
+        await waitForHomeGovernance(() => expect(reported()).toEqual(expect.arrayContaining([machineId, pendingMachineId])));
     } finally { await screen.unmount(); }
 });

@@ -108,7 +108,7 @@ function PluginPageRouteActions(props: Readonly<{
         })
         : props.headerActions?.actionAuthority;
     return <>
-        {needsMachineExecution && !fixedMachine ? <PluginMachineExecutionOriginSelectorView pluginId={props.pluginId} pagePicker={props.pagePicker} selection={execution.selection} presentation="chip" compact={props.compact}
+        {needsMachineExecution && !fixedMachine && execution.canChooseMachine ? <PluginMachineExecutionOriginSelectorView pluginId={props.pluginId} pagePicker={props.pagePicker} selection={execution.selection} presentation="chip" compact={props.compact}
             groupTitle={t('settingsPlugins.executionOriginTitle')} testIDPrefix="plugin-page-execution" /> : null}
         {props.headerActions ? <PluginPageHeaderActions {...props.headerActions}
             actionAuthority={actionAuthority}

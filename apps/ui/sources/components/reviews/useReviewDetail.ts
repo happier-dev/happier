@@ -36,5 +36,5 @@ export function useReviewDetail(reviewId: string, options?: Readonly<{ scope?: S
     const refresh = React.useCallback(async () => {
         if (enabled && lifetime?.isCurrent()) await refreshReviewDetail(lifetime.scope, reviewId);
     }, [enabled, lifetime, reviewId]);
-    return { ...snapshot, scope: lifetime?.scope ?? null, bindingState: resolvedBinding, refresh };
+    return { ...snapshot, scope: lifetime?.scope ?? null, bindingState: resolvedBinding, lifetime, refresh };
 }

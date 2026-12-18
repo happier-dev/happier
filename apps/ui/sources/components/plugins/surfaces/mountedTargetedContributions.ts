@@ -18,7 +18,7 @@ import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '@happie
 import { buildQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { DaemonMergedProjectionInputs } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
 import { loadDaemonMergedProjectionCacheEntry } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
-import { readCompletePluginUiResourceDeclarations, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
+import type { PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 import { createInstalledPluginUiProjectionPublication } from '@/sync/domains/plugins/ui/projectionUnion';
 import { createPluginActionInputSelectionFactsPublication, readPluginActionInputSelectionPresenceSnapshot, type PluginActionInputSelectionSnapshot } from './pluginActionInputSelectionFacts';
 
@@ -200,7 +200,6 @@ type SettledTargetCustody = Readonly<{
     state: MountedTargetedContributionsState;
     current: PluginUiTargetedContributionsV1 | null;
     projectionInputs: DaemonMergedProjectionInputs | null;
-    sourcePresentation: PluginUiProjectionModel | null;
     resourceDeclarationsByPluginId: DaemonPluginUiResourceDeclarationsByPluginIdV1 | null;
     childMounts: readonly PreparedDaemonPluginUiTargetedSurfaceMountV1[];
     preparedWireMounts: readonly PreparedWireMount[];
@@ -407,12 +406,10 @@ export function useMountedTargetedContributions(params: Readonly<{
     const targetPublication = React.useMemo<{
         current: PluginUiTargetedContributionsV1 | null;
         projectionInputs: DaemonMergedProjectionInputs | null;
-        sourcePresentation: PluginUiProjectionModel | null;
         resourceDeclarationsByPluginId: DaemonPluginUiResourceDeclarationsByPluginIdV1 | null;
         preparedWireMounts: readonly PreparedWireMount[];
     }>(
         () => ({ current: settled?.current ?? null, projectionInputs: settled?.projectionInputs ?? null,
-            sourcePresentation: settled?.sourcePresentation ?? null,
             resourceDeclarationsByPluginId: settled?.resourceDeclarationsByPluginId ?? null,
             preparedWireMounts: settled?.preparedWireMounts ?? [] }), [accountLifetime, targetKey],
     );
@@ -457,8 +454,6 @@ export function useMountedTargetedContributions(params: Readonly<{
 
     React.useEffect(() => {
         if (!active || !accountLifetime) return;
-        // Points-free targets may already carry a complete Resource namespace.
-        targetPublication.sourcePresentation = params.pluginUiProjection ?? null;
         // Source notifications derive first, then publish one ready pair. React
         // state updaters and render/getSnapshot only read the prepared result.
         const updateSources = () => {
@@ -477,7 +472,7 @@ export function useMountedTargetedContributions(params: Readonly<{
         const retirement = accountLifetime.onRetire(updateSources);
         updateSources();
         return () => { unsubscribeAccount?.(); retirement.dispose(); };
-    }, [accountAvailability, accountLifetime, accountOrigin, active, params.pluginUiProjection, projectionScope, readCurrentSources, targetKey, targetPublication]);
+    }, [accountAvailability, accountLifetime, accountOrigin, active, projectionScope, readCurrentSources, targetKey]);
 
     React.useEffect(() => {
         if (!active || !accountLifetime) return;
@@ -619,15 +614,7 @@ export function useMountedTargetedContributions(params: Readonly<{
                     publishMachineContributionRegistryProjectionInvalidation(projectionScope, 'authority');
                 }
             }
-            let incomingResources = result.resourceDeclarationsByPluginId ?? null;
-            const resourceOccurrenceId = accountOrigin ? machineTarget?.occurrenceId : currentOccurrenceId;
-            if (emptyTargetedContributions && resourceOccurrenceId && !Object.hasOwn(incomingResources ?? {}, pluginId)) {
-                // The points-free path already owns this supplying occurrence's
-                // full Resource declaration set. A selected Action reply is not
-                // a withdrawal of it and never invents complete-set coverage.
-                const supplied = readCompletePluginUiResourceDeclarations(targetPublication.sourcePresentation, pluginId, resourceOccurrenceId);
-                if (supplied !== undefined) incomingResources = { ...incomingResources, [pluginId]: supplied };
-            }
+            const incomingResources = result.resourceDeclarationsByPluginId ?? null;
             targetPublication.resourceDeclarationsByPluginId = sameStrictJsonValue(targetPublication.resourceDeclarationsByPluginId, incomingResources)
                 ? targetPublication.resourceDeclarationsByPluginId : incomingResources;
             const preparedTargetedSurfaceMounts = Object.freeze(preparedMounts.map(mount => Object.freeze({
@@ -669,7 +656,6 @@ export function useMountedTargetedContributions(params: Readonly<{
                 keepSettledTarget(accountLifetime, targetKey, { projectionRevision, authorityRevision,
                     state: readyState,
                     current: targetedContributions, projectionInputs: targetPublication.projectionInputs,
-                    sourcePresentation: targetPublication.sourcePresentation,
                     resourceDeclarationsByPluginId: targetPublication.resourceDeclarationsByPluginId,
                     childMounts: childPublications.entries.map(child => child.mount),
                     preparedWireMounts: targetPublication.preparedWireMounts });

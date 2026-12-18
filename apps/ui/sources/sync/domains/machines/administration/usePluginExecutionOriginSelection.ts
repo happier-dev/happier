@@ -1,3 +1,4 @@
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import * as React from 'react';
 import { t } from '@/text';
 import { useCurrentUiContextMountedCommand } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
@@ -13,7 +14,7 @@ import { captureServerProfileScopeResolver, getServerProfileById, listServerProf
 import type { MachineAdministrationTargetV1 } from '@happier-dev/protocol/account/settings/machineAdministrationSelectionsV1';
 import { useAllProfileMachineInventorySnapshots } from '@/sync/domains/machines/useMachineInventorySnapshots';
 import { useServerCredentialAccountScopeBindings, type ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import { classifyUnavailablePluginRelease, useActivePluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/projection';
+import { classifyUnavailablePluginRelease, usePluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/projection';
 import type { PluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/reader';
 import { storage, useStorage } from '@/sync/domains/state/storageStore';
 import {
@@ -144,17 +145,20 @@ function usePluginExecutionOriginMachineSnapshots(params: Readonly<{
     readinessServerIdentityId?: string;
     selection?: PluginExecutionOriginDescriptiveInputs;
     observeOriginsOnly?: boolean;
+    accountLifetime?: ServerAccountScopeLifetime;
 }>): ExecutionOriginMachineSnapshotSelection {
     const { observeOriginsOnly = false } = params;
-    const activeServerId = useActiveServerSnapshot().serverId;
-    const activeAccountScope = useActiveServerAccountScope(activeServerId);
+    const focusedServerId = useActiveServerSnapshot().serverId;
+    const activeServerId = params.accountLifetime?.scope.serverId ?? focusedServerId;
+    const focusedAccountScope = useActiveServerAccountScope(params.accountLifetime ? null : activeServerId);
+    const activeAccountScope = params.accountLifetime?.scope ?? focusedAccountScope;
     const profilesGeneration = useServerProfilesGeneration();
     const profiles = React.useMemo(() => listServerProfiles(), [profilesGeneration]);
     const activeHome = activeAccountScope && getServerProfileById(activeAccountScope.serverId)?.serverIdentityId;
     // Only a supplying or explicitly remembered Home can affect this plugin's
     // execution. Unrelated credential resolutions must not wake every reporter.
     // The active Home already uses Sync's admitted Account below.
-    const rememberedHome = readPluginMachineExecutionTargetPreference(storage.getState().settings.machineAdministrationTargetsLocalV1, params.pluginId)?.serverIdentityId;
+    const rememberedHome = params.accountLifetime ? undefined : readPluginMachineExecutionTargetPreference(storage.getState().settings.machineAdministrationTargetsLocalV1, params.pluginId)?.serverIdentityId;
     const relevantHomesRef = React.useRef<readonly (string | null | undefined)[]>(EMPTY_RELEVANT_HOMES);
     const relevantHomes = React.useMemo(() => {
         if (!params.enabled) {
@@ -168,14 +172,14 @@ function usePluginExecutionOriginMachineSnapshots(params: Readonly<{
             ...readPluginMachineMaterializations(params.materializations, params.pluginId).map(entry => entry.serverIdentityId),
             ...params.sources.filter(entry => getPluginMachineExecutionOriginRef(entry.source.origin).pluginId === params.pluginId).map(entry => entry.source.origin.serverIdentityId),
         ]);
-        const next = profiles
+        const next = (params.accountLifetime ? [] : profiles)
             .filter(profile => profile.serverIdentityId !== activeHome && relevantServerIdentityIds.has(profile.serverIdentityId))
             .map(profile => profile.serverIdentityId);
         const normalized = next.length === 0 ? EMPTY_RELEVANT_HOMES : next;
         if (sameStringList(relevantHomesRef.current, normalized)) return relevantHomesRef.current;
         relevantHomesRef.current = normalized;
         return normalized;
-    }, [params.enabled, params.pluginId, params.readinessServerIdentityId, params.materializations, params.sources,
+    }, [params.accountLifetime, params.enabled, params.pluginId, params.readinessServerIdentityId, params.materializations, params.sources,
         rememberedHome, activeServerId, activeHome, profiles]);
     const bindings = useServerCredentialAccountScopeBindings(relevantHomes);
     const accountScopesRef = React.useRef<Map<string, Readonly<{ serverId: string; accountId: string }>>>(new Map());
@@ -192,7 +196,7 @@ function usePluginExecutionOriginMachineSnapshots(params: Readonly<{
         accountScopesRef.current = scopes;
         return scopes;
     }, [activeAccountScope, bindings, profiles]);
-    const accountLifetime = captureActiveServerAccountScopeLifetime();
+    const accountLifetime = params.accountLifetime ?? captureActiveServerAccountScopeLifetime();
     const bindingLifetimesRef = React.useRef<readonly ServerCredentialAccountScopeBinding[]>(EMPTY_BINDING_LIFETIMES);
     const bindingLifetimes = React.useMemo(() => {
         const next = bindings.size === 0 ? EMPTY_BINDING_LIFETIMES : [...bindings.values()];
@@ -242,7 +246,7 @@ function usePluginExecutionOriginMachineSnapshots(params: Readonly<{
     React.useLayoutEffect(() => {
         snapshots.publish(params.enabled ? { ...params, activeServerId, profiles, profilesGeneration,
             accountScopesByServerId, accountLifetime, bindings: bindingLifetimes } : null);
-    }, [snapshots, activeServerId, params.enabled, params.materializations, params.pluginId, params.sources,
+    }, [snapshots, activeServerId, params.accountLifetime, params.enabled, params.materializations, params.pluginId, params.sources,
         params.readinessServerIdentityId, params.selection, profiles, profilesGeneration, accountScopesByServerId, accountLifetime, bindingLifetimes]);
     React.useLayoutEffect(() => () => snapshots.dispose(), [snapshots]);
     React.useSyncExternalStore(snapshots.subscribe, snapshots.get, snapshots.get);
@@ -271,6 +275,7 @@ export function advancePluginExecutionOriginSelectionRevision(
 type FreshPluginExecutionOriginParams = Readonly<{
     pluginId: string;
     origin: PluginMachineExecutionOriginV1 | null;
+    accountLifetime?: ServerAccountScopeLifetime;
     storedTarget?: MachineAdministrationTargetV1 | null;
     reader: PluginAccountAvailabilityReader | null;
     classifyRelease: (materialization: PluginMachineMaterializationV1) => PluginMachineReleaseClassificationV1;
@@ -285,10 +290,11 @@ type FreshPluginExecutionOriginParams = Readonly<{
 /** Invocation-time candidates over the same Availability and raw machine owners. */
 export function readFreshPluginMachineExecutionOriginCandidates(params: FreshPluginExecutionOriginParams): readonly PluginExecutionOriginCandidateV1[] {
     const admission = params.reader?.readMaterializations(params.pluginId);
+    const options = params.accountLifetime ? { accountScope: params.accountLifetime.scope } : undefined;
     const materializationCandidates = admission?.kind === 'available'
         ? readPluginMachineMaterializations(admission.materializations, params.pluginId).map((materialization) => {
             const release = params.classifyRelease(materialization);
-            const machineRejection = !resolveFreshMachineAdministrationExecutionTarget({ serverIdentityId: materialization.serverIdentityId, machineId: materialization.machineId })
+            const machineRejection = !resolveFreshMachineAdministrationExecutionTarget({ serverIdentityId: materialization.serverIdentityId, machineId: materialization.machineId }, options)
                 ? 'offline' : params.machineRejections?.find(entry => entry.serverIdentityId === materialization.serverIdentityId
                     && entry.machineId === materialization.machineId)?.reason ?? null;
             return { materialization, ...release, validation: resolvePluginMachineMaterializationValidation({ materialization, release, machineRejection }) };
@@ -296,7 +302,7 @@ export function readFreshPluginMachineExecutionOriginCandidates(params: FreshPlu
     const sourceCandidates = (params.sourceCandidates ?? []).filter(candidate => getPluginMachineExecutionOriginRef(candidate.source.origin).pluginId === params.pluginId)
         .map((candidate): PluginMachineSourceExecutionOriginCandidateV1 => {
         const origin = candidate.source.origin;
-        const machineTarget = resolveFreshMachineAdministrationExecutionTarget({ serverIdentityId: origin.serverIdentityId, machineId: getPluginMachineExecutionOriginRef(origin).machineId });
+        const machineTarget = resolveFreshMachineAdministrationExecutionTarget({ serverIdentityId: origin.serverIdentityId, machineId: getPluginMachineExecutionOriginRef(origin).machineId }, options);
         return machineTarget ? candidate : { ...candidate, validation: { kind: 'rejected', reason: 'offline' } };
     });
     return combinePluginMachineExecutionOriginCandidates(materializationCandidates, sourceCandidates);
@@ -311,12 +317,12 @@ export function readFreshPluginMachineExecutionOriginCandidates(params: FreshPlu
 function readFreshPluginExecutionOriginInputs(params: FreshPluginExecutionOriginParams,
     lifetime: unknown, settingsScope: unknown): readonly unknown[] {
     const state = storage.getState();
-    const scope = getActiveServerAccountScope();
-    return [lifetime, settingsScope, state.settingsScope, state.settings.machineAdministrationTargetsLocalV1,
+    const scope = params.accountLifetime?.scope ?? getActiveServerAccountScope();
+    return [lifetime, settingsScope, params.accountLifetime ? null : state.settingsScope, params.accountLifetime ? null : state.settings.machineAdministrationTargetsLocalV1,
         params.pluginId, params.origin, params.reader, params.reader?.readMaterializations(params.pluginId), params.reader?.readInstalledPlugins(),
         params.classifyRelease, params.sourceCandidates, params.machineRejections, params.declaredDefaultOrigins,
         params.autoPick, params.renderedVersion, params.contextualTarget, scope, captureServerProfileScopeResolver(),
-        executionOriginMachineSnapshotPublication.readAutomaticOrigin(params.pluginId, captureActiveServerAccountScopeLifetime()),
+        executionOriginMachineSnapshotPublication.readAutomaticOrigin(params.pluginId, params.accountLifetime ?? captureActiveServerAccountScopeLifetime()),
         state.machines, state.machineListByServerId, state.machineListStatusByServerId,
         readMachineRequestReachabilityRevision(), readMachinePresenceRevision(),
         readLocalDaemonSharedState<LocalDaemonStatusData>(getSystemTasksRunner()).status,
@@ -338,11 +344,12 @@ function matchesContextualInstallation(target: PluginExecutionOriginContextualTa
 
 /** Invocation-time closure over the current Availability and raw machine owners. */
 export function resolveFreshPluginMachineExecutionOrigin(params: FreshPluginExecutionOriginParams): FreshPluginMachineExecutionOriginV1 | null {
+    if (params.accountLifetime?.isCurrent() === false) return null;
     const candidates = readFreshPluginMachineExecutionOriginCandidates(params);
     const admission = params.reader?.readMaterializations(params.pluginId);
     const state = resolvePluginMachineExecutionOriginState({ pluginId: params.pluginId, storedOrigin: params.origin,
-        automaticOrigin: executionOriginMachineSnapshotPublication.readAutomaticOrigin(params.pluginId, captureActiveServerAccountScopeLifetime()),
-        storedTarget: params.storedTarget, homeServerIdentityId: getServerProfileById(getActiveServerAccountScope()?.serverId ?? '')?.serverIdentityId,
+        automaticOrigin: executionOriginMachineSnapshotPublication.readAutomaticOrigin(params.pluginId, params.accountLifetime ?? captureActiveServerAccountScopeLifetime()),
+        storedTarget: params.storedTarget, homeServerIdentityId: getServerProfileById(params.accountLifetime?.scope.serverId ?? getActiveServerAccountScope()?.serverId ?? '')?.serverIdentityId,
         candidates, declaredDefaultOrigins: params.declaredDefaultOrigins, contextualTarget: params.contextualTarget,
         autoPick: params.autoPick, renderedVersion: params.renderedVersion,
         ...readPluginExecutionOriginAutomaticHints(params.pluginId, candidates, undefined,
@@ -352,7 +359,7 @@ export function resolveFreshPluginMachineExecutionOrigin(params: FreshPluginExec
     const machineTarget = resolveFreshMachineAdministrationExecutionTarget({
         serverIdentityId: origin.serverIdentityId,
         machineId: getPluginMachineExecutionOriginRef(origin).machineId,
-    });
+    }, params.accountLifetime ? { accountScope: params.accountLifetime.scope } : undefined);
     if (!machineTarget || !matchesContextualInstallation(params.contextualTarget, readInstallationId(machineTarget.machine))) return null;
     return Object.freeze({ origin, ...('source' in state.candidate ? { source: state.candidate.source } : { materialization: state.candidate.materialization }), machineTarget });
 }
@@ -401,6 +408,7 @@ export type PluginExecutionOriginPreferenceApproval = Readonly<{
  */
 export function usePluginMachineExecutionOriginSelection(params: Readonly<{
     pluginId: string;
+    accountLifetime?: ServerAccountScopeLifetime;
     classifyRelease?: (materialization: PluginMachineMaterializationV1) => PluginMachineReleaseClassificationV1;
     enabled?: boolean;
     sourceCandidates?: readonly PluginMachineSourceExecutionOriginCandidateV1[];
@@ -421,7 +429,8 @@ export function usePluginMachineExecutionOriginSelection(params: Readonly<{
 }>): PluginMachineExecutionOriginSelectionV1 {
     const enabled = params.enabled !== false;
     const observeOriginsOnly = params.observeOriginsOnly === true;
-    const reader = useActivePluginAccountAvailabilityReader(params.pluginId, { enabled, exact: true });
+    const addressed = params.accountLifetime;
+    const reader = usePluginAccountAvailabilityReader(addressed?.scope, params.pluginId, { enabled, exact: true });
     const classifyRelease = params.classifyRelease ?? reader?.classifyRelease ?? classifyUnavailablePluginRelease;
     const availabilityRevision = reader?.getObservationSnapshot(params.pluginId) ?? null;
     const materializationAdmission = React.useMemo(
@@ -434,16 +443,18 @@ export function usePluginMachineExecutionOriginSelection(params: Readonly<{
     const materializations = materializationAdmission?.kind === 'available'
         ? materializationAdmission.materializations : EMPTY_EXECUTION_ORIGIN_MATERIALIZATIONS;
     const sources = params.sourceCandidates ?? EMPTY_EXECUTION_ORIGIN_SOURCES;
-    const presentationMachineSnapshots = useAllProfileMachineInventorySnapshots(enabled && includeMachineCandidates);
-    const machineCandidates = React.useMemo(() => enabled && includeMachineCandidates
+    const presentationMachineSnapshots = useAllProfileMachineInventorySnapshots(enabled && includeMachineCandidates && !addressed);
+    const machineCandidates = React.useMemo(() => enabled && includeMachineCandidates && !addressed
         ? buildMachineAdministrationCandidatesFromSnapshots({ snapshots: presentationMachineSnapshots })
-        : EMPTY_MACHINE_CANDIDATES, [enabled, includeMachineCandidates, presentationMachineSnapshots]);
-    const selectStoredTarget = React.useCallback((state: StorageState) => params.contextualTarget !== undefined ? null
+        : EMPTY_MACHINE_CANDIDATES, [addressed, enabled, includeMachineCandidates, presentationMachineSnapshots]);
+    const selectStoredTarget = React.useCallback((state: StorageState) => addressed || params.contextualTarget !== undefined ? null
         : readPluginMachineExecutionTargetPreference(state.settings.machineAdministrationTargetsLocalV1, params.pluginId),
-    [params.pluginId, params.contextualTarget !== undefined]);
+    [addressed, params.pluginId, params.contextualTarget !== undefined]);
     const storedTarget = useStorage(selectStoredTarget, { settings: ['machineAdministrationTargetsLocalV1'] }, areStoredTargetsEqual);
-    const expectedSettingsScope = useAccountSettingsScope();
-    const expectedAccountLifetime = captureActiveServerAccountScopeLifetime();
+    const focusedSettingsScope = useAccountSettingsScope();
+    const expectedSettingsScope = addressed ? null : focusedSettingsScope;
+    const expectedAccountLifetime = addressed ?? captureActiveServerAccountScopeLifetime();
+    const homeServerIdentityId = getServerProfileById(addressed?.scope.serverId ?? expectedSettingsScope?.serverId ?? '')?.serverIdentityId;
     // `pluginExecutionOriginMachineSnapshots` already subscribes to `plugin.lastRunOn:${pluginId}`
     // and filters through `sameObservedOrigins`. Origins-only reporters never read `canExecute`
     // and must not re-render on last-used-target writes that leave observed origins unchanged.
@@ -491,15 +502,16 @@ export function usePluginMachineExecutionOriginSelection(params: Readonly<{
     const installedPlugins = React.useMemo(() => reader?.readInstalledPlugins(), [reader, availabilityRevision]);
     const descriptiveInputs = React.useMemo<PluginExecutionOriginDescriptiveInputs>(() => ({
         availabilityRevision, installedPlugins, classifyRelease, storedOrigin, contextualTarget,
-        homeServerIdentityId: getServerProfileById(expectedSettingsScope?.serverId ?? '')?.serverIdentityId,
+        homeServerIdentityId, useFocusedPreference: !addressed,
         machineRejections: params.machineRejections, declaredDefaultOrigins: params.declaredDefaultOrigins,
         establishingTargets: params.establishingTargets, autoPick: params.autoPick, renderedVersion: params.renderedVersion,
         availabilityNotLoaded, localStatus,
-    }), [availabilityRevision, installedPlugins, classifyRelease, storedOrigin, contextualTarget, expectedSettingsScope,
+    }), [availabilityRevision, installedPlugins, classifyRelease, storedOrigin, contextualTarget, addressed, homeServerIdentityId,
         params.machineRejections, params.declaredDefaultOrigins, params.establishingTargets, params.autoPick,
         params.renderedVersion, availabilityNotLoaded, localStatus]);
     const semanticMachineSelection = usePluginExecutionOriginMachineSnapshots({ enabled, pluginId: params.pluginId,
-        materializations, sources, readinessServerIdentityId: params.contextualTarget?.serverIdentityId, selection: descriptiveInputs,
+        materializations, sources, accountLifetime: addressed,
+        readinessServerIdentityId: params.contextualTarget?.serverIdentityId ?? (addressed ? homeServerIdentityId : undefined), selection: descriptiveInputs,
         observeOriginsOnly: params.observeOriginsOnly });
     const machineFactsKey = semanticMachineSelection.key;
     const selectedMachineContentPending = semanticMachineSelection.selection?.selectedMachineContentPending === true;
@@ -600,9 +612,9 @@ export function usePluginMachineExecutionOriginSelection(params: Readonly<{
 
     const resolveExecutionOrigin = React.useCallback((options?: Readonly<{ recordUse?: boolean }>) => {
         if (!enabled || expectedAccountLifetime?.isCurrent() !== true
-            || !areAccountSettingsScopesEqual(expectedSettingsScope, storage.getState().settingsScope)) return null;
+            || (!addressed && !areAccountSettingsScopesEqual(expectedSettingsScope, storage.getState().settingsScope))) return null;
         const origin = params.contextualTarget !== undefined ? storedOrigin : null;
-        const target = params.contextualTarget !== undefined ? null : readCurrentPluginMachineExecutionTargetPreference(params.pluginId);
+        const target = addressed || params.contextualTarget !== undefined ? null : readCurrentPluginMachineExecutionTargetPreference(params.pluginId);
         selectionRevisionRef.current = advancePluginExecutionOriginSelectionRevision(
             selectionRevisionRef.current,
             params.pluginId,
@@ -612,6 +624,7 @@ export function usePluginMachineExecutionOriginSelection(params: Readonly<{
         const freshParams: FreshPluginExecutionOriginParams = {
             pluginId: params.pluginId,
             origin,
+            accountLifetime: addressed,
             storedTarget: target,
             reader,
             classifyRelease,
@@ -638,7 +651,7 @@ export function usePluginMachineExecutionOriginSelection(params: Readonly<{
                 ...resolved,
                 selectionRevision: selectionRevisionRef.current.revision,
             });
-    }, [enabled, expectedAccountLifetime, expectedSettingsScope, contextualTarget, params.contextualTarget, classifyRelease, params.pluginId, reader, storedOrigin]);
+    }, [addressed, enabled, expectedAccountLifetime, expectedSettingsScope, contextualTarget, params.contextualTarget, classifyRelease, params.pluginId, reader, storedOrigin]);
     const admittedOriginRef = React.useRef<Readonly<{ inputs: readonly unknown[]; resolved: FreshPluginMachineExecutionOriginV1 }> | null>(null);
 
     // The app shell consumes candidates/origin without asking to execute.
@@ -650,6 +663,7 @@ export function usePluginMachineExecutionOriginSelection(params: Readonly<{
         return () => canExecute ??= enabled && !selectedMachineContentPending && resolveFreshPluginMachineExecutionOrigin({
             pluginId: params.pluginId,
             origin: storedOrigin,
+            accountLifetime: addressed,
             storedTarget,
             reader,
             classifyRelease,
@@ -659,7 +673,7 @@ export function usePluginMachineExecutionOriginSelection(params: Readonly<{
             autoPick: params.autoPick, renderedVersion: params.renderedVersion,
             contextualTarget,
         }) !== null;
-    }, [enabled, machineFactsKey, classifyRelease, params.pluginId, params.sourceCandidates, params.machineRejections,
+    }, [addressed, enabled, machineFactsKey, classifyRelease, params.pluginId, params.sourceCandidates, params.machineRejections,
         contextualTarget, params.declaredDefaultOrigins, params.autoPick, params.renderedVersion, lastUsedTarget, localStatus, reader,
         selectedMachineContentPending, storedOrigin, storedTarget]);
 

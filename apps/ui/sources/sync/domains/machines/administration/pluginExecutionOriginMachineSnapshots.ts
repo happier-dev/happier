@@ -30,6 +30,7 @@ export type PluginExecutionOriginDescriptiveInputs = Readonly<{
     installedPlugins?: PluginAccountInstalledPluginsAdmission;
     classifyRelease: (materialization: PluginMachineMaterializationV1) => PluginMachineReleaseClassificationV1;
     homeServerIdentityId?: string | null;
+    useFocusedPreference?: boolean;
     storedOrigin: PluginMachineExecutionOriginV1 | null;
     contextualTarget?: PluginExecutionOriginContextualTarget | null;
     machineRejections?: readonly PluginMachineExecutionOriginRejectionV1[];
@@ -492,7 +493,7 @@ export function createExecutionOriginMachineSnapshotPublication(dependencies: Pu
         const spec = demand.inputs.selection;
         if (!spec) return null;
         const targets = inventory.state.settings.machineAdministrationTargetsLocalV1;
-        const storedTarget = spec.contextualTarget !== undefined ? null : readPluginMachineExecutionTargetPreference(targets, demand.inputs.pluginId);
+        const storedTarget = spec.contextualTarget !== undefined || spec.useFocusedPreference === false ? null : readPluginMachineExecutionTargetPreference(targets, demand.inputs.pluginId);
         const lastUsedTarget = readPluginMachineExecutionLastUsedTarget(demand.inputs.accountLifetime?.scope ?? null, demand.inputs.pluginId);
         const rememberedTarget = storedTarget ?? (spec.storedOrigin && {
             serverIdentityId: spec.storedOrigin.serverIdentityId,

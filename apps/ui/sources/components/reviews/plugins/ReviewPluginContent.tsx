@@ -2,7 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { Text } from '@/components/ui/text/Text';
 import type { PluginUiReviewContextV1 } from '@happier-dev/protocol/plugins/ui';
-import { useAppShellPluginUiPageProjection, useAppShellPluginUiProjectionCurrentness, useProjectedPluginLocalizedTextResolver } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { useAppShellPluginUiPageProjection, useAppShellPluginUiProjection, useAppShellPluginUiProjectionCurrentness } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { DetailsPaneSlotHost } from '@/components/appShell/panes/details/DetailsPaneSlot';
 import { resolvePluginPageForRoute, selectPluginPagePlacements, usePluginPages, type PluginPage } from '@/components/plugins/pages/pluginPages';
 import { buildPluginPageRoutePath, type PluginPageTarget, type PluginReviewPageSelection } from '@/components/plugins/pages/pluginPageRoute';
@@ -13,6 +13,11 @@ import { t } from '@/text';
 import { PluginInlineSurfaceHost } from '@/components/plugins/surfaces/PluginSurfaceHost';
 import { selectRenderablePluginInlineSurfacePlacementsForRole } from '@/sync/domains/plugins/ui/surfacePlacementSelectors';
 import type { PluginUiProjectionCurrentness } from '@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness';
+import { PluginUiProjectionMachineObservers } from '@/components/appShell/plugins/PluginUiProjectionMachineObservers';
+import { ScopedPluginUiOriginPublicationContext, useScopedPluginAccountUiProjection } from '@/components/plugins/projection/useScopedPluginUiProjection';
+import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
+import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 
 const CodeView = React.lazy(() => import('@/components/ui/media/CodeView').then(module => ({ default: module.CodeView })));
@@ -45,24 +50,51 @@ export function ReviewEngineOptionsPluginContent(props: Readonly<{
 }
 
 type ReviewPageProps = Readonly<{
-  reviewId: string; serverId: string | null; selection?: PluginReviewPageSelection | null;
+  reviewId: string; serverId: string | null; accountLifetime?: ServerAccountScopeLifetime | null; selection?: PluginReviewPageSelection | null;
   children: (menu: readonly PageHeaderMenuAction[]) => React.ReactNode;
 }>;
 
 /** The opened Artifact lends its identity; the ordinary page owner retains navigation and companions. */
 export function ReviewPagePluginContent(props: ReviewPageProps) {
+  const shellLifetime = useAppShellPluginUiProjection(value => value.accountLifetime);
+  const lifetime = props.accountLifetime;
+  if (lifetime?.isCurrent() && !areServerAccountScopesEqual(lifetime.scope, shellLifetime?.scope ?? null)) {
+    return <AddressedReviewPageCatalog {...props} accountLifetime={lifetime} />;
+  }
+  return <FocusedReviewPageCatalog {...props} />;
+}
+
+function FocusedReviewPageCatalog(props: ReviewPageProps) {
   const projection = useAppShellPluginUiPageProjection();
-  const localize = useProjectedPluginLocalizedTextResolver();
-  const serverId = projection.accountLifetime?.scope.serverId;
+  const matches = projection.accountLifetime?.isCurrent() && props.serverId
+    && (props.accountLifetime === undefined
+      ? areServerProfileIdentifiersEquivalent(projection.accountLifetime.scope.serverId, props.serverId)
+      : areServerAccountScopesEqual(projection.accountLifetime.scope, props.accountLifetime?.scope ?? null));
+  return <ReviewPageCatalog {...props} projection={matches ? projection : { ...projection, pluginUiProjection: null, accountLifetime: null }} />;
+}
+
+function AddressedReviewPageCatalog(props: ReviewPageProps & Readonly<{ accountLifetime: ServerAccountScopeLifetime }>) {
+  const { binding, projection, targets } = useScopedPluginAccountUiProjection(props.accountLifetime);
+  return <ScopedPluginUiOriginPublicationContext.Provider value={binding}>
+    <PluginUiProjectionMachineObservers addressed accountLifetime={binding.accountLifetime}
+      serverId={binding.accountLifetime.scope.serverId} targets={targets} publication={binding.publication} />
+    <ReviewPageCatalog {...props} projection={projection} />
+  </ScopedPluginUiOriginPublicationContext.Provider>;
+}
+
+function ReviewPageCatalog(props: ReviewPageProps & Readonly<{
+  projection: ReturnType<typeof useAppShellPluginUiPageProjection>;
+}>) {
+  const { projection, ...reviewPageProps } = props;
+  const locale = usePreferredLanguage();
+  const localize = usePluginLocalizedTextResolver({ projection: projection.pluginUiProjection, locale });
   const target = React.useMemo(() => ({ kind: 'app' as const,
-    context: { kind: 'review' as const, reviewId: props.reviewId } }), [props.reviewId]);
-  const placements = React.useMemo(() => serverId && props.serverId
-    && areServerProfileIdentifiersEquivalent(serverId, props.serverId)
-    ? selectPluginPagePlacements(projection.pluginUiProjection, { container: 'appPage', targetKind: 'app' }, 'review')
-    : [], [projection.pluginUiProjection, serverId, props.serverId]);
-  const pages = usePluginPages({ target, placements, localize });
+    context: { kind: 'review' as const, reviewId: props.reviewId, serverId: props.serverId } }), [props.reviewId, props.serverId]);
+  const placements = React.useMemo(() => selectPluginPagePlacements(projection.pluginUiProjection,
+    { container: 'appPage', targetKind: 'app' }, 'review'), [projection.pluginUiProjection]);
+  const pages = usePluginPages({ target, placements, localize, accountLifetime: projection.accountLifetime });
   return <PluginPageLaunchInputScope pluginUiProjection={projection.pluginUiProjection} target={target} pages={pages}>
-    <ReviewPageNavigation {...props} target={target} pages={pages} projection={projection} />
+    <ReviewPageNavigation {...reviewPageProps} projection={projection} target={target} pages={pages} />
   </PluginPageLaunchInputScope>;
 }
 

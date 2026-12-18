@@ -261,10 +261,11 @@ function isAccountLifetimeCurrent(
     return accountLifetime?.isCurrent() ?? true;
 }
 
-function usePluginUiProjectionHomeCurrentness(serverId: string | null, hasTarget: boolean) {
-    const { binding, resolution } = useServerCredentialAccountScopeBinding(hasTarget ? serverId : null);
+function usePluginUiProjectionHomeCurrentness(serverId: string | null, hasTarget: boolean,
+    suppliedLifetime?: ServerAccountScopeLifetime | null) {
+    const { binding, resolution } = useServerCredentialAccountScopeBinding(hasTarget && suppliedLifetime === undefined ? serverId : null);
     const accountResolving = Boolean(hasTarget && serverId && resolution.kind === 'resolving');
-    const accountLifetime = hasTarget ? serverId ? binding : captureActiveServerAccountScopeLifetime() : null;
+    const accountLifetime = hasTarget ? suppliedLifetime !== undefined ? suppliedLifetime : serverId ? binding : captureActiveServerAccountScopeLifetime() : null;
     const accountLifetimeCurrent = serverId ? accountLifetime?.isCurrent() === true : isAccountLifetimeCurrent(accountLifetime);
     const endpointOnline = useEndpointOnlineVerdict();
     const endpointStatus = useEndpointStatus();
@@ -322,9 +323,10 @@ const sameProjectionReachability = (left: readonly MachinePresenceSummary[], rig
 export function usePluginUiProjectionObservers<T extends PluginUiProjectionTarget>(
     serverId: string | null,
     targets: readonly T[],
+    suppliedLifetime?: ServerAccountScopeLifetime | null,
 ) {
     const { accountLifetime, accountLifetimeCurrent, accountResolving, endpointAdmitsReads, endpointFirstConnecting } =
-        usePluginUiProjectionHomeCurrentness(serverId, targets.length > 0);
+        usePluginUiProjectionHomeCurrentness(serverId, targets.length > 0, suppliedLifetime);
     const platform = resolvePluginUiProjectionPlatform();
     const previousObservers = React.useRef<Readonly<{
         accountLifetime: typeof accountLifetime;
@@ -386,7 +388,7 @@ export function usePluginUiProjectionObservers<T extends PluginUiProjectionTarge
         return targets.filter(target => !attachedTargets.has(target));
     }, [attached, targets]);
     const coldIds = React.useMemo(() => coldTargets.map(target => target.machineId), [coldTargets]);
-    const presence = useMachinePresenceSummaries(serverId, coldIds, undefined, sameProjectionReachability);
+    const presence = useMachinePresenceSummaries(serverId, coldIds, suppliedLifetime, sameProjectionReachability);
     const coldReports = React.useMemo(() => {
         const scope = accountLifetime?.isCurrent() ? accountLifetime.scope : null;
         const warmEntries = scope && coldTargets.length > 0
@@ -439,6 +441,7 @@ export function usePluginUiProjectionCurrentness(params: Readonly<{
     serverId?: string | null;
     enabled?: boolean;
     reloadRevision?: number;
+    accountLifetime?: ServerAccountScopeLifetime | null;
     /** Observe admitted/retained presentation only; never create daemon demand. */
     load?: boolean;
     /** Setup consumes the credential-use declarations, beyond ordinary UI presentation. */
@@ -467,11 +470,11 @@ export function usePluginUiProjectionCurrentness(params: Readonly<{
     const {
         accountLifetime, accountLifetimeCurrent, accountResolving, endpointLastConnectedAt, usesFocusedEndpoint,
         endpointAdmitsReads, endpointFirstConnecting,
-    } = usePluginUiProjectionHomeCurrentness(serverId, Boolean(targetKey));
+    } = usePluginUiProjectionHomeCurrentness(serverId, Boolean(targetKey), params.accountLifetime);
     const target = React.useMemo(() => (
         targetKey && machineId ? { machineId, serverId } : null
     ), [machineId, serverId, targetKey]);
-    const machinePresence = useMachinePresenceSummary(serverId, machineId?.trim() ?? null);
+    const machinePresence = useMachinePresenceSummary(serverId, machineId, params.accountLifetime);
     const online = Boolean(
         targetKey
         && endpointAdmitsReads

@@ -43,6 +43,7 @@ import {
     type PluginAccountAvailabilityReader,
     type PluginAccountAvailabilityReleaseClassificationV1,
     type PluginAccountAvailabilitySnapshot,
+    type PluginAccountAvailabilityStoredProjection,
     type PluginAccountUiProjectionInputs,
 } from './reader';
 
@@ -97,13 +98,13 @@ function createAddressedAvailability(lifetime: ServerAccountScopeLifetime) {
     // The hydrator supersedes overlapping acquisitions. Serialize distinct named
     // demands on this credential; already hydrated names incur no additional read.
     let tail = Promise.resolve();
-    const presentations = new Set<readonly string[]>();
+    const presentations = new Set<Readonly<{ pluginIds?: readonly string[] }>>();
     let stopChanges: (() => void) | null = null;
-    function ensure(pluginIds: readonly string[]) {
+    function ensure(pluginIds?: readonly string[]) {
         const attempt = tail.then(async () => {
             if (!lifetime.isCurrent()) return;
-            await refreshPluginAccountAvailabilityProjection(hydrator, { pluginIds }, {
-                canMerge: () => false,
+            await refreshPluginAccountAvailabilityProjection(hydrator, pluginIds ? { pluginIds } : {}, {
+                canMerge: (scope) => hasCompletePluginAccountAvailabilityProjection(store.getSnapshot(), scope),
                 apply: (projection) => {
                     if (lifetime.isCurrent()) store.replace({ ...projection, initialFailure: projection.terminalFailure });
                 },
@@ -113,25 +114,38 @@ function createAddressedAvailability(lifetime: ServerAccountScopeLifetime) {
         tail = attempt.catch(() => undefined);
         return attempt;
     }
-    function present(pluginIds: readonly string[]) {
-        presentations.add(pluginIds);
-        void ensure(pluginIds).catch(() => undefined);
+    const censusPresented = () => [...presentations].some(presentation => presentation.pluginIds === undefined);
+    function present(pluginIds?: readonly string[]) {
+        const hadCensus = censusPresented();
+        const presentation = { pluginIds };
+        presentations.add(presentation);
+        if (!hadCensus) void ensure(pluginIds).catch(() => undefined);
         stopChanges ??= subscribeHomeAccountChange(event => {
             if (event.source === 'connected' && event.changesCatchUp) return;
             if (event.changeKinds && !event.changeKinds.includes('pluginDomain')) return;
-            const names = [...new Set([...presentations].flat())];
+            const full = censusPresented();
             const changes = event.webhookPluginChanges?.availabilityPluginIds;
-            const affected = changes ? names.filter(id => changes.has(id)) : names;
+            if (full && !changes) {
+                const installed = store.bind(lifetime.scope).readInstalledPlugins();
+                if (installed.kind === 'available') store.retire(installed.plugins.map(plugin => plugin.pluginId));
+                hydrator.requireFullRefresh();
+                void ensure().catch(() => undefined);
+                return;
+            }
+            const names = new Set([...presentations].flatMap(reader => reader.pluginIds ?? []));
+            const affected = changes ? [...changes].filter(id => full || names.has(id)) : [...names];
             if (affected.length === 0) return;
             store.retire(affected);
             hydrator.requestPlugins(affected);
-            void ensure(affected).catch(() => undefined);
+            void ensure(full ? undefined : affected).catch(() => undefined);
         }, { serverIds: [lifetime.scope.serverId] });
         return () => {
-            presentations.delete(pluginIds);
-            const withdrawn = pluginIds.filter(id => ![...presentations].some(names => names.includes(id)));
-            store.retire(withdrawn);
-            hydrator.requestPlugins(withdrawn);
+            presentations.delete(presentation);
+            if (!censusPresented() && pluginIds) {
+                const withdrawn = pluginIds.filter(id => ![...presentations].some(reader => reader.pluginIds?.includes(id)));
+                store.retire(withdrawn);
+                hydrator.requestPlugins(withdrawn);
+            }
             if (presentations.size === 0) {
                 stopChanges?.();
                 stopChanges = null;
@@ -266,12 +280,19 @@ export function applyPluginAccountAvailabilityProjectionRefresh(input: Readonly<
  * holds that Account's complete projection (every Machine readable, intent
  * census complete). Otherwise the refresh reads the whole inventory.
  */
-export function canMergePluginAccountAvailabilityRows(scope: ServerAccountScope): boolean {
-    const current = readerStore.getSnapshot();
+function hasCompletePluginAccountAvailabilityProjection(
+    current: PluginAccountAvailabilityStoredProjection | null,
+    scope: ServerAccountScope,
+): boolean {
     return current !== null
         && areServerAccountScopesEqual(current.scope, scope)
+        && current.namedInventoryOnly !== true
         && current.snapshot.inventoryComplete !== false
         && current.intentCensusIncomplete !== true;
+}
+
+export function canMergePluginAccountAvailabilityRows(scope: ServerAccountScope): boolean {
+    return hasCompletePluginAccountAvailabilityProjection(readerStore.getSnapshot(), scope);
 }
 
 /**
@@ -422,22 +443,25 @@ export function usePluginSettingsAvailability(
 
 /** Exact Home consumers share Availability's descriptive projection and scope admission. */
 export function usePluginAccountUiProjectionInputs(scope: ServerAccountScope | null,
-    options?: Readonly<{ enabled?: boolean; observeOnly?: boolean; pluginIds?: readonly string[] }>): PluginAccountUiProjectionInputs | null {
+    options?: Readonly<{ enabled?: boolean; observeOnly?: boolean; pluginIds?: readonly string[]; addressedCensus?: boolean }>): PluginAccountUiProjectionInputs | null {
     const enabled = options?.enabled !== false;
     const pluginIds = options?.pluginIds;
-    const active = useActiveServerAccountScopeLifetime(enabled && scope !== null && pluginIds !== undefined);
+    const needsAddressedRead = options?.addressedCensus === true || pluginIds !== undefined;
+    const active = useActiveServerAccountScopeLifetime(enabled && scope !== null && needsAddressedRead);
     const matchesActive = active && areServerAccountScopesEqual(active.scope, scope);
-    const credential = enabled && scope && pluginIds !== undefined && !matchesActive ? readAddressedCredential(scope) : null;
+    const credential = enabled && scope && needsAddressedRead && !matchesActive ? readAddressedCredential(scope) : null;
     const addressed = credential && getAddressedAvailability(credential);
     usePluginAccountAvailabilityDemand(scope, enabled && options?.observeOnly !== true && pluginIds === undefined);
     React.useEffect(() => {
+        if (addressed && (pluginIds?.length || (options?.addressedCensus && options.observeOnly !== true))) {
+            return addressed.present(pluginIds);
+        }
         if (!pluginIds?.length) return;
-        if (addressed) return addressed.present(pluginIds);
         if (matchesActive && active.isCurrent()) {
             const releases = pluginIds.map(id => sync.acquirePluginAccountAvailability(active, id));
             return () => { for (const release of releases) release?.(); };
         }
-    }, [active, addressed, matchesActive, pluginIds]);
+    }, [active, addressed, matchesActive, options?.addressedCensus, options?.observeOnly, pluginIds]);
     useAvailabilityScopeRetirement(enabled ? scope?.accountId ?? null : null, enabled ? scope?.serverId ?? null : null);
     const reader = enabled && scope ? readPluginAccountAvailability(scope) : null;
     const readSnapshot = React.useCallback(() => reader?.readUiProjectionInputs() ?? null, [reader]);

@@ -1766,7 +1766,7 @@ describe('plugin app page host route (EU-5b)', () => {
         await screen.update(opened(projection));
         expect(readRenderContext().surface.mount.review).toEqual({ kind: 'page', reviewId: 'review-1' });
         await screen.pressByTestIdAsync('plugin-app-page-header-action:open-notes');
-        expect(routerPushes).toContain('/artifacts/review-1?pluginId=acme.notes&localId=notes');
+        expect(routerPushes).toContain('/artifacts/review-1?serverId=server-1&pluginId=acme.notes&localId=notes');
         const pageContext = readRenderContext();
         const { act } = await import('react-test-renderer');
         await act(async () => { await pageContext.hostApi.setPageNavigation({ pageKind: { pluginId: NOTES_PLUGIN_ID, localId: 'notes' },

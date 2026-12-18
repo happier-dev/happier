@@ -4,6 +4,7 @@ import { AppState } from 'react-native';
 import { useShallow } from 'zustand/react/shallow';
 import { publishCommittedAppShellPluginUiProjection, readCurrentAppShellPluginUiExecutionOriginCandidates } from './committedPluginUiProjection';
 import type { AppShellPluginUiProjectionRead } from './committedPluginUiProjection';
+import { PluginUiProjectionMachineObservers } from './PluginUiProjectionMachineObservers';
 import { prepareAppShellWidgetDeclarations } from './appShellWidgetDeclarations';
 import { selectPluginDestinationSurfacePlacements } from '@/sync/domains/plugins/ui/surfacePlacementSelectors';
 import {
@@ -42,7 +43,6 @@ import {
     resolvePluginUiClientExecutablePlatform,
     resolvePluginUiProjectionPlatform,
     usePluginUiProjectionCurrentness,
-    usePluginUiProjectionObservers,
     type PluginUiProjectionCurrentness,
     type PluginUiProjectionPhase,
 } from '@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness';
@@ -600,13 +600,6 @@ export function AppShellPluginUiProjectionProvider(props: Readonly<{
         connectedAccountResolution, destinationSurfacePlacements, settingsPages,
         registrySourcesPending, registrySourcesPendingTargets, pluginBrowserProjection, voiceCurrentness,
     } = derived;
-    const publishMachineProjectionCurrentness = projectionPublication.publishMachineCurrentness;
-    const { attached: machineProjectionReaders, coldReports } = usePluginUiProjectionObservers(activeServer.serverId, projectionTargets);
-    React.useLayoutEffect(() => {
-        for (const report of coldReports) {
-            if (report.machineId) publishMachineProjectionCurrentness(report.machineId, accountLifetime, report);
-        }
-    }, [accountLifetime, coldReports, publishMachineProjectionCurrentness]);
     const publishPluginExecutionOrigin = React.useCallback((
         pluginId: string, reportLifetime: ActiveServerAccountScopeLifetime | null,
         origin: PluginMachineExecutionOriginV1 | null, selectableOrigins: readonly PluginMachineExecutionOriginV1[],
@@ -1032,15 +1025,8 @@ export function AppShellPluginUiProjectionProvider(props: Readonly<{
     }), [accountCensusPending, accountLifetime, getVoiceProviderActivation, clientExecutableActivation, connectedAccountProjectionRevision, connectedAccountProjectionState, destinationSurfacePlacements, establishingExecutionTargetsByPluginId, hasEstablishingMembers, interactionEnabled, phase, platform, pluginBrowserProjection, pluginUiProjection, mountedActionProjections, projectionUnion.machineId, registrySourcesPending, registrySourcesPendingTargets, projectionUnion.serverId, reloadClientExecutables, reloadConnectedAccountProjection, unavailableReasonCode]);
     return (
         <AppShellPluginUiProjectionValueProvider value={value} declarationReady={declarationReady} publication={projectionPublication}>
-            {machineProjectionReaders.map((projectionTarget) => (
-                <AppShellPluginUiMachineProjection
-                    key={`${currentAccountLifetimeKey}:${projectionTarget.serverId ?? 'default'}:${projectionTarget.machineId}`}
-                    machineId={projectionTarget.machineId}
-                    serverId={projectionTarget.serverId}
-                    accountLifetime={accountLifetime}
-                    onCurrentness={publishMachineProjectionCurrentness}
-                />
-            ))}
+            <PluginUiProjectionMachineObservers accountLifetime={accountLifetime} serverId={activeServer.serverId}
+                targets={projectionTargets} publication={projectionPublication} />
             {[...candidateFactsByPluginId].map(([pluginId, facts]) => (
                 <AppShellPluginExecutionOriginSelection
                     key={`${currentAccountLifetimeKey}:${pluginId}`}
@@ -1108,39 +1094,6 @@ function AppShellPluginSurfaceNavigationOwners(): null {
     useRegisterPluginSurfaceDestinationNavigationOwner(rightSidebarOwner, binding);
     return null;
 }
-
-/**
- * One eligible machine's plugin-UI projection, published into the app-scope
- * union.
- *
- * Per-machine currentness — reconnect epochs, daemon state versions, projection
- * invalidation revisions and executable authority — stays owned by
- * `usePluginUiProjectionCurrentness`. A Machine attaches this reader once
- * its projection answer or retained model can affect the union.
- */
-const AppShellPluginUiMachineProjection = React.memo(function AppShellPluginUiMachineProjection(props: Readonly<{
-    machineId: string;
-    serverId: string | null;
-    accountLifetime: ActiveServerAccountScopeLifetime | null;
-    onCurrentness: (
-        machineId: string,
-        accountLifetime: ActiveServerAccountScopeLifetime | null,
-        currentness: PluginUiProjectionCurrentness,
-    ) => void;
-}>): null {
-    const currentness = usePluginUiProjectionCurrentness({
-        machineId: props.machineId,
-        serverId: props.serverId,
-        load: false,
-    });
-    const { accountLifetime, machineId, onCurrentness } = props;
-    // Publish retained presentation before paint, so the first rail fit uses
-    // the same catalog as its mounted currentness readers.
-    React.useLayoutEffect(() => {
-        onCurrentness(machineId, accountLifetime, currentness);
-    }, [accountLifetime, currentness, machineId, onCurrentness]);
-    return null;
-});
 
 /**
  * One renderless consumer of Administration's exact-origin owner. Dynamic

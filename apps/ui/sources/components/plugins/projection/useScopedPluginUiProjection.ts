@@ -1,5 +1,13 @@
 import * as React from 'react';
 import type { PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
+import { createAppShellPluginUiProjectionPublication,
+    EMPTY_APP_SHELL_PLUGIN_UI_PROJECTION_SNAPSHOT,
+    type AppShellPluginUiProjectionPublication } from '@/components/appShell/plugins/appShellPluginUiProjectionPublication';
+import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
+import { useIsMachineListSettled } from '@/sync/store/hooks';
+import { useMachinePresenceMembership } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
+import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
@@ -11,6 +19,7 @@ import {
     projectPluginUiProjectionAvailability,
 } from '@/sync/domains/plugins/ui/projectionUnion';
 import {
+    resolvePluginUiProjectionPlatform,
     usePluginUiProjectionCurrentness,
     type PluginUiProjectionCurrentness,
 } from '@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness';
@@ -80,4 +89,45 @@ export function useScopedPluginUiProjection(params: Readonly<{
         : machine;
     return React.useMemo(() => ({ ...machine, pluginUiProjection, accountLifetime, phase, interactionEnabled, unavailableReasonCode }),
         [accountLifetime, interactionEnabled, machine, phase, pluginUiProjection, unavailableReasonCode]);
+}
+
+export const ScopedPluginUiOriginPublicationContext = React.createContext<Readonly<{
+    accountLifetime: ServerAccountScopeLifetime;
+    publication: AppShellPluginUiProjectionPublication;
+}> | null>(null);
+
+/** The same declarative union as the shell, scoped to an admitted addressed Home. */
+export function useScopedPluginAccountUiProjection(accountLifetime: ServerAccountScopeLifetime) {
+    const { serverId } = accountLifetime.scope;
+    const presented = useLayoutPresentationActive();
+    const hostBundledUiEnabled = useFeatureEnabled('plugins.ui.reactNativeBundles', { scopeKind: 'spawn', serverId });
+    const availabilityInputs = usePluginAccountUiProjectionInputs(accountLifetime.scope, {
+        addressedCensus: true, observeOnly: !presented,
+    });
+    const activeInventoryLoaded = useIsMachineListSettled(serverId);
+    const { onlineMachineIds, selectableMachineIds } = useMachinePresenceMembership(serverId, accountLifetime);
+    const serverProfilesGeneration = useServerProfilesGeneration();
+    const publication = React.useMemo(() => createAppShellPluginUiProjectionPublication(), [accountLifetime]);
+    const snapshot = React.useSyncExternalStore(publication.subscribe, publication.getSnapshot, publication.getSnapshot);
+    React.useLayoutEffect(() => {
+        publication.publishSources({ accountLifetime, availabilityInputs, activeServerId: serverId,
+            serverProfilesGeneration, hostBundledUiEnabled, activeInventoryLoaded, onlineMachineIds, selectableMachineIds });
+    }, [accountLifetime, activeInventoryLoaded, availabilityInputs, hostBundledUiEnabled, onlineMachineIds,
+        publication, selectableMachineIds, serverId, serverProfilesGeneration]);
+    React.useEffect(() => () => publication.dispose(), [publication]);
+    React.useEffect(() => {
+        if (presented && accountLifetime.isCurrent() && !activeInventoryLoaded) {
+            void getSyncSingleton().refreshMachines({ serverId }).catch(() => undefined);
+        }
+    }, [accountLifetime, activeInventoryLoaded, presented, serverId]);
+    const catalog = snapshot.accountLifetime === accountLifetime && accountLifetime.isCurrent()
+        ? snapshot : EMPTY_APP_SHELL_PLUGIN_UI_PROJECTION_SNAPSHOT;
+    const binding = React.useMemo(() => ({ accountLifetime, publication }), [accountLifetime, publication]);
+    return { binding, targets: catalog.projectionTargets, projection: {
+        ...projectPluginUiProjectionAvailability(catalog.projectionUnion, catalog.accountUiProjection),
+        pluginUiProjection: catalog.pluginUiProjection, pluginBrowserProjection: catalog.pluginBrowserProjection,
+        accountLifetime, machineId: catalog.projectionUnion.machineId, serverId,
+        platform: resolvePluginUiProjectionPlatform(),
+        hasEstablishingMembers: catalog.accountCensusPending || catalog.projectionUnion.hasEstablishingMembers,
+    } };
 }

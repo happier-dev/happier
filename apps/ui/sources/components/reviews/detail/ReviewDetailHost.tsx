@@ -941,7 +941,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     scope={scope} onDecide={findings.onDecideMany} onCreateTask={findings.createTask} /> : null;
   return (
     <ReviewPagePluginContent reviewId={artifact.id} serverId={artifact.sourceServerId ?? scope?.serverId ?? null}
-      selection={props.pluginPageSelection}>{menu => {
+      accountLifetime={detail.lifetime} selection={props.pluginPageSelection}>{menu => {
     const headerMenu: readonly PageHeaderMenuAction[] = [...(canSubmit && implementAction ? [{ id: 'implement', testID: 'review-detail:implement-menu', title: implementAction.title,
         disabled: implementAction.disabled, onSelect: implementFindings }] : []),
         ...(newRoundAction && primaryAction !== newRoundAction ? [{ id: 'new-round', testID: 'review-detail:new-round',

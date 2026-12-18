@@ -69,6 +69,13 @@ function surface(screen: Awaited<ReturnType<typeof openReview>>, testID: string)
   return node ? { props: node.props as Record<string, unknown> } : null;
 }
 
+it('carries the addressed Home through a Review plugin page link', () => {
+  const target = { kind: 'app' as const,
+    context: { kind: 'review' as const, reviewId: REVIEW_ID, serverId: 'review-home' } };
+  const path = buildPluginPageRoutePath({ ...target, pluginId: 'acme.notes', localId: 'notes', subPath: 'again' });
+  expect(paramsOf(path)).toMatchObject({ serverId: 'review-home', pluginId: 'acme.notes', pluginPath: 'again' });
+});
+
 it('opens the plugin page a Review link names inside the Review', async () => {
   const href = buildPluginPageRoutePath({ kind: 'app', context: { kind: 'review', reviewId: REVIEW_ID },
     pluginId: 'acme.notes', localId: 'notes', subPath: 'a/b', view: 'wide' });

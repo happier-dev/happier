@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { getPreferredLanguage } from '@/text';
 import {
@@ -264,8 +265,8 @@ export function resolvePluginPageForReference(input: Readonly<{
 }
 
 /** A mounted owner carries one prior catalog, scoped by the incumbent Account and locale. */
-export function usePluginPages(input: Omit<Parameters<typeof resolvePluginPages>[0], 'target'> & { target: PluginPageTarget | null }): readonly PluginPage[] {
-    const authority = captureActiveServerAccountScopeLifetime();
+export function usePluginPages(input: Omit<Parameters<typeof resolvePluginPages>[0], 'target'> & { target: PluginPageTarget | null; accountLifetime?: ServerAccountScopeLifetime | null }): readonly PluginPage[] {
+    const authority = input.accountLifetime === undefined ? captureActiveServerAccountScopeLifetime() : input.accountLifetime;
     const locale = getPreferredLanguage();
     const targetKey = input.target ? pluginPageTargetKey(input.target) : null;
     const previous = React.useRef<Readonly<{

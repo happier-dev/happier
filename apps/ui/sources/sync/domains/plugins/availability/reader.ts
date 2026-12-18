@@ -1106,6 +1106,17 @@ type InstalledUiEntryBasis = NonNullable<PluginMachineMaterializationV1['declare
 type InstalledDeclarationProjection = Readonly<{ model: PluginUiProjectionModel; index: PublishedProjectionPluginIndex }>;
 type InstalledDeclarationModels = Map<PluginPortableReleaseManifestV1 | null, Map<InstalledUiEntryBasis, InstalledDeclarationProjection>>;
 
+function daemonDocumentSourceField(
+    renderer: Readonly<Record<string, unknown>>,
+    daemonResourceIds: ReadonlySet<string> | undefined,
+): Readonly<{ requiresDaemonDocumentSource?: true }> {
+    const source = renderer.documentSource;
+    return source && typeof source === 'object'
+        && 'resourceId' in source && typeof source.resourceId === 'string'
+        && daemonResourceIds?.has(source.resourceId)
+        ? { requiresDaemonDocumentSource: true } : {};
+}
+
 function projectInstalledDeclarations(pluginId: string, declaration: PluginPortableReleaseManifestV1 | null,
     declaredUiEntries: PluginMachineMaterializationV1['declaredUiEntries']): PluginUiProjectionModel {
     const registrySources = declaration ? (declaration.contributes?.registrySources ?? []).map(definition =>
@@ -1128,8 +1139,23 @@ function projectInstalledDeclarations(pluginId: string, declaration: PluginPorta
         id: buildQualifiedPluginContributionKey({ pluginId, localId: definition.id }),
         pluginId, pluginVersion: declaration.version, definition,
     })) : [];
-    return preparePluginUiProjectionOrigins(normalizePluginInstalledUiDeclarations(declaredUiEntries ?? {}, undefined,
-        undefined, registrySources, skills, storeKinds, subjectKinds, machineRecipes, machineSetupPresets));
+    const projection = normalizePluginInstalledUiDeclarations(declaredUiEntries ?? {}, undefined,
+        undefined, registrySources, skills, storeKinds, subjectKinds, machineRecipes, machineSetupPresets);
+    const daemonResourceIds = new Set((declaration?.contributes.resources ?? [])
+        .filter(resource => resource.source === 'dynamic' && resource.execution?.target !== 'account')
+        .map(resource => resource.id));
+    if (daemonResourceIds.size === 0) return preparePluginUiProjectionOrigins(projection);
+    // Installed declarations can demand a live read without granting its capability.
+    function withDaemonDocumentSource<T extends Readonly<{ renderer: Readonly<Record<string, unknown>> }>>(entries: Readonly<Record<string, T>>) {
+        return Object.freeze(Object.fromEntries(Object.entries(entries).map(([id, entry]) => {
+            const field = daemonDocumentSourceField(entry.renderer, daemonResourceIds);
+            return [id, field.requiresDaemonDocumentSource ? Object.freeze({ ...entry, ...field }) : entry];
+        })));
+    }
+    return preparePluginUiProjectionOrigins(Object.freeze({ ...projection,
+        surfacePlacementsById: withDaemonDocumentSource(projection.surfacePlacementsById),
+        settingsPagesById: withDaemonDocumentSource(projection.settingsPagesById),
+    }));
 }
 
 /** The same declaration projection serves census ingestion and a single bundle's fulfillment. */
@@ -3028,13 +3054,9 @@ function deriveAccountUiProjection(input: Readonly<{
     const projection = normalizePluginInstalledUiDeclarations(entries);
     const withAccountSurfaceOrigin = <T extends Readonly<{ pluginId: string; renderer: Readonly<Record<string, unknown>> }>>(entry: T) => {
         const hostAccountOrigin = accountUiOrigins.get(entry.pluginId);
-        const source = entry.renderer.documentSource;
-        const requiresDaemonDocumentSource = source && typeof source === 'object'
-            && 'resourceId' in source && typeof source.resourceId === 'string'
-            && daemonDocumentSources.get(entry.pluginId)?.has(source.resourceId);
         return Object.freeze({ ...entry, hostSupplies: Object.freeze([]),
             ...(hostAccountOrigin ? { occurrenceId: hostAccountOrigin.custodyId, hostAccountOrigin } : {}),
-            ...(requiresDaemonDocumentSource ? { requiresDaemonDocumentSource: true as const } : {}) });
+            ...daemonDocumentSourceField(entry.renderer, daemonDocumentSources.get(entry.pluginId)) });
     };
     // An empty current declaration census still withdraws retained Machine
     // renderers. Keep its package rows when an update removes the last view.

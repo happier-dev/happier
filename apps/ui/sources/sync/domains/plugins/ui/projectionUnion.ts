@@ -1527,14 +1527,16 @@ function publishPluginUnionChanges(snapshot: PluginUiProjectionUnion, members: r
 function declarationContent(record: UnknownRecord): UnknownRecord {
     const { occurrenceId, executionOrigin, sourceCustody, immutableGenerationId, generation,
         enabled, availability, available, runtimeMode, runtimeDiagnostics, diagnostics, ...content } = record;
-    const runtime = content.contributionKind === 'surfacePlacement' || content.contributionKind === 'settingsPage'
-        ? asRecord(content.runtime)
-        : null;
-    if (runtime && Object.hasOwn(runtime, 'resourceCapability')) {
-        // Resource capability belongs to the exact supplier, outside the installed declaration.
-        const { resourceCapability, ...otherRuntime } = runtime;
-        if (Object.keys(otherRuntime).length === 0) delete content.runtime;
-        else content.runtime = otherRuntime;
+    if (content.contributionKind === 'surfacePlacement' || content.contributionKind === 'settingsPage') {
+        // Availability derives document demand from the installed manifest. The live
+        // row carries its supplier's capability independently of that demand annotation.
+        delete content.requiresDaemonDocumentSource;
+        const runtime = asRecord(content.runtime);
+        if (runtime && Object.hasOwn(runtime, 'resourceCapability')) {
+            const { resourceCapability, ...otherRuntime } = runtime;
+            if (Object.keys(otherRuntime).length === 0) delete content.runtime;
+            else content.runtime = otherRuntime;
+        }
     }
     const renderer = asRecord(content.renderer);
     if (renderer?.kind !== 'declarative' || renderer.model === undefined) return content;
@@ -2601,11 +2603,12 @@ function derivePluginUiProjectionUnion(
         for (const pluginId of admittedPluginIds) {
             let installedPackage = model.installedPackagesById[pluginId];
             const selectedMember = selectedMembersByPluginId.get(pluginId);
-            // Coverage belongs to the selected publication, even when another
-            // selectable replica supplies different declarations.
+            // An origin-stamped Machine census is only complete in the union
+            // when the same selection also admits its Resource rows.
             if (installedPackage?.resourceDeclarationsComplete
                 && ((readMemberPluginPhase(member, pluginId) !== 'current' && !memberHasCurrentField(member, 'resourcesById'))
-                    || (conflictedPluginIds.has(pluginId) && selectedMember !== member))) {
+                    || ((installedPackage.executionOrigin !== undefined || conflictedPluginIds.has(pluginId))
+                        && selectedMember !== member))) {
                 const { resourceDeclarationsComplete: _coverage, ...retainedPackage } = installedPackage;
                 installedPackage = Object.freeze(retainedPackage);
             }

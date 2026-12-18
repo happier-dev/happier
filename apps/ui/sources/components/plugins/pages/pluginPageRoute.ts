@@ -100,7 +100,7 @@ export function parsePluginAppPageRoutePath(href: string): Readonly<{
     } catch { return null; }
 }
 
-export type PluginPageTarget = Readonly<{ kind: 'app'; context?: Readonly<{ kind: 'review'; reviewId: string }> }> | Readonly<{
+export type PluginPageTarget = Readonly<{ kind: 'app'; context?: Readonly<{ kind: 'review'; reviewId: string; serverId?: string | null }> }> | Readonly<{
     kind: 'project';
     workspaceRefId: string;
     serverId?: string | null;
@@ -114,7 +114,7 @@ export function pluginPageTargetKey(target: PluginPageTarget): string {
     if (target.kind === 'deploymentEnvironment') {
         return JSON.stringify([target.kind, target.serverId, target.projectSourceId, target.environmentId]);
     }
-    return target.kind === 'app' ? target.context ? JSON.stringify(['app', 'review', target.context.reviewId]) : 'app' : JSON.stringify([
+    return target.kind === 'app' ? target.context ? JSON.stringify(['app', 'review', target.context.serverId ?? null, target.context.reviewId]) : 'app' : JSON.stringify([
         'project', target.serverId ?? null, target.workspaceRefId,
         target.rawWorktreeId ?? null, target.rawActiveRootPath ?? null,
     ]);
@@ -144,7 +144,8 @@ export function buildPluginPageRoutePath(input: PluginPageTarget & Readonly<{
             const query = new URLSearchParams({ pluginId: input.pluginId, localId: input.localId });
             if (subPath) query.set('pluginPath', subPath);
             if (input.view != null && input.view !== input.localId) query.set('view', input.view);
-            return `${artifactViewRoute(input.context.reviewId)}?${query}`;
+            const path = artifactViewRoute(input.context.reviewId, { serverId: input.context.serverId ?? undefined });
+            return `${path}${input.context.serverId == null ? '?' : '&'}${query}`;
         }
         case 'project': return buildPluginProjectPageRoutePath(input);
         case 'machine': return buildPluginMachinePageRoutePath(input);
