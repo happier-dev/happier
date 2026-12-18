@@ -292,8 +292,16 @@ function defaultSpawnProcess({
   persistOutput = true,
   lineFilter,
   onLine,
+  input,
 }) {
-  return spawnProc(label, command, args, env, { silent, persistOutput, lineFilter, onLine });
+  const child = spawnProc(label, command, args, env, { silent, persistOutput, lineFilter, onLine,
+    ...(input === undefined ? {} : { stdio: ['pipe', 'pipe', 'pipe'] }) });
+  if (input !== undefined) {
+    // The stdin pipe also gives the remote observer its disconnect signal.
+    child.stdin.on('error', () => {});
+    child.stdin.write(input);
+  }
+  return child;
 }
 
 async function defaultStopProcess(child) {
@@ -814,14 +822,17 @@ export async function startStackDevTargets(
       }), `${plan.target.name} reverse tunnel readiness`);
     };
 
-    const spawnTargetWorker = (plan, remoteCommand) => {
+    const spawnTargetWorker = (plan, remoteCommand, input) => {
       const { target } = plan;
       const environmentFailure = { refusal: null, sourceRefusal: null, publication: Promise.resolve(), stderrTail: '',
         serverReadiness: { current: false, events: new EventEmitter() },
         daemonReadiness: { current: { state: 'starting' }, events: new EventEmitter() } };
       const worker = spawnProcess({
         label: `remote:${target.name}`, command: 'ssh',
-        args: buildSshWorkerArgs(target, { remoteCommand, sshArgs: openSsh.sshArgs }),
+        // OpenSSH PTYs can echo input and apply terminal line limits.
+        args: buildSshWorkerArgs(target, { remoteCommand, sshArgs: openSsh.sshArgs,
+          tty: input === undefined ? undefined : false }),
+        input,
         env: infraEnv,
         onLine: ({ stream, line }) => {
           if (stream === 'stdout' && (line === SOURCE_SERVER_READY_LINE || line === SOURCE_SERVER_STARTING_LINE)) {
@@ -1309,7 +1320,7 @@ export async function startStackDevTargets(
           await prepareRemoteServices();
         }
         if (closed) return null;
-        const remoteCommand = plan.preserveDaemon && !services.server && !services.expo
+        const remoteStart = plan.preserveDaemon && !services.server && !services.expo
           ? null : buildRemoteStackCommand(target, remoteStackOptions);
         if (waitsForPlacedServer(plan)) {
           // The reverse listener can bind while its upstream Home is cold.
@@ -1327,7 +1338,7 @@ export async function startStackDevTargets(
         // Initial establishment and reconnect await the owning SSH confirmation.
         await verifyTargetForward(plan);
         beginPhase('worker');
-        if (!remoteCommand) return null;
+        if (!remoteStart) return null;
         if (carriesServerIdentityRecord(plan)) {
           const serverIdentityId = await carryStackOwnServerIdentityRecord({ stackName, runtimeMode, env: infraEnv,
             serverTarget: serverPlan?.target ?? null, daemonTarget: target, sshArgs: openSsh.sshArgs }, { runProcess });
@@ -1341,7 +1352,7 @@ export async function startStackDevTargets(
         // A real replacement is admitted through fresh identity probes. An
         // observer-only reattachment never passes through startup or capture.
         if (sourceSnapshot) sourceRuntimeObservationsByTarget.delete(target.name);
-        const worker = spawnTargetWorker(plan, remoteCommand);
+        const worker = spawnTargetWorker(plan, remoteStart.command, remoteStart.input);
         if (deferCompanionPreparation && !provisionedTargets.has(target.name)) {
           deferredCompanionPreparationsByTarget.set(target.name, {
             run: prepareRemoteServices,

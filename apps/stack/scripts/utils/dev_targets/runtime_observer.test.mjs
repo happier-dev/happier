@@ -110,9 +110,9 @@ test('runtime observation can disconnect and reattach without killing its detach
   });
   await waitForServerReady(`http://127.0.0.1:${port}`);
   const runtime = await recordStackRuntimeStart(statePath, { stackName: 'fixture', ownerPid: owner.pid, logs: { runner: logPath } });
-  const attach = async () => {
+  const attach = async ({ stdinLifetime = false } = {}) => {
     const child = spawn(process.execPath, [fileURLToPath(new URL('./runtime_observer.mjs', import.meta.url)),
-      statePath], { stdio: ['ignore', 'pipe', 'pipe'] });
+      statePath, ...(stdinLifetime ? ['--stdin-lifetime'] : [])], { stdio: [stdinLifetime ? 'pipe' : 'ignore', 'pipe', 'pipe'] });
     children.push(child);
     let output = '';
     child.stdout.on('data', chunk => { output += chunk; });
@@ -123,11 +123,11 @@ test('runtime observation can disconnect and reattach without killing its detach
     await ready;
     return { child, output: () => output };
   };
-  const first = await attach();
+  const first = await attach({ stdinLifetime: true });
   assert.doesNotMatch(first.output(), /initial-runtime-line/, 'initial observation does not replay completed startup phases');
   const firstExit = once(first.child, 'exit');
-  first.child.kill('SIGTERM');
-  await firstExit;
+  first.child.stdin.end();
+  assert.equal((await firstExit)[0], 0, 'startup observation must settle when SSH stdin closes');
   assert.equal(owner.exitCode, null, 'disconnecting observation must not retire the runtime owner');
   const second = await attach();
   const appended = new Promise(resolve => second.child.stdout.on('data', () => {

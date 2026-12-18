@@ -39,6 +39,10 @@ import { decideDevStartupTopology, observeDevServerStartupTopology } from '../de
 import { waitForBackgroundStackReadiness } from '../../stack/run_script_with_stack_env.mjs';
 import { resolveSourceRuntimeReloadArguments } from '../../runtime/launch/prepareSourceRuntimeReload.mjs';
 
+function projectedStackEnv(input) {
+  return input ? JSON.parse(Buffer.from(input.trim(), 'base64').toString('utf8')).frame.lines.join('\n') : '';
+}
+
 const successfulDependencyBootstrap = async () => ({ code: 0 });
 const repoDir = fileURLToPath(new URL('../../../../../', import.meta.url));
 
@@ -1440,7 +1444,7 @@ test(`co-located server recovery retains its private port and the preserved daem
       'the preserved daemon must retain its descriptor-declared canonical endpoint');
     assert.ok(!tunnel?.args.includes(`127.0.0.1:${incumbentServerPort}:127.0.0.1:${localServerPort}`),
       'a reverse forward must not occupy the port the co-located replacement server needs');
-    assert.match(worker?.args.at(-1) ?? '', new RegExp(`HAPPIER_STACK_SERVER_PORT=${expectedPrivatePort}`));
+    assert.match(projectedStackEnv(worker?.input), new RegExp(`HAPPIER_STACK_SERVER_PORT=${expectedPrivatePort}`));
     assert.ok(states.every(state => !Object.hasOwn(state, 'serverPort')),
       'native startup evidence must not become a controller runtime field');
 
@@ -3079,6 +3083,9 @@ test('dependency bootstrap delegates to the cancellable remote execution owner',
 test('remote service startup retires the prior Stack in a visible finite phase before spawning its worker', async () => {
   const root = await mkdtemp(join(tmpdir(), 'hstack-dev-target-retire-phase-'));
   const calls = [];
+  const envFile = join(root, 'controller.env');
+  const projectedValue = randomBytes(24).toString('hex');
+  await writeFile(envFile, `OPERATOR_SETTING=${projectedValue}\n`);
   const targetStates = [];
   const target = {
     name: 'mac',
@@ -3106,7 +3113,7 @@ test('remote service startup retires the prior Stack in a visible finite phase b
           services: { server: true, expo: false, daemon: false },
         }],
         onTargetStateChange: (state) => targetStates.push(state),
-        env: {},
+        env: { HAPPIER_STACK_ENV_FILE: envFile },
       },
       {
         runDependencyBootstrap: successfulDependencyBootstrap,
@@ -3122,9 +3129,9 @@ test('remote service startup retires the prior Stack in a visible finite phase b
             return { exitCode: input.command === 'ssh' && remoteCommand.includes('stack.runtime.json') ? 1 : 0 };
           } });
         },
-        spawnProcess: ({ label, command, args, env, silent, persistOutput }) => {
+        spawnProcess: ({ label, command, args, env, silent, persistOutput, input }) => {
           const child = { label, command, args, env, silent, persistOutput, exitCode: null };
-          calls.push({ kind: 'spawn', label, command, args, env, silent, persistOutput, child });
+          calls.push({ kind: 'spawn', label, command, args, env, silent, persistOutput, child, input });
           return child;
         },
         stopProcess: async (child) => {
@@ -3158,10 +3165,17 @@ test('remote service startup retires the prior Stack in a visible finite phase b
       'prior Stack retirement must use independent SSH control without disturbing the shared master',
     );
     assert.ok(workerCallIndex > stopCallIndex, 'the long-lived worker must start only after retirement completes');
-    assert.doesNotMatch(calls[workerCallIndex].args.at(-1), /stack stop/);
+    assert.equal(calls[workerCallIndex].args.some(arg => arg.includes(projectedValue)), false,
+      'projected Stack env values must stay out of the spawned SSH argv');
+    const workerCall = calls[workerCallIndex];
+    assert.equal(workerCall.args.includes('-T'), true, 'SSH must use a pipe without terminal echo');
+    assert.equal(workerCall.args.some(arg => arg.includes(workerCall.input.trim())), false);
+    assert.equal(JSON.parse(Buffer.from(workerCall.input.trim(), 'base64').toString('utf8')).frame.lines
+      .includes(`OPERATOR_SETTING=${projectedValue}`), true, 'the projected value must reach worker stdin');
+    assert.doesNotMatch(workerCall.args.at(-1), /stack stop/);
     assert.match(
       calls[workerCallIndex].args.at(-1),
-      /stack new .*--if-missing.*stack env .* set.*stack dev/,
+      /stack new .*--if-missing[\s\S]*programs\.project[\s\S]*stack dev/,
       'the supervisor must launch the public remote command that initializes the target Stack before dev',
     );
     const tunnelCall = calls.find((call) => (
@@ -4734,8 +4748,11 @@ test(`remote stack environment refusal for ${variable} settles with its producer
     spawnProcess: input => {
       if (input.label !== 'remote:fixture' || input.args.includes('-N')) return { ...input, exitCode: null };
       workers++;
-      return spawnProc(input.label, '/bin/bash', ['-c', input.args.at(-1)], input.env,
-        { onLine: input.onLine, silent: true, persistOutput: false });
+      const child = spawnProc(input.label, '/bin/bash', ['-c', input.args.at(-1)], input.env,
+        { onLine: input.onLine, silent: true, persistOutput: false, stdio: ['pipe', 'pipe', 'pipe'] });
+      child.stdin.on('error', () => {});
+      child.stdin.end(input.input);
+      return child;
     },
     stopProcess: async child => { if (child && !child.pid) child.exitCode = 0; },
     waitForDaemonReady: ({ signal }) => new Promise((resolve, reject) => {
@@ -5080,8 +5097,8 @@ test('remote Expo ownership does not launch a competing local workspace publicat
           startupEvents.push(`run:${command}`);
           return { code: 0 };
         },
-        spawnProcess: ({ label, command, args, env }) => {
-          const child = { label, command, args, env, exitCode: null };
+        spawnProcess: ({ label, command, args, env, input }) => {
+          const child = { label, command, args, env, input, exitCode: null };
           spawnedProcesses.push(child);
           return child;
         },
@@ -5107,12 +5124,12 @@ test('remote Expo ownership does not launch a competing local workspace publicat
     );
     assert.equal(worker?.env?.HAPPIER_STACK_LOG_TEE_TIMESTAMPS, '1');
     assert.match(
-      worker?.args.at(-1) ?? '',
+      projectedStackEnv(worker?.input),
       /HAPPIER_STACK_EXPO_PUBLIC_PORT=18081/,
       'the target must publish the stable outer port while resolving its own reachable host',
     );
     assert.doesNotMatch(
-      worker?.args.at(-1) ?? '',
+      projectedStackEnv(worker?.input),
       /EXPO_PACKAGER_PROXY_URL=|192\.168\.5\.15/,
       'automatic guest addresses must not override the Expo target\'s own host resolution',
     );
@@ -5291,7 +5308,7 @@ test(`daemon recovery replaces a live SSH process whose reverse listener disappe
     assert.equal(tunnels[0].exitCode, 0, 'the failed forward must be retired before replacement');
     assert.deepEqual(delays, [5_000, 10_000], 'the target lifecycle remains the only recovery backoff owner');
     const replacementCommand = platform === 'windows'
-      ? Buffer.from(workers[1].args.at(-1).split(' -EncodedCommand ').at(-1), 'base64').toString('utf16le')
+      ? JSON.parse(Buffer.from(workers[1].input, 'base64').toString('utf8')).startupScript
       : workers[1].args.at(-1);
     assert.match(replacementCommand, /--reuse-source-runtime/);
     assert.match(replacementCommand, /--restart/);

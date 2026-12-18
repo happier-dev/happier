@@ -66,6 +66,21 @@ import {
 
 const executionId = '018f0f52-5fe8-7a9f-8ef5-f81f20572791';
 
+function projectedStackEnv(input) {
+  return JSON.parse(Buffer.from(input.trim(), 'base64').toString('utf8')).frame.lines.join('\n');
+}
+
+function windowsStackScript(input) {
+  return JSON.parse(Buffer.from(input, 'base64').toString('utf8')).startupScript;
+}
+
+function runRemoteStackFixture({ command, input }, options) {
+  const result = execFileAsync('/bin/bash', ['-c', command], options);
+  result.child.stdin.on('error', () => {});
+  result.child.stdin.end(input);
+  return result;
+}
+
 test('runtime worker SSH sessions cannot attach to a saturated shared master',
   { skip: process.platform === 'win32' }, async t => {
     const { root } = await createTempFixture(t, { prefix: 'hstack-worker-ssh-' });
@@ -115,14 +130,14 @@ test('retained daemon-only connection survives an exited native worker for recov
     await writeFile(join(repoDir, 'apps/stack/scripts/utils/dev_targets/runtime_observer.mjs'), 'process.exitCode = 0;\n');
     await writeFile(join(repoDir, 'apps/stack/scripts/utils/env/env_file.mjs'),
       `export { ensureEnvFileMutated } from ${JSON.stringify(new URL('../env/env_file.mjs', import.meta.url).href)};\n`);
-    const command = buildRemoteStackCommand(target, {
+    const invocation = buildRemoteStackCommand(target, {
       stackName, runtimeMode: 'source-snapshot',
       services: { server: false, daemon: true, expo: false },
       serverUrl, publicServerUrl: serverUrl, remoteServerPort: port,
       canonicalServerUrl: signingOrigin,
       env: { HAPPIER_STACK_ENV_FILE: join(root, 'controller-env') },
     });
-    await promisify(execFile)('bash', ['-c', command], { cwd: repoDir, env: process.env });
+    await runRemoteStackFixture(invocation, { cwd: repoDir, env: process.env });
     const nativeEnv = parseEnvToObject(await readFile(paths.stackEnvPath, 'utf8'));
     assert.equal(nativeEnv.HAPPIER_CANONICAL_SERVER_URL === signingOrigin, true,
       'a daemon-only native client must receive the controller URL owner decision');
@@ -135,14 +150,14 @@ test('retained daemon-only connection survives an exited native worker for recov
     const response = await fetch(new URL('/health', endpoint.internalServerUrl));
     assert.equal(response.status, 200);
     assert.equal((await response.json()).status, 'ok');
-    const windowsCommand = buildRemoteStackCommand({ ...target, platform: 'windows',
+    const { input: windowsInput } = buildRemoteStackCommand({ ...target, platform: 'windows',
       repoDir: 'C:/fixture/repo', cliHomeDir: 'C:/fixture/state/cli' }, {
       stackName, runtimeMode: 'source-snapshot',
       services: { server: false, daemon: true, expo: false },
       serverUrl, publicServerUrl: serverUrl, remoteServerPort: port, env: {},
       canonicalServerUrl: signingOrigin,
     });
-    const windowsProjection = Buffer.from(windowsCommand.split(' ').at(-1), 'base64').toString('utf16le');
+    const windowsProjection = projectedStackEnv(windowsInput);
     assert.ok(windowsProjection.includes(`HAPPIER_STACK_SERVER_PORT=${port}`));
     assert.equal(windowsProjection.includes(`HAPPIER_CANONICAL_SERVER_URL=${signingOrigin}`), true);
   });
@@ -3203,11 +3218,11 @@ test('source snapshot remote commands retain the QA stack home and start source 
       env: { HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: 'repo-producer' },
     };
     assert.deepEqual(resolveRemoteStackStatePaths(target, options), resolveRemoteStackStatePaths(target, { ...options, runtimeMode: 'controlled' }));
-    const invocation = buildRemoteStackCommand(target, options);
-    const command = target.platform === 'windows' ? Buffer.from(invocation.split(' ').at(-1), 'base64').toString('utf16le') : invocation;
+    const { command: invocation, input } = buildRemoteStackCommand(target, options);
+    const command = target.platform === 'windows' ? windowsStackScript(input) : invocation;
     assert.match(command, /stack start/);
     assert.match(command, /--runtime=.*source/);
-    assert.match(command, /HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK=repo-producer/,
+    assert.match(projectedStackEnv(input), /HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK=repo-producer/,
       'native workers must preserve the controller repository producer authority');
     assert.match(command, /--restart/,
       'an initial remote source launch must activate current source before native readiness can admit it');
@@ -3228,15 +3243,15 @@ test('source snapshot remote commands retain the QA stack home and start source 
     assert.match(stopCommand, /apps\/stack\/bin\/hstack\.mjs/);
     const recoveryInvocation = buildRemoteStackCommand(target, { ...options, reuseSourceRuntime: true,
       sourceStartRequestId: executionId });
-    const recoveryCommand = target.platform === 'windows' ? Buffer.from(recoveryInvocation.split(' ').at(-1), 'base64').toString('utf16le') : recoveryInvocation;
+    const recoveryCommand = target.platform === 'windows' ? windowsStackScript(recoveryInvocation.input) : recoveryInvocation.command;
     assert.match(recoveryCommand, /--reuse-source-runtime/);
     assert.match(recoveryCommand, /--restart/);
     assert.match(recoveryCommand, new RegExp(`--source-start-request-id=[^ ]*${executionId}`),
       'both remote launchers carry the parent pending-start identity');
     const refreshInvocation = buildRemoteStackCommand(target, { ...options, refreshSourceRuntime: true });
-    const refreshCommand = target.platform === 'windows' ? Buffer.from(refreshInvocation.split(' ').at(-1), 'base64').toString('utf16le') : refreshInvocation;
+    const refreshCommand = target.platform === 'windows' ? windowsStackScript(refreshInvocation.input) : refreshInvocation.command;
     const cutoffInvocation = buildRemoteStackCommand(target, { ...options, sourceCapturedAfter: '2026-11-13T09:50:03Z' });
-    const cutoffCommand = target.platform === 'windows' ? Buffer.from(cutoffInvocation.split(' ').at(-1), 'base64').toString('utf16le') : cutoffInvocation;
+    const cutoffCommand = target.platform === 'windows' ? windowsStackScript(cutoffInvocation.input) : cutoffInvocation.command;
     assert.match(cutoffCommand, /--source-after=.*2026-11-13T09:50:03Z/);
     assert.doesNotMatch(command, /--source-after=/, 'ordinary starts keep last-green adoption');
     assert.match(refreshCommand, /--restart/, 'a crashed source worker enters preparation before retirement');
@@ -3266,30 +3281,33 @@ test('source snapshot launches the canonical Stack entry directly and preserves 
   writeFakeBin({ root, name: 'uname', content: '#!/bin/sh\nprintf "Linux\\n"\n' });
   writeFakeBin({ root, name: 'systemctl', content: '#!/bin/sh\nexit 1\n' });
   writeFakeBin({ root, name: 'awk', content: '#!/bin/sh\ncase "$*" in */proc/meminfo*) printf "33554432 33554432\\n" ;; *) exec /usr/bin/awk "$@" ;; esac\n' });
+  const envModule = join(repoDir, 'apps/stack/scripts/utils/env/env_file.mjs');
+  mkdirSync(dirname(envModule), { recursive: true });
+  writeFileSync(envModule, `export { ensureEnvFileMutated } from ${JSON.stringify(new URL('../env/env_file.mjs', import.meta.url).href)};\n`);
   const target = { ...posix, repoDir, cliHomeDir: join(root, 'home'), remotePath: [binDir] };
-  const command = buildRemoteStackCommand(target, {
+  const invocation = buildRemoteStackCommand(target, {
     stackName: 'agent-qa', runtimeMode: 'source-snapshot',
     services: { server: false, expo: false, daemon: true }, serverUrl: 'http://127.0.0.1:43001',
   });
   const env = buildNativeAdmissionFixtureEnv();
-  await execFileAsync('/bin/bash', ['-c', command], { env });
+  await runRemoteStackFixture(invocation, { env });
   const invocations = readFileSync(recorded, 'utf8').trim().split('\n').filter(line => line.includes('hstack.mjs stack '));
-  assert.equal(invocations.length, 3);
+  assert.equal(invocations.length, 2);
   assert.match(invocations[0], /^\.\/apps\/stack\/bin\/hstack\.mjs stack new agent-qa /);
-  assert.match(invocations[1], /^\.\/apps\/stack\/bin\/hstack\.mjs stack env agent-qa set /);
-  assert.match(invocations[2], /^\.\/apps\/stack\/bin\/hstack\.mjs stack start agent-qa .*--runtime=source/);
+  assert.match(invocations[1], /^\.\/apps\/stack\/bin\/hstack\.mjs stack start agent-qa .*--runtime=source/);
+  const { stackEnvPath } = commandPolicy.resolveRemoteStackStatePaths(target, { stackName: 'agent-qa', runtimeMode: 'source-snapshot' });
+  rmSync(stackEnvPath);
   writeFileSync(recorded, '');
-  await assert.rejects(execFileAsync('/bin/bash', ['-c', command], { env: { ...env, FAIL_NEW: '1' } }), error => error.code === 23);
+  await assert.rejects(runRemoteStackFixture(invocation, { env: { ...env, FAIL_NEW: '1' } }), error => error.code === 23);
   assert.equal(readFileSync(recorded, 'utf8').trim().split('\n').length, 1);
   // An existing Stack skips the no-op `stack new --if-missing` process (~9 s on a
   // loaded host, after a reload's retirement): its env file is what that checks.
-  const { stackEnvPath } = commandPolicy.resolveRemoteStackStatePaths(target, { stackName: 'agent-qa', runtimeMode: 'source-snapshot' });
   mkdirSync(dirname(stackEnvPath), { recursive: true });
   writeFileSync(stackEnvPath, '');
   writeFileSync(recorded, '');
-  await execFileAsync('/bin/bash', ['-c', command], { env: { ...env, FAIL_NEW: '1' } });
+  await runRemoteStackFixture(invocation, { env: { ...env, FAIL_NEW: '1' } });
   const existing = readFileSync(recorded, 'utf8').trim().split('\n').filter(line => line.includes('hstack.mjs stack '));
-  assert.deepEqual(existing.map(line => line.split(' ')[2]), ['env', 'start']);
+  assert.deepEqual(existing.map(line => line.split(' ')[2]), ['start']);
 });
 
 test('source snapshot identity probe observes selected and loaded component identities and fails closed', async (t) => {
@@ -3374,7 +3392,7 @@ test('source snapshot server placement exports its UI unless borrowed or disable
     remoteServerRuntimeConfig: { serverComponentName: 'happier-server-light', dbProvider: 'sqlite', environment: {} },
   };
   for (const target of [posix, windows]) {
-    const decode = command => target.platform === 'windows' ? Buffer.from(command.split(' ').at(-1), 'base64').toString('utf16le') : command;
+    const decode = ({ command, input }) => target.platform === 'windows' ? windowsStackScript(input) : command;
     assert.match(decode(buildRemoteStackCommand(target, options)), /--ui=.*export/);
     assert.doesNotMatch(decode(buildRemoteStackCommand(target, options)), /--no-ui/);
     assert.doesNotMatch(decode(buildRemoteStackCommand(target, { ...options, borrowedExpoProducerStackName: 'repo-producer' })), /--no-ui/);
@@ -3386,14 +3404,24 @@ test('source snapshot server placement exports its UI unless borrowed or disable
   const fixture = await createTempFixture(t, { prefix: 'hstack-remote-export-mode-' });
   const target = { ...posix, repoDir: fixture.path('repo with spaces'), cliHomeDir: fixture.path('home'), remotePath: [fixture.path('bin')] };
   mkdirSync(target.repoDir, { recursive: true });
+  const envModule = join(target.repoDir, 'apps/stack/scripts/utils/env/env_file.mjs');
+  mkdirSync(dirname(envModule), { recursive: true });
+  writeFileSync(envModule, `export { ensureEnvFileMutated } from ${JSON.stringify(new URL('../env/env_file.mjs', import.meta.url).href)};\n`);
   // Replace only the external Stack process: execute the real remote shell and
   // pass its argv through the same parser, UI policy and server-env owners.
-  writeFakeBin({ root: fixture.root, name: 'node', content: `#!${process.execPath}\nif (process.argv[4] === 'start') process.stdout.write(JSON.stringify(process.argv.slice(2)));\n` });
+  writeFakeBin({ root: fixture.root, name: 'node', content: `#!${process.execPath}
+const args = process.argv.slice(2);
+if (args[0] === '-e') {
+  process.exitCode = require('node:child_process').spawnSync(process.execPath, args, { stdio: 'inherit' }).status ?? 1;
+} else if (args[2] === 'start') {
+  process.stdout.write(JSON.stringify(args));
+}
+` });
   const paths = resolveRemoteStackStatePaths(target, options);
   const uiDir = join(paths.stackBaseDir, 'source-runtime/ui');
   for (const launch of [{}, { reuseSourceRuntime: true, sourceUiLaunch: { uiDir } }, { refreshSourceRuntime: true }]) {
     for (const sourceUi of ['export', 'borrowed', 'disabled']) {
-      const { stdout } = await execFileAsync('/bin/bash', ['-c', buildRemoteStackCommand(target, { ...options, ...launch, sourceUi })]);
+      const { stdout } = await runRemoteStackFixture(buildRemoteStackCommand(target, { ...options, ...launch, sourceUi }));
       const { flags, kv } = parseArgs(JSON.parse(stdout));
       const resolved = resolveSourceQaUiMode({ uiMode: kv.get('--ui'), noUi: flags.has('--no-ui'), consumerStackName: options.stackName });
       assert.equal(resolved, sourceUi === 'export' ? 'export' : 'disabled');
@@ -3431,14 +3459,14 @@ test('controlled remote stacks isolate CLI state and scratch and start the selec
   assert.equal(paths.cliHomeDir, `${paths.stackBaseDir}/cli`);
   assert.equal(paths.workspaceDir, `${paths.stackBaseDir}/workspace`);
   assert.equal(paths.activeServerId, buildStackStableScopeId({ stackName: 'agent-qa', cliIdentity: 'default' }));
-  const command = buildRemoteStackCommand(posix, options);
+  const { command, input } = buildRemoteStackCommand(posix, options);
   assert.match(command, /stack start .*--runtime/);
   assert.match(command, /--no-dev-targets/);
   assert.doesNotMatch(command, /stack dev|--watch/);
   assert.ok(command.includes(paths.cliHomeDir));
   assert.ok(command.includes(paths.workspaceDir));
   assert.match(command, /HAPPIER_STACK_SYNC_BUNDLED_WORKSPACES=0/);
-  assert.match(command, /HAPPIER_PUBLIC_SERVER_URL=http:\/\/127\.0\.0\.1:3005/);
+  assert.match(projectedStackEnv(input), /HAPPIER_PUBLIC_SERVER_URL=http:\/\/127\.0\.0\.1:3005/);
   assert.match(command, /mkdir -p -- .*workspace/);
 });
 
@@ -3452,14 +3480,12 @@ test('controlled writable state rejects the one-way source replica and accepts s
 
 test('controlled daemon-only commands reach the forwarded server without starting a server or UI', () => {
   for (const target of [posix, windows]) {
-    const invocation = buildRemoteStackCommand(target, {
+    const { command: invocation, input } = buildRemoteStackCommand(target, {
       stackName: 'agent-qa', runtimeMode: 'controlled', runtimeSnapshotId: 'daemon-linux',
       services: { server: false, expo: false, daemon: true },
       serverUrl: 'http://127.0.0.1:43001', publicServerUrl: 'http://127.0.0.1:3005',
     });
-    const command = target.platform === 'windows'
-      ? Buffer.from(invocation.split(' ').at(-1), 'base64').toString('utf16le')
-      : invocation;
+    const command = target.platform === 'windows' ? windowsStackScript(input) : invocation;
     assert.match(command, /--no-server/);
     assert.match(command, /--no-ui/);
     assert.ok(command.includes('http://127.0.0.1:43001'));
@@ -4599,27 +4625,25 @@ test('remote execution ids are mandatory and path-safe', () => {
 test('remote daemon launch projects the controller latency switch on POSIX and Windows', () => {
   for (const target of [posix, windows]) {
     for (const setting of ['1', '0', '', undefined]) {
-      const command = buildRemoteStackCommand(target, {
+      const { input } = buildRemoteStackCommand(target, {
         services: { server: false, expo: false, daemon: true },
         serverUrl: 'http://127.0.0.1:43005', stackName: 'remote-qa',
         env: { HAPPIER_WEB_LATENCY_TRACE: setting, UNRELATED_SETTING: 'excluded-value' },
       });
-      const rendered = target.platform === 'windows'
-        ? Buffer.from(command.split(' ').at(-1), 'base64').toString('utf16le') : command;
+      const rendered = projectedStackEnv(input);
       assert.ok(rendered.includes(`HAPPIER_WEB_LATENCY_TRACE=${setting ?? '1'}`));
       assert.doesNotMatch(rendered, /UNRELATED_SETTING|excluded-value/);
     }
   }
   for (const target of [posix, windows]) {
-    const command = buildRemoteStackCommand(target, {
+    const { input } = buildRemoteStackCommand(target, {
       services: { server: true, expo: false, daemon: true },
       serverUrl: 'http://127.0.0.1:43005', publicServerUrl: 'https://qa.example.test',
       remoteServerPort: 43005, stackName: 'remote-qa', env: {},
       remoteServerRuntimeConfig: { serverComponentName: 'happier-server-light', dbProvider: 'sqlite',
         environment: { HAPPIER_WEB_LATENCY_TRACE: '1' } },
     });
-    const rendered = target.platform === 'windows'
-      ? Buffer.from(command.split(' ').at(-1), 'base64').toString('utf16le') : command;
+    const rendered = projectedStackEnv(input);
     assert.match(rendered, /HAPPIER_WEB_LATENCY_TRACE=1/);
     assert.equal([...rendered.matchAll(/HAPPIER_WEB_LATENCY_TRACE=/gu)].length, 1,
       'co-located services must consume one trace setting without a later daemon override');
@@ -4637,12 +4661,11 @@ test('dev-target server defaults latency tracing on while honoring explicit opt-
 test('remote daemon launch carries the operator guest CLI payload root only when the Stack sets it', () => {
   for (const target of [posix, windows]) {
     const render = (env) => {
-      const command = buildRemoteStackCommand(target, {
+      const { input } = buildRemoteStackCommand(target, {
         services: { server: false, expo: false, daemon: true },
         serverUrl: 'http://127.0.0.1:43005', stackName: 'remote-qa', env,
       });
-      return target.platform === 'windows'
-        ? Buffer.from(command.split(' ').at(-1), 'base64').toString('utf16le') : command;
+      return projectedStackEnv(input);
     };
     assert.ok(render({ HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT: '/srv/qa/payload' })
       .includes('HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT=/srv/qa/payload'));
@@ -4659,7 +4682,7 @@ test('remote daemon launch carries the operator guest CLI payload root only when
 
 test('remote daemon command reuses the Stack dev owner and adopts a last-green daemon on reconnect', () => {
   const posixRemoteStack = resolveRemoteStackStatePaths(posix, { stackName: 'repo-local-dev' }).stackName;
-  const command = buildRemoteDaemonCommand(posix, {
+  const { command } = buildRemoteDaemonCommand(posix, {
     serverUrl: 'http://127.0.0.1:43005',
     activeServerId: 'stack_repo__id_default',
     stackName: 'repo-local-dev',
@@ -4670,7 +4693,7 @@ test('remote daemon command reuses the Stack dev owner and adopts a last-green d
   );
   assert.doesNotMatch(command, /--restart/);
   assert.match(command, new RegExp(`stack new .*${posixRemoteStack}.*--if-missing`));
-  assert.match(command, new RegExp(`stack env .*${posixRemoteStack}.* set`));
+  assert.match(command, /programs\.project/);
   assert.match(command, /HAPPIER_HOME_DIR/);
   assert.match(command, /HAPPIER_STACK_HOME_DIR/);
   assert.match(command, /HAPPIER_STACK_CLI_HOME_DIR/);
@@ -4684,12 +4707,12 @@ test('remote daemon command reuses the Stack dev owner and adopts a last-green d
   assert.doesNotMatch(command, /pnpm run dev /);
 
   const windowsRemoteStack = resolveRemoteStackStatePaths(windows, { stackName: 'repo-local-dev' }).stackName;
-  const windowsCommand = buildRemoteDaemonCommand(windows, {
+  const { input: windowsInput } = buildRemoteDaemonCommand(windows, {
     serverUrl: 'http://127.0.0.1:43105',
     activeServerId: 'stack_repo__id_default',
     stackName: 'repo-local-dev',
   });
-  const decodedPowerShell = Buffer.from(windowsCommand.split(' ').at(-1), 'base64').toString('utf16le');
+  const decodedPowerShell = windowsStackScript(windowsInput);
   assert.match(decodedPowerShell, /\$env:HAPPIER_STACK_HOME_DIR/);
   assert.match(decodedPowerShell, /\$env:HAPPIER_STACK_CLI_HOME_DIR/);
   assert.match(
@@ -4704,7 +4727,7 @@ test('remote daemon command reuses the Stack dev owner and adopts a last-green d
   assert.doesNotMatch(decodedPowerShell, /stack stop/);
   assert.doesNotMatch(decodedPowerShell, /--restart/);
   assert.match(decodedPowerShell, new RegExp(`stack new '${windowsRemoteStack}'.*--if-missing`));
-  assert.match(decodedPowerShell, new RegExp(`stack env '${windowsRemoteStack}'.* set`));
+  assert.match(decodedPowerShell, /programs\.project/);
 });
 
 test('remote lifecycle retirement is a separate lightweight command before the long-lived worker', () => {
@@ -4720,7 +4743,7 @@ test('remote lifecycle retirement is a separate lightweight command before the l
   };
 
   const stopCommand = buildRemoteStackStopCommand(posix, options);
-  const workerCommand = buildRemoteStackCommand(posix, options);
+  const { command: workerCommand } = buildRemoteStackCommand(posix, options);
   const posixRemoteStack = resolveRemoteStackStatePaths(posix, { stackName: options.stackName }).stackName;
   assert.match(stopCommand, /HAPPIER_STACK_SYNC_BUNDLED_WORKSPACES=.*0/);
   assert.match(stopCommand, new RegExp(`stack stop .*${posixRemoteStack}.* --yes --no-docker`));
@@ -4731,10 +4754,10 @@ test('remote lifecycle retirement is a separate lightweight command before the l
   assert.doesNotMatch(workerCommand, /stack stop/);
   assert.match(workerCommand, /HAPPIER_STACK_HOME_DIR/);
   assert.match(workerCommand, new RegExp(`stack new .*${posixRemoteStack}.*--if-missing`));
-  assert.match(workerCommand, new RegExp(`stack env .*${posixRemoteStack}.* set`));
+  assert.match(workerCommand, /programs\.project/);
   assert.ok(
-    workerCommand.indexOf('stack new') < workerCommand.indexOf('stack env')
-      && workerCommand.indexOf('stack env') < workerCommand.indexOf('stack dev'),
+    workerCommand.indexOf('stack new') < workerCommand.indexOf('programs.project')
+      && workerCommand.indexOf('programs.project') < workerCommand.indexOf('stack dev'),
     'the Stack lifecycle owner must create-or-preserve, then project target configuration, before dev',
   );
   assert.doesNotMatch(workerCommand, /printf '%s\\n'.*stack-state/);
@@ -4752,17 +4775,14 @@ test('remote lifecycle retirement is a separate lightweight command before the l
   assert.doesNotMatch(decodedWindowsStop, /stack env/);
   assert.doesNotMatch(decodedWindowsStop, /stack dev/);
 
-  const windowsWorkerCommand = buildRemoteStackCommand(windows, options);
-  const decodedWindowsWorker = Buffer.from(
-    windowsWorkerCommand.split(' ').at(-1),
-    'base64',
-  ).toString('utf16le');
+  const { input: windowsWorkerInput } = buildRemoteStackCommand(windows, options);
+  const decodedWindowsWorker = windowsStackScript(windowsWorkerInput);
   assert.match(decodedWindowsWorker, /\$env:HAPPIER_STACK_HOME_DIR/);
   assert.match(decodedWindowsWorker, new RegExp(`stack new '${windowsRemoteStack}'.*--if-missing`));
-  assert.match(decodedWindowsWorker, new RegExp(`stack env '${windowsRemoteStack}'.* set`));
+  assert.match(decodedWindowsWorker, /programs\.project/);
   assert.ok(
-    decodedWindowsWorker.indexOf('stack new') < decodedWindowsWorker.indexOf('stack env')
-      && decodedWindowsWorker.indexOf('stack env') < decodedWindowsWorker.indexOf('stack dev'),
+    decodedWindowsWorker.indexOf('stack new') < decodedWindowsWorker.indexOf('programs.project')
+      && decodedWindowsWorker.indexOf('programs.project') < decodedWindowsWorker.indexOf('stack dev'),
     'the Windows worker must initialize through Stack before dev',
   );
   assert.doesNotMatch(decodedWindowsWorker, /Set-Content -LiteralPath \$stackEnvPath/);
@@ -4778,14 +4798,13 @@ test('remote Stack preserves an explicit allocator arena setting without supplyi
   } });
   assert.equal(Object.hasOwn(ordinary.environment, 'MALLOC_ARENA_MAX'), false);
   for (const target of [posix, windows]) {
-    const command = buildRemoteStackCommand(target, {
+    const { input } = buildRemoteStackCommand(target, {
       services: { server: true, expo: false, daemon: true },
       stackName: 'remote-qa', runtimeMode: 'source-snapshot',
       serverUrl: 'http://127.0.0.1:43005', publicServerUrl: 'http://127.0.0.1:53005',
       remoteServerPort: 43005, remoteServerRuntimeConfig: config,
     });
-    const rendered = target.platform === 'windows'
-      ? Buffer.from(command.split(' ').at(-1), 'base64').toString('utf16le') : command;
+    const rendered = projectedStackEnv(input);
     assert.ok(rendered.includes('MALLOC_ARENA_MAX=2'), `${target.platform} omitted allocator configuration`);
     assert.doesNotMatch(rendered, /UNRELATED_SETTING|not-forwarded/);
   }
@@ -4793,14 +4812,14 @@ test('remote Stack preserves an explicit allocator arena setting without supplyi
 
 test('source export forwards the explicit source-map option to POSIX and Windows without forwarding unrelated environment', () => {
   for (const target of [posix, windows]) for (const enabled of ['1', '0']) {
-    const command = buildRemoteStackCommand(target, {
+    const { input } = buildRemoteStackCommand(target, {
       services: { server: true, expo: false, daemon: false },
       stackName: 'remote-qa', runtimeMode: 'source-snapshot', sourceUi: 'export',
       serverUrl: 'http://127.0.0.1:43005', publicServerUrl: 'http://127.0.0.1:53005', remoteServerPort: 43005,
       env: { HAPPIER_UI_EXPORT_SOURCE_MAPS: enabled, UNRELATED_SECRET: 'must-not-forward' },
       remoteServerRuntimeConfig: resolveRemoteServerRuntimeConfig({ serverComponentName: 'happier-server-light', env: { HAPPIER_DB_PROVIDER: 'sqlite' } }),
     });
-    const rendered = target.platform === 'windows' ? Buffer.from(command.split(' ').at(-1), 'base64').toString('utf16le') : command;
+    const rendered = projectedStackEnv(input);
     assert.ok(rendered.includes(`HAPPIER_UI_EXPORT_SOURCE_MAPS=${enabled}`), `${target.platform} dropped source-map option ${enabled}`);
     assert.doesNotMatch(rendered, /UNRELATED_SECRET|must-not-forward/);
   }
@@ -4823,30 +4842,30 @@ test('remote source server and daemon receive the canonical server runtime webap
       env: { HAPPIER_DB_PROVIDER: 'sqlite', HAPPIER_WEBAPP_URL: controllerOrigin },
     }),
   };
-  const command = buildRemoteStackCommand(posix, options);
+  const { input } = buildRemoteStackCommand(posix, options);
 
-  assert.match(command, /HAPPIER_WEBAPP_URL=http:\/\/happier-agent-qa-embed\.localhost:19364/);
-  assert.doesNotMatch(command, /EXPO_PACKAGER_PROXY_URL=/);
+  assert.match(projectedStackEnv(input), /HAPPIER_WEBAPP_URL=http:\/\/happier-agent-qa-embed\.localhost:19364/);
+  assert.doesNotMatch(projectedStackEnv(input), /EXPO_PACKAGER_PROXY_URL=/);
 
-  const unprojected = buildRemoteStackCommand(posix, {
+  const { input: unprojected } = buildRemoteStackCommand(posix, {
     ...options,
     remoteServerRuntimeConfig: {
       ...options.remoteServerRuntimeConfig,
       environment: {},
     },
   });
-  assert.doesNotMatch(unprojected, /HAPPIER_WEBAPP_URL=/,
+  assert.doesNotMatch(projectedStackEnv(unprojected), /HAPPIER_WEBAPP_URL=/,
     'the remote env writer must not make a second origin decision from its ambient env');
 
-  const explicit = buildRemoteStackCommand(posix, {
+  const { input: explicit } = buildRemoteStackCommand(posix, {
     ...options,
     remoteServerRuntimeConfig: {
       ...options.remoteServerRuntimeConfig,
       environment: { HAPPIER_WEBAPP_URL: 'https://explicit.example.test' },
     },
   });
-  assert.match(explicit, /HAPPIER_WEBAPP_URL=https:\/\/explicit\.example\.test/);
-  assert.doesNotMatch(explicit, /HAPPIER_WEBAPP_URL=http:\/\/happier-agent-qa-embed\.localhost:19364/);
+  assert.match(projectedStackEnv(explicit), /HAPPIER_WEBAPP_URL=https:\/\/explicit\.example\.test/);
+  assert.doesNotMatch(projectedStackEnv(explicit), /HAPPIER_WEBAPP_URL=http:\/\/happier-agent-qa-embed\.localhost:19364/);
 });
 
 test('remote light Postgres admits the source-host authority without transporting its URL or secret', () => {
@@ -4858,12 +4877,12 @@ test('remote light Postgres admits the source-host authority without transportin
   assert.equal(config.dbProvider, 'postgres');
   assert.equal(config.environment.HAPPIER_STACK_SHARED_DB_SOURCE_ENV_FILE, '/source-host/dev/env');
   for (const target of [posix, windows]) {
-    const command = buildRemoteStackCommand(target, {
+    const { input } = buildRemoteStackCommand(target, {
       services: { server: true, expo: false, daemon: false }, serverUrl: 'http://127.0.0.1:43005',
       publicServerUrl: 'http://192.168.1.20:53005', activeServerId: 'stack_repo__id_default',
       stackName: 'repo-local-dev', remoteServerPort: 43005, remoteServerRuntimeConfig: config,
     });
-    const decoded = target === windows ? Buffer.from(command.split(' ').at(-1), 'base64').toString('utf16le') : command;
+    const decoded = projectedStackEnv(input);
     assert.match(decoded, /HAPPIER_DB_PROVIDER=postgres/);
     assert.doesNotMatch(decoded, /private-pg-secret|private-master-secret|DATABASE_URL=/);
   }
@@ -4886,24 +4905,23 @@ test('co-located remote server waits for deferred daemon credentials without cre
     deferDaemonStartUntilCredentials: true,
   };
 
-  const command = buildRemoteStackCommand(posix, options);
+  const { command, input } = buildRemoteStackCommand(posix, options);
   const posixRemoteStack = resolveRemoteStackStatePaths(posix, { stackName: options.stackName }).stackName;
-  assert.match(command, /HAPPIER_STACK_DAEMON_WAIT_FOR_AUTH=1/);
+  assert.match(projectedStackEnv(input), /HAPPIER_STACK_DAEMON_WAIT_FOR_AUTH=1/);
   assert.match(command, new RegExp(`stack dev .*${posixRemoteStack}`));
 
-  const ordinaryCommand = buildRemoteStackCommand(posix, {
+  const { input: ordinaryInput } = buildRemoteStackCommand(posix, {
     ...options,
     deferDaemonStartUntilCredentials: false,
   });
-  assert.doesNotMatch(ordinaryCommand, /HAPPIER_STACK_DAEMON_WAIT_FOR_AUTH/);
+  assert.doesNotMatch(projectedStackEnv(ordinaryInput), /HAPPIER_STACK_DAEMON_WAIT_FOR_AUTH/);
 
-  const windowsCommand = buildRemoteStackCommand(windows, options);
-  const decodedWindowsCommand = Buffer.from(windowsCommand.split(' ').at(-1), 'base64').toString('utf16le');
-  assert.match(decodedWindowsCommand, /HAPPIER_STACK_DAEMON_WAIT_FOR_AUTH=1/);
+  const { input: windowsInput } = buildRemoteStackCommand(windows, options);
+  assert.match(projectedStackEnv(windowsInput), /HAPPIER_STACK_DAEMON_WAIT_FOR_AUTH=1/);
 });
 
 test('attended dev-target Stack preserves attended server readiness on the target', () => {
-  const command = buildRemoteStackCommand(posix, {
+  const { command } = buildRemoteStackCommand(posix, {
     services: { server: false, daemon: true },
     serverUrl: 'http://127.0.0.1:43005',
     publicServerUrl: 'http://127.0.0.1:3005',
@@ -4913,7 +4931,7 @@ test('attended dev-target Stack preserves attended server readiness on the targe
   });
 
   assert.match(command, /export HAPPIER_STACK_TUI=1/);
-  const windowsCommand = buildRemoteStackCommand(windows, {
+  const { input: windowsInput } = buildRemoteStackCommand(windows, {
     services: { server: false, daemon: true },
     serverUrl: 'http://127.0.0.1:43005',
     publicServerUrl: 'http://127.0.0.1:3005',
@@ -4921,12 +4939,12 @@ test('attended dev-target Stack preserves attended server readiness on the targe
     stackName: 'repo-local-dev',
     attended: true,
   });
-  const decodedWindowsCommand = Buffer.from(windowsCommand.split(' ').at(-1), 'base64').toString('utf16le');
+  const decodedWindowsCommand = windowsStackScript(windowsInput);
   assert.match(decodedWindowsCommand, /\$env:HAPPIER_STACK_TUI = '1'/);
 });
 
 test('remote Stack server receives the non-secret auth mail, email/password and mail-link origin settings, never the SMTP password', () => {
-  const command = buildRemoteStackCommand(posix, {
+  const { input } = buildRemoteStackCommand(posix, {
     services: { server: true, expo: false, daemon: false },
     serverUrl: 'http://127.0.0.1:43005',
     publicServerUrl: 'http://192.168.1.20:53005',
@@ -4951,6 +4969,7 @@ test('remote Stack server receives the non-secret auth mail, email/password and 
       },
     },
   });
+  const command = projectedStackEnv(input);
   // Mailed links are rendered on the application origin; without it a remote server mails nothing.
   assert.match(command, /HAPPIER_WEBAPP_URL=http:\/\/127\.0\.0\.1:19364/);
   assert.match(command, /HAPPIER_AUTH_EMAIL_SMTP_HOST=127\.0\.0\.1/);
@@ -4961,7 +4980,7 @@ test('remote Stack server receives the non-secret auth mail, email/password and 
   assert.match(command, /HAPPIER_AUTH_EMAIL_FROM_NAME=Happier/);
   assert.match(command, /HAPPIER_FEATURE_AUTH_EMAIL_PASSWORD__ENABLED=true/);
   assert.match(command, /HAPPIER_FEATURE_AUTH_EMAIL_PASSWORD__PROVISION_ENABLED=true/);
-  // A secret would land in a remote command line and a persisted env file: never forwarded.
+  // The runtime config allowlist keeps inherited SMTP credentials off the worker.
   assert.doesNotMatch(command, /smtp-secret-do-not-forward|HAPPIER_AUTH_EMAIL_SMTP_PASSWORD/);
 });
 
@@ -4986,16 +5005,15 @@ test('remote Stack server projects feature configuration without secrets on POSI
       UNRELATED_SETTING: 'unrelated',
     },
   });
-  assert.deepEqual(config.environment, environment);
+  assert.deepEqual(config.environment, { ...environment, HAPPIER_INSTANCE_PING: '0', HAPPIER_WEB_LATENCY_TRACE: '1' });
   for (const target of [posix, windows]) {
-    const command = buildRemoteStackCommand(target, {
+    const { input } = buildRemoteStackCommand(target, {
       services: { server: true, expo: false, daemon: false },
       stackName: 'remote-qa', serverUrl: 'http://127.0.0.1:43005',
       publicServerUrl: 'https://qa.example.test', remoteServerPort: 43005,
       remoteServerRuntimeConfig: config,
     });
-    const rendered = target.platform === 'windows'
-      ? Buffer.from(command.split(' ').at(-1), 'base64').toString('utf16le') : command;
+    const rendered = projectedStackEnv(input);
     for (const [key, value] of Object.entries(environment)) {
       assert.ok(rendered.includes(`${key}=${value}`), `${target.platform} omitted ${key}`);
     }
@@ -5042,49 +5060,49 @@ test('remote Stack server uses the stable outer public URL and projects only sup
       },
     },
   };
-  const command = buildRemoteStackCommand(posix, serverPlacedOptions);
-  assert.match(command, /HAPPIER_STACK_SERVER_PORT=43005/);
-  assert.match(command, /HAPPIER_STACK_SERVER_COMPONENT=happier-server-light/);
-  assert.match(command, /HAPPIER_DB_PROVIDER=sqlite/);
-  assert.match(command, /HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY=required/);
-  assert.match(command, /HAPPIER_SERVER_RETENTION__ENABLED=true/);
-  assert.match(command, /HAPPIER_SERVER_RETENTION__SESSIONS__MODE=delete_inactive/);
-  assert.match(command, /HAPPIER_SQLITE_BUSY_TIMEOUT_MS=45000/);
-  assert.match(command, /HAPPIER_SQLITE_CONNECTION_LIMIT=6/);
+  const { command, input } = buildRemoteStackCommand(posix, serverPlacedOptions);
+  assert.match(projectedStackEnv(input), /HAPPIER_STACK_SERVER_PORT=43005/);
+  assert.match(projectedStackEnv(input), /HAPPIER_STACK_SERVER_COMPONENT=happier-server-light/);
+  assert.match(projectedStackEnv(input), /HAPPIER_DB_PROVIDER=sqlite/);
+  assert.match(projectedStackEnv(input), /HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY=required/);
+  assert.match(projectedStackEnv(input), /HAPPIER_SERVER_RETENTION__ENABLED=true/);
+  assert.match(projectedStackEnv(input), /HAPPIER_SERVER_RETENTION__SESSIONS__MODE=delete_inactive/);
+  assert.match(projectedStackEnv(input), /HAPPIER_SQLITE_BUSY_TIMEOUT_MS=45000/);
+  assert.match(projectedStackEnv(input), /HAPPIER_SQLITE_CONNECTION_LIMIT=6/);
   // The Postgres pool budget is the same server-owned choice as the SQLite one.
-  assert.match(command, /HAPPIER_DB_CONNECTION_LIMIT=30/);
+  assert.match(projectedStackEnv(input), /HAPPIER_DB_CONNECTION_LIMIT=30/);
   // A Stack's own server log level must reach its server wherever it is placed.
-  assert.match(command, /HAPPIER_STACK_SERVER_LOG_LEVEL=debug/);
-  assert.match(command, /HAPPIER_SERVER_LOG_LEVEL=info/);
+  assert.match(projectedStackEnv(input), /HAPPIER_STACK_SERVER_LOG_LEVEL=debug/);
+  assert.match(projectedStackEnv(input), /HAPPIER_SERVER_LOG_LEVEL=info/);
   // Its log format travels with the level: a debug level without the chosen format falls back to pretty.
-  assert.match(command, /HAPPIER_SERVER_LOG_FORMAT=json/);
+  assert.match(projectedStackEnv(input), /HAPPIER_SERVER_LOG_FORMAT=json/);
   // So does its request-latency trace switch, the server's existing correlation owner.
-  assert.match(command, /HAPPIER_WEB_LATENCY_TRACE=1/);
-  assert.doesNotMatch(command, /do-not-forward|private\/remote-state|never-forward-this|HAPPIER_MASTER_SECRET/);
+  assert.match(projectedStackEnv(input), /HAPPIER_WEB_LATENCY_TRACE=1/);
+  assert.doesNotMatch(projectedStackEnv(input), /do-not-forward|private\/remote-state|never-forward-this|HAPPIER_MASTER_SECRET/);
   assert.match(command, /--server-public-url=.*192\.168\.1\.20:53005/);
   // The originating Stack owns the signed auth audience: the remote server must sign the origin's
   // canonical origin, not one derived from the remote target's own Stack name and port.
-  assert.match(command, /HAPPIER_CANONICAL_SERVER_URL=http:\/\/happier-repo-local-dev\.localhost:53288/);
-  const windowsServerCommand = buildRemoteStackCommand(windows, serverPlacedOptions);
-  for (const rendered of [command, Buffer.from(windowsServerCommand.split(' ').at(-1), 'base64').toString('utf16le')]) {
+  assert.match(projectedStackEnv(input), /HAPPIER_CANONICAL_SERVER_URL=http:\/\/happier-repo-local-dev\.localhost:53288/);
+  const { input: windowsServerInput } = buildRemoteStackCommand(windows, serverPlacedOptions);
+  for (const rendered of [projectedStackEnv(input), projectedStackEnv(windowsServerInput)]) {
     assert.match(rendered, /HAPPIER_FEATURE_PLUGINS_UI_ARTIFACT_HOSTING__ENABLED=1/);
     assert.match(rendered, /HAPPIER_FEATURE_PLUGINS_UI_ARTIFACT_HOSTING__MAX_ARTIFACT_BYTES=16777216/);
     assert.match(rendered, /HAPPIER_FEATURE_PLUGINS_UI_ARTIFACT_HOSTING__MAX_ACCOUNT_BYTES=268435456/);
   }
   assert.match(
-    Buffer.from(windowsServerCommand.split(' ').at(-1), 'base64').toString('utf16le'),
+    projectedStackEnv(windowsServerInput),
     /HAPPIER_CANONICAL_SERVER_URL=http:\/\/happier-repo-local-dev\.localhost:53288/,
   );
-  assert.match(Buffer.from(windowsServerCommand.split(' ').at(-1), 'base64').toString('utf16le'), /HAPPIER_WEB_LATENCY_TRACE=1/);
-  assert.match(command, /HAPPIER_STACK_EXPO_DEV_PORT=48081/);
-  assert.match(command, /HAPPIER_STACK_EXPO_HOST=localhost/);
-  assert.match(command, /EXPO_PACKAGER_PROXY_URL=http:\/\/192\.168\.1\.20:18081/);
+  assert.match(projectedStackEnv(windowsServerInput), /HAPPIER_WEB_LATENCY_TRACE=1/);
+  assert.match(projectedStackEnv(input), /HAPPIER_STACK_EXPO_DEV_PORT=48081/);
+  assert.match(projectedStackEnv(input), /HAPPIER_STACK_EXPO_HOST=localhost/);
+  assert.match(projectedStackEnv(input), /EXPO_PACKAGER_PROXY_URL=http:\/\/192\.168\.1\.20:18081/);
   assert.match(command, /--no-daemon/);
   assert.match(command, /--mobile/);
   assert.doesNotMatch(command, /--no-server/);
   assert.doesNotMatch(command, /--no-ui/);
 
-  const expoOnly = buildRemoteStackCommand(posix, {
+  const { command: expoOnly, input: expoOnlyInput } = buildRemoteStackCommand(posix, {
     services: { server: false, expo: true, daemon: false },
     serverUrl: 'http://127.0.0.1:43006',
     publicServerUrl: 'http://192.168.1.20:53005',
@@ -5093,14 +5111,14 @@ test('remote Stack server uses the stable outer public URL and projects only sup
     stackName: 'repo-local-dev',
     remoteExpoPort: 48081,
   });
-  assert.doesNotMatch(expoOnly, /HAPPIER_CANONICAL_SERVER_URL/);
+  assert.doesNotMatch(projectedStackEnv(expoOnlyInput), /HAPPIER_CANONICAL_SERVER_URL/);
   assert.match(expoOnly, /--no-server/);
   assert.match(expoOnly, /--server-url=.*127\.0\.0\.1:43006/);
   assert.match(expoOnly, /--server-public-url=.*192\.168\.1\.20:53005/);
 });
 
 test('remote target resolves automatically detected mobile public addresses at its own startup', () => {
-  const command = buildRemoteStackCommand(posix, {
+  const { command, input } = buildRemoteStackCommand(posix, {
     services: { server: true, expo: true, daemon: false },
     serverUrl: 'http://127.0.0.1:52753',
     // This is the stale guest address that must not be injected into the Mac target.
@@ -5122,10 +5140,10 @@ test('remote target resolves automatically detected mobile public addresses at i
   });
 
   assert.match(command, /--mobile/);
-  assert.match(command, /HAPPIER_STACK_EXPO_HOST=localhost/);
-  assert.match(command, /HAPPIER_STACK_EXPO_PUBLIC_PORT=18829/);
-  assert.match(command, /HAPPIER_STACK_EXPO_DEV_PORT=30685/);
-  assert.doesNotMatch(command, /EXPO_PACKAGER_PROXY_URL=/);
+  assert.match(projectedStackEnv(input), /HAPPIER_STACK_EXPO_HOST=localhost/);
+  assert.match(projectedStackEnv(input), /HAPPIER_STACK_EXPO_PUBLIC_PORT=18829/);
+  assert.match(projectedStackEnv(input), /HAPPIER_STACK_EXPO_DEV_PORT=30685/);
+  assert.doesNotMatch(projectedStackEnv(input), /EXPO_PACKAGER_PROXY_URL=/);
   assert.doesNotMatch(command, /--server-public-url=/);
   assert.doesNotMatch(command, /192\.168\.5\.15/);
 });
@@ -5294,9 +5312,9 @@ test('runtime relay configuration and its withdrawal reach separately placed dae
     const relay = { HAPPIER_IROH_RELAY_POLICY: enabled ? 'automatic' : 'disabled',
       HAPPIER_IROH_RELAY_URLS: enabled ? 'https://relay.example.ts.net:8443' : '',
       HAPPIER_STACK_IROH_RELAY: '0' };
-    const command = buildRemoteStackCommand(target, { services: { daemon: true },
+    const { input } = buildRemoteStackCommand(target, { services: { daemon: true },
       serverUrl: 'http://127.0.0.1:43005', stackName: 'relay-qa', env: relay });
-    const text = target.platform === 'windows' ? Buffer.from(command.split(' ').at(-1), 'base64').toString('utf16le') : command;
+    const text = projectedStackEnv(input);
     for (const [key, value] of Object.entries(relay).filter(([key]) => key !== 'HAPPIER_STACK_IROH_RELAY')) {
       assert.ok(text.includes(`${key}=${value}`), `omitted ${key}`);
     }

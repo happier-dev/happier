@@ -235,6 +235,8 @@ test('placed activation, rollback and named daemon commands use the runtime’s 
     await mkdir(dirname(dotenv), { recursive: true });
     await writeFile(sourceBootstrap, 'globalThis.fixtureControlSourceLoaded = true;');
     await writeFile(dotenv, 'export const parseEnvToObject = () => ({});');
+    await writeFile(join(dirname(dotenv), 'env_file.mjs'),
+      `export { ensureEnvFileMutated } from ${JSON.stringify(new URL('../env/env_file.mjs', import.meta.url).href)};\n`);
     await writeFile(database, `
       if (!globalThis.fixtureControlSourceLoaded) throw new Error('source registration missing');
       export const readLocalStackDatabaseIdentity = () => ({ witness: ${JSON.stringify(witness)} });
@@ -252,8 +254,12 @@ test('placed activation, rollback and named daemon commands use the runtime’s 
   await select('incumbent');
   await recordSourceSelectionRollback({ stackBaseDir });
   await select('replacement');
-  const run = script => execFileAsync('bash', ['-c', script], { env: { ...process.env,
-    NODE_OPTIONS: `--import=${join(target.repoDir, 'apps/stack/bin/hstack.mjs')}` } });
+  const run = invocation => {
+    const result = execFileAsync('bash', ['-c', invocation.command ?? invocation], { env: { ...process.env,
+      NODE_OPTIONS: `--import=${join(target.repoDir, 'apps/stack/bin/hstack.mjs')}` } });
+    if (invocation.input) result.child.stdin.end(invocation.input);
+    return result;
+  };
   assert.match((await run(buildRemoteStackCommand(target, options))).stdout, /replacement start disposable/);
   assert.match((await run(buildRemoteStackCommand(target, { ...options, sourceSelectionRollback: true }))).stdout, /incumbent start disposable/);
   await restoreSourceSelectionRollback({ stackBaseDir });

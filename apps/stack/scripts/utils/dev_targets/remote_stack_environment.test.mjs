@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { promisify } from 'node:util';
 import test from 'node:test';
@@ -11,6 +11,12 @@ import { buildRemoteStackCommand, resolveRemoteStackStatePaths } from './remote_
 import { parseEnvToObject } from '../env/dotenv.mjs';
 
 const execFileAsync = promisify(execFile);
+function runPlacedStack({ command, input }) {
+  const result = execFileAsync('/bin/bash', ['-c', command]);
+  result.child.stdin.on('error', () => {});
+  result.child.stdin.end(input);
+  return result;
+}
 
 async function remoteEnvironmentFixture(t) {
   const fixture = await createTempFixture(t, { prefix: 'hstack-remote-env-' });
@@ -59,8 +65,10 @@ test('placed services receive only operator stack env and retain target-owned pl
     'HAPPIER_STACK_STORAGE_DIR=/controller/storage', 'HAPPIER_STACK_ENV_FILE=/controller/env',
     'HAPPIER_STACK_SERVER_PORT=49999', 'HAPPIER_DEV_TARGET_EXECUTION=0',
   ].join('\n'));
-  const command = buildRemoteStackCommand(target, options);
-  const result = await execFileAsync('/bin/bash', ['-c', command]);
+  const invocation = buildRemoteStackCommand(target, options);
+  assert.equal(invocation.command.includes(privateValue), false);
+  assert.equal(invocation.command.includes(invocation.input.trim()), false);
+  const result = await runPlacedStack(invocation);
   assert.equal((result.stdout + result.stderr).includes(privateValue), false);
   let observed = parseEnvToObject(await readFile(fixture.path('service.env'), 'utf8'));
   assert.equal(observed.OPERATOR_SETTING === operatorValue, true, 'operator value round-trips through the service env');
@@ -80,7 +88,7 @@ test('placed services receive only operator stack env and retain target-owned pl
   assert.equal(observed.HAPPIER_STACK_SERVER_PORT, undefined);
   assert.equal(observed.HAPPIER_DEV_TARGET_EXECUTION, '1');
   await writeFile(options.env.HAPPIER_STACK_ENV_FILE, 'OPERATOR_SETTING=changed\n');
-  await execFileAsync('/bin/bash', ['-c', buildRemoteStackCommand(target, options)]);
+  await runPlacedStack(buildRemoteStackCommand(target, options));
   observed = parseEnvToObject(await readFile(fixture.path('service.env'), 'utf8'));
   assert.equal(observed.OPERATOR_SETTING === 'changed', true);
   assert.equal(observed['OPERATOR.DOTTED'], undefined, 'withdrawing an operator key removes its previous projection');
@@ -88,7 +96,7 @@ test('placed services receive only operator stack env and retain target-owned pl
   assert.equal(observed.TARGET_ONLY_SETTING, undefined);
   assert.equal(observed.HAPPIER_MANAGED_NODE_BIN, undefined);
   await writeFile(options.env.HAPPIER_STACK_ENV_FILE, '');
-  await execFileAsync('/bin/bash', ['-c', buildRemoteStackCommand(target, options)]);
+  await runPlacedStack(buildRemoteStackCommand(target, options));
   observed = parseEnvToObject(await readFile(fixture.path('service.env'), 'utf8'));
   assert.equal(observed.OPERATOR_SETTING, undefined, 'an empty operator file also withdraws keys');
   assert.equal(observed.HAPPIER_STACK_AUTO_AUTH_SEED, '0');
@@ -96,11 +104,57 @@ test('placed services receive only operator stack env and retain target-owned pl
   assert.equal(observed.S3_ACCESS_KEY === privateValue, true);
 });
 
+test('a placed server reads the worker-only env file at each launch', async t => {
+  const { fixture, target, options, paths } = await remoteEnvironmentFixture(t);
+  const workerFile = fixture.path('worker-only.env');
+  options.services = { server: true };
+  options.remoteServerPort = 43001;
+  options.publicServerUrl = 'http://127.0.0.1:43001';
+  options.remoteServerRuntimeConfig = { serverComponentName: 'happier-server-light', dbProvider: 'sqlite', environment: {} };
+  await mkdir(dirname(paths.stackEnvPath), { recursive: true });
+  await writeFile(paths.stackEnvPath, '');
+  await writeFile(options.env.HAPPIER_STACK_ENV_FILE, `HAPPIER_STACK_REMOTE_SERVER_ENV_FILE=${workerFile}\n`);
+
+  let previous;
+  for (let launch = 0; launch < 2; launch++) {
+    const privateValue = randomUUID();
+    // Complete the controller's work before the worker file exists.
+    const invocation = buildRemoteStackCommand(target, options);
+    await writeFile(workerFile, `WORKER_ONLY_SETTING=${privateValue}\nHAPPIER_STACK_REPO_DIR=/invalid\n`, { mode: 0o600 });
+    const result = await runPlacedStack(invocation);
+    const observed = parseEnvToObject(await readFile(fixture.path('service.env'), 'utf8'));
+    assert.equal(observed.WORKER_ONLY_SETTING === privateValue, true, 'the placed server must load the worker-only value');
+    assert.equal(observed.WORKER_ONLY_SETTING === previous, false);
+    assert.equal(observed.HAPPIER_STACK_REPO_DIR === target.repoDir, true);
+    assert.equal(observed.HAPPIER_STACK_REMOTE_SERVER_ENV_FILE, undefined);
+    assert.equal(invocation.command.includes(privateValue), false);
+    assert.equal(Buffer.from(invocation.input, 'base64').includes(privateValue), false);
+    assert.equal((result.stdout + result.stderr).includes(privateValue), false);
+    if (process.platform !== 'win32') assert.equal((await stat(paths.stackEnvPath)).mode & 0o777, 0o600);
+    previous = privateValue;
+    await rm(workerFile);
+  }
+
+  for (const invalidPath of [workerFile, 'relative.env', fixture.root]) {
+    await writeFile(options.env.HAPPIER_STACK_ENV_FILE, `HAPPIER_STACK_REMOTE_SERVER_ENV_FILE=${invalidPath}\n`);
+    await assert.rejects(runPlacedStack(buildRemoteStackCommand(target, options)), error => {
+      const failure = JSON.parse(error.stderr.trim()).error;
+      assert.equal(failure.code, 'remote_stack_env_path_unavailable');
+      assert.equal(failure.variable, 'HAPPIER_STACK_REMOTE_SERVER_ENV_FILE');
+      assert.equal(failure.retryable, false);
+      assert.equal(error.stderr.includes(invalidPath), false);
+      return true;
+    });
+    const retained = parseEnvToObject(await readFile(paths.stackEnvPath, 'utf8'));
+    assert.equal(retained.WORKER_ONLY_SETTING === previous, true, 'refusal must precede projection');
+  }
+});
+
 test('operator relay opt-out does not grant a placed consumer control of its host relay', async t => {
   const { fixture, target, options } = await remoteEnvironmentFixture(t);
   await writeFile(options.env.HAPPIER_STACK_ENV_FILE, 'HAPPIER_STACK_IROH_RELAY=0\n');
   options.env.HAPPIER_IROH_RELAY_POLICY = 'disabled';
-  await execFileAsync('/bin/bash', ['-c', buildRemoteStackCommand(target, options)]);
+  await runPlacedStack(buildRemoteStackCommand(target, options));
   const observed = parseEnvToObject(await readFile(fixture.path('service.env'), 'utf8'));
   assert.equal(observed.HAPPIER_STACK_IROH_RELAY, undefined);
   assert.equal(observed.HAPPIER_IROH_RELAY_POLICY, 'disabled');
@@ -111,7 +165,7 @@ test('a stale explicit managed Node override fails before mutation with its conf
   const { fixture, target, options, paths } = await remoteEnvironmentFixture(t);
   const configuredPath = fixture.path('missing managed node');
   await writeFile(options.env.HAPPIER_STACK_ENV_FILE, `HAPPIER_MANAGED_NODE_BIN=${configuredPath}\n`);
-  await assert.rejects(execFileAsync('/bin/bash', ['-c', buildRemoteStackCommand(target, options)]), error => {
+  await assert.rejects(runPlacedStack(buildRemoteStackCommand(target, options)), error => {
     const failure = JSON.parse(error.stderr.trim()).error;
     assert.equal(failure.code, 'remote_stack_env_path_unavailable');
     assert.equal(failure.variable, 'HAPPIER_MANAGED_NODE_BIN');
@@ -122,7 +176,7 @@ test('a stale explicit managed Node override fails before mutation with its conf
   });
   await assert.rejects(readFile(paths.stackEnvPath), { code: 'ENOENT' });
   await writeFile(options.env.HAPPIER_STACK_ENV_FILE, `HAPPIER_MANAGED_NODE_BIN=${process.execPath}\n`);
-  await execFileAsync('/bin/bash', ['-c', buildRemoteStackCommand(target, options)]);
+  await runPlacedStack(buildRemoteStackCommand(target, options));
   const observed = parseEnvToObject(await readFile(fixture.path('service.env'), 'utf8'));
   assert.equal(observed.HAPPIER_MANAGED_NODE_BIN, process.execPath);
 });
@@ -131,7 +185,7 @@ test('placed services refuse missing target files with a typed value-free error 
   const { fixture, target, options, paths } = await remoteEnvironmentFixture(t);
   const targetFile = fixture.path('trust certificate.pem');
   await writeFile(options.env.HAPPIER_STACK_ENV_FILE, `NODE_EXTRA_CA_CERTS=${targetFile}\n`);
-  await assert.rejects(execFileAsync('/bin/bash', ['-c', buildRemoteStackCommand(target, options)]), error => {
+  await assert.rejects(runPlacedStack(buildRemoteStackCommand(target, options)), error => {
     const failure = JSON.parse(error.stderr.trim());
     assert.equal(failure.error.code, 'remote_stack_env_path_unavailable');
     assert.equal(failure.error.variable, 'NODE_EXTRA_CA_CERTS');
@@ -141,19 +195,19 @@ test('placed services refuse missing target files with a typed value-free error 
   });
   await assert.rejects(readFile(paths.stackEnvPath), { code: 'ENOENT' });
   await writeFile(targetFile, 'public certificate fixture');
-  await execFileAsync('/bin/bash', ['-c', buildRemoteStackCommand(target, options)]);
+  await runPlacedStack(buildRemoteStackCommand(target, options));
   const observed = parseEnvToObject(await readFile(fixture.path('service.env'), 'utf8'));
   assert.equal(observed.NODE_EXTRA_CA_CERTS === targetFile, true);
   await writeFile(`${target.repoDir}/relative-ca.pem`, 'public certificate fixture');
   await writeFile(options.env.HAPPIER_STACK_ENV_FILE, 'NODE_EXTRA_CA_CERTS=relative-ca.pem\n');
-  await execFileAsync('/bin/bash', ['-c', buildRemoteStackCommand(target, options)]);
+  await runPlacedStack(buildRemoteStackCommand(target, options));
   const relativeObserved = parseEnvToObject(await readFile(fixture.path('service.env'), 'utf8'));
   assert.equal(relativeObserved.NODE_EXTRA_CA_CERTS === `${target.repoDir}/relative-ca.pem`, true,
     'relative file settings must keep their target repository meaning after a service changes cwd');
   const missingGitFile = 'missing Git CA.pem';
   await writeFile(options.env.HAPPIER_STACK_ENV_FILE,
     `GIT_CONFIG_COUNT=1\nGIT_CONFIG_KEY_0=http.sslCAInfo\nGIT_CONFIG_VALUE_0=${missingGitFile}\n`);
-  await assert.rejects(execFileAsync('/bin/bash', ['-c', buildRemoteStackCommand(target, options)]), error => {
+  await assert.rejects(runPlacedStack(buildRemoteStackCommand(target, options)), error => {
     const failure = JSON.parse(error.stderr.trim());
     assert.equal(failure.error.code, 'remote_stack_env_path_unavailable');
     assert.equal(failure.error.variable, 'GIT_CONFIG_VALUE_0');
@@ -165,14 +219,14 @@ test('placed services refuse missing target files with a typed value-free error 
 test('operator values are not assumed to be paths, while every module search directory is checked', async t => {
   const { fixture, target, options } = await remoteEnvironmentFixture(t);
   await writeFile(options.env.HAPPIER_STACK_ENV_FILE, 'HTTP_PREFIX=/api\n');
-  await execFileAsync('/bin/bash', ['-c', buildRemoteStackCommand(target, options)]);
+  await runPlacedStack(buildRemoteStackCommand(target, options));
   const observed = parseEnvToObject(await readFile(fixture.path('service.env'), 'utf8'));
   assert.equal(observed.HTTP_PREFIX, '/api');
   await writeFile(options.env.HAPPIER_STACK_ENV_FILE, 'GIT_CONFIG_GLOBAL=/dev/null\n');
-  await execFileAsync('/bin/bash', ['-c', buildRemoteStackCommand(target, options)]);
+  await runPlacedStack(buildRemoteStackCommand(target, options));
   await mkdir(fixture.path('library'));
   await writeFile(options.env.HAPPIER_STACK_ENV_FILE, `NODE_PATH=${fixture.path('library')}:missing-library\n`);
-  await assert.rejects(execFileAsync('/bin/bash', ['-c', buildRemoteStackCommand(target, options)]), error => {
+  await assert.rejects(runPlacedStack(buildRemoteStackCommand(target, options)), error => {
     assert.equal(JSON.parse(error.stderr.trim()).error.variable, 'NODE_PATH');
     return true;
   });
@@ -181,15 +235,23 @@ test('operator values are not assumed to be paths, while every module search dir
 test('Windows placed command carries operator env, protects placement, and checks files before initialization', async t => {
   const { target, options } = await remoteEnvironmentFixture(t);
   await writeFile(options.env.HAPPIER_STACK_ENV_FILE, 'OPERATOR_SETTING=windows\nnode_extra_ca_certs=C:/trust/ca.pem\nHAPPIER_STACK_REPO_DIR=C:/controller\nhappier_stack_repo_dir=C:/controller-lower\n');
-  const encoded = buildRemoteStackCommand({ ...target, platform: 'windows' }, options);
+  const { command: encoded, input } = buildRemoteStackCommand({ ...target, platform: 'windows',
+    repoDir: 'C:/Development workspace/Happier repo', cliHomeDir: 'C:/Users/worker/Happier state' },
+  { ...options, runtimeMode: 'source-snapshot' });
+  assert.ok(encoded.length < 8191, 'placed startup must fit under the default Windows OpenSSH cmd.exe limit');
   const command = Buffer.from(encoded.split(' ').at(-1), 'base64').toString('utf16le');
-  assert.equal(command.includes('OPERATOR_SETTING=windows'), true);
-  assert.equal(command.includes('HAPPIER_STACK_REPO_DIR=C:/controller'), false);
-  assert.equal(command.includes('C:/controller-lower'), false);
-  assert.equal(command.includes('node_extra_ca_certs='), false);
-  assert.equal(command.includes('NODE_EXTRA_CA_CERTS='), true);
-  assert.equal(command.includes('remote_stack_env_path_unavailable'), true);
-  assert.equal(command.indexOf('remote_stack_env_path_unavailable') < command.indexOf('stack new'), true);
+  const { frame: { lines, paths }, startupScript } = JSON.parse(Buffer.from(input.trim(), 'base64').toString('utf8'));
+  assert.equal(lines.includes('OPERATOR_SETTING=windows'), true);
+  assert.equal(lines.some(line => line.includes('C:/controller')), false);
+  assert.equal(lines.some(line => line.startsWith('node_extra_ca_certs=')), false);
+  assert.equal(lines.some(line => line.startsWith('NODE_EXTRA_CA_CERTS=')), true);
+  assert.equal(paths.some(({ variable }) => variable === 'NODE_EXTRA_CA_CERTS'), true);
+  assert.equal(command.includes('OPERATOR_SETTING=windows'), false);
+  assert.equal(command.includes('trust'), false);
+  assert.equal(command.includes(input.trim()), false);
+  assert.match(command, /\[Console\]::ReadLine\(\)/);
+  assert.equal(startupScript.includes('programs.pathCheck'), true);
+  assert.equal(startupScript.indexOf('programs.pathCheck') < startupScript.indexOf('stack new'), true);
 });
 
 test('operator SQLite paths stay target-owned while network database URLs are projected', async t => {
@@ -199,13 +261,13 @@ test('operator SQLite paths stay target-owned while network database URLs are pr
   await writeFile(paths.stackEnvPath, `DATABASE_URL=${workerDatabaseUrl}\n`);
   await writeFile(options.env.HAPPIER_STACK_ENV_FILE,
     'DATABASE_URL=file:/controller/retained/happier-server-light.sqlite\n');
-  await execFileAsync('/bin/bash', ['-c', buildRemoteStackCommand(target, options)]);
+  await runPlacedStack(buildRemoteStackCommand(target, options));
   let observed = parseEnvToObject(await readFile(fixture.path('service.env'), 'utf8'));
   assert.equal(observed.DATABASE_URL, workerDatabaseUrl, 'a controller file URL cannot relocate the target database');
 
   const networkDatabaseUrl = 'postgresql://operator@database.example.test/qa';
   await writeFile(options.env.HAPPIER_STACK_ENV_FILE, `DATABASE_URL=${networkDatabaseUrl}\n`);
-  await execFileAsync('/bin/bash', ['-c', buildRemoteStackCommand(target, options)]);
+  await runPlacedStack(buildRemoteStackCommand(target, options));
   observed = parseEnvToObject(await readFile(fixture.path('service.env'), 'utf8'));
   assert.equal(observed.DATABASE_URL, networkDatabaseUrl, 'network database configuration still reaches the placed service');
 });

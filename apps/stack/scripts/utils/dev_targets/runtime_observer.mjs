@@ -128,6 +128,11 @@ export async function observeRemoteStackRuntime(runtimeStatePath, { output = pro
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  if (process.argv[3] === '--stdin-lifetime') {
+    // Startup uses a pipe instead of a PTY. Only an observer exits on EOF;
+    // the background Stack has its own lifecycle.
+    process.stdin.once('end', () => process.exit(0)).resume();
+  }
   try { await observeRemoteStackRuntime(process.argv[2]); }
   catch { process.stderr.write('[dev-targets] runtime observation ended\n'); process.exitCode = 1; }
 }

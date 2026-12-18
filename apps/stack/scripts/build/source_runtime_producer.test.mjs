@@ -327,7 +327,7 @@ test('last-green reload selection adopts the newest completed producer capture w
   assert.deepEqual((await readFile(compilers, 'utf8')).trim().split('\n'), ['repo-producer', 'repo-producer']);
   // Ordinary remote starts carry no sentinel facts to the worker.
   const { buildRemoteStackCommand } = await import('../utils/dev_targets/remote_commands.mjs');
-  const command = buildRemoteStackCommand({ name: 'worker', platform: 'posix', ssh: 'worker',
+  const { command } = buildRemoteStackCommand({ name: 'worker', platform: 'posix', ssh: 'worker',
     repoDir: '/remote/repo', cliHomeDir: '/remote/home' }, {
     services: { daemon: true }, serverUrl: 'http://127.0.0.1:43005', stackName: 'qa', runtimeMode: 'source-snapshot', env: {},
   });
@@ -366,7 +366,7 @@ test('an explicit-cutoff remote server start prepares without a last-green captu
   await symlink(dirname(createRequire(import.meta.url).resolve('esbuild/package.json')), join(serverDir, 'node_modules/esbuild'), 'dir');
   const { buildRemoteStackCommand, resolveRemoteServerRuntimeConfig } = await import('../utils/dev_targets/remote_commands.mjs');
   const sourceCapturedAfter = new Date().toISOString();
-  const command = buildRemoteStackCommand({ name: 'fixture', platform: 'posix', repoDir, cliHomeDir: join(stacks[0], 'cli') }, {
+  const { command } = buildRemoteStackCommand({ name: 'fixture', platform: 'posix', repoDir, cliHomeDir: join(stacks[0], 'cli') }, {
     stackName: 'qa-one', runtimeMode: 'source-snapshot', sourceCapturedAfter, sourceUi: 'disabled',
     services: { server: true, daemon: false, expo: false }, remoteServerPort: 45454,
     publicServerUrl: 'http://happier-qa-one.localhost:45454',

@@ -17,12 +17,14 @@ test('server CPU profile activation is transient on remote starts and absent fro
       services: { server: true, daemon: true }, remoteServerPort: 43001,
       publicServerUrl: 'http://127.0.0.1:3005',
       remoteServerRuntimeConfig: resolveRemoteServerRuntimeConfig({ serverComponentName: 'happier-server-light', env: {} }) };
-    const decode = command => platform === 'windows'
-      ? Buffer.from(command.split(' ').at(-1), 'base64').toString('utf16le') : command;
-    const profiled = decode(buildRemoteStackCommand(target, { ...options, env: { HAPPIER_STACK_SERVER_CPU_PROF: '1' } }));
-    assert.match(profiled, /--server-cpu-prof/);
-    assert.doesNotMatch(profiled, /HAPPIER_STACK_SERVER_CPU_PROF|NODE_OPTIONS|--cpu-prof-dir/,
-      'activation must not be persisted in the remote env or use the controller log path');
+    const decode = ({ command, input }) => platform === 'windows'
+      ? JSON.parse(Buffer.from(input, 'base64').toString('utf8')).startupScript : command;
+    const profiled = buildRemoteStackCommand(target, { ...options, env: { HAPPIER_STACK_SERVER_CPU_PROF: '1' } });
+    assert.match(decode(profiled), /--server-cpu-prof/);
+    assert.doesNotMatch(decode(profiled), /--cpu-prof-dir/, 'activation must use the worker log path');
+    const { frame } = JSON.parse(Buffer.from(profiled.input, 'base64').toString('utf8'));
+    assert.doesNotMatch(frame.lines.join('\n'), /HAPPIER_STACK_SERVER_CPU_PROF|NODE_OPTIONS/,
+      'activation must not be persisted in the remote env');
     assert.doesNotMatch(decode(buildRemoteStackCommand(target, { ...options, env: {} })), /--server-cpu-prof/);
     assert.doesNotMatch(decode(buildRemoteStackCommand(target, { ...options,
       services: { daemon: true }, serverUrl: 'http://127.0.0.1:43001', env: { HAPPIER_STACK_SERVER_CPU_PROF: '1' } })), /--server-cpu-prof/);
