@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { SUPPORTER_RING_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
-import { Platform } from 'react-native';
+import { Dimensions, Platform } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -875,6 +875,45 @@ describe('PlanSupporterScreen', () => {
         } finally {
             firstReply.resolve(answer(812));
             await screen.unmount();
+        }
+    });
+
+    it.each([
+        { host: 'self-hosted', serverUrl: 'https://self-hosted.example.test', width: 1440, populated: true },
+        { host: 'Cloud', serverUrl: HAPPIER_CLOUD_SERVER_URL, width: 1440, populated: true },
+        { host: 'self-hosted', serverUrl: 'https://self-hosted.example.test', width: 390, populated: false },
+    ])('shows the Storage history cutoff for $host only with records (width $width)', async ({ host, serverUrl, width, populated }) => {
+        respond = () => Response.json(freeOnCloud([]));
+        await upsertAndActivateServer({ serverUrl });
+        await refreshAccountPlan();
+        expect(getAccountPlanEntry().status).toBe('ready');
+        const dimensions = vi.spyOn(Dimensions, 'get').mockReturnValue({ width, height: 844, scale: 1, fontScale: 1 });
+        const ticks = populated ? [{ atMs: Date.now() - 86_400_000, messages: 2, pinned: false, leaving: false }] : [];
+        summary = () => Response.json({
+            rule: { retentionDays: 60, noticeDays: 7, floorAt: Date.now() - 86_400_000 * 90 },
+            windowDays: 90, sessions: ticks.length, ticks, pinnedOlderThanCutoff: 0,
+        });
+        try {
+            const screen = await renderScreen(<PlanHistoryBody />);
+            try {
+                await vi.waitFor(() => expect(screen.findHostByTestId('tick-ribbon')).not.toBeNull());
+                await act(async () => screen.findHostByTestId('tick-ribbon')!.props.onLayout({ nativeEvent: { layout: { width: width - 80 } } }));
+                const shown = screen.getTextContent();
+                const cutoff = t('planSurface.ribbonEdge', { days: 60 });
+                if (populated) {
+                    expect(screen.findAllByTestId('tick-ribbon-edge').length).toBeGreaterThan(0);
+                    expect(shown).toContain(host === 'Cloud' ? cutoff : t('planSurface.days', { count: 60 }));
+                    if (host === 'self-hosted') expect(shown).not.toContain(cutoff);
+                } else {
+                    expect(shown).toContain(t('planSurface.ribbonEmpty'));
+                    expect(texts(screen.root as never).split(' | ')).not.toContain(t('planSurface.daysShort', { count: 60 }));
+                    expect(screen.findAllByTestId('tick-ribbon-edge')).toHaveLength(0);
+                }
+            } finally {
+                await screen.unmount();
+            }
+        } finally {
+            dimensions.mockRestore();
         }
     });
 

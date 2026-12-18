@@ -184,7 +184,7 @@ export function PlanHistoryBody() {
             <>
             <View style={styles.ribbonWrap}>
                 {summary ? (
-                    <PlanHistoryRibbon summary={summary} nowMs={summaryState.readAtMs} retentionDays={sessionsPeriod} compact={compact} />
+                    <PlanHistoryRibbon summary={summary} nowMs={summaryState.readAtMs} retentionDays={sessionsPeriod} compact={compact} isOfficialCloud={isOfficialCloud} />
                 ) : summaryState.status === 'error' ? (
                     <Text variant="body" style={styles.secondary}>{t('planSurface.ribbonUnavailable')}</Text>
                 ) : null}
@@ -224,10 +224,10 @@ export function PlanHistoryBody() {
  * server's window, pins as gold dots, sessions leaving soon as outlines, and this plan's edge where it
  * falls inside the window. Assistive technology reads the counts.
  */
-function PlanHistoryRibbon(props: Readonly<{ summary: SessionRetentionSummary; nowMs: number; retentionDays: number | null; compact: boolean }>) {
+function PlanHistoryRibbon(props: Readonly<{ summary: SessionRetentionSummary; nowMs: number; retentionDays: number | null; compact: boolean; isOfficialCloud: boolean }>) {
     const { theme } = useUnistyles();
     const pluginTheme = usePluginUiTheme(theme);
-    const { summary, nowMs, retentionDays, compact } = props;
+    const { summary, nowMs, retentionDays, compact, isOfficialCloud } = props;
     const ticks = React.useMemo(() => summary.ticks.map((tick) => ({
         at: tick.atMs, magnitude: tick.messages, marked: tick.pinned, outlined: tick.leaving,
     })), [summary.ticks]);
@@ -238,7 +238,11 @@ function PlanHistoryRibbon(props: Readonly<{ summary: SessionRetentionSummary; n
     }], [compact, nowMs]);
     const edge = retentionDays === null ? null : {
         at: nowMs - retentionDays * DAY_MS,
-        label: compact ? t('planSurface.daysShort', { count: retentionDays }) : t('planSurface.ribbonEdge', { days: retentionDays }),
+        label: compact
+            ? t('planSurface.daysShort', { count: retentionDays })
+            : isOfficialCloud
+                ? t('planSurface.ribbonEdge', { days: retentionDays })
+                : t('planSurface.days', { count: retentionDays }),
     };
     const counts = {
         sessions: summary.ticks.filter((tick) => tick.atMs >= domain.start).length,

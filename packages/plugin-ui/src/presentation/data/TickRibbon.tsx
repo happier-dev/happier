@@ -139,6 +139,8 @@ export function TickRibbon(props: TickRibbonProps) {
       (tick) => tick.at >= props.domain.start && tick.at <= props.domain.end,
     ).length;
 
+  const visibleEdge = visible === 0 ? null : edge;
+
   // Axis labels between the two ends: the edge first, then guides, each kept only when it clears the ones placed.
   const charPx =
     (text.caption.fontSize ?? 12) * HAPPIER_DATA_METRICS.averageCharacterEm;
@@ -154,7 +156,7 @@ export function TickRibbon(props: TickRibbonProps) {
       ],
     ];
     const candidates = [
-      ...(edge ? [{ key: 'edge', ...edge }] : []),
+      ...(visibleEdge ? [{ key: 'edge', ...visibleEdge }] : []),
       ...(props.guides ?? []).map((guide, index) => ({
         key: `guide-${index}`,
         ...guide,
@@ -186,8 +188,8 @@ export function TickRibbon(props: TickRibbonProps) {
     }
   }
   const edgeX =
-    edge && width > 0 && span > 0
-      ? ((edge.at - props.domain.start) / span) * width
+    visibleEdge && width > 0 && span > 0
+      ? ((visibleEdge.at - props.domain.start) / span) * width
       : null;
   const colors = props.theme.colors;
 
