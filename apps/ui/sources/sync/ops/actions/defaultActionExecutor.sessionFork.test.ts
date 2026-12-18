@@ -14,8 +14,6 @@ import { PluginProjectionV2Schema} from '@happier-dev/protocol/daemon/contributi
 import { SessionCreationCorrespondenceV1Schema} from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { SessionForkRpcParamsSchema} from '@happier-dev/protocol/sessions/fork';
 import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
-import {
-  normalizeActionsSettingsV1} from '@happier-dev/protocol/actions/actionSettings';
 import { type ActionExecutorContext} from '@happier-dev/protocol/actions/executor/types';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SESSION_WORKSPACE_RETURN_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/sessionWorkspaceReturnActionIdsV1';
@@ -321,11 +319,11 @@ describe('default Action executor Session lifecycle contracts', () => {
 
   it('admits the chooser through Action policy before emitting a fork', async () => {
     installSession();
-    setSettings({ actionsSettingsV1: normalizeActionsSettingsV1({ v: 1, actions: { 'session.fork': { disabledSurfaces: ['ui'] } } }) });
+    await homes.setActionPolicy(serverId, 'session.fork', 'ui', 'off');
     const { harness, navigate } = await mountForkFlow();
     await act(async () => { await harness.getCurrent().submit('replay'); });
     expect(harness.getCurrent().phase).toEqual({ type: 'choosing' });
-    expect(harness.getCurrent().failure).toMatchObject({ route: 'replay', kind: 'error' });
+    expect(harness.getCurrent().failure).toMatchObject({ route: 'replay', kind: 'error', actionFailure: { errorCode: 'action_disabled' } });
     expect(outgoing).toEqual([]);
     expect(navigate).not.toHaveBeenCalled();
   });
