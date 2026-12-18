@@ -162,7 +162,8 @@ async function runFocusedVitest(root, files, configs) {
 
 export async function runChangedTests({ worktree, installDir, tree, files }) {
   worktree = await realpath(worktree);
-  const dirs = [...(await readWorkspacePackages(worktree)).values()].map(workspace => relative(worktree, workspace.root)).filter(Boolean);
+  const packages = await readWorkspacePackages(worktree);
+  const dirs = [...packages.values()].map(workspace => relative(worktree, workspace.root)).filter(Boolean);
   await mountCapturedWorkspaceDependencies({ sourceDir: installDir, captureDir: worktree, workspaceDirs: dirs, capturedOnly: true });
   process.chdir(worktree);
   const home = installTestHomeEnvironment();
@@ -170,13 +171,13 @@ export async function runChangedTests({ worktree, installDir, tree, files }) {
   // Set this after Home isolation, which clears inherited Stack settings.
   process.env.HAPPIER_STACK_SKIP_REFRESH_DEPS = '1';
   try {
-    return { tree, rows: await runFiles(worktree, dirs, files, tree) };
+    return { tree, rows: await runFiles(worktree, dirs, files, tree, packages) };
   } finally {
     home.cleanup();
   }
 }
 
-async function runFiles(worktree, dirs, files, tree) {
+async function runFiles(worktree, dirs, files, tree, packages) {
   const load = path => import(pathToFileURL(join(worktree, 'scripts/testing', path)).href);
   const rows = [];
   const vitestBatches = new Map();
@@ -189,6 +190,17 @@ async function runFiles(worktree, dirs, files, tree) {
     const ownerDir = dirs.filter(dir => file.startsWith(`${dir}/`)).sort((left, right) => right.length - left.length)[0] ?? '';
     if (NODE_TEST_IMPORT.test(source) && !file.includes('.real.integration.')) {
       const cwd = join(worktree, ownerDir);
+      // The packed author suite and its plain Node children read installed exports.
+      if (file === 'packages/tests/scripts/plugin-platform/run-packed-author-ui-compat.test.mjs'
+        && packages.get('@happier-dev/tests')?.manifest.scripts?.['test:prepare:packed-author-fixture'] !== undefined) {
+        try {
+          const { runPnpmCommand } = await load('lib/runPnpmCommand.ts');
+          await runPnpmCommand({ id: ownerDir, args: ['--dir', cwd, '--silent', 'run', 'test:prepare:packed-author-fixture'] }, worktree);
+        } catch (error) {
+          rows.push({ file, status: 'unavailable', detail: diagnostic(error) });
+          continue;
+        }
+      }
       const passed = await nodeTest(worktree, cwd, relative(cwd, join(worktree, file)), source);
       rows.push({ file, status: passed ? 'pass' : 'fail', ...(passed ? {} : { detail: 'Node test failed on the checked tree.' }) });
       continue;

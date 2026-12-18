@@ -50,6 +50,28 @@ test('uses the requested export', () => assert.equal(value, '${expected}'));`);
   assert.deepEqual(report.rows, files.map(file => ({ file, status: 'pass' })), output);
 });
 
+test('only the packed author Node suite consumes its checked workspace prerequisite', async t => {
+  const checkout = fileURLToPath(new URL('../..', import.meta.url));
+  const packed = 'packages/tests/scripts/plugin-platform/run-packed-author-ui-compat.test.mjs';
+  const peer = 'packages/tests/scripts/other.test.mjs';
+  for (const [command, expected] of [['node prepare.mjs', 'pass'], ['node missing.mjs', 'unavailable'], [undefined, 'fail']]) {
+    const worktree = await mkdtemp(join(tmpdir(), 'happier-changed-packed-'));
+    t.after(() => rm(worktree, { recursive: true, force: true }));
+    await mkdir(dirname(join(worktree, packed)), { recursive: true });
+    await symlink(join(checkout, 'scripts'), join(worktree, 'scripts'), 'junction');
+    await writeFile(join(worktree, 'packages/tests/package.json'), JSON.stringify({
+      name: '@happier-dev/tests', scripts: { 'test:prepare:packed-author-fixture': command },
+    }));
+    await writeFile(join(worktree, 'packages/tests/prepare.mjs'),
+      "import { writeFileSync } from 'node:fs'; writeFileSync('ready.mjs', 'export default true;', { flag: 'wx' });");
+    await writeFile(join(worktree, peer),
+      "import test from 'node:test'; import { existsSync } from 'node:fs'; test('unprepared', () => { if (existsSync('ready.mjs')) throw Error(); });");
+    await writeFile(join(worktree, packed), "import test from 'node:test'; import '../../ready.mjs'; test('loaded', () => {});");
+    const { report, output } = runFixture(checkout, worktree, [peer, packed], worktree);
+    assert.deepEqual(report.rows.map(row => row.status), ['pass', expected], output);
+  }
+});
+
 test('changed Node tests can load validation preparation from a borrowed checkout', async t => {
   const checkout = fileURLToPath(new URL('../..', import.meta.url));
   const fixture = await mkdtemp(join(tmpdir(), 'happier-changed-borrowed-'));

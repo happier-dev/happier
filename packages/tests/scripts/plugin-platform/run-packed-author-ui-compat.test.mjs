@@ -12,6 +12,7 @@ import * as tar from 'tar';
 import { ConnectedAccountDaemonControlResponseSchema } from '@happier-dev/protocol';
 import {
   computePluginUiArtifactFileSetSha256DigestV1,
+  PLUGIN_UI_ARTIFACT_GRAMMAR_VERSION_V2,
 } from '@happier-dev/protocol/plugins/ui';
 import { resolveManagedChildInvocation } from '../../../../scripts/testing/process/managedChildLifecycle.mjs';
 import { renderPackedExternalAgentExecutable } from './packed-external-agent-executable.mjs';
@@ -3476,43 +3477,43 @@ test('candidate installer custody verification rejects exact-size byte tampering
   }
 });
 
+async function writePackedUiGraphFixture(artifactRoot, artifact, files) {
+  const entries = [{
+    ...artifact,
+    files: files.map(({ relativePath, bytes }) => ({
+      relativePath,
+      digest: `sha256:${createHash('sha256').update(bytes).digest('hex')}`,
+      byteSize: bytes.byteLength,
+    })),
+    digest: computePluginUiArtifactFileSetSha256DigestV1(files),
+  }];
+  await Promise.all(files.map(async ({ relativePath, bytes }) => {
+    const file = join(artifactRoot, relativePath);
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, bytes);
+  }));
+  await writeFile(join(artifactRoot, 'ui-artifacts.json'), `${JSON.stringify({
+    version: PLUGIN_UI_ARTIFACT_GRAMMAR_VERSION_V2,
+    entries,
+  })}\n`);
+}
+
 test('public authoring hosted web proof accepts only the emitted review-web graph bytes', async () => {
   const root = await mkdtemp(join(tmpdir(), 'public-authoring-hosted-web-'));
   try {
     const artifactRoot = join(root, 'dist', 'happier-plugin-ui');
-    const entryPath = 'hosted-web/review-web/entry.mjs';
+    const entry = 'hosted-web/review-web/index.html';
     const stylePath = 'hosted-web/review-web/style.css';
-    const entryBytes = Buffer.from('export const reviewWeb = true;\n');
-    const styleBytes = Buffer.from('.review-web { color: blue; }\n');
-    const files = [
-      { relativePath: entryPath, bytes: entryBytes },
-      { relativePath: stylePath, bytes: styleBytes },
-    ];
-    const graphDigest = computePluginUiArtifactFileSetSha256DigestV1(files);
-    const artifactFiles = files.map(({ relativePath, bytes }) => ({
-      relativePath,
-      digest: `sha256:${createHash('sha256').update(bytes).digest('hex')}`,
-      byteSize: bytes.byteLength,
-    }));
-    await mkdir(dirname(join(artifactRoot, entryPath)), { recursive: true });
-    await Promise.all([
-      writeFile(join(artifactRoot, entryPath), entryBytes),
-      writeFile(join(artifactRoot, stylePath), styleBytes),
+    await writePackedUiGraphFixture(artifactRoot, {
+      artifactId: 'review-web',
+      tier: 'hostedWeb',
+      entry,
+      builtWith: { staging: 'staticDirectory' },
+      hostUiApiRange: '^1.0.0',
+    }, [
+      { relativePath: entry, bytes: Buffer.from('<link rel="stylesheet" href="style.css">\n') },
+      { relativePath: stylePath, bytes: Buffer.from('.review-web { color: blue; }\n') },
     ]);
-    await writeFile(join(artifactRoot, 'ui-artifacts.json'), `${JSON.stringify({
-      version: 1,
-      entries: [{
-        contributionId: 'review-web',
-        tier: 'hostedWeb',
-        platform: 'web',
-        entry: entryPath,
-        files: artifactFiles,
-        digest: graphDigest,
-        builtWith: { bundler: 'vite', version: '7.3.1' },
-        hostUiApiVersion: '1.0.0',
-        compat: {},
-      }],
-    })}\n`);
 
     await assert.doesNotReject(
       attestPackedPublicAuthoringHostedWebGraph({ artifactRoot }),
@@ -3527,87 +3528,46 @@ test('public authoring hosted web proof accepts only the emitted review-web grap
   }
 });
 
-test('packed scaffold artifact proof requires the exact React Native platform graph and hosted-web graph', async () => {
+test('packed scaffold artifact proof requires the exact universal executable and hosted-web graph', async () => {
   const root = await mkdtemp(join(tmpdir(), 'packed-scaffold-ui-graph-'));
   try {
     const reactNativeArtifactRoot = join(root, 'react-native', 'dist', 'happier-plugin-ui');
     const hostedWebArtifactRoot = join(root, 'hosted-web', 'dist', 'happier-plugin-ui');
-    const reactNativeEntries = [
-      { platform: 'web', relativePath: 'react-native/main-renderer/web.js' },
-      { platform: 'ios', relativePath: 'react-native/main-renderer/ios.js' },
-      { platform: 'android', relativePath: 'react-native/main-renderer/android.js' },
-    ];
-    const createEntry = async ({ tier, platform, relativePath }) => {
-      const artifactRoot = tier === 'reactNative'
-        ? reactNativeArtifactRoot
-        : hostedWebArtifactRoot;
-      const bytes = Buffer.from(`${tier}:${platform}\n`);
-      await mkdir(dirname(join(artifactRoot, relativePath)), { recursive: true });
-      await writeFile(join(artifactRoot, relativePath), bytes);
-      return {
-        contributionId: 'main-renderer',
-        tier,
-        platform,
-        entry: relativePath,
-        files: [{
-          relativePath,
-          digest: `sha256:${createHash('sha256').update(bytes).digest('hex')}`,
-          byteSize: bytes.byteLength,
-        }],
-        digest: computePluginUiArtifactFileSetSha256DigestV1([{ relativePath, bytes }]),
-        builtWith: { bundler: platform === 'web' ? 'vite' : 'repack', version: '7.3.1' },
-        ...(tier === 'reactNative' && platform !== 'web' ? {
-          repack: {
-            containerName: 'happier_plugin_main_renderer',
-            modulePath: './renderSurface',
-            exportName: 'renderSurface',
-          },
-        } : {}),
-        hostUiApiVersion: '1.0.0',
-        compat: tier === 'hostedWeb'
-          ? {}
-          : { react: '19.2.0', reactNative: '0.83.4' },
-      };
-    };
-    const nativeManifestEntries = await Promise.all(reactNativeEntries.map(async ({ platform, relativePath }) => (
-      await createEntry({ tier: 'reactNative', platform, relativePath })
-    )));
-    const hostedManifestEntry = await createEntry({
-      tier: 'hostedWeb',
-      platform: 'web',
-      relativePath: 'hosted-web/main-renderer/index.html',
-    });
+    const executableEntry = 'react-native/main-renderer/entry.cjs.bundle';
+    const hostedEntry = 'hosted-web/main-renderer/index.html';
     await Promise.all([
-      writeFile(join(reactNativeArtifactRoot, 'ui-artifacts.json'), `${JSON.stringify({
-        version: 1,
-        entries: nativeManifestEntries,
-      })}\n`),
-      writeFile(join(hostedWebArtifactRoot, 'ui-artifacts.json'), `${JSON.stringify({
-        version: 1,
-        entries: [hostedManifestEntry],
-      })}\n`),
+      writePackedUiGraphFixture(reactNativeArtifactRoot, {
+        artifactId: 'main-renderer',
+        tier: 'reactNative',
+        entry: executableEntry,
+        builtWith: { bundler: 'esbuild', version: '0.27.2' },
+        executable: { exports: ['renderSurface'] },
+        hostUiApiRange: '^1.0.0',
+      }, [{ relativePath: executableEntry, bytes: Buffer.from('exports.renderSurface = () => null;\n') }]),
+      writePackedUiGraphFixture(hostedWebArtifactRoot, {
+        artifactId: 'main-renderer',
+        tier: 'hostedWeb',
+        entry: hostedEntry,
+        builtWith: { staging: 'staticDirectory' },
+        hostUiApiRange: '^1.0.0',
+      }, [{ relativePath: hostedEntry, bytes: Buffer.from('<main>Scaffold</main>\n') }]),
     ]);
 
-    assert.equal(typeof packedAuthorHarness.attestPackedScaffoldUiArtifactGraph, 'function');
     const reactNativeGraph = await packedAuthorHarness.attestPackedScaffoldUiArtifactGraph({
       artifactRoot: reactNativeArtifactRoot,
       ui: 'reactNative',
     });
     assert.deepEqual(
-      reactNativeGraph.entries.map(({ tier, platform }) => ({ tier, platform })),
-      [
-        { tier: 'reactNative', platform: 'web' },
-        { tier: 'reactNative', platform: 'ios' },
-        { tier: 'reactNative', platform: 'android' },
-      ],
+      reactNativeGraph.entries.map(({ artifactId, tier, entry }) => ({ artifactId, tier, entry })),
+      [{ artifactId: 'main-renderer', tier: 'reactNative', entry: executableEntry }],
     );
     const hostedWebGraph = await packedAuthorHarness.attestPackedScaffoldUiArtifactGraph({
       artifactRoot: hostedWebArtifactRoot,
       ui: 'hostedWeb',
     });
     assert.deepEqual(
-      hostedWebGraph.entries.map(({ tier, platform }) => ({ tier, platform })),
-      [{ tier: 'hostedWeb', platform: 'web' }],
+      hostedWebGraph.entries.map(({ artifactId, tier, entry }) => ({ artifactId, tier, entry })),
+      [{ artifactId: 'main-renderer', tier: 'hostedWeb', entry: hostedEntry }],
     );
     assert.deepEqual(
       await packedAuthorHarness.attestPackedScaffoldUiArtifactGraph({
@@ -3617,7 +3577,7 @@ test('packed scaffold artifact proof requires the exact React Native platform gr
       { mode: 'no-ui', entries: [] },
     );
 
-    await writeFile(join(reactNativeArtifactRoot, reactNativeEntries[2].relativePath), 'tampered\n');
+    await writeFile(join(reactNativeArtifactRoot, executableEntry), 'tampered\n');
     await assert.rejects(
       packedAuthorHarness.attestPackedScaffoldUiArtifactGraph({
         artifactRoot: reactNativeArtifactRoot,
@@ -4206,29 +4166,14 @@ test('packed hostedWeb graph attestation is one owner for every product contribu
   const root = await mkdtemp(join(tmpdir(), 'production-hosted-reference-graph-'));
   try {
     const artifactRoot = join(root, 'dist', 'happier-plugin-ui');
-    const entryPath = 'hosted-web/review-hosted/entry.mjs';
-    const entryBytes = Buffer.from('export const reviewHosted = true;\n');
-    const files = [{ relativePath: entryPath, bytes: entryBytes }];
-    await mkdir(dirname(join(artifactRoot, entryPath)), { recursive: true });
-    await writeFile(join(artifactRoot, entryPath), entryBytes);
-    await writeFile(join(artifactRoot, 'ui-artifacts.json'), `${JSON.stringify({
-      version: 1,
-      entries: [{
-        contributionId: 'review-hosted',
-        tier: 'hostedWeb',
-        platform: 'web',
-        entry: entryPath,
-        files: files.map(({ relativePath, bytes }) => ({
-          relativePath,
-          digest: `sha256:${createHash('sha256').update(bytes).digest('hex')}`,
-          byteSize: bytes.byteLength,
-        })),
-        digest: computePluginUiArtifactFileSetSha256DigestV1(files),
-        builtWith: { bundler: 'vite', version: '7.3.1' },
-        hostUiApiVersion: '1.0.0',
-        compat: {},
-      }],
-    })}\n`);
+    const entryPath = 'hosted-web/review-hosted/index.html';
+    await writePackedUiGraphFixture(artifactRoot, {
+      artifactId: 'review-hosted',
+      tier: 'hostedWeb',
+      entry: entryPath,
+      builtWith: { staging: 'staticDirectory' },
+      hostUiApiRange: '^1.0.0',
+    }, [{ relativePath: entryPath, bytes: Buffer.from('<main>Hosted review</main>\n') }]);
 
     await assert.doesNotReject(attestPackedPublicAuthoringHostedWebGraph({
       artifactRoot,
@@ -4377,9 +4322,6 @@ test('vertical-a fixture configuration keeps its author test aligned with the ro
     // runtime code, which is what must not reach for host internals.
     const configuredCode = configuredSource.replace(configuredManifestLiteral, '');
     const configuredPackage = JSON.parse(await readFile(join(pluginRoot, 'package.json'), 'utf8'));
-    const configuredUiBuild = await readFile(join(pluginRoot, 'pluginUiBuild.mjs'), 'utf8');
-    const configuredVite = await readFile(join(pluginRoot, 'vite.config.mjs'), 'utf8');
-    const configuredHostedWeb = await readFile(join(pluginRoot, 'src', 'ui', 'index.ts'), 'utf8');
     assert.match(configuredTest, /registrations\(\)/u);
     assert.match(configuredTest, /localId === 'roundtrip'/u);
     assert.doesNotMatch(configuredTest, /family === 'requestInterceptors'/u);
@@ -4483,7 +4425,6 @@ test('vertical-a fixture configuration keeps its author test aligned with the ro
     assert.match(configuredSource, /device:\s*\{\s*kind: 'oauthDeviceCode'/u);
     assert.equal(configuredPackage.scripts['build:ui'], 'happier-plugin-build-ui --project-root .');
     assert.equal(configuredPackage.dependencies.react, '19.2.0');
-    assert.equal(configuredPackage.devDependencies.vite, '^7.0.0');
     // Code-defined authoring: the configured fixture exposes its canonical
     // manifest from the module and never checks in `.happier-plugin/plugin.json`.
     assert.match(configuredSource, /^export const manifest = \{$/mu);
@@ -4496,9 +4437,16 @@ test('vertical-a fixture configuration keeps its author test aligned with the ro
     assert.equal(configuredManifest.version, '1.0.0');
     assert.equal(configuredManifest.entrypoints.development, './src/index.ts');
     assert.ok(configuredManifest.contributes.actions.some(({ id }) => id === 'roundtrip'));
-    assert.ok(configuredManifest.contributes.ui.renderers.some(({ id, kind }) => (
+    const hostedRenderer = configuredManifest.contributes.ui.renderers.find(({ id, kind }) => (
       id === 'main-renderer' && kind === 'hostedWeb'
-    )));
+    ));
+    assert.ok(hostedRenderer);
+    assert.deepEqual(hostedRenderer.source, { kind: 'artifact', artifact: 'main-renderer' });
+    const stagedIndex = await readFile(join(
+      pluginRoot, '.happier-plugin', 'ui', 'hosted-web', hostedRenderer.source.artifact, 'index.html',
+    ), 'utf8');
+    assert.match(stagedIndex, /^<!doctype html>/u);
+    assert.match(stagedIndex, /data-testid="packed-hosted-web-status"/u);
     assert.deepEqual(configuredManifest.contributes.ui.views, [{
       id: 'main',
       container: 'appPage',
@@ -4511,12 +4459,6 @@ test('vertical-a fixture configuration keeps its author test aligned with the ro
     await assert.rejects(access(join(pluginRoot, '.happier-plugin', 'plugin.json')));
     assert.doesNotMatch(configuredTest, /\.happier-plugin\/plugin\.json/u);
     assert.match(configuredTest, /const \{ manifest \} = module;/u);
-    assert.match(configuredUiBuild, /import \{ defineBuildConfig \} from '@happier-dev\/plugin-sdk\/ui\/build'/u);
-    assert.match(configuredUiBuild, /rendererId: ["']main-renderer["']/u);
-    assert.match(configuredUiBuild, /entry: 'src\/ui\/index\.ts'/u);
-    assert.match(configuredUiBuild, /kind: 'hostedWeb'/u);
-    assert.match(configuredVite, /dist\/ui\/hosted-web\/main-renderer/u);
-    assert.match(configuredHostedWeb, /Vertical A packed hosted web surface/u);
     assert.match(configuredSource, /\.cleanup-fatal/u);
     assert.match(configuredSource, /appendMarker\('cleanup-failure'\)/u);
     for (const marker of [
