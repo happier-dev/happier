@@ -3292,10 +3292,18 @@ Artifact bytes and grants. See the
   closed V1 input is `{artifactIds: string[]}` with unique identities. It returns
   `items` in request order: `{artifactId,ok:true,artifact,recipientCensus}` or
   `{artifactId,ok:false,error,status,retryable}`. Each successful `artifact` has the exact-read
-  shape, including its authenticated public-audience fact. E2EE results include
-  the current authorized recipient census; Plain results carry `null` and need
-  no client keys. The read uses the existing access, Account-mode and recipient
-  owners in a read-only transaction. Key holders still verify bindings and use
+  shape, including its authenticated public-audience fact. Full reads of indexed
+  Board Views, widget surfaces and definitions, and bot templates also include
+  `audience: { shared, othersCanWrite }` on the successful item. Home computes
+  it from the same admitted snapshot as the document. An explicit grant-roster
+  request supplies principal and display information for sharing controls.
+  Match the App and Home for the closed 0.3 development response. Earlier
+  App readers reject the optional audience field. The current App uses the
+  roster when a Home response omits it.
+  E2EE results include the current authorized recipient census. Plain results
+  carry `null` and need no client keys. The read uses the existing access,
+  Account-mode and recipient owners in a read-only transaction.
+  Key holders still verify bindings and use
   the existing fenced envelope commit when preparation is needed.
   Startup publishes the complete header inventory first, then uses this read
   for missing bodies of open approvals and Account notices. Launch Profiles
@@ -3317,9 +3325,8 @@ Artifact bytes and grants. See the
   For `bot_template.v1`, the Artifact kind policy limits full grant inspection
   to the owner. Nonowner selected-detail and exact reads carry only the caller's
   recipient/envelope census; grant listing returns only the caller's direct
-  grant, or an empty list when access is Team-only. Content authorization and
-  response shapes are unchanged. Ordinary document grant inspection retains its
-  existing policy.
+  grant, or an empty list when access is Team-only. The same content authorization
+  applies. Ordinary document grant inspection retains its existing policy.
   Current 0.3 client and server update together;
   this is not a released or mixed-component availability claim.
 - `GET /v1/artifacts/:id`, authenticated lists and selected-detail reads return the same

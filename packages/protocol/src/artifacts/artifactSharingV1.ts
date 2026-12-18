@@ -1,5 +1,4 @@
-import type { ArtifactCallerAccessV1 } from './artifactAccessV1.js';
-import type { ArtifactAccessGrantsListResponseV1 } from './artifactAccessV1.js';
+import type { ArtifactAccessGrantsListResponseV1, ArtifactCallerAccessV1, ArtifactReadAudienceV1 } from './artifactAccessV1.js';
 import type { ArtifactPublicAudienceV1 } from './artifactActionsV1.js';
 import type { ArtifactBodyV1 } from './artifactBinaryV1.js';
 import { ANALYTICS_VIEW_ARTIFACT_KIND_V1, PROMPT_DOC_ARTIFACT_KIND_V2, PROMPT_BUNDLE_ARTIFACT_KIND_V2,
@@ -78,21 +77,29 @@ export async function readArtifactAudienceFactsV1(params: Readonly<{
   current: ArtifactSharingResourceV1;
   readGrants: () => Promise<ArtifactAccessGrantsListResponseV1>;
   signal?: AbortSignal;
-}>): Promise<Readonly<{ shared: boolean; othersCanWrite: boolean }>> {
+}>): Promise<ArtifactReadAudienceV1> {
   params.signal?.throwIfAborted();
-  if (params.current.access && params.current.access !== 'owner') {
-    return { shared: true, othersCanWrite: true };
-  }
-  const audience = await readAdmittedArtifactRoster(params);
-  const othersCanWrite = audience.access !== 'owner' || audience.writtenByOthers !== false
-    || hasResourceAccessLevelV1(audience.inheritedAudienceAccess ?? null, 'edit')
-    || audience.grants.some(grant => hasResourceAccessLevelV1(grant.accessLevel, 'edit'));
-  if (hasArtifactPeopleAudience(audience) || params.current.publicAudience === 'retained') return { shared: true, othersCanWrite };
-  if (params.current.publicAudience === 'none') return { shared: false, othersCanWrite };
+  if (params.current.access && params.current.access !== 'owner') return projectArtifactReadAudienceV1(params.current.access);
+  return projectArtifactReadAudienceV1('owner', await readAdmittedArtifactRoster(params), params.current.publicAudience);
+}
+
+type ArtifactReadRosterFactsV1 = Pick<ArtifactAccessGrantsListResponseV1, 'access' | 'writtenByOthers' | 'inheritedAudienceAccess'>
+  & Readonly<{ grants: readonly Pick<ArtifactAccessGrantsListResponseV1['grants'][number], 'accessLevel'>[] }>;
+
+/** Batch reads and explicit roster reads use the same sharing policy. */
+export function projectArtifactReadAudienceV1(access: ArtifactCallerAccessV1, roster?: ArtifactReadRosterFactsV1,
+  publicAudience?: ArtifactPublicAudienceV1): ArtifactReadAudienceV1 {
+  if (access !== 'owner') return { shared: true, othersCanWrite: true };
+  if (!roster) throw artifactContentUnavailable();
+  const othersCanWrite = roster.access !== 'owner' || roster.writtenByOthers !== false
+    || hasResourceAccessLevelV1(roster.inheritedAudienceAccess ?? null, 'edit')
+    || roster.grants.some(grant => hasResourceAccessLevelV1(grant.accessLevel, 'edit'));
+  if (hasArtifactPeopleAudience(roster) || publicAudience === 'retained') return { shared: true, othersCanWrite };
+  if (publicAudience === 'none') return { shared: false, othersCanWrite };
   throw artifactContentUnavailable();
 }
 
-function hasArtifactPeopleAudience(audience: ArtifactAccessGrantsListResponseV1): boolean {
+function hasArtifactPeopleAudience(audience: ArtifactReadRosterFactsV1): boolean {
   return audience.access !== 'owner' || audience.grants.length > 0 || audience.inheritedAudienceAccess !== undefined;
 }
 

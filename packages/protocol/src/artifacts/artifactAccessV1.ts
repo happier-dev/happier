@@ -203,10 +203,16 @@ const ArtifactReadBatchRefusalV1Schema = lazyZodSchema(() => z.strictObject({
   status: z.union([z.literal(400), z.literal(403), z.literal(404), z.literal(409), z.literal(500)]),
   retryable: z.boolean(),
 }));
+/** Sharing and write-exposure facts from the same snapshot as the exact read. */
+export const ArtifactReadAudienceV1Schema = lazyZodSchema(() => z.strictObject({
+  shared: z.boolean(), othersCanWrite: z.boolean(),
+}));
+export type ArtifactReadAudienceV1 = z.infer<typeof ArtifactReadAudienceV1Schema>;
+
 export const ArtifactReadBatchResponseV1Schema = lazyZodSchema(() => z.strictObject({
   items: z.array(z.discriminatedUnion('ok', [
     z.strictObject({ artifactId: z.string().check(z.minLength(1)), ok: z.literal(true), artifact: ArtifactHttpReadV1Schema,
-      recipientCensus: z.nullable(ArtifactAccessRecipientCensusResponseV1Schema) }),
+      recipientCensus: z.nullable(ArtifactAccessRecipientCensusResponseV1Schema), audience: z.optional(ArtifactReadAudienceV1Schema) }),
     ArtifactReadBatchRefusalV1Schema,
   ])).check(z.refine(items => items.every(item => !item.ok || (item.artifactId === item.artifact.id
     && (item.artifact.encryptionMode === 'plain' ? item.recipientCensus === null

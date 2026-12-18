@@ -555,7 +555,7 @@ export function artifactsRoutes(app: Fastify) {
             artifactIds: request.body.artifactIds, projection });
         const response: ArtifactReadBatchResponseV1 | ArtifactReadHeadersBatchResponseV1 = projection === 'headers'
             ? { projection, items: [] } : { items: [] };
-        for (const { artifactId, read, census } of captured) {
+        for (const { artifactId, read, census, audience } of captured) {
             if (!read.ok) {
                 const refusal = projectArtifactHttpReadFailure(read, request.userId);
                 response.items.push({ artifactId, ok: false, error: read.error, status: refusal.status, retryable: refusal.retryable });
@@ -574,7 +574,7 @@ export function artifactsRoutes(app: Fastify) {
             }
             if (read.artifact.body === undefined) throw new Error('Full Artifact read did not capture its body');
             response.items.push({ artifactId, ok: true, artifact: projectArtifactHttpRead({ ...read.artifact, body: read.artifact.body }),
-                recipientCensus: census?.value ?? null });
+                recipientCensus: census?.value ?? null, ...(audience === undefined ? {} : { audience }) });
         }
         return reply.send(response);
     });

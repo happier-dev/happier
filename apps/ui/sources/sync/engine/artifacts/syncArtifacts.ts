@@ -82,7 +82,7 @@ import { listArtifactHeadersV1, selectArtifactHeaderPageV1 } from '@happier-dev/
 import { hashArtifactBinaryContent, openArtifactBinaryContent, sealArtifactBinaryContent } from '@/sync/domains/artifacts/artifactBinaryContent';
 import { openArtifactPrivateRevisionMetadata, sealArtifactPrivateRevisionMetadata } from '@/sync/domains/artifacts/accountArtifactEnvelope';
 import type { ArtifactRevisionProvenanceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
-import type { ArtifactAccessRecipientCensusResponseV1, ArtifactHttpReadV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import type { ArtifactAccessRecipientCensusResponseV1, ArtifactHttpReadV1, ArtifactReadAudienceV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 
 function prepareArtifactBody(input: ArtifactBodyInput): ArtifactBodyV1 | null {
@@ -1230,8 +1230,7 @@ export async function fetchAndApplyArtifactChanges(params: Readonly<{
     }
 }
 
-/** Exact reads share transport; each borrower opens with its own keys and keeps per-id refusals. */
-export async function fetchArtifactsWithBodiesFromApi(params: Readonly<{
+type ArtifactBodyBatchReadParams = Readonly<{
     ownerOnly?: boolean;
     serverId?: string;
     credentials: AuthCredentials;
@@ -1246,7 +1245,13 @@ export async function fetchArtifactsWithBodiesFromApi(params: Readonly<{
     prepareRecipientKeys?: boolean;
     shouldContinue?: () => boolean;
     workClass?: CryptoWorkerWorkClass;
-}>): Promise<PromiseSettledResult<DecryptedArtifact | null>[]> {
+}>;
+
+/** Audience facts belong to this opening and are kept outside the published Artifact row. */
+export type OpenedArtifactDetail = Readonly<{ artifact: DecryptedArtifact; audience?: ArtifactReadAudienceV1 }>;
+
+/** Exact reads share transport; each borrower opens with its own keys and keeps per-id refusals. */
+export async function fetchArtifactDetailsFromApi(params: ArtifactBodyBatchReadParams): Promise<PromiseSettledResult<OpenedArtifactDetail | null>[]> {
     throwIfAborted(params.signal);
     const shouldContinue = params.shouldContinue ?? (() => !params.signal?.aborted);
     if (params.artifactIds.length === 0 || !shouldContinue()) return [];
@@ -1254,8 +1259,13 @@ export async function fetchArtifactsWithBodiesFromApi(params: Readonly<{
     return openArtifactReadBatchFromApi({ ...params, detailReads });
 }
 
+export async function fetchArtifactsWithBodiesFromApi(params: ArtifactBodyBatchReadParams): Promise<PromiseSettledResult<DecryptedArtifact | null>[]> {
+    return (await fetchArtifactDetailsFromApi(params)).map(result => result.status === 'rejected' ? result
+        : { status: 'fulfilled', value: result.value?.artifact ?? null });
+}
+
 /** Read-only opening of HTTP rows already admitted by a composing endpoint; no key-audience repair. */
-export function openArtifactsWithBodiesFromApi(params: Omit<Parameters<typeof fetchArtifactsWithBodiesFromApi>[0],
+export function openArtifactsWithBodiesFromApi(params: Omit<ArtifactBodyBatchReadParams,
     'artifactIds' | 'prepareRecipientKeys'> & Readonly<{ artifacts: readonly ArtifactHttpReadV1[] }>) {
     return openArtifactReadBatchFromApi({ ...params, prepareRecipientKeys: false,
         detailReads: params.artifacts.map(artifact => ({ artifactId: artifact.id, ok: true as const,
@@ -1263,9 +1273,9 @@ export function openArtifactsWithBodiesFromApi(params: Omit<Parameters<typeof fe
 }
 
 /** Opens an admitted HTTP batch with the same key and content owner as selected reads. */
-async function openArtifactReadBatchFromApi(params: Omit<Parameters<typeof fetchArtifactsWithBodiesFromApi>[0], 'artifactIds'> & Readonly<{
+async function openArtifactReadBatchFromApi(params: Omit<ArtifactBodyBatchReadParams, 'artifactIds'> & Readonly<{
     detailReads: Awaited<ReturnType<typeof fetchArtifactReadBatch>>;
-}>): Promise<PromiseSettledResult<DecryptedArtifact | null>[]> {
+}>): Promise<PromiseSettledResult<OpenedArtifactDetail | null>[]> {
     const shouldContinue = params.shouldContinue ?? (() => !params.signal?.aborted);
     const { encryption, artifactDataKeys, detailReads } = params;
     if (!shouldContinue()) return [];
@@ -1281,13 +1291,14 @@ async function openArtifactReadBatchFromApi(params: Omit<Parameters<typeof fetch
             if (item.error === 'artifact_not_found') return null;
             throw new HappyError(item.error, item.retryable, { code: item.error, status: item.status });
         }
-        return openArtifactWithRecipientKeyPreparation({ ...params, workClass, artifact: item.artifact,
+        const artifact = await openArtifactWithRecipientKeyPreparation({ ...params, workClass, artifact: item.artifact,
             recipientCensus: item.recipientCensus, resolvedDataKey: contentKeys.get(item.artifactId) ?? null,
             resolvedProvenanceDataKey: provenanceKeys.get(item.artifactId) ?? null });
+        return artifact ? { artifact, audience: item.audience } : null;
     }));
 }
 
-export async function fetchArtifactWithBodyFromApi(params: {
+type ArtifactBodyReadParams = {
     projectSourceId?: string;
     projectSourcePatch?: ArtifactApiOptions['projectSourcePatch'];
     ownerOnly?: boolean;
@@ -1303,14 +1314,21 @@ export async function fetchArtifactWithBodyFromApi(params: {
     signal?: AbortSignal;
     /** Signed decision preparation may read current content, never repair its audience. */
     prepareRecipientKeys?: boolean;
-}): Promise<DecryptedArtifact | null> {
+};
+
+export async function fetchArtifactWithBodyFromApi(params: ArtifactBodyReadParams): Promise<DecryptedArtifact | null> {
+    return (await fetchArtifactDetailFromApi(params))?.artifact ?? null;
+}
+
+export async function fetchArtifactDetailFromApi(params: ArtifactBodyReadParams): Promise<OpenedArtifactDetail | null> {
     // Keyless/inspection reads retain locked rows without demanding a census.
     // Source publication reads this exact row, then acquires its scoped census.
     if (!params.encryption || params.prepareRecipientKeys === false || params.projectSourceId) {
         try {
             throwIfAborted(params.signal);
             const artifact = await fetchArtifactApi(params.credentials, params.artifactId, params);
-            return await openArtifactWithRecipientKeyPreparation({ ...params, artifact, workClass: 'interactive' });
+            const opened = await openArtifactWithRecipientKeyPreparation({ ...params, artifact, workClass: 'interactive' });
+            return opened ? { artifact: opened } : null;
         } catch (error) {
             if (error instanceof HappyError && error.status === 404) return null;
             throw error;
@@ -1320,7 +1338,7 @@ export async function fetchArtifactWithBodyFromApi(params: {
     // inventory hydration. Preserve that class through batched key opening.
     // The authenticated batch owner returns the exact row and its matching
     // recipient census together, including for a one-row content demand.
-    const [result] = await fetchArtifactsWithBodiesFromApi({ ...params, artifactIds: [params.artifactId], workClass: 'interactive' });
+    const [result] = await fetchArtifactDetailsFromApi({ ...params, artifactIds: [params.artifactId], workClass: 'interactive' });
     throwIfAborted(params.signal);
     if (!result) return null;
     if (result.status === 'rejected') throw result.reason;

@@ -67,7 +67,7 @@ import { USAGE_SESSION_EVIDENCE_PATH } from '@happier-dev/protocol/usage/usageSe
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/render-actions';
 import type { PluginUiSurfaceContextV1 } from '@happier-dev/protocol/plugins/ui';
-import { createArtifactListHttpResponse, createArtifactReadBatchHttpResponse, createPlainArtifactHttpFixture, projectArtifactStoredKind } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createArtifactListHttpResponse, createArtifactReadBatchHttpResponse, createPlainArtifactHttpFixture, projectArtifactBoundaryReadRow, projectArtifactStoredKind } from '@/dev/testkit/harness/artifactStoreBoundary';
 import {
     createLegacyAccountEncryptionCurrentnessFixture,
     createPlainAccountEncryptionCurrentnessFixture,
@@ -463,6 +463,45 @@ describe('scoped Account workflow Artifact operations', () => {
                 { source: { kind: 'artifact', serverId: home.id, artifactId: releaseId } },
                 { surface: 'ui', serverId: home.id, authority: 'present_user' });
             expect(preview).toMatchObject({ ok: true, result: { presentation: { ownerDisplayName: 'Maya Rowan', shared: false } } });
+        } finally { account.dispose(); }
+    });
+    it('uses the admitted audience for a selected template and reads the roster only when requested', async () => {
+        const home = await upsertAndActivateServer({ serverUrl: 'https://selected-artifact-audience.test', scope: 'tab' });
+        const accountId = 'artifact-account';
+        const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: accountId })), 'base64url')}.signature`;
+        vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token });
+        const artifactId = '7e23f798-230a-42f3-931f-e38b20736333';
+        const artifact = createPlainArtifactHttpFixture({ id: artifactId, title: 'Helper', header: { kind: 'bot_template.v1', title: 'Helper' },
+            body: '{}', isDecrypted: true, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 }, accountId);
+        const grantRequests: string[] = [];
+        runtimeFetch.mockImplementation(async (input: unknown, init?: RequestInit) => {
+            const path = new URL(String(input)).pathname;
+            if (path === '/health' || path === '/v1/auth/ping') return json({});
+            if (path === '/v1/features') return json({ features: {}, capabilities: {} });
+            if (path === '/v1/account/encryption/currentness') return json(createPlainAccountEncryptionCurrentnessFixture());
+            if (path === '/v1/account/encryption') return json({ mode: 'plain', updatedAt: 0 });
+            if (path === '/v1/artifacts/read') {
+                expect(JSON.parse(String(init?.body))).toEqual({ artifactIds: [artifactId] });
+                return json({ items: [{ artifactId, ok: true, artifact: projectArtifactBoundaryReadRow(artifact), recipientCensus: null,
+                    audience: { shared: true, othersCanWrite: false } }] });
+            }
+            if (path === `/v1/artifacts/${artifactId}/access/grants`) {
+                grantRequests.push(path);
+                return json({ artifactId, ownerAccountId: accountId, access: 'owner', writtenByOthers: false,
+                    inheritedAudienceAccess: 'view', grants: [] });
+            }
+            throw new Error(`Unexpected route ${path}`);
+        });
+        const account = await captureLazyActionAccountContext(home.id);
+        try {
+            await expect(account.readArtifactContents([artifactId])).resolves.toMatchObject([
+                { status: 'fulfilled', value: { artifactId, shared: true, othersCanWrite: false } },
+            ]);
+            expect(grantRequests).toHaveLength(0);
+            await expect(account.readArtifactContents([artifactId], { includeGrants: true })).resolves.toMatchObject([
+                { status: 'fulfilled', value: { artifactId, shared: true, othersCanWrite: false, grants: [] } },
+            ]);
+            expect(grantRequests).toHaveLength(1);
         } finally { account.dispose(); }
     });
     it('opens only the exact bound approval profile body from ten readable profiles', async () => {

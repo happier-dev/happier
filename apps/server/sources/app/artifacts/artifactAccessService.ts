@@ -36,14 +36,15 @@ import { ACCOUNT_DISPLAY_PROFILE_SELECT, resolveAccountDisplayLabelV1 } from "@/
 import { isPublicSessionShareActive } from "@/app/share/publicSessionSharePublication";
 import { ArtifactHeaderMetadataV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { ArtifactBodyEnvelopeV1StoredSchema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
-import { ARTIFACT_BROWSER_NON_LISTED_KINDS_V1, getArtifactGrantInspectionPolicyV1, type ArtifactSharingResourceV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
+import { ARTIFACT_BROWSER_NON_LISTED_KINDS_V1, artifactKindRequiresSharedAudienceV1, getArtifactGrantInspectionPolicyV1,
+    projectArtifactReadAudienceV1, type ArtifactSharingResourceV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { artifactKindHasIndexedChildrenV1, ArtifactCoarseKindV1Schema, decodeArtifactKindV1, DESIGN_PREVIEW_ARTIFACT_KIND_V1,
     type ArtifactCoarseKindV1, type ArtifactKindCoverageV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { mergeResourceGrantArmPages, resourceGrantPageAccessArms, resourceGrantAccessSqlPredicate,
     resourceGrantSharedPageSqlPredicate } from '@/app/teams/resourceGrantAccess';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { artifactEnvelopeUsesAccountRecipient, artifactAccessFactsSelect, artifactGrantFacts, artifactGrantStorageAdapter, isUnsharedArtifactRow, readArtifactHintAccessFactsInTx, withArtifactAccessFactsInTx, resolveArtifactInheritedAudienceAccessFromFacts,
-    matchesCoveredArtifactAudienceInTx, readArtifactAudienceForPublicationInTx, type ArtifactAccessFacts } from './artifactGrantStorageAdapter';
+    matchesCoveredArtifactAudienceInTx, readArtifactAudienceForPublicationInTx, withArtifactFoldersInTx, type ArtifactAccessFacts } from './artifactGrantStorageAdapter';
 import { readArtifactSourcePublicationReadersInTx, type ArtifactSourceReader } from './artifactSourceReaders';
 import { projectTeamGroupNameForRecipient } from '@/app/teams/groups/privateLabels';
 import { APPROVAL_ARTIFACT_KINDS_V1, isApprovalArtifactSubjectIndexedKindV1,
@@ -1195,7 +1196,33 @@ type ArtifactBatchReadItem = Readonly<{
     artifactId: string;
     read: Readonly<{ ok: true; artifact: ArtifactListItemForCaller }> | ArtifactReadFailure;
     census: Awaited<ReturnType<typeof readArtifactRecipientCensusInTx>> | null;
+    audience?: ReturnType<typeof projectArtifactReadAudienceV1>;
 }>;
+
+type ArtifactOwnerAudienceFacts = NonNullable<Parameters<typeof projectArtifactReadAudienceV1>[1]>;
+
+function artifactOwnerAudienceFacts(row: Pick<ArtifactAccessFacts, 'accountId' | 'kind' | 'folderPath'>
+    & Pick<ArtifactOwnerAudienceFacts, 'writtenByOthers' | 'grants'>): ArtifactOwnerAudienceFacts {
+    return { access: 'owner', writtenByOthers: row.writtenByOthers, grants: row.grants,
+        inheritedAudienceAccess: resolveArtifactInheritedAudienceAccessFromFacts(row) };
+}
+
+/** Plain reads need grant levels and folder facts without expanding a key census or returning a roster. */
+async function readPlainArtifactOwnerAudiencesInTx(tx: Tx, rows: readonly (Pick<ArtifactAccessFacts, 'id' | 'accountId' | 'kind' | 'sharedFolderId'>
+    & Pick<ArtifactOwnerAudienceFacts, 'writtenByOthers'>)[]) {
+    const grants = new Map<string, ArtifactOwnerAudienceFacts['grants'][number][]>();
+    for (const ids of portableQueryChunks({ values: rows.map(row => row.id), bindingsPerValue: 1, fixedBindings: 0 })) {
+        const selected = await tx.artifactGrant.findMany({ where: { artifactId: { in: [...ids] } },
+            select: { artifactId: true, accessLevel: true } });
+        for (const { artifactId, accessLevel } of selected) {
+            const existing = grants.get(artifactId);
+            if (existing) existing.push({ accessLevel });
+            else grants.set(artifactId, [{ accessLevel }]);
+        }
+    }
+    return (await withArtifactFoldersInTx(tx, rows)).map(row =>
+        [row.id, artifactOwnerAudienceFacts({ ...row, grants: grants.get(row.id) ?? [] })] as const);
+}
 
 /** Full audience facts and every stored envelope, batched so reads do not multiply with the Artifact count. */
 async function readArtifactAudienceRowsInTx(tx: Tx, artifactIds: readonly string[]) {
@@ -1227,7 +1254,7 @@ async function readArtifactBatchRowsInTx(tx: Tx, actorAccountId: string | undefi
 ) {
     const readRows = (ids: readonly string[]) => tx.artifact.findMany({ where: { id: { in: [...ids] }, ...artifactVisibleWhere }, select: {
         ...artifactReadAdmissionSelect(actorAccountId),
-        body: includeBody, bodyVersion: true, provenance: includeProvenance,
+        body: includeBody, bodyVersion: true, provenance: includeProvenance, writtenByOthers: includeBody,
     } });
     const rows: Awaited<ReturnType<typeof readRows>> = [];
     // Admission carries only the caller's grants, memberships and key envelope.
@@ -1268,12 +1295,21 @@ async function captureArtifactBatchInTx(tx: Tx, input: Readonly<{
         includeContent && input.projection !== 'headers', includeContent);
     const accessByArtifact = new Map<string, ArtifactAccess>();
     const audienceByArtifact = new Map<string, string[]>();
+    const audienceProjectionIds = new Set<string>();
+    const ownerAudienceByArtifact = new Map<string, ArtifactOwnerAudienceFacts>();
+    const plainOwnerRows: typeof admittedRows = [];
     const fullAudienceIds: string[] = [];
     for (const row of admittedRows) {
         const access = resolveArtifactAccessFromFacts(row, input.actorAccountId);
         if (!access) continue;
         accessByArtifact.set(row.id, access);
-        if (input.projection === 'headers' || access.encryptionMode !== 'e2ee') continue;
+        if (input.projection === 'headers') continue;
+        const needsAudienceProjection = artifactKindRequiresSharedAudienceV1(decodeArtifactKindV1(row.kind).kindHint);
+        if (needsAudienceProjection) audienceProjectionIds.add(row.id);
+        if (access.encryptionMode !== 'e2ee') {
+            if (access.level === 'owner' && needsAudienceProjection) plainOwnerRows.push(row);
+            continue;
+        }
         if (mayInspectArtifactAudience(row.kind, access)) fullAudienceIds.push(row.id);
         else audienceByArtifact.set(row.id, [input.actorAccountId]);
     }
@@ -1281,11 +1317,18 @@ async function captureArtifactBatchInTx(tx: Tx, input: Readonly<{
     // Only admitted full-inspection resources collect their complete audience.
     for (const row of await readArtifactAudienceRowsInTx(tx, fullAudienceIds)) {
         audienceByArtifact.set(row.id, resolveArtifactAudienceFromFacts(row));
-        byId.get(row.id)!.keyEnvelopes = row.keyEnvelopes;
+        const admitted = byId.get(row.id)!;
+        admitted.keyEnvelopes = row.keyEnvelopes;
+        if (accessByArtifact.get(row.id)?.level === 'owner' && audienceProjectionIds.has(row.id)) {
+            ownerAudienceByArtifact.set(row.id, artifactOwnerAudienceFacts({ ...row, writtenByOthers: admitted.writtenByOthers }));
+        }
+    }
+    for (const [id, facts] of await readPlainArtifactOwnerAudiencesInTx(tx, plainOwnerRows)) {
+        ownerAudienceByArtifact.set(id, facts);
     }
     const accounts = await readArtifactCensusAccountsInTx(tx, [...audienceByArtifact.values()].flat());
     const publications = includeContent ? await readArtifactBatchPublicationsInTx(tx, admittedRows.map(row => row.id)) : new Map();
-    return { rows: admittedRows, accessByArtifact, audienceByArtifact, accounts, publications };
+    return { rows: admittedRows, accessByArtifact, audienceByArtifact, audienceProjectionIds, ownerAudienceByArtifact, accounts, publications };
 }
 
 type ArtifactBatchCapture = Awaited<ReturnType<typeof captureArtifactBatchInTx>>;
@@ -1325,8 +1368,12 @@ function materializeArtifactBatch(captured: ArtifactBatchCapture, input: Readonl
         const content = input.projection === 'headers' ? projectArtifactRevisionMetadata(artifact, row)
             : projectArtifactBody(artifact, row);
         if (!content.ok) return { artifactId, read: content, census: null };
-        return { artifactId, read: { ok: true, artifact: { ...content.artifact,
-            publicAudience: projectArtifactPublicAudience(captured.publications.get(artifactId) ?? null, row.signedInLink !== null) } },
+        const publicAudience = projectArtifactPublicAudience(captured.publications.get(artifactId) ?? null, row.signedInLink !== null);
+        const audience = captured.audienceProjectionIds.has(row.id)
+            ? projectArtifactReadAudienceV1(access.level, captured.ownerAudienceByArtifact.get(artifactId), publicAudience)
+            : undefined;
+        return { artifactId, read: { ok: true, artifact: { ...content.artifact, publicAudience } },
+            audience,
             census: input.projection !== 'headers' && header.artifact.encryptionMode === 'e2ee'
                 ? projectArtifactBatchCensus(captured, row, accounts, header.artifact) : null };
     });

@@ -29,6 +29,7 @@ import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { countTeamSharedArtifactsInTx } from './artifactTeamResourceQuery';
+import { updateArtifact } from './artifactWriteService';
 import { readArtifactAudienceForPublicationInTx } from './artifactGrantStorageAdapter';
 import { admitArtifactEditProposalDecisionInTx } from './artifactEditProposalService';
 import { updateArtifactTx } from './artifactWriteService';
@@ -292,6 +293,11 @@ describe('shared folder access across Artifact HTTP and storage projections', ()
                 current: { artifactId: widget.id, header: widgetHeader, ownerAccountId: owner.id, access: 'owner', publicAudience: 'none' },
                 readGrants: roster,
             });
+            const readWidget = async (actor = owner) => {
+                const response = await request('POST', '/v1/artifacts/read', { artifactIds: [widget.id] }, actor);
+                expect(response.statusCode, response.body).toBe(200);
+                return response.json().items[0];
+            };
             const cursor = async (accountId: string) => (await db.accountChange.findUnique({
                 where: { accountId_kind_entityId: { accountId, kind: 'artifact', entityId: widget.id } },
                 select: { cursor: true },
@@ -300,12 +306,16 @@ describe('shared folder access across Artifact HTTP and storage projections', ()
             const granted = await changeGrant('edit');
             expect(granted.statusCode, granted.body).toBe(200);
             await expect(widgetAudience()).resolves.toEqual({ shared: true, othersCanWrite: true });
+            await expect.soft(readWidget()).resolves.toMatchObject({ ok: true, audience: { shared: true, othersCanWrite: true } });
             const ownerBefore = await cursor(owner.id);
             const editorBefore = await cursor(editor.id);
 
             const downgraded = await changeGrant('view');
             expect(downgraded.statusCode, downgraded.body).toBe(200);
             await expect(widgetAudience()).resolves.toEqual({ shared: true, othersCanWrite: false });
+            await expect.soft(readWidget()).resolves.toMatchObject({ ok: true, audience: { shared: true, othersCanWrite: false } });
+            await expect.soft(readWidget(editor)).resolves.toMatchObject({ ok: true, artifact: { access: 'view' },
+                audience: { shared: true, othersCanWrite: true } });
             expect(await cursor(editor.id)).toBeGreaterThan(editorBefore);
             const ownerAfter = await cursor(owner.id);
             expect.soft(ownerAfter, 'the owner needs an addressed wake for the changed inherited roster').toBeGreaterThan(ownerBefore);
@@ -321,6 +331,13 @@ describe('shared folder access across Artifact HTTP and storage projections', ()
             expect((await roster()).inheritedAudienceAccess).toBe('edit');
             expect(await cursor(editor.id)).toBeGreaterThan(editorWithTwoEditors);
             expect(await cursor(owner.id)).toBe(ownerWithTwoEditors);
+
+            const peerWrite = await updateArtifact({ actorUserId: otherEditor.id, artifactId: widget.id,
+                body: { bytes: plain({ body: 'Collaborator contents' }), expectedVersion: 1 } });
+            expect(peerWrite).toMatchObject({ ok: true, didWrite: true });
+            expect((await changeGrant('view', otherEditor.id)).statusCode).toBe(200);
+            await expect(widgetAudience()).resolves.toEqual({ shared: true, othersCanWrite: true });
+            await expect.soft(readWidget()).resolves.toMatchObject({ ok: true, audience: { shared: true, othersCanWrite: true } });
 
             expect((await request('PUT', `/v1/artifacts/${widget.id}/folder`, { folderId: null })).statusCode).toBe(200);
             const directAdmin = await request('PUT', `/v1/artifacts/${widget.id}/access/grants`, {
