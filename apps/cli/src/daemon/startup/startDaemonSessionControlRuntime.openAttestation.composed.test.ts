@@ -1,5 +1,14 @@
 import { mkdir, writeFile } from 'node:fs/promises';
-import { deriveLinkFromHostedMetadata } from '@happier-dev/agents';
+import { deriveLinkFromHostedMetadata, readProviderSessionIdSessionState } from '@happier-dev/agents';
+import { createCodexAgentRuntime } from '../../../../../packages/plugins/codex/src/agent/runtime/engine';
+import { withCodexNativeAttachFixture } from '../../../../../packages/plugins/codex/src/agent/runtime/appServer/runtime.nativeAttach.test-support';
+import { PLUGIN_MANIFEST as CODEX_MANIFEST } from '../../../../../packages/plugins/codex/src/manifest';
+import { ingestPluginManifestV2 } from '@happier-dev/protocol';
+import { withHostSessionRuntimeIdentityPublication } from '@/agent/runtime/identity/publication/withHostSession';
+import { subscribeSessionRuntimePublicationToMetadata } from '@/agent/runtime/identity/metadata/subscription';
+import { createCliRuntimeSessionStateBridge } from '@/agent/runtime/state/bridge';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import type { Metadata } from '@/api/types';
 import type { AgentSessionRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { AgentExternalSessionsContribution } from '@happier-dev/plugin-sdk/sessions/external';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
@@ -38,9 +47,14 @@ import { normalizeAvailableCommands, publishSlashCommandsToMetadata } from '@/ag
 import { createNativeAgentSessionOperations } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession';
 import type { AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createFxConfigOptionsFixture } from '@/agent/acp/testkit/fxConfigOptionsFixture';
-import { readSessionMetadataTupleWriterSnapshot, updateSessionMetadataEnvelopeTupleWithRetry } from '@/session/metadata/updateSessionMetadataWithRetry';
+import { readSessionMetadataTupleWriterSnapshot, updateSessionMetadataEnvelopeTupleWithRetry, updateSessionMetadataWithRetry } from '@/session/metadata/updateSessionMetadataWithRetry';
 
-const boundary = vi.hoisted(() => ({ control: null as unknown }));
+const boundary = vi.hoisted(() => ({ control: null as unknown, nativeUserHome: '' }));
+vi.mock('node:os', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:os')>();
+  // The actual native startup lock belongs inside the temporary Codex home.
+  return { ...actual, userInfo: () => ({ ...actual.userInfo(), homedir: boundary.nativeUserHome || actual.userInfo().homedir }) };
+});
 // Substitute only the OS listener; retain the actual startup and private dispatcher.
 vi.mock('@/daemon/controlServer', async original => {
   const actual = await original<typeof import('@/daemon/controlServer')>();
@@ -718,18 +732,32 @@ async function createProtectedExternalReplayFixture(
     expect(request?.headers?.Authorization).toBe(`Bearer ${token}`);
     const patch = SessionMetadataTuplePatchV1Schema.parse(body);
     if (!row || patch.mode !== 'owner') throw new Error('Expected a layout-1 owner update');
-    expect(patch.sharedMetadata.expectedVersion).toBe(row.metadataVersion);
-    expect(patch.agentState.expectedVersion).toBe(row.agentStateVersion);
+    if (patch.sharedMetadata.expectedVersion !== row.metadataVersion
+      || patch.agentState.expectedVersion !== row.agentStateVersion) {
+      return { status: 409, data: {
+        code: 'session_metadata_version_conflict', metadataLayoutVersion: 1,
+        sharedMetadata: { version: row.metadataVersion }, agentState: { version: row.agentStateVersion },
+      } };
+    }
     row.ownerMetadata = patch.ownerMetadata;
     row.metadata = patch.sharedMetadata.ciphertext;
     row.metadataVersion += 1;
-    row.agentState = patch.agentState.ciphertext;
+    if (row.agentState !== patch.agentState.ciphertext) {
+      row.agentState = patch.agentState.ciphertext;
+      row.agentStateVersion += 1;
+    }
     return { status: 200, data: SessionMetadataTuplePatchSuccessV1Schema.parse({
       success: true, metadataLayoutVersion: 1, sharedMetadata: { version: row.metadataVersion },
       agentState: { version: row.agentStateVersion },
     }) };
   });
-  return { fixture, credentials, readSharedMetadata() {
+  return { fixture, credentials, async updateOwner(updater: Parameters<typeof updateSessionMetadataWithRetry>[0]['updater']) {
+    const rawSession = row && { ...row };
+    if (!rawSession) throw new Error('Expected the provisioned Session row');
+    return await runWithServerHttpBaseUrl('https://session-home.test', () => updateSessionMetadataWithRetry({
+      credentials, token, sessionId, rawSession, updater,
+    }));
+  }, readSharedMetadata() {
     if (typeof row?.metadata !== 'string') throw new Error('Expected sealed shared Session metadata');
     return decryptStoredSessionPayload({
       mode: 'e2ee', ctx: { encryptionVariant: 'dataKey', encryptionKey: admission.dataKey },
@@ -749,6 +777,95 @@ async function createProtectedExternalReplayFixture(
 
 const replayDescriptor = { v: 1 as const, agentId: 'codex', agent: { backendMode: 'appServer' as const } };
 const replayNativeId = '11111111-1111-1111-1111-111111111111';
+
+it('records the real Codex rollout through a hosted owner Start and Send', async () => {
+  const owner = await createProtectedExternalReplayFixture({});
+  const { sessionId } = owner.fixture;
+  await withCodexNativeAttachFixture(async appServer => {
+    boundary.nativeUserHome = appServer.directory;
+    const lifetime = new AbortController();
+    try {
+      const admitted = ingestPluginManifestV2(CODEX_MANIFEST);
+      if (!admitted.ok) throw new Error('Invalid Codex manifest');
+      const declaredAgent = admitted.manifest.contributes.agents[0];
+      if (!declaredAgent || !('primary' in declaredAgent) || declaredAgent.primary !== 'sessions') {
+        throw new Error('Expected Codex Session capability declaration');
+      }
+
+      const pluginId = 'happier.agent.codex';
+      const contributions = createExternalContributionFixtures('codex');
+      const native = await createCodexAgentRuntime({
+        plugin: { id: pluginId, version: '0.0.0' }, agent: { id: 'codex' }, signal: lifetime.signal,
+      });
+      const plan = await createNativeAgentRuntimeSessionPlanFixture({
+        runtime: native, generationSignal: lifetime.signal,
+        backend: { ...contributions.backend, provenance: 'first_party', source: { kind: 'bundled' }, pluginId },
+        agent: { ...contributions.agent, provenance: 'first_party', source: { kind: 'bundled' }, pluginId,
+          richDefinition: { ...contributions.agent.richDefinition, provenance: 'first_party',
+            definition: { ...contributions.agent.richDefinition.definition, capabilities: declaredAgent.capabilities } } },
+        lease: { ...createLease('codex'), pluginId }, createSessionHostServiceOwners,
+        sessionInput: buildPluginSessionBindingInput({
+          credentials: owner.credentials, directory: appServer.directory, startedBy: 'daemon',
+          backendTarget: { kind: 'backend', backendId: 'codex' },
+          resolveLateEnvironment: async () => ({ environmentVariables: appServer.launchEnvironment.values,
+            unsetEnvironmentVariables: [], sensitiveEnvironmentVariableNames: [] }),
+        }),
+        createInvocationServices: async () => ({ ...createUnavailablePluginServices(), exec: appServer.exec,
+          logger: { debug() {}, info() {}, error() {}, warn() {}, diagnostic() {} } }),
+      });
+      const apiWriter: Parameters<typeof subscribeSessionRuntimePublicationToMetadata>[0]['session'] = {
+        sessionId,
+        async updateMetadata(updater) { await owner.updateOwner(record => updater(record as Metadata)); },
+      };
+      const session = { ...createNativeSessionClientTestPort(sessionId), ...apiWriter, canWriteOwnerMetadata: () => true };
+      const wrapped = withHostSessionRuntimeIdentityPublication({
+        plan, identity: { runtimeDescriptor: null, runtimeCapabilities: null, runtimeFacets: null },
+      });
+      const createRuntime = wrapped.config.createSessionRuntime;
+      if (!createRuntime) throw new Error('Expected the native runtime factory');
+      const opened = await createRuntime({
+        directory: appServer.directory, metadata: {}, machineId: 'machine', session,
+        transcriptSession: session, messageBuffer: {}, mcpServers: {}, permissionHandler: {},
+        getPermissionMode: () => 'default', setThinking() {}, memoryRecallGuidanceEnabled: false,
+      } as never);
+      const state = createCliRuntimeSessionStateBridge({
+        session, credentials: owner.credentials,
+        metadataPort: { update: async (_sessionId, updater) => {
+          const written = await owner.updateOwner((metadata, context) => updater(metadata, context?.metadataRevision));
+          return { ok: true, version: written.version };
+        } },
+      });
+      const publisher = subscribeSessionRuntimePublicationToMetadata({
+        session: apiWriter,
+        sessionState: state.engine, runtime: opened.operations, providerSessionMetadataKey: 'codexSessionId',
+      });
+      const unwatch = opened.operations.subscribeRuntimeEvents(publisher.observeRuntimeEvent);
+      try {
+        expect(appServer.requests).toContainEqual(expect.objectContaining({ method: 'thread/start' }));
+        await opened.operations.sendTurnPrompt('Reply with the fixture marker', { localId: 'first-input', turnId: 'first-turn' });
+        expect(appServer.requests).toContainEqual(expect.objectContaining({ method: 'turn/start',
+          params: expect.objectContaining({ threadId: 'fresh-thread' }) }));
+        await publisher.waitForProviderSessionIdPublication('fresh-thread', lifetime.signal);
+        const metadata = await owner.readForReplay();
+        expect(metadata && readProviderSessionIdSessionState(metadata).value).toBe('fresh-thread');
+        expect(metadata && deriveLinkFromHostedMetadata(metadata, { requireExactSource: true }),
+          'The signed owner read must recover the exact Codex rollout').toMatchObject({
+          remoteSessionId: 'fresh-thread', source: { kind: 'codexHome', home: 'user',
+            homePath: appServer.launchEnvironment.values.CODEX_HOME,
+            rolloutPath: join(appServer.launchEnvironment.values.CODEX_HOME, 'sessions', 'fresh.jsonl') },
+        });
+        expect(JSON.stringify(owner.readSharedMetadata())).not.toContain('nativeExternalTranscriptSource');
+      } finally {
+        unwatch();
+        publisher();
+        await opened.operations.resetOrDisposeRuntime();
+      }
+    } finally {
+      lifetime.abort();
+      boundary.nativeUserHome = '';
+    }
+  });
+});
 
 async function openNativeReplayFixture(
   owner: Awaited<ReturnType<typeof createProtectedExternalReplayFixture>>, resume?: string,
