@@ -7,7 +7,7 @@ import { expect, it, vi } from "vitest";
 import { z } from "zod/mini";
 import { hostedVoiceBalanceSchema, voiceHeartbeatGraceMs } from "@happier-dev/protocol/voice/hostedVoice";
 import { createVoiceRealtimeBridge, voiceHeartbeatIntervalMs } from "../../../../../../../packages/voice-realtime-bridge/src/index";
-import { createVoiceLeaseHttpCallbacks } from "../../../../../../../packages/voice-realtime-bridge/src/serve";
+import { createVoiceLeaseHttpCallbacks, createVoiceRealtimeBridgeFromEnv } from "../../../../../../../packages/voice-realtime-bridge/src/serve";
 import { registerAccountPlanRoute } from "@/app/plans/registerAccountPlanRoute";
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { createPolarClient } from "@/app/billing/polarClient";
@@ -123,6 +123,22 @@ it("meters a Cloud Plus Voice session through the included balance hard stop", a
                 payload: { leaseId, providerConversationId: sessionId } });
             expect(completed.json()).toEqual({ ok: true, durationSeconds });
         };
+        process.env.VOICE_MAX_SESSION_SECONDS = "1200";
+        const tied = await mint();
+        expect(tied.statusCode, tied.body).toBe(200);
+        expect(tied.json()).toMatchObject({ reservedSeconds: 1200 });
+        const tiedClaim = jwt.verify(tied.json().token, "test-signing", { algorithms: ["HS256"] });
+        expect(tiedClaim).toMatchObject({ deadlineCause: "voice_balance_depleted" });
+        expect(tied.json()).toMatchObject({ deadlineCause: "voice_balance_depleted" });
+        expect((await mint()).json()).toEqual({ allowed: false, reason: "too_many_sessions" });
+        await settle(tied.json(), 1200);
+        expect((await mint()).json()).toEqual({ allowed: false, reason: "voice_balance_depleted" });
+        expect(await plan()).toMatchObject({ quota: { meters: expect.arrayContaining([
+            { metric: "voice_seconds", used: 1200, baseLimit: 1200, granted: 0, limit: 1200, remaining: 0 },
+        ]) } });
+
+        vi.setSystemTime(new Date("2027-01-12T12:00:00Z"));
+        process.env.VOICE_MAX_SESSION_SECONDS = "60";
         const short = await mint();
         expect(short.statusCode).toBe(200);
         expect(short.json()).toMatchObject({ reservedSeconds: 60, deadlineCause: "voice_session_cap_reached" });
@@ -700,6 +716,98 @@ it("keeps an active Team's monthly Voice through a scheduled cancellation period
         expect(await balance()).toMatchObject({ remainingSeconds: 0, monthlyIncludedSeconds: 0, planId: paidVoicePlan.id });
     } finally {
         vi.useRealTimers();
+        await app.close();
+        await harness.close();
+    }
+});
+
+it("sends the signed final-credit cause across the real bridge socket when it ties the ordinary cap", async () => {
+    const signingSecret = "signed-cap-tie-fixture";
+    const internalSecret = "internal-cap-tie-fixture";
+    const harness = await createDatabaseIntegrationHarness({ tempDirPrefix: "voice-cap-tie-wire-", env: {
+        HAPPIER_PLANS__CONFIG: "cloud",
+        HAPPIER_FEATURE_VOICE__ENABLED: "true",
+        VOICE_MAX_SESSION_SECONDS: "30",
+        VOICE_MAX_MINUTES_PER_DAY: "0",
+        VOICE_GLOBAL_PROVIDER_USD_PER_DAY_MAX: "10",
+        VOICE_PROVIDER_USD_PER_MINUTE: "0.1",
+        VOICE_BRIDGE_SIGNING_SECRET: signingSecret,
+        VOICE_BRIDGE_INTERNAL_SECRET: internalSecret,
+    } });
+    const app = createAuthenticatedTestApp();
+    const internal = createAuthenticatedTestApp();
+    app.register(fastifyRateLimit, { global: false });
+    voiceRoutes(app, () => internal.server.listening);
+    registerVoiceBridgeLeaseRoutes(internal);
+    let bridge: ReturnType<typeof createVoiceRealtimeBridgeFromEnv> | undefined;
+    try {
+        let observeClose: (status: number) => void = () => {};
+        const closeReceipt = new Promise<number>(resolve => { observeClose = resolve; });
+        internal.addHook("onResponse", async (request, reply) => {
+            if (request.url.endsWith("/close")) observeClose(reply.statusCode);
+        });
+        const internalUrl = await internal.listen({ host: "127.0.0.1", port: 0 });
+        bridge = createVoiceRealtimeBridgeFromEnv({
+            VOICE_BRIDGE_SERVER_INTERNAL_URL: internalUrl,
+            VOICE_BRIDGE_SIGNING_SECRET: signingSecret,
+            VOICE_BRIDGE_INTERNAL_SECRET: internalSecret,
+            VOICE_BRIDGE_STT_URL: internalUrl.replace(/^http:/u, "ws:"),
+            VOICE_BRIDGE_LLM_PROVIDER: "openai",
+            VOICE_BRIDGE_LLM_BASE_URL: internalUrl,
+            VOICE_BRIDGE_TTS_PROVIDER: "openai",
+            VOICE_BRIDGE_TTS_BASE_URL: internalUrl,
+            DEEPGRAM_API_KEY: "fixture",
+            OPENAI_API_KEY: "fixture",
+        });
+        bridge.server.listen(0, "127.0.0.1");
+        await once(bridge.server, "listening");
+        const port = (bridge.server.address() as AddressInfo).port;
+        const endpoint = `ws://127.0.0.1:${port}/v1/realtime`;
+        harness.resetEnv({ VOICE_BRIDGE_WS_URL: endpoint });
+        vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+        vi.setSystemTime(new Date("2026-12-10T12:00:00Z"));
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        await inTx(tx => applyUsageGrantInTx(tx, {
+            ownerKind: "account", ownerId: account.id, meter: "voice_seconds", amount: 30, now: new Date(),
+        }));
+        const headers = { "x-test-user-id": account.id };
+        const mint = () => app.inject({ method: "POST", url: "/v1/voice/token", headers, payload: {} });
+        const admission = await mint();
+        expect(admission.statusCode, admission.body).toBe(200);
+        const { token, leaseId, expiresAtMs } = z.object({
+            token: z.string(), leaseId: z.string(), expiresAtMs: z.number(), reservedSeconds: z.literal(30),
+        }).parse(admission.json());
+        const socket = new WebSocket(endpoint, ["realtime", `openai-insecure-api-key.${token}`]);
+        const closed = new Promise<{ code: number; reason: string }>(resolve => {
+            socket.addEventListener("close", ({ code, reason }) => resolve({ code, reason }), { once: true });
+        });
+        const created = new Promise<string>((resolve, reject) => {
+            socket.addEventListener("error", reject, { once: true });
+            socket.addEventListener("message", event => resolve(JSON.parse(event.data).session.id), { once: true });
+        });
+        const terminal = new Promise<unknown>(resolve => {
+            socket.addEventListener("message", event => {
+                const frame = JSON.parse(event.data);
+                if (frame.type === "error") resolve(frame.error);
+            });
+        });
+        const sessionId = await created;
+        expect((await mint()).json()).toEqual({ allowed: false, reason: "too_many_sessions" });
+        await vi.advanceTimersByTimeAsync(expiresAtMs - Date.now());
+        expect(await closed).toMatchObject({ code: 4001, reason: "voice_balance_depleted" });
+        expect(await terminal).toMatchObject({ code: "voice_balance_depleted" });
+        expect(await closeReceipt).toBe(200);
+        const completion = await app.inject({ method: "POST", url: "/v1/voice/session/complete", headers,
+            payload: { leaseId, providerConversationId: sessionId } });
+        expect(completion.statusCode, completion.body).toBe(200);
+        expect(completion.json()).toEqual({ ok: true, durationSeconds: 30 });
+        const next = await mint();
+        expect(next.statusCode).toBe(403);
+        expect(next.json()).toEqual({ allowed: false, reason: "voice_balance_depleted" });
+    } finally {
+        vi.useRealTimers();
+        bridge?.close();
+        await internal.close();
         await app.close();
         await harness.close();
     }
