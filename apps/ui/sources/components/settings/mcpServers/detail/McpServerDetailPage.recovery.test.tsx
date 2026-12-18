@@ -5,12 +5,14 @@ import { MACHINE_RPC_TIMEOUT_ERROR_CODE } from '@happier-dev/protocol/rpcErrors'
 import { markRpcRequestDisposition } from '@happier-dev/sync-client';
 import { McpServerCatalogEntryV1Schema } from '@happier-dev/protocol/mcp/servers/settingsV1';
 import { MCP_SIGN_IN_CONNECTED_SERVICE_REF_V1 as service, MCP_OAUTH_CALLBACK_URL_V1 as callbackUrl } from '@happier-dev/protocol/mcp/oauth/mcpOAuthClientIdentityV1';
+import { resolveAgentCatalogProjection } from '@/agents/backendCatalog/agentCatalogProjection';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { act } from 'react-test-renderer';
-import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createHydratedPlainMachineFixture, createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { resolveSavedSecretReference } from '@/sync/store/settings/savedSecretCatalogSnapshot';
+import { t } from '@/text';
 
 const boundary = vi.hoisted(() => ({ rpc: vi.fn(), params: {} as Record<string, string> }));
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -150,8 +152,8 @@ describe('saved MCP detail recovery wiring', () => {
     catalogBindings = [{ id: 'everywhere', serverId: base.id, target: { t: 'allMachines' }, enabled: true, createdAt: 1, updatedAt: 1 }];
     const current = await page();
     await waitForHomeGovernance(() => expect(current.tree.findByType(McpServerWhereAndTools).props.detail.reach.status).toBe('ready'));
-    expect(current.tree.getTextContent()).toContain('capabilities.where.cantTake');
-    expect(current.tree.getTextContent()).toContain('agentInput.agent.coderabbit');
+    const agent = resolveAgentCatalogProjection('coderabbit', { enabledAgentIds: ['coderabbit'] }).title;
+    expect(current.tree.getTextContent()).toContain(t('capabilities.where.cantTake', { agent, kind: 'mcp_server', count: 1 }));
   });
 
   it('explicit Test reaches an unreachable enabled machine and settles its deadline failure without an automatic probe', async () => {
@@ -166,8 +168,10 @@ describe('saved MCP detail recovery wiring', () => {
     applied.publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
     const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
     expect(captureActiveServerAccountScopeLifetime()?.scope).toEqual(scope);
-    const machine = createMachineFixture({ id: 'mcp-machine', active: false, activeAt: 1,
-      metadata: { ...createMachineFixture().metadata!, agentInventory: { checkedAt: 1, installedAgentIds: ['codex'] } } });
+    const machine = createHydratedPlainMachineFixture({ id: 'mcp-machine', accountId: scope.accountId, machine: {
+      active: false, activeAt: 1,
+      metadata: { ...createMachineFixture().metadata!, agentInventory: { checkedAt: 1, installedAgentIds: ['codex'] } },
+    } });
     getStorage().getState().applyMachines([machine], true, { sourceServerId: scope.serverId, sourceAccountId: scope.accountId });
     observeMachinePresenceForTest(scope, [machine.id]);
     catalogBindings = [{ id: 'everywhere', serverId: base.id, target: { t: 'allMachines' }, enabled: true, createdAt: 1, updatedAt: 1 }];
