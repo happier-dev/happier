@@ -24,7 +24,7 @@ import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/ac
 import { clearDiscussionRepositoryRegistryForTests } from '@/sync/ops/discussions/discussionRepositoryRegistry';
 import { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { t } from '@/text';
-import type { DiscussionListFilterV1 } from '@happier-dev/protocol/discussions/listing/discussionListFilterV1';
+import { DISCUSSION_ITEM_COMMENT_ANCHOR_KINDS_V1, type DiscussionListFilterV1 } from '@happier-dev/protocol/discussions/listing/discussionListFilterV1';
 
 import type { DiscussionActivityItem } from '@/components/discussions/discussionActivityItems';
 import { SessionConversationsBody } from '@/components/sessions/conversations/SessionConversationsBody';
@@ -241,6 +241,7 @@ function summary(id: string, input: Readonly<{
 function succeededList(
     discussions: readonly DiscussionOpenedSummaryV1[],
     nextCursor: string | null,
+    hasArchived?: boolean,
 ) {
     return Promise.resolve({
         kind: 'succeeded' as const,
@@ -250,6 +251,7 @@ function succeededList(
             discussions: [...discussions],
             nextCursor,
             incomplete: false,
+            ...(hasArchived === undefined ? {} : { hasArchived }),
         },
     });
 }
@@ -601,7 +603,7 @@ describe('DiscussionsList and its Session anchor consumer', () => {
             await (list.props as Readonly<{ onEndReached?: () => void }>).onEndReached?.();
         });
         await vi.waitFor(() => expect(row('doc-comment')).not.toBeNull());
-        expect(discussionApi.list).toHaveBeenCalledWith({ state: 'active', anchorKinds: ['doc', 'task'], cursor: 'item-page-2' }, undefined);
+        expect(discussionApi.list).toHaveBeenCalledWith({ state: 'active', anchorKinds: DISCUSSION_ITEM_COMMENT_ANCHOR_KINDS_V1, cursor: 'item-page-2' }, undefined);
         await set(false);
         await vi.waitFor(() => expect(row('ordinary')).not.toBeNull());
         expect(row('task-comment')).toBeNull();
@@ -1048,17 +1050,12 @@ describe('DiscussionsList and its Session anchor consumer', () => {
         discussionApi.list.mockImplementation((input?: Readonly<{ state?: 'active' | 'archived'; cursor?: string }>) => {
             if (input?.state === 'archived' && input.cursor === 'archived-page-2') return succeededList([archivedSecond], null);
             if (input?.state === 'archived') return succeededList([archivedFirst, archivedElsewhere, archivedStandalone], 'archived-page-2');
-            return succeededList([], null);
+            return succeededList([], null, true);
         });
         const { screen } = await renderConversations();
 
         await vi.waitFor(() => expect(readListItems(screen).map((item) => item.kind)).toContain('human_empty'));
-        // Before the disclosure opens the archived route is reached only by the
-        // bounded existence probe; no page and no cursor is preloaded.
-        expect(discussionApi.list.mock.calls
-            .filter(([input]) => input?.state === 'archived')
-            .every(([input]) => (input as Readonly<{ limit?: number; cursor?: string }>).limit === 1
-                && (input as Readonly<{ cursor?: string }>).cursor === undefined)).toBe(true);
+        expect(discussionApi.list.mock.calls.filter(([input]) => input?.state === 'archived')).toHaveLength(0);
 
         await screen.pressByTestIdAsync('session-discussion-archived-disclosure');
         await vi.waitFor(() => expect(screen.findByTestId('session-discussion-row-discussion-archived-1')).not.toBeNull());
@@ -1080,53 +1077,28 @@ describe('DiscussionsList and its Session anchor consumer', () => {
         )))).toBe(false);
     });
 
-    /**
-     * The archived disclosure is a claim about archived Discussions. Leading with
-     * it before archived existence is known lets the reader open it only to be
-     * told the list is empty, so the collapsed row waits for a proven answer.
-     */
-    it('offers the archived disclosure only until the bounded probe proves there is nothing archived', async () => {
-        useEmptyDiscussionApi();
+    it.each([
+        { home: 'a Home reporting no archived rows', hasArchived: false, offersArchive: false },
+        { home: 'an older Home that omits archive existence', hasArchived: undefined, offersArchive: true },
+    ])('settles the Archive disclosure with $home and no extra list read', async ({ hasArchived, offersArchive }) => {
+        discussionApi.list.mockImplementation(() => succeededList([], null, hasArchived));
         const { screen } = await renderConversations();
 
         await vi.waitFor(() => expect(readListItems(screen).map((item) => item.kind)).toContain('human_empty'));
-        await vi.waitFor(() => expect(
-            discussionApi.list.mock.calls.some(([input]) => input?.state === 'archived'),
-        ).toBe(true));
-        await vi.waitFor(() => expect(
-            readListItems(screen).map((item) => item.kind),
-        ).not.toContain('archived_disclosure'));
-    });
-
-    it('keeps the archived disclosure when the probe could not answer', async () => {
-        discussionApi.list.mockImplementation((input?: Readonly<{ state?: 'active' | 'archived' }>) => (
-            input?.state === 'archived'
-                ? Promise.resolve({ kind: 'failed' as const, errorCode: 'offline' })
-                : succeededList([], null)
-        ));
-        const { screen } = await renderConversations();
-
-        await vi.waitFor(() => expect(readListItems(screen).map((item) => item.kind)).toContain('human_empty'));
-        await vi.waitFor(() => expect(
-            discussionApi.list.mock.calls.some(([input]) => input?.state === 'archived'),
-        ).toBe(true));
-        // An unanswered probe must never read as "nothing archived".
-        expect(readListItems(screen).map((item) => item.kind)).toContain('archived_disclosure');
+        expect(readListItems(screen).some(item => item.kind === 'archived_disclosure')).toBe(offersArchive);
+        expect(discussionApi.list.mock.calls.filter(([input]) => input?.state === 'archived')).toHaveLength(0);
     });
 
     // QA-RERUN-1113 F3: an open Archived group whose list settles empty (the last one was restored) goes away.
     it('withdraws an open archived group once its list is proven empty', async () => {
-        discussionApi.list.mockImplementation((input?: Readonly<{ state?: 'active' | 'archived'; limit?: number }>) => (
-            input?.state === 'archived' && input.limit === 1
-                ? Promise.resolve({ kind: 'failed' as const, errorCode: 'offline' })
-                : succeededList([], null)
-        ));
+        discussionApi.list.mockImplementation(() => succeededList([], null));
         const { screen } = await renderConversations();
 
         await vi.waitFor(() => expect(readListItems(screen).map((item) => item.kind)).toContain('archived_disclosure'));
         await screen.pressByTestIdAsync('session-discussion-archived-disclosure');
-        await vi.waitFor(() => expect(discussionApi.list.mock.calls.some(([input]) => input?.state === 'archived'
-            && (input as Readonly<{ limit?: number }>).limit === undefined)).toBe(true));
+        await vi.waitFor(() => expect(discussionApi.list).toHaveBeenCalledWith(
+            { state: 'archived', anchorSessionId: 'conversation-session' }, undefined,
+        ));
         await vi.waitFor(() => {
             const kinds = readListItems(screen).map((item) => item.kind);
             expect(kinds).not.toContain('archived_disclosure');
