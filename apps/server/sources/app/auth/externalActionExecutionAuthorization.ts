@@ -282,7 +282,7 @@ import { SessionSystemRecordAddressSchema } from '@happier-dev/protocol/sessions
 import { SessionSystemRecordStoredUpsertRequestSchema } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordRoutes';
 import { isUsageSessionFactRecordAddress } from '@happier-dev/protocol/usage/usageSessionFactKinds';
 import { buildSessionMessagesPath } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
-import { isExternalActionHomeRelayAccountEligible, projectExternalActionPendingResetStartAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { isExternalActionHomeRelayAccountEligible, projectExternalActionPendingResetStartAdmissionV1, readForeignSessionCollectorRelaySourceV1, type ExternalActionDaemonDispatchRequest } from '@happier-dev/protocol/actions/externalActionApi';
 import { projectExternalActionDeploymentNativeEnvelopeAdmissionV1, projectExternalActionDeploymentReadEnvelopeAdmissionV1, type DeploymentReadAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { isDeploymentReadCarrierAdmissionV1, isEnvironmentDatabaseAdmissionV1, isSelectedDeploymentDatabaseReadV1, isSessionDeploymentTelemetryReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { SCM_REVIEWED_MARKS_KV_PREFIX, buildScmReviewedMarksKey } from '@happier-dev/protocol/scm/reviewedMarks';
@@ -1686,6 +1686,7 @@ export type VerifiedExternalActionExecutionRequest = Readonly<{
     restrictedMachineSpawnPhysical?: true;
     /** This request presented the exact Home-signed relay envelope. */
     admittedRootRelay?: true;
+    sessionCollectorSource?: ExternalActionDaemonDispatchRequest['sessionCollectorSource'];
 }>;
 
 type ExternalActionExecutionRequestProof = Readonly<{
@@ -2373,6 +2374,7 @@ async function readSignedChildPurpose(binding: ExternalActionExecutionAuthorizat
 }
 
 type VerifiedSignedChildRequest = VerifiedExternalActionExecutionRequest & Readonly<{
+    currentSessionSignerVerified?: true;
     /** Private request-local result; resource adapters keep consuming the existing public projection. */
     signedChildPurpose: Awaited<ReturnType<typeof readSignedChildPurpose>> & Readonly<{
         preparationRead: Awaited<ReturnType<typeof readDeploymentPreparationHttpReadPurpose>>;
@@ -2709,10 +2711,12 @@ async function verifyCommon(
         && proof.path.split('?')[0].startsWith('/v1/machines/managed/controller/')
         || binding.managedAcquireDelegation === true && proof.method.toUpperCase() === 'POST'
             && proof.path.split('?')[0] === '/v1/machines/managed/controller/admit' && retainedCreationAdmission !== true;
+    let currentSessionSignerVerified = false;
     // Guest key publication and delegated policy qualification belong to controller custody.
     if ((!signatureCurrent || binding.handoffPreflight) && !custodyTarget && !managedGuestMetadata && !nativeControllerPurpose && !reviewedMachineSetupChild) {
         const sourceKey = await readCurrentExternalActionSourceSigningPublicKey(binding);
         signatureCurrent = sourceKey !== null && verifySignature(sourceKey);
+        currentSessionSignerVerified = signatureCurrent && !binding.handoffContinuation && !binding.handoffPreflight;
     }
     // The minted Setup root pairs each app operand with its target Machine.
     // Its admitted Plan receiver signs only reads of that paired operand.
@@ -2996,8 +3000,10 @@ async function verifyCommon(
 
     // A step of an admitted finite native operation spends its signed admission;
     // the native operation owner stops it through the executor's local signal.
+    // A Session's collector read is such a step; its verified source signer still decides the collector stamp.
     if (admittedFiniteOperation && !machineNpmProfilePurpose) return { binding, signedChildPurpose, effectActionId: effectActionId.data,
         target, principal: admittedFiniteOperation, effectiveAuthority: admittedFiniteOperation.authority, ...reviewedAdmission,
+        ...(currentSessionSignerVerified ? { currentSessionSignerVerified: true as const } : {}),
         ...(isDeploymentDomainDnsActionIdV1(binding.actionId) && acceptedPreparationRead
             ? { acceptedDeploymentReceipt: { read: acceptedPreparationRead } } : {}) };
 
@@ -3020,6 +3026,7 @@ async function verifyCommon(
         ...reviewedAdmission,
         ...(setupReceiver ? { setupReceiverMachineId: setupReceiver } : {}),
         ...(boundMachineSigned ? { boundMachineSigned: true as const } : {}),
+        ...(currentSessionSignerVerified ? { currentSessionSignerVerified: true as const } : {}),
         ...(boundMachineSigned && binding.accountId === binding.custodianAccountId && machine.signInId
             ? { boundMachineSignInId: machine.signInId } : {}),
         ...((binding.restrictedTarget || machine.accessClass === 'restricted') && binding.actionId === 'session.spawn_new'
@@ -6612,10 +6619,14 @@ export async function verifyExternalActionDomainExecutionRequest(
             actorAccountId: admitted.actorAccountId,
             codecAdmission: { ...codecAdmission, role: verified.binding.admittedMachineRole ?? admitted.role } };
     }
-    const { signedChildPurpose: _signedChildPurpose, ...publicVerified } = verified;
+    const { signedChildPurpose: _signedChildPurpose, currentSessionSignerVerified, ...publicVerified } = verified;
+    const sessionCollectorSource = isAdmittedRootRelay && currentSessionSignerVerified
+        ? readForeignSessionCollectorRelaySourceV1(verified.binding) : undefined;
     const ownedPrivateCredentialPromotionAdmitted = verified.signedChildPurpose.sibling.connectedCredentialPromotion
         && 'grant' in verified.binding && isRequesterOwnMachineRequest(verified);
     const result = { ...publicVerified, ...(isAdmittedRootRelay ? { admittedRootRelay: true as const } : {}),
+        ...(sessionCollectorSource ? { sessionCollectorSource: { ...sessionCollectorSource, requestId: verified.binding.requestId,
+            requestEnvelopeDigest: verified.binding.requestEnvelopeDigest } } : {}),
         ...(ownedPrivateCredentialPromotionAdmitted ? { ownedPrivateCredentialPromotionAdmitted: true as const } : {}),
         ...(deploymentChildMachineRead ? { deploymentChildMachineRead } : {}),
         ...(registryAppUpdateRead ? { registryAppUpdateRead } : {}),

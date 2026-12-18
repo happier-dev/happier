@@ -3186,7 +3186,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       return accountOnly ? (accountSettings ??= { settings: readHostActionsSettings(caller) }).settings
         : readHostActionsSettings(caller);
     };
-    if (!existingAdmission) {
+    if (!existingAdmission && !admittedRequesterPolicy?.admittedSessionCollector) {
       const readReference = !accountOnly && ctx.approvalProfileId === undefined ? deps.readActionApprovalProfileId : undefined;
       const readConsents = !accountOnly ? deps.readSessionApprovalConsents : undefined;
       const parallel = ctx.actionCaller?.kind === 'session' && readConsents !== undefined;
@@ -3221,7 +3221,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       }
       ctx = { ...ctx, sessionApprovalConsents };
     }
-    if (!existingAdmission && ctx.approvalProfileId && ctx.approvalProfile === undefined) {
+    if (!existingAdmission && !admittedRequesterPolicy?.admittedSessionCollector && ctx.approvalProfileId && ctx.approvalProfile === undefined) {
       try {
         ctx = { ...ctx, approvalProfile: deps.readApprovalProfile
           ? await deps.readApprovalProfile(ctx.approvalProfileId, ctx)

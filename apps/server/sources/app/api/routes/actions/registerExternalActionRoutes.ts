@@ -12,7 +12,7 @@ import { executeAdmittedHomeDomainAction } from './executeAdmittedHomeDomainActi
 import { executeHomeAccountRead, resolveHomeAccountRead } from './executeHomeAccountRead';
 import { evaluateApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { readExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
-import { isExternalActionHomeRelayAccountEligible, isExternalActionManagedWakeRootV1, projectExternalActionRunNowAutomationIdV1, requiresWorkflowRequesterConfirmationV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { isExternalActionHomeRelayAccountEligible, isExternalActionManagedWakeRootV1, projectExternalActionRunNowAutomationIdV1, readForeignSessionCollectorRelaySourceV1, requiresWorkflowRequesterConfirmationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { isWorkflowRequesterConfirmationCurrentInTx } from '@/app/workflows/workflowRequesterConfirmation';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { isExactDeploymentBuildLogCarrierAdmissionV1, isSessionDeploymentTelemetryReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
@@ -307,6 +307,7 @@ type RootRelayAdmission = Readonly<{
     authorization: NonNullable<ReturnType<typeof ExternalActionExecutionAuthorizationRequestV1Schema.parse>['executionAuthorization']>;
     machineAdmission: NonNullable<Awaited<ReturnType<typeof readActiveMachineAdmissionInTx>>>;
     authenticationEvidence: FastifyRequest['authTokenAuthenticationEvidence'];
+    sessionCollectorSource?: NonNullable<FastifyRequest['externalActionSessionCollectorAdmission']>['source'];
 }>;
 
 type RootRelayRefusal = Readonly<{
@@ -417,6 +418,8 @@ async function readAdmittedRootRelay(app: Fastify, request: FastifyRequest, acti
         || !isExternalActionAuthorizationBoundToEnvelope(root, { actionId, machineId: body.machineId, envelope: body.envelope })
         || !usageParent && request.externalActionExecutionAuthorized === true
             && request.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER] !== authorization.token) return refuseRootRelay('proof_shape');
+    const collectorAdmission = request.externalActionSessionCollectorAdmission;
+    if (readForeignSessionCollectorRelaySourceV1(root) && !collectorAdmission) return refuseRootRelay('machine_signature');
     if (requiresWorkflowRequesterConfirmationV1(root)) {
         const workflowRequesterConfirmation = root.workflowRequesterConfirmation;
         if (!workflowRequesterConfirmation) return { kind: 'refused', refusalCode: 'workflow_requester_confirmation_required' };
@@ -442,12 +445,13 @@ async function readAdmittedRootRelay(app: Fastify, request: FastifyRequest, acti
     if (root.terminalSession) return readAdmittedTerminalSessionRelay(request, actionId, body, root, authorization);
     // Every presentation of a root to the Home, daemon-signed or person-presented,
     // is new work: it passes full admission here before any dispatch.
-    // This front door has already authenticated this Account and checked login
-    // eligibility. Re-enter the existing root through current rows, not another
-    // provider HTTP request after the origin's source check.
-    const current = await verifyCurrentExternalActionPrincipalInTx(db, root);
+    // A verified collector relay already established this principal and live
+    // Session source. Other presentations use their existing admission path.
+    const current = collectorAdmission?.principal ?? await verifyCurrentExternalActionPrincipalInTx(db, root);
     if (!current) return refuseRootRelay('principal');
-    if (!await hasCurrentExternalActionSessionSource(root, app.resolveCurrentSessionMachine)) return refuseRootRelay('source_after_principal');
+    if (!collectorAdmission && !await hasCurrentExternalActionSessionSource(root, app.resolveCurrentSessionMachine)) {
+        return refuseRootRelay('source_after_principal');
+    }
     const admission = root.handoffAdmission
         ? await readAdmittedExternalActionHandoffMachineInTx(db, root)
         : await resolveExternalActionExecutionMachineAdmissionInTx(db, { actorAccountId: root.accountId,
@@ -470,7 +474,8 @@ async function readAdmittedRootRelay(app: Fastify, request: FastifyRequest, acti
     // A signed Account root proves credential provenance, not a higher
     // invocation authority than this authenticated request's lowering ceiling.
     const { kind: _kind, ...machineAdmission } = admission;
-    return { kind: 'admitted', principal, authorization, machineAdmission, authenticationEvidence: current.authenticationEvidence };
+    return { kind: 'admitted', principal, authorization, machineAdmission, authenticationEvidence: current.authenticationEvidence,
+        ...(collectorAdmission ? { sessionCollectorSource: collectorAdmission.source } : {}) };
 }
 
 /** Child phases retain the Home-issued root, never the submitting daemon's Account. */
@@ -1616,6 +1621,7 @@ export function registerExternalActionRoutes(
                     executionAuthorization: admittedRoot.authorization,
                     admittedMachine: admittedRoot.machineAdmission,
                     admittedAuthenticationEvidence: admittedRoot.authenticationEvidence,
+                    ...(admittedRoot.sessionCollectorSource ? { sessionCollectorSource: admittedRoot.sessionCollectorSource } : {}),
                     ...(admittedRoot.authorization.binding.sessionActionSource
                         ? { sessionActionSource: admittedRoot.authorization.binding.sessionActionSource } : {}),
                 }

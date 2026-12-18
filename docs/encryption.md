@@ -4985,6 +4985,15 @@ access when relaying Queries reads, including for readers whose Machine access
 class is unresolved. Unresolved Machine access continues to withhold Account
 credentials.
 
+For a foreign Session read, the originating Session host evaluates the qualified
+Action policy and completes any required Ask before it sends the sealed read.
+Home verifies the originating installation's signature over the relay body and
+includes the source Machine, installation, request ID and envelope digest in the
+authenticated daemon dispatch. The receiving collector uses that projection to
+accept the decision carried by the codec. It retains custody of the selected
+Environment and read effect. If an older Home omits the source projection, the
+collector returns `approval_context_unavailable` before executing the read.
+
 A Home-signed delegated preset acquire can use its foreign controller's
 installation codec without a Machine grant. The controller receives the scoped
 acquisition material and the admitted invocation. The requester Account bearer

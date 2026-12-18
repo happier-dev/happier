@@ -2172,6 +2172,14 @@ export function isExternalActionHomeRelayAccountEligible(
     return !binding.sessionActionOrigin || binding.accountId === binding.custodianAccountId || binding.telemetryCollectorCodec === true;
 }
 
+/** The foreign Session collector corridor carries only an admitted read and its source. */
+export function readForeignSessionCollectorRelaySourceV1(binding: ExternalActionExecutionAuthorizationBindingV1) {
+  return binding.accountId !== binding.custodianAccountId
+    && binding.telemetryCollectorCodec === true && binding.sessionActionOrigin
+    && isSessionDeploymentTelemetryReadAdmissionV1(binding.deploymentReadAdmission)
+    ? binding.sessionActionSource : undefined;
+}
+
 /** Public defaults preparation follows the original Project selection or a signed spawn's Home projection. */
 export function isExternalActionProjectSessionDefaultsReadAdmittedV1(
   binding: ExternalActionExecutionAuthorizationBindingV1, effectActionId: string,
@@ -2630,14 +2638,22 @@ export type ExternalActionDaemonDispatchRequestV1 = z.infer<
   typeof ExternalActionDaemonDispatchRequestV1Schema
 >;
 
+const ExternalActionSessionCollectorSourceV1Schema = lazyZodSchema(() => z.strictObject({
+  ...ExternalActionSessionSourceV1Schema.shape,
+  requestId: ExternalActionRequestIdV1Schema,
+  requestEnvelopeDigest: z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u)),
+}));
+
 export const ExternalActionDaemonDispatchRequestSchema: z.ZodMiniObject<(ReturnType<typeof z.extend<typeof ExternalActionDaemonDispatchRequestV1Schema, {
     envelope: typeof ExternalActionRequestEnvelopeSchema;
     executionAuthorization: z.ZodMiniOptional<typeof ExternalActionExecutionAuthorizationV1Schema>;
     observeSessionBirth: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
+    sessionCollectorSource: z.ZodMiniOptional<typeof ExternalActionSessionCollectorSourceV1Schema>;
 }>>)['shape'], z.core.$strict> = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(ExternalActionDaemonDispatchRequestV1Schema, {
   envelope: ExternalActionRequestEnvelopeSchema,
   executionAuthorization: z.optional(ExternalActionExecutionAuthorizationV1Schema),
   observeSessionBirth: z.optional(z.literal(true)),
+  sessionCollectorSource: z.optional(ExternalActionSessionCollectorSourceV1Schema),
 })));
 export type ExternalActionDaemonDispatchRequest = z.infer<typeof ExternalActionDaemonDispatchRequestSchema>;
 

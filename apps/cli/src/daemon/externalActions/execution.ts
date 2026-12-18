@@ -1,3 +1,4 @@
+import { readForeignSessionCollectorRelaySourceV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { recordFailureCause } from '@/diagnostics/recordFailureCause';
 import { logger } from '@/ui/logger';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -309,6 +310,7 @@ resolveServerFeaturesSnapshot?: () =>
         return snapshot;
       };
       let executionContext = context;
+      let executeAdmittedSessionCollectorRead: Parameters<NonNullable<typeof externalActionContributedInvoker>>[2];
       let admittedBackupSetup: Pick<Parameters<typeof invokeHostAdmittedSignedReviewedChildV1>[0], 'child' | 'receivingAdmission'> | undefined;
       let observedServerIdentityId: string | null = null;
       if (context?.externalActionExecutionAuthorization) {
@@ -412,37 +414,49 @@ resolveServerFeaturesSnapshot?: () =>
             // Only registered Action RPC handlers open a targeted Action packet.
             // Other roots send their original signed envelope through Home's relay.
             // A collector read's codec opens only at the external Action ingress.
-            if (!rpcMethod || binding.telemetryCollectorCodec) {
-              if (!context.originalActionEnvelope) {
+            const envelope = context.originalActionEnvelope;
+            const authorization = context.externalActionExecutionAuthorization;
+            if (readForeignSessionCollectorRelaySourceV1(binding)) {
+              if (!envelope || binding.accountId !== readPreviewAccountIdFromToken(credentials.token)) {
+                return { ok: false, errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable', effectAttempted: false };
+              }
+              executeAdmittedSessionCollectorRead = async () => await deliverAdmittedExternalActionRoot({
+                authorization, envelope, actionInput: input, credentials, serverHttpBaseUrl: serverUrl,
+                admittedSessionCollector: installation, isCurrent: isSessionActionCallerCurrent,
+                ...(context.signal ? { signal: context.signal } : {}),
+              });
+            } else if (!rpcMethod || binding.telemetryCollectorCodec) {
+              if (!envelope) {
                 return actionStartTargetUnavailableV1(context, 'credentialed_factory', 'target_binding_mismatch');
               }
-              return await deliverAdmittedExternalActionRoot({ authorization: context.externalActionExecutionAuthorization,
-                envelope: context.originalActionEnvelope, actionInput: input, credentials, serverHttpBaseUrl: serverUrl,
-                isCurrent: isSessionActionCallerCurrent, ...(context.signal ? { signal: context.signal } : {}) });
-            }
-            let result: unknown;
-            try {
-              result = await callExactMachineRpc({ credentials, machineId: binding.machineId,
-                serverUrl, authorityCeiling: 'account_automation', method: rpcMethod,
-                request: { v: 1, kind: 'targeted_action_rpc', target, input }, requestId: binding.requestId,
-                timeoutMs: null, requireCurrentMachine: true,
-                externalAction: { context, effectActionId: actionId,
-                  installationId: installation.installationId, privateKey: installation.privateKey },
+              return await deliverAdmittedExternalActionRoot({ authorization, envelope, actionInput: input,
+                credentials, serverHttpBaseUrl: serverUrl, isCurrent: isSessionActionCallerCurrent,
                 ...(context.signal ? { signal: context.signal } : {}) });
-            } catch (error) {
-              // Home answers 404 when this requester cannot read the target Machine row.
-              if (isAxiosError(error) && error.response?.status === 404)
-                return actionStartTargetUnavailableV1(context, 'credentialed_factory', 'machine_check_failed');
-              if (!isRpcError(error)) throw error;
-              const failure = normalizeActionExecutorThrownError(error);
-              return { ok: false, ...failure, error: failure.errorCode };
+            } else {
+              let result: unknown;
+              try {
+                result = await callExactMachineRpc({ credentials, machineId: binding.machineId,
+                  serverUrl, authorityCeiling: 'account_automation', method: rpcMethod,
+                  request: { v: 1, kind: 'targeted_action_rpc', target, input }, requestId: binding.requestId,
+                  timeoutMs: null, requireCurrentMachine: true,
+                  externalAction: { context, effectActionId: actionId,
+                    installationId: installation.installationId, privateKey: installation.privateKey },
+                  ...(context.signal ? { signal: context.signal } : {}) });
+              } catch (error) {
+                // Home answers 404 when this requester cannot read the target Machine row.
+                if (isAxiosError(error) && error.response?.status === 404)
+                  return actionStartTargetUnavailableV1(context, 'credentialed_factory', 'machine_check_failed');
+                if (!isRpcError(error)) throw error;
+                const failure = normalizeActionExecutorThrownError(error);
+                return { ok: false, ...failure, error: failure.errorCode };
+              }
+              const failure = parseActionExecuteFailure(result);
+              if (failure) return { ...failure, error: failure.errorCode };
+              if (result && typeof result === 'object' && 'errorCode' in result && typeof result.errorCode === 'string') {
+                return { ok: false, errorCode: result.errorCode, error: result.errorCode };
+              }
+              return { ok: true, result };
             }
-            const failure = parseActionExecuteFailure(result);
-            if (failure) return { ...failure, error: failure.errorCode };
-            if (result && typeof result === 'object' && 'errorCode' in result && typeof result.errorCode === 'string') {
-              return { ok: false, errorCode: result.errorCode, error: result.errorCode };
-            }
-            return { ok: true, result };
           }
         }
       }
@@ -705,7 +719,9 @@ resolveServerFeaturesSnapshot?: () =>
         } : undefined;
       };
       const root = executionContext?.externalActionExecutionAuthorization;
-      if (!requesterAccountContext && root && root.binding.accountId !== root.binding.custodianAccountId
+      // The exact source Session admitted above runs the Ask before relay.
+      // Only a receiving invocation opens foreign controller custody here.
+      if (!executeAdmittedSessionCollectorRead && !requesterAccountContext && root && root.binding.accountId !== root.binding.custodianAccountId
         && isManagedControllerCodecRootV1(root.binding)) {
         const ingress = resolveRequesterIngress(executionContext);
         if (!ingress?.machineAdmission || !ingress.verifyMachineAdmissionCurrent
@@ -1651,7 +1667,7 @@ resolveServerFeaturesSnapshot?: () =>
           context: { ...request.context, ...(apiMachineForSessions ? {
             prepareFileDownload: apiMachineForSessions.createFileDownloadPublisher(params.serverId, request.context),
           } : {}) },
-        }, credentials),
+        }, credentials, executeAdmittedSessionCollectorRead),
         targetActionApprovalReplay: invocationContributedApprovalReplay!,
         isApprovalExecutionOriginCurrent: invocationApprovalCurrentness,
         prepareApprovalExecutionAuthorization: prepareInvocationApprovalExecutionAuthorization,

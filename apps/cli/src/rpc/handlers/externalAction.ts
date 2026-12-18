@@ -209,6 +209,7 @@ export function registerExternalActionRpcHandler(
       resolvePluginExecutionOriginContext: options.resolvePluginExecutionOriginContext,
       resolveAccountPluginExecutionSelection: options.resolveAccountPluginExecutionSelection,
       executionAuthorization: request.executionAuthorization,
+      sessionCollectorSource: request.sessionCollectorSource,
       externalActionMachineRequestPrivateKey: options.externalActionMachineRequestPrivateKey,
       transportRequestId: context?.transportRequestId,
       ...(context?.machineAdmission ? { machineAdmission: context.machineAdmission } : {}),

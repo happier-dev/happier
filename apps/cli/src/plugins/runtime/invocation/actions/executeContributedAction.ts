@@ -415,6 +415,8 @@ export async function executeContributedAction(params: Readonly<{
   admittedManagedProviderOperation?: AdmittedManagedProviderOperationExecutionRequest;
   /** Private initial check/options credential scope; never a public call option. */
   admittedConnectedAccountPurposeBinding?: AdmittedConnectedAccountPurposeBindingExecutionRequest;
+  /** A source Session hands off the execution only after its qualified Action gate admits it. */
+  executeAdmittedSessionCollectorRead?: AdmittedConnectedAccountPurposeBindingExecutionRequest['executeBrokeredAction'];
   requestCurrentIntent?: (request: TargetActionCurrentIntentRequest) => Promise<TargetActionCurrentIntentResult>;
   /** Host-stamped: the present person's own UI press reached this plugin-to-plugin call. */
   presentUserIntent?: 'confirmed';
@@ -611,7 +613,9 @@ export async function executeContributedAction(params: Readonly<{
     };
   }
   const replayingApproval = params.expectedApprovalReplayPlacement !== undefined;
-  const accountActionsSettings = replayingApproval ? undefined
+  const requesterPolicy = params.approvalContext?.externalRequesterPolicy;
+  const sourceAdmittedPolicy = requesterPolicy?.admittedSessionCollector ? requesterPolicy : undefined;
+  const accountActionsSettings = replayingApproval || sourceAdmittedPolicy ? undefined
     : params.actionsSettings ?? createActionSettingsProvider().getActionsSettings();
   const profiledActionsSettings = accountActionsSettings && resolveProfiledActionsSettingsV1(accountActionsSettings,
     params.approvalContext?.approvalProfileId, {
@@ -1057,9 +1061,17 @@ export async function executeContributedAction(params: Readonly<{
             }
           }
           const originSurface = deferredSurface ?? (requestedSurface === 'plugin' || placement ? parseActionSurfaceKey(requestedSurface) : null);
-          let originContext = params.approvalContext;
+          // The source holds the live read operand. Its Ask returns to this
+          // Session host with the ordinary local origin. The collector proof
+          // stays in the admitted effect closure.
+          let originContext = params.executeAdmittedSessionCollectorRead ? {
+            ...params.approvalContext, externalActionExecutionAuthorization: undefined,
+            externalActionCredential: undefined, externalActionTarget: undefined,
+            originalActionEnvelope: undefined, executionRunTargetMachineId: params.approvalContext?.defaultSessionMachineId,
+          } : params.approvalContext;
           let resealedRequester = false;
-          const retainedAuthorization = params.approvalExecutionOrigin?.externalActionExecutionAuthorization;
+          const retainedAuthorization = params.executeAdmittedSessionCollectorRead ? undefined
+            : params.approvalExecutionOrigin?.externalActionExecutionAuthorization;
           const admittedAuthorization = originContext?.externalActionExecutionAuthorization;
           if (retainedAuthorization?.requesterAccountContext && admittedAuthorization) {
             if (retainedAuthorization.token !== admittedAuthorization.token
@@ -1097,7 +1109,8 @@ export async function executeContributedAction(params: Readonly<{
           // The outer Action captures caller authority before this target's
           // placement is known. Fill only its absent Machine from the admitted
           // host; existing routing, caller, credential and input proof stay exact.
-          const capturedOrigin = !requesterConfirmation && !resealedRequester ? params.approvalExecutionOrigin : undefined;
+          const capturedOrigin = !requesterConfirmation && !resealedRequester && !params.executeAdmittedSessionCollectorRead
+            ? params.approvalExecutionOrigin : undefined;
           const executionOriginV1 = (capturedOrigin && placement && capturedOrigin.machineId === undefined
             ? { ...capturedOrigin, machineId: placement.machineId }
             : capturedOrigin) ?? (originSurface === null ? null : buildApprovalExecutionOriginV1({
@@ -1140,7 +1153,8 @@ export async function executeContributedAction(params: Readonly<{
       : params.requestCurrentIntent;
     const exactPurposeBindingSubjectId = params.admittedManagedProviderOperation?.exactPurposeBindingSubjectId
       ?? params.admittedConnectedAccountPurposeBinding?.exactPurposeBindingSubjectId;
-    const executeBrokeredAction = params.admittedManagedProviderOperation?.executeBrokeredAction
+    const executeBrokeredAction = params.executeAdmittedSessionCollectorRead
+      ?? params.admittedManagedProviderOperation?.executeBrokeredAction
       ?? params.admittedConnectedAccountPurposeBinding?.executeBrokeredAction;
     const nativeCredentials = params.admittedManagedProviderOperation?.managedNativeCredentials;
     const requestId = params.context.operationRequestId ?? params.approvalContext?.actionRequestId ?? undefined;
@@ -1164,9 +1178,10 @@ export async function executeContributedAction(params: Readonly<{
       surface: actionSurface,
       invocationSurface: ownPressChild ? 'ui' as const : invocationSurface,
       invocationAuthority: declarationAuthority,
-      ...(params.approvalContext ? { approvalContext: mountedHostedUiEffect
-        ? { ...params.approvalContext, mountedHostedUiEffect: true as const }
-        : params.approvalContext } : {}),
+      ...(params.approvalContext ? { approvalContext: sourceAdmittedPolicy
+        ? { ...params.approvalContext, actionAutomationPort: undefined, actionAutomationAdmission: undefined }
+        : mountedHostedUiEffect ? { ...params.approvalContext, mountedHostedUiEffect: true as const }
+          : params.approvalContext } : {}),
       ...(beforeApprovalReplayPlacement?.status === 'resolved' && params.approvalReplayInstallationId
         ? { approvalReplayMachine: { machineId: beforeApprovalReplayPlacement.placement.machineId,
             installationId: params.approvalReplayInstallationId } }
@@ -1250,7 +1265,8 @@ export async function executeContributedAction(params: Readonly<{
       ...(params.expectedApprovalReplayPlacement === undefined
         ? {}
         : { requireCurrentIntent: true as const, approvedEnvironmentScope: params.approvedEnvironmentScope }),
-      ...(resolveContributedApproval ? {
+      ...(sourceAdmittedPolicy ? { isApprovalRequiredByActionSettings: () => sourceAdmittedPolicy.approvalRequired }
+        : resolveContributedApproval ? {
           isApprovalRequiredByActionSettings: (manifestDefault: boolean, parsedInput?: unknown,
             environmentAdmission?: ActionEnvironmentApprovalScopeAdmissionV1) => {
             // The target owner parsed this invocation before asking policy.

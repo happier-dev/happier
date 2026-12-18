@@ -185,6 +185,10 @@ declare module 'fastify' {
         sessionRuntimePrincipal?: VerifiedEphemeralSessionRunnerPrincipal;
         /** Exact Machine-bound external Action proof admitted this request. */
         externalActionExecutionAuthorized?: true;
+        externalActionSessionCollectorAdmission?: Readonly<{
+            source: NonNullable<VerifiedExternalActionExecutionRequest['sessionCollectorSource']>;
+            principal: VerifiedExternalActionExecutionRequest['principal'];
+        }>;
         externalActionCurrentnessResponse?: VerifiedExternalActionExecutionRequest['currentnessResponse'];
         externalActionOwnedPrivateCredentialPromotionAdmitted?: VerifiedExternalActionExecutionRequest['ownedPrivateCredentialPromotionAdmitted'];
         /** All declared Session operands passed captured-resource admission at the signed owner. */

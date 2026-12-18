@@ -119,8 +119,10 @@ export type ExternalActionDaemonDispatcher = (
         /** The authenticated front door's exact root, with its receiving installation and verified credential evidence. */
         executionAuthorization: ExternalActionExecutionAuthorizationV1;
         admittedMachine: ExternalActionDispatchMachineAdmission;
+        sessionCollectorSource?: ExternalActionDaemonDispatchRequest['sessionCollectorSource'];
         admittedAuthenticationEvidence?: readonly import('@happier-dev/protocol/auth/authToken').AuthTokenAuthenticationEvidenceV1[];
-    }> | Readonly<{ executionAuthorization?: undefined; admittedMachine?: undefined; admittedAuthenticationEvidence?: undefined }>),
+    }> | Readonly<{ executionAuthorization?: undefined; admittedMachine?: undefined; admittedAuthenticationEvidence?: undefined;
+        sessionCollectorSource?: undefined }>),
     options?: Readonly<{
         signal?: AbortSignal;
         continuation?: Readonly<{
@@ -1145,6 +1147,7 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
             principal: daemonPrincipal,
             placement,
             executionAuthorization: currentAuthorization,
+            ...(request.sessionCollectorSource ? { sessionCollectorSource: request.sessionCollectorSource } : {}),
         } satisfies ExternalActionDaemonDispatchRequest;
         // Only operation controls with an already visible ID can contribute this
         // join. The V2 operation ID belongs to the target's sealed input.

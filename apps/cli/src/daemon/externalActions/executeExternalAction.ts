@@ -4,7 +4,7 @@ import { retainRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/
 import { readDaemonHostResourceActionFailure } from '@/rpc/handlers/daemonHostResourceRead';
 import { projectContributedActionFailure } from '@/plugins/runtime/invocation/actions/contributedActionFailure';
 import { doesExternalActionConsumeRequesterAccountContentV1, projectExternalActionMachineRuntimeDemandV1, readExternalActionRequesterAccountContentDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
-import { projectExternalActionWorkflowSessionLeafContextV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { projectExternalActionWorkflowSessionLeafContextV1, readForeignSessionCollectorRelaySourceV1, type ExternalActionDaemonDispatchRequest } from '@happier-dev/protocol/actions/externalActionApi';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { allowsApiTokenContentDelegation } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
@@ -246,6 +246,8 @@ type ExecuteExternalActionInput = Readonly<{
   authenticatedLocalRootCustody?: RpcActionExecutorContext['authenticatedLocalRootCustody'];
   /** Stamped by authenticated private terminal ingress, never accepted from an envelope. */
   localRootInvocation?: ExternalActionRequesterInvocationV1;
+  /** The authenticated Home dispatcher's verified signer of this exact relay. */
+  sessionCollectorSource?: ExternalActionDaemonDispatchRequest['sessionCollectorSource'];
   /** Exact Home URL captured by the receiving host, never supplied by the envelope. */
   currentServerHttpBaseUrl?: string;
   /** Exact receiving installation, supplied by the host rather than the envelope. */
@@ -856,6 +858,21 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     return refuseExternalActionEnvelope(envelope.data, 'opened_input_admission_mismatch');
   }
 
+  const root = executionAuthorization?.success ? executionAuthorization.data.binding : undefined;
+  const collectorSource = root && readForeignSessionCollectorRelaySourceV1(root);
+  let admittedSessionCollectorPolicy: ActionExecutorContext['externalRequesterPolicy'];
+  if (root && collectorSource) {
+    const policy = controllerInvocation?.requesterPolicy;
+    if (!sameStrictJsonValue(input.sessionCollectorSource, { ...collectorSource, requestId: root.requestId,
+      requestEnvelopeDigest: root.requestEnvelopeDigest })
+      || controllerInvocation?.surface !== 'agent' || controllerInvocation.authority !== 'account_automation'
+      || !sameStrictJsonValue(controllerInvocation.caller, root.sessionActionOrigin?.caller)
+      || policy?.actionId !== root.actionId || policy.requestId !== root.requestId || policy.approvalRequired !== false) {
+      return prepare({ v: 1, actionId: actionId.data, requestId: envelope.data.requestId,
+        execution: { ok: false, errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable' } });
+    }
+    admittedSessionCollectorPolicy = { ...policy, admittedSessionCollector: true };
+  }
   const invocation = requesterContext?.invocation ?? controllerInvocation ?? input.localRootInvocation;
   // A creation codec is the SOURCE's packet, which may belong to another person.
   // Surface selects this Account's Require and a named Session opens delegated
@@ -1376,8 +1393,10 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
       ...(ownInvocation?.defaultSessionId ? { defaultSessionId: ownInvocation.defaultSessionId } : {}),
       ...(sessionCreationDefaults ? { sessionCreationDefaults } : {}),
     } : {}),
-    ...(requesterContext?.recipientTransport && requesterContext.invocation?.requesterPolicy
-      ? { externalRequesterPolicy: requesterContext.invocation.requesterPolicy } : {}),
+    ...(admittedSessionCollectorPolicy
+      ? { externalRequesterPolicy: admittedSessionCollectorPolicy }
+      : requesterContext?.recipientTransport && requesterContext.invocation?.requesterPolicy
+        ? { externalRequesterPolicy: requesterContext.invocation.requesterPolicy } : {}),
     ...(admittedAuthorization ? projectExternalActionWorkflowSessionLeafContextV1(admittedAuthorization) : {}),
     ...(sessionActionOrigin ? {
       defaultSessionId: sessionActionOrigin.caller.sessionId,

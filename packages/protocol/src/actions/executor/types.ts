@@ -1358,7 +1358,10 @@ export type ActionExecutorContext = Readonly<{
    * execute-time availability report the same disabled reason as spec discovery.
    */
   /** Local projection of the requester's policy from an admitted installation box. */
-  externalRequesterPolicy?: Readonly<{ actionId: ActionId; requestId: string; approvalRequired: boolean }>;
+  externalRequesterPolicy?: Readonly<{ actionId: ActionId; requestId: string; approvalRequired: boolean;
+    /** Set by the wire ingress after Home authenticated the source Session's completed admission. */
+    admittedSessionCollector?: true;
+  }>;
   actionsSettings?: ActionsSettingsV1 | null;
   /** Host-bound reference from the invoking Session/Run/step; resolved once at Action admission. */
   approvalProfileId?: string | null;

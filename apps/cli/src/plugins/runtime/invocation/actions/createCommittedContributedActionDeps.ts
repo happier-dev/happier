@@ -151,6 +151,7 @@ export function createCommittedContributedActionInvoker(input: Readonly<{
       caller?: PluginInvocationCaller;
     }>;
   managedProviderOperationAuthority?: ManagedProviderOperationAuthority;
+  executeAdmittedSessionCollectorRead?: Parameters<typeof import('./executeContributedAction').executeContributedAction>[0]['executeAdmittedSessionCollectorRead'];
   observePluginExecution?: HostActionOperationRuntime['observePluginExecution'];
   acquireRuntimeRegistryLease?: typeof acquireAuthoritativePluginRuntimeRegistryLease;
   requestCurrentIntent?: (request: TargetActionCurrentIntentRequest) => Promise<TargetActionCurrentIntentResult>;
@@ -181,7 +182,8 @@ export function createCommittedContributedActionInvoker(input: Readonly<{
     if (!surface) return { ok: false, errorCode: 'contributed_action_unavailable', error: 'contributed_action_unavailable' };
     const externalActionContext = projectExternalActionContext(
       context,
-      approvalExecutionOrigin !== undefined,
+      approvalExecutionOrigin !== undefined || Boolean(input.executeAdmittedSessionCollectorRead
+        || context.externalRequesterPolicy?.admittedSessionCollector),
     );
     if (
       context.externalActionExecutionAuthorization !== undefined
@@ -260,6 +262,8 @@ export function createCommittedContributedActionInvoker(input: Readonly<{
       const attempt = await executeContributedAction({
         runtimeRegistry: lease.registry,
         ...input.inheritedInvocation,
+        ...(input.executeAdmittedSessionCollectorRead
+          ? { executeAdmittedSessionCollectorRead: input.executeAdmittedSessionCollectorRead } : {}),
         actionId: buildQualifiedPluginContributionKey(action),
         input: actionInput,
         ...(observation ? { readObservation: {
@@ -272,6 +276,7 @@ export function createCommittedContributedActionInvoker(input: Readonly<{
         ...(clientId === undefined ? {} : { clientId }),
         ...(messageActionReference ? { messageActionReference } : {}),
         ...(requiredDangerLevel ? { requiredDangerLevel } : {}),
+        ...(input.executeAdmittedSessionCollectorRead ? { requiredReadOnly: true as const } : {}),
         ...(resolveEnvironmentApprovalScope ? { resolveEnvironmentApprovalScope } : {}),
         approvalContext,
         ...(context.contributedActionExecutionOrigin ? {
@@ -307,6 +312,7 @@ export function createCommittedContributedActionInvoker(input: Readonly<{
           ...(caller ? { caller } : {}),
           ...(externalActionContext ? { externalActionContext } : {}),
           ...(typeof context.defaultSessionId === 'string' ? { defaultSessionId: context.defaultSessionId } : {}),
+          ...(input.executeAdmittedSessionCollectorRead ? { approvalInputCustody: 'live_only' as const } : {}),
           signal: invocationSignal,
         },
       });

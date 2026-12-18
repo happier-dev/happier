@@ -422,6 +422,9 @@ export function enableAuthentication(app: Fastify) {
             }
             request.externalActionExecutionAuthorized = true;
             request.externalActionCurrentnessResponse = verified.currentnessResponse;
+            if (verified.sessionCollectorSource) {
+                request.externalActionSessionCollectorAdmission = { source: verified.sessionCollectorSource, principal: verified.principal };
+            }
             request.externalActionOwnedPrivateCredentialPromotionAdmitted = verified.ownedPrivateCredentialPromotionAdmitted;
             if (proof.sessionRouteTarget || verified.sessionSnapshotBatchAdmitted) request.externalActionSessionAccessAdmitted = true;
             request.externalActionExecutionAuthorizationBinding = verified.binding;

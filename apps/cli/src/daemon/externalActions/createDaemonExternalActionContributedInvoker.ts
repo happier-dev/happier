@@ -92,11 +92,15 @@ export function createDaemonExternalActionContributedInvoker(input: Readonly<{
 }> = {}): (
   request: Parameters<NonNullable<ActionExecutorDeps['invokeContributedAction']>>[0],
   credentials?: StoredCredentials,
+  executeAdmittedSessionCollectorRead?: NonNullable<Parameters<typeof createCommittedContributedActionInvoker>[0]>['executeAdmittedSessionCollectorRead'],
 ) => Promise<ActionExecuteResult> {
   const acquireRuntimeRegistryLease = input.acquireRuntimeRegistryLease
     ?? acquireExecutableAuthoritativePluginRuntimeRegistryLease;
 
-  const bind = (requestCurrentIntent: typeof input.requestCurrentIntent) => createCommittedContributedActionInvoker({
+  const bind = (requestCurrentIntent: typeof input.requestCurrentIntent,
+    executeAdmittedSessionCollectorRead?: NonNullable<Parameters<typeof createCommittedContributedActionInvoker>[0]>['executeAdmittedSessionCollectorRead'],
+  ) => createCommittedContributedActionInvoker({
+    ...(executeAdmittedSessionCollectorRead ? { executeAdmittedSessionCollectorRead } : {}),
     managedProviderOperationAuthority: input.managedProviderOperationAuthority,
     daemonHoldsApprovalWaiter: true,
     ...(input.observePluginExecution ? { observePluginExecution: input.observePluginExecution } : {}),
@@ -108,8 +112,8 @@ export function createDaemonExternalActionContributedInvoker(input: Readonly<{
     ...(requestCurrentIntent ? { requestCurrentIntent } : {}),
   });
   const uncredentialed = bind(input.requestCurrentIntent);
-  return (request, credentials) => credentials
-    ? bind(createCredentialedTargetActionCurrentIntent(credentials))(request)
+  return (request, credentials, executeAdmittedSessionCollectorRead) => credentials
+    ? bind(createCredentialedTargetActionCurrentIntent(credentials), executeAdmittedSessionCollectorRead)(request)
     : uncredentialed(request);
 }
 

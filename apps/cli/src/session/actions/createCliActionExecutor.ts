@@ -300,6 +300,7 @@ export function createCliActionHost(params: CliActionExecutorParams):
       || binding.accountId === runtimeAccountId) return null;
     const effect = getActionSpec(actionId).sideEffectClass;
     if (effect === 'none' || effect === 'read') return null;
+    if (context?.externalRequesterPolicy?.admittedSessionCollector && actionId === context.externalRequesterPolicy.actionId) return null;
     // Home admitted this exact compute acquire. Agent work needs the source
     // requester's private policy, which controller custody cannot read: only the
     // source host's signed admission stamp carries that decision here.

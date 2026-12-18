@@ -104,7 +104,7 @@ import { SOCKET_RPC_EVENTS, SessionActionRpcOriginV1Schema, type WorkspaceSyncSo
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { isMachineReachableV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionHttpErrorSchema, projectExternalActionPendingResetStartAdmissionV1, projectExternalActionApprovalDecisionAdmissionV1, projectExternalActionTeamQuotaResourceIdV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionHttpErrorSchema, readForeignSessionCollectorRelaySourceV1, projectExternalActionPendingResetStartAdmissionV1, projectExternalActionApprovalDecisionAdmissionV1, projectExternalActionTeamQuotaResourceIdV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { HandoffFiniteCarrierClaimV1Schema, OwnedHandoffFiniteCarrierClaimV1Schema } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { AdmittedFiniteTransferCarrierV1Schema, HandoffFiniteExportPreparedV1Schema } from '@happier-dev/protocol/socketRpc';
@@ -2275,6 +2275,8 @@ export async function deliverAdmittedExternalActionRoot(input: Readonly<{
   envelope: ExternalActionRequestEnvelope;
   /** Decoded Action input so requester content demand uses the spec's canonical predicate. */
   actionInput?: unknown;
+  /** Called by the originating Session's qualified Action gate after admission. */
+  admittedSessionCollector?: Readonly<{ installationId: string; privateKey: ExternalActionMachineRequestSigningKey }>;
   credentials: StoredCredentials;
   serverHttpBaseUrl: string;
   signal?: AbortSignal;
@@ -2284,6 +2286,11 @@ export async function deliverAdmittedExternalActionRoot(input: Readonly<{
   const root = input.authorization.binding;
   if (!('authentication' in root)) return fail('admission_unavailable');
   const telemetryRead = root.telemetryCollectorCodec === true;
+  const source = readForeignSessionCollectorRelaySourceV1(root);
+  const admittedCollector = input.admittedSessionCollector;
+  const collectorOrigin = admittedCollector && source?.installationId === admittedCollector.installationId
+    ? root.sessionActionOrigin : undefined;
+  if (admittedCollector && !collectorOrigin) return fail('approval_context_unavailable');
   if (root.sessionActionOrigin && root.custodianAccountId !== root.accountId && !telemetryRead) {
     return fail('target_unavailable');
   }
@@ -2361,14 +2368,23 @@ export async function deliverAdmittedExternalActionRoot(input: Readonly<{
         serverIdentityId: root.serverIdentityId, ...(input.signal ? { signal: input.signal } : {}) });
       if (!await input.isCurrent()) return fail('target_unavailable');
       authorization = sealManagedControllerActionCodecV1({ authorization, material: telemetryMaterial,
+        ...(collectorOrigin ? { invocation: {
+          surface: 'agent', authority: 'account_automation', caller: collectorOrigin.caller,
+          requesterPolicy: { actionId: ACTION_INVOKE_ACTION_ID_V1, requestId: root.requestId, approvalRequired: false },
+        } } : {}),
         ...(collectorKeyPins ? { collectorKeyPins } : {}),
         installationPublicKey: decodeBase64(installationPublicKey, 'base64url'), randomBytes });
     } catch (error) { return projectRequesterSealFailure(error, input.signal); }
   }
   const body = ExternalActionExecutionAuthorizationRequestV1Schema.parse({ v: 1, machineId: root.machineId,
     envelope: input.envelope, executionAuthorization: authorization });
+  const deliveryHeaders = admittedCollector ? { 'Content-Type': 'application/json',
+    [AUTHORITY_CEILING_HEADER_V1]: 'account_automation', ...createExternalActionAuthorizedRequestHeaders({
+    authorization, effectActionId: root.actionId, target: root.target, installationId: admittedCollector.installationId,
+    method: 'POST', path: `${EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1}${root.actionId}`, body, privateKey: admittedCollector.privateKey,
+  }) } : headers;
   return await deliverExternalActionRequest({ actionId: root.actionId,
-    serverHttpBaseUrl: homeUrl, body, envelope: input.envelope, headers,
+    serverHttpBaseUrl: homeUrl, body, envelope: input.envelope, headers: deliveryHeaders,
     ...(material ? { material, binding: { serverIdentityId: root.serverIdentityId, accountId: root.accountId,
       authentication: { kind: root.authentication.kind, tokenEpoch: root.authentication.tokenEpoch },
       actionId: root.actionId, requestId: root.requestId, target: root.target } } : {}),

@@ -1,4 +1,19 @@
 import { randomUUID } from 'node:crypto';
+import { definePlugin } from '@happier-dev/plugin-sdk';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { createTargetActionApprovalDecision } from '@happier-dev/protocol/actions/targetActionApprovalDecision';
+import { createDaemonSessionAccountActionExecutor } from '@/daemon/agentRuntime/createDaemonSessionAccountActionExecutor';
+import { createDaemonExternalActionExecution, createRequesterAccountOperationContext } from '@/daemon/externalActions/execution';
+import { createDaemonExternalActionContributedDefinitionLister, createDaemonExternalActionContributedInvoker } from '@/daemon/externalActions/createDaemonExternalActionContributedInvoker';
+import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
+import { createDaemonShutdownCancellationDomains } from '@/daemon/startup/shutdownCancellationDomains';
+import { loadInstalledPlugins } from '@/plugins/discovery/load/installed';
+import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
+import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
+import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { mkdir } from 'node:fs/promises';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import nacl from 'tweetnacl';
@@ -25,10 +40,12 @@ import { openExternalActionRequesterAccountContextV1 } from '@happier-dev/protoc
 import type { DaemonExternalActionExecutorFactory } from '@/daemon/externalActions/execution';
 import { createDeploymentSocketHome } from '../../../server/sources/testkit/deploymentSocketHome.testkit.mjs';
 import { registerSessionListingRoutes } from '../../../server/sources/app/api/routes/session/registerSessionListingRoutes';
+import { registerSessionLookupByTagsRoute } from '../../../server/sources/app/api/routes/session/registerSessionLookupByTagsRoute';
 import { auth } from '../../../server/sources/app/auth/auth';
 import { createArtifact } from '../../../server/sources/app/artifacts/artifactWriteService';
 import { createProjectSourceInTx } from '../../../server/sources/app/projects/sources/projectSourceService';
 import { db } from '../../../server/sources/storage/db';
+import { storePlainAccountSettingsDbValue } from '../../../server/sources/app/encryption/accountSettingsStorage';
 import { inTx } from '../../../server/sources/storage/inTx';
 import { configuration } from '@/configuration';
 import * as installationStore from '@/daemon/identity/store';
@@ -39,7 +56,8 @@ import { createS0DeploymentDaemonIngress, installationBoundary, readS0Controller
 import { openOwnServerDeploymentStageLog } from './targets/ownServer/stageLog';
 import { resolveOwnServerDeploymentIdentityForHost } from './targets/ownServer/paths';
 import { createDaemonSessionAccountActionAuthorizationPreparer } from '@/daemon/startup/createDaemonSessionAccountActionAuthorizationPreparer';
-import { deliverAdmittedExternalActionRoot } from '@/api/externalActionExecutionAuthorization';
+import { createExternalActionAuthorizedRequestHeaders, deliverAdmittedExternalActionRoot } from '@/api/externalActionExecutionAuthorization';
+import * as relayDelivery from '@/api/deliverExternalActionRequest';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { createMachineContentCodec } from '@/api/machine/machineStoredContent';
 import { requesterAccountEncryptionMode } from '@/daemon/sessionEncryption/requesterAccountActionContext';
@@ -1340,7 +1358,7 @@ describe('R14: Session-originated cross-Machine deployments.logs.read build log 
 });
 
 describe('D39: a Team member’s Agent Session reads Environment telemetry from another person’s collector', () => {
-    it('carries the Session to the admitted collector, returns its answer, and refuses an unshared Environment with Home’s typed cause', async () => withConfiguredDaemonTestHome({
+    it('withholds the collector read until the requester approves and refuses a different Environment', async () => withConfiguredDaemonTestHome({
         prefix: 'happier-d39-telemetry-',
         env: { HAPPIER_ACTIVE_SERVER_ID: serverId },
     }, async () => {
@@ -1350,11 +1368,14 @@ describe('D39: a Team member’s Agent Session reads Environment telemetry from 
             serverId,
             configureApp: app => {
                 registerSessionListingRoutes(app);
+                registerSessionLookupByTagsRoute(app);
                 (app as unknown as { resolveCurrentSessionMachine: unknown }).resolveCurrentSessionMachine = async ({ sessionId }: Readonly<{ sessionId: string }>) =>
                     sessionId === memberSession?.id ? memberSession.machineId : null;
             },
         });
         let collector: Awaited<ReturnType<typeof createS0DeploymentDaemonIngress>> | undefined;
+        let runtime: Awaited<ReturnType<typeof createAuthoredAdmittedPluginRuntimeFixture>> | undefined;
+        const sessionLifetime = new AbortController();
         try {
             await adoptServerProfileHomeConnectionDescriptor({
                 observation: 'exact', createIfMissing: true, expectedProfileId: configuration.activeServerId,
@@ -1366,30 +1387,17 @@ describe('D39: a Team member’s Agent Session reads Environment telemetry from 
                 () => installationBoundary.getStore() ?? readS0Installation(home),
             );
 
-            // The collector's plugin runtime is the boundary. Home admission, the relay and the codec stay real.
-            const executed: Array<Readonly<{ input: unknown; context: ActionExecutorContext | undefined }>> = [];
-            const received: ExternalActionExecutionAuthorizationV1[] = [];
-            collector = await createS0DeploymentDaemonIngress({
-                home,
-                observeReceivedRequest: async request => {
-                    const parsed = ExternalActionExecutionAuthorizationV1Schema.safeParse(
-                        (request.params as Record<string, unknown> | undefined)?.executionAuthorization);
-                    if (parsed.success) received.push(parsed.data);
-                },
-                createExternalActionExecutor: () => ({
-                    execute: async (_actionId: string, input: unknown, context?: ActionExecutorContext) => {
-                        executed.push({ input, context });
-                        return { ok: true, result: { ok: true, items: [{ id: 'shared-query' }] } };
-                    },
-                }) as unknown as ReturnType<DaemonExternalActionExecutorFactory>,
-            });
-
             const member = await createAccountWithMachine({ hostName: 'member-session-host' });
             const terminal = await auth.createToken(member.account.id, undefined, {
                 kind: 'terminal', authority: 'account_automation', signIn: 'new' });
             const memberCredentials = decodeStoredCredentials(encodeStoredCredentials({ token: terminal, encryption: null }));
             if (!memberCredentials) throw new Error('Expected valid stored credentials');
             await writeStoredCredentialsForServerId(home.serverId, memberCredentials);
+            const settings = storePlainAccountSettingsDbValue({ accountId: member.account.id,
+                content: { t: 'plain', v: { actionsSettingsV1: { v: 1, actions: {
+                    [DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1]: { approvalRequiredSurfaces: ['agent'] },
+                } } } } });
+            await db.account.update({ where: { id: member.account.id }, data: { settings, settingsVersion: 1 } });
             const session = await db.session.create({ data: { accountId: member.account.id, tag: `d39-${randomUUID()}`,
                 metadata: JSON.stringify({ host: 'member-session-host', path: '/tmp', machineId: member.machineId }),
                 encryptionMode: 'plain', active: true, lastActiveAt: new Date() } });
@@ -1412,6 +1420,53 @@ describe('D39: a Team member’s Agent Session reads Environment telemetry from 
             const shared = await createEnvironment('Shared', [{ principal: { kind: 'team', teamId: team.id }, level: 'view' }]);
             const unshared = await createEnvironment('Unshared', []);
 
+            const action = parseQualifiedPluginActionId(DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1);
+            if (!action) throw new Error('Expected the published collector Action identity');
+            const executed: Array<Readonly<{ input: unknown; installationId: string | undefined }>> = [];
+            const received: ExternalActionExecutionAuthorizationV1[] = [];
+            let olderHomeRequestId: string | undefined;
+            let omittedSourceFromOlderHome = false;
+            const plugin = definePlugin({ id: action.pluginId, version: '1.0.0', entrypoints: { daemon: './daemon.mjs' },
+                actions: { [action.localId]: { title: 'Read captured queries', scopes: ['global'], surfaces: ['agent'],
+                    dangerLevel: 'safe', readOnly: true, confirmation: { title: 'Read captured queries?' },
+                    inputSchema: { type: 'object', required: ['source', 'page'],
+                        properties: { source: { type: 'object' }, page: { type: 'object' } } },
+                    resultSchema: { type: 'object', required: ['ok', 'items'],
+                        properties: { ok: { type: 'boolean' }, items: { type: 'array', items: { type: 'object' } } } },
+                    run: async input => {
+                        executed.push({ input, installationId: installationBoundary.getStore()?.installationId });
+                        return { ok: true, items: [{ id: 'shared-query' }] };
+                    },
+                } },
+            });
+            const readRuntimeMachineId = () => installationBoundary.getStore()?.installationId === member.installationId
+                ? member.machineId : home.machineId;
+            const sourceOrigin = async () => ({ machineId: member.machineId, serverIdentityId: home.serverId });
+            runtime = await createAuthoredAdmittedPluginRuntimeFixture({
+                happyHomeDir: configuration.happyHomeDir, controller: pluginReloadController,
+                plugins: [{ manifest: plugin.manifest, files: { 'daemon.mjs': 'export function activate() {}' },
+                    instantiateCommittedModule: () => ({ activate: plugin.activate }) }],
+                resolveContributes: async happyHomeDir => createResolvedContributionRegistry(projectLoadedPluginContributes({
+                    loadResult: await loadInstalledPlugins({ happyHomeDir }), provenance: 'external' })),
+                runtimeOptions: { scopedActionRuntime: { credentials: memberCredentials, actionsSettingsProvider: createActionSettingsProvider() },
+                    resolveCurrentMachineId: readRuntimeMachineId,
+                    resolveCurrentMachineExecutionOriginContext: async () => ({
+                        machineId: readRuntimeMachineId(), serverIdentityId: home.serverId }) },
+            });
+            collector = await createS0DeploymentDaemonIngress({
+                home,
+                observeReceivedRequest: async request => {
+                    const params = request.params as Record<string, unknown> | undefined;
+                    const parsed = ExternalActionExecutionAuthorizationV1Schema.safeParse(params?.executionAuthorization);
+                    if (!parsed.success) return;
+                    received.push(parsed.data);
+                    if (params && parsed.data.binding.requestId === olderHomeRequestId && params.sessionCollectorSource !== undefined) {
+                        // Previous Home versions omitted this field from otherwise authenticated frames.
+                        omittedSourceFromOlderHome = delete params.sessionCollectorSource;
+                    }
+                },
+            });
+
             const attribution = { serverId: home.serverId, accountId: member.account.id,
                 machineId: member.machineId, installationId: member.installationId };
             const bootstrap = { credentials: memberCredentials, attribution, serverHttpBaseUrl: home.baseUrl,
@@ -1430,41 +1485,134 @@ describe('D39: a Team member’s Agent Session reads Environment telemetry from 
                 isSessionCallerCurrent: async () => true, isRuntimeCurrent: () => true,
                 readTrackedSessionAttribution: () => attribution,
             });
+            const outsideJourney = <T,>(): T => {
+                const refuse = () => { throw new Error('D39 crossed an unrelated process boundary'); };
+                return new Proxy(refuse, { get: refuse }) as T;
+            };
+            const isSessionCallerCurrent = async () => !sessionLifetime.signal.aborted;
+            const makeExecutor = createDaemonExternalActionExecution({
+                params: { credentials: memberCredentials, machineId: member.machineId, serverId: home.serverId,
+                    serverBaseUrl: home.baseUrl, getApiMachineForSessions: () => null,
+                    resolveCurrentMachineExecutionOriginContext: sourceOrigin },
+                requiresPortableSessionSpawnServerIdentity: () => false,
+                requesterAccountOperationContext: createRequesterAccountOperationContext({ machineId: member.machineId,
+                    custodianAccountId: member.account.id, installationIdentity: member.installation }),
+                acquireDaemonPluginRuntimeRegistryLease: () => pluginReloadController.acquireRuntimeRegistry(),
+                shutdownCancellationDomains: createDaemonShutdownCancellationDomains(),
+                isSessionCallerCurrent,
+                externalActionApprovalExecutionOriginCurrentness: createDaemonApprovalExecutionOriginCurrentnessFromCredentials({
+                    credentials: memberCredentials, machineId: member.machineId, serverId: home.serverId, serverApiUrl: home.baseUrl,
+                    resolveCurrentMachineExecutionOriginContext: sourceOrigin, isSessionCallerCurrent }),
+                externalActionIngressOwner: undefined, externalActionContributedApprovalReplay: null,
+                observeContributedPluginExecution: outsideJourney(), relayDiscussionAgentPublication: outsideJourney(),
+                externalActionInstallationIdentity: member.installation, ownerRemainder: outsideJourney(),
+                isRuntimePublicationQuiescing: () => false, pluginRuntimeController: pluginReloadController,
+                connectedAccountRequestAuthRegistry: outsideJourney(), requireConnectedAccountRequestAuthHttpPort: outsideJourney(),
+                localServicesActionFeatureGate: outsideJourney(), localServicesRuntimeActionRoutes: outsideJourney(),
+                localServicesRuntime: outsideJourney(),
+                externalActionContributedInvoker: createDaemonExternalActionContributedInvoker(),
+                externalActionContributedDefinitionLister: createDaemonExternalActionContributedDefinitionLister(),
+                externalActionTranscriptFollowLeaseRegistry: null,
+            });
+            const issuer = createDaemonSessionAccountActionExecutor({
+                credentials: memberCredentials, token: terminal, machineId: member.machineId,
+                serverId: home.serverId, serverHttpBaseUrl: home.baseUrl, readAccountEncryptionMode: async () => 'plain',
+                prepareExternalActionAuthorization: prepare,
+                createExecutor: (depth, current, publication, placement) => makeExecutor(
+                    memberCredentials, depth, current, undefined, null, undefined, undefined, undefined, publication, placement),
+            });
+            const caller = { kind: 'session' as const, sessionId: session.id, starterDepth: 0, turnDepth: 0 };
             const read = (environmentId: string) => {
                 const requestId = randomUUID();
-                const input = { action: parseQualifiedPluginActionId(DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1),
-                    input: { source: { kind: 'environment', serverId: home.serverId, environmentId }, page: { limit: 3 } } };
-                const caller = { kind: 'session' as const, sessionId: session.id, starterDepth: 0, turnDepth: 0 };
-                return { input, caller, prepared: installationBoundary.run(member.installation, () => prepare({
-                    operation: { kind: 'action.execute', actionId: 'action.invoke', input, requestId, surface: 'agent',
-                        witness: { turnId: 'turn', inputId: 'input', userMessageSeq: 1, userMessageSeqs: [1], workDepth: 0, agentStartCaller: caller } },
-                    authority: { sessionId: session.id, isCurrent: async () => true },
-                    isCallerCurrent: async () => true,
-                    sessionActionOrigin: { v: 1, requestId, caller, sourceTurnId: 'turn', callerPermissionMode: 'read-only' },
-                } as Parameters<typeof prepare>[0])) };
+                const input = { source: { kind: 'environment', serverId: home.serverId, environmentId }, page: { limit: 3 } };
+                const result = installationBoundary.run(member.installation, () => runWithServerHttpBaseUrl(home.baseUrl,
+                    () => issuer({ kind: 'action.execute', actionId: ACTION_INVOKE_ACTION_ID_V1, input: { action, input },
+                        requestId, surface: 'agent', witness: { turnId: 'turn', inputId: 'input', userMessageSeq: 1,
+                            userMessageSeqs: [1], workDepth: 0, agentStartCaller: caller, callerPermissionMode: 'read-only' } },
+                    { sessionId: session.id, isCurrent: isSessionCallerCurrent, signal: sessionLifetime.signal })));
+                return { requestId, input, result };
             };
 
+            const refused = await read(unshared.id).result;
+            expect(refused, JSON.stringify(refused)).toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
+            expect(received).toHaveLength(0);
+
+            // Before the approved relay leaves, deliver its exact body signed by the collector Machine's own
+            // key instead of the Session's installation. Home stamps no collector source, so nothing runs.
+            const deliver = relayDelivery.deliverExternalActionRequest;
+            let targetSignedRelay: Readonly<{ result: unknown; delivered: number; executed: number }> | undefined;
+            vi.spyOn(relayDelivery, 'deliverExternalActionRequest').mockImplementation(async input => {
+                const body = input.body as { executionAuthorization?: ExternalActionExecutionAuthorizationV1 };
+                const authorization = body.executionAuthorization;
+                if (!targetSignedRelay && authorization?.binding.telemetryCollectorCodec && authorization.binding.sessionActionOrigin) {
+                    const root = authorization.binding;
+                    const [delivered, ran] = [received.length, executed.length];
+                    const result = await deliver({ ...input, headers: { ...input.headers,
+                        ...createExternalActionAuthorizedRequestHeaders({ authorization, effectActionId: root.actionId, target: root.target,
+                            installationId: home.installationId, method: 'POST', path: `/v1/actions/${root.actionId}`, body: input.body,
+                            privateKey: encodeBase64(home.keys.secretKey, 'base64url') }) } });
+                    targetSignedRelay = { result, delivered: received.length - delivered, executed: executed.length - ran };
+                }
+                return await deliver(input);
+            });
             const admitted = read(shared.id);
-            const prepared = await admitted.prepared;
-            if (!prepared || 'ok' in prepared) throw new Error(`Expected Home to admit the shared Environment: ${JSON.stringify(prepared)}`);
-            expect(prepared.target).toEqual({ kind: 'machine', machineId: home.machineId });
-            const result = await installationBoundary.run(member.installation, () => deliverAdmittedExternalActionRoot({
-                authorization: prepared.authorization, envelope: prepared.originalActionEnvelope!, actionInput: admitted.input,
-                credentials: memberCredentials, serverHttpBaseUrl: home.baseUrl, isCurrent: async () => true }));
+            const store = createCliApprovalsArtifactStore({ credentials: member.credentials,
+                serverId: home.serverId, serverIdentityId: home.serverId, serverHttpBaseUrl: home.baseUrl });
+            const waitForApproval = (pending: ReturnType<typeof read>) => Promise.race([
+                pending.result.then(result => ({ kind: 'settled' as const, result })),
+                vi.waitFor(async () => {
+                    const rows = await db.artifact.findMany({ where: { accountId: member.account.id }, select: { id: true } });
+                    for (const row of rows) {
+                        const request = await runWithServerHttpBaseUrl(home.baseUrl, () => store.targetActionApprovalsGet({ artifactId: row.id }));
+                        if (request?.status === 'open' && request.executionOriginV1?.requestId === pending.requestId)
+                            return { kind: 'approval' as const, artifactId: row.id };
+                    }
+                    throw new Error('Waiting for the requester’s qualified Action approval');
+                }, { timeout: 15_000 }),
+            ]);
+            const waiting = await waitForApproval(admitted);
+            expect(received, JSON.stringify(waiting)).toHaveLength(0);
+            expect(executed).toHaveLength(0);
+            expect(waiting, JSON.stringify(waiting)).toMatchObject({ kind: 'approval' });
+            if (waiting.kind !== 'approval') throw new Error('Missing requester approval');
+
+            const decide = createTargetActionApprovalDecision({
+                read: artifactId => runWithServerHttpBaseUrl(home.baseUrl, () => store.targetActionApprovalsGet({ artifactId })),
+                update: args => runWithServerHttpBaseUrl(home.baseUrl, () => store.targetActionApprovalsUpdate(args)),
+            });
+            const approve = async (artifactId: string) => {
+                expect(await decide({ artifactId, decision: 'approve',
+                    context: { surface: 'ui', authority: 'present_user', runtimeAccountId: member.account.id } }))
+                    .toMatchObject({ ok: true });
+            };
+            await approve(waiting.artifactId);
+            const result = await admitted.result;
+            expect(targetSignedRelay, JSON.stringify(targetSignedRelay)).toMatchObject({
+                result: { ok: false, errorCode: 'action_forbidden' }, delivered: 0, executed: 0 });
             expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { ok: true, items: [{ id: 'shared-query' }] } });
-            // The collector sees the member's Agent as the caller, and only a one-request codec of theirs.
-            expect(executed).toMatchObject([{ input: admitted.input, context: { surface: 'agent', authority: 'account_automation',
-                runtimeAccountId: member.account.id, actionCaller: admitted.caller } }]);
+            expect(executed).toEqual([{ input: admitted.input, installationId: home.installationId }]);
             expect(received).toHaveLength(1);
+            expect(received[0]?.binding).toMatchObject({ accountId: member.account.id, requestId: admitted.requestId,
+                sessionActionOrigin: { caller }, sessionActionSource: { machineId: member.machineId, installationId: member.installationId } });
             expect(openExternalActionRequesterAccountContextV1({ authorization: received[0]!, machineId: home.machineId,
                 installationId: home.installationId, serverIdentityId: home.serverId, installationPrivateKey: home.keys.secretKey,
                 purpose: { kind: 'external_action' } })).toBeNull();
 
-            const refused = await read(unshared.id).prepared;
-            expect(refused).toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
-            expect(received).toHaveLength(1);
+            const olderHomeRead = read(shared.id);
+            olderHomeRequestId = olderHomeRead.requestId;
+            const olderHomeApproval = await waitForApproval(olderHomeRead);
+            if (olderHomeApproval.kind !== 'approval') throw new Error('Missing approval for the older Home control');
+            await approve(olderHomeApproval.artifactId);
+            const olderHomeResult = await olderHomeRead.result;
+            expect(olderHomeResult, JSON.stringify(olderHomeResult)).toMatchObject({ ok: false, errorCode: 'approval_context_unavailable' });
+            expect(omittedSourceFromOlderHome).toBe(true);
+            expect(received).toHaveLength(2);
+            expect(executed).toHaveLength(1);
         } finally {
-            try { await collector?.close(); } finally { await home.close(); }
+            sessionLifetime.abort();
+            try { await collector?.close(); } finally {
+                try { await runtime?.dispose(); } finally { await home.close(); }
+            }
         }
     }), 60_000);
 });
