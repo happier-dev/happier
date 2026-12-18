@@ -964,13 +964,16 @@ describe('SessionView header action menu visibility', () => {
       expect.soft(chatHeaderSpy.mock.calls.length - before).toBe(0);
       expect(readAccessChip()?.collapsedAction).toBeUndefined();
       await resize(519);
-      const access = readAccessChip()?.collapsedAction?.({ dismiss: () => {} });
-      expect(access).toBeDefined();
+      const access = readAccessChip()?.collapsedAction?.({
+        tint: '#000', dismiss: vi.fn(), blurInput: vi.fn(), openCollapsedPopover: vi.fn(),
+      });
+      if (!access || !('id' in access) || !access.onPress) throw new Error('Expected one pressable Access action');
+      const pressAccess = access.onPress;
       const { consumeSessionCollaborationIntent } = await import('@/components/sessions/collaboration/sessionCollaborationIntent');
       const target = { serverId: account.home.id, sessionId: 's1' };
       expect(consumeSessionCollaborationIntent(target)).toBeNull();
       expect(pane.scopeState?.right.activeTabId).not.toBe('collaboration');
-      await act(async () => { access!.onPress(); });
+      await act(async () => { pressAccess(); });
       expect(pane.scopeState?.right).toMatchObject({ isOpen: true, activeTabId: 'collaboration' });
       expect(consumeSessionCollaborationIntent(target)).toMatchObject({ focusTarget: 'access' });
       await screen.unmount();
