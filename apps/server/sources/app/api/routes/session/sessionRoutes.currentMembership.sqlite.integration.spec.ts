@@ -5,6 +5,7 @@ import type { FastifyReply, FastifyRequest } from "fastify";
 import { db } from "@/storage/db";
 import { withSqliteReadSnapshot } from "@/storage/prisma";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { withAuthenticatedTestApp } from "../../testkit/sqliteFastify";
 import { sessionRoutes } from "./sessionRoutes";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
@@ -35,6 +36,22 @@ async function expectBarrierEnteredBeforeResponse(
         barrier.reached.then(() => "barrier-entered" as const),
         response.then(() => "response-completed" as const),
     ])).resolves.toBe("barrier-entered");
+}
+
+function pauseAfterSessionDetailRead(sessionId: string) {
+    const reached = deferred();
+    const release = deferred();
+    let paused = false;
+    // Each read gets its own transaction delegate. Pause the actual pinned snapshot after it returns this Session.
+    const stop = observeSqliteRequests({ after: async (request, rows) => {
+        if (paused || request.model !== 'Session' || request.action !== 'findMany' || !request.transactionId) return;
+        if (!Array.isArray(rows) || !rows.some((row: unknown) =>
+            row && typeof row === 'object' && 'id' in row && row.id === sessionId && 'metadata' in row)) return;
+        paused = true;
+        reached.resolve();
+        await release.promise;
+    } });
+    return { reached: reached.promise, release: release.resolve, stop };
 }
 
 async function installPauseBeforeReadTransaction(): Promise<Readonly<{
@@ -504,38 +521,27 @@ describe("sessionRoutes current shared-participant reads (integration)", () => {
         } });
         try {
             await withAuthenticatedTestApp(app => sessionRoutes(app), async app => {
-                const reader = await withSqliteReadSnapshot(async tx => tx);
-                const original = reader.session.findMany.bind(reader.session);
-                const reached = deferred();
-                const release = deferred();
-                let paused = false;
-                Object.defineProperty(reader.session, 'findMany', { configurable: true, writable: true,
-                    value: async (...args: Parameters<typeof original>) => {
-                        const row = await original(...args);
-                        if (!paused && args[0]?.select?.metadata === true) {
-                            paused = true; reached.resolve(); await release.promise;
-                        }
-                        return row;
-                    } });
+                const barrier = pauseAfterSessionDetailRead(fixture.sessionId);
                 const request = { method: 'GET' as const,
                     url: `/v2/sessions/${fixture.sessionId}?accessProjectionVersion=1`,
                     headers: { 'x-test-user-id': fixture.collaboratorId,
                         'x-happier-account-stored-content-protocol': '4' } };
                 const response = app.inject(request);
                 try {
-                    await expectBarrierEnteredBeforeResponse({ reached: reached.promise }, response);
+                    await expectBarrierEnteredBeforeResponse(barrier, response);
                     await db.team.update({ where: { id: team.id }, data: {
                         authenticationPolicy: { v: 1, mode: 'restricted', accepted: [{ kind: 'home_method', methodId }] },
                     } });
-                    release.resolve();
+                    barrier.release();
                     const result = await response;
                     expect(result.statusCode, result.body).toBe(200);
                     const current = await app.inject(request);
                     expect(current.statusCode, current.body).toBe(statusCode);
                     expect(current.json()).toEqual({ error });
                 } finally {
-                    release.resolve(); await response;
-                    Object.defineProperty(reader.session, 'findMany', { configurable: true, writable: true, value: original });
+                    barrier.stop();
+                    barrier.release();
+                    await response;
                 }
             });
         } finally {
@@ -555,36 +561,23 @@ describe("sessionRoutes current shared-participant reads (integration)", () => {
             ownerMetadata: JSON.stringify({ t: 'plain', v: { v: 1 } }),
         } });
         await withAuthenticatedTestApp(app => sessionRoutes(app), async app => {
-            const reader = await withSqliteReadSnapshot(async tx => tx);
-            const delegate = reader.session;
-            const original = delegate.findMany.bind(delegate);
-            const reached = deferred();
-            const release = deferred();
-            let paused = false;
-            // Keep the real admission query and pause only once its snapshot is pinned.
-            Object.defineProperty(delegate, 'findMany', { configurable: true, writable: true,
-                value: async (...args: Parameters<typeof original>) => {
-                    const result = await original(...args);
-                    if (!paused && args[0]?.select?.metadata === true) {
-                        paused = true; reached.resolve(); await release.promise;
-                    }
-                    return result;
-                } });
+            const barrier = pauseAfterSessionDetailRead(fixture.sessionId);
             const request = { method: 'GET' as const,
                 url: `/v2/sessions/${fixture.sessionId}?accessProjectionVersion=1`,
                 headers: { 'x-test-user-id': fixture.collaboratorId, 'x-happier-account-stored-content-protocol': '4' } };
             const response = app.inject(request);
             try {
-                await expectBarrierEnteredBeforeResponse({ reached: reached.promise }, response);
+                await expectBarrierEnteredBeforeResponse(barrier, response);
                 await revokeShare(fixture);
-                release.resolve();
+                barrier.release();
                 const result = await response;
                 expect((await app.inject(request)).statusCode).toBe(404);
                 expect(result.statusCode).toBe(200);
                 expect(result.json()).toMatchObject({ session: { id: fixture.sessionId } });
             } finally {
-                release.resolve(); await response;
-                Object.defineProperty(delegate, 'findMany', { configurable: true, writable: true, value: original });
+                barrier.stop();
+                barrier.release();
+                await response;
             }
         });
     });
