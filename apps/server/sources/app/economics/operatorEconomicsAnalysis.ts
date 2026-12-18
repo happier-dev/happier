@@ -1,5 +1,4 @@
 import {
-    hasCompleteCostMeasurement,
     type HomeEconomicsAnalysisInputV1,
     type HomeEconomicsAnalysisV1,
 } from '@happier-dev/protocol/home/economics';
@@ -8,36 +7,13 @@ import { ACCOUNT_DISPLAY_PROFILE_SELECT, projectAccountDisplayProfileV1 } from '
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 
-import { readOperatorEconomicsOverview, readOperatorEconomicsPeriodInTx, type OperatorEconomicsPeriod } from './operatorEconomicsRead';
+import { projectOperatorEconomicsSubjects, readOperatorEconomicsOverview, readOperatorEconomicsPeriodInTx, type OperatorEconomicsPeriod } from './operatorEconomicsRead';
 
 type Revenue = Omit<OperatorEconomicsPeriod['revenue'][number], 'accountId'>;
-type Cost = OperatorEconomicsPeriod['costs'][number];
-type Subject = { accountId: string | null; revenue: Revenue[]; cost?: Cost };
+type Subjects = ReturnType<typeof projectOperatorEconomicsSubjects>;
 type RankedAccount = Extract<HomeEconomicsAnalysisV1, { view: 'accounts' }>['accounts'][number];
 
-function periodSubjects(period: OperatorEconomicsPeriod): Map<string | null, Subject> {
-    const subjects = new Map<string | null, Subject>();
-    function getSubject(accountId: string | null) {
-        const existing = subjects.get(accountId);
-        if (existing) return existing;
-        const subject: Subject = { accountId, revenue: [] };
-        subjects.set(accountId, subject);
-        return subject;
-    }
-    for (const { accountId, ...revenue } of period.revenue) getSubject(accountId).revenue.push(revenue);
-    for (const cost of period.costs) getSubject(cost.accountId).cost = cost;
-    return subjects;
-}
-
-function hasPositiveRevenue(subject: Subject): boolean {
-    return subject.accountId !== null && subject.revenue.some(row => row.grossCents > 0);
-}
-
-function hasPartialCosts(subject: Subject): boolean {
-    return !subject.cost || !hasCompleteCostMeasurement(subject.cost.measuredMask);
-}
-
-function compareCostsToRevenue(subjects: ReadonlyMap<string | null, Subject>, rankedAccounts?: RankedAccount[]) {
+function compareCostsToRevenue(subjects: Subjects, rankedAccounts?: RankedAccount[]) {
     let accountsAboveRevenue = 0;
     let payingAccountsAboveRevenue = 0;
     let incomparableAccounts = 0;
@@ -47,7 +23,7 @@ function compareCostsToRevenue(subjects: ReadonlyMap<string | null, Subject>, ra
         const { accountId, cost, revenue } = subject;
         feesEstimated ||= revenue.some(row => row.feeEstimated);
         if (!accountId) continue;
-        if (hasPartialCosts(subject)) accountsWithPartialCosts += 1;
+        if (subject.costsPartial) accountsWithPartialCosts += 1;
         if (!cost || revenue.some(row => row.currency !== 'usd')) {
             incomparableAccounts += 1;
             continue;
@@ -57,16 +33,16 @@ function compareCostsToRevenue(subjects: ReadonlyMap<string | null, Subject>, ra
         const lossCents = cost.totalCents - netRevenueCents;
         if (lossCents > 0) {
             accountsAboveRevenue += 1;
-            if (hasPositiveRevenue(subject)) payingAccountsAboveRevenue += 1;
+            if (subject.paying) payingAccountsAboveRevenue += 1;
         }
-        rankedAccounts?.push({ accountId, costCents: cost.totalCents, netRevenueCents, lossCents,
+        rankedAccounts?.push({ accountId, paying: subject.paying, costCents: cost.totalCents, netRevenueCents, lossCents,
             feeEstimated: netRevenue?.feeEstimated ?? false, measuredMask: cost.measuredMask });
     }
     return { accountsAboveRevenue, payingAccountsAboveRevenue, incomparableAccounts, accountsWithPartialCosts, feesEstimated };
 }
 
 async function groupByAccountFact(
-    tx: Tx, subjects: ReadonlyMap<string | null, Subject>, view: 'byPlan' | 'cohorts',
+    tx: Tx, subjects: Subjects, view: 'byPlan' | 'cohorts',
 ) {
     const accountIds = [...subjects.keys()].filter((id): id is string => id !== null);
     const groupKeys = new Map<string, string | null>();
@@ -87,9 +63,9 @@ async function groupByAccountFact(
         const group = groups.get(key) ?? { key, observedAccounts: 0, accountsWithPositiveRevenue: 0,
             revenue: new Map<string, Revenue>(), recordedCostCents: null, costsPartial: false };
         if (subject.accountId) group.observedAccounts += 1;
-        if (hasPositiveRevenue(subject)) group.accountsWithPositiveRevenue += 1;
+        if (subject.paying) group.accountsWithPositiveRevenue += 1;
         if (subject.cost) group.recordedCostCents = (group.recordedCostCents ?? 0) + subject.cost.totalCents;
-        group.costsPartial ||= hasPartialCosts(subject);
+        group.costsPartial ||= subject.costsPartial;
         for (const revenue of subject.revenue) {
             const previous = group.revenue.get(revenue.currency);
             group.revenue.set(revenue.currency, previous ? {
@@ -118,7 +94,7 @@ export async function readOperatorEconomicsAnalysis(input: HomeEconomicsAnalysis
     }
     return await inReadSnapshot(async tx => {
         const period = await readOperatorEconomicsPeriodInTx(tx, fromDay, toDay, undefined);
-        const subjects = periodSubjects(period);
+        const subjects = projectOperatorEconomicsSubjects(period);
         switch (view) {
             case 'byPlan':
             case 'cohorts':

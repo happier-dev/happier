@@ -9271,6 +9271,8 @@ const fr: typeof en = {
         loadFailed: ({ month }: { month: string }) => `Impossible de lire ${month}`,
         emptyTitle: ({ month }: { month: string }) => `Rien encaissé ni dépensé en ${month}`,
         emptyBody: 'Les revenus apparaissent dès qu’une personne paie un forfait, et les coûts dès que l’on utilise ce que le Home fait tourner pour elle.',
+        openPeriod: 'Ce mois est encore ouvert',
+        pendingRevenue: 'Les recettes restent provisoires tant qu’une opération vérifiée est en attente',
         incompleteTitle: 'Certains coûts ne sont pas encore comptés',
         incompleteBody: 'Une partie de ce mois n’a pas d’instantané quotidien des coûts : le coût du service paraît bas et le bénéfice haut jusqu’à son arrivée.',
         incompleteBodyCurrent: 'Ce mois est en cours : les coûts comptent jusqu’au dernier instantané quotidien, donc le bénéfice paraît haut jusqu’à la clôture du mois.',

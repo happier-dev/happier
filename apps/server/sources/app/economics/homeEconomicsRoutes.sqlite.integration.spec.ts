@@ -18,12 +18,26 @@ import { registerRemoteMcpRoutes } from '@/app/api/routes/mcp/registerRemoteMcpR
 import { readRemoteMcpTestResponse, remoteMcpTestRequest } from '@/app/api/routes/mcp/remoteMcpTestWire';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { auth } from '@/app/auth/auth';
+import { recordVerifiedPolarOrdersInTx } from '@/app/billing/revenueLedger';
+import { inTx } from '@/storage/inTx';
 import { db } from '@/storage/db';
 import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { plainPrivateLabel } from '@/testkit/privateLabelFixture';
 import { registerHomeEconomicsRoutes } from './homeEconomicsRoutes';
 import { refreshPriorDayVoiceCosts } from './operatorCosts';
+
+async function settleOrder(params: {
+    accountId: string; day: string; currency: string; grossCents: number; feeCents: number;
+}) {
+    const { accountId, day, currency, grossCents, feeCents } = params;
+    await inTx(tx => recordVerifiedPolarOrdersInTx(tx, [{
+        id: randomUUID(), customer_id: accountId, customer: { external_id: accountId },
+        metadata: { reference_id: accountId }, paid: true, status: 'paid',
+        net_amount: grossCents, currency, platform_fee_amount: feeCents, platform_fee_currency: currency,
+        created_at: `${day}T12:00:00Z`,
+    }], accountId, { HAPPIER_PLANS__CONFIG: 'cloud' }));
+}
 
 describe('owner Economics period read on SQLite', () => {
     let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
@@ -42,13 +56,7 @@ describe('owner Economics period read on SQLite', () => {
         const period = { fromDay: day, toDay: '2027-07-15' };
         const env = { HAPPIER_PLANS__CONFIG: 'cloud' };
         const storageMask = measuredArtifactBytes | measuredStorageCost;
-        for (const [subject, currency] of [[account, 'usd'], [foreign, 'chf']] as const) {
-            await db.billingRevenueEntry.create({ data: {
-                id: `polar:order:${subject.id}`, accountId: subject.id, provider: 'polar', kind: 'order', externalId: subject.id,
-                grossCents: 120, feeCents: 20, netCents: 100, feeEstimated: false, currency,
-                occurredAt: new Date(`${day}T12:00:00Z`),
-            } });
-        }
+        await settleOrder({ accountId: account.id, day, currency: 'usd', grossCents: 120, feeCents: 20 });
         // The closed day already has a storage observation. Voice can settle later than that snapshot.
         await db.accountDailyCostRollup.create({ data: {
             accountId: account.id, dayKey: day, artifactBytes: BigInt(2 ** 30),
@@ -80,15 +88,18 @@ describe('owner Economics period read on SQLite', () => {
         try {
             const cold = HomeEconomicsOverviewV1Schema.parse(await read('overview'));
             expect(cold.costs).toMatchObject({ voiceCents: 150, storageCents: 75, totalCents: 225, measuredMask: storageMask });
-            expect(cold.revenue).toEqual([
+            await refreshPriorDayVoiceCosts(env, day);
+            const complete = HomeEconomicsOverviewV1Schema.parse(await read('overview'));
+            expect(complete.costs?.measuredMask).toBe(storageMask | measuredVoice);
+            expect(complete.accountsWithPositiveRevenue).toBe(1);
+
+            await settleOrder({ accountId: foreign.id, day, currency: 'chf', grossCents: 120, feeCents: 20 });
+            const missing = HomeEconomicsOverviewV1Schema.parse(await read('overview'));
+            expect(missing.revenue).toEqual([
                 { currency: 'chf', grossCents: 120, feeCents: 20, netCents: 100, feeEstimated: false },
                 { currency: 'usd', grossCents: 120, feeCents: 20, netCents: 100, feeEstimated: false },
             ]);
-            expect(cold.accountsWithPositiveRevenue).toBe(2);
-            await refreshPriorDayVoiceCosts(env, day);
-            expect(await read('overview')).toEqual({
-                ...cold, costs: { ...cold.costs, measuredMask: storageMask | measuredVoice },
-            });
+            expect(missing.accountsWithPositiveRevenue).toBe(2);
 
             const analyze = async (view: string) => HomeEconomicsAnalysisV1Schema.parse(await read('analysis', { ...period, view }));
             expect(await analyze('overview')).toEqual({ view: 'overview', accountsWithPositiveRevenue: 2 });
@@ -105,6 +116,7 @@ describe('owner Economics period read on SQLite', () => {
                     revenue: [{ currency: 'usd', grossCents: 120, feeCents: 20, netCents: 100, feeEstimated: false }],
                 }]) });
             }
+            expect(missing.costs).toMatchObject({ totalCents: 225, measuredMask: 0 });
             // Export before opening detail so the period CSV must populate both Accounts independently.
             const { fileName, csv } = HomeEconomicsCsvV1Schema.parse(await read('csv'));
             expect(fileName).toBe('economics-2027-07-14-to-2027-07-15.csv');
@@ -131,7 +143,7 @@ describe('owner Economics period read on SQLite', () => {
                 }
             } });
             await refreshPriorDayVoiceCosts(env, day).finally(stop);
-            expect(await read('overview')).toEqual({ ...cold, costs: { ...cold.costs, measuredMask: storageMask | measuredVoice } });
+            expect(await read('overview')).toEqual(missing);
             expect(rollupWrites).toBe(0);
         } finally {
             try { await app.close(); }
@@ -227,6 +239,12 @@ describe('owner Economics period read on SQLite', () => {
             { costCents: 5_000, netRevenueCents: 6_000, currency: 'usd' },
             { costCents: 9_000, netRevenueCents: 10_000, currency: 'chf' },
         ];
+        const feeHeavy = await db.account.create({ data: { publicKey: randomUUID() } });
+        await settleOrder({ accountId: feeHeavy.id, day, currency: 'usd', grossCents: 100, feeCents: 100 });
+        await db.accountDailyCostRollup.create({ data: {
+            accountId: feeHeavy.id, dayKey: day, storageCents: 1, totalCents: 1,
+            measuredMask: measuredVoice | measuredStorageCost,
+        } });
         const accountIds: string[] = [];
         for (const { costCents, netRevenueCents, currency } of ranked) {
             const account = await db.account.create({ data: {
@@ -261,13 +279,14 @@ describe('owner Economics period read on SQLite', () => {
                 accounts: [
                     { accountId: accountIds[0], costCents: 1_000, netRevenueCents: 750, lossCents: 250,
                         profile: { name: 'Ada Mercer' } },
+                    { accountId: feeHeavy.id, costCents: 1, netRevenueCents: 0, lossCents: 1, paying: true },
                     { accountId: accountIds[1], costCents: 3_000, netRevenueCents: 3_000, lossCents: 0,
                         profile: { name: null, username: 'balanced-account' } },
                     { accountId: accountIds[2], costCents: 5_000, netRevenueCents: 6_000, lossCents: -1_000 },
                 ],
             });
             expect(await analyze('alerts')).toMatchObject({
-                view: 'alerts', accountsAboveRevenue: 1, payingAccountsAboveRevenue: 1, incomparableAccounts: 1,
+                view: 'alerts', accountsAboveRevenue: 2, payingAccountsAboveRevenue: 2, incomparableAccounts: 1,
             });
         } finally { await app.close(); }
     });

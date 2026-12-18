@@ -9247,6 +9247,8 @@ const de: typeof en = {
         loadFailed: ({ month }: { month: string }) => `${month} konnte nicht gelesen werden`,
         emptyTitle: ({ month }: { month: string }) => `Im ${month} nichts eingenommen oder ausgegeben`,
         emptyBody: 'Einnahmen erscheinen, sobald jemand einen Plan bezahlt, und Kosten, sobald Personen nutzen, was das Home für sie betreibt.',
+        openPeriod: 'Dieser Monat ist noch offen',
+        pendingRevenue: 'Die Einnahmen sind vorläufig, solange eine verifizierte Transaktion aussteht',
         incompleteTitle: 'Einige Kosten sind noch nicht erfasst',
         incompleteBody: 'Für einen Teil dieses Monats fehlt die tägliche Kostenmomentaufnahme, daher wirken die Betriebskosten niedrig und der Gewinn hoch, bis sie vorliegt.',
         incompleteBodyCurrent: 'Dieser Monat läuft noch: Die Kosten zählen bis zur letzten täglichen Momentaufnahme, daher wirkt der Gewinn hoch, bis der Monat abgeschlossen ist.',

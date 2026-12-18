@@ -9132,6 +9132,8 @@ const zhHans: typeof en = {
         loadFailed: ({ month }: { month: string }) => `无法读取${month}`,
         emptyTitle: ({ month }: { month: string }) => `${month}没有收入或支出`,
         emptyBody: '有人购买套餐后会显示收入，有人使用 Home 为其运行的服务后会显示成本。',
+        openPeriod: '本月尚未结束',
+        pendingRevenue: '有已核实的款项仍待处理，收入为暂定值',
         incompleteTitle: '部分成本尚未计入',
         incompleteBody: '本月部分日期缺少每日成本快照，因此在补齐之前，服务成本显示偏低、利润偏高。',
         incompleteBodyCurrent: '本月仍在进行中：成本只计算到最近一次每日快照，因此在月份结束前利润会显示偏高。',

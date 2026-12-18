@@ -9263,6 +9263,8 @@ const pl: typeof en = {
         loadFailed: ({ month }: { month: string }) => `Nie udało się odczytać: ${month}`,
         emptyTitle: ({ month }: { month: string }) => `Brak przychodów i wydatków: ${month}`,
         emptyBody: 'Przychody pojawiają się, gdy ktoś opłaci plan, a koszty, gdy ludzie korzystają z tego, co Home dla nich uruchamia.',
+        openPeriod: 'Ten miesiąc jest nadal otwarty',
+        pendingRevenue: 'Przychód jest tymczasowy, dopóki zweryfikowana transakcja oczekuje na rozliczenie',
         incompleteTitle: 'Część kosztów nie jest jeszcze policzona',
         incompleteBody: 'Dla części tego miesiąca brakuje dziennej migawki kosztów, więc koszt usługi wygląda na niski, a zysk na wysoki, dopóki nie dotrze.',
         incompleteBodyCurrent: 'Ten miesiąc wciąż trwa: koszty liczone są do ostatniej dziennej migawki, więc zysk wygląda na wysoki do zamknięcia miesiąca.',

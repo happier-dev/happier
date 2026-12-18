@@ -9108,6 +9108,8 @@ const es: typeof en = {
         loadFailed: ({ month }: { month: string }) => `No se pudo leer ${month}`,
         emptyTitle: ({ month }: { month: string }) => `Nada ingresado ni gastado en ${month}`,
         emptyBody: 'Los ingresos aparecen cuando alguien paga un plan, y los costes cuando la gente usa lo que el Home ejecuta para ellos.',
+        openPeriod: 'Este mes sigue abierto',
+        pendingRevenue: 'Los ingresos son provisionales mientras haya un movimiento verificado pendiente',
         incompleteTitle: 'Aún faltan costes por contar',
         incompleteBody: 'Parte de este mes no tiene instantánea diaria de costes, así que el coste del servicio sale bajo y el beneficio alto hasta que llegue.',
         incompleteBodyCurrent: 'Este mes sigue en curso: los costes cuentan hasta la última instantánea diaria, así que el beneficio sale alto hasta que cierre el mes.',

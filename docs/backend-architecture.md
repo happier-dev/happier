@@ -626,7 +626,12 @@ month. Accounts with comparable USD figures are ranked by recorded cost less
 net revenue, including profitable and break-even Accounts. Alerts count only
 Accounts whose cost exceeds net revenue. Revenue stays grouped by currency, and
 Accounts with other revenue currencies are counted separately from the ranking.
-Overview and Alerts show the same monthly cost coverage. CSV includes the cost
+Overview and Alerts account for observed Accounts with revenue and no cost
+snapshots. The statement leaves profit unreported if costs are unmeasured and
+labels profit based on partially measured costs as estimated. Ranked payer
+status uses the period's positive gross revenue, even when fees absorb it.
+The period reader also projects whether the UTC month is open or the ledger
+has a pending verified movement in the period. CSV includes the cost
 coverage mask and reports a zero total only when cost measurement is complete.
 Home Economics admission requires an active Home owner and the server's
 paid-plans decision.

@@ -9236,6 +9236,8 @@ const ca: typeof en = {
         loadFailed: ({ month }: { month: string }) => `No s’ha pogut llegir ${month}`,
         emptyTitle: ({ month }: { month: string }) => `Res ingressat ni gastat el ${month}`,
         emptyBody: 'Els ingressos apareixen quan algú paga un pla, i els costos quan la gent fa servir el que el Home executa per a ells.',
+        openPeriod: 'Aquest mes encara és obert',
+        pendingRevenue: 'Els ingressos són provisionals mentre hi hagi un moviment verificat pendent',
         incompleteTitle: 'Encara falten costos per comptar',
         incompleteBody: 'Part d’aquest mes no té instantània diària de costos, així que el cost del servei surt baix i el benefici alt fins que hi sigui.',
         incompleteBodyCurrent: 'Aquest mes encara és en curs: els costos compten fins a l’última instantània diària, així que el benefici surt alt fins que el mes tanqui.',

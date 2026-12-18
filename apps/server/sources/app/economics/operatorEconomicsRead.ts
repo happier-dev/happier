@@ -1,5 +1,7 @@
 import type { Prisma } from '@prisma/client';
-import type { HomeEconomicsOverviewV1, HomeEconomicsPeriodV1 } from '@happier-dev/protocol/home/economics';
+import {
+    hasCompleteCostMeasurement, type HomeEconomicsOverviewV1, type HomeEconomicsPeriodV1,
+} from '@happier-dev/protocol/home/economics';
 
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import { storageSql } from '@/storage/storageSql';
@@ -16,12 +18,14 @@ type FixedCost = OperatorEconomicsPeriod['fixedCosts'][number];
 type SqlNumericValue = number | bigint | string | null;
 type RevenueGroupRow = {
     accountId?: string | null;
-    currency: string;
+    currency: string | null;
     feeEstimated: SqlNumericValue;
     grossCents: SqlNumericValue;
     feeCents: SqlNumericValue;
     netCents: SqlNumericValue;
     accountsWithPositiveRevenue?: SqlNumericValue;
+    missingSnapshotDay?: SqlNumericValue;
+    pendingRevenue: SqlNumericValue;
 };
 /** Currency totals hide who paid, so the Home-wide read carries the count beside them. */
 type OperatorEconomicsPeriodRead = OperatorEconomicsPeriod & Readonly<{ accountsWithPositiveRevenue?: number }>;
@@ -55,6 +59,7 @@ export async function readOperatorEconomicsOverview(
         revenue: period.revenue.map(({ accountId: _accountId, ...totals }) => totals),
         costs: 'totalCents' in cost ? cost : null,
         fixedCosts: [...period.fixedCosts],
+        ...(period.periodStatus ? { periodStatus: period.periodStatus } : {}),
         accountsWithPositiveRevenue: period.accountsWithPositiveRevenue ?? 0,
     };
 }
@@ -78,7 +83,16 @@ export async function readOperatorEconomicsPeriodInTx(
     const costWhere = { dayKey: { gte: fromDay, lt: toDay }, ...accountWhere };
 
     // Interactive transactions share one connection; run each query sequentially.
-    const revenueGroups = await readRevenueGroupsInTx(tx, start, end, accountId);
+    const periodDays = (end.getTime() - start.getTime()) / 86_400_000;
+    const revenueGroups = await readRevenueGroupsInTx(tx, start, end, accountId, {
+        fromDay, toDay, days: periodDays,
+    });
+    const now = new Date();
+    const year = now.getUTCFullYear();
+    const month = now.getUTCMonth();
+    const open = start.getTime() < Date.UTC(year, month + 1, 1) && end.getTime() > Date.UTC(year, month, 1);
+    const pendingRevenue = sqlNumber(revenueGroups[0]?.pendingRevenue ?? 0) !== 0;
+    const periodStatus = open || pendingRevenue ? { periodStatus: { open, pendingRevenue } } : {};
     const rollupGroups = overview
         ? (await tx.accountDailyCostRollup.groupBy({ by: ['measuredMask'], where: costWhere, _sum: costAmounts }))
             .map(group => ({ ...group, accountId: '', _count: { _all: 0 } }))
@@ -93,6 +107,7 @@ export async function readOperatorEconomicsPeriodInTx(
 
     const revenue = new Map<string, RevenueTotal>();
     for (const group of revenueGroups) {
+        if (group.currency === null) continue;
         const visibleId = visibleAccountId(overview ? null : (group.accountId ?? null));
         const key = `${visibleId ?? ''}\0${group.currency}`;
         const previous = revenue.get(key);
@@ -149,11 +164,10 @@ export async function readOperatorEconomicsPeriodInTx(
                 totalCents: previous.totalCents + voiceCents, measuredMask });
         }
     }
-    const periodDays = (end.getTime() - start.getTime()) / 86_400_000;
     if (overview) {
         const cost = costs.get('');
-        if (cost?.measuredMask && await hasMissingSnapshotDay(tx, fromDay, toDay, periodDays)) cost.measuredMask = 0;
-        return { revenue: [...revenue.values()], costs: [...costs.values()], fixedCosts,
+        if (cost && sqlNumber(revenueGroups[0]?.missingSnapshotDay ?? 0) !== 0) cost.measuredMask = 0;
+        return { revenue: [...revenue.values()], costs: [...costs.values()], fixedCosts, ...periodStatus,
             accountsWithPositiveRevenue: sqlNumber(revenueGroups[0]?.accountsWithPositiveRevenue ?? 0) };
     }
     for (const [rawId, days] of snapshotDaysByAccount) {
@@ -165,7 +179,7 @@ export async function readOperatorEconomicsPeriodInTx(
     for (const [id, cost] of costs) {
         if (id && !snapshotDaysByAccount.has(id)) cost.measuredMask = 0;
     }
-    return { revenue: [...revenue.values()], costs: [...costs.values()], fixedCosts };
+    return { revenue: [...revenue.values()], costs: [...costs.values()], fixedCosts, ...periodStatus };
 }
 
 /**
@@ -182,6 +196,7 @@ async function readRevenueGroupsInTx(
     start: Date,
     end: Date,
     accountId: string | null | undefined,
+    period: Readonly<{ fromDay: string; toDay: string; days: number }>,
 ): Promise<RevenueGroupRow[]> {
     const { sql, identifier: id, dialect } = storageSql();
     const overview = accountId === null;
@@ -448,6 +463,12 @@ async function readRevenueGroupsInTx(
             )`;
     })();
 
+    const pendingRevenue = sql.sql`CASE WHEN EXISTS (
+        SELECT 1 FROM ${id('BillingRevenueEntry')}
+        WHERE ${id('occurredAt')} >= ${startVal} AND ${id('occurredAt')} < ${endVal}
+          AND ${id('kind')} = ${PENDING_POLAR_REFUND_REVERSAL}
+          ${accountFilter}
+    ) THEN 1 ELSE 0 END AS ${id('pendingRevenue')}`;
     return await tx.$queryRaw<RevenueGroupRow[]>(sql.sql`
         WITH ${progressCtes},
         revenue_arms AS (
@@ -487,28 +508,71 @@ async function readRevenueGroupsInTx(
             FROM revenue_arms
             GROUP BY ${groupBy}
         )
-        ${overview ? sql.sql`
-        SELECT
-            ${id('currency')},
-            MAX(${id('feeEstimated')}) AS ${id('feeEstimated')},
-            SUM(${id('grossCents')}) AS ${id('grossCents')},
-            SUM(${id('feeCents')}) AS ${id('feeCents')},
-            SUM(${id('netCents')}) AS ${id('netCents')},
-            (SELECT COUNT(DISTINCT ${id('accountId')}) FROM revenue_accounts WHERE ${id('grossCents')} > 0)
-                AS ${id('accountsWithPositiveRevenue')}
-        FROM revenue_accounts
-        GROUP BY ${id('currency')}` : sql.sql`SELECT * FROM revenue_accounts`}`);
+        ${overview ? sql.sql`,
+        snapshot_days AS ${materialized}(
+            SELECT ${id('accountId')}, COUNT(*) AS ${id('days')}
+            FROM ${id('AccountDailyCostRollup')}
+            WHERE ${id('dayKey')} >= ${period.fromDay} AND ${id('dayKey')} < ${period.toDay}
+            GROUP BY ${id('accountId')}
+        ),
+        overview_facts AS (
+            SELECT ${pendingRevenue},
+                (SELECT COUNT(DISTINCT ${id('accountId')}) FROM revenue_accounts WHERE ${id('grossCents')} > 0)
+                    AS ${id('accountsWithPositiveRevenue')},
+                CASE WHEN EXISTS (
+                    SELECT 1 FROM snapshot_days WHERE ${id('days')} < ${period.days}
+                ) OR EXISTS (
+                    SELECT 1 FROM revenue_accounts AS revenue
+                    WHERE revenue.${id('accountId')} IS NOT NULL AND NOT EXISTS (
+                        SELECT 1 FROM snapshot_days AS snapshots
+                        WHERE snapshots.${id('accountId')} = revenue.${id('accountId')}
+                    )
+                ) THEN 1 ELSE 0 END AS ${id('missingSnapshotDay')}
+        ),
+        currency_totals AS (
+            SELECT
+                ${id('currency')},
+                MAX(${id('feeEstimated')}) AS ${id('feeEstimated')},
+                SUM(${id('grossCents')}) AS ${id('grossCents')},
+                SUM(${id('feeCents')}) AS ${id('feeCents')},
+                SUM(${id('netCents')}) AS ${id('netCents')}
+            FROM revenue_accounts
+            GROUP BY ${id('currency')}
+        )
+        SELECT currency_totals.*, overview_facts.*
+        FROM overview_facts LEFT JOIN currency_totals ON 1 = 1
+        ORDER BY ${id('currency')}` : sql.sql`,
+        period_facts AS (SELECT ${pendingRevenue})
+        SELECT revenue_accounts.*, period_facts.*
+        FROM period_facts LEFT JOIN revenue_accounts ON 1 = 1`}`);
 }
 
-/** The database answers whether any Account's daily snapshots are incomplete. */
-async function hasMissingSnapshotDay(tx: Tx, fromDay: string, toDay: string, periodDays: number): Promise<boolean> {
-    const { sql, identifier: id } = storageSql();
-    const rows = await tx.$queryRaw<{ incomplete: number }[]>(sql.sql`
-        SELECT 1 AS ${id('incomplete')}
-        FROM ${id('AccountDailyCostRollup')}
-        WHERE ${id('dayKey')} >= ${fromDay} AND ${id('dayKey')} < ${toDay}
-        GROUP BY ${id('accountId')}
-        HAVING COUNT(*) < ${periodDays}
-        LIMIT 1`);
-    return rows.length > 0;
+/** Account facts for analysis, derived after the period reader reconciles daily costs and late Voice. */
+export function projectOperatorEconomicsSubjects(period: OperatorEconomicsPeriod) {
+    type Subject = {
+        accountId: string | null;
+        revenue: Omit<RevenueTotal, 'accountId'>[];
+        cost?: CostTotal;
+        paying: boolean;
+        costsPartial: boolean;
+    };
+    const subjects = new Map<string | null, Subject>();
+    function getSubject(accountId: string | null) {
+        const existing = subjects.get(accountId);
+        if (existing) return existing;
+        const subject: Subject = { accountId, revenue: [], paying: false, costsPartial: true };
+        subjects.set(accountId, subject);
+        return subject;
+    }
+    for (const { accountId, ...revenue } of period.revenue) {
+        const subject = getSubject(accountId);
+        subject.revenue.push(revenue);
+        subject.paying ||= accountId !== null && revenue.grossCents > 0;
+    }
+    for (const cost of period.costs) {
+        const subject = getSubject(cost.accountId);
+        subject.cost = cost;
+        subject.costsPartial = !hasCompleteCostMeasurement(cost.measuredMask);
+    }
+    return subjects;
 }

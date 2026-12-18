@@ -1056,6 +1056,8 @@ export const en = {
         loadFailed: ({ month }: { month: string }) => `Couldn’t read ${month}`,
         emptyTitle: ({ month }: { month: string }) => `Nothing earned or spent in ${month}`,
         emptyBody: 'Revenue appears once someone pays for a plan, and costs once people use what the Home runs for them.',
+        openPeriod: 'This month is still open',
+        pendingRevenue: 'Revenue is provisional while a verified movement is pending',
         incompleteTitle: 'Some costs aren’t counted yet',
         incompleteBody: 'Part of this month has no daily cost snapshot, so cost of service reads low and profit high until it is in.',
         incompleteBodyCurrent: 'This month is still running: costs count up to the last daily snapshot, so profit reads high until the month closes.',

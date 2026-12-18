@@ -118,7 +118,9 @@ describe('verified revenue movements on SQLite', () => {
             const earlyReversalAt = '2026-04-04T12:00:00.000Z';
             const earlyReversal = { ...lateDebit, status: 'canceled', modified_at: earlyReversalAt };
             expect((await deliver('refund.updated', earlyReversal)).statusCode).toBe(200);
-            expect((await readOperatorEconomicsOverview('2026-04-01', '2026-05-01')).revenue).toEqual([]);
+            expect(await readOperatorEconomicsOverview('2026-04-01', '2026-05-01')).toMatchObject({
+                revenue: [], periodStatus: { open: false, pendingRevenue: true },
+            });
             for (const [type, event] of [['refund.created', lateDebit],
                 ['refund.created', lateDebit], ['refund.updated', earlyReversal]] as const) {
                 expect((await deliver(type, event)).statusCode).toBe(200);
@@ -131,8 +133,16 @@ describe('verified revenue movements on SQLite', () => {
                     ]);
                 }
             }
-            expect((await readOperatorEconomicsOverview('2026-04-01', '2026-05-01')).revenue)
-                .toEqual([{ currency: 'usd', grossCents: 150, feeCents: 0, netCents: 150, feeEstimated: true }]);
+            const settled = await readOperatorEconomicsOverview('2026-04-01', '2026-05-01');
+            expect(settled.revenue).toEqual([{ currency: 'usd', grossCents: 150, feeCents: 0, netCents: 150, feeEstimated: true }]);
+            expect(settled).not.toHaveProperty('periodStatus');
+
+            const now = new Date();
+            const currentMonth = now.toISOString().slice(0, 7);
+            const nextDay = new Date(now.getTime() + 86_400_000).toISOString().slice(0, 10);
+            expect(await readOperatorEconomicsOverview(`${currentMonth}-01`, nextDay)).toMatchObject({
+                periodStatus: { open: true, pendingRevenue: false },
+            });
         } finally { await app.close(); }
     });
 

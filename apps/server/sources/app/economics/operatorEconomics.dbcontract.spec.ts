@@ -5,7 +5,7 @@ import { db, initDbMysql, initDbPostgres } from '@/storage/db';
 import { recordDriverStatements } from '@/testkit/driverStatements';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
-import { materializeDailyAccountCosts, measuredVoice } from './operatorCosts';
+import { materializeDailyAccountCosts, measuredStorageCost, measuredVoice } from './operatorCosts';
 import { buildOperatorEconomicsCsv } from './operatorEconomicsCsv';
 import { readOperatorEconomicsOverview, readOperatorEconomicsPeriod } from './operatorEconomicsRead';
 
@@ -77,6 +77,32 @@ describe.skipIf(provider !== 'postgres' && provider !== 'postgresql' && provider
                 await db.billingRevenueEntry.deleteMany({ where: { id } });
                 await db.accountDailyCostRollup.deleteMany({ where: { accountId: account.id } });
                 await db.account.deleteMany({ where: { id: account.id } });
+            }
+        });
+
+        it('keeps measured zero distinct from a payer with no daily snapshots', async () => {
+            const suffix = randomUUID();
+            const day = '2026-03-05';
+            const next = '2026-03-06';
+            const measured = await db.account.create({ data: { publicKey: `measured-${suffix}` } });
+            const missing = await db.account.create({ data: { publicKey: `missing-${suffix}` } });
+            const accountIds = [measured.id, missing.id];
+            const measuredMask = measuredVoice | measuredStorageCost;
+            try {
+                await db.accountDailyCostRollup.create({ data: { accountId: measured.id, dayKey: day, measuredMask } });
+                expect((await readOperatorEconomicsOverview(day, next)).costs).toMatchObject({ totalCents: 0, measuredMask });
+                await db.billingRevenueEntry.create({ data: {
+                    id: `missing-${suffix}`, accountId: missing.id, provider: 'polar', kind: 'order',
+                    externalId: suffix, grossCents: 100, feeCents: 100, feeEstimated: false, netCents: 0,
+                    currency: 'usd', occurredAt: new Date(`${day}T12:00:00Z`),
+                } });
+                expect(await readOperatorEconomicsOverview(day, next)).toMatchObject({
+                    accountsWithPositiveRevenue: 1, costs: { totalCents: 0, measuredMask: 0 },
+                });
+            } finally {
+                await db.billingRevenueEntry.deleteMany({ where: { accountId: missing.id } });
+                await db.accountDailyCostRollup.deleteMany({ where: { accountId: measured.id } });
+                await db.account.deleteMany({ where: { id: { in: accountIds } } });
             }
         });
 

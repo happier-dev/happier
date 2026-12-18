@@ -43,13 +43,17 @@ const costTotals = {
 };
 const fixedCost = z.strictObject({ monthKey: z.string(), category: z.string(), amountCents: cents, currency: z.string() });
 
+const periodStatus = z.optional(z.strictObject({ open: z.boolean(), pendingRevenue: z.boolean() }));
+
 export const HomeEconomicsPeriodV1Schema = z.strictObject({
+    periodStatus,
     revenue: z.array(z.strictObject({ accountId: z.nullable(z.string()), ...revenueTotals })),
     costs: z.array(z.strictObject({ accountId: z.nullable(z.string()), ...costTotals })),
     fixedCosts: z.array(fixedCost),
 });
 
 export const HomeEconomicsOverviewV1Schema = z.strictObject({
+    periodStatus,
     revenue: z.array(z.strictObject(revenueTotals)),
     costs: z.nullable(z.strictObject(costTotals)),
     fixedCosts: z.array(fixedCost),
@@ -74,6 +78,7 @@ const rankedAccount = z.strictObject({
     profile: z.optional(AccountDisplayProfileV1Schema),
     costCents: cents,
     netRevenueCents: cents,
+    paying: z.optional(z.boolean()),
     lossCents: cents,
     feeEstimated: z.boolean(),
     measuredMask: costTotals.measuredMask,

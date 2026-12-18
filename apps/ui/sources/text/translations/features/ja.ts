@@ -9192,6 +9192,8 @@ const ja: typeof en = {
         loadFailed: ({ month }: { month: string }) => `${month}を読み込めませんでした`,
         emptyTitle: ({ month }: { month: string }) => `${month}の収益と支出はありません`,
         emptyBody: '誰かがプランを購入すると収益が、ホームが代わりに実行するものを使うとコストが表示されます。',
+        openPeriod: '今月はまだ締められていません',
+        pendingRevenue: '確認済みの取引が保留中のため、収益は暫定額です',
         incompleteTitle: '一部のコストはまだ集計されていません',
         incompleteBody: '今月の一部に日次コストのスナップショットがないため、届くまではサービス原価が低く、利益が高く表示されます。',
         incompleteBodyCurrent: '今月はまだ進行中です。コストは最新の日次スナップショットまでの集計なので、月が締まるまで利益は高めに表示されます。',

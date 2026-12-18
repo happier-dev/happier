@@ -9243,6 +9243,8 @@ const it: typeof en = {
         loadFailed: ({ month }: { month: string }) => `Impossibile leggere ${month}`,
         emptyTitle: ({ month }: { month: string }) => `Niente incassato né speso a ${month}`,
         emptyBody: 'I ricavi compaiono quando qualcuno paga un piano, e i costi quando le persone usano ciò che il Home esegue per loro.',
+        openPeriod: 'Questo mese è ancora aperto',
+        pendingRevenue: 'I ricavi sono provvisori finché un movimento verificato è in sospeso',
         incompleteTitle: 'Alcuni costi non sono ancora conteggiati',
         incompleteBody: 'Per parte di questo mese manca l’istantanea giornaliera dei costi, quindi il costo del servizio risulta basso e l’utile alto finché non arriva.',
         incompleteBodyCurrent: 'Questo mese è ancora in corso: i costi contano fino all’ultima istantanea giornaliera, quindi l’utile risulta alto finché il mese non chiude.',

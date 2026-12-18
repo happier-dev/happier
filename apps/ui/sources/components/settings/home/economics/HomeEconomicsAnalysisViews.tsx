@@ -14,10 +14,10 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import type { HomeEconomicsReadResult } from '@/sync/api/home/apiHomeEconomics';
 import { getPreferredLanguage, t } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
+import { HomeEconomicsReadNotice } from './HomeEconomicsReadNotice';
 import type { HomeEconomicsMonth } from './homeEconomicsStatement';
 import {
   type HomeEconomicsAnalysisOf,
@@ -30,62 +30,6 @@ type Group = Extract<
 >['groups'][number];
 const DASH = '—';
 const NO_GROUPS: readonly Group[] = Object.freeze([]);
-
-/**
- * What a section shows while its analysis view is not ready: held rows while it is first read, the Home's refusal,
- * or a failed read with Retry. `null` once the view is ready.
- */
-export function HomeEconomicsAnalysisNotice(
-  props: Readonly<{
-    read: HomeEconomicsReadResult<unknown> | null;
-    loading: boolean;
-    retry: () => void;
-    month: HomeEconomicsMonth;
-    testID: string;
-  }>,
-): React.ReactElement | null {
-  const { read } = props;
-  if (read?.kind === 'ready') return null;
-  if (read === null) {
-    return (
-      <SurfaceStateCard
-        testID={`${props.testID}-loading`}
-        kind="loading"
-        size="line"
-        title={t('homeGovernance.economics.analysisLoading', {
-          month: props.month.label,
-        })}
-      />
-    );
-  }
-  if (read.kind === 'forbidden') {
-    return (
-      <SurfaceStateCard
-        testID={`${props.testID}-forbidden`}
-        kind="denied"
-        size="line"
-        title={t('homeGovernance.forbiddenTitle')}
-        reason={t('homeGovernance.economics.ownersOnly')}
-      />
-    );
-  }
-  return (
-    <SurfaceStateCard
-      testID={`${props.testID}-failed`}
-      kind="error"
-      size="line"
-      title={t('homeGovernance.economics.loadFailed', {
-        month: props.month.label,
-      })}
-      action={{
-        testID: `${props.testID}-retry`,
-        label: t('homeGovernance.retry'),
-        onPress: props.retry,
-        busy: props.loading,
-      }}
-    />
-  );
-}
 
 /** One group's net revenue: one currency in its own money, several said as such, none an em dash. */
 function groupRevenue(group: Group, locale: string): string {
@@ -152,10 +96,8 @@ export function HomeEconomicsGroups(
     [byPlan],
   );
   const notice = (
-    <HomeEconomicsAnalysisNotice
-      read={analysis.read}
-      loading={analysis.loading}
-      retry={analysis.retry}
+    <HomeEconomicsReadNotice
+      {...analysis}
       month={month}
       testID={testID}
     />
@@ -177,6 +119,7 @@ export function HomeEconomicsGroups(
   if (groups.length === 0) {
     return (
       <ItemGroup testID={testID}>
+        {notice}
         <SurfaceStateCard kind="empty"
           iconName={byPlan ? 'stack' : 'users'}
           testID={`${testID}-empty`}
@@ -190,6 +133,7 @@ export function HomeEconomicsGroups(
   }
   return (
     <ItemGroup testID={testID} {...header}>
+      {notice}
       <View testID={`${testID}-table`}>
         <HappierDataTable
           theme={pluginTheme}
@@ -285,23 +229,15 @@ export function HomeEconomicsAlerts(
     title: t('homeGovernance.economics.alertsTitle', { month: month.label }),
     description: t('homeGovernance.economics.alertsBody'),
   };
+  const notice = <HomeEconomicsReadNotice {...analysis} month={month} testID="home-economics-alerts" />;
   if (analysis.read?.kind !== 'ready') {
-    return (
-      <ItemGroup testID="home-economics-alerts" {...header}>
-        <HomeEconomicsAnalysisNotice
-          read={analysis.read}
-          loading={analysis.loading}
-          retry={analysis.retry}
-          month={month}
-          testID="home-economics-alerts"
-        />
-      </ItemGroup>
-    );
+    return <ItemGroup testID="home-economics-alerts" {...header}>{notice}</ItemGroup>;
   }
   const rows = alertRows(analysis.read.period, onOpenAccounts);
   if (rows.length === 0) {
     return (
       <ItemGroup testID="home-economics-alerts">
+        {notice}
         {costCoverageNotice ?? <SurfaceStateCard kind="empty"
           iconName="check-circle"
           testID="home-economics-alerts-clear"
@@ -314,6 +250,7 @@ export function HomeEconomicsAlerts(
   }
   return (
     <ItemGroup testID="home-economics-alerts" {...header}>
+      {notice}
       {costCoverageNotice}
       {rows.map((row) => (
         <Item

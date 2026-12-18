@@ -277,6 +277,21 @@ describe('Home console Overview (A)', () => {
         expect(harness.requestsFor(ECONOMICS_ANALYSIS_PATH)).toHaveLength(0);
     });
 
+    it('shows net revenue without presenting the same figure as profit when costs are missing', async () => {
+        const home = await addHome({ plansEnabled: true, paidPlansEnabled: true });
+        harness.answer(home, ECONOMICS_PATH, { body: {
+            revenue: [{ currency: 'usd', grossCents: 187_000, feeCents: 1_000, netCents: 186_000, feeEstimated: false }],
+            costs: null,
+            fixedCosts: [],
+            accountsWithPositiveRevenue: 1,
+        } });
+        const screen = await renderOverview(home);
+        await waitForHomeGovernance(() => {
+            expect(screen.getTextContent()).toContain('homeGovernance.economics.incompleteTitle');
+        });
+        expect(screen.getTextContent().match(/\$1,860\.00/g)).toHaveLength(1);
+    });
+
     it('uses the legacy governance response and People roster after an older Home refuses the projection', async () => {
         const home = await addHome();
         harness.answer(home, GOVERNANCE_PATH, { select: input => (

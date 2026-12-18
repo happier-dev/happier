@@ -31,81 +31,26 @@ import { Modal } from '@/modal';
 import {
   fetchHomeEconomicsCsv,
   fetchHomeEconomicsOverview,
-  type HomeEconomicsOverviewRead,
 } from '@/sync/api/home/apiHomeEconomics';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 
 import {
   buildHomeEconomicsStatement,
-  listHomeEconomicsMonths,
   type HomeEconomicsLine,
   type HomeEconomicsMonth,
 } from './homeEconomicsStatement';
 import { HomeEconomicsAccountPeriod, HomeEconomicsAccounts, useHomeEconomicsAccountName } from './HomeEconomicsAccounts';
 import { HomeEconomicsAlerts, HomeEconomicsGroups } from './HomeEconomicsAnalysisViews';
+import { HomeEconomicsPeriodNotice, HomeEconomicsReadNotice } from './HomeEconomicsReadNotice';
 import { HomeEconomicsFixedCosts, showFixedCostSheet, useHomeEconomicsFixedCosts } from './HomeEconomicsFixedCosts';
 import { HomeEconomicsRates } from './HomeEconomicsRates';
+import { useHomeEconomicsCalendar } from './useHomeEconomicsCalendar';
+import { useHomeEconomicsRead } from './useHomeEconomicsRead';
 import { useHomeEconomicsAnalysis } from './useHomeEconomicsAnalysis';
 
 type EconomicsTab = 'overview' | 'byPlan' | 'cohorts' | 'accounts' | 'costs' | 'alerts';
 type CostsView = 'breakdown' | 'rates' | 'fixed';
-
-type PeriodState = Readonly<{
-  status: 'loading' | 'settled';
-  read: HomeEconomicsOverviewRead | null;
-}>;
-const LOADING: PeriodState = { status: 'loading', read: null };
-
-/**
- * One month's read, when the page opens or the month changes; nothing polls. A month read before keeps its answer
- * while it is read again (Retry), so the figures never flash away.
- */
-export function useHomeEconomicsOverview(
-  scope: ServerAccountScope,
-  month: HomeEconomicsMonth,
-  enabled: boolean,
-  /** Bumped when a fixed cost changed: the statement counts them, so the month reads again. */
-  revision = 0,
-) {
-  const [byMonth, setByMonth] = React.useState<
-    ReadonlyMap<string, PeriodState>
-  >(() => new Map());
-  const [attempt, setAttempt] = React.useState(0);
-  const { fromDay, toDay, key } = month;
-  React.useEffect(() => {
-    if (!enabled) return undefined;
-    const controller = new AbortController();
-    setByMonth((previous) =>
-      new Map(previous).set(key, {
-        status: 'loading',
-        read: previous.get(key)?.read ?? null,
-      }),
-    );
-    fetchHomeEconomicsOverview({
-      scope,
-      period: { fromDay, toDay },
-      signal: controller.signal,
-    })
-      .catch((): HomeEconomicsOverviewRead => ({ kind: 'failed' }))
-      .then((read) => {
-        if (controller.signal.aborted) return;
-        setByMonth((previous) => {
-          const last = previous.get(key)?.read ?? null;
-          // A failed re-read keeps the figures already shown.
-          return new Map(previous).set(key, {
-            status: 'settled',
-            read:
-              read.kind === 'failed' && last?.kind === 'ready' ? last : read,
-          });
-        });
-      });
-    return () => controller.abort();
-  }, [enabled, scope, fromDay, toDay, key, attempt, revision]);
-  const retry = React.useCallback(() => setAttempt((value) => value + 1), []);
-  return { state: byMonth.get(key) ?? LOADING, retry };
-}
 
 /** Where the page stands: its tab, the Costs view inside it, and the Account opened from Accounts. */
 type EconomicsPlace = Readonly<{ tab: EconomicsTab; costs: CostsView; accountId: string | null }>;
@@ -114,35 +59,41 @@ const START: EconomicsPlace = { tab: 'overview', costs: 'breakdown', accountId: 
 /**
  * Economics (owner console, lab cloud-admin-1205 `aeEcon`, Phase C F4): what a Happier Cloud Home earned in a month,
  * what it cost to run and what is left, in six views (Overview, By plan, Cohorts, Accounts, Costs, Alerts). Owners
- * only, and only on a Home that sells plans; every figure comes from the Home's period sources and nothing is
- * estimated here. The month and Export CSV are the page's own actions; an opened Account takes the page's header.
+ * only, on a Home that sells plans. The month and Export CSV are page actions; an opened Account takes the header.
  */
 export const HomeAdministrationEconomicsScreen = React.memo(
   function HomeAdministrationEconomicsScreen(
     props: Readonly<{ serverId: string; nowMs?: number }>,
   ) {
-    const months = React.useMemo(
-      () => listHomeEconomicsMonths(props.nowMs ?? Date.now()),
-      [props.nowMs],
-    );
-    const [monthKey, setMonthKey] = React.useState(months[0]!.key);
+    const { months, presented, refresh, resolveMonth } = useHomeEconomicsCalendar(props.nowMs);
+    const [monthKey, setMonthKey] = React.useState<string | null>(null);
     const [place, setPlace] = React.useState<EconomicsPlace>(START);
     // A saved or removed fixed cost reads the month's entries and its statement again, wherever it was changed.
     const [fixedCostsRevision, setFixedCostsRevision] = React.useState(0);
-    const fixedCostsChanged = React.useCallback(() => setFixedCostsRevision((value) => value + 1), []);
-    const month = months.find((entry) => entry.key === monthKey) ?? months[0]!;
+    const fixedCostsChanged = React.useCallback(() => {
+      refresh();
+      setFixedCostsRevision(value => value + 1);
+    }, [refresh]);
+    const currentMonth = months[0]!;
+    const month = months.find(entry => entry.key === monthKey) ?? currentMonth;
     const monthFilter = React.useMemo<SelectionListFilter>(
       () => ({
         id: 'month',
         label: t('homeGovernance.economics.month'),
         options: months.map((entry) => ({ id: entry.key, label: entry.label })),
         selectedId: month.key,
-        onChange: (id: string) => setMonthKey(id),
+        onChange: (id: string) => {
+          refresh();
+          setMonthKey(id === currentMonth.key ? null : id);
+        },
         testID: 'home-economics-month',
       }),
-      [month.key, months],
+      [currentMonth.key, month.key, months, refresh],
     );
-    const navigate = React.useCallback((next: Partial<EconomicsPlace>) => setPlace((previous) => ({ ...previous, ...next })), []);
+    const navigate = React.useCallback((next: Partial<EconomicsPlace>) => {
+      refresh();
+      setPlace(previous => ({ ...previous, ...next }));
+    }, [refresh]);
     const accountId = place.tab === 'accounts' ? place.accountId : null;
     return (
       <HomeAdministrationSection
@@ -160,7 +111,7 @@ export const HomeAdministrationEconomicsScreen = React.memo(
                 actionsPlacement: 'page',
                 actions: (
                   <EconomicsHeaderActions context={context} month={month} place={place} monthFilter={monthFilter}
-                    onFixedCostsChanged={fixedCostsChanged} />
+                    onFixedCostsChanged={fixedCostsChanged} resolveExportMonth={() => resolveMonth(monthKey)} />
                 ),
               }
             : {}
@@ -169,7 +120,7 @@ export const HomeAdministrationEconomicsScreen = React.memo(
       >
         {(context) => (
           <EconomicsBody context={context} month={month} place={place} navigate={navigate}
-            fixedCostsRevision={fixedCostsRevision} onFixedCostsChanged={fixedCostsChanged} />
+            fixedCostsRevision={fixedCostsRevision} onFixedCostsChanged={fixedCostsChanged} presented={presented} refreshCalendar={refresh} />
         )}
       </HomeAdministrationSection>
     );
@@ -195,6 +146,7 @@ function EconomicsHeaderActions(props: Readonly<{
   place: EconomicsPlace;
   monthFilter: SelectionListFilter;
   onFixedCostsChanged: () => void;
+  resolveExportMonth: () => HomeEconomicsMonth;
 }>) {
   const { context, month, place } = props;
   const costs = place.tab === 'costs';
@@ -211,7 +163,7 @@ function EconomicsHeaderActions(props: Readonly<{
           disabled={!context.mutationsAvailable || context.approvalPending}
           onPress={() => showFixedCostSheet({ context, month, entry: null, onChanged: props.onFixedCostsChanged })} />
       ) : costs || place.tab === 'alerts' ? null : (
-        <EconomicsExport key={month.key} context={context} month={month} />
+        <EconomicsExport key={month.key} context={context} resolveMonth={props.resolveExportMonth} />
       )}
     </View>
   );
@@ -257,28 +209,26 @@ const EconomicsBody = React.memo(function EconomicsBody(
     place: EconomicsPlace;
     navigate: (next: Partial<EconomicsPlace>) => void;
     fixedCostsRevision: number;
+    presented: boolean;
+    refreshCalendar: () => void;
     onFixedCostsChanged: () => void;
   }>,
 ) {
   const { context, month, place, navigate } = props;
   const router = useRouter();
   const isOwner = context.projection.capabilities.manageHomeSettings;
-  const { state, retry } = useHomeEconomicsOverview(
-    context.scope,
-    month,
-    isOwner,
-    props.fixedCostsRevision,
-  );
-  const read = state.read;
+  const overview = useHomeEconomicsRead(context.scope, month, isOwner && props.presented,
+    fetchHomeEconomicsOverview, { revision: props.fixedCostsRevision, refreshCalendar: props.refreshCalendar });
+  const read = overview.read;
+  const readyToRead = isOwner && props.presented && read?.kind === 'ready';
   const accountId = place.tab === 'accounts' ? place.accountId : null;
   // The page keeps each tab's last answer. A tab still reads only when visible.
-  const canReadTab = isOwner && read?.kind === 'ready';
-  const byPlan = useHomeEconomicsAnalysis(context.scope, month, 'byPlan', canReadTab && place.tab === 'byPlan');
-  const cohorts = useHomeEconomicsAnalysis(context.scope, month, 'cohorts', canReadTab && place.tab === 'cohorts');
-  const accounts = useHomeEconomicsAnalysis(context.scope, month, 'accounts', canReadTab && place.tab === 'accounts' && !accountId);
-  const alerts = useHomeEconomicsAnalysis(context.scope, month, 'alerts', canReadTab && place.tab === 'alerts');
+  const byPlan = useHomeEconomicsAnalysis(context.scope, month, 'byPlan', readyToRead && place.tab === 'byPlan', props.refreshCalendar);
+  const cohorts = useHomeEconomicsAnalysis(context.scope, month, 'cohorts', readyToRead && place.tab === 'cohorts', props.refreshCalendar);
+  const accounts = useHomeEconomicsAnalysis(context.scope, month, 'accounts', readyToRead && place.tab === 'accounts' && !accountId, props.refreshCalendar);
+  const alerts = useHomeEconomicsAnalysis(context.scope, month, 'alerts', readyToRead && place.tab === 'alerts', props.refreshCalendar);
   const fixedCosts = useHomeEconomicsFixedCosts(context.scope, month.key, props.fixedCostsRevision,
-    canReadTab && place.tab === 'costs' && place.costs === 'fixed');
+    readyToRead && place.tab === 'costs' && place.costs === 'fixed');
   if (!isOwner || read?.kind === 'forbidden') {
     return (
       <ItemGroup>
@@ -305,30 +255,18 @@ const EconomicsBody = React.memo(function EconomicsBody(
       </ItemGroup>
     );
   }
-  if (read?.kind === 'failed') {
-    return (
-      <ItemGroup>
-        <SurfaceStateCard
-          testID="home-economics-failed"
-          kind="error"
-          size="line"
-          title={t('homeGovernance.economics.loadFailed', {
-            month: month.label,
-          })}
-          action={{
-            testID: 'home-economics-retry',
-            label: t('homeGovernance.retry'),
-            onPress: retry,
-            busy: state.status === 'loading',
-          }}
-        />
-      </ItemGroup>
-    );
-  }
+  const overviewNotice = (
+    <HomeEconomicsReadNotice {...overview} month={month} testID="home-economics" />
+  );
+  if (read?.kind === 'failed') return <ItemGroup>{overviewNotice}</ItemGroup>;
   if (read?.kind !== 'ready') return <EconomicsPlaceholder month={month} />;
   const statement = buildHomeEconomicsStatement(read.period);
   if (accountId) {
-    return <HomeEconomicsAccountPeriod key={`${accountId}:${month.key}`} context={context} month={month} accountId={accountId} renderPeriod={renderAccountPeriod} />;
+    return <>
+      {overviewNotice}
+      <HomeEconomicsAccountPeriod key={`${accountId}:${month.key}`} context={context} month={month}
+        accountId={accountId} renderPeriod={renderAccountPeriod} refreshCalendar={props.refreshCalendar} presented={props.presented} />
+    </>;
   }
   const costCoverageNotice = statement.incomplete ? (
     <AttentionBanner
@@ -351,6 +289,8 @@ const EconomicsBody = React.memo(function EconomicsBody(
           onSelectTab={(tab) => navigate({ tab, accountId: null })}
         />
       </ItemGroup>
+      {overviewNotice}
+      {place.tab !== 'costs' || place.costs !== 'rates' ? <HomeEconomicsPeriodNotice status={read.period.periodStatus} /> : null}
       {place.tab === 'overview' ? (
         <EconomicsStatement month={month} statement={statement} costCoverageNotice={costCoverageNotice}
           onReviewPlans={() => router.push(homeAdministrationPlansPath(context.scope.serverId) as never)}
@@ -389,13 +329,17 @@ const EconomicsBody = React.memo(function EconomicsBody(
   );
 });
 
-function EconomicsExport({ context, month }: Readonly<{ context: HomeAdministrationContext; month: HomeEconomicsMonth }>) {
+function EconomicsExport({ context, resolveMonth }: Readonly<{
+  context: HomeAdministrationContext;
+  resolveMonth: () => HomeEconomicsMonth;
+}>) {
   const inFlight = React.useRef<AbortController | null>(null);
   const [working, setWorking] = React.useState(false);
   React.useEffect(() => () => inFlight.current?.abort(), []);
 
   async function download() {
     if (inFlight.current) return;
+    const { fromDay, toDay } = resolveMonth();
     const controller = new AbortController();
     inFlight.current = controller;
     const isCurrent = () => !controller.signal.aborted && context.credentialLifetime?.isCurrent() !== false;
@@ -403,7 +347,7 @@ function EconomicsExport({ context, month }: Readonly<{ context: HomeAdministrat
     setWorking(true);
     try {
       const read = await fetchHomeEconomicsCsv({
-        scope: context.scope, period: { fromDay: month.fromDay, toDay: month.toDay }, signal: controller.signal,
+        scope: context.scope, period: { fromDay, toDay }, signal: controller.signal,
       });
       if (!isCurrent()) return;
       if (read.kind !== 'ready') {
@@ -436,7 +380,8 @@ function renderAccountPeriod(period: HomeEconomicsPeriodV1): React.ReactNode {
   });
   return (
     <>
-      {statement.incomplete ? <AttentionBanner tone="neutral"
+      <HomeEconomicsPeriodNotice status={period.periodStatus} />
+      {statement.incomplete ? <AttentionBanner testID="home-economics-account-incomplete" tone="neutral"
         title={t('homeGovernance.economics.incompleteTitle')}
         description={t('homeGovernance.economics.incompleteBody')} /> : null}
       <BreakdownGroup testID="home-economics-account-statement"

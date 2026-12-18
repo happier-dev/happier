@@ -16,14 +16,15 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { fetchHomeEconomicsPeriod, type HomeEconomicsReadResult } from '@/sync/api/home/apiHomeEconomics';
+import { fetchHomeEconomicsPeriod } from '@/sync/api/home/apiHomeEconomics';
 import { resolveAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import { getCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { getPreferredLanguage, t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 
-import { HomeEconomicsAnalysisNotice } from './HomeEconomicsAnalysisViews';
-import type { HomeEconomicsMonth } from './homeEconomicsStatement';
+import { useHomeEconomicsRead, type HomeEconomicsPeriodRequest } from './useHomeEconomicsRead';
+import { HomeEconomicsReadNotice } from './HomeEconomicsReadNotice';
+import { hasReportableServiceCost, type HomeEconomicsMonth } from './homeEconomicsStatement';
 import type { HomeEconomicsAnalysisOf, HomeEconomicsAnalysisRead } from './useHomeEconomicsAnalysis';
 
 type RankedAccount = HomeEconomicsAnalysisOf<'accounts'>['accounts'][number];
@@ -66,13 +67,14 @@ export function HomeEconomicsAccounts(props: Readonly<{
     const [showAll, setShowAll] = React.useState(false);
     const ranked = analysis.read?.kind === 'ready' ? analysis.read.period.accounts : NO_ACCOUNTS;
     const shown = React.useMemo(() => ranked.filter((row) => filter === 'all'
-        || (filter === 'paying' ? row.netRevenueCents > 0 : row.netRevenueCents <= 0)), [filter, ranked]);
+        || row.paying === (filter === 'paying')), [filter, ranked]);
     const aboveRevenue = React.useMemo(() => shown.filter((row) => row.lossCents > 0), [shown]);
     const highestCost = React.useMemo(() => [...shown].sort((a, b) => b.costCents - a.costCents), [shown]);
     const displayedHighestCost = React.useMemo(() => showAll ? highestCost : highestCost.slice(0, HIGHEST_COST_SHOWN), [highestCost, showAll]);
     const viewerAccountId = context.scope.accountId;
     const facts = React.useMemo<FactStripFact[]>(() => {
-        const paying = ranked.filter((row) => row.netRevenueCents > 0);
+        const payerStatusKnown = ranked.every(row => row.paying !== undefined);
+        const paying = ranked.filter((row) => row.paying === true);
         const above = ranked.filter((row) => row.lossCents > 0);
         const payingCost = paying.reduce((sum, row) => sum + row.costCents, 0);
         const payingNet = paying.reduce((sum, row) => sum + row.netRevenueCents, 0);
@@ -80,12 +82,14 @@ export function HomeEconomicsAccounts(props: Readonly<{
             {
                 key: 'above-revenue', label: t('homeGovernance.economics.costAboveRevenue'),
                 value: getCachedNumberFormatter(locale).format(above.length),
-                detail: t('homeGovernance.economics.costAboveRevenueDetail', { paying: above.filter((row) => row.netRevenueCents > 0).length }),
+                detail: payerStatusKnown
+                    ? t('homeGovernance.economics.costAboveRevenueDetail', { paying: above.filter((row) => row.paying === true).length })
+                    : undefined,
             },
             {
                 key: 'cost-per-paying', label: t('homeGovernance.economics.costPerPaying'),
-                value: paying.length ? formatMinorAmount(Math.round(payingCost / paying.length), 'usd', locale, { exact: true }) : DASH,
-                detail: paying.length
+                value: payerStatusKnown && paying.length ? formatMinorAmount(Math.round(payingCost / paying.length), 'usd', locale, { exact: true }) : DASH,
+                detail: !payerStatusKnown ? undefined : paying.length
                     ? t('homeGovernance.economics.netPerPaying', { amount: formatMinorAmount(Math.round(payingNet / paying.length), 'usd', locale, { exact: true }) })
                     : t('homeGovernance.economics.noPayingAccounts'),
             },
@@ -99,16 +103,18 @@ export function HomeEconomicsAccounts(props: Readonly<{
         ];
     }, [analysis.read, locale, ranked]);
 
+    const notice = <HomeEconomicsReadNotice {...analysis} month={month} testID="home-economics-accounts" />;
     if (analysis.read?.kind !== 'ready') {
         return (
             <ItemGroup testID="home-economics-accounts" title={t('homeGovernance.economics.accountsTab')}>
-                <HomeEconomicsAnalysisNotice read={analysis.read} loading={analysis.loading} retry={analysis.retry} month={month} testID="home-economics-accounts" />
+                {notice}
             </ItemGroup>
         );
     }
     if (ranked.length === 0) {
         return (
             <ItemGroup testID="home-economics-accounts">
+                {notice}
                 <SurfaceStateCard kind="empty" iconName="users" testID="home-economics-accounts-empty"
                     title={t('homeGovernance.economics.accountsEmptyTitle', { month: month.label })}
                     reason={t('homeGovernance.economics.accountsEmptyBody')} />
@@ -117,6 +123,7 @@ export function HomeEconomicsAccounts(props: Readonly<{
     }
     return (
         <View testID="home-economics-accounts">
+            {notice}
             <ItemGroup surface="none">
                 <SegmentedTabBar<AccountFilter>
                     testIDPrefix="home-economics-accounts-filter"
@@ -195,14 +202,18 @@ function AccountTable(props: Readonly<{
             cells: props.rows.map((row, index) => {
                 const margin = row.netRevenueCents - row.costCents;
                 // A cost with features the Home has not measured, or a fee it estimated, reads as the statement marks it.
-                const costAbout = hasCompleteCostMeasurement(row.measuredMask) ? '' : '≈';
+                const incomplete = !hasCompleteCostMeasurement(row.measuredMask);
+                const reportable = hasReportableServiceCost(row.costCents, incomplete);
+                const costAbout = incomplete ? '≈' : '';
                 const marginAbout = costAbout || (row.feeEstimated ? '≈' : '');
                 return [
                     people[index]!.name,
                     row.netRevenueCents > 0 ? money(row.netRevenueCents) : DASH,
-                    `${costAbout}${money(row.costCents)}`,
-                    `${marginAbout}${margin < 0 ? `−${money(-margin)}` : money(margin)}`,
-                    row.netRevenueCents > 0 ? `${Math.round((margin / row.netRevenueCents) * 100)}%` : DASH,
+                    reportable ? `${costAbout}${money(row.costCents)}` : DASH,
+                    reportable ? `${marginAbout}${margin < 0 ? `−${money(-margin)}` : money(margin)}` : DASH,
+                    reportable && row.netRevenueCents > 0
+                        ? `${marginAbout}${Math.round((margin / row.netRevenueCents) * 100)}%`
+                        : DASH,
                 ];
             }),
         };
@@ -240,29 +251,27 @@ export function HomeEconomicsAccountPeriod(props: Readonly<{
     month: HomeEconomicsMonth;
     accountId: string;
     renderPeriod: (period: HomeEconomicsPeriodV1) => React.ReactNode;
+    refreshCalendar: () => void;
+    presented: boolean;
 }>) {
     const { context, accountId, month, renderPeriod } = props;
     const { scope } = context;
-    const { fromDay, toDay } = month;
-    const [read, setRead] = React.useState<HomeEconomicsReadResult<HomeEconomicsPeriodV1> | null>(null);
-    const [attempt, setAttempt] = React.useState(0);
-    React.useEffect(() => {
-        const controller = new AbortController();
-        void fetchHomeEconomicsPeriod({ scope, period: { accountId, fromDay, toDay }, signal: controller.signal })
-            .catch(() => ({ kind: 'failed' as const }))
-            .then(result => { if (!controller.signal.aborted) setRead(result); });
-        return () => controller.abort();
-    }, [scope, accountId, fromDay, toDay, attempt]);
-    if (read?.kind === 'ready') return <>{renderPeriod(read.period)}</>;
+    const request = React.useCallback((params: HomeEconomicsPeriodRequest) =>
+        fetchHomeEconomicsPeriod({ ...params, period: { ...params.period, accountId } }), [accountId]);
+    const period = useHomeEconomicsRead(scope, month, props.presented, request, {
+        subject: accountId, refreshCalendar: props.refreshCalendar,
+    });
+    if (period.read?.kind === 'ready') {
+        return <>
+            {period.refreshFailed ? <HomeEconomicsReadNotice {...period} month={month}
+                testID="home-economics-account-period" /> : null}
+            {renderPeriod(period.read.period)}
+        </>;
+    }
     return (
         <ItemGroup testID="home-economics-account-period">
-            {read === null ? <ItemLoadStateRows state={{ kind: 'loading' }} rows={3} /> : (
-                <SurfaceStateCard kind={read.kind === 'forbidden' ? 'denied' : 'error'} size="line"
-                    title={t(read.kind === 'forbidden' ? 'homeGovernance.forbiddenTitle' : 'homeGovernance.economics.loadAccountFailed')}
-                    action={read.kind === 'failed' ? { label: t('homeGovernance.retry'), onPress: () => {
-                        setRead(null);
-                        setAttempt(previous => previous + 1);
-                    } } : undefined} />
+            {period.read === null ? <ItemLoadStateRows state={{ kind: 'loading' }} rows={3} /> : (
+                <HomeEconomicsReadNotice {...period} month={month} testID="home-economics-account-period" />
             )}
         </ItemGroup>
     );

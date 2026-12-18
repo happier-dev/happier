@@ -165,6 +165,10 @@ The signed Economics Accounts analysis returns neutral display profiles beside
 the ranked Accounts from the same Home read snapshot. The current reader
 accepts older responses without profiles and uses its existing unnamed Account
 label when the viewer is looking at another Account.
+Ranked rows also carry the Home's gross-positive payer decision. A current
+app preserves rows from earlier development Homes and leaves the payer status
+unclassified if the field is missing. Period reads can include an open UTC
+month or known pending revenue movement. Older Homes omit that status.
 Earlier strict development readers require a matching 0.3 Home and reader for
 the enriched result. The request, stored data and released 0.2 contracts are
 unchanged.

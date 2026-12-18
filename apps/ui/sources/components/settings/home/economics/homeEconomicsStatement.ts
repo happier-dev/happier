@@ -153,6 +153,11 @@ const WHOLE_PERCENT_OPTIONS: Intl.NumberFormatOptions = Object.freeze({
   style: 'percent',
 });
 
+/** Partially measured cost can report a recorded subtotal, but cannot prove a zero. */
+export function hasReportableServiceCost(costCents: number, incomplete: boolean): boolean {
+  return !incomplete || costCents !== 0;
+}
+
 export function buildHomeEconomicsStatement(
   period: HomeEconomicsOverviewV1,
   locale = getPreferredLanguage(),
@@ -213,12 +218,15 @@ export function buildHomeEconomicsStatement(
   const incomplete = period.costs === null
     ? period.revenue.length > 0 || period.fixedCosts.length > 0
     : !hasCompleteCostMeasurement(period.costs.measuredMask);
+  const profitAvailable = hasReportableServiceCost(costTotal, incomplete);
   const usd = revenueByCurrency.get(USD) ?? {
     gross: 0,
     fee: 0,
     net: 0,
     feeEstimated: false,
   };
+  const profitEstimated = incomplete || usd.feeEstimated;
+  const profitAmount = (value: string) => profitEstimated ? `≈${value}` : value;
   const fixedUsd = sumBy(
     [...(fixedByCurrency.get(USD)?.values() ?? [])],
     (cents) => cents,
@@ -259,8 +267,8 @@ export function buildHomeEconomicsStatement(
     label: t('homeGovernance.economics.costOfService'),
     indent: true,
     sub: t('homeGovernance.economics.costOfServiceSub'),
-    amount: cost(costTotal),
-    aux: pct(costTotal, revenueBase),
+    amount: profitAvailable ? cost(costTotal) : DASH,
+    aux: profitAvailable ? pct(costTotal, revenueBase) : undefined,
     ...(incomplete
       ? { estimated: true, amountSub: t('homeGovernance.economics.incomplete') }
       : {}),
@@ -271,7 +279,7 @@ export function buildHomeEconomicsStatement(
     cents: number,
     weight: 'subtotal' | 'total',
   ): HomeEconomicsLine =>
-    oneCurrency
+    oneCurrency && profitAvailable
       ? {
           id,
           label,
@@ -280,14 +288,14 @@ export function buildHomeEconomicsStatement(
           aux: pct(cents, revenueBase),
           ...(cents < 0 ? { tone: 'negative' as const } : {}),
           // A profit is only as certain as what it subtracts: uncounted costs or estimated payment fees.
-          ...(incomplete || usd.feeEstimated ? { estimated: true } : {}),
+          ...(profitEstimated ? { estimated: true } : {}),
         }
       : {
           id,
           label,
           weight,
           amount: DASH,
-          sub: t('homeGovernance.economics.mixedCurrencies'),
+          sub: t(oneCurrency ? 'homeGovernance.economics.incomplete' : 'homeGovernance.economics.mixedCurrencies'),
         };
   lines.push(
     profitLine(
@@ -366,23 +374,23 @@ export function buildHomeEconomicsStatement(
         {
           key: 'gross-margin',
           label: t('homeGovernance.economics.grossMargin'),
-          value: pct(grossProfit, revenueBase) ?? DASH,
-          detail: t('homeGovernance.economics.toRun', {
-            amount: money(costTotal),
-          }),
+          value: profitAvailable && revenueBase > 0 ? profitAmount(pct(grossProfit, revenueBase)!) : DASH,
+          detail: incomplete ? t('homeGovernance.economics.incompleteTitle')
+            : t('homeGovernance.economics.toRun', { amount: money(costTotal) }),
         },
         {
           key: 'operating-profit',
           label: t('homeGovernance.economics.operatingProfit'),
-          value: signed(operatingProfit),
-          ...(revenueBase > 0
-            ? {
+          value: profitAvailable ? profitAmount(signed(operatingProfit)) : DASH,
+          ...(incomplete
+            ? { detail: t('homeGovernance.economics.incompleteTitle') }
+            : revenueBase > 0 ? {
                 detail: t('homeGovernance.economics.margin', {
                   percent: pct(operatingProfit, revenueBase)!,
                 }),
               }
             : {}),
-          ...(operatingProfit < 0 ? { tone: 'danger' as const } : {}),
+          ...(profitAvailable && operatingProfit < 0 ? { tone: 'danger' as const } : {}),
         },
       ]
     : [
