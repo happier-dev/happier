@@ -102,7 +102,8 @@ vi.mock('@/hooks/server/useFeatureEnabled', () => ({
     useFeatureEnabled: () => providersFeatureEnabled.value,
 }));
 
-vi.mock('@/providers/hooks/useProviderModelProjection', () => ({
+vi.mock('@/providers/hooks/useProviderModelProjection', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/providers/hooks/useProviderModelProjection')>(),
     useProviderModelProjection: (input: unknown) => {
         providerModelProjectionInputs.push(input);
         return {

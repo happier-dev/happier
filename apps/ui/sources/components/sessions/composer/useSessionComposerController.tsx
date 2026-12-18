@@ -1008,6 +1008,9 @@ export function useSessionComposerController({
         bindingRefusalObservedAt: session.lastRuntimeIssue?.code === 'provider_binding_changed' ? session.lastRuntimeIssue.occurredAt : null,
     });
     const [providerModelPickerDemanded, setProviderModelPickerDemanded] = React.useState(false);
+    const boundConnectedServices = React.useMemo(() => agentId
+        ? readSessionConnectedServiceBindings({ metadata: ownerMetadata, agentId })
+        : null, [agentId, ownerMetadata]);
     const providerModelProjection = useProviderModelProjection({
         enabled: providersFeatureEnabled && providerAgentTargetKey !== null,
         // Demand is the open picker; a hidden surface's picker closes, so focus adds nothing here.
@@ -1015,6 +1018,10 @@ export function useSessionComposerController({
         machineId: typeof machineId === 'string' ? machineId : null,
         serverId: sessionRouteServerId,
         agentTargetKey: providerAgentTargetKey,
+        ...(boundConnectedServices && !embedded?.allowedModels ? {
+            connectedServices: boundConnectedServices,
+            includeSavedConnections: true as const,
+        } : {}),
         ...(providerModelSelection ? { currentSelection: providerModelSelection.ref } : {}),
     });
     const confirmExperimentalProviderModel = useConfirmExperimentalProviderModel({
@@ -4512,9 +4519,6 @@ export function useSessionComposerController({
         if (!await publishModelSelection(ref, modelOptionsContext)) return false;
         return effort === undefined || await publishAcpConfigOptionOverride(PROVIDER_REASONING_EFFORT_OPTION_ID, effort);
     }, [publishAcpConfigOptionOverride, publishModelSelection]);
-    const boundConnectedServices = React.useMemo(() => agentId
-        ? readSessionConnectedServiceBindings({ metadata: ownerMetadata, agentId })
-        : null, [agentId, ownerMetadata]);
     const existingSessionModelPicker = React.useMemo(() => {
         if (!agentId || !modelPickerAgentTargetKey) return embedded?.allowedModels ? null : undefined;
         const includeProviderConnectedAccounts = providersFeatureEnabled && !embedded?.allowedModels && boundConnectedServices !== null;
@@ -4537,8 +4541,9 @@ export function useSessionComposerController({
                         modelOptions: existingSessionNativeModels,
                     });
                 })();
+                const savedProjection = providerModelProjection.data?.combinedProjection?.savedConnections;
                 const projectedProviderGroups = providersFeatureEnabled
-                    ? (providerModelProjection.data?.groups ?? EMPTY_SESSION_MODEL_PROJECTION_GROUPS)
+                    ? providerModelProjection.data?.groups ?? EMPTY_SESSION_MODEL_PROJECTION_GROUPS
                     : EMPTY_SESSION_MODEL_PROJECTION_GROUPS;
                 // The embedded arm's `allowedModels` narrows the picker through the same model hide
                 // keys the picker already applies; it never adds a model.
@@ -4586,8 +4591,18 @@ export function useSessionComposerController({
                         projectionFailures={providersFeatureEnabled ? providerModelProjection.refreshFailures : []}
                         retryProjection={providersFeatureEnabled ? providerModelProjection.refresh : null}
                         projectionApproval={providersFeatureEnabled ? providerModelProjection.pendingApproval : null}
+                        combinedProjection={providersFeatureEnabled
+                            ? providerModelProjection.data?.combinedProjection
+                            : undefined}
+                        combinedProjectionRequested={providersFeatureEnabled
+                            ? providerModelProjection.combinedProjectionRequested
+                            : false}
                         currentSelectionRecovery={providersFeatureEnabled
-                            ? providerModelProjection.data?.currentSelectionRecovery ?? null
+                            ? savedProjection
+                                ? (savedProjection.status === 'success'
+                                    ? providerModelProjection.data?.currentSelectionRecovery ?? null
+                                    : null)
+                                : providerModelProjection.data?.currentSelectionRecovery ?? null
                             : null}
                         hiddenNativeModelKeys={embeddedModelNarrowing?.hiddenNativeModelKeys ?? existingSessionHiddenNativeModelKeys}
                         // A model-restricted embed offers only its allowed models, so it names no other source.
@@ -4661,8 +4676,11 @@ export function useSessionComposerController({
         providerModelProjection.data,
         providerModelProjection.error,
         providerModelProjection.loading,
+        providerModelProjection.pendingApproval,
         providerModelProjection.refresh,
+        providerModelProjection.refreshFailures,
         providerModelProjection.status,
+        providerModelProjection.combinedProjectionRequested,
         providerModelSelection?.ref,
         providersFeatureEnabled,
         router,

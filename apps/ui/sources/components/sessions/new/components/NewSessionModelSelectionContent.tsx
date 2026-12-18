@@ -89,6 +89,8 @@ export type NewSessionModelSelectionContentProps = Readonly<{
     providerProjectionFailures?: readonly DaemonProviderModelProjectionRefreshFailureV1[];
     retryProviderProjection?: (() => Promise<void> | void) | null;
     providerProjectionApproval?: ProviderPendingApproval | null;
+    combinedProjection?: React.ComponentProps<typeof SessionModelPicker>['combinedProjection'];
+    combinedProjectionRequested?: React.ComponentProps<typeof SessionModelPicker>['combinedProjectionRequested'];
     currentSelectionRecovery?: DaemonProviderCurrentSelectionRecoveryV1 | null;
     hiddenNativeModelKeys?: ReadonlySet<string>;
     experimentalConfirmation?: SessionModelPickerExperimentalConfirmationController;
@@ -296,6 +298,8 @@ export function NewSessionModelSelectionContent(props: NewSessionModelSelectionC
             projectionFailures={props.providerProjectionFailures}
             retryProjection={props.retryProviderProjection}
             projectionApproval={props.providerProjectionApproval}
+            combinedProjection={props.combinedProjection}
+            combinedProjectionRequested={props.combinedProjectionRequested}
             currentSelectionRecovery={props.currentSelectionRecovery}
             hiddenNativeModelKeys={props.hiddenNativeModelKeys}
             selected={selected}

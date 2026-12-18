@@ -5,6 +5,7 @@ import { backendTargetKeysMatch } from '@/agents/backendCatalog/backendTargetKey
 import { isNativeAutomaticModelSelectionInputV1 } from '@happier-dev/protocol/providers/model-selection';
 import { createPersonalSessionModelSelection, isSessionModelRefSourceBound, readSessionModelSelectionProviderConnectionId, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import type { QualifiedConnectedAccountPurposeBindingV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
+import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { useProviderSettingsForServer } from '@/providers/hooks/useProviderSettings';
 import type { PersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 
@@ -48,6 +49,8 @@ import { IconButton } from '@/components/ui/buttons/IconButton';
 import { OPTION_PICKER_HEADER_ACTION_METRICS } from '@/components/sessions/pickers/OptionPickerOverlay';
 
 import type { FavoriteModelTogglePayload } from '@/components/sessions/new/hooks/screenModel/newSessionFavoriteModelsPickerOption';
+
+const EMPTY_CONNECTED_SERVICES: ConnectedServiceBindingsV2 = { v: 2, bindingsByServiceId: {} };
 
 export type NewSessionEngineOptionDetailProps = Readonly<{
     backendTarget: PersistedBackendTargetRefV2;
@@ -425,11 +428,21 @@ export function NewSessionEngineOptionDetail(props: NewSessionEngineOptionDetail
         scopeKind: 'spawn',
         serverId: props.capabilityServerId,
     });
+    const pickerConnectedServices = props.connectedServices ?? capabilityProbeContext?.capabilityParams?.connectedServices;
+    // This host owns the saved catalog. An empty source binding is still a real
+    // combined picker request: it keeps the nested picker from issuing a second,
+    // source-only read while there are no selected connected accounts.
+    const combinedPickerConnectedServices = pickerConnectedServices
+        ?? (props.includeProviderConnectedAccounts ? EMPTY_CONNECTED_SERVICES : undefined);
     const localProviderProjection = useProviderModelProjection({
         enabled: !props.providerProjection && providersFeatureEnabled && props.selectedMachineId !== null,
         machineId: props.selectedMachineId,
         serverId: props.capabilityServerId,
         agentTargetKey,
+        ...(combinedPickerConnectedServices ? {
+            connectedServices: combinedPickerConnectedServices,
+            includeSavedConnections: true as const,
+        } : {}),
         favoriteSelections: getV1FavoriteModelRefs(props.favoriteModelSelections ?? [])
             .filter(ref => ref.agentTargetKey === agentTargetKey),
         ...(selectedPickerValue ? { currentSelection: selectedPickerValue } : {}),
@@ -466,7 +479,8 @@ export function NewSessionEngineOptionDetail(props: NewSessionEngineOptionDetail
         ),
         [favoriteBackendIdentity, favoritePresentations, props.favoriteModelSelections],
     );
-    const providerGroups = providersFeatureEnabled ? (providerProjection.data?.groups ?? []) : [];
+    const savedProjection = providerProjection.data?.combinedProjection?.savedConnections;
+    const providerGroups = providersFeatureEnabled ? providerProjection.data?.groups ?? [] : [];
     const providerSourceBrowse = React.useMemo(() => ({
         machineId: props.selectedMachineId,
         serverId: props.capabilityServerId,
@@ -516,7 +530,7 @@ export function NewSessionEngineOptionDetail(props: NewSessionEngineOptionDetail
             fillAvailableSpace
             multiColumn
             agentTargetKey={agentTargetKey}
-            connectedServices={props.connectedServices ?? capabilityProbeContext?.capabilityParams?.connectedServices}
+            connectedServices={combinedPickerConnectedServices}
             includeProviderConnectedAccounts={props.includeProviderConnectedAccounts}
             nativeModels={modelOptions}
             nativeSourceLabel={props.nativeSourceLabel}
@@ -529,8 +543,14 @@ export function NewSessionEngineOptionDetail(props: NewSessionEngineOptionDetail
                 projectionFailures={providersFeatureEnabled ? providerProjection.refreshFailures : []}
             retryProjection={providersFeatureEnabled ? providerProjection.refresh : null}
             projectionApproval={providersFeatureEnabled ? providerProjection.pendingApproval : null}
+            combinedProjection={providersFeatureEnabled ? providerProjection.data?.combinedProjection : undefined}
+            combinedProjectionRequested={providersFeatureEnabled ? providerProjection.combinedProjectionRequested : false}
             currentSelectionRecovery={providersFeatureEnabled
-                ? providerProjection.data?.currentSelectionRecovery ?? null
+                ? savedProjection
+                    ? (savedProjection.status === 'success'
+                        ? providerProjection.data?.currentSelectionRecovery ?? null
+                        : null)
+                    : providerProjection.data?.currentSelectionRecovery ?? null
                 : null}
             hiddenNativeModelKeys={hiddenNativeModelKeys}
             hiddenSources={providersFeatureEnabled ? providerProjection.data?.hiddenSources : undefined}

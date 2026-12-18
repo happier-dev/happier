@@ -796,6 +796,8 @@ export const DaemonProviderModelProjectionRequestV1Schema = lazyZodSchema(() => 
   connectedAccountSourcePurpose: z.optional(QualifiedConnectedAccountPurposeV1Schema),
   /** Selected Agent-declared managed purposes, resolved by the Provider catalog owner. */
   connectedServices: z.optional(ConnectedServiceBindingsV2Schema),
+  /** One picker read may append saved Provider connections to selected managed sources. */
+  includeSavedConnections: z.optional(z.literal(true)),
   /** Team source facts do not require the recipient Agent on this Machine. */
   sourceCatalog: z.optional(z.literal(true)),
   /** Private source-custodian metadata only; never an install operand or grant. */
@@ -820,6 +822,9 @@ export const DaemonProviderModelProjectionRequestV1Schema = lazyZodSchema(() => 
   if (value.connectedServices && (value.providerConnection || value.connectedAccountTarget || value.sourceCatalog
     || value.nativeSource || value.teamCredentialResources || value.sourceConnectionId || value.application || value.includeDirectMaterialization)) {
     ctx.addIssue({ code: 'custom', path: ['connectedServices'], message: 'Managed Agent purposes cannot select another catalog source' });
+  }
+  if (value.includeSavedConnections && !value.connectedServices) {
+    ctx.addIssue({ code: 'custom', path: ['includeSavedConnections'], message: 'Saved connections can only join selected managed sources' });
   }
   if (value.mode === 'native_inventory' && (!value.connectedServices || value.connectedAccountSourcePurpose)) {
     ctx.addIssue({ code: 'custom', path: ['mode'], message: 'Native inventory requires Agent Connected Account bindings' });
@@ -1189,6 +1194,29 @@ export const DaemonProviderModelProjectionHiddenSourceV1Schema = lazyZodSchema((
 }));
 export type DaemonProviderModelProjectionHiddenSourceV1 = z.infer<typeof DaemonProviderModelProjectionHiddenSourceV1Schema>;
 
+const DaemonProviderSavedConnectionProjectionResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
+  z.strictObject({
+    status: z.literal('success'),
+    /** The saved section owns the leading `groups` range in the enclosing response. */
+    groupCount: z.number().check(z.int(), z.nonnegative()),
+    /** Revision of the persisted Home catalog used by this successful saved section. */
+    catalogRevision: z.optional(z.number().check(z.int(), z.nonnegative())),
+  }),
+  z.strictObject({ status: z.literal('error'), error: ProviderErrorV1Schema }),
+]));
+
+const DaemonProviderManagedSourceProjectionResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
+  z.strictObject({ status: z.literal('success') }),
+  z.strictObject({ status: z.literal('error'), error: ProviderErrorV1Schema }),
+]));
+
+/** Independent results from one opt-in picker read; `groups` is its sole row representation. */
+export const DaemonProviderCombinedModelProjectionV1Schema = lazyZodSchema(() => z.strictObject({
+  savedConnections: DaemonProviderSavedConnectionProjectionResultV1Schema,
+  managedSources: DaemonProviderManagedSourceProjectionResultV1Schema,
+}));
+export type DaemonProviderCombinedModelProjectionV1 = z.infer<typeof DaemonProviderCombinedModelProjectionV1Schema>;
+
 export const DaemonProviderModelProjectionResponseV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
   z.strictObject({
     status: z.literal('success'),
@@ -1200,6 +1228,8 @@ export const DaemonProviderModelProjectionResponseV1Schema = lazyZodSchema(() =>
     hiddenSources: z.optional(z.array(DaemonProviderModelProjectionHiddenSourceV1Schema)),
     currentSelectionRecovery: z.optional(z.nullable(DaemonProviderCurrentSelectionRecoveryV1Schema)),
     refreshFailures: z.optional(z.array(DaemonProviderModelProjectionRefreshFailureV1Schema)),
+    /** Present only for the opt-in combined picker request; each side retains its typed outcome. */
+    combinedProjection: z.optional(DaemonProviderCombinedModelProjectionV1Schema),
   }),
   z.strictObject({ status: z.literal('error'), error: ProviderErrorV1Schema }),
 ]));

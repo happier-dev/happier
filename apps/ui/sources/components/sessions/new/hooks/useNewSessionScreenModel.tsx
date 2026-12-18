@@ -167,7 +167,7 @@ import { readBackendTargetRefV2, type BackendTargetRefV2 } from '@happier-dev/pr
 import { SessionAuthoringValueV1Schema } from '@happier-dev/protocol/sessions/authoring/index';
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import type { SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
-import { createPersonalSessionModelSelection, isSessionModelRefSourceBound, sessionModelSelectionV2TeamBindingIntent } from '@happier-dev/protocol/providers/selection/v2';
+import { createPersonalSessionModelSelection, isSessionModelRefSourceBound, readSessionModelRefProviderConnectionId, sessionModelSelectionV2TeamBindingIntent } from '@happier-dev/protocol/providers/selection/v2';
 import type { WindowsRemoteSessionLaunchMode } from '@happier-dev/protocol/sessions/metadata/windowsRemoteSessionLaunchMode';
 import type {
     SessionTeamCredentialBindingIntentListV1,
@@ -1938,17 +1938,20 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const selectedConnectedAccount = selectedAccountPurpose !== undefined;
     const selectedProviderModel = pickerModelSelection != null && !isTeamCredentialProviderModelPickerValue(pickerModelSelection)
         && isSessionModelRefSourceBound(pickerModelSelection) && !selectedConnectedAccount;
+    const selectedProviderConnectionId = modelSelection
+        ? readSessionModelRefProviderConnectionId(modelSelection.ref)
+        : null;
     const favoriteSelectionRefs = React.useMemo(() => getV1FavoriteModelRefs(favoriteModelSelections)
         .filter(ref => ref.agentTargetKey === selectedBackendTargetKey), [favoriteModelSelections, selectedBackendTargetKey]);
-    const providerModelProjection = useProviderModelProjection({
-        enabled: providersFeatureEnabled && selectedMachineId !== null && hostDemanded,
-        // A selected source also supplies the visible model chip and its recovery state.
-        active: modelPickerDemanded || modelSurfacePresented,
-        open: modelPickerDemanded || selectedProviderModel,
+    const selectedProviderSourceProjection = useProviderModelProjection({
+        // Route/default resolution needs only an explicit saved source, never the full catalog.
+        enabled: providersFeatureEnabled && selectedMachineId !== null && hostDemanded && selectedProviderConnectionId !== null,
+        active: modelSurfacePresented,
+        open: selectedProviderModel,
         machineId: selectedMachineId,
         serverId: capabilityServerId,
         agentTargetKey: selectedBackendTargetKey,
-        favoriteSelections: favoriteSelectionRefs,
+        sourceConnectionId: selectedProviderConnectionId ?? undefined,
         ...(pickerModelSelection ? { currentSelection: pickerModelSelection } : {}),
     });
     const selectedAccountCatalogBindings = React.useMemo(() => selectedConnectedAccount
@@ -1969,14 +1972,10 @@ export function useNewSessionScreenModel(input?: Readonly<{
         connectedServices: selectedAccountCatalogBindings ?? undefined,
         connectedAccountSourcePurpose: selectedAccountPurpose,
     });
-    const selectedRouteProviderSources = selectedConnectedAccount ? selectedAccountProjection.data?.groups : providerModelProjection.data?.groups;
-    const confirmExperimentalProviderModel = useConfirmExperimentalProviderModel({
-        enabled: providersFeatureEnabled,
-        machineId: selectedMachineId,
-        serverId: capabilityServerId,
-        agentTargetKey: selectedBackendTargetKey,
-        refresh: providerModelProjection.refresh,
-    });
+    const selectedRouteProjection = selectedConnectedAccount
+        ? selectedAccountProjection
+        : selectedProviderSourceProjection;
+    const selectedRouteProviderSources = selectedRouteProjection.data?.groups;
     const teamCredentialSelectionContextRef = useLatestRef({
         serverId: targetServerId ?? null,
         resources: teamCredentialCatalog.resources,
@@ -2021,9 +2020,10 @@ export function useNewSessionScreenModel(input?: Readonly<{
         machineId: selectedMachineId,
         serverId: capabilityServerId,
         agentTargetKey: selectedBackendTargetKey,
-        shownSources: providerModelProjection.data?.groups ?? EMPTY_ROUTE_SOURCES,
-        hiddenSources: providerModelProjection.data?.hiddenSources ?? EMPTY_ROUTE_SOURCES,
-    } : undefined, [capabilityServerId, providerModelProjection.data, providersFeatureEnabled, selectedBackendTargetKey, selectedMachineId]);
+        shownSources: selectedRouteProviderSources ?? EMPTY_ROUTE_SOURCES,
+        hiddenSources: selectedProviderSourceProjection.data?.hiddenSources ?? EMPTY_ROUTE_SOURCES,
+    } : undefined, [capabilityServerId, selectedProviderSourceProjection.data?.hiddenSources, providersFeatureEnabled,
+        selectedBackendTargetKey, selectedMachineId, selectedRouteProviderSources]);
     const hiddenNativeModelKeys = React.useMemo(
         () => hiddenModelVisibilityKeys(
             providerSettingsForProfileIntent,
@@ -2236,6 +2236,25 @@ export function useNewSessionScreenModel(input?: Readonly<{
         ? 'ready' as const
         : discoveredConnectedAccountDefaultsStatus;
     const modelCatalogConnectedServices = connectedServicesBindingsPayload ?? EMPTY_CATALOG_CONNECTED_SERVICES;
+    const providerModelProjection = useProviderModelProjection({
+        enabled: providersFeatureEnabled && selectedMachineId !== null && hostDemanded,
+        // Selected-model readiness is handled by the exact source while the picker is closed.
+        open: modelPickerDemanded,
+        machineId: selectedMachineId,
+        serverId: capabilityServerId,
+        agentTargetKey: selectedBackendTargetKey,
+        connectedServices: modelCatalogConnectedServices,
+        includeSavedConnections: true,
+        favoriteSelections: favoriteSelectionRefs,
+        ...(pickerModelSelection ? { currentSelection: pickerModelSelection } : {}),
+    });
+    const confirmExperimentalProviderModel = useConfirmExperimentalProviderModel({
+        enabled: providersFeatureEnabled,
+        machineId: selectedMachineId,
+        serverId: capabilityServerId,
+        agentTargetKey: selectedBackendTargetKey,
+        refresh: providerModelProjection.refresh,
+    });
     const applyDraftConnectedAccountBinding = (ref: SessionModelSelection['ref'] | null, binding: QualifiedConnectedAccountPurposeBindingV1 | undefined) => {
         if (!binding) return true;
         if (!ref) return false;
@@ -2717,6 +2736,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         if (!creationProfile) return undefined;
         const hostCatalog = creationProfile.modelCatalog;
         const projection = hostCatalog ? hostCatalog.providerProjection : providerModelProjection.data;
+        const savedProjection = !hostCatalog ? projection?.combinedProjection?.savedConnections : undefined;
         return {
             agentTargetKey: selectedBackendTargetKey,
             declarationContext: teamCredentialCatalog.declarationContext,
@@ -2731,7 +2751,11 @@ export function useNewSessionScreenModel(input?: Readonly<{
             projectionFailures: hostCatalog ? [] : providerModelProjection.refreshFailures,
             retryProjection: hostCatalog ? null : providerModelProjection.refresh,
             projectionApproval: hostCatalog ? null : providerModelProjection.pendingApproval,
-            currentSelectionRecovery: projection?.currentSelectionRecovery ?? null,
+            combinedProjection: hostCatalog ? undefined : projection?.combinedProjection,
+            combinedProjectionRequested: hostCatalog ? false : providerModelProjection.combinedProjectionRequested,
+            currentSelectionRecovery: savedProjection
+                ? (savedProjection.status === 'success' ? projection?.currentSelectionRecovery ?? null : null)
+                : projection?.currentSelectionRecovery ?? null,
             selected: pickerModelSelection,
             probe: hostCatalog ? undefined : modelOptionsProbeState,
             experimentalConfirmation: hostBoundMachineId === null ? confirmExperimentalProviderModel : undefined,
@@ -2741,6 +2765,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
     }, [modelCatalogConnectedServices, providersFeatureEnabled, capabilityServerId, selectedMachineId, creationProfile, confirmExperimentalProviderModel, hiddenNativeModelKeys, hostBoundMachineId, modelOptions,
         modelOptionsProbeState, pickerModelSelection, providerModelProjection.data, providerModelProjection.error,
         providerModelProjection.pendingApproval, providerModelProjection.refresh, providerModelProjection.refreshFailures, providerModelProjection.status,
+        providerModelProjection.combinedProjectionRequested,
         selectCreationModel, selectedBackendTargetKey, selectedUiAgentType, teamCredentialCatalog.declarationContext]);
     const modelPickerPresentation = React.useMemo<React.ComponentProps<typeof AgentInput>['modelPickerPresentation']>(() => {
         if (!pickerModelSelection) return undefined;
@@ -2753,11 +2778,12 @@ export function useNewSessionScreenModel(input?: Readonly<{
             agentTargetKey: selectedBackendTargetKey,
             declarationContext: teamCredentialCatalog.declarationContext,
             nativeModels: picker?.nativeModels ?? modelOptions,
-            providerGroups: selectedConnectedAccount ? selectedRouteProviderSources ?? [] : picker?.providerGroups ?? providerModelProjection.data?.groups ?? [],
+            providerGroups: creationProfile?.modelCatalog && !selectedConnectedAccount
+                ? picker?.providerGroups ?? [] : selectedRouteProviderSources ?? [],
             hiddenNativeModelKeys,
-            providerProjectionAuthoritative: selectedConnectedAccount ? selectedAccountProjection.status === 'success'
-                : picker?.providerProjectionAuthoritative ?? providerModelProjection.status === 'success',
-            providerProjectionFailed: (selectedConnectedAccount ? selectedAccountProjection.status : providerModelProjection.status) === 'error',
+            providerProjectionAuthoritative: creationProfile?.modelCatalog && !selectedConnectedAccount
+                ? picker?.providerProjectionAuthoritative === true : selectedRouteProjection.status === 'success',
+            providerProjectionFailed: selectedRouteProjection.status === 'error',
             selected,
             ...(selectedTeam ? {
                 selectedTeamCredentialModel: selectedTeam,
@@ -2767,12 +2793,12 @@ export function useNewSessionScreenModel(input?: Readonly<{
                 homeNameByTeamId: teamCredentialCatalog.homeNameByTeamId,
                 teamCredentialResourceStatusByKey: teamCredentialCatalog.resourceStatusByKey,
             } : {}),
-            currentSelectionRecovery: picker?.currentSelectionRecovery ?? providerModelProjection.data?.currentSelectionRecovery,
+            currentSelectionRecovery: picker?.currentSelectionRecovery ?? selectedRouteProjection.data?.currentSelectionRecovery,
             fallbackLabel: t('agentInput.model.unavailable'),
             fieldLabel: t('newSession.selectModelTitle'),
         };
-    }, [creationModelPickerProps, hiddenNativeModelKeys,
-        modelOptions, pickerModelSelection, providerModelProjection.data, providerModelProjection.status, selectedAccountProjection.status,
+    }, [creationModelPickerProps, creationProfile?.modelCatalog, hiddenNativeModelKeys,
+        modelOptions, pickerModelSelection, selectedRouteProjection.data, selectedRouteProjection.status,
         selectedBackendTargetKey, selectedConnectedAccount, selectedRouteProviderSources, teamCredentialCatalog.declarationContext, teamCredentialCatalog.displayNames,
         teamCredentialCatalog.homeNameByTeamId, teamCredentialCatalog.resourceStatusByKey, teamCredentialCatalog.resources,
         teamCredentialCatalog.teamNameById]);
@@ -5225,6 +5251,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         status, onOpen: openCreated, onRunNow: () => void runCreated(), runNowPending: runPending, runNowRejoin: runRejoin, onDismiss: dismissStatus,
         onChoosePlacement: (kind: 'machine' | 'folder') => setComposerPickerRequest({ kind, key: randomUUID() }),
     };
+    const savedProviderProjection = providerModelProjection.data?.combinedProjection?.savedConnections;
 
     const {
         layout: wizardLayoutProps,
@@ -5322,7 +5349,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             setModelSelection: setDraftModelSelection,
             modelSourceBrowse: providersFeatureEnabled ? { machineId: selectedMachineId, serverId: capabilityServerId } : undefined,
             modelCatalogConnectedServices,
-            selectedProviderModelGroups: selectedConnectedAccount ? selectedRouteProviderSources : undefined,
+            selectedProviderModelGroups: selectedRouteProviderSources,
             teamCredentialResources: teamCredentialCatalog.resources,
             teamCredentialDisplayNames: teamCredentialCatalog.displayNames,
             teamNameById: teamCredentialCatalog.teamNameById,
@@ -5331,9 +5358,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             teamCredentialCatalogCondition: teamCredentialCatalog.condition,
             selectedTeamCredentialModel,
             onSelectTeamCredentialModel: selectDraftTeamModel,
-            providerModelGroups: providersFeatureEnabled
-                ? (providerModelProjection.data?.groups ?? [])
-                : [],
+            providerModelGroups: providersFeatureEnabled ? providerModelProjection.data?.groups ?? [] : [],
             declarationContext: teamCredentialCatalog.declarationContext,
             providerModelProjectionAuthoritative: providerModelProjection.status === 'success',
             providerModelProjectionResolving: providerModelProjection.status === 'pending',
@@ -5341,8 +5366,14 @@ export function useNewSessionScreenModel(input?: Readonly<{
             providerModelProjectionFailures: providersFeatureEnabled ? providerModelProjection.refreshFailures : [],
             retryProviderModelProjection: providersFeatureEnabled ? providerModelProjection.refresh : null,
             providerModelProjectionApproval: providersFeatureEnabled ? providerModelProjection.pendingApproval : null,
+            providerCombinedProjection: providersFeatureEnabled ? providerModelProjection.data?.combinedProjection : undefined,
+            providerCombinedProjectionRequested: providersFeatureEnabled ? providerModelProjection.combinedProjectionRequested : false,
             providerCurrentSelectionRecovery: providersFeatureEnabled
-                ? providerModelProjection.data?.currentSelectionRecovery ?? null
+                ? savedProviderProjection
+                    ? (savedProviderProjection.status === 'success'
+                        ? providerModelProjection.data?.currentSelectionRecovery ?? null
+                        : null)
+                    : providerModelProjection.data?.currentSelectionRecovery ?? null
                 : null,
             hiddenNativeModelKeys,
             experimentalModelConfirmation: confirmExperimentalProviderModel,

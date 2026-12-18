@@ -534,6 +534,12 @@ describe('New Session selected credential launch gate', () => {
         rpc.mockImplementation(async ({ method, payload }: { method: string; payload?: Record<string, unknown> }) => {
             if (method.includes('contributionRegistryProjection.describe')) return { protocolVersion: 1, projection };
             if (method === RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION) {
+                if (payload?.includeSavedConnections === true) {
+                    return { ...providerProjection, combinedProjection: {
+                        savedConnections: { status: 'success', groupCount: providerProjection.groups.length },
+                        managedSources: { status: 'success' },
+                    } };
+                }
                 if (scenario.selected === 'account-provider' && payload?.connectedServices) return accountProjection;
                 return providerProjection;
             }

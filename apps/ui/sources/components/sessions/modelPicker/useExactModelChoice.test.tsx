@@ -76,7 +76,7 @@ it.each([
 ] as const)('selects the connected-account model and its exact binding in the $surface picker (native: $native)', async ({ surface, native }) => {
     rpc.state.machines.push(createMachineFixture({ id: machineId, activeAt: Date.now() }));
     installBundledProviderDeclarationsRpcBoundary(rpc);
-    const { serverId } = await account.restore({ waivedActions: ['providers.models.refresh'] });
+    const { serverId } = await account.restore({ catalog, waivedActions: ['providers.models.refresh'] });
     const providerModel = { source: 'connected_account' as const, agentTargetKey, modelId: 'muse-spark-1.3-contributor',
         endpointTemplateId: 'cliproxyapi-openai-responses',
         purpose: { consumer: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' }, purpose: 'meta-upstream' } };
@@ -92,8 +92,8 @@ it.each([
         [`${service.pluginId}/${service.localId}`]: { source: 'connected' as const, selection: 'profile' as const, profileId: 'chosen-account' },
     } };
     rpc.intercept(RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION, ({ payload }) => {
-        const request = payload as { connectedServices?: unknown };
-        return createProviderModelProjectionFixture({ agentTargetKey, groups: (native
+        const request = payload as { connectedServices?: unknown; includeSavedConnections?: boolean };
+        const accountGroups = (native
             ? JSON.stringify(request.connectedServices) === JSON.stringify(connectedServices) : request.connectedServices)
             ? [createProviderModelProjectionGroupFixture({ connectionId: 'connected-source:muse', providerName: 'CLIProxyAPI',
                 connectionName: 'My Muse', connectedAccountTarget: binding.target,
@@ -103,7 +103,16 @@ it.each([
                     compatibility: { compatibilityFingerprint: 'compatibility:v1:muse', confirmed: true,
                         result: { status: 'verified', selectedProtocol: 'openai-responses',
                             evidence: { sourceUrls: ['https://example.test'], verifiedAt: '2026-10-09' } } } }],
-            })] : [] });
+            })] : [];
+        const savedGroups = (!request.connectedServices || request.includeSavedConnections) && projection.status === 'success'
+            ? projection.groups : [];
+        const response = createProviderModelProjectionFixture({ agentTargetKey, groups: [...savedGroups, ...accountGroups] });
+        return request.includeSavedConnections
+            ? { ...response, combinedProjection: {
+                savedConnections: { status: 'success' as const, groupCount: savedGroups.length, catalogRevision: 1 },
+                managedSources: { status: 'success' as const },
+            } }
+            : response;
     });
     const onSelect = vi.fn();
     let open!: () => void;
@@ -115,10 +124,20 @@ it.each([
         open = () => choice.open(onSelect);
         return surface === 'inline' ? <ExactModelChoicePicker {...params} onSelect={onSelect} /> : null;
     }
+    const beforeOpen = rpc.state.requests.length;
     const screen = await renderScreen(<ModalProvider><Host /></ModalProvider>);
     if (surface === 'dialog') await act(async () => { open(); });
     const optionId = `model-picker-overlay-option:${sessionModelSelectionKey(selected)}`;
     await waitForHomeGovernance(() => expect(screen.findByTestId(optionId)).not.toBeNull());
+    if (!native) {
+        await waitForHomeGovernance(() => expect(screen.findByTestId(optionTestId)).not.toBeNull());
+    }
+    const projectionRequests = rpc.state.requests.slice(beforeOpen)
+        .filter(request => request.method === RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION);
+    expect(projectionRequests.map(request => request.payload)).toEqual([expect.objectContaining({
+        connectedServices: native ? connectedServices : { v: 2, bindingsByServiceId: {} },
+        includeSavedConnections: true,
+    })]);
     await screen.pressByTestIdAsync(optionId);
     expect(onSelect).toHaveBeenCalledWith(selected, binding);
     expect(navigation.spies.push).not.toHaveBeenCalled();

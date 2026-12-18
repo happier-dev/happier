@@ -13,6 +13,7 @@ export function modelProjectionScopeKey(input: Readonly<{
     selectionKey: string;
     sourceConnectionId?: string;
     connectedServices?: ConnectedServiceBindingsV2;
+    includeSavedConnections?: true;
     connectedAccountSourcePurpose?: QualifiedConnectedAccountPurposeV1;
     favoriteKeys: readonly string[];
     teamCredentialResources?: readonly object[];
@@ -21,6 +22,7 @@ export function modelProjectionScopeKey(input: Readonly<{
 }>): string {
     return JSON.stringify([input.enabled, input.machineId, input.agentTargetKey, input.mode ?? 'picker', input.selectionKey,
         input.sourceConnectionId ?? null, input.connectedServices ? stableJsonStringify(input.connectedServices) : null,
+        input.includeSavedConnections === true,
         input.connectedAccountSourcePurpose ? qualifiedPurposeKey(input.connectedAccountSourcePurpose) : null, input.favoriteKeys,
         snapshotReferenceSelectionKey([input.teamCredentialResources]),
         input.accountScopeKey, input.credentialKey]);

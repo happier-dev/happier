@@ -203,6 +203,8 @@ export interface NewSessionWizardAgentProps {
     providerModelProjectionFailures?: React.ComponentProps<typeof NewSessionModelSelectionContent>['providerProjectionFailures'];
     retryProviderModelProjection?: (() => Promise<void> | void) | null;
     providerModelProjectionApproval?: React.ComponentProps<typeof NewSessionModelSelectionContent>['providerProjectionApproval'];
+    providerCombinedProjection?: React.ComponentProps<typeof NewSessionModelSelectionContent>['combinedProjection'];
+    providerCombinedProjectionRequested?: React.ComponentProps<typeof NewSessionModelSelectionContent>['combinedProjectionRequested'];
     providerCurrentSelectionRecovery?: DaemonProviderCurrentSelectionRecoveryV1 | null;
     hiddenNativeModelKeys?: ReadonlySet<string>;
     experimentalModelConfirmation?: SessionModelPickerExperimentalConfirmationController;
@@ -522,6 +524,8 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
         providerModelProjectionFailures,
         retryProviderModelProjection,
         providerModelProjectionApproval,
+        providerCombinedProjection,
+        providerCombinedProjectionRequested,
         providerCurrentSelectionRecovery,
         hiddenNativeModelKeys,
         experimentalModelConfirmation,
@@ -1178,6 +1182,8 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
                                                     providerProjectionFailures={providerModelProjectionFailures}
                                                     retryProviderProjection={retryProviderModelProjection}
                                                     providerProjectionApproval={providerModelProjectionApproval}
+                                                    combinedProjection={providerCombinedProjection}
+                                                    combinedProjectionRequested={providerCombinedProjectionRequested}
                                                     currentSelectionRecovery={providerCurrentSelectionRecovery}
                                                     hiddenNativeModelKeys={hiddenNativeModelKeys}
                                                     experimentalConfirmation={experimentalModelConfirmation}

@@ -803,7 +803,69 @@ it('projects only the foreign Team model without custodian Account readiness and
   } finally { await owned.cleanup(); }
 });
 
+function parseCombinedPickerProjectionRequest(input: unknown) {
+  expect(DaemonProviderModelProjectionRequestV1Schema.safeParse(input).success).toBe(true);
+  return DaemonProviderModelProjectionRequestV1Schema.parse(input);
+}
+
+function savedPickerConnectionSnapshot(fixture: Awaited<ReturnType<typeof createManagedRunLaunchFixture>>) {
+  const connectionId = ProviderConnectionIdSchema.parse('pc_saved_picker');
+  const baseUrl = 'https://saved-picker.example.test/v1';
+  const base = ProviderSettingsV1Schema.parse({ ...DEFAULT_PROVIDER_SETTINGS_V1, connections: [{
+    v: 1, id: connectionId,
+    source: { kind: 'custom', template: {
+      v: 1, name: 'Saved picker',
+      endpointTemplates: [{ id: 'api', protocol: 'openai-responses', baseUrl,
+        capabilities: { streaming: 'unknown', toolRoundTrips: 'unknown',
+          statefulResponses: 'unknown', reasoningControls: 'unknown' } }],
+      catalog: { source: 'manual', manualModelPolicy: 'allowed' },
+    } },
+    role: 'named', displayName: 'Saved picker', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1,
+  }], manualModelsByConnectionId: { [connectionId]: [{ id: 'model-a', name: 'Model A', addedAt: 1 }] } });
+  const resolution = resolveProviderConnectionForMachine({
+    connectionId, machineId: fixture.machineId, providerSettings: base, registry: fixture.contributes,
+    dnsEvidenceByEndpointUrl: new Map([[baseUrl, ['93.184.216.34']]]),
+  });
+  if (resolution.status !== 'resolved') throw new Error('Expected the saved picker fixture to resolve');
+  return providerSnapshot(setProviderConnectionGrant({
+    settings: base, connectionId, machineId: fixture.machineId, scope: 'account', enabled: true,
+    connectionSecurityFingerprint: resolution.record.connectionSecurityFingerprint,
+    endpointSetFingerprint: resolution.record.endpointSetFingerprint, now: 1,
+  }));
+}
+
 describe('runtime provider model-management composition', () => {
+  it('keeps an opt-in empty source projection structurally combined', async () => {
+    const fixture = await createManagedRunLaunchFixture({ physicalGateway: true });
+    const snapshot = providerSnapshot(DEFAULT_PROVIDER_SETTINGS_V1);
+    try {
+      const services = createRuntimeProviderModelManagementServices({
+        machineId: fixture.machineId,
+        featureGate: { isEnabled: () => true },
+        acquireRuntimeLease: async () => fixture.lease,
+        getAccountSettingsSnapshot: () => snapshot,
+        resolveManagedPurposeBindingIntentSelection: fixture.gateway!.purposeBindingOwner.resolveBindingIntentSelection,
+        listProviderConnectedAccountProfiles: async () => [],
+        modelSettingsMutation: async () => { throw new Error('No mutation during picker discovery'); },
+      });
+
+      await expect(services.projectModels(parseCombinedPickerProjectionRequest({
+        machineId: fixture.machineId,
+        agentTargetKey: fixture.agentTargetKey,
+        connectedServices: { v: 2, bindingsByServiceId: {} },
+        includeSavedConnections: true,
+      }))).resolves.toMatchObject({
+        status: 'success',
+        agentTargetKey: fixture.agentTargetKey,
+        groups: [],
+        combinedProjection: {
+          savedConnections: { status: 'success', groupCount: 0, catalogRevision: 1 },
+          managedSources: { status: 'success' },
+        },
+      });
+    } finally { await fixture.cleanup(); }
+  });
+
   it('publishes exact Provider-purpose models without a saved Provider connection or credential acquisition', async () => {
     const fixture = await createManagedRunLaunchFixture({ physicalGateway: true,
       connectedAccountModels: [{ id: 'example', name: 'Example' }] });
@@ -813,12 +875,14 @@ describe('runtime provider model-management composition', () => {
       authenticationModeId: 'manual', revisionSemantics: 'revisioned', credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
       configurationReady: true, configurationRevision: null, scopes: [],
     });
+    const snapshot = savedPickerConnectionSnapshot(fixture);
+    const resolveAddresses = async () => ['93.184.216.34'];
     const listProfiles = vi.fn(async (_signal?: AbortSignal, service?: typeof sourceService) =>
       service?.pluginId === sourceService.pluginId && service.localId === sourceService.localId ? [profile] : []);
     try {
       const services = createRuntimeProviderModelManagementServices({ machineId: fixture.machineId,
         featureGate: { isEnabled: () => true }, acquireRuntimeLease: async () => fixture.lease,
-        getAccountSettingsSnapshot: () => fixture.snapshot,
+        happyHomeDir: fixture.happyHomeDir, getAccountSettingsSnapshot: () => snapshot, resolveAddresses,
         resolveManagedPurposeBindingIntentSelection: fixture.gateway!.purposeBindingOwner.resolveBindingIntentSelection,
         listProviderConnectedAccountProfiles: listProfiles,
         modelSettingsMutation: async () => { throw new Error('No mutation during picker discovery'); },
@@ -833,8 +897,61 @@ describe('runtime provider model-management composition', () => {
           purpose: { consumer: { pluginId: 'acme.shared-registry', localId: 'gateway' }, purpose: 'upstream' }, modelId: 'example' },
         descriptor: { id: 'example' },
       }] }] });
+      const combinedRequest = {
+        ...request, includeSavedConnections: true,
+      };
+      expect(DaemonProviderModelProjectionRequestV1Schema.safeParse(combinedRequest).success).toBe(true);
+      const combined = await services.projectModels(DaemonProviderModelProjectionRequestV1Schema.parse(combinedRequest));
+      expect(combined).toMatchObject({ status: 'success', groups: expect.arrayContaining([
+        expect.objectContaining({ connectionId: 'pc_saved_picker', rows: expect.arrayContaining([
+          expect.objectContaining({ ref: expect.objectContaining({ providerConnectionId: 'pc_saved_picker', modelId: 'model-a' }) }),
+        ]) }),
+        expect.objectContaining({ rows: expect.arrayContaining([
+          expect.objectContaining({ ref: expect.objectContaining({ source: 'connected_account', modelId: 'example' }) }),
+        ]) }),
+      ]), combinedProjection: {
+        savedConnections: { status: 'success', groupCount: 1, catalogRevision: 1 },
+        managedSources: { status: 'success' },
+      } });
+      const combinedWire = JSON.stringify(combined);
+      expect(combinedWire.match(/"modelId":"model-a"/g) ?? []).toHaveLength(1);
+      expect(combinedWire.match(/"modelId":"example"/g) ?? []).toHaveLength(1);
+      const sourceUnavailable = createRuntimeProviderModelManagementServices({ machineId: fixture.machineId,
+        featureGate: { isEnabled: () => true }, acquireRuntimeLease: async () => fixture.lease,
+        happyHomeDir: fixture.happyHomeDir, getAccountSettingsSnapshot: () => snapshot, resolveAddresses,
+        listProviderConnectedAccountProfiles: listProfiles,
+        modelSettingsMutation: async () => { throw new Error('No mutation during picker discovery'); },
+      });
+      await expect(sourceUnavailable.projectModels(DaemonProviderModelProjectionRequestV1Schema.parse({
+        ...request, includeSavedConnections: true,
+      }))).resolves.toMatchObject({
+        status: 'success',
+        groups: expect.arrayContaining([expect.objectContaining({ connectionId: 'pc_saved_picker' })]),
+        combinedProjection: {
+          savedConnections: { status: 'success' },
+          managedSources: { status: 'error', error: { code: 'provider_catalog_unavailable' } },
+        },
+      });
       expect(listProfiles.mock.calls.some(([, service]) => service?.localId === sourceService.localId
         && service.pluginId === sourceService.pluginId)).toBe(false);
+      const savedUnavailable = createRuntimeProviderModelManagementServices({ machineId: fixture.machineId,
+        featureGate: { isEnabled: () => true }, acquireRuntimeLease: async () => fixture.lease,
+        getAccountSettingsSnapshot: () => ({ ...snapshot, providerConnectionsCatalog: { status: 'unavailable', reason: 'unreachable' } }),
+        resolveManagedPurposeBindingIntentSelection: fixture.gateway!.purposeBindingOwner.resolveBindingIntentSelection,
+        listProviderConnectedAccountProfiles: listProfiles,
+        modelSettingsMutation: async () => { throw new Error('No mutation during picker discovery'); },
+      });
+      await expect(savedUnavailable.projectModels(DaemonProviderModelProjectionRequestV1Schema.parse(request)))
+        .resolves.toMatchObject(result);
+      await expect(savedUnavailable.projectModels(DaemonProviderModelProjectionRequestV1Schema.parse({
+        ...request, includeSavedConnections: true,
+      }))).resolves.toMatchObject({
+        status: 'success',
+        combinedProjection: {
+          savedConnections: { status: 'error', error: { code: 'provider_settings_invalid' } },
+          managedSources: { status: 'success' },
+        },
+      });
       listProfiles.mockClear();
       const connectedAccountSourcePurpose = { consumer: { pluginId: 'acme.shared-registry', localId: 'gateway' }, purpose: 'upstream' };
       await expect(services.projectModels(DaemonProviderModelProjectionRequestV1Schema.parse({
@@ -854,6 +971,59 @@ describe('runtime provider model-management composition', () => {
       expect(native).toMatchObject({ status: 'success', groups: [] });
     } finally { await fixture.cleanup(); }
   });
+
+  it('starts saved and managed catalog work before either section settles', async () => {
+    const fixture = await createManagedRunLaunchFixture({ physicalGateway: true });
+    const resolveSelection = fixture.gateway!.purposeBindingOwner.resolveBindingIntentSelection;
+    let releaseManaged!: () => void;
+    let managedStarted!: () => void;
+    const managedGate = new Promise<void>(resolve => { releaseManaged = resolve; });
+    const managedEntered = new Promise<void>(resolve => { managedStarted = resolve; });
+    let savedStarted!: () => void;
+    const savedEntered = new Promise<void>(resolve => { savedStarted = resolve; });
+    const snapshot = savedPickerConnectionSnapshot(fixture);
+    let snapshotReads = 0;
+    const controller = new AbortController();
+    const services = createRuntimeProviderModelManagementServices({
+      machineId: fixture.machineId,
+      featureGate: { isEnabled: () => true },
+      acquireRuntimeLease: async () => fixture.lease,
+      happyHomeDir: fixture.happyHomeDir,
+      getAccountSettingsSnapshot: () => {
+        snapshotReads += 1;
+        if (snapshotReads === 2) savedStarted();
+        return snapshot;
+      },
+      resolveManagedPurposeBindingIntentSelection: async input => {
+        managedStarted();
+        await managedGate;
+        return resolveSelection(input);
+      },
+      resolveAddresses: async () => ['93.184.216.34'],
+      modelSettingsMutation: unexpectedModelSettingsMutation,
+    });
+    let outcome: Promise<unknown> | undefined;
+    try {
+      const result = services.projectModels(parseCombinedPickerProjectionRequest({
+        machineId: fixture.machineId,
+        agentTargetKey: fixture.agentTargetKey,
+        connectedServices: { v: 2, bindingsByServiceId: {
+          'acme.shared-registry/accounts': { source: 'connected', selection: 'profile', profileId: 'my-account' },
+        } },
+        includeSavedConnections: true,
+      }), controller.signal);
+      outcome = result.then(value => ({ value }), error => ({ error }));
+      const entered = Promise.all([managedEntered, savedEntered]).then(() => 'both-entered');
+      expect(await Promise.race([entered, outcome])).toBe('both-entered');
+      controller.abort();
+      await expect(outcome).resolves.toMatchObject({ error: { reason: 'cancelled' } });
+    } finally {
+      releaseManaged();
+      await outcome;
+      await fixture.cleanup();
+    }
+  });
+
   it('starts independent Provider profile reads in one wave', async () => {
     const fixture = await createManagedRunLaunchFixture({ physicalGateway: true });
     const first = { pluginId: 'acme.shared-registry', localId: 'accounts' };

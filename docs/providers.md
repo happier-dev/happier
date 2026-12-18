@@ -4133,6 +4133,15 @@ development Protocol and daemon readers. On earlier development daemons, the
 signed Model List falls back to native preflight if the projection is
 unavailable. Saved model selections keep their existing format.
 
+In 0.3 development, the open app model picker can ask the Machine for saved
+Provider connections and the selected Agent's managed sources in one
+projection. Each section retains its typed result. Rows from an available
+section stay selectable if the other section fails. A saved catalog revision
+from the Machine satisfies the initial Home arrival only when the revisions
+match. The closed launcher reads the exact saved source required by its
+selected model. Use matching 0.3 App and daemon builds for the combined
+projection.
+
 In 0.3 development, a managed guest can use its controller's Connected Account
 catalog when Home's exact enrollment names a controller under the same Account.
 This covers dedicated daemon users, guest processes, and opaque Machine presets

@@ -1,8 +1,9 @@
 import * as React from 'react';
-import { providerDeclarationContext, PROVIDER_DECLARATION_CONTEXT_SECTIONS } from '@/providers/catalog/accountProviderDeclarations';
+import { providerDeclarationContext, PROVIDER_DECLARATION_CONTEXT_SECTIONS, readAccountAgentCatalogConnectedServices } from '@/providers/catalog/accountProviderDeclarations';
+import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
 import type { ProviderBoundModelRef } from '@happier-dev/protocol/providers/model-selection';
 import type { PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
-import type { DaemonProviderCurrentSelectionRecoveryV1 } from '@happier-dev/protocol/rpc';
+import type { DaemonProviderCombinedModelProjectionV1, DaemonProviderCurrentSelectionRecoveryV1 } from '@happier-dev/protocol/rpc';
 import { BackendTargetKeyV2Schema, parseBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 
 import {
@@ -31,6 +32,7 @@ type ProjectionGroups = NonNullable<
 >['groups'];
 
 const EMPTY_GROUPS: ProjectionGroups = [];
+const EMPTY_CONNECTED_SERVICES: ConnectedServiceBindingsV2 = { v: 2, bindingsByServiceId: {} };
 const selectModelVisibility = (snapshot: ProviderCatalogSnapshot | null) =>
   snapshot?.data?.modelVisibilityByRef ?? DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1.modelVisibilityByRef;
 
@@ -60,6 +62,8 @@ function ExactModelChoiceModal(
     projectionFailures: SessionModelPickerProps['projectionFailures'];
     retryProjection: SessionModelPickerProps['retryProjection'];
     projectionApproval: SessionModelPickerProps['projectionApproval'];
+    combinedProjection?: DaemonProviderCombinedModelProjectionV1;
+    combinedProjectionRequested?: boolean;
     probe: SessionModelPickerProps['probe'];
     currentSelectionRecovery?: DaemonProviderCurrentSelectionRecoveryV1 | null;
     hiddenNativeModelKeys: ReadonlySet<string>;
@@ -89,6 +93,8 @@ function ExactModelChoiceModal(
       projectionFailures={props.projectionFailures}
       retryProjection={props.retryProjection}
       projectionApproval={props.projectionApproval}
+      combinedProjection={props.combinedProjection}
+      combinedProjectionRequested={props.combinedProjectionRequested}
       probe={props.probe}
       currentSelectionRecovery={props.currentSelectionRecovery}
       hiddenNativeModelKeys={props.hiddenNativeModelKeys}
@@ -163,6 +169,12 @@ function useExactModelChoiceOwner(params: ExactModelChoiceParams, demanded: bool
   const declarationProjection = declarations.phase === 'ready' ? declarations.inputs?.pluginProjectionV2 : undefined;
   const declarationContext = React.useMemo(() => providerDeclarationContext(params.machineId, declarationProjection),
     [params.machineId, declarationProjection]);
+  const combinedConnectedServices = React.useMemo(() => {
+    if (!params.includeProviderConnectedAccounts && !params.connectedServices) return null;
+    const connectedServices = params.connectedServices ?? EMPTY_CONNECTED_SERVICES;
+    return params.includeProviderConnectedAccounts ? connectedServices
+      : readAccountAgentCatalogConnectedServices(params.agentTargetKey ?? '', declarationContext, connectedServices);
+  }, [declarationContext, params.agentTargetKey, params.connectedServices, params.includeProviderConnectedAccounts]);
   const backendTarget = React.useMemo(() => {
     const key = BackendTargetKeyV2Schema.safeParse(params.agentTargetKey);
     return key.success ? resolveOperationalBackendTargetForAgentSelection({
@@ -188,6 +200,7 @@ function useExactModelChoiceOwner(params: ExactModelChoiceParams, demanded: bool
     agentTargetKey: params.agentTargetKey,
     mode: 'picker',
     ...(params.selected ? { currentSelection: params.selected } : {}),
+    ...(combinedConnectedServices ? { connectedServices: combinedConnectedServices, includeSavedConnections: true as const } : {}),
   });
   const confirmExperimentalModel = useConfirmExperimentalProviderModel({
     enabled: providersEnabled && enabled && params.purpose !== 'preference',
@@ -208,11 +221,12 @@ function useExactModelChoiceOwner(params: ExactModelChoiceParams, demanded: bool
       }),
     [providersEnabled, modelVisibilityByRef],
   );
-  const providerGroups = providersEnabled
-    ? (projection.data?.groups ?? EMPTY_GROUPS)
-    : EMPTY_GROUPS;
+  const savedConnections = projection.data?.combinedProjection?.savedConnections;
+  const providerGroups = providersEnabled ? projection.data?.groups ?? EMPTY_GROUPS : EMPTY_GROUPS;
   const currentSelectionRecovery = providersEnabled
-    ? (projection.data?.currentSelectionRecovery ?? null)
+    ? (savedConnections
+      ? (savedConnections.status === 'success' ? projection.data?.currentSelectionRecovery ?? null : null)
+      : projection.data?.currentSelectionRecovery ?? null)
     : null;
   const providerProjectionAuthoritative =
     providersEnabled && projection.status === 'success';
@@ -277,6 +291,8 @@ function useExactModelChoiceOwner(params: ExactModelChoiceParams, demanded: bool
       projectionFailures: providersEnabled ? projection.refreshFailures : undefined,
       retryProjection: providersEnabled ? projection.refresh : null,
       projectionApproval: providersEnabled ? projection.pendingApproval : null,
+      combinedProjection: projection.data?.combinedProjection,
+      combinedProjectionRequested: combinedConnectedServices !== null,
       currentSelectionRecovery,
       hiddenNativeModelKeys,
       selected: params.selected,
@@ -288,6 +304,7 @@ function useExactModelChoiceOwner(params: ExactModelChoiceParams, demanded: bool
     [
       confirmExperimentalModel,
       clearOption,
+      combinedConnectedServices,
       declarationContext,
       currentSelectionRecovery,
       hiddenNativeModelKeys,
@@ -305,6 +322,7 @@ function useExactModelChoiceOwner(params: ExactModelChoiceParams, demanded: bool
       providerGroups,
       providerProjectionAuthoritative,
       projection.error,
+      projection.data,
       projection.refreshFailures,
       projection.refresh,
       projection.pendingApproval,
