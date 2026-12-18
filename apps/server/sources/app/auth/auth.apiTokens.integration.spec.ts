@@ -2,14 +2,12 @@ import Fastify from "fastify";
 import tweetnacl from "tweetnacl";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { encodeBase64 } from "@happier-dev/protocol/crypto/base64";
-import { signAccountContentKeyBindingV1 } from "@happier-dev/protocol/crypto/accountContentKeyBindingV1";
-import { sealPrivateLabelV1 } from "@happier-dev/protocol";
-import { prepareSavedSecretResourceRecipientEnvelopesV1 } from "@happier-dev/protocol/account/settings/savedSecretResourceContentV1";
 
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
 import { admitApiTokenSessionOperation } from "@/app/api/utils/apiTokenRouteAdmission";
 import { auth } from "@/app/auth/auth";
-import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
+import { createEnrolledE2eeFixtureAccount } from "@/testkit/accountEncryption";
+import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { createArtifact } from "@/app/artifacts/artifactWriteService";
 import { createProjectSourceInTx } from "@/app/projects/sources/projectSourceService";
 import { addTeamGroupMemberForActorInTx, createTeamGroupForActorInTx } from "@/app/teams/groups/groupService";
@@ -17,10 +15,9 @@ import { canDeployDeploymentEnvironment } from "@/app/deployments/deploymentAdmi
 import { loadDeploymentEnvironmentInTx } from "@/app/deployments/deploymentEnvironmentService";
 import { db, getActivePrismaRuntime } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
-import { readSavedSecretAudienceRecipientEnvelopeCensusInTx } from "@/app/encryption/savedSecretRecipientEnvelopeCensus";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { holdSqliteWriteLock } from "@/testkit/sqliteWriteLock";
-import { plainPrivateLabel, prepareE2eeAccountApiTokenLabel, preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
+import { plainPrivateLabel, prepareCurrentE2eeAccountApiTokenLabel, preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 import {
     API_TOKEN_FULL_GRANT_V1,
     ARTIFACT_PLAIN_DATA_KEY_MARKER,
@@ -178,54 +175,13 @@ describe("auth (API tokens)", () => {
             }),
         ]);
 
-        const signing = tweetnacl.sign.keyPair();
-        const content = tweetnacl.box.keyPair();
-        const encryptedAccount = await db.account.create({
-            data: {
-                publicKey: Buffer.from(signing.publicKey).toString("hex"),
-                encryptionMode: "e2ee",
-                contentPublicKey: Buffer.from(content.publicKey),
-                contentPublicKeySig: signAccountContentKeyBindingV1({
-                    accountSigningSecretKey: signing.secretKey,
-                    contentPublicKey: content.publicKey,
-                }),
-            },
-            select: { id: true },
-        });
-        const census = await inTx((tx) => readSavedSecretAudienceRecipientEnvelopeCensusInTx(tx, {
-            ownerAccountId: encryptedAccount.id,
-        }), { readOnly: true });
-        const dataKey = tweetnacl.randomBytes(32);
-        const label = sealPrivateLabelV1({
-            mode: "e2ee",
-            binding: { entity: "account_api_token", field: "label", id: "placeholder" },
-            value: "private deploy",
-            dataKey,
-            recipients: prepareSavedSecretResourceRecipientEnvelopesV1({
-                recipients: census.recipients,
-                resourceDataKey: dataKey,
-                randomBytes: tweetnacl.randomBytes,
-            }).map((recipient) => ({
-                accountId: recipient.recipientAccountId,
-                envelope: {
-                    encryptedDataKey: recipient.encryptedDataKey,
-                    recipientContentPublicKeyFingerprint: recipient.recipientContentPublicKeyFingerprint,
-                },
-            })),
-            randomBytes: tweetnacl.randomBytes,
-        });
+        const encryptedAccount = await createEnrolledE2eeFixtureAccount();
         const encryptedTokenId = crypto.randomUUID();
+        const label = await prepareCurrentE2eeAccountApiTokenLabel(encryptedAccount.id, encryptedTokenId, "private deploy");
         const encryptedToken = await apiTokenAuth.createApiToken({
             accountId: encryptedAccount.id,
             tokenId: encryptedTokenId,
-            label: sealPrivateLabelV1({
-                mode: "e2ee",
-                binding: { entity: "account_api_token", field: "label", id: encryptedTokenId },
-                value: "private deploy",
-                dataKey,
-                recipients: label.recipients,
-                randomBytes: tweetnacl.randomBytes,
-            }),
+            label,
         });
         const storedEncrypted = await db.accountApiToken.findUniqueOrThrow({
             where: { id: encryptedToken.tokenId },
@@ -397,7 +353,7 @@ describe("auth (API tokens)", () => {
         const grant = { ...API_TOKEN_FULL_GRANT_V1, approve: false,
             actions: { families: [], ids: ["deployments.deploy", "action.operations.get"] },
             targets: { sessions: [], machines: [], environments: ["staging"] }, create: null };
-        const serverId = await (await import("@/app/serverIdentity/serverIdentity")).getOrCreateServerIdentityId();
+        const serverId = await getOrCreateServerIdentityId();
         const deployment = { serverId, environmentId: "staging", deployApproval: "automatic" as const };
         await expect(apiTokenAuth.createApiToken(Object.assign({ accountId: account.id, tokenId,
             label: await preparePlainAccountApiTokenLabel(account.id, "Staging CI"), grant },
@@ -452,9 +408,9 @@ describe("auth (API tokens)", () => {
     });
 
     it("binds Environment-only operation reads to the current token scope and requested original host", async () => {
-        const serverId = `srv_${"f".repeat(32)}`;
-        harness.resetEnv({ AUTH_REQUIRED_LOGIN_PROVIDERS: "", AUTH_LOGIN_ELIGIBILITY_CACHE_TTL_MS: "0",
-            HAPPIER_SERVER_IDENTITY_ID: serverId });
+        harness.resetEnv({ AUTH_REQUIRED_LOGIN_PROVIDERS: "", AUTH_LOGIN_ELIGIBILITY_CACHE_TTL_MS: "0" });
+        // The process keeps the first Home identity; an env pin cannot replace it mid-file.
+        const serverId = await getOrCreateServerIdentityId();
         const account = await db.account.create({ data: {
             publicKey: "deployment-token-operation-observation", encryptionMode: "plain",
         } });
@@ -521,26 +477,15 @@ describe("auth (API tokens)", () => {
     });
 
     it.each(["members", "chosen"] as const)("admits restricted-Team deployment roots only with the current API token's own qualified evidence (%s)", async (deployerMode) => {
-        const serverId = `srv_${"e".repeat(32)}`;
         harness.resetEnv({ AUTH_REQUIRED_LOGIN_PROVIDERS: "", AUTH_LOGIN_ELIGIBILITY_CACHE_TTL_MS: "0",
-            HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: "1",
-            HAPPIER_SERVER_IDENTITY_ID: serverId });
+            HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: "1" });
+        const serverId = await getOrCreateServerIdentityId();
         const creatorSigning = tweetnacl.sign.keyPair();
-        const actorSigning = tweetnacl.sign.keyPair();
-        const actorContent = tweetnacl.box.keyPair();
         const [creator, actor] = await Promise.all([
             db.account.create({ data: { publicKey: encodeBase64(creatorSigning.publicKey), encryptionMode: "plain" } }),
-            // Key Challenge is a keyed-Account method; give this E2EE actor a
-            // real content binding so its fixture label can be sealed without
-            // changing the Account mode under the evidence test.
-            db.account.create({ data: {
-                publicKey: Buffer.from(actorSigning.publicKey).toString("hex"), encryptionMode: "e2ee",
-                contentPublicKey: Buffer.from(actorContent.publicKey),
-                contentPublicKeySig: signAccountContentKeyBindingV1({
-                    accountSigningSecretKey: actorSigning.secretKey,
-                    contentPublicKey: actorContent.publicKey,
-                }),
-            } }),
+            // Key Challenge is a keyed-Account method; enroll this E2EE actor so
+            // its fixture label is sealed to its current recipient.
+            createEnrolledE2eeFixtureAccount(),
         ]);
         const team = await db.team.create({ data: { name: "Restricted deployment" } });
         try {
@@ -596,7 +541,7 @@ describe("auth (API tokens)", () => {
             const authenticationEvidence = [{ kind: "home_method" as const, methodId: "key_challenge" }];
             const mintedTokenId = crypto.randomUUID();
             const minted = await auth.createApiToken({ accountId: actor.id, tokenId: mintedTokenId,
-                label: await prepareE2eeAccountApiTokenLabel(actor.id, mintedTokenId, "Restricted CI"), authenticationEvidence, grant: { ...API_TOKEN_FULL_GRANT_V1,
+                label: await prepareCurrentE2eeAccountApiTokenLabel(actor.id, mintedTokenId, "Restricted CI"), authenticationEvidence, grant: { ...API_TOKEN_FULL_GRANT_V1,
                     actions: { families: [], ids: ["deployments.deploy"] },
                     targets: { sessions: [], machines: [], environments: [environment.id] }, approve: false, create: null,
                 } });
@@ -620,7 +565,7 @@ describe("auth (API tokens)", () => {
                 requestEnvelopeDigest: "b".repeat(43), target: { kind: "machine" as const, machineId: machine.id } };
             const unqualifiedTokenId = crypto.randomUUID();
             const unqualified = await auth.createApiToken({ accountId: actor.id, tokenId: unqualifiedTokenId,
-                label: await prepareE2eeAccountApiTokenLabel(actor.id, unqualifiedTokenId, "CI without own evidence"), grant: minted.grant });
+                label: await prepareCurrentE2eeAccountApiTokenLabel(actor.id, unqualifiedTokenId, "CI without own evidence"), grant: minted.grant });
             await expect(auth.mintExternalActionExecutionAuthorization({ ...request,
                 credentialId: unqualified.tokenId }, { input })).rejects.toMatchObject({ code: "credential_scope_denied" });
             await expect(auth.mintExternalActionExecutionAuthorization(request, { input })).resolves.toMatchObject({
@@ -729,16 +674,13 @@ describe("auth (API tokens)", () => {
     });
 
     it("copies only explicit server-verified evidence into the PAT row and fails malformed snapshots closed", async () => {
-        const account = await db.account.create({
-            data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding() },
-            select: { id: true },
-        });
+        const account = await createEnrolledE2eeFixtureAccount();
         const evidence = [{ kind: "home_method" as const, methodId: "key_challenge" }];
         const tokenId = crypto.randomUUID();
         const minted = await auth.createApiToken({
             accountId: account.id,
             tokenId,
-            label: await prepareE2eeAccountApiTokenLabel(account.id, tokenId, "Qualified automation"),
+            label: await prepareCurrentE2eeAccountApiTokenLabel(account.id, tokenId, "Qualified automation"),
             authenticationEvidence: evidence,
         });
 
@@ -779,7 +721,7 @@ describe("auth (API tokens)", () => {
         await expect(auth.createApiToken({
             accountId: account.id,
             tokenId: overBoundTokenId,
-            label: await prepareE2eeAccountApiTokenLabel(account.id, overBoundTokenId, "Over-bound automation"),
+            label: await prepareCurrentE2eeAccountApiTokenLabel(account.id, overBoundTokenId, "Over-bound automation"),
             authenticationEvidence: Array.from({ length: 33 }, (_, index) => ({
                 kind: "home_method" as const,
                 methodId: `method-${index}`,

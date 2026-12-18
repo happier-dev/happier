@@ -70,6 +70,18 @@ export async function enrollE2eeFixtureAccount(accountId: string, recoverySecret
     return enrollment;
 }
 
+/** A disposable E2EE Account whose signing key derives from its recovery secret, enrolled for current Home writes. */
+export async function createEnrolledE2eeFixtureAccount(): Promise<Readonly<{ id: string; content: tweetnacl.BoxKeyPair }>> {
+    const recoverySecret = tweetnacl.randomBytes(32);
+    const content = tweetnacl.box.keyPair();
+    const { id } = await db.account.create({
+        data: { ...createSignedAccountContentBinding(content.publicKey, tweetnacl.sign.keyPair.fromSeed(recoverySecret)), encryptionMode: "e2ee" },
+        select: { id: true },
+    });
+    await enrollE2eeFixtureAccount(id, recoverySecret);
+    return { id, content };
+}
+
 export async function createAccountPqMigrationRecipient(encryptionMode: 'plain' | 'e2ee', marker: number, settingsVersion = 0) {
     const homeId = await getOrCreateServerIdentityId();
     const recoverySecret = new Uint8Array(32).fill(marker);

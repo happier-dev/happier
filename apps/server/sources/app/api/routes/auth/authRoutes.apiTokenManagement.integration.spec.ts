@@ -25,6 +25,8 @@ import {
     ACCOUNT_API_TOKENS_REVOKE_ALL_HTTP_PATH_V1,
     ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1,
     ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1,
+    MACHINE_PLAIN_DATA_KEY_MARKER,
+    encodePlainMachineStoredContent,
 } from "@happier-dev/protocol";
 import { createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigningInput } from "@happier-dev/protocol/crypto/accountPqEnrollment";
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from "@happier-dev/protocol/crypto/accountMlDsa65";
@@ -46,14 +48,14 @@ import { acquireAccountSessionOwnerMetadataFenceInTx } from "@/app/encryption/ac
 import { admitAccountPqEnrollmentInTx } from "@/app/encryption/accountContentKeyAdmission";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
-import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
+import { createEnrolledE2eeFixtureAccount } from "@/testkit/accountEncryption";
 
 import { registerAccountApiTokenManagementRoutes } from "./registerAccountApiTokenManagementRoutes";
 import { registerSessionCreateOrLoadRoute } from "../session/registerSessionCreateOrLoadRoute";
 import { registerSessionMessageRoutes } from "../session/registerSessionMessageRoutes";
 import { createSessionMessage } from "@/app/session/sessionWriteService";
 import type { Fastify as AppFastify } from "@/app/api/types";
-import { plainPrivateLabel, prepareE2eeAccountApiTokenLabel, preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
+import { plainPrivateLabel, prepareCurrentE2eeAccountApiTokenLabel, preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 
 function createTestApp() {
     const app = Fastify({ logger: false });
@@ -360,7 +362,8 @@ describe("authRoutes (API-token management) (integration)", () => {
             await db.machine.create({ data: {
                 id: machineId,
                 accountId: account.id,
-                metadata: '{}',
+                metadata: encodePlainMachineStoredContent({}),
+                dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
                 installationId: randomUUID(),
             } });
             const authorization = await auth.mintExternalActionExecutionAuthorization({
@@ -521,24 +524,23 @@ describe("authRoutes (API-token management) (integration)", () => {
     });
 
     it("renews a child's own evidence without permitting child configuration, self approval or foreign Account updates", async () => {
-        const account = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: "e2ee" } });
-        const foreignAccount = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: "e2ee" } });
+        const [account, foreignAccount] = await Promise.all([createEnrolledE2eeFixtureAccount(), createEnrolledE2eeFixtureAccount()]);
         const evidence = [{ kind: 'home_method' as const, methodId: 'key_challenge' as const }];
         const signed = await auth.createToken(account.id, undefined, { signIn: { replaces: { tokenEpoch: 0 } }, kind: 'account', authority: 'present_user', authenticationEvidence: evidence });
         const foreignSigned = await auth.createToken(foreignAccount.id, undefined,
             { signIn: { replaces: { tokenEpoch: 0 } }, kind: 'account', authority: 'present_user', authenticationEvidence: evidence });
         const rootTokenId = randomUUID();
         const childTokenId = randomUUID();
-        const root = await auth.createApiToken({ accountId: account.id, tokenId: rootTokenId, label: await prepareE2eeAccountApiTokenLabel(account.id, rootTokenId, 'CI root') });
+        const root = await auth.createApiToken({ accountId: account.id, tokenId: rootTokenId, label: await prepareCurrentE2eeAccountApiTokenLabel(account.id, rootTokenId, 'CI root') });
         const principal = (await auth.verifyToken(root.token))?.apiTokenPrincipal;
         if (!principal) throw new Error('Expected verified root API-token principal');
-        const child = await auth.createChildApiToken({ principal, tokenId: childTokenId, label: await prepareE2eeAccountApiTokenLabel(principal.accountId, childTokenId, 'CI child'),
+        const child = await auth.createChildApiToken({ principal, tokenId: childTokenId, label: await prepareCurrentE2eeAccountApiTokenLabel(principal.accountId, childTokenId, 'CI child'),
             expiresAt: new Date(Date.now() + 3_600_000), grant: API_TOKEN_FULL_GRANT_V1 });
         const app = createTestApp();
         await app.ready();
         try {
             const input = { tokenId: child.tokenId, authorizeUnattendedTeamAccess: true };
-            for (const patch of [{ label: await prepareE2eeAccountApiTokenLabel(account.id, childTokenId, 'Changed') }, { grant: API_TOKEN_FULL_GRANT_V1 }, { embedConfig: null }, { deployment: null }]) {
+            for (const patch of [{ label: await prepareCurrentE2eeAccountApiTokenLabel(account.id, childTokenId, 'Changed') }, { grant: API_TOKEN_FULL_GRANT_V1 }, { embedConfig: null }, { deployment: null }]) {
                 const mixed = await app.inject({ method: 'POST', url: ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1,
                     headers: bearer(signed), payload: { ...input, ...patch } });
                 expect(mixed.statusCode).toBe(401);
@@ -562,19 +564,19 @@ describe("authRoutes (API-token management) (integration)", () => {
     });
 
     it("reapproves an existing token from current person evidence and preserves its bearer and grant", async () => {
-        const account = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: "e2ee" } });
+        const account = await createEnrolledE2eeFixtureAccount();
         const signed = await auth.createToken(account.id, undefined, { signIn: { replaces: { tokenEpoch: 0 } }, kind: "account", authority: "present_user",
             authenticationEvidence: [{ kind: 'home_method', methodId: 'key_challenge' }] });
         const withoutEvidence = await auth.createToken(account.id, undefined, { signIn: { replaces: { tokenEpoch: 0 } }, kind: "account", authority: "present_user" });
         const rootTokenId = randomUUID();
         const childTokenId = randomUUID();
         const unrelatedTokenId = randomUUID();
-        const token = await auth.createApiToken({ accountId: account.id, tokenId: rootTokenId, label: await prepareE2eeAccountApiTokenLabel(account.id, rootTokenId, "Deploy from CI") });
+        const token = await auth.createApiToken({ accountId: account.id, tokenId: rootTokenId, label: await prepareCurrentE2eeAccountApiTokenLabel(account.id, rootTokenId, "Deploy from CI") });
         const principal = (await auth.verifyToken(token.token))?.apiTokenPrincipal;
         if (!principal) throw new Error('Expected verified root API-token principal');
-        const child = await auth.createChildApiToken({ principal, tokenId: childTokenId, label: await prepareE2eeAccountApiTokenLabel(principal.accountId, childTokenId, 'Independent CI child'),
+        const child = await auth.createChildApiToken({ principal, tokenId: childTokenId, label: await prepareCurrentE2eeAccountApiTokenLabel(principal.accountId, childTokenId, 'Independent CI child'),
             expiresAt: new Date(Date.now() + 3_600_000), grant: API_TOKEN_FULL_GRANT_V1 });
-        await auth.createApiToken({ accountId: account.id, tokenId: unrelatedTokenId, label: await prepareE2eeAccountApiTokenLabel(account.id, unrelatedTokenId, 'Unrelated token') });
+        await auth.createApiToken({ accountId: account.id, tokenId: unrelatedTokenId, label: await prepareCurrentE2eeAccountApiTokenLabel(account.id, unrelatedTokenId, 'Unrelated token') });
         const tokenCount = await db.accountApiToken.count({ where: { accountId: account.id } });
         const app = createTestApp();
         const disconnected: string[][] = [];
@@ -587,7 +589,7 @@ describe("authRoutes (API-token management) (integration)", () => {
             } });
             try {
                 const edited = await app.inject({ method: 'POST', url: ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1,
-                    headers: bearer(signed), payload: { tokenId: token.tokenId, label: await prepareE2eeAccountApiTokenLabel(account.id, rootTokenId, "Deploy from CI") } });
+                    headers: bearer(signed), payload: { tokenId: token.tokenId, label: await prepareCurrentE2eeAccountApiTokenLabel(account.id, rootTokenId, "Deploy from CI") } });
                 expect(edited.statusCode, edited.body).toBe(200);
                 expect(edited.json().apiToken.tokenId).toBe(token.tokenId);
             } finally { stopObserving(); }
@@ -647,16 +649,8 @@ describe("authRoutes (API-token management) (integration)", () => {
     });
 
     it("atomically issues sealed access, keeps V1 exact, retrieves only PAT-self and rejects stale bindings", async () => {
-        const signing = tweetnacl.sign.keyPair();
-        const content = tweetnacl.box.keyPair();
-        const account = await db.account.create({ data: {
-            publicKey: Buffer.from(signing.publicKey).toString('hex'), encryptionMode: 'e2ee',
-            contentPublicKey: new Uint8Array(content.publicKey),
-            contentPublicKeySig: new Uint8Array(signAccountContentKeyBindingV1({
-                accountSigningSecretKey: signing.secretKey,
-                contentPublicKey: content.publicKey,
-            })),
-        } });
+        const account = await createEnrolledE2eeFixtureAccount();
+        const { content } = account;
         const tokenId = randomUUID();
         const encryptionAccess = { v: 1, serverIdentityId: await getOrCreateServerIdentityId(),
             contentPublicKey: privacyKit.encodeBase64(new Uint8Array(content.publicKey)),
@@ -668,7 +662,7 @@ describe("authRoutes (API-token management) (integration)", () => {
             authenticationEvidence: [{ kind: 'home_method', methodId: 'key_challenge' }],
         });
         const app = createTestApp();
-        const tokenLabel = await prepareE2eeAccountApiTokenLabel(account.id, tokenId, "Encrypted SDK");
+        const tokenLabel = await prepareCurrentE2eeAccountApiTokenLabel(account.id, tokenId, "Encrypted SDK");
         await app.ready();
         try {
             const machineSignIn = await db.accountSignIn.create({ data: { accountId: account.id, kind: 'account' } });
@@ -744,7 +738,7 @@ describe("authRoutes (API-token management) (integration)", () => {
             expect((await fetch(body.token, { tokenId: randomUUID() })).statusCode).toBe(400);
             const ordinaryTokenId = randomUUID();
             const ordinary = await auth.createApiToken({ accountId: account.id, tokenId: ordinaryTokenId,
-                label: await prepareE2eeAccountApiTokenLabel(account.id, ordinaryTokenId, 'Ordinary') });
+                label: await prepareCurrentE2eeAccountApiTokenLabel(account.id, ordinaryTokenId, 'Ordinary') });
             const listed = await app.inject({ method: "POST", url: ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, headers: bearer(signed), payload: {} });
             expect(listed.json()).toEqual({
                 tokens: [
@@ -770,11 +764,11 @@ describe("authRoutes (API-token management) (integration)", () => {
             const racingOrdinaryTokenId = randomUUID();
             const races = await Promise.allSettled([
                 auth.createApiToken({ accountId: account.id, tokenId: racingEncryptedTokenId,
-                    label: await prepareE2eeAccountApiTokenLabel(account.id, racingEncryptedTokenId, 'Racing encrypted'), encryption: {
+                    label: await prepareCurrentE2eeAccountApiTokenLabel(account.id, racingEncryptedTokenId, 'Racing encrypted'), encryption: {
                     access: { ...encryptionAccess, v: 1 },
                 } }),
                 auth.createApiToken({ accountId: account.id, tokenId: racingOrdinaryTokenId,
-                    label: await prepareE2eeAccountApiTokenLabel(account.id, racingOrdinaryTokenId, 'Racing ordinary') }),
+                    label: await prepareCurrentE2eeAccountApiTokenLabel(account.id, racingOrdinaryTokenId, 'Racing ordinary') }),
                 inTx((tx) => setAccountStatusInTx(tx, { actorAccountId: account.id, targetAccountId: account.id, status: 'disabled', authority: 'account_erasure' })),
             ]);
             expect(races[2]?.status).toBe('fulfilled');
@@ -827,7 +821,7 @@ describe("authRoutes (API-token management) (integration)", () => {
         const app = createTestApp();
         await app.ready();
         try {
-            const label = await prepareE2eeAccountApiTokenLabel(accountId, tokenId, "Explicit SDK content access");
+            const label = await prepareCurrentE2eeAccountApiTokenLabel(accountId, tokenId, "Explicit SDK content access");
             const mint = (encryptionAccess: typeof access, grant?: unknown, credential = signed) => app.inject({
                 method: "POST", url: ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, headers: bearer(credential), payload: {
                     tokenId, label, ...(grant ? { grant } : {}), encryption: { access: encryptionAccess },
