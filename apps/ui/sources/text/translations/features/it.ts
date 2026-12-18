@@ -23541,6 +23541,7 @@ const it = translated(workflowValueReferenceTranslations.it, {
         zoomOut: "Riduci",
         fit: "Adatta",
         zoom: ({ percent }) => `${percent}%`,
+        runProvenance: ({ run }) => `Stato del passaggio · ${run}`,
         retryCount: ({ count }) => `Riprova ×${count}`,
         moveHere: "Sposta qui",
         inputs: "Input",

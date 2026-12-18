@@ -23580,6 +23580,7 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
         zoomOut: "Уменьшить",
         fit: "По размеру",
         zoom: ({ percent }) => `${percent}%`,
+        runProvenance: ({ run }) => `Состояние шага · ${run}`,
         retryCount: ({ count }) => `Повтор ×${count}`,
         moveHere: "Переместить сюда",
         inputs: "Входные данные",

@@ -23559,6 +23559,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         zoomOut: "Redueix",
         fit: "Ajusta",
         zoom: ({ percent }) => `${percent}%`,
+        runProvenance: ({ run }) => `Estat del pas · ${run}`,
         retryCount: ({ count }) => `Reintent ×${count}`,
         moveHere: "Mou aquí",
         inputs: "Entrades",

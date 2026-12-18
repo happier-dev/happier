@@ -23477,6 +23477,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         zoomOut: "縮小",
         fit: "全体表示",
         zoom: ({ percent }) => `${percent}%`,
+        runProvenance: ({ run }) => `ステップの状態 · ${run}`,
         retryCount: ({ count }) => `再試行 ×${count}`,
         moveHere: "ここに移動",
         inputs: "入力",
