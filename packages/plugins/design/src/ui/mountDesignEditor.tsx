@@ -35,7 +35,7 @@ import type { DesignLibraryDestination, DesignLibrarySaveRequest } from './edito
 import {
   designLibrarySystemIds, projectDesignLibraryPlacements, type DesignLibraryPlacement, type DesignLibrarySnapshot,
 } from './editor/designLibraryPlacements.js';
-import { DesignRepoRefSchema, DesignRepoSaveBasisSchema, encodeDesignRepoActionMedia, type DesignRepoRef } from '../actions/designRepoContracts.js';
+import { DesignRepoRefSchema, DesignRepoSaveBasisSchema, DesignRepoSaveResultSchema, encodeDesignRepoActionMedia, type DesignRepoRef } from '../actions/designRepoContracts.js';
 import { isDesignLinkReviewParent, projectDesignDiscussionMessage, projectDesignDiscussionRead, projectDesignLinkReview,
   type DesignLinkReviewComment, type DesignLinkReviewLink, type DesignLinkReviewParent } from '../actions/designCommentActions.js';
 import { PERSONAL_DESIGN_LIBRARY_TITLE, type DesignBreakpointProjection } from '../artifacts/designSystemV1.js';
@@ -103,9 +103,9 @@ import { DesignMixDraftObserver } from './editor/designEditorParts.js';
 import { designMixApplyInput, type DesignMixPart } from './editor/designNavigation.js';
 import { prepareDesignRepoDraftCopy } from '../artifacts/designWorkCreation.js';
 import { createHostedDesignWork, duplicateDesignArtifact } from './designArtifactWrites.js';
-import { CopyToRepoForm, mergeCheckoutDraft, readRepoDesignEditor, RepoDesignEditorNotice, type CopyRepoCheckout, type DesignRepoEditorOpened } from './repoDesignEditor.js';
+import { CopyToRepoForm, mergeCheckoutDraft, readRepoDesignEditor, RepoDesignEditorNotice, type CopyRepoCheckout, type DesignRepoEditorFailure, type DesignRepoEditorOpened } from './repoDesignEditor.js';
 import { importDesignFigmaFile } from './designFigmaImport.js';
-import { readDesignHandoff, errorMessage, failureText } from './designMessages.js';
+import { errorMessage, failureText, presentDesignActionFailure, readDesignHandoff } from './designMessages.js';
 import {
   designFormatRows, designMarkupHandoff, designPanelEngines, designPanelEnginesRequest, designPanelFrames, designPanelStartInput,
   designCaptureAltText, designSocialLaunch, designThemeModesWithDark, readDesignCaptureReceipt, SOCIAL_POSTS_SURFACE, type DesignViewportsChange,
@@ -255,7 +255,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     basis: opened.repoSaveBasis,
     diagnostics: opened.diagnostics,
     confirmedFiles: new Set<string>(),
-    failure: undefined as string | undefined,
+    failure: undefined as DesignRepoEditorFailure | undefined,
     pendingEdits: new Set<DesignLayerHistoryEntry>(),
     refreshing: false,
   } : undefined;
@@ -2406,7 +2406,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     writes++;
     const settled = previous.then(async () => {
       if (!root || input.signal.aborted) return;
-      if (repo?.failure) { refuse(new Error(repo.failure)); return; }
+      if (repo?.failure) { refuse(repo.failure.cause); return; }
       if (!committed) await reopen();
       if (!savesRestoredDraft && restoredCheckoutDraft() && !await saveRestoredCheckoutDraft(draft, refuse)) return;
       if (write && committed) await write(committed, refuse);
@@ -2416,16 +2416,23 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (!repo) return reopen(error);
       if (!root || input.signal.aborted) return;
       const code = isPluginError(error) ? error.code : undefined;
-      if (code === 'access_denied') {
-        canEdit = false;
-        repo.failure = errorMessage(error, 'This checkout is read-only for this edit.');
-      } else {
-        repo.failure = code === 'version_mismatch'
-          ? 'The checkout changed before this edit was saved.'
-          : errorMessage(error, 'The edit could not be saved to the checkout.');
-      }
+      if (code === 'access_denied') canEdit = false;
+      const fallback = code === 'access_denied' ? 'This checkout is read-only for this edit.' : 'The edit could not be saved to the checkout.';
+      const failure = {
+        cause: error,
+        message: code === 'version_mismatch' ? 'The checkout changed before this edit was saved.' : errorMessage(error, fallback),
+      };
+      repo.failure = failure;
       for (const entry of repo.pendingEdits) layerHistory.record(entry);
       repo.pendingEdits.clear();
+      if (input.hostApi && isPluginError(error)) {
+        void presentDesignActionFailure(input.hostApi, error, input.signal)?.then(presentation => {
+          if (root && !input.signal.aborted && repo.failure === failure) {
+            repo.failure = { ...failure, presentation };
+            render();
+          }
+        }, () => {});
+      }
     }).catch(error => {
       if (root && !input.signal.aborted) input.onStatus(error instanceof Error ? error.message : 'The work could not be reopened.');
     }).finally(() => {
@@ -2501,10 +2508,17 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       const nextBasis = DesignRepoSaveBasisSchema.parse(result.repoSaveBasis);
       const needsRepoMedia = draft?.operations.some(edit => edit.op === 'set_asset'
         && edit.assetId !== draft.asset?.assetId && !media?.assets.has(edit.assetId));
-      if (draft && !needsRepoMedia) {
-        const next = foldLayerWrite(frameId, draft, draft.expectedFrameRevision + 1);
-        const frame = next.frames[frameId]!;
-        committed = { ...next, frames: { ...next.frames, [frameId]: { ...frame, frameRevision } } };
+      const next = draft && !needsRepoMedia ? foldLayerWrite(frameId, draft, draft.expectedFrameRevision + 1) : undefined;
+      const revisions = DesignRepoSaveResultSchema.shape.frameRevisions.safeParse(result.frameRevisions).data;
+      // Older layer receipts cover only the target. Reopen when the optimistic fold advanced a sibling without a receipt.
+      const needsRepoRevisions = next && Object.entries(next.frames).some(([id, frame]) =>
+        id !== frameId && revisions?.[id] === undefined && frame.frameRevision !== draft?.snapshot.frames[id]?.frameRevision);
+      if (next && !needsRepoRevisions) {
+        const frames = Object.fromEntries(Object.entries(next.frames).map(([id, frame]) => {
+          const revision = revisions?.[id] ?? (id === frameId ? frameRevision : frame.frameRevision);
+          return [id, revision === frame.frameRevision ? frame : { ...frame, frameRevision: revision }];
+        }));
+        committed = { ...next, frames };
         repo.basis = nextBasis;
       } else {
         if (!draft && pluginJsonValuesEqual(repo.basis, nextBasis)) return false;

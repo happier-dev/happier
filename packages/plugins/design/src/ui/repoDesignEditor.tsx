@@ -1,3 +1,4 @@
+import type { PluginUiActionFailurePresentationV1 } from '@happier-dev/plugin-sdk/ui';
 import { isRecord } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
@@ -9,6 +10,7 @@ import {
 import type { DesignBreakpointProjection, DesignTokenModeV1 } from '../artifacts/designSystemV1.js';
 import { DesignWorkV1Schema, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { DesignForm } from './DesignForm.js';
+import { readableDesignMessage } from './designMessages.js';
 import type { DesignEditorMountInput } from './mountDesignEditor.js';
 
 export type DesignRepoEditorOpened = Readonly<{
@@ -65,18 +67,34 @@ export function mergeCheckoutDraft(previous: DesignWorkV1, draft: DesignWorkV1, 
   return merged.data;
 }
 
+export type DesignRepoEditorFailure = Readonly<{
+  cause: unknown;
+  message: string;
+  presentation?: PluginUiActionFailurePresentationV1;
+}>;
+
 export function RepoDesignEditorNotice(props: Readonly<{
   diagnostics?: readonly DesignRepoMarkupDiagnostic[];
-  failure?: string;
+  failure?: DesignRepoEditorFailure;
   refreshing?: boolean;
   copying?: boolean;
   onRefresh(): void;
   onConfirmMarkup?(file: string): void;
   onCopy?(): void;
 }>) {
+  const presentation = props.failure?.presentation;
+  const reason = readableDesignMessage(presentation?.reason) ?? props.failure?.message;
+  const nextStep = readableDesignMessage(presentation?.nextStep ?? undefined);
   if (props.failure) return <aside className="dce-repo-notice">
     <div role="alert">
-      <strong>{props.failure}</strong>
+      <strong>{reason}</strong>
+      {nextStep && nextStep !== reason ? <p>{nextStep}</p> : null}
+      {presentation?.technicalDetails.length ? <details>
+        <summary>Technical details</summary>
+        <dl>{presentation.technicalDetails.map(line => <div key={line.key}>
+          <dt>{line.label}</dt><dd>{line.value}</dd>
+        </div>)}</dl>
+      </details> : null}
       <p>Your draft is still here. Save a copy to keep it. Refresh loads the checkout version. Use Undo afterward to bring your draft back.</p>
     </div>
     <div className="dce-repo-notice-actions">

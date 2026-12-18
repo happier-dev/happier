@@ -21,7 +21,7 @@ import { openLocalWorktreeCheckout } from '../../../../../apps/cli/src/rpc/handl
 import { EXTERNAL_ACTION_HTTP_BODY_LIMIT_BYTES } from '../../../../protocol/src/actions/externalActionLimits.js';
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '../actions/designActionIds.js';
 import { copyDesignWorkToRepo } from '../actions/designRepoWork.js';
-import { decodeDesignRepoActionMedia, DesignRepoActionMediaSchema, encodeDesignRepoActionMedia } from '../actions/designRepoContracts.js';
+import { decodeDesignRepoActionMedia, DesignRepoActionMediaSchema, DesignRepoWorkReadResultSchema, encodeDesignRepoActionMedia } from '../actions/designRepoContracts.js';
 import { exportDesignCode } from '../artifacts/designExport.js';
 import {
   createDesignPackageAssetV1,
@@ -55,6 +55,7 @@ type StudioScenario = Readonly<{
   workAction?: (id: string, input: unknown, options?: { file?: Blob }) => Promise<unknown>;
   actionFileUploads?: true;
   chooseArtifactFolder?: (request: unknown) => Promise<unknown>;
+  presentActionFailure?: NonNullable<PluginUiHostApi['presentActionFailure']>;
   artifactUpload?: {
     stage(operation: Extract<PluginHostedWebArtifactBinaryOperationV1, { operation: 'artifact.blob.stage' }>): string;
     create(input: unknown): Promise<unknown>;
@@ -98,12 +99,14 @@ async function mountStudio(scenario: StudioScenario = {}) {
     '<p id="status"></p><button id="retry"></button><button id="more"></button><ul id="works"></ul><section id="work"></section>';
   document.body.append(root);
   const lifetime = new AbortController();
-  onTestFinished(async () => {
+  const unmount = async () => {
+    if (lifetime.signal.aborted) return;
     await act(async () => lifetime.abort());
     root.remove();
     window.innerWidth = previousWidth;
     vi.unstubAllGlobals();
-  });
+  };
+  onTestFinished(unmount);
   const work = createPricingWork();
   const systemBytes = encodeDesignPackageV1({
     snapshot: JSON.stringify(SYSTEM),
@@ -267,6 +270,10 @@ async function mountStudio(scenario: StudioScenario = {}) {
           selectActionInput: scenario.chooseArtifactFolder,
           version: () => ({ apiVersion: '1.9.0', wireVersion: 1, methods: ['selectActionInput'] }),
         } : {}),
+        ...(scenario.presentActionFailure ? {
+          presentActionFailure: scenario.presentActionFailure,
+          version: () => ({ apiVersion: '1.9.0', wireVersion: 1, methods: ['presentActionFailure'] }),
+        } : {}),
         ...(scenario.pickExpression ? {
           openExpressionPicker: scenario.pickExpression,
           version: () => ({ apiVersion: '1.6.0', wireVersion: 1, methods: ['openExpressionPicker'] }),
@@ -292,6 +299,7 @@ async function mountStudio(scenario: StudioScenario = {}) {
     act(async () => pushContext?.({ colorScheme }));
   return {
     root,
+    unmount,
     executeAction,
     replacePageLocation,
     openSurface,
@@ -719,9 +727,19 @@ it('FC1 and FC2: edits a checkout Work opened from its exact manifest and retain
   onTestFinished(() => rm(directory, { recursive: true, force: true }));
   const disk = await openLocalWorktreeCheckout({ rootPath: directory, accessPolicy: OS_USER_FILESYSTEM_ACCESS_POLICY });
   if (!disk) throw new Error('Temporary checkout could not be opened.');
+  const readPaths: string[] = [];
+  let beforeManifestReplace: (() => Promise<void>) | undefined;
   const checkout = { ...disk, async readFiles(paths: readonly string[]) {
+    readPaths.push(...paths);
     // The test hosts share a process, so project Node Buffers into this realm at the transport boundary.
     return (await disk.readFiles(paths)).map(bytes => bytes && Uint8Array.from(bytes));
+  }, async replaceFile(request: Parameters<NonNullable<typeof disk.replaceFile>>[0]) {
+    if (request.path === REPO.path && beforeManifestReplace) {
+      const interveningChange = beforeManifestReplace;
+      beforeManifestReplace = undefined;
+      await interveningChange();
+    }
+    return disk.replaceFile!(request);
   } };
   await copyDesignWorkToRepo(checkout, { ref: REPO, title: 'Checkout Work',
     work: repoWork('From Git', 58, '<span data-node-id="subtitle">In the checkout</span>') });
@@ -748,7 +766,20 @@ it('FC1 and FC2: edits a checkout Work opened from its exact manifest and retain
   onTestFinished(async () => { await account.dispose(); await daemon.dispose(); });
   let pending: Promise<JsonValue | null> | undefined;
   let observeRead: ((read: { result: Promise<JsonValue | null> }) => void) | undefined;
-  const studio = await mountStudio({ fileViewer: { owner: 'project', checkout: REPO }, workAction: (id, value) => {
+  const presentations: Parameters<NonNullable<PluginUiHostApi['presentActionFailure']>>[0][] = [];
+  const presentation = {
+    reason: 'The checkout changed after Studio opened it.',
+    nextStep: 'Refresh to review the latest checkout.',
+    technicalDetails: [{ key: 'conflict', label: 'Cause', value: 'version_mismatch' }],
+  };
+  const hostNotice = Promise.withResolvers<typeof presentation>();
+  const lateNotice = Promise.withResolvers<typeof presentation>();
+  onTestFinished(() => { hostNotice.resolve(presentation); lateNotice.resolve(presentation); });
+  const studio = await mountStudio({ fileViewer: { owner: 'project', checkout: REPO }, width: 1440,
+    presentActionFailure: async cause => {
+      presentations.push(cause);
+      return presentations.length === 1 ? hostNotice.promise : lateNotice.promise;
+    }, workAction: (id, value) => {
     pending = account.invokeAction(id, value as JsonValue, { surface: 'ui', accountScope });
     if (id === DESIGN_ACTION_IDS.read) observeRead?.({ result: pending });
     return pending;
@@ -773,6 +804,15 @@ it('FC1 and FC2: edits a checkout Work opened from its exact manifest and retain
   await act(async () => { await expect(pending).rejects.toMatchObject({ code: 'version_mismatch' }); });
   expect(await readFile(framePath, 'utf8')).toBe(external);
   expect(repoHeadline(studio.root).textContent).toBe('Unsaved draft');
+  const presentedRefusal = presentations.find(cause => !cause.ok && cause.errorCode === 'version_mismatch');
+  expect.soft(presentedRefusal, 'CHECKOUT_SAVE_OWNER_REFUSAL_REACHES_HOST').toMatchObject({
+    ok: false, errorCode: 'version_mismatch', details: { frameRevision: expect.any(Number) },
+  });
+  await act(async () => hostNotice.resolve(presentation));
+  const notice = studio.root.querySelector('.dce-repo-notice');
+  expect.soft(notice?.textContent, 'CHECKOUT_SAVE_OWNER_PRESENTATION_IS_VISIBLE').toContain(presentation.reason);
+  expect.soft(notice?.textContent, 'CHECKOUT_SAVE_OWNER_RECOVERY_IS_VISIBLE').toContain(presentation.nextStep);
+  expect.soft(notice?.querySelector('details')?.textContent, 'CHECKOUT_SAVE_OWNER_DIAGNOSTICS_ARE_AVAILABLE').toContain('version_mismatch');
   expect(button(studio.root, 'Undo').disabled).toBe(false);
   const refresh = Promise.withResolvers<{ result: Promise<JsonValue | null> }>();
   observeRead = refresh.resolve;
@@ -810,11 +850,17 @@ it('FC1 and FC2: edits a checkout Work opened from its exact manifest and retain
   expect(form.querySelector('[role="alert"]')).not.toBeNull();
   expect(await readFile(manifestPath)).toEqual(manifestBytes);
   folder.value = 'icons';
+  readPaths.length = 0;
   await act(async () => {
     button(form, 'Import').click();
     await Promise.resolve();
     await expect(pending).resolves.toMatchObject({ assetIds: [expect.any(String)] });
   });
+  const frameOperand = REPO.path.slice(0, REPO.path.lastIndexOf('/') + 1) + manifest.frames[FRAME]!.file;
+  expect.soft({
+    manifest: readPaths.filter(path => path === REPO.path).length,
+    frame: readPaths.filter(path => path === frameOperand).length,
+  }, 'FOLDER_IMPORT_REUSES_ITS_ADMITTED_MANIFEST').toEqual({ manifest: 1, frame: 1 });
   const imported = decodeDesignRepoManifest(await readFile(manifestPath)).value;
   const [asset] = Object.values(imported.assets);
   expect(asset?.mime).toBe('image/png');
@@ -824,6 +870,148 @@ it('FC1 and FC2: edits a checkout Work opened from its exact manifest and retain
   await setRepoHeadline(studio.root, 'Edit after import');
   await act(async () => { await expect(pending).resolves.toMatchObject({ frameRevision: expect.any(Number) }); });
   expect(await readFile(framePath, 'utf8')).toContain('Edit after import');
+
+  const externalManifest = Buffer.from(JSON.stringify({ ...imported, title: 'Edited outside Studio' }) + '\n');
+  beforeManifestReplace = () => writeFile(manifestPath, externalManifest);
+  const reopenedUploads = await openInsertPanel(studio.root, 'uploads');
+  await act(async () => insertChoice(reopenedUploads, 'Import assets…').click());
+  const nextForm = studio.root.querySelector<HTMLFormElement>('form[aria-label="Import assets"]')!;
+  nextForm.querySelector<HTMLInputElement>('input')!.value = 'icons';
+  await act(async () => {
+    button(nextForm, 'Import').click();
+    await Promise.resolve();
+    await expect(pending).rejects.toMatchObject({ code: 'version_mismatch' });
+  });
+  expect(await readFile(manifestPath)).toEqual(externalManifest);
+  expect.soft(presentations.filter(cause => !cause.ok && cause.errorCode === 'version_mismatch'),
+    'CHECKOUT_SECOND_REFUSAL_REACHES_HOST_BEFORE_REFRESH').toHaveLength(2);
+  const externalRefresh = Promise.withResolvers<{ result: Promise<JsonValue | null> }>();
+  observeRead = externalRefresh.resolve;
+  await act(async () => {
+    button(studio.root, 'Refresh').click();
+    await expect((await externalRefresh.promise).result).resolves.toMatchObject({ title: 'Edited outside Studio' });
+  });
+  await act(async () => lateNotice.resolve({ ...presentation, reason: 'Stale presentation from the previous checkout basis' }));
+  expect(studio.root.querySelector('.dce-repo-notice')).toBeNull();
+});
+
+it.each(['full', 'scalar'] as const)('uses the checkout revision of a same-mode sibling after a %s layer receipt', async receipt => {
+  const directory = await mkdtemp(join(tmpdir(), 'happier-design-studio-token-'));
+  onTestFinished(() => rm(directory, { recursive: true, force: true }));
+  const disk = await openLocalWorktreeCheckout({ rootPath: directory, accessPolicy: OS_USER_FILESYSTEM_ACCESS_POLICY });
+  if (!disk) throw new Error('Temporary checkout could not be opened.');
+  const checkout = { ...disk, async readFiles(paths: readonly string[]) {
+    return (await disk.readFiles(paths)).map(bytes => bytes && Uint8Array.from(bytes));
+  } };
+  const sibling = 'checkout';
+  const work = repoWork('Source frame', 58);
+  const mode = work.themeModes[0]!;
+  const modeId = mode.id;
+  const tokenName = 'queued-accent';
+  const tokenKey = `--sc-${tokenName}`;
+  expect(mode.tokens).not.toHaveProperty(tokenKey);
+  work.frames[FRAME]!.modeId = modeId;
+  const repo = { issue: () => {}, frameStyles: () => {} };
+  work.frames[FRAME]!.layerTree = importDesignHtml('<div data-node-id="headline" style="color:#ff5500">Pricing heading</div>', { repo });
+  work.frames[sibling]!.modeId = modeId;
+  work.frames[sibling]!.layerTree = importDesignHtml('<div data-node-id="sibling">Sibling frame</div>', { repo });
+  await copyDesignWorkToRepo(checkout, { ref: REPO, title: 'Checkout tokens', work });
+
+  const accountScope = { serverId: 'home', accountId: 'designer' };
+  const daemon = await createPluginTestkit({ manifest: design.manifest, module: design, services: {
+    worktreeEnvironment: { readDotenv: async () => undefined, listDotenv: async () => undefined,
+      admitCheckout: async ({ machineId, workspaceId }) =>
+        machineId === REPO.machineId && workspaceId === REPO.workspaceId ? checkout : undefined },
+  } });
+  const actions = { async execute(id: string | { localId: string }, value: JsonValue, options?: ActionExecutionOptions) {
+    if (typeof id === 'string') throw new Error(`Unexpected Home Action ${id}`);
+    expect(options?.machineId).toBe(REPO.machineId);
+    return daemon.invokeAction(id.localId, value, { surface: 'plugin', requesterAccount: { accountId: accountScope.accountId } });
+  } } as ActionsService;
+  const storage = { account: { kv: { async get() { return null; } } } } as StorageService;
+  const account = await createPluginTestkit({ manifest: design.manifest, module: design, services: { actions, storage } });
+  onTestFinished(async () => { await account.dispose(); await daemon.dispose(); });
+  const invoke = (id: string, value: unknown) => account.invokeAction(id, value as JsonValue, { surface: 'ui', accountScope });
+  const wroteToken = Promise.withResolvers<JsonValue | null>();
+  const releaseToken = Promise.withResolvers<void>();
+  let siblingEdit: { request: unknown; result: Promise<JsonValue | null> } | undefined;
+  const sceneReads = vi.fn();
+  onTestFinished(() => releaseToken.resolve());
+  const studio = await mountStudio({ subPath: REPO_PATH, workAction: async (id, value) => {
+    const result = invoke(id, value);
+    if (id !== DESIGN_ACTION_IDS.edit) {
+      if (id === DESIGN_ACTION_IDS.read) sceneReads();
+      return result;
+    }
+    if ((value as { frameId?: string }).frameId === FRAME) {
+      void result.then(wroteToken.resolve, wroteToken.reject);
+      await releaseToken.promise;
+      const saved = await result;
+      if (receipt === 'scalar' && saved && typeof saved === 'object' && !Array.isArray(saved)) {
+        const { frameRevisions: _frameRevisions, ...scalar } = saved;
+        return scalar;
+      }
+    } else siblingEdit = { request: value, result };
+    return result;
+  } });
+
+  const read = () => invoke(DESIGN_ACTION_IDS.read, { ref: REPO, includeAssets: 'scene' });
+  const initialWork = DesignRepoWorkReadResultSchema.parse(await read()).work;
+  const initialSource = initialWork.frames[FRAME]!;
+  const initialSibling = initialWork.frames[sibling]!;
+  expect(initialSource.modeId).toBe(modeId);
+  expect(initialSibling.modeId).toBe(modeId);
+  // The optimistic token fold would advance this sibling. The saved frame bytes do not change.
+  expect(initialSource.frameRevision + 1).toBeGreaterThan(initialSibling.frameRevision);
+  const layer = repoHeadline(studio.root);
+  await act(async () => {
+    for (const type of ['pointerdown', 'pointerup']) {
+      layer.dispatchEvent(new MouseEvent(type, { bubbles: true, composed: true, button: 0,
+        buttons: type === 'pointerdown' ? 1 : 0, clientX: 20, clientY: 20, altKey: true }));
+    }
+  });
+  await act(async () => button(studio.root, 'Make token').click());
+  const token = studio.root.querySelector<HTMLInputElement>('input[placeholder="token-name"]')!;
+  expect(token).not.toBeNull();
+  await typeInto(token, tokenName);
+  await act(async () => token.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+  expect(studio.executeAction, 'Make token reaches the checkout Action').toHaveBeenCalledWith(
+    DESIGN_ACTION_IDS.edit, expect.objectContaining({ frameId: FRAME, operations: [
+      expect.objectContaining({ op: 'make_token', token: tokenKey }),
+    ] }), expect.anything(),
+  );
+  await expect(wroteToken.promise).resolves.toMatchObject({ repoSaveBasis: expect.anything() });
+  const writtenWork = DesignRepoWorkReadResultSchema.parse(await read()).work;
+  const observedSibling = writtenWork.frames[sibling]!.frameRevision;
+  expect(observedSibling).toBe(initialSibling.frameRevision);
+  expect(writtenWork.themeModes.find(mode => mode.id === modeId)?.tokens).toHaveProperty(tokenKey);
+  sceneReads.mockClear();
+
+  const siblingLayer = (root: HTMLElement) => root.querySelector(`[data-dce-placement^="${sibling}:"]`)
+    ?.shadowRoot?.querySelector<HTMLElement>('[data-sc-layer="sibling"]');
+  const node = siblingLayer(studio.root)!;
+  await act(async () => {
+    node.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+    expect(node.getAttribute('contenteditable')).toBe('plaintext-only');
+    node.textContent = 'Sibling after token';
+    node.dispatchEvent(new FocusEvent('blur'));
+  });
+  await act(async () => releaseToken.resolve());
+  const second = await vi.waitFor(() => {
+    expect(siblingEdit, 'The queued sibling edit reaches the checkout Action').toBeDefined();
+    return siblingEdit!;
+  });
+  expect(second.request).toMatchObject({ frameId: sibling });
+  expect.soft(second.request, 'SAME_MODE_SIBLING_EDIT_USES_ACKNOWLEDGED_REVISION')
+    .toMatchObject({ expectedFrameRevision: observedSibling });
+  await act(async () => {
+    const saved = await second.result.catch((cause: unknown) => ({ cause: cause instanceof PluginError ? cause.code : cause }));
+    expect(saved).toMatchObject({ frameRevision: expect.any(Number) });
+  });
+  expect(sceneReads).toHaveBeenCalledTimes(receipt === 'scalar' ? 1 : 0);
+  await studio.unmount();
+  const reopened = await mountStudio({ subPath: REPO_PATH, workAction: invoke });
+  expect(siblingLayer(reopened.root)?.textContent).toBe('Sibling after token');
 });
 
 it('inserts a local image whose base64 would overflow the Action envelope into the selected checkout', async () => {

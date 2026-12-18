@@ -125,8 +125,9 @@ export const designPreviewActions = {
             if (!sourceRef) unavailableSource();
             const preferences = readDesignSettings(context);
             void preferences.catch(() => undefined);
-            const basis = 'ref' in input ? await readMutation(context, input, { verifyAllObserved: true, includeAssets: true })
-                : await openWork(context, sourceRef);
+            const readOptions = { verifyAllObserved: true, includeAssets: true, repoAssetDemand: 'scene' } as const;
+            const basis = 'ref' in input ? await readMutation(context, input, readOptions)
+                : await openWork(context, sourceRef, readOptions);
             const { work } = basis;
             // Anonymous Artifact publishing belongs to the source owner. Copying a Team grant must not confer it.
             if ('artifact' in basis && basis.artifact.access !== 'owner') throw new PluginError({ code: 'forbidden', message: 'Only the Design Work owner can publish a frozen public preview.' });

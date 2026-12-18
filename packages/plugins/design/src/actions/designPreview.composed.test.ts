@@ -1,6 +1,6 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { expect, it } from 'vitest';
 import { definePlugin, type JsonValue } from '@happier-dev/plugin-sdk';
 import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
@@ -13,6 +13,7 @@ import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@
 import { OS_USER_FILESYSTEM_ACCESS_POLICY } from '../../../../../apps/cli/src/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
 import { openLocalWorktreeCheckout } from '../../../../../apps/cli/src/rpc/handlers/fileSystem/worktreeCheckout';
 import { createDesignPackageAssetV1, decodeDesignPackageV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
+import { decodeDesignRepoManifest } from '../artifacts/designRepoFormat.js';
 import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
 import * as design from '../manifest.js';
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from './designActionIds.js';
@@ -389,8 +390,13 @@ it('materializes linked repoTokenModes into frozen previews, Home copies, and of
 it('round-trips an independent Account Work with its media and saves an agent edit from its own checkout read', async () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-design-copy-'));
     try {
-        const checkout = await openLocalWorktreeCheckout({ rootPath: root, accessPolicy: OS_USER_FILESYSTEM_ACCESS_POLICY });
-        if (!checkout) throw new Error('Temporary checkout unavailable');
+        const disk = await openLocalWorktreeCheckout({ rootPath: root, accessPolicy: OS_USER_FILESYSTEM_ACCESS_POLICY });
+        if (!disk) throw new Error('Temporary checkout unavailable');
+        const readPaths: string[] = [];
+        const checkout = { ...disk, readFiles(paths: readonly string[]) {
+            readPaths.push(...paths);
+            return disk.readFiles(paths);
+        } };
         let daemon: Awaited<ReturnType<typeof createPluginTestkit>> | undefined;
         const { kit, actions, created, snapshot } = await setup({ packaged: true, repo: true,
             repoTransport: (id, value) => daemon!.invokeAction(id, value, { surface: 'plugin', requesterAccount: { accountId: accountScope.accountId } }),
@@ -438,6 +444,43 @@ it('round-trips an independent Account Work with its media and saves an agent ed
             expect(saved).toMatchObject({ repoSaveBasis: reopened.repoSaveBasis, frameRevision: reopened.work.frames.frame!.frameRevision });
             expect(reopened.repoSaveBasis.manifestHash).toBe(opened.repoSaveBasis.manifestHash);
             expect(reopened.work.frames.frame!.styles.width).toBe(width);
+
+            const workPath = join(root, repoRef.path);
+            const { value: repoManifest } = decodeDesignRepoManifest(await readFile(workPath));
+            const mediaPath = (assetId: string) => join(dirname(workPath), repoManifest.assets[assetId]!.file);
+            const repoFolder = repoRef.path.slice(0, repoRef.path.lastIndexOf('/') + 1);
+            const visibleMedia = repoFolder + repoManifest.assets[image.assetId]!.file;
+            const unusedMedia = repoFolder + repoManifest.assets[unusedImage.assetId]!.file;
+            const scene = DesignRepoWorkReadResultSchema.parse(await kit.invokeAction(
+                DESIGN_ACTION_IDS.read, { ref: repoRef, includeAssets: 'scene' }, context));
+            const beforePublish = created.size;
+            const publishBasis = { ref: repoRef, repoSaveBasis: scene.repoSaveBasis };
+            // The default public read deliberately returns a basis without media bytes.
+            expect(reopened.repoSaveBasis.files).not.toHaveProperty(repoManifest.assets[image.assetId]!.file);
+            readPaths.length = 0;
+            const published = await kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, {
+                ref: repoRef, repoSaveBasis: reopened.repoSaveBasis,
+            }, context);
+            expect({
+                bound: readPaths.filter(path => path === visibleMedia).length,
+                unbound: readPaths.filter(path => path === unusedMedia).length,
+            }, 'PUBLISH_VISIBLE_REPO_SCENE').toEqual({ bound: 1, unbound: 0 });
+            const { ref: existingPreviewRef } = published as { ref: { serverId: string; artifactId: string } };
+            expect(created.size).toBe(beforePublish + 1);
+            const frozen = decodeDesignPackageV1(created.get(existingPreviewRef.artifactId)!.body as Uint8Array);
+            expect([...frozen.assets.keys()]).toEqual([image.assetId, font.assetId]);
+
+            await rm(mediaPath(unusedImage.assetId));
+            readPaths.length = 0;
+            await kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, { existingPreviewRef, unsplashPhotoDelivery: 'linked_unsplash' }, context);
+            expect(readPaths.filter(path => path === unusedMedia)).toEqual([]);
+            const beforeRefusal = created.get(existingPreviewRef.artifactId);
+            expect(beforeRefusal?.header).toHaveProperty('unsplashPhotoDelivery', 'linked_unsplash');
+            await writeFile(mediaPath(image.assetId), Uint8Array.of(137, 80, 78, 73));
+            await expect(kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, { ...publishBasis, existingPreviewRef }, context))
+                .rejects.toMatchObject({ code: 'version_mismatch', details: { file: repoManifest.assets[image.assetId]!.file } });
+            expect(created.get(existingPreviewRef.artifactId)).toBe(beforeRefusal);
+            expect(created.size).toBe(beforePublish + 1);
         } finally {
             try { await daemon?.dispose(); } finally { await kit.dispose(); }
         }

@@ -19,7 +19,7 @@ import {
     openWork, readMutation, save, saveDesignPackageContent,
 } from './designActions.js';
 import { DesignRepoCheckoutAddressSchema, DesignRepoRefSchema, DesignRepoSaveBasisSchema, type DesignRepoRef } from './designRepoContracts.js';
-import { admitDesignRepoCheckout, openDesignRepoWork, saveDesignRepoWork, type DesignRepoCheckout } from './designRepoWork.js';
+import { addDesignRepoMedia, admitDesignRepoCheckout, type DesignRepoCheckout } from './designRepoWork.js';
 import { designCheckoutAccess } from './designSourceActions.js';
 
 type AcquiredMedia = Readonly<{
@@ -89,19 +89,10 @@ async function addDaemonMedia(context: PluginInvocationContext, input: MediaDest
     }
     const { ref, repoSaveBasis } = input;
     const checkout = await admitDesignRepoCheckout(context, ref, 'write');
-    const { work: before } = await openDesignRepoWork(checkout, ref, {
-        includeAssets: false,
-        repoSaveBasis: {
-            manifestHash: repoSaveBasis.manifestHash,
-            files: {},
-            ...(repoSaveBasis.systemFiles ? { systemFiles: repoSaveBasis.systemFiles } : {}),
-        },
+    return addDesignRepoMedia(checkout, ref, repoSaveBasis, async () => {
+        const { assets, faces } = await acquire({ ref, checkout });
+        return { assets, fontFaces: faces };
     });
-    const { assets, faces } = await acquire({ ref, checkout });
-    const assetIds = [...new Set(assets.map(asset => asset.assetId))];
-    const saved = await saveDesignRepoWork(checkout, { ref, repoSaveBasis, before, work: includeDesignWorkAssetIds(before, assetIds),
-        media: { assets, fontFaces: faces } });
-    return { ...saved, assetIds };
 }
 
 const mutation = {

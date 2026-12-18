@@ -126,7 +126,7 @@ async function openRepoWork(context: PluginAccountActionContext, target: DesignR
 export async function openRepoWorkOnDaemon(context: PluginInvocationContext, target: DesignRepoRef, repoSaveBasis: DesignRepoSaveBasis) {
     const { admitDesignRepoCheckout, openDesignRepoWork } = await import('./designRepoWork.js');
     const checkout = await admitDesignRepoCheckout(context, target, 'read');
-    const repo = await openDesignRepoWork(checkout, target, { includeAssets: 'scene', repoSaveBasis });
+    const repo = await openDesignRepoWork(checkout, target, { includeAssets: 'scene', repoSaveBasis, requireSceneBasis: true });
     return { ...repo, header: { kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: repo.title } };
 }
 
@@ -365,7 +365,7 @@ async function mutateFrame(context: PluginAccountActionContext, input: z.infer<z
         const saved = await saveRepo(context, basis, next.work, undefined, addedMedia, upload);
         const designCheck = checkAfterEdit({ ref: target, repoSaveBasis: saved.repoSaveBasis }, saved.work, input.frameId, basis.repoTokenModes);
         return { repoSaveBasis: saved.repoSaveBasis, frameRevision: saved.work.frames[input.frameId]!.frameRevision,
-            result: { inverse: next.inverse }, rebased: false, ...(designCheck ? { designCheck } : {}) };
+            frameRevisions: saved.frameRevisions, result: { inverse: next.inverse }, rebased: false, ...(designCheck ? { designCheck } : {}) };
     }
     if (!expected || input.repoSaveBasis || input.confirmUnsupportedMarkup) {
         fail('design_invalid_edit', 'Read the Artifact Work to get its revision.');

@@ -4,7 +4,7 @@ import { encodeBase64, pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/pro
 import { createPortablePathCollisionRegistry, isPortableRelativePath } from '@happier-dev/plugin-sdk/protocol';
 
 import {
-    createDesignPackageAssetV1, type DesignPackageAssetV1, type DesignPackageFontFaceV1,
+    createDesignPackageAssetV1, includeDesignWorkAssetIds, type DesignPackageAssetV1, type DesignPackageFontFaceV1,
 } from '../artifacts/designPackageV1.js';
 import {
     collectDesignFrameAssetIds, computeRepoFrameRevision, createDesignRepoFrameEntries, decodeDesignRepoFrame, decodeDesignRepoManifest, decodeDesignRepoWork,
@@ -89,13 +89,20 @@ function collectManifestSceneAssetIds(manifest: DesignRepoManifest): ReadonlySet
     return assets;
 }
 
-export async function openDesignRepoWork(checkout: DesignRepoCheckout, ref: DesignRepoRef,
-    options: Readonly<{
-        includeAssets?: DesignRepoAssetDemand; includeAssetMimes?: boolean; repoSaveBasis?: DesignRepoSaveBasis; verifyAllObserved?: boolean;
-    }> = {}) {
-    const { includeAssets = true, includeAssetMimes, repoSaveBasis: expected, verifyAllObserved = true } = options;
-    const exactScene = includeAssets === 'scene' && expected && verifyAllObserved;
-    const { value: manifest, manifestHash } = await readManifest(checkout, ref, expected?.manifestHash);
+type RepoReadOptions = Readonly<{
+    includeAssets?: DesignRepoAssetDemand; includeAssetMimes?: boolean; repoSaveBasis?: DesignRepoSaveBasis; verifyAllObserved?: boolean;
+    requireSceneBasis?: boolean;
+}>;
+type ObservedManifest = Awaited<ReturnType<typeof readManifest>>;
+
+export async function openDesignRepoWork(checkout: DesignRepoCheckout, ref: DesignRepoRef, options: RepoReadOptions = {}) {
+    return openDesignRepoManifest(checkout, ref, await readManifest(checkout, ref, options.repoSaveBasis?.manifestHash), options);
+}
+
+async function openDesignRepoManifest(checkout: DesignRepoCheckout, ref: DesignRepoRef,
+    { value: manifest, manifestHash }: ObservedManifest, options: RepoReadOptions) {
+    const { includeAssets = true, includeAssetMimes, repoSaveBasis: expected, verifyAllObserved = true, requireSceneBasis = false } = options;
+    const verifyScene = includeAssets === 'scene' && expected && verifyAllObserved;
     const assets = Object.entries(manifest.assets);
     const observed = expected?.files ?? {};
     const manifestSceneAssets = includeAssets === 'scene' ? collectManifestSceneAssetIds(manifest) : undefined;
@@ -114,12 +121,13 @@ export async function openDesignRepoWork(checkout: DesignRepoCheckout, ref: Desi
     const files = new Map<string, Uint8Array>();
     const hashes = new Map<string, string>();
     const addOperand = (file: string, value: Uint8Array | undefined) => {
+        const observedHash = observed[file];
         if (value === undefined) {
-            if (exactScene || Object.hasOwn(observed, file)) conflict(file);
+            if ((verifyScene && requireSceneBasis) || observedHash !== undefined) conflict(file);
             return missing(file);
         }
         const hash = computeSha256HexDigest(value);
-        if (exactScene && observed[file] !== hash) conflict(file);
+        if (verifyScene && (requireSceneBasis || observedHash !== undefined) && observedHash !== hash) conflict(file);
         files.set(file, value);
         hashes.set(file, hash);
     };
@@ -408,11 +416,33 @@ function changedManifestAssetBindings(previous: DesignRepoManifest, work: Design
     return changed;
 }
 
-export async function saveDesignRepoWork(checkout: DesignRepoCheckout, input: SaveInput): Promise<DesignRepoSaveResult> {
+export async function addDesignRepoMedia(checkout: DesignRepoCheckout, ref: DesignRepoRef, repoSaveBasis: DesignRepoSaveBasis,
+    acquire: () => Promise<RepoMedia>) {
+    const observed = await readManifest(checkout, ref, repoSaveBasis.manifestHash);
+    const { work: before } = await openDesignRepoManifest(checkout, ref, observed, {
+        includeAssets: false,
+        repoSaveBasis: { ...repoSaveBasis, files: {} },
+    });
+    const media = await acquire();
+    const assetIds = [...new Set(media.assets.map(asset => asset.assetId))];
+    const saved = await writeDesignRepoWork(checkout, {
+        ref, repoSaveBasis, before, work: includeDesignWorkAssetIds(before, assetIds), media,
+    }, observed);
+    // Duplicate intake may have no guarded write. Check the original basis before acknowledging its result.
+    if (!saved.workspaceFileWrite) await readManifest(checkout, ref, repoSaveBasis.manifestHash);
+    return { ...saved, assetIds };
+}
+
+export function saveDesignRepoWork(checkout: DesignRepoCheckout, input: SaveInput): Promise<DesignRepoSaveResult> {
+    return writeDesignRepoWork(checkout, input);
+}
+
+async function writeDesignRepoWork(checkout: DesignRepoCheckout, input: SaveInput,
+    observed?: ObservedManifest): Promise<DesignRepoSaveResult> {
     const { ref, repoSaveBasis, before, work, media } = input;
     const write = writer(checkout);
     const folder = folderPath(ref);
-    const { value: previous, eol, manifestHash } = await readManifest(checkout, ref, repoSaveBasis.manifestHash);
+    const { value: previous, eol, manifestHash } = observed ?? await readManifest(checkout, ref, repoSaveBasis.manifestHash);
     const { assets, fontFaces, pending: addedAssets } = planAssets(work, media, previous);
     const files = { ...repoSaveBasis.files };
     const pathsToGuard: Record<string, string> = {};
