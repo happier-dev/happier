@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { useTheme } from '../../islands/themeStore';
+import { onTheme, theme } from '../engines/runtime';
 import { armCopy } from '../engines/lab-shim.js';
 
 /**
@@ -8,8 +8,6 @@ import { armCopy } from '../engines/lab-shim.js';
  * copyable CLI buttons, and the /agents directory filter pills.
  */
 export function R11AgentsIsland() {
-    const { theme } = useTheme();
-
     useEffect(() => {
         const root = document.querySelector<HTMLElement>('[data-r11-agents]');
         if (!root) return;
@@ -58,47 +56,41 @@ export function R11AgentsIsland() {
             });
         }
 
-        // Paint marks, dot icons, plates, and arm icon morphs
+        // Icons can paint while the plate renderer loads its palettes.
+        let disposed = false;
         void Promise.all([
             import('../engines/doticon.js'),
             import('../engines/marks-r11.js'),
             import('../engines/plate-art.js'),
             import('../engines/icon-morph.js'),
         ]).then(async ([dotMod, marksMod, plateMod, morphMod]) => {
-            const t = document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
-            root.querySelectorAll<HTMLCanvasElement>('canvas[data-dot-icon]').forEach((cv) => {
-                const key = cv.dataset.dotIcon;
-                if (!key || !dotMod.DOT_ICONS[key]) return;
-                dotMod.paintDotIcon(cv, dotMod.DOT_ICONS[key], { size: Number(cv.dataset.size || 24), theme: t });
-            });
-            marksMod.paintMarks(root, t);
+            if (disposed) return;
+            let paintPlates: (() => void) | undefined;
+            const paint = (currentTheme: ReturnType<typeof theme>) => {
+                root.querySelectorAll<HTMLCanvasElement>('canvas[data-dot-icon]').forEach((cv) => {
+                    const key = cv.dataset.dotIcon;
+                    if (!key || !dotMod.DOT_ICONS[key]) return;
+                    dotMod.paintDotIcon(cv, dotMod.DOT_ICONS[key], { size: Number(cv.dataset.size || 24), theme: currentTheme });
+                });
+                marksMod.paintMarks(root, currentTheme);
+                paintPlates?.();
+            };
+            paint(theme());
+            cleanups.push(onTheme(paint));
             await plateMod.castReady;
-            root.querySelectorAll<HTMLElement>('.ed-plate[data-palette]').forEach((h) => plateMod.paintPlate(h));
+            if (disposed) return;
+            paintPlates = () => {
+                root.querySelectorAll<HTMLElement>('.ed-plate[data-palette]').forEach((host) => plateMod.paintPlate(host));
+            };
+            paintPlates();
             morphMod.armR11IconMorphs(root);
         });
 
         return () => {
+            disposed = true;
             cleanups.forEach((fn) => fn());
         };
     }, []);
-
-    useEffect(() => {
-        const root = document.querySelector<HTMLElement>('[data-r11-agents]');
-        if (!root) return;
-        void Promise.all([
-            import('../engines/doticon.js'),
-            import('../engines/marks-r11.js'),
-            import('../engines/plate-art.js'),
-        ]).then(([dotMod, marksMod, plateMod]) => {
-            root.querySelectorAll<HTMLCanvasElement>('canvas[data-dot-icon]').forEach((cv) => {
-                const key = cv.dataset.dotIcon;
-                if (!key || !dotMod.DOT_ICONS[key]) return;
-                dotMod.paintDotIcon(cv, dotMod.DOT_ICONS[key], { size: Number(cv.dataset.size || 24), theme });
-            });
-            marksMod.paintMarks(root, theme);
-            root.querySelectorAll<HTMLElement>('.ed-plate[data-palette]').forEach((h) => plateMod.paintPlate(h));
-        });
-    }, [theme]);
 
     return null;
 }
