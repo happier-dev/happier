@@ -10201,23 +10201,40 @@ describe("external Action execution authorization", () => {
         } finally { await app.close(); }
     });
 
-    it('lets a contributed root on another person\'s Machine read only the requester Session that runs there', async () => {
+    it('lets a contributed root on another person\'s Machine read its hosted Session and refuses Session input', async () => {
         const fixture = await createFixture({ qualifiedPat: false });
         const custodian = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
-        await db.machine.update({ where: { id: fixture.machine.id }, data: { accountId: custodian.id, active: true, lastActiveAt: new Date() } });
+        await db.machine.update({ where: { id: fixture.machine.id }, data: { accountId: custodian.id, active: true, lastActiveAt: new Date(),
+            operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] } },
+            operationProtocolCapabilitiesRevision: 1 } });
         expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId: fixture.machine.id,
             principal: { kind: 'account', accountId: fixture.account.id }, level: 'admin' }))).toMatchObject({ kind: 'saved' });
         const elsewhere = await db.session.create({ data: { accountId: fixture.account.id, tag: crypto.randomUUID(),
             encryptionMode: 'plain', metadata: '{}' } });
+        const homeId = await getOrCreateServerIdentityId();
+        const terminal = await auth.createToken(fixture.account.id, undefined,
+            { signIn: { none: 'readiness' }, kind: 'terminal', authority: 'account_automation' });
+        const credentials = { token: terminal, encryption: null } as const;
+        const fields = buildSessionMetadataEnvelopeCreateFields({
+            writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
+            credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
+            metadata: createTestMetadata({ machineId: fixture.machine.id }), agentState: null,
+        });
         const hosted = await db.session.create({ data: { accountId: fixture.account.id, tag: crypto.randomUUID(),
-            encryptionMode: 'plain', metadata: '{}' } });
+            active: true, encryptionMode: 'plain', metadataLayoutVersion: fields.metadataLayoutVersion,
+            metadata: fields.sharedMetadata.ciphertext, ownerMetadata: JSON.stringify(fields.ownerMetadata), agentState: fields.agentState } });
         await db.accessKey.create({ data: { accountId: fixture.account.id, machineId: fixture.machine.id,
             sessionId: hosted.id, data: 'opaque-requester-key' } });
         // Session presence is the socket boundary: only `hosted` runs on the custodian's Machine.
-        const { app } = await createApp(fixture.team.id, false, async ({ accountId, sessionId }) =>
-            accountId === fixture.account.id && sessionId === hosted.id ? fixture.machine.id : null);
+        const { SessionInputEnqueueResultV1Schema } = await import('@happier-dev/protocol/sessions/messages/sessionInputAdmission');
+        const { sessionPendingRoutes } = await import('@/app/api/routes/session/pendingRoutes');
+        const resolveCurrentSessionMachine = async ({ accountId, sessionId }: { accountId: string; sessionId: string }) =>
+            accountId === fixture.account.id && sessionId === hosted.id ? fixture.machine.id : null;
+        const { app } = await createApp(fixture.team.id, false, resolveCurrentSessionMachine, undefined, false, routes => {
+            registerAutomationActionIndexRoutes(routes);
+            sessionPendingRoutes(routes);
+        });
         try {
-            const terminal = await auth.createToken(fixture.account.id, undefined, { signIn: { none: 'readiness' }, kind: 'terminal', authority: 'account_automation' });
             const actionId = 'action.invoke';
             const requestId = fixture.envelope.requestId;
             const source = { machineId: fixture.machine.id, installationId: fixture.machine.installationId! };
@@ -10228,7 +10245,7 @@ describe("external Action execution authorization", () => {
                     input: { kind: 'list', sessionId: hosted.id } } });
             const installationProof = signMachineInstallationProof({ privateKey: fixture.keyPair.secretKey,
                 payload: { version: 1, accountId: fixture.account.id, ...source,
-                    externalActionOrigin: { homeId: await getOrCreateServerIdentityId(), actionId, requestId,
+                    externalActionOrigin: { homeId, actionId, requestId,
                         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), origin } } });
             const minted = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
                 headers: { authorization: `Bearer ${terminal}` }, payload: { v: 1, machineId: fixture.machine.id, envelope,
@@ -10247,6 +10264,59 @@ describe("external Action execution authorization", () => {
             expect(own.statusCode, own.body).toBe(200);
             const foreign = await read(elsewhere.id);
             expect(foreign.statusCode, foreign.body).toBe(401);
+
+            const serverHttpBaseUrl = await app.listen({ port: 0, host: '127.0.0.1' });
+            const http = await projectExternalActionRequesterHttpAuthorization({ authorization: root, serverId: homeId,
+                serverIdentityId: homeId, serverHttpBaseUrl, target: root.binding.target,
+                installationId: source.installationId, privateKey: fixture.keyPair.secretKey });
+            if (!http) throw new Error('Missing signed requester HTTP');
+            const projected = await projectRequesterAccountActionAuthorization({ authorization: http, serverIdentityId: homeId,
+                bootstrap: { credentials, serverHttpBaseUrl, isCurrent: async () => true, getBoundSessionId: () => hosted.id,
+                    attribution: { serverId: homeId, accountId: fixture.account.id, ...source } } });
+            if (!projected) throw new Error('Missing requester Account custody');
+            const socket = createAuthenticatedFakeSocket({ nsp: { server: createSocketRoomDiscoveryHarness(async () => []) },
+                data: { clientType: 'machine-scoped', machineId: source.machineId, verifiedMachineInstallationId: source.installationId } });
+            machineUpdateHandler(custodian.id, socket as unknown as Socket, {
+                resolveCurrentSessionMachine,
+                operationSocketBatchLimits: { ok: true, limits: { maxItems: 200, maxSerializedBytes: 524_288 } },
+            });
+            const invoke = getSocketHandler(socket, SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1);
+            const executor = createActionExecutor(createCliActionDeps({ credentials, token: credentials.token,
+                sessionId: hosted.id, serverId: homeId, serverIdentityId: homeId, serverHttpBaseUrl, mode: 'plain', ctx: null,
+                externalActionMachineRequestPrivateKey: fixture.keyPair.secretKey,
+                externalActionMachineInstallationId: source.installationId,
+                machineActionDirectTargetTransport: { machineId: source.machineId,
+                    invoke: async () => { throw new Error('Session input does not invoke a Machine Action RPC'); } },
+                // Only Socket.IO transport is substituted. Home refuses this effect before verifying the Machine signature.
+                machineAdmissionTransport: async (request, options) => {
+                    let response: unknown;
+                    const caller = options?.callerInputAuthorization;
+                    if (caller) {
+                        expect(caller.binding).toEqual(root.binding);
+                        const target = { kind: 'session' as const, sessionId: hosted.id };
+                        const machineSignature = signExternalActionMachineRpcRequestV1({
+                            authorizationToken: caller.token, target, effectActionId: 'session.message.send',
+                            installationId: source.installationId, requestId, event: SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1,
+                            method: SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1, params: request, privateKey: fixture.keyPair.secretKey });
+                        await invoke({ ...request, externalAction: { v: 1, authorization: caller, target,
+                            effectActionId: 'session.message.send', installationId: source.installationId, machineSignature } },
+                        (value: unknown) => { response = value; });
+                    } else {
+                        await invoke(request, (value: unknown) => { response = value; });
+                    }
+                    return SessionInputEnqueueResultV1Schema.parse((response as { result: unknown }).result);
+                },
+            }));
+            const input = { sessionId: hosted.id, message: 'Session input from a contributed Action.', idempotencyKey: crypto.randomUUID() };
+            const result = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => executor.execute('session.message.send', input, {
+                surface: 'plugin', authority: 'account_automation', serverId: homeId, runtimeAccountId: fixture.account.id,
+                externalActionExecutionAuthorization: projected, externalActionTarget: root.binding.target,
+                actionRequestId: requestId, originalActionEnvelope: envelope,
+                actionCaller: { kind: 'plugin', pluginId: 'happier.channels', contributionLocalId: 'session-pull-request-binding-v1' },
+            }));
+            expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'rejected',
+                code: 'session_input_unauthorized', failureCause: { phase: 'home.authorization.effect_family', errorCode: 'action_forbidden' } } });
+            expect(await db.sessionPendingMessage.count({ where: { sessionId: hosted.id } })).toBe(0);
         } finally { await app.close(); }
     });
 
