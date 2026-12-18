@@ -575,6 +575,19 @@ async function recordStackRuntimeStartUnlocked(
   return await recordStackRuntimeStartAfterDependencyReadiness(statePath, input, options);
 }
 
+// A new incarnation keeps a prior target's custody (services, ports, status) for retirement, but
+// that lifecycle's terminal refusal is not this one's readiness publication: the supervisor
+// republishes the target's outcome once this lifecycle starts it.
+function retirePriorRemoteTargetOutcomes(existing) {
+  if (!isPlainObject(existing.remoteTargets)) return existing;
+  const remoteTargets = Object.fromEntries(Object.entries(existing.remoteTargets).map(([name, state]) => {
+    if (!isPlainObject(state) || !['failed', 'degraded'].includes(state.status)) return [name, state];
+    const { error: _error, reason: _reason, failure: _failure, ...custody } = state;
+    return [name, custody];
+  }));
+  return { ...existing, remoteTargets };
+}
+
 async function recordStackRuntimeStartAfterDependencyReadiness(
   statePath,
   { stackName, script, ephemeral, ownerPid, ports, adoptedSourceRoles = [], ...rest } = {},
@@ -615,7 +628,7 @@ async function recordStackRuntimeStartAfterDependencyReadiness(
   const startedAt = continuingOwner
     ? existingStartedAt
     : Number.isFinite(nextStartedAt.getTime()) ? nextStartedAt.toISOString() : now;
-  const next = deepMerge(existing, {
+  const next = deepMerge(continuingOwner ? existing : retirePriorRemoteTargetOutcomes(existing), {
     version: 1,
     stackName,
     script,

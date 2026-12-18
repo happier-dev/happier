@@ -74,6 +74,7 @@ import {
   withStackRuntimeStartClaim,
   withStackRuntimeStopTransaction,
 } from './runtime_state.mjs';
+import { readBackgroundServicePublication } from '../../stack/background_server_publication.mjs';
 
 test('active runtime reads retain only a matching stack with a live recorded owner', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'hstack-active-runtime-'));
@@ -208,6 +209,22 @@ test('finalization cannot discard a remote role whose native retirement is uncon
   assert.equal((await readStackRuntimeStateFile(statePath)).placement.daemon, 'linux1');
   await recordStackRuntimeUpdate(statePath, { remoteTargets: { linux1: { status: 'stopped', serviceStatus: { daemon: 'stopped' } } } });
   assert.equal((await finalizeStackRuntimeStop(statePath, { expected, cleanupResults: [] })).finalized, true);
+});
+
+test('a new start keeps a prior lifecycle remote target as custody, not as its own failed publication', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'hstack-runtime-prior-remote-failure-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const statePath = join(dir, 'stack.runtime.json');
+  // 2026-12-17: one refused start left this outcome; every later start then failed on it within seconds.
+  await recordStackRuntimeStart(statePath, { stackName: 'prior-remote-failure', ownerPid: null,
+    placement: { server: 'win', daemon: 'win' }, remoteTargets: { win: { services: { server: true, daemon: true },
+      status: 'failed', serviceStatus: { server: 'failed', daemon: 'failed' }, reason: 'not_authenticated', phase: 'home-profile',
+      failure: { code: 'not_authenticated', phase: 'home-profile' }, error: 'Remote source startup refused' } } });
+  await recordStackRuntimeStart(statePath, { stackName: 'prior-remote-failure', ownerPid: null,
+    placement: { server: 'win', daemon: 'local' } });
+  const next = await readStackRuntimeStateFile(statePath);
+  assert.deepEqual(readBackgroundServicePublication(next, next), { status: 'pending' });
+  assert.deepEqual(getStackRuntimePendingRemoteTargets(next).map(([name]) => name), ['win']);
 });
 
 test('finalization retains unreachable retirement obligations while releasing local stop custody', async t => {
