@@ -370,23 +370,32 @@ export async function countAccountsManagedServersInTx(tx: Tx, accountIds: readon
 }
 
 export async function countAccountServerMonitorsInTx(tx: Tx, accountId: string): Promise<number> {
-    return await tx.automationTrigger.count({ where: {
-        ...configuredHomeMonitorWhere, automation: { accountId, deletedAt: null },
-        OR: [{ subjectKind: null }, { subjectKind: { notIn: [...BUNDLED_HOME_MONITOR_SUBJECT_KINDS] } }],
-    } });
+    return (await countAccountsServerMonitorsInTx(tx, [accountId])).get(accountId) ?? 0;
 }
 
-/** The existing configured-monitor predicate, batched for a Plans impact page. */
+/** Count standalone Home monitors in storage for the Account and Plans impact views. */
 export async function countAccountsServerMonitorsInTx(tx: Tx, accountIds: readonly string[]): Promise<ReadonlyMap<string, number>> {
     const uniqueAccountIds = [...new Set(accountIds)];
-    if (uniqueAccountIds.length === 0) return new Map();
     const counts = new Map<string, number>();
-    for (const chunk of portableQueryChunks({ values: uniqueAccountIds, bindingsPerValue: 1, fixedBindings: 10 })) {
-        const rows = await tx.automationTrigger.findMany({ where: {
-            ...configuredHomeMonitorWhere, automation: { accountId: { in: [...chunk] }, deletedAt: null },
-            OR: [{ subjectKind: null }, { subjectKind: { notIn: [...BUNDLED_HOME_MONITOR_SUBJECT_KINDS] } }],
-        }, select: { automation: { select: { accountId: true } } } });
-        for (const row of rows) counts.set(row.automation.accountId, (counts.get(row.automation.accountId) ?? 0) + 1);
+    if (uniqueAccountIds.length === 0) return counts;
+    const { sql, identifier: id, dialect } = storageSql();
+    const monitor = configuredHomeMonitorWhere;
+    const kind = dialect === 'postgres' ? sql.sql`${monitor.kind}::"AutomationTriggerKind"` : monitor.kind;
+    for (const chunk of portableQueryChunks({ values: uniqueAccountIds, bindingsPerValue: 1,
+        fixedBindings: 4 + BUNDLED_HOME_MONITOR_SUBJECT_KINDS.length })) {
+        const rows = await tx.$queryRaw<{ accountId: string; current: bigint | number }[]>(sql.sql`
+            SELECT automation.${id('accountId')} AS ${id('accountId')}, COUNT(*) AS ${id('current')}
+            FROM ${id('AutomationTrigger')} trigger_row
+            JOIN ${id('Automation')} automation ON automation.${id('id')} = trigger_row.${id('automationId')}
+            WHERE automation.${id('accountId')} IN (${sql.join([...chunk])}) AND automation.${id('deletedAt')} IS NULL
+              AND trigger_row.${id('kind')} = ${kind} AND trigger_row.${id('enabled')} = ${monitor.enabled}
+              AND trigger_row.${id('deletedAt')} IS NULL AND trigger_row.${id('watcherMachineId')} IS NULL
+              AND trigger_row.${id('eventPluginId')} = ${monitor.eventPluginId}
+              AND trigger_row.${id('eventLocalId')} = ${monitor.eventLocalId}
+              AND (trigger_row.${id('subjectKind')} IS NULL
+                   OR trigger_row.${id('subjectKind')} NOT IN (${sql.join([...BUNDLED_HOME_MONITOR_SUBJECT_KINDS])}))
+            GROUP BY automation.${id('accountId')}`);
+        for (const row of rows) counts.set(row.accountId, Number(row.current));
     }
     return counts;
 }

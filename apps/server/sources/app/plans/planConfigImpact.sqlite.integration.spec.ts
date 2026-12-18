@@ -74,6 +74,39 @@ it.each([
     });
 });
 
+it('returns one aggregate per Account in the monitor capacity preview', async () => {
+    const owner = await db.account.create({ data: { publicKey: randomUUID(), plan: 'pro', planSource: 'polar' } });
+    const automation = await db.automation.create({ data: {
+        accountId: owner.id, name: 'Monitors', templateCiphertext: 'fixture',
+    } });
+    await db.automationTrigger.createMany({ data: Array.from({ length: 5 }, (_, index) => ({
+        automationId: automation.id, kind: 'pluginEvent',
+        enabled: index !== 3, subjectKind: index === 4 ? 'managedServerHealth' : null,
+        subjectKey: index === 4 ? 'fixture-machine' : null,
+        eventPluginId: HOME_MONITOR_EVENT_REFS_V1.monitor.pluginId,
+        eventLocalId: HOME_MONITOR_EVENT_REFS_V1.monitor.localId,
+        sourceSelectorId: `monitor-${index}`, sourceContractVersion: 1,
+        observationTransport: 'checkpointedPull', definitionEnvelope: '{}',
+    })) });
+    const config = HAPPIER_CLOUD_PLANS_CONFIG_V1;
+    const candidate = { ...config, plans: config.plans.map(plan => plan.id === 'pro'
+        ? { ...plan, limits: { ...plan.limits, includedServerMonitors: 0 } }
+        : plan) };
+    let detailReads = 0;
+    let groupedReads = 0;
+    const stop = observeSqliteRequests({ before: ({ model, action, rawSql }) => {
+        if (model === 'AutomationTrigger' && action === 'findMany') detailReads++;
+        if (rawSql?.includes('"AutomationTrigger"') && /GROUP BY/i.test(rawSql)) groupedReads++;
+    } });
+    try {
+        const result = await inReadSnapshot(tx => previewPlanConfigImpactInTx(tx, {
+            env: { HAPPIER_PLANS__CONFIG: 'cloud' }, candidate, now: new Date('2026-12-06T12:00:00.000Z'),
+        }));
+        expect(result).toMatchObject({ status: 'ok', alwaysOn: { serverMonitors: { configured: 3, overLimit: 3 } } });
+        expect({ detailReads, groupedReads }).toEqual({ detailReads: 0, groupedReads: 1 });
+    } finally { stop(); }
+});
+
 it('includes an Account newly protected by a longer grace period', async () => {
     await db.account.create({ data: { publicKey: randomUUID(), plan: 'pro', planSource: 'polar',
         planEndsAt: new Date('2026-12-05T12:00:00.000Z') } });
