@@ -492,7 +492,8 @@ function RowField(
   ].filter(Boolean).join(' · ') + (reference ? ` → ${reference.table}` : '');
   const text = shown.incomplete ? `${shown.text}…` : shown.text;
   // One rule places a value: beside its name while it is short, otherwise beneath (and, when editable, a growing field).
-  const long = text.length > INLINE_VALUE_MAX_CHARACTERS || text.includes('\n');
+  const multiline = text.includes('\n');
+  const long = text.length > INLINE_VALUE_MAX_CHARACTERS || multiline;
   if (!editable || props.column.primaryKey) {
     const json = props.column.kind === 'json' && props.cell?.type !== 'null';
     const partial = props.cell?.type === 'partial';
@@ -517,14 +518,17 @@ function RowField(
         </PropertyListRow>
       );
     }
-    const beneath = json || long || inspect;
+    const singleLineTemporal = props.column.kind === 'time' && props.cell?.type === 'temporal' && !multiline;
+    const beneath = json || inspect || (long && !singleLineTemporal);
     const length = props.column.kind === 'text' && text.length > LONG_TEXT_CHARACTERS
       ? props.translate('plugins.database.row.characters', '{count} characters', { count: String(text.length) })
       : undefined;
     return (
       <PropertyListRow label={props.column.name} typeLabel={typeLine} valueBelow={beneath}
         detail={length ? <Text variant="meta" tone="secondary" value={length} /> : null}>
-        {inspectedValue ?? <Text value={text} tone={shown.tone === 'muted' ? 'muted' : 'neutral'} />}
+        {inspectedValue ?? <Stack style={{ flexShrink: 1, minWidth: 0 }}>
+          <Text value={text} tone={shown.tone === 'muted' ? 'muted' : 'neutral'} />
+        </Stack>}
       </PropertyListRow>
     );
   }

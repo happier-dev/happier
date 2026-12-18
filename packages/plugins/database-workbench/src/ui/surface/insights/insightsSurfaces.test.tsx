@@ -510,6 +510,7 @@ describe('Database Insights surfaces', () => {
       await settle();
       expect(document.querySelector('[data-testid="database.insights.header"]')).toBeFalsy();
       expect(await page.queryAllByRole('tab')).toHaveLength(0);
+      expect(await page.getByText('Likely N+1')).toBeTruthy();
       await act(async () => { await actionControl.press('Send brief'); });
       const selectedBrief = SessionInputHandoffInputV1Schema.parse(handoff.mock.lastCall?.[0].input);
       expect(JSON.parse(selectedBrief.input.forgeEvidence!.items[0]!.text)).toEqual({ currentDetail: finding, verification });
@@ -1565,6 +1566,36 @@ describe('Database Insights surfaces', () => {
           sourceScope: { serverId: scope.workspace.serverId, machineId: scope.workspace.machineId },
         } });
       }
+    } finally {
+      await page.dispose();
+    }
+  });
+
+  it.each([
+    ['visibility_restricted', /saved Connection.*login that can read/i],
+    ['instrumentation_disabled', /Performance Schema.*statements_digest.*restart/i],
+  ] as const)('shows MySQL statement statistics recovery for %s', async (reason, nextStep) => {
+    const selected: DatabaseDescriptorV1 = { ...descriptor, engine: 'mysql' };
+    const page = await createPluginUiTestkit({
+      identity: { instanceId: 'mysql-statistics', mountNonce: 'mysql-statistics' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: renderPage,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor: selected }),
+      subPath: 'insights',
+      surfaceContext: pageContext(),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: {
+        ...resourceHandlers(selected),
+        executeAction: daemon(() => ({ ...extensionMissing, engineId: 'mysql', reason, remediation: undefined })),
+        replacePageLocation: async ({ subPath }) => subPath,
+      },
+    });
+    try {
+      await settle();
+      const state = document.querySelector('[data-testid="database-insights-unavailable"]');
+      expect(state?.textContent).toMatch(nextStep);
+      expect(state?.textContent).not.toMatch(/pg_read_all_stats|pg_stat_statements/);
+      expect(await page.queryByRole('button', { name: 'Enable statistics' })).toBeFalsy();
     } finally {
       await page.dispose();
     }

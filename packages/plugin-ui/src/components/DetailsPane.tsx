@@ -15,6 +15,7 @@ import {
 import { HappierPageHeader, HappierPageHeadingBindingContext } from '../presentation/layout/PageHeader.js';
 import type { HappierStyleProp } from '../presentation/portableTypes.js';
 import { Button, IconButton } from './Button.js';
+import { Divider } from './Foundation.js';
 import { Icon } from './Icon.js';
 import { usePluginTheme, usePluginTranslation } from './PluginUiProvider.js';
 import { usePluginUiSurfaceBridge } from './surfaceBridge.js';
@@ -430,6 +431,9 @@ export function PushedDetailHeader(props: Readonly<Pick<DetailsPaneProps, 'title
         // Standing alone above the detail (a column) it already spans the width; growing there took the detail's height.
         renderBack={backInBand || placement === 'story' ? null : (style) => back([style, backRowActions ? BACK_LINE_GROW : null])}
       />
+      {inlineSplit ? <View style={{ paddingTop: HAPPIER_PAGE_METRICS.groupSeparatorGapPx }}>
+        <Divider />
+      </View> : null}
     </HappierPageHeadingBindingContext.Provider>
   );
 }

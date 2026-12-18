@@ -446,6 +446,7 @@ function CaptureRequestDetail({ selection, traceId, example }: Readonly<{
   const title = t('plugins.database.capture.likelyNPlusOne', 'Likely N+1');
   // What repeated, for a person: the capture's own explanation is evidence wording for agents and briefs.
   const repeated = t('plugins.database.capture.repeatDistinct', 'Repeated with different parameter values');
+  const findingGroup = example ? { surface: 'sheet' as const, accessibilityLabel: title } : { title };
   const repetitions = state.value.repeatedQueries.filter(query => query.kind === 'suspected_n_plus_one');
   const findings = example ? repetitions.filter(query => query.shape === example.shape && query.requestSpanId === example.spanId)
     : repetitions;
@@ -458,7 +459,7 @@ function CaptureRequestDetail({ selection, traceId, example }: Readonly<{
     const selected = detailed.find(finding => finding.evidenceIdentity === selectedFindingId)
       ?? (detailed.length === 1 ? detailed[0] : undefined);
     return <Stack gap="small">
-      <ItemGroup title={title}>
+      <ItemGroup {...findingGroup}>
         {detailed.map(finding => <Item key={finding.evidenceIdentity}
           title={finding.summary.calls === undefined ? finding.title
             : example ? countInRequest(finding.summary.calls)
@@ -474,7 +475,7 @@ function CaptureRequestDetail({ selection, traceId, example }: Readonly<{
   if (!findings.length) return <Text tone="secondary">
     {t('plugins.database.capture.noLikelyNPlusOne', 'No likely N+1 queries in this request')}
   </Text>;
-  return <ItemGroup title={title}>
+  return <ItemGroup {...findingGroup}>
     {findings.map(query => <Item key={JSON.stringify([query.requestSpanId, query.shape])}
       title={example ? countInRequest(query.repetitionCount) : `${displayDatabaseStatementShape(query.shape)} × ${query.repetitionCount}`}
       identifier={!example} subtitle={example

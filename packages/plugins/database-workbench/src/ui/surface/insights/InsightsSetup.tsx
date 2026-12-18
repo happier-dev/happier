@@ -46,9 +46,10 @@ export function isStatsSetupReason(reason: Unavailable['reason']): boolean {
 
 function describeReason(
   translate: PluginTranslate,
-  reason: Unavailable['reason'],
+  { reason, engineId, group }: Pick<Unavailable, 'reason' | 'engineId' | 'group'>,
   targetKind: DatabaseTargetV1['kind'] | undefined,
 ): string {
+  const mysqlStatements = engineId === 'mysql' && group === 'statements';
   switch (reason) {
     case 'extension_missing':
     case 'unsupported_extension_version':
@@ -67,11 +68,19 @@ function describeReason(
         'This needs pg_stat_statements loaded when postgres starts. Add the setting below and restart postgres, and this list fills in.',
       );
     case 'instrumentation_disabled':
+      if (mysqlStatements) return translate(
+        'plugins.database.insights.setup.mysqlInstrumentation',
+        'MySQL statement statistics are turned off. Ask your database administrator to enable Performance Schema and the statements_digest consumer, then retry. The server may need a restart.',
+      );
       return translate(
         'plugins.database.insights.setup.instrumentation',
         'Statement statistics are turned off on this server. Turn them on in its settings and this list fills in.',
       );
     case 'visibility_restricted':
+      if (mysqlStatements) return translate(
+        'plugins.database.insights.unavailable.mysqlVisibility',
+        'This connection can’t read MySQL statement statistics. Choose a saved Connection with a login that can read them.',
+      );
       return translate(
         'plugins.database.insights.unavailable.visibility',
         'This connection isn’t allowed to read statement statistics. A role with pg_read_all_stats can.',
@@ -120,7 +129,9 @@ function EnableStatistics({ target }: Readonly<{ target: DatabaseTargetV1 }>) {
             if (settled.result.status === 'enabled') {
               setNotice(null);
             } else {
-              setNotice({ text: describeReason(t, 'preload_restart_required', target.kind) });
+              setNotice({ text: describeReason(t, {
+                reason: 'preload_restart_required', engineId: 'postgresql', group: 'statements',
+              }, target.kind) });
             }
           } else if ((!execution.ok && (execution.errorCode === 'database_statistics_manage_required'
             || execution.failureCause?.errorCode === 'machine_manage_required'))
@@ -248,7 +259,7 @@ function InsightsSetupContent(props: InsightsSetupProps & { canWrite: boolean })
               'No statement statistics',
             )
       }
-      description={describeReason(translate, props.observation.reason, descriptor?.target.kind)}
+      description={describeReason(translate, props.observation, descriptor?.target.kind)}
       {...(remediation || canEnable || askForStatistics || onRetry
         ? {
             body: (

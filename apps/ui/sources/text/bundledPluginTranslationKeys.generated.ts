@@ -2070,6 +2070,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.insights.setup.extension'
     | 'plugins.database.insights.setup.instrumentation'
     | 'plugins.database.insights.setup.manageRequired'
+    | 'plugins.database.insights.setup.mysqlInstrumentation'
     | 'plugins.database.insights.setup.pending'
     | 'plugins.database.insights.setup.preload'
     | 'plugins.database.insights.setup.providerPreload'
@@ -2101,6 +2102,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.insights.topStatements'
     | 'plugins.database.insights.totalTime'
     | 'plugins.database.insights.unavailable.engine'
+    | 'plugins.database.insights.unavailable.mysqlVisibility'
     | 'plugins.database.insights.unavailable.other'
     | 'plugins.database.insights.unavailable.title'
     | 'plugins.database.insights.unavailable.visibility'
@@ -8023,6 +8025,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.insights.setup.extension",
   "plugins.database.insights.setup.instrumentation",
   "plugins.database.insights.setup.manageRequired",
+  "plugins.database.insights.setup.mysqlInstrumentation",
   "plugins.database.insights.setup.pending",
   "plugins.database.insights.setup.preload",
   "plugins.database.insights.setup.providerPreload",
@@ -8054,6 +8057,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.insights.topStatements",
   "plugins.database.insights.totalTime",
   "plugins.database.insights.unavailable.engine",
+  "plugins.database.insights.unavailable.mysqlVisibility",
   "plugins.database.insights.unavailable.other",
   "plugins.database.insights.unavailable.title",
   "plugins.database.insights.unavailable.visibility",
