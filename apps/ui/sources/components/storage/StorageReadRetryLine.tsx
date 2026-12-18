@@ -81,6 +81,7 @@ export function StorageReadRetryLine(
     reason: string;
     failure: ArtifactActionFailure;
     onRetry: () => void;
+    presentation?: 'line' | 'inline';
     /** The same read is asked again: the line keeps its words and shows the ring. */
     busy?: boolean;
   }>,
@@ -109,6 +110,7 @@ export function StorageReadRetryLine(
       testID={props.testID}
       reason={props.reason}
       tone="warning"
+      presentation={props.presentation}
       busy={props.busy === true}
       actions={actions}
     />

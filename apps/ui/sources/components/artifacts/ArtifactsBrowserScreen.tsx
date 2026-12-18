@@ -601,7 +601,7 @@ function BrowserHeader(props: Readonly<{
         ? limit !== null
             ? <StorageMeter usedBytes={limit.usedBytes} limitBytes={limit.limitBytes} state={limit.state} usageAction={usageAction} />
             : <StorageTotal inventory={shownUsage} onOpenStorage={openStorage} />
-        : storageFailure && retryStorage ? <StorageReadRetryLine testID="artifacts:storageRead"
+        : storageFailure && retryStorage ? <StorageReadRetryLine testID="artifacts:storageRead" presentation="inline"
             reason={t('artifacts.browser.storageView.say.failed')} failure={storageFailure} onRetry={retryStorage} />
             : hasPendingStorageSlot ? <StorageLinePending /> : null;
     return (

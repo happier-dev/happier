@@ -605,6 +605,11 @@ describe('Artifacts browser recovery', () => {
                 await flushHookEffects();
                 expect(screen.findHostByTestId('artifacts:storagePending'), 'a settled Storage refusal is no longer pending').toBeNull();
                 expect(screen.findHostByTestId('artifacts:storageTotal')).toBeNull();
+                const failureSummary = screen.findHostByTestId('artifacts:storageRead-text');
+                // The meter's single-line header slot must not turn into a stacked warning
+                // when a read is refused. The complete reason stays available to assistive technology.
+                expect(failureSummary?.props.numberOfLines).toBe(1);
+                expect(failureSummary?.props.accessibilityLabel).toBe('artifacts.browser.storageView.say.failed');
                 expect(screen.findByTestId('artifacts:storageRead:retry')).not.toBeNull();
                 expect(screen.findHostByTestId('artifacts:storageRead:details')).not.toBeNull();
                 await screen.pressByTestIdAsync('artifacts:storageRead:details');
