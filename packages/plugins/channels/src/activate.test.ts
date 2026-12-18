@@ -1465,9 +1465,11 @@ describe('Channels core activation', () => {
       },
     });
 
+    const resource = await core.registration('resources', 'connections-v1')?.createProducer?.(
+      createTestResourceInvocationContext({ accountStorage: resourceAccountStorage }),
+    );
     try {
-      const resource = core.registration('resources', 'connections-v1');
-      if (resource === undefined) throw new Error('Expected the connections-v1 dynamic Resource registration.');
+      if (resource === undefined) throw new Error('Expected the registered connections Resource producer.');
       let invalidations = 0;
       const observation = await resource.observe(
         () => { invalidations += 1; },
@@ -1624,6 +1626,7 @@ describe('Channels core activation', () => {
       expect(updatedBatches).toHaveLength(writeCountBeforeRetirement);
       expect(collection.rows.get(connectionId)?.revision).toBe(7);
     } finally {
+      resource?.dispose();
       await reconciler.dispose();
       await core.dispose();
     }
