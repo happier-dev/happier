@@ -1414,7 +1414,7 @@ export async function updateArtifact(params: {
             const access = await inReadSnapshot(tx => resolveArtifactAccessInTx(tx, { actorAccountId: actorUserId, artifactId }), {
                 transactionClass: "artifact-update-admission",
             });
-            if (!access || access.level === 'view') return { ok: false, error: 'not-found' };
+            if (!access || !hasResourceAccessLevelV1(access.level, 'edit')) return { ok: false, error: 'not-found' };
             const accountId = access.ownerAccountId;
             const content = params.blob.content;
             const candidate = content

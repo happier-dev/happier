@@ -174,7 +174,7 @@ export async function decideArtifactEditProposal(input: ArtifactEditProposalDeci
     if (!input.preparation) return { ok: false, error: 'doc_edit_proposal_preparation_required' };
     const { ref } = input.preparation.canvas;
     const access = await inReadSnapshot(tx => resolveArtifactAccessInTx(tx, { actorAccountId: input.actorAccountId, artifactId: ref.artifactId }));
-    if (!access || access.level === 'view') return { ok: false, error: 'doc_edit_proposal_edit_access_required' };
+    if (!access || !hasResourceAccessLevelV1(access.level, 'edit')) return { ok: false, error: 'doc_edit_proposal_edit_access_required' };
     let preparedBlob: PreparedArtifactBlobWrite | undefined;
     let committed = false;
     try {

@@ -18,6 +18,7 @@ import { isServerFeatureEnabledForHome } from '@/app/features/catalog/serverFeat
 import { isPresentUserAuthTokenKind, PRESENT_USER_REQUIRED_ERROR } from '@/app/api/utils/requirePresentUser';
 import { decideArtifactEditProposalHttp } from './artifactEditProposalRoutes';
 import type { Fastify } from '../../types';
+import { hasResourceAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 
 type ArtifactUploadHttpResult = Readonly<{ statusCode: number; body: unknown }>;
 
@@ -36,7 +37,7 @@ async function admitDestination(accountId: string, metadata: ArtifactBlobUploadI
                 : { statusCode: 400, body: { error: 'artifact_account_mode_mismatch' } };
         }
         const access = await resolveArtifactAccessInTx(tx, { actorAccountId: accountId, artifactId: metadata.artifactId });
-        if (!access || access.level === 'view' || (metadata.kind === 'encryption-conversion' && access.level !== 'owner')) {
+        if (!access || !hasResourceAccessLevelV1(access.level, 'edit') || (metadata.kind === 'encryption-conversion' && access.level !== 'owner')) {
             return { statusCode: 404, body: { error: 'Artifact not found' } };
         }
         if (access.encryptionMode === null) return { statusCode: 503, body: { error: 'artifact_content_unavailable' } };

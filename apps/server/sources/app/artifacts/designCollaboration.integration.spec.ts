@@ -9,12 +9,14 @@ import { ARTIFACT_UPLOAD_CONTENT_TYPE_V1, ARTIFACT_UPLOAD_PATH_V1 } from '@happi
 import { CANVAS_EDIT_PROPOSAL_HTTP_PATHS_V1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import { db, initDbPostgres, shutdownDbClient } from "@/storage/db";
 import { initFilesLocalFromEnv, loadFiles } from '@/storage/blob/files';
+import * as privateFiles from '@/storage/blob/files';
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { startRedisAdapterRecoveryCluster } from "@/testkit/redisAdapterRecoveryCluster";
 import { createSessionHumanPresenceService } from "@/app/session/humanPresence/sessionHumanPresenceService";
 import { registerSessionHumanPresenceSocketHandlers, releaseSessionHumanPresenceHoldAfterFinalCurrentness } from "@/app/session/humanPresence/registerSessionHumanPresenceSocketHandlers";
-import { removeArtifactAccessGrantInTx, setArtifactAccessGrantInTx } from "./artifactAccessService";
+import { resolveArtifactAccessInTx, removeArtifactAccessGrantInTx, setArtifactAccessGrantInTx } from "./artifactAccessService";
+import { createArtifactSharedFolderInTx, mutateArtifactSharedFolderGrantInTx, moveArtifactToSharedFolderInTx } from './artifactSharedFolderService';
 import { createArtifact, updateArtifact } from "./artifactWriteService";
 import { decideArtifactEditProposal } from './artifactEditProposalService';
 import { readArtifactBlob } from './artifactBlobService';
@@ -61,6 +63,68 @@ describe("Design collaboration", () => {
         harness = await createLightSqliteHarness({ tempDirPrefix: "happier-design-collaboration-", initAuth: true, initEncrypt: true, initFiles: true });
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
+
+    it.each(['update', 'proposal'] as const)('refuses inherited comment access before %s blob storage', async operation => {
+        const [owner, commenter] = await Promise.all(['plain', 'plain'].map(() => db.account.create({ data: { encryptionMode: 'plain' } })));
+        await makeShareEligibleForTest(owner.id, commenter.id);
+        const artifactId = crypto.randomUUID();
+        expect(await createArtifact({ artifactId, actorUserId: owner.id,
+            header: bytes({ kind: 'design_work.v1', title: 'Comment-only Design' }), body: bytes({ body: '{}' }),
+            dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+        })).toMatchObject({ ok: true });
+        const authentication = createPresentUserSessionAccessAuthentication();
+        const ownerActor = { actorAccountId: owner.id, authentication };
+        const folder = await inTx(tx => createArtifactSharedFolderInTx(tx, { ...ownerActor, name: 'Comment-only folder' }));
+        if (!folder.ok) throw new Error(folder.error);
+        expect(await inTx(tx => mutateArtifactSharedFolderGrantInTx(tx, { ...ownerActor, folderId: folder.value.id,
+            principal: { kind: 'account', accountId: commenter.id }, accessLevel: 'comment' }))).toMatchObject({ ok: true });
+        expect(await inTx(tx => moveArtifactToSharedFolderInTx(tx, { ...ownerActor, artifactId, folderId: folder.value.id })))
+            .toMatchObject({ ok: true });
+        expect(await inTx(tx => resolveArtifactAccessInTx(tx, { actorAccountId: commenter.id, artifactId })))
+            .toMatchObject({ level: 'comment' });
+        const raw = Buffer.from('Replacement package');
+        const blobId = crypto.randomUUID();
+        const body = encodePlainArtifactStoredContent({ body: {
+            blobId, sizeBytes: raw.length, sha256: createHash('sha256').update(raw).digest('hex'), mime: 'application/vnd.happier.design-package.v1',
+        } });
+        const blob = { blobId, content: { t: 'plain' as const, v: raw.toString('base64') } };
+        const revision = { headerVersion: 1, bodyVersion: 1 };
+        const canvas = { ref: { serverId: 'test-home', artifactId }, revision };
+        const target = { v: 1, ref: canvas.ref, baseRevision: revision, frameId: 'frame', frameRevision: 1, nodeId: 'label' };
+        let proposalRef: Parameters<typeof decideArtifactEditProposal>[0]['proposalRef'] | undefined;
+        if (operation === 'proposal') {
+            const discussion = await createDiscussion({ ...ownerActor, request: DiscussionCreateRequestV1Schema.parse({
+                creationLocalId: crypto.randomUUID(), titleContent: { t: 'plain', v: { v: 1, title: 'Edit the label' } },
+                anchor: { kind: 'canvas', canvas }, firstMessage: { localId: crypto.randomUUID(), mentionedAccountIds: [],
+                    replyTarget: { kind: 'canvas_node', canvas }, content: { t: 'plain', v: {
+                        kind: 'canvas_node_comment', node: target, content: { v: 1, parts: [{ t: 'text', text: 'Change the label' }] },
+                    } } },
+            }) });
+            if (!discussion.ok) throw new Error(discussion.error);
+            const proposed = await postDiscussionMessage({ ...ownerActor, discussionId: discussion.value.discussion.id, request: {
+                localId: crypto.randomUUID(), mentionedAccountIds: [], replyTarget: { kind: 'message', messageId: discussion.value.firstMessage.id },
+                content: { t: 'plain', v: { kind: 'canvas_edit_proposal', proposal: {
+                    v: 1, target, operations: [{ op: 'set_text', nodeId: 'label', text: 'Updated label' }],
+                } } },
+            } });
+            if (!proposed.ok) throw new Error(proposed.error);
+            proposalRef = { kind: 'discussion', discussion: { serverId: canvas.ref.serverId, discussionId: discussion.value.discussion.id },
+                messageId: proposed.value.message.id };
+        }
+        // Private-file I/O is the external boundary; all admission and blob preparation stay real.
+        const write = vi.spyOn(privateFiles, 'writePrivateFile').mockRejectedValue(new privateFiles.PrivateStorageUnavailableError('backend_unavailable'));
+        try {
+            const result = operation === 'update'
+                ? await updateArtifact({ actorUserId: commenter.id, artifactId, body: { bytes: privacyKit.decodeBase64(body), expectedVersion: 1 }, blob })
+                : await decideArtifactEditProposal({ actorAccountId: commenter.id, authentication, kind: 'canvas', decision: 'accept',
+                    proposalRef: proposalRef ?? (() => { throw new Error('Expected real Canvas proposal'); })(),
+                    expectedRevision: revision, preparation: { canvas, body }, blob });
+            expect(result).toEqual({ ok: false, error: operation === 'update' ? 'not-found' : 'doc_edit_proposal_edit_access_required' });
+            expect(write).not.toHaveBeenCalled();
+            expect(await db.artifact.findUniqueOrThrow({ where: { id: artifactId } })).toMatchObject({ bodyVersion: 1, currentBlobId: null });
+            expect(await db.artifactBlob.count({ where: { artifactId } })).toBe(0);
+        } finally { write.mockRestore(); }
+    });
 
     it("withdraws a connected Artifact viewer after direct, Team, Group and role access ends", async () => {
         const [owner, member] = await Promise.all([
