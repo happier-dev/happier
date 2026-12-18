@@ -929,6 +929,8 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/browser/context/index': () => import('../../browser/context/index.js'),
     '@happier-dev/protocol/browser/context/kinds': () => import('../../browser/context/kinds.js'),
     '@happier-dev/protocol/browser/context/privacy': () => import('../../browser/context/privacy.js'),
+    '@happier-dev/protocol/browser/context/sensitiveFieldRule': () => import('../../browser/context/sensitiveFieldRule.js'),
+    '@happier-dev/protocol/browser/context/textMasking': () => import('../../browser/context/textMasking.js'),
     '@happier-dev/protocol/browser/context/v1': () => import('../../browser/context/v1.js'),
     '@happier-dev/protocol/browser/control/index': () => import('../../browser/control/index.js'),
     '@happier-dev/protocol/browser/control/v1': () => import('../../browser/control/v1.js'),

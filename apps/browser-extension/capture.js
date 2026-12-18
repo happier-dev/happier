@@ -1,51 +1,183 @@
 // The browser serializes this function for activeTab. Keep its page dependencies inside it.
 export function runActiveTabCapture(mode, requestId) {
   const MAX_TEXT_LENGTH = 24_000;
-  const SENSITIVE_AUTOCOMPLETE = new Set([
-    'current-password',
-    'new-password',
-    'one-time-code',
-    'cc-number',
-    'cc-csc',
-    'cc-exp',
-  ]);
-  const SENSITIVE_FIELD_NAME_RE = /(pass(word|wd)?|otp|totp|one[-_]?time|pin|cvv|cvc|secret|token)/i;
-
-  const URL_ATTR_NAMES = ['href', 'src', 'action', 'formaction', 'poster', 'data', 'cite'];
-
-  function isSensitiveElement(el) {
-    if (!(el instanceof Element)) return false;
-    const tag = el.tagName?.toLowerCase();
-    const type = (el.getAttribute?.('type') || '').toLowerCase();
-    const autocompleteTokens = (el.getAttribute?.('autocomplete') || '')
-      .toLowerCase()
-      .trim()
-      .split(/\s+/)
-      .filter(Boolean);
-    const hasSensitiveAutocomplete = autocompleteTokens.some((tok) => SENSITIVE_AUTOCOMPLETE.has(tok));
-    const nameOrId = `${el.getAttribute?.('name') || ''} ${el.getAttribute?.('id') || ''}`;
-    let cssMasked = false;
-    if (typeof window.getComputedStyle === 'function') {
-      try {
-        const style = window.getComputedStyle(el);
-        const webkitTextSecurity = style?.getPropertyValue?.('-webkit-text-security') || '';
-        const textSecurity = style?.getPropertyValue?.('text-security') || '';
-        if ((webkitTextSecurity && webkitTextSecurity !== 'none') || (textSecurity && textSecurity !== 'none')) {
-          cssMasked = true;
-        }
-      } catch {
-        // Ignore style read failures on detached nodes.
-      }
-    }
-    return (
-      type === 'password' ||
-      hasSensitiveAutocomplete ||
-      ((tag === 'input' || tag === 'textarea') && SENSITIVE_FIELD_NAME_RE.test(nameOrId)) ||
-      el.hasAttribute?.('data-sensitive') ||
-      el.hasAttribute?.('data-happier-sensitive') ||
-      cssMasked
-    );
+  // BEGIN GENERATED browser capture masking
+  const browserSensitiveFieldMarkers = [
+      'data-sensitive',
+      'data-happier-sensitive',
+      'data-secret',
+      'data-private'
+  ];
+  const SENSITIVE_FIELD_TOKEN = /^(?:(?:current|new|old|confirm|repeat|user|login)?pass(?:word|wd|code|phrase)?|(?:totp|otp)(?:code)?|onetime(?:code)?|(?:payment|security|transaction)?pin(?:code)?|(?:creditcard)?(?:cvv|cvc)|(?:client)?secret(?:key)?|(?:auth|access|refresh|session)?token|apikey)\d*$/;
+  function isBrowserSensitiveField({ tag, type, autocomplete, name, id, label, editable, marked }) {
+      if (marked || type?.toLowerCase() === 'password') return true;
+      if (autocomplete && /(?:^|\s)(?:current-password|new-password|one-time-code|cc-[a-z][a-z0-9-]*)(?=\s|$)/i.test(autocomplete)) return true;
+      if (!(editable || tag === 'input' || tag === 'textarea' || tag === 'select') || !(name || id || label)) return false;
+      const identity = `${name ?? ''} ${id ?? ''} ${label ?? ''}`.replace(/([a-z0-9])([A-Z])/g, '$1 $2');
+      const tokens = identity.toLowerCase().replace(/one[ _-]?time/g, 'onetime').replace(/api[ _-]?key/g, 'apikey').split(/[^a-z0-9]+/);
+      return tokens.some((token)=>SENSITIVE_FIELD_TOKEN.test(token));
   }
+  function isBrowserSensitiveTextStyle(style) {
+      return style !== '' && style !== 'none';
+  }
+  function isSensitiveElement(element) {
+      if (!(element instanceof Element)) return false;
+      if (isBrowserSensitiveField({
+          tag: element.tagName.toLowerCase(),
+          type: element.getAttribute('type') ?? undefined,
+          autocomplete: element.getAttribute('autocomplete') ?? undefined,
+          name: element.getAttribute('name') ?? undefined,
+          id: element.getAttribute('id') ?? undefined,
+          label: element.getAttribute('aria-label') ?? undefined,
+          editable: element instanceof HTMLElement && element.isContentEditable || element.getAttribute('role') === 'textbox',
+          marked: browserSensitiveFieldMarkers.some((marker)=>element.hasAttribute(marker))
+      })) return true;
+      try {
+          const style = window.getComputedStyle(element);
+          return isBrowserSensitiveTextStyle(style.getPropertyValue('-webkit-text-security')) || isBrowserSensitiveTextStyle(style.getPropertyValue('text-security'));
+      } catch  {
+          return false;
+      }
+  }
+  function* browserCaptureElements(document) {
+      const roots = [
+          document
+      ];
+      while(roots.length > 0){
+          const root = roots.pop();
+          for (const element of root.querySelectorAll('*')){
+              if (element.shadowRoot) roots.push(element.shadowRoot);
+              const parent = element.parentElement ?? ('host' in root ? root.host : null);
+              yield [
+                  element,
+                  parent
+              ];
+          }
+      }
+  }
+
+  const SOFT_CHARS_RE = /[\u200b\u00ad]/gu;
+  const WHITESPACE_RE = /\s+/gu;
+  const REGEX_ESCAPE_RE = /[.*+?^${}()|[\]\\]/gu;
+  const MAX_REGEX_BATCH_CHARS = 16_384;
+  function addBrowserSensitiveTextForms(values, text) {
+      if (typeof text !== 'string') return;
+      const trimmed = text.trim();
+      if (trimmed.length === 0) return;
+      values.add(text);
+      values.add(trimmed);
+      const normalized = trimmed.replace(SOFT_CHARS_RE, '').replace(WHITESPACE_RE, ' ').trim();
+      if (normalized.length > 0) values.add(normalized);
+  }
+  function escapeRegExp(text) {
+      return text.replace(REGEX_ESCAPE_RE, '\\$&');
+  }
+  function createBrowserTextMasker(values, replacement = '[MASKED]') {
+      if (values.length === 0) return (text)=>text;
+      const sorted = [
+          ...values
+      ].filter((value)=>value.length > 0).sort((a, b)=>b.length - a.length);
+      if (sorted.length === 0) return (text)=>text;
+      if (sorted.length === 1) {
+          const single = sorted[0];
+          return (text)=>text.length < single.length ? text : text.replaceAll(single, replacement);
+      }
+      const minLength = sorted[sorted.length - 1].length;
+      const regexBatches = [];
+      const literalPatterns = [];
+      let currentBatch = [];
+      let currentBatchChars = 0;
+      const flushBatch = ()=>{
+          if (currentBatch.length === 0) return;
+          regexBatches.push(new RegExp(currentBatch.join('|'), 'gu'));
+          currentBatch = [];
+          currentBatchChars = 0;
+      };
+      for(let i = 0; i < sorted.length; i += 1){
+          const value = sorted[i];
+          const escaped = escapeRegExp(value);
+          if (escaped.length > MAX_REGEX_BATCH_CHARS) {
+              literalPatterns.push(value);
+              continue;
+          }
+          const added = currentBatch.length === 0 ? escaped.length : escaped.length + 1;
+          if (currentBatchChars + added > MAX_REGEX_BATCH_CHARS) {
+              flushBatch();
+          }
+          currentBatch.push(escaped);
+          currentBatchChars += currentBatch.length === 1 ? escaped.length : escaped.length + 1;
+      }
+      flushBatch();
+      if (regexBatches.length === 1 && literalPatterns.length === 0) {
+          const singleRegex = regexBatches[0];
+          return (text)=>text.length < minLength ? text : text.replace(singleRegex, replacement);
+      }
+      return (text)=>{
+          if (text.length < minLength) return text;
+          const starts = [];
+          const ends = [];
+          for(let i = 0; i < literalPatterns.length; i += 1){
+              const literal = literalPatterns[i];
+              if (text.length < literal.length) continue;
+              let from = 0;
+              while(from <= text.length - literal.length){
+                  const idx = text.indexOf(literal, from);
+                  if (idx < 0) break;
+                  starts.push(idx);
+                  ends.push(idx + literal.length);
+                  from = idx + literal.length;
+              }
+          }
+          for(let i = 0; i < regexBatches.length; i += 1){
+              const regex = regexBatches[i];
+              regex.lastIndex = 0;
+              let match;
+              while((match = regex.exec(text)) !== null){
+                  const matchLen = match[0].length;
+                  if (matchLen === 0) {
+                      regex.lastIndex += 1;
+                      continue;
+                  }
+                  starts.push(match.index);
+                  ends.push(match.index + matchLen);
+              }
+          }
+          if (starts.length === 0) return text;
+          if (starts.length === 1) {
+              return text.slice(0, starts[0]) + replacement + text.slice(ends[0]);
+          }
+          const order = new Array(starts.length);
+          for(let i = 0; i < starts.length; i += 1)order[i] = i;
+          order.sort((a, b)=>starts[a] - starts[b] || ends[b] - ends[a]);
+          let result = '';
+          let cursor = 0;
+          let activeStart = -1;
+          let activeEnd = -1;
+          for(let i = 0; i < order.length; i += 1){
+              const idx = order[i];
+              const start = starts[idx];
+              const end = ends[idx];
+              if (activeStart === -1) {
+                  activeStart = start;
+                  activeEnd = end;
+              } else if (start < activeEnd) {
+                  if (end > activeEnd) activeEnd = end;
+              } else {
+                  result += text.slice(cursor, activeStart) + replacement;
+                  cursor = activeEnd;
+                  activeStart = start;
+                  activeEnd = end;
+              }
+          }
+          if (activeStart !== -1) {
+              result += text.slice(cursor, activeStart) + replacement;
+              cursor = activeEnd;
+          }
+          return result + text.slice(cursor);
+      };
+  }
+  // END GENERATED browser capture masking
+  const URL_ATTR_NAMES = ['href', 'src', 'action', 'formaction', 'poster', 'data', 'cite'];
 
   const INLINE_HTTP_URL_RE = /https?:\/\/[^\s"'<>`]+/g;
 
@@ -64,55 +196,39 @@ export function runActiveTabCapture(mode, requestId) {
     }
   }
 
-  function maskSensitiveText(rawText, sensitiveValues) {
-    if (typeof rawText !== 'string' || rawText.length === 0) return rawText;
-    let masked = rawText;
-    const ordered = [...sensitiveValues]
-      .filter((value) => typeof value === 'string' && value.length > 0)
-      .sort((a, b) => b.length - a.length);
-    for (const secret of ordered) {
-      masked = masked.split(secret).join('[REDACTED]');
-    }
-    return masked;
-  }
-
   function redactInlineUrls(text) {
     if (typeof text !== 'string' || (!text.includes('?') && !text.includes('#'))) return text;
     return text.replace(INLINE_HTTP_URL_RE, (match) => redactUrlAttrValue(match));
   }
 
-  function redactTextBeforeTruncate(rawText, sensitiveValues, maxLength) {
+  function redactTextBeforeTruncate(rawText, maskText, maxLength) {
     if (typeof rawText !== 'string') return '';
-    const redacted = maskSensitiveText(redactInlineUrls(rawText), sensitiveValues);
+    const redacted = maskText(redactInlineUrls(rawText));
     return typeof maxLength === 'number' ? redacted.slice(0, maxLength) : redacted;
   }
 
   function collectSensitiveFieldValues() {
     const values = new Set();
-    const addValue = (val) => {
-      if (typeof val !== 'string') return;
-      const trimmed = val.trim();
-      if (trimmed.length === 0) return;
-      values.add(val);
-      if (trimmed !== val) values.add(trimmed);
-    };
+    const addValue = value => addBrowserSensitiveTextForms(values, value);
+    const sensitiveElements = new WeakSet();
     try {
-      const roots = [document];
-      while (roots.length > 0) {
-        const root = roots.pop();
-        for (const el of root.querySelectorAll('*')) {
-          const shadowRoot = el.shadowRoot;
-          if (shadowRoot) roots.push(shadowRoot);
-          if (!isSensitiveElement(el)) continue;
-          const tag = el.tagName?.toLowerCase();
-          if (tag === 'input' || tag === 'textarea') {
-            addValue(el.value);
-            addValue(el.getAttribute?.('value'));
-          } else {
-            addValue(el.textContent);
-            addValue(el.getAttribute?.('value'));
+      for (const [el, parent] of browserCaptureElements(document)) {
+        const parentSensitive = parent != null && sensitiveElements.has(parent);
+        if (!parentSensitive && !isSensitiveElement(el)) continue;
+        sensitiveElements.add(el);
+        const tag = el.tagName.toLowerCase();
+        if (tag === 'input' || tag === 'textarea' || tag === 'select') {
+          addValue(el.value);
+        }
+        if (!parentSensitive || tag === 'option') {
+          addValue(el.textContent);
+        } else {
+          for (const child of el.childNodes) {
+            if (child.nodeType === 3) addValue(child.nodeValue);
           }
         }
+        if (tag === 'option') addValue(el.getAttribute('label'));
+        addValue(el.getAttribute('value'));
       }
     } catch {
       // Non-fatal census fallback.
@@ -139,15 +255,14 @@ export function runActiveTabCapture(mode, requestId) {
     return [...expanded];
   }
 
-  function sanitizeSubtreeInLockstep(liveEl, cloneEl, sensitiveValues) {
+  function sanitizeSubtreeInLockstep(liveEl, cloneEl, maskHtml) {
     if (!(liveEl instanceof Element) || !(cloneEl instanceof Element)) return;
-    const hasSensitiveValues = Array.isArray(sensitiveValues) && sensitiveValues.length > 0;
     if (isSensitiveElement(liveEl)) {
       if (cloneEl.hasAttribute('value')) cloneEl.setAttribute('value', '[REDACTED]');
-      if (hasSensitiveValues && cloneEl.attributes) {
+      if (maskHtml && cloneEl.attributes) {
         for (const attr of Array.from(cloneEl.attributes)) {
           if (attr.name === 'value') continue;
-          const maskedAttr = maskSensitiveText(attr.value, sensitiveValues);
+          const maskedAttr = maskHtml(attr.value);
           if (maskedAttr !== attr.value) cloneEl.setAttribute(attr.name, maskedAttr);
         }
       }
@@ -164,16 +279,16 @@ export function runActiveTabCapture(mode, requestId) {
         }
       }
     }
-    if (hasSensitiveValues && cloneEl.attributes) {
+    if (maskHtml && cloneEl.attributes) {
       for (const attr of Array.from(cloneEl.attributes)) {
-        const maskedAttr = maskSensitiveText(attr.value, sensitiveValues);
+        const maskedAttr = maskHtml(attr.value);
         if (maskedAttr !== attr.value) cloneEl.setAttribute(attr.name, maskedAttr);
       }
     }
-    if (hasSensitiveValues && cloneEl.childNodes) {
+    if (maskHtml && cloneEl.childNodes) {
       for (const child of Array.from(cloneEl.childNodes)) {
         if ((child.nodeType === 3 || child.nodeType === 8) && typeof child.nodeValue === 'string') {
-          const maskedText = maskSensitiveText(child.nodeValue, sensitiveValues);
+          const maskedText = maskHtml(child.nodeValue);
           if (maskedText !== child.nodeValue) child.nodeValue = maskedText;
         }
       }
@@ -182,15 +297,15 @@ export function runActiveTabCapture(mode, requestId) {
     const cloneChildren = cloneEl.children;
     const len = Math.min(liveChildren.length, cloneChildren.length);
     for (let i = 0; i < len; i += 1) {
-      sanitizeSubtreeInLockstep(liveChildren[i], cloneChildren[i], sensitiveValues);
+      sanitizeSubtreeInLockstep(liveChildren[i], cloneChildren[i], maskHtml);
     }
   }
 
-  function createSanitizedClone(target, sensitiveValues) {
+  function createSanitizedClone(target, maskHtml) {
     try {
       const clone = target.cloneNode(true);
       if (clone instanceof Element) {
-        sanitizeSubtreeInLockstep(target, clone, expandHtmlEscapedSensitiveValues(sensitiveValues));
+        sanitizeSubtreeInLockstep(target, clone, maskHtml);
         return clone;
       }
     } catch {
@@ -199,22 +314,17 @@ export function runActiveTabCapture(mode, requestId) {
     return null;
   }
 
-  function sanitizeOuterHtml(target, sensitiveValues, sanitizedClone) {
-    const rawHtml = sanitizedClone ? sanitizedClone.outerHTML || '' : target.outerHTML || '';
-    const htmlSensitiveValues = expandHtmlEscapedSensitiveValues(sensitiveValues);
-    return redactTextBeforeTruncate(rawHtml, htmlSensitiveValues, 8000);
-  }
-
   function captureCurrentTab() {
     const sensitiveValues = collectSensitiveFieldValues();
+    const maskText = createBrowserTextMasker(sensitiveValues, '[REDACTED]');
     const rawSelection = typeof window.getSelection === 'function' ? String(window.getSelection() || '').trim() : '';
-    const selection = rawSelection ? redactTextBeforeTruncate(rawSelection, sensitiveValues) : '';
+    const selection = rawSelection ? redactTextBeforeTruncate(rawSelection, maskText) : '';
     const rawText = (document.body?.innerText || '').trim();
-    const textExcerpt = redactTextBeforeTruncate(rawText, sensitiveValues, MAX_TEXT_LENGTH);
+    const textExcerpt = redactTextBeforeTruncate(rawText, maskText, MAX_TEXT_LENGTH);
     return {
       kind: 'tab',
-      url: maskSensitiveText(redactUrlAttrValue(location.href), sensitiveValues),
-      title: redactTextBeforeTruncate(document.title || '', sensitiveValues),
+      url: maskText(redactUrlAttrValue(location.href)),
+      title: redactTextBeforeTruncate(document.title || '', maskText),
       selection: selection || undefined,
       textExcerpt,
       sensitiveValues,
@@ -244,20 +354,21 @@ export function runActiveTabCapture(mode, requestId) {
 
   function captureConsoleErrors() {
     const sensitiveValues = collectSensitiveFieldValues();
+    const maskText = createBrowserTextMasker(sensitiveValues, '[REDACTED]');
     const entries = collectResourceFailures().slice(-50).map((entry) => {
       if (!entry || typeof entry !== 'object') return entry;
       return {
         ...entry,
-        ...(typeof entry.text === 'string' ? { text: redactTextBeforeTruncate(entry.text, sensitiveValues) } : {}),
+        ...(typeof entry.text === 'string' ? { text: redactTextBeforeTruncate(entry.text, maskText) } : {}),
         ...(typeof entry.url === 'string'
-          ? { url: maskSensitiveText(redactUrlAttrValue(entry.url), sensitiveValues) }
+          ? { url: maskText(redactUrlAttrValue(entry.url)) }
           : {}),
       };
     });
     return {
       kind: 'console',
-      url: maskSensitiveText(redactUrlAttrValue(location.href), sensitiveValues),
-      title: redactTextBeforeTruncate(document.title || '', sensitiveValues),
+      url: maskText(redactUrlAttrValue(location.href)),
+      title: redactTextBeforeTruncate(document.title || '', maskText),
       errors: entries,
       sensitiveValues,
       capturedAt: Date.now(),
@@ -376,17 +487,22 @@ export function runActiveTabCapture(mode, requestId) {
           hint.setAttribute('role', 'status');
         }
         const sensitiveValues = collectSensitiveFieldValues();
-        const sanitizedClone = createSanitizedClone(target, sensitiveValues);
+        const maskText = createBrowserTextMasker(sensitiveValues, '[REDACTED]');
+        const maskHtml = sensitiveValues.length > 0
+          ? createBrowserTextMasker(expandHtmlEscapedSensitiveValues(sensitiveValues), '[REDACTED]')
+          : null;
+        const sanitizedClone = createSanitizedClone(target, maskHtml);
+        const rawHtml = (sanitizedClone ?? target).outerHTML || '';
         const rawElementText = ((sanitizedClone ? sanitizedClone.textContent : target.textContent) || '').trim();
         resolve({
           kind: 'element',
-          url: maskSensitiveText(redactUrlAttrValue(location.href), sensitiveValues),
-          title: redactTextBeforeTruncate(document.title || '', sensitiveValues),
+          url: maskText(redactUrlAttrValue(location.href)),
+          title: redactTextBeforeTruncate(document.title || '', maskText),
           tagName: target.tagName.toLowerCase(),
           id: target.id || undefined,
           className: typeof target.className === 'string' ? target.className : undefined,
-          text: redactTextBeforeTruncate(rawElementText, sensitiveValues, 4000),
-          outerHTML: sanitizeOuterHtml(target, sensitiveValues, sanitizedClone),
+          text: redactTextBeforeTruncate(rawElementText, maskText, 4000),
+          outerHTML: redactTextBeforeTruncate(rawHtml, maskHtml ?? maskText, 8000),
           sensitiveValues,
           capturedAt: Date.now(),
         });

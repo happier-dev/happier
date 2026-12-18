@@ -1,3 +1,4 @@
+import { browserContextSensitiveElementPredicate } from '@happier-dev/protocol/browser/context/privacy';
 import type { BrowserSidecarCdpPageHandle, BrowserSidecarContextCaptureSurface } from '../../sidecar/controlAdapter';
 
 /** Raw key events stay in Chromium; only existing captured pixels carry visible labels. */
@@ -5,6 +6,7 @@ function overlayExpression(recordingId: string): string {
   const key = JSON.stringify(`happier.recording.overlay.${recordingId}`);
   return `(() => {
     const key = ${key};
+    const isSensitiveElement = ${browserContextSensitiveElementPredicate};
     globalThis[key]?.();
     let root;
     const listeners = [];
@@ -38,14 +40,7 @@ function overlayExpression(recordingId: string): string {
         if (active && active !== document.body && active !== document.documentElement
           && !element?.closest('input,textarea,select,button,a[href],[contenteditable]')) return true;
         while (element) {
-          const type = (element.getAttribute('type') || '').toLowerCase();
-          const autocomplete = (element.getAttribute('autocomplete') || '').toLowerCase().split(/\\s+/);
-          const identity = [element.getAttribute('name'), element.id, element.getAttribute('aria-label')].filter(Boolean).join(' ').toLowerCase();
-          const security = getComputedStyle(element).getPropertyValue('-webkit-text-security');
-          if (type === 'password' || element.hasAttribute('data-secret') || element.hasAttribute('data-private')
-            || autocomplete.some(value => ['current-password', 'new-password', 'one-time-code'].includes(value) || value.startsWith('cc-'))
-            || /password|passwd|secret|token|api[ _-]?key|passcode|\\bpin\\b|\\botp\\b/.test(identity)
-            || (security && security !== 'none')) return true;
+          if (isSensitiveElement(element)) return true;
           element = element.parentElement || element.getRootNode().host;
         }
         return false;

@@ -77,7 +77,7 @@ describe('recording overlay through the shared CDP capture', () => {
   it.each([
     '<input type="password">', '<input autocomplete="one-time-code">', '<input autocomplete="new-password">',
     '<input name="api_key">', '<input data-secret>', '<div contenteditable data-private></div>',
-    '<input style="-webkit-text-security: disc">',
+    '<input name="secondFactorOtp">', '<input data-happier-sensitive>', '<input name="otpcode">',
   ])('never paints a key from a secret field: %s', async (markup) => {
     const harness = setup(); const session = await harness.start();
     const normal = document.createElement('input'); document.body.append(normal); normal.focus(); key(normal, 'a');
@@ -86,6 +86,15 @@ describe('recording overlay through the shared CDP capture', () => {
     const secret = container.firstElementChild!; if (secret instanceof HTMLElement) secret.focus();
     key(secret, 'SECRET-SENTINEL', { ctrlKey: true });
     expect(label()?.textContent).toBe('');
+    await session?.stop(); await harness.producer.dispose();
+  });
+
+  it('keeps key labels when an ordinary name contains a privacy token as a substring', async () => {
+    const harness = setup(); const session = await harness.start();
+    const input = document.createElement('input'); document.body.append(input); input.focus();
+    input.name = 'secretary-name';
+    key(input, 'k');
+    expect(label()?.textContent).toBe('k');
     await session?.stop(); await harness.producer.dispose();
   });
 

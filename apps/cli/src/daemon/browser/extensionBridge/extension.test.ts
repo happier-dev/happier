@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,6 +12,10 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const EXTENSION_DIR = join(__dirname, '../../../../../browser-extension');
 
 describe('apps/browser-extension manifests & zero-host-permission contract', () => {
+  it('ships the daemon’s shared field and text masking in the serialized capture', () => {
+    execFileSync(process.execPath, [join(EXTENSION_DIR, 'generateSensitiveFieldRule.mjs'), '--check']);
+  });
+
   it('Chromium manifest.json has exact required permissions and strictly zero host_permissions', () => {
     const manifest = JSON.parse(readFileSync(join(EXTENSION_DIR, 'manifest.json'), 'utf8')) as Record<string, unknown>;
     expect(manifest.manifest_version).toBe(3);
@@ -656,6 +661,69 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     expect(result.errors[1]?.text).toContain('500');
   });
 
+  it('masks the rendered whitespace form of a secret before clipping the excerpt', async () => {
+    const vm = await import('node:vm');
+    const { runActiveTabCapture } = await import('../../../../../browser-extension/capture.js');
+    class PasswordField {
+      tagName = 'INPUT';
+      value = 'PRIVATE_FIXTURE  UNIQUE_VALUE';
+      getAttribute(name: string) { return name === 'type' ? 'password' : null; }
+      hasAttribute(name: string) { return this.getAttribute(name) !== null; }
+    }
+    const runCapture = vm.runInNewContext(`(${runActiveTabCapture.toString()})`, {
+      Element: PasswordField,
+      HTMLElement: PasswordField,
+      window: {},
+      document: {
+        body: { innerText: 'a'.repeat(23_973) + ' PRIVATE_FIXTURE UNIQUE_VALUE' },
+        querySelectorAll: () => [new PasswordField()],
+      },
+      location: { href: 'https://example.test/' },
+    }) as (mode: string) => { textExcerpt: string };
+
+    const { textExcerpt } = runCapture('tab');
+    expect(textExcerpt).toContain('[REDACTED]');
+    expect(textExcerpt).not.toContain('PRIVATE_FIXTURE');
+  });
+
+  it('masks displayed option labels and the values of fields inside private containers', async () => {
+    const vm = await import('node:vm');
+    const { runActiveTabCapture } = await import('../../../../../browser-extension/capture.js');
+    class FixtureElement {
+      constructor(
+        readonly tagName: string,
+        readonly attributes: Record<string, string>,
+        readonly value = '',
+        readonly textContent = '',
+        readonly parentElement: FixtureElement | null = null,
+      ) {}
+
+      readonly childNodes: readonly never[] = [];
+      getAttribute(name: string) { return this.attributes[name] ?? null; }
+      hasAttribute(name: string) { return this.getAttribute(name) !== null; }
+    }
+    const label = 'SELECT_LABEL_FIXTURE';
+    const privateValue = 'PRIVATE_CONTAINER_FIXTURE';
+    const select = new FixtureElement('SELECT', { autocomplete: 'one-time-code' }, 'distinct-option-value', label);
+    const container = new FixtureElement('DIV', { 'data-private': '' });
+    const nested = new FixtureElement('INPUT', {}, privateValue, '', container);
+    const runCapture = vm.runInNewContext(`(${runActiveTabCapture.toString()})`, {
+      Element: FixtureElement,
+      HTMLElement: FixtureElement,
+      window: {},
+      document: {
+        body: { innerText: `Ordinary heading ${label} ${'x'.repeat(23_930)} ${privateValue}` },
+        querySelectorAll: () => [select, container, nested],
+      },
+      location: { href: 'https://example.test/' },
+    }) as (mode: string) => { textExcerpt: string };
+
+    const { textExcerpt } = runCapture('tab');
+    expect(textExcerpt).toContain('Ordinary heading [REDACTED]');
+    expect(textExcerpt).not.toContain('PRIVATE_CONTAINER');
+    expect(textExcerpt.match(/\[REDACTED\]/g)).toHaveLength(2);
+  });
+
   it('redacts open and nested shadow password values from the captured page text', async () => {
     const vm = await import('node:vm');
     const { runActiveTabCapture } = await import('../../../../../browser-extension/capture.js');
@@ -669,6 +737,10 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
       getAttribute(name: string) {
         return name === 'type' && this.tagName === 'INPUT' ? 'password' : null;
       }
+
+      hasAttribute(name: string) {
+        return this.getAttribute(name) !== null;
+      }
     }
     const host = new FixtureElement('DIV', '', {
       querySelectorAll: () => [
@@ -680,6 +752,7 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     });
     const runCapture = vm.runInNewContext(`(${runActiveTabCapture.toString()})`, {
       Element: FixtureElement,
+      HTMLElement: FixtureElement,
       window: {},
       document: {
         body: { innerText: 'Visible text: outer fixture value; nested fixture value' },
@@ -1160,6 +1233,7 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
 
     const sandbox = {
       Element: FakeElement,
+      HTMLElement: FakeElement,
       CSSStyleSheet: FakeCSSStyleSheet,
       URLSearchParams,
       encodeURIComponent,
@@ -1403,6 +1477,7 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
 
     const runCapture = vm.runInNewContext(`(${runActiveTabCapture.toString()})`, {
       Element: FakeElement,
+      HTMLElement: FakeElement,
       CSSStyleSheet: FakeCSSStyleSheet,
       URLSearchParams,
       encodeURIComponent,
@@ -1629,6 +1704,7 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
 
     const runCapture = vm.runInNewContext(`(${runActiveTabCapture.toString()})`, {
       Element: FakeElement,
+      HTMLElement: FakeElement,
       CSSStyleSheet: FakeCSSStyleSheet,
       URLSearchParams,
       encodeURIComponent,

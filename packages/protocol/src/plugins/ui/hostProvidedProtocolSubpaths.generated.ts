@@ -927,6 +927,8 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/browser/context/index',
     '@happier-dev/protocol/browser/context/kinds',
     '@happier-dev/protocol/browser/context/privacy',
+    '@happier-dev/protocol/browser/context/sensitiveFieldRule',
+    '@happier-dev/protocol/browser/context/textMasking',
     '@happier-dev/protocol/browser/context/v1',
     '@happier-dev/protocol/browser/control/index',
     '@happier-dev/protocol/browser/control/v1',

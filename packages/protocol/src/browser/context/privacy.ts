@@ -2,10 +2,12 @@ import type { BrowserContextLifecycleStateV1 } from './v1.js';
 import sensitiveFieldsProbe from './sensitiveFieldsExpression.json' with { type: 'json' };
 
 /**
- * Source-owned presence-only probe for the native WebView producer; CDP uses its snapshot census.
+ * Presence-only probe for the native WebView, generated from the same field rule as the CDP census.
  * The JSON stays an object: Jiti (source-mode plugin graphs) cannot import a top-level primitive.
  */
 export const browserContextSensitiveFieldsExpression: string = sensitiveFieldsProbe.expression;
+/** The same generated checker, for consumers with an already-selected element. */
+export const browserContextSensitiveElementPredicate: string = sensitiveFieldsProbe.elementPredicate;
 
 export type BrowserContextPrivacyState = Extract<
   BrowserContextLifecycleStateV1,

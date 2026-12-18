@@ -6,6 +6,7 @@ import type {
   BrowserPlatformV1,
   BrowserViewTargetV1,
 } from '@happier-dev/protocol';
+import { createBrowserTextMasker } from '@happier-dev/protocol/browser/context/textMasking';
 import { BrowserViewOpenedEventV1Schema } from '@happier-dev/protocol/browser/events/v1';
 import { BrowserHttpUrlV1Schema } from '@happier-dev/protocol/browser/url';
 import { browserViewKey } from '@happier-dev/protocol/browser/view/key';
@@ -610,17 +611,6 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
   };
 }
 
-function maskSensitiveStrings(text: string, sensitiveValues: readonly string[]): string {
-  let masked = text;
-  const ordered = [...sensitiveValues]
-    .filter((value) => value.length > 0)
-    .sort((a, b) => b.length - a.length);
-  for (const secret of ordered) {
-    masked = masked.split(secret).join('[REDACTED]');
-  }
-  return masked;
-}
-
 const URL_FIELD_KEYS = new Set(['url', 'href', 'src', 'filename', 'action', 'documentURL', 'documentUrl']);
 const INLINE_HTTP_URL_PATTERN = /https?:\/\/[^\s"'<>`]+/g;
 const HTML_URL_ATTR_PATTERN =
@@ -693,15 +683,15 @@ function redactInlineUrlsAndSensitiveMarkup(text: string): string {
   return result;
 }
 
-function redactUnknownPayload(value: unknown, sensitiveValues: readonly string[], keyName?: string): unknown {
+function redactUnknownPayload(value: unknown, maskText: (text: string) => string, keyName?: string): unknown {
   if (typeof value === 'string') {
     if (keyName && URL_FIELD_KEYS.has(keyName)) {
-      return maskSensitiveStrings(redactRelativeOrAbsoluteUrl(value), sensitiveValues);
+      return maskText(redactRelativeOrAbsoluteUrl(value));
     }
-    return maskSensitiveStrings(redactInlineUrlsAndSensitiveMarkup(value), sensitiveValues);
+    return maskText(redactInlineUrlsAndSensitiveMarkup(value));
   }
   if (Array.isArray(value)) {
-    return value.map((item) => redactUnknownPayload(item, sensitiveValues));
+    return value.map((item) => redactUnknownPayload(item, maskText));
   }
   if (value && typeof value === 'object') {
     const out: Record<string, unknown> = {};
@@ -712,7 +702,7 @@ function redactUnknownPayload(value: unknown, sensitiveValues: readonly string[]
       if (key === 'headers' && entry && typeof entry === 'object' && !Array.isArray(entry)) {
         out[key] = redactSidecarDiagnosticsHeaders(entry as SidecarDiagnosticsHeaders);
       } else {
-        out[key] = redactUnknownPayload(entry, sensitiveValues, key);
+        out[key] = redactUnknownPayload(entry, maskText, key);
       }
     }
     return out;
@@ -749,7 +739,7 @@ export async function captureMaskedExtensionBridgePage(input: Readonly<{
   const masking = readSnapshotMasking(snapshot);
   return {
     hasSensitiveFields: masking.hasSensitiveFields,
-    text: maskSensitiveStrings(input.rawText, masking.values),
+    text: createBrowserTextMasker(masking.values, '[REDACTED]')(input.rawText),
     ...(input.url ? { url: redactSidecarContextUrl(input.url) } : {}),
     headers: redactSidecarDiagnosticsHeaders(input.headers),
   };
@@ -775,18 +765,19 @@ export function redactExtensionBridgeCapturePayload(
     }
   }
 
+  const maskText = createBrowserTextMasker(sensitiveValues, '[REDACTED]');
   const redactedUrl = capture.url
-    ? maskSensitiveStrings(redactRelativeOrAbsoluteUrl(capture.url), sensitiveValues)
+    ? maskText(redactRelativeOrAbsoluteUrl(capture.url))
     : undefined;
   const redactedTitle = capture.title !== undefined
-    ? maskSensitiveStrings(redactInlineUrlsAndSensitiveMarkup(capture.title), sensitiveValues)
+    ? maskText(redactInlineUrlsAndSensitiveMarkup(capture.title))
     : undefined;
 
   return {
     ...capture,
     ...(redactedUrl !== undefined ? { url: redactedUrl } : {}),
     ...(redactedTitle !== undefined ? { title: redactedTitle } : {}),
-    payload: redactUnknownPayload(capture.payload, sensitiveValues),
+    payload: redactUnknownPayload(capture.payload, maskText),
     redacted: true,
   };
 }

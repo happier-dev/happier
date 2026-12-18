@@ -189,6 +189,10 @@ describe('cdp browser context source', () => {
     it.each([
         { autocomplete: 'section-login ONE-TIME-CODE', value: '482913' },
         { security: 'disc', value: 'css-secret' },
+        { autocomplete: 'section-billing cc-number', value: 'billing-fixture' },
+        { attributes: ['data-happier-sensitive', ''], value: 'marked-fixture', text: true },
+        { attributes: ['name', 'otpcode'], value: 'compact-otp-fixture' },
+        { attributes: ['name', 'secretkey'], value: 'compact-secret-fixture' },
     ])('blocks sensitive census fields before screenshot persistence: %j', async field => {
         const writer = fakeMediaWriter();
         const { transport, calls } = fakeTransport(method => {
