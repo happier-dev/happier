@@ -104,9 +104,12 @@ type SessionLifecycleOccurrence = AutomationSessionLifecycleOccurrenceEvidenceV1
 type ParentTurnOccurrence = Extract<SessionLifecycleOccurrence, {
     event: "parentTurnStarted" | "parentTurnCompleted" | "parentTurnFailed" | "parentTurnCancelled";
 }>;
+type AttentionOccurrence = Extract<SessionLifecycleOccurrence, { event: "userActionRequired" }>;
 type SessionLifecycleAdmissionSource =
-    | { occurrence: ParentTurnOccurrence; sourceTurnFacts: SessionTurnFactsV1 }
-    | { occurrence: Exclude<SessionLifecycleOccurrence, ParentTurnOccurrence>; sourceTurnFacts?: never };
+    | { occurrence: ParentTurnOccurrence; sourceTurnFacts: SessionTurnFactsV1; sourceLatestTurnId?: never }
+    | { occurrence: AttentionOccurrence; sourceLatestTurnId: string | null; sourceTurnFacts?: never }
+    | { occurrence: Exclude<SessionLifecycleOccurrence, ParentTurnOccurrence | AttentionOccurrence>;
+        sourceTurnFacts?: never; sourceLatestTurnId?: never };
 
 function isTerminalLifecycleEvent(event: SessionLifecycleOccurrence["event"]): boolean {
     return event === "parentTurnCompleted" || event === "parentTurnFailed" || event === "parentTurnCancelled";
@@ -167,6 +170,12 @@ export async function admitSessionLifecycleAutomationRunsTx(params: Readonly<{
             // A user or agent_session turn is never workflow-originated, so we already proved originRunId === null.
             resolvedOriginRunId = null;
         }
+        // Attention already has the candidate Turn and the locked Session writer's latest Turn.
+        if (occurrence.event === "userActionRequired" && params.sourceLatestTurnId !== occurrence.sourceTurnId) return [];
+        const [{ source, rows: candidates }] = await readAutomationSessionLifecycleCandidatesInTx(params.tx, [params.sourceSession]);
+        const rows = occurrence.event === "sessionIdle" || occurrence.event === "userActionRequired"
+            ? candidates.filter(row => selectsLifecycleEvent(row, occurrence.event)) : candidates;
+        if (rows.length === 0) return [];
         if (occurrence.event === "userActionRequired") {
             // A pending main-turn request can only be awaiting the user while its
             // exact host-stamped parent turn is still the Session's live turn. A
@@ -186,16 +195,7 @@ export async function admitSessionLifecycleAutomationRunsTx(params: Readonly<{
             resolvedOriginRunId = sourceTurn.initiator === "workflow"
                 ? parseStoredSessionTurnFacts(sourceTurn).workflowInvocation?.runId ?? null
                 : null;
-            const sourceSession = await params.tx.session.findUnique({
-                where: { id: occurrence.sourceSessionId },
-                select: { latestTurnId: true },
-            });
-            if (sourceSession?.latestTurnId !== occurrence.sourceTurnId) return [];
         }
-        const [{ source, rows: candidates }] = await readAutomationSessionLifecycleCandidatesInTx(params.tx, [params.sourceSession]);
-        const rows = occurrence.event === "sessionIdle"
-            ? candidates.filter(row => selectsLifecycleEvent(row, occurrence.event)) : candidates;
-        if (rows.length === 0) return [];
         const admitForAccount = async (tx: Tx, accountId: string, accountRows: readonly SessionLifecycleCandidateRow[]) => {
             const providerLimitRows = providerLimitOccurrence === null ? []
                 : accountRows.filter(row => selectsLifecycleEvent(row, providerLimitOccurrence.event));

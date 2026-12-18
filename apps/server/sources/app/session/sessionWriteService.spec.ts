@@ -4001,6 +4001,7 @@ describe("sessionWriteService", () => {
                     pendingPermissionRequestCount: 0,
                     pendingUserActionRequestCount: 0,
                     pendingRequestObservedAt: null,
+                    latestTurnId: "turn-1",
                     latestTurnStatus: "in_progress",
                     lastRuntimeIssue: null,
                     active: true,
@@ -4018,6 +4019,7 @@ describe("sessionWriteService", () => {
                     pendingPermissionRequestCount: 0,
                     pendingUserActionRequestCount: 0,
                     pendingRequestObservedAt: null,
+                    latestTurnId: "turn-1",
                     latestTurnStatus: "in_progress",
                     lastRuntimeIssue: null,
                     active: true,
@@ -4048,6 +4050,7 @@ describe("sessionWriteService", () => {
                 presetPoolSelections: undefined,
                 recipientAccountIds: ["u1"],
                 sourceSession: expect.objectContaining({ id: "s1", accountId: "u1" }),
+                sourceLatestTurnId: "turn-1",
                 occurrence: {
                     v: 1,
                     kind: "sessionLifecycle",

@@ -619,6 +619,7 @@ describe('Session lifecycle scoped admission', () => {
                 await getSessionLifecycleAutomationPublicationAudienceInTx(tx, [source.id]);
                 for (const requestId of ['first-request', 'second-request']) await admitSessionLifecycleAutomationRunsTx({
                     tx, accountId: current.accountId, sourceSession: source, recipientAccountIds: [current.accountId],
+                    sourceLatestTurnId: turnId,
                     occurrence: { v: 1, kind: 'sessionLifecycle', event: 'userActionRequired', sourceSessionId: source.id,
                         sourceTurnId: turnId, requestId, requestKind: 'permission', occurredAt: Date.now() },
                 });
@@ -736,6 +737,49 @@ describe('Session lifecycle scoped admission', () => {
         // One per returned row to map it to the Session, and one to bucket admission.
         expect(accountReads).toBe(2 * triggerIds.size);
         expect(await db.automationRun.count({ where: { triggerId: { in: [...triggerIds] } } })).toBe(0);
+    });
+
+    it('reads each non-recipient Account authorization once in its lifecycle admission transaction', async () => {
+        const current = await owner();
+        const allowed = await owner();
+        const denied = await owner();
+        const source = await db.session.create({ data: { accountId: current.accountId, tag: randomUUID(),
+            encryptionMode: 'plain', metadata: '{}', archivedAt: new Date() } });
+        await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: source.id,
+            accountId: allowed.accountId, createdByAccountId: current.accountId, accessLevel: 'view' } });
+        const definition: AutomationSessionLifecycleTrigger = { kind: 'sessionLifecycle', events: ['sessionArchived'],
+            policy: { kind: 'everyMatch' }, subject: { kind: 'session', serverId, sessionId: source.id } };
+        const accepted = await habit(allowed, definition);
+        const refused = await habit(denied, definition);
+        const reads = new Map<string, number>();
+        const stop = observeSqliteRequests({ after(request) {
+            if (request.model === 'Session' && request.action === 'findUnique') {
+                const args = request.args as { where?: { id?: string }; select?: { grants?: {
+                    where?: { OR?: readonly { principalKind?: string; accountId?: { in?: readonly string[] } }[] };
+                } } };
+                if (args.where?.id !== source.id) return;
+                const account = args.select?.grants?.where?.OR?.find(arm => arm.principalKind === 'account')?.accountId?.in?.[0];
+                if (account !== allowed.accountId && account !== denied.accountId) return;
+                reads.set(account, (reads.get(account) ?? 0) + 1);
+            }
+        } });
+        try {
+            expect(await inTx(tx => admitSessionLifecycleAutomationRunsTx({ tx, accountId: current.accountId,
+                sourceSession: source, recipientAccountIds: [current.accountId], occurrence: { v: 1,
+                    kind: 'sessionLifecycle', event: 'sessionArchived', sourceSessionId: source.id,
+                    occurredAt: source.archivedAt!.getTime(),
+                },
+            }))).toEqual([]);
+            await vi.waitFor(async () => {
+                expect(reads.get(denied.accountId)).toBeGreaterThan(0);
+                expect(await db.automationRun.count({ where: { triggerId: accepted.trigger.id } })).toBe(1);
+            });
+            await inTx(async () => undefined);
+        } finally { stop(); }
+        expect(await db.automationRun.count({ where: { triggerId: accepted.trigger.id } })).toBe(1);
+        expect(await db.automationRun.count({ where: { triggerId: refused.trigger.id } })).toBe(0);
+        expect({ allowed: reads.get(allowed.accountId), denied: reads.get(denied.accountId) })
+            .toEqual({ allowed: 1, denied: 1 });
     });
 
     it('uses only the batched source audience when no lifecycle triggers match', async () => {

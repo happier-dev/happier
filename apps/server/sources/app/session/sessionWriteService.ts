@@ -3230,6 +3230,7 @@ async function publishCommittedSessionRequestOccurrencesInTx(tx: Tx, input: Read
             tx, accountId: input.ownerAccountId,
             presetPoolSelections: input.presetPoolSelections,
             sourceSession: input.sourceSession, recipientAccountIds: input.recipientAccountIds,
+            sourceLatestTurnId: input.source.latestTurnId,
             occurrence: buildSessionUserActionRequiredLifecycleOccurrence({ sessionId: input.sessionId, occurrence }),
         });
         scheduleSessionLifecycleAdmissionDiagnostics({

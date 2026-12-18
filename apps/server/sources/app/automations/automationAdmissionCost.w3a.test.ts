@@ -644,6 +644,7 @@ describe("Wave 3A server admission cost contracts (W3-01, W3-02, W3-03)", () => 
         const results = await inTx((activeTx) => admitSessionLifecycleAutomationRunsTx({
             tx: activeTx,
             accountId: "acc-1",
+            sourceLatestTurnId: "turn-wf-1",
             occurrence: {
                 v: 1,
                 kind: "sessionLifecycle",

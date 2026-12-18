@@ -844,7 +844,7 @@ describe("Session lifecycle Automation admission on SQLite", () => {
                     .resolves.toMatchObject({ status: "cleared" });
             }
         }
-        const fire = (requestId: string, turnId: string) => inTx(tx => admitSessionLifecycleAutomationRunsTx({ tx, accountId: current.accountId, sourceSession: current.sourceSession, recipientAccountIds: [current.accountId],
+        const fire = (requestId: string, turnId: string) => inTx(tx => admitSessionLifecycleAutomationRunsTx({ tx, accountId: current.accountId, sourceSession: current.sourceSession, recipientAccountIds: [current.accountId], sourceLatestTurnId: turnId,
             occurrence: { v: 1, kind: "sessionLifecycle", event: "userActionRequired", sourceSessionId: current.sessionId,
                 sourceTurnId: turnId, requestId, requestKind: "permission", occurredAt: Date.now() } }));
         await fire("workflow-request", workflowTurnId);
@@ -1669,6 +1669,39 @@ describe("Session lifecycle Automation admission on SQLite", () => {
         })).resolves.toEqual({ remainingOccurrences: 0 });
     });
 
+    it("reads attention Turn facts only after a trigger selects the committed occurrence", async () => {
+        const current = await source();
+        const readSourceFacts = async (version: number, requests: number) => {
+            let turnReads = 0;
+            let latestTurnReads = 0;
+            const stop = observeSqliteRequests({ before(request) {
+                if (request.action !== "findUnique") return;
+                const args = request.args as { select?: Record<string, unknown> };
+                if (request.model === "SessionTurn" && args.select?.workflowInvocationJson === true) turnReads += 1;
+                if (request.model === "Session" && args.select?.latestTurnId === true
+                    && Object.keys(args.select).length === 1) latestTurnReads += 1;
+            } });
+            try {
+                await expect(updateSessionAgentState({ actorUserId: current.accountId,
+                    sessionId: current.sessionId, expectedVersion: version, agentStateCiphertext: JSON.stringify({ version }),
+                    userActionRequiredOccurrences: Array.from({ length: requests }, (_, i) => ({
+                        sourceTurnId: current.turnId, requestId: `${current.suffix}-${version}-${i}`,
+                        requestKind: "permission", occurredAt: Date.now(),
+                    })),
+                })).resolves.toMatchObject({ ok: true, version: version + 1 });
+                return { turnReads, latestTurnReads };
+            } finally { stop(); }
+        };
+
+        expect.soft(await readSourceFacts(0, 2)).toEqual({ turnReads: 0, latestTurnReads: 0 });
+        const other = await trigger({ ...current, events: ["parentTurnStarted"], policy: { kind: "everyMatch" } });
+        expect.soft(await readSourceFacts(1, 2)).toEqual({ turnReads: 0, latestTurnReads: 0 });
+        const selected = await trigger({ ...current, events: ["userActionRequired"], policy: { kind: "everyMatch" } });
+        expect.soft(await readSourceFacts(2, 1)).toEqual({ turnReads: 1, latestTurnReads: 0 });
+        expect(await db.automationRun.count({ where: { triggerId: selected.id } })).toBe(1);
+        expect(await db.automationRun.count({ where: { triggerId: other.id } })).toBe(0);
+    });
+
     it("admits one content-free main-turn attention occurrence and rejects an unknown turn", async () => {
         const current = await source();
         const created = await trigger({
@@ -1680,6 +1713,7 @@ describe("Session lifecycle Automation admission on SQLite", () => {
         const admitted = await inTx(async (tx) => await admitSessionLifecycleAutomationRunsTx({
             tx,
             accountId: current.accountId, sourceSession: current.sourceSession, recipientAccountIds: [current.accountId],
+            sourceLatestTurnId: current.turnId,
             occurrence: {
                 v: 1,
                 kind: "sessionLifecycle",
@@ -1710,6 +1744,7 @@ describe("Session lifecycle Automation admission on SQLite", () => {
         await expect(inTx(async (tx) => await admitSessionLifecycleAutomationRunsTx({
             tx,
             accountId: current.accountId, sourceSession: current.sourceSession, recipientAccountIds: [current.accountId],
+            sourceLatestTurnId: current.turnId,
             occurrence: {
                 v: 1,
                 kind: "sessionLifecycle",
