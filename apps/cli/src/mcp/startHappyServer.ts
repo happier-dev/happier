@@ -1,4 +1,3 @@
-import { SKILL_READ_ACTION_ID_V1 } from '@happier-dev/protocol/prompts/library/skills/skillActionIdsV1';
 import { isSessionHappierToolsEnabled } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
 import type { IncomingMessage, OutgoingHttpHeaders, ServerResponse } from "node:http";
 import { json } from 'node:stream/consumers';
@@ -32,14 +31,13 @@ import type { RuntimeActiveTurnPermissionWitness } from '@/agent/runtime/turns/r
 import {
     createMcpActionSettingsProvider,
 } from '@/mcp/server/createMcpActionEnablement';
-import { readCurrentPluginToolCatalog, readMcpToolExecutionSignal } from './sessionMcpToolContext';
+import { readCurrentPluginToolCatalog, readMcpToolExecutionSignal, resolveSessionMcpRequiredDirectActionIds } from './sessionMcpToolContext';
 import type { RuntimeActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import type { SessionClientServerBinding } from '@/api/session/client/transport/sessionClientTransport';
 import type { SessionClientPort } from '@/api/session/sessionClientPort';
 import { DaemonPluginToolCatalogUnavailableError } from './pluginToolCatalogError';
 import { createSessionMcpToolInventory } from './server/sessionMcpToolInventory';
-import { mergeRequiredDirectActionIds } from './server/projectComputeToolExposure';
 import { SessionCapabilityNoticeV1Schema, SESSION_CAPABILITY_NOTICE_SIDECAR_KEY } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
 import type { SessionMcpLocalTransportOptions } from './runtime/sessionMcpLocalTransport';
 import { registerSessionMcpEndpointSession, type SessionMcpEndpointRegistration } from './runtime/sessionMcpHostEndpoint';
@@ -175,8 +173,7 @@ export async function startHappyServer(
         sessionCredentials: opts?.sessionCredentials,
         authorityScope: opts?.authorityScope,
     });
-    const requiredDirectActionIds = mergeRequiredDirectActionIds(opts?.requiredDirectActionIds,
-        client.readAdmittedSkill || (opts?.credentials && client.getCurrentSessionSkillItems) ? [SKILL_READ_ACTION_ID_V1] : undefined);
+    const requiredDirectActionIds = resolveSessionMcpRequiredDirectActionIds(client, opts?.requiredDirectActionIds, opts?.credentials);
     const readToolInventory = createSessionMcpToolInventory({
         client, actionSettingsProvider,
         happierToolsEnabled: opts?.happierToolsEnabled,

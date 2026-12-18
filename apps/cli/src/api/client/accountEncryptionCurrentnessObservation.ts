@@ -72,6 +72,7 @@ type CaptureLaunchCatalogRead = (catalog: RequesterLaunchCatalog) => (() => bool
 type Observation = Readonly<{
     readHomeSessionDefaults: ReadHomeSessionDefaults;
     captureLaunchCatalogRead: CaptureLaunchCatalogRead;
+    syncLaunchCatalogChanges(cursor: number, signal: AbortSignal): Promise<void>;
     subscribeWitness(listener: (witness: AccountEncryptionCurrentnessResponse | null) => void, onRetired?: () => void): () => void;
     read(signal?: AbortSignal, options?: Readonly<{ requireLiveObservation?: true }>): Promise<AccountEncryptionIdentity>;
     readWitness(signal?: AbortSignal, options?: WitnessReadOptions): Promise<AccountEncryptionCurrentnessResponse>;
@@ -102,7 +103,8 @@ type FollowPageEffects = {
     recoveringReceivers: boolean; sessionIds: Set<string> | null; environmentIds: Set<string>;
     resetEnvironmentAccess: boolean; environmentAccessRetired: boolean; resetInventory: boolean; inventoryUnavailable: boolean;
 };
-type SharedObservation = Omit<Observation, 'readHomeSessionDefaults' | 'captureLaunchCatalogRead'> & {
+type SharedObservation = Omit<Observation, 'readHomeSessionDefaults' | 'captureLaunchCatalogRead' | 'syncLaunchCatalogChanges'> & {
+    syncLaunchCatalogChanges(token: string, cursor: number, signal: AbortSignal): Promise<void>;
     readHomeSessionDefaults(token: string, ...args: Parameters<ReadHomeSessionDefaults>): ReturnType<ReadHomeSessionDefaults>;
     captureLaunchCatalogRead(token: string, catalog: RequesterLaunchCatalog): ReturnType<CaptureLaunchCatalogRead>;
     scope: Readonly<{ accountId: string; serverBaseUrl: string }>;
@@ -403,6 +405,8 @@ export function acquireRequesterAccountEncryptionCurrentness(scope: Scope): Obse
             const captured = !released && owned.captureLaunchCatalogRead(scope.token, catalog);
             return captured ? () => !released && captured() : undefined;
         },
+        syncLaunchCatalogChanges: (cursor, signal) =>
+            owned.syncLaunchCatalogChanges(scope.token, cursor, AbortSignal.any([signal, retirement.signal])),
         read: (signal, options) => released ? Promise.reject(new AccountEncryptionCurrentnessUnavailableError())
             : owned.read(signal ? AbortSignal.any([signal, retirement.signal]) : retirement.signal, options),
         readWitness: (signal, options) => released ? Promise.reject(new AccountEncryptionCurrentnessUnavailableError())
@@ -715,7 +719,7 @@ function createObservation(scope: Scope): SharedObservation {
                 const page = newFollowPageEffects(!followCursorAcknowledged);
                 let more = false;
                 do {
-                    followCursorAcknowledged = false;
+                    // The last classified cursor still covers delayed wakes while the next page is in flight.
                     const result = await runWithServerHttpBaseUrl(scope.serverBaseUrl, () => fetchChanges({
                         token, after: followCursor, signal: captured.signal,
                     }));
@@ -726,6 +730,7 @@ function createObservation(scope: Scope): SharedObservation {
                         followCursorAcknowledged = true;
                         more = isChangesPageFull(result.response, DEFAULT_ACCOUNT_CHANGES_PAGE_LIMIT);
                     } else {
+                        followCursorAcknowledged = false;
                         invalidateHomeDefaults();
                         invalidateLaunchCatalogs();
                         launchCatalogWake = undefined;
@@ -750,7 +755,10 @@ function createObservation(scope: Scope): SharedObservation {
                 if (page.recoveringReceivers && current()) await recoverFollowReceivers(token, captured.signal, current);
                 if (current()) publishFollowPageEffects(page);
             }
-        })().finally(() => {
+        })().catch(error => {
+            if (current()) followCursorAcknowledged = false;
+            throw error;
+        }).finally(() => {
             if (followSyncPending === work) followSyncPending = null;
             if (followSyncRequested && !disposed && connected && hasFollowDemand()) syncFollowChanges(followRequestedCursor);
         });
@@ -805,8 +813,11 @@ function createObservation(scope: Scope): SharedObservation {
                                 homeDefaultsWake = Math.max(homeDefaultsWake ?? 0, parsed.data.seq);
                             }
                         }
-                        if (!wake || (!wake.changeKinds?.length || wake.changeKinds.includes('account'))
-                            && (!wake.entityIds?.length || wake.entityIds.some(id => Object.values(launchCatalogKeys).some(key => key === id)))) {
+                        // An admitted runner may have woken the same feed before this socket delivered its copy.
+                        const catalogWakeAlreadyClassified = parsed.success && wake?.entityIds?.length
+                            && followCursorAcknowledged && parsed.data.seq <= followCursor;
+                        if (!catalogWakeAlreadyClassified && (!wake || (!wake.changeKinds?.length || wake.changeKinds.includes('account'))
+                            && (!wake.entityIds?.length || wake.entityIds.some(id => Object.values(launchCatalogKeys).some(key => key === id))))) {
                             invalidateLaunchCatalogs(wake?.entityIds);
                             if (parsed.success && parsed.data.seq > followCursor) {
                                 launchCatalogWake = Math.max(launchCatalogWake ?? 0, parsed.data.seq);
@@ -1058,6 +1069,14 @@ function createObservation(scope: Scope): SharedObservation {
             if (!ready()) return undefined;
             const revision = launchCatalogRevision[catalog];
             return () => revision === launchCatalogRevision[catalog] && ready();
+        },
+        async syncLaunchCatalogChanges(token, cursor, signal) {
+            signal.throwIfAborted();
+            if (disposed || token !== activeToken || !references.has(token) || !connected || !hasFollowDemand()) return;
+            // A runner can receive the committed wake first. Reconcile through the existing
+            // Account feed before opening a cached catalog. The cursor is only a wake hint.
+            if (!followCursorAcknowledged || cursor > followCursor) syncFollowChanges(cursor);
+            if (followSyncPending) await waitForObservation(followSyncPending, signal);
         },
         async readHomeSessionDefaults(token, homeId, readSigned, signal) {
             const callerSignal = signal ?? retirement.signal;

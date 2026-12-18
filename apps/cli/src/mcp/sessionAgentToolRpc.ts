@@ -39,7 +39,7 @@ export function registerHappierSessionAgentToolRpc(
                 if (toolExecutionSignal?.aborted) return { ok: false as const, errorCode: 'cancelled', error: 'cancelled' };
                 toolContext ??= createNativeToolContext(client, opts);
             }
-            const { readToolInventory, actionSettingsProvider, createHappierMcpToolExecutor } = toolContext;
+            const { readToolInventory, actionSettingsProvider, createHappierMcpToolExecutor, requiredDirectActionIds } = toolContext;
             let pluginToolCatalog: readonly ProjectedPluginToolCatalogEntry[];
             try {
                 pluginToolCatalog = await readCurrentPluginToolCatalog(client, readToolInventory, toolExecutionSignal);
@@ -69,7 +69,7 @@ export function registerHappierSessionAgentToolRpc(
                         ...(opts?.pluginRuntimeRegistryLease
                             ? { pluginRuntimeRegistryLease: opts.pluginRuntimeRegistryLease }
                             : {}),
-                        requiredDirectActionIds: opts?.requiredDirectActionIds,
+                        requiredDirectActionIds,
                         sessionInputVia: 'action',
                     }),
                 };

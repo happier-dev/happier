@@ -2,6 +2,19 @@ import type { AgentCompositionToolSelection } from '@/plugins/runtime/hooks/exec
 import type { ProjectedPluginToolCatalogEntry } from '@/plugins/runtime/toolCatalog';
 import type { HappyMcpSessionClient } from './startHappyServer';
 import type { createSessionMcpToolInventory } from './server/sessionMcpToolInventory';
+import type { ActionId } from '@happier-dev/protocol';
+import { SKILL_READ_ACTION_ID_V1 } from '@happier-dev/protocol/prompts/library/skills/skillActionIdsV1';
+import type { StoredCredentials } from '@/persistence';
+import { mergeRequiredDirectActionIds } from './server/projectComputeToolExposure';
+
+export function resolveSessionMcpRequiredDirectActionIds(
+    client: HappyMcpSessionClient,
+    alreadyRequired: readonly ActionId[] | undefined,
+    accountCredentials?: StoredCredentials | null,
+): readonly ActionId[] | undefined {
+    return mergeRequiredDirectActionIds(alreadyRequired,
+        client.readAdmittedSkill || (accountCredentials && client.getCurrentSessionSkillItems) ? [SKILL_READ_ACTION_ID_V1] : undefined);
+}
 
 export function filterPluginToolsForActiveAgentComposition(
     pluginToolCatalog: readonly ProjectedPluginToolCatalogEntry[],

@@ -1,5 +1,6 @@
 import { isSessionAccountWithheld, WITHHELD_SESSION_CREDENTIALS } from '@/agent/runtime/lifecycle/withheldSessionAccount';
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
 import { REQUESTER_ADMITTED_FACTS_UNAVAILABLE } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { unavailableWidgetMentions } from '@/agent/runtime/turns/resolveWidgetMentionReferences';
 import { resolvePermissionModeForQueueingUserMessage } from '@/agent/runtime/permissions/modeFromUserMessage';
@@ -158,6 +159,7 @@ import type { McpToolPolicyContext } from '@/mcp/runtime/resolveMcpToolIdentity'
 import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
 import { parseAgentPermissionIntentV1Alias } from '@happier-dev/protocol/runtime/permissionIntentV1';
 import { readRunnerDeliveredSkillItems, resolveRunnerSkills, type RunnerSkillsResult } from '@/prompts/skills/runtime/resolveRunnerSkills';
+import { resolveAgentSkillsCapability } from '@/agent/skills/resolveAgentSkillsCapability';
 import { readAppliedSessionSkillDelivery } from '@/prompts/skills/runtime/reapplySessionSkills';
 import { resolveCapabilityApplyAgentFacts } from '@/session/runtime/capabilityApplyFacts';
 import type { AgentCatalogEntry } from '@/agent/catalog/types';
@@ -166,6 +168,7 @@ import type { ResolvedAgentContribution } from '@/plugins/projection/registry/ty
 import { publishRunnerSkillNotice } from '@/prompts/skills/runtime/publishRunnerSkillNotice';
 import { readPromptLibraryCatalogRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { applyRunnerMcpSessionContext } from '@/mcp/runtime/applyRunnerMcpSessionContext';
+import { createAdmittedSkillReader } from '@/prompts/skills/runtime/createAdmittedSkillReader';
 import { bindHappierSessionTasks } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionWorkState';
 import { createSessionRoleContext } from '@/session/roles/sessionRoleContext';
 import { createAdmittedRoleOverridesSource } from '@/session/roles/admittedRoleOverrides';
@@ -1441,8 +1444,10 @@ async function runHostedSessionRuntime(
     }
     session = newSession;
     workerUpdatePublication?.bind(newSession);
-    if (roleContext || previousMcp?.readCodingPromptBehavior) applyRunnerMcpSessionContext(newSession, {
+    const admittedSkillReader = previousSession?.sessionId === newSession.sessionId ? previousMcp?.readAdmittedSkill : undefined;
+    if (roleContext || previousMcp?.readCodingPromptBehavior || admittedSkillReader) applyRunnerMcpSessionContext(newSession, {
       ...(roleContext ? { getSessionRoleContext: roleContext } : {}),
+      ...(admittedSkillReader ? { readAdmittedSkill: admittedSkillReader } : {}),
       ...(previousMcp?.readCodingPromptBehavior ? { readCodingPromptBehavior: previousMcp.readCodingPromptBehavior } : {}),
     });
     if (previousSession !== newSession && previousMcp?.publishHappierSessionTasks) {
@@ -3058,6 +3063,11 @@ async function runHostedSessionRuntime(
   } satisfies Pick<AccountSettingsSnapshotResolver,
     'readOperationContext' | 'readAdmittedFacts' | 'releaseAdmittedFacts' | 'readAgentExecutionContext'>);
   let runnerSkills: RunnerSkillsResult | null = null;
+  const recordAppliedSkills = (result: RunnerSkillsResult) => {
+    runnerSkills = result;
+    void publishRunnerSkillNotice(currentLifecycleSession, result).catch(error =>
+      logger.debug('[HOST RUNTIME] Skill notice publication failed', { error: String(error) }));
+  };
   let activeAgentCompositionToolSelection: AgentCompositionToolSelection | null = null;
   const traceCapabilityPreparation = async <T>(phase: string, work: () => Promise<T>): Promise<T> => {
     const startedAt = performance.now();
@@ -3070,7 +3080,29 @@ async function runHostedSessionRuntime(
   };
   // Skills and MCP have independent source/materialization owners. Their
   // captured Account fences still run; neither needs the other's IO to finish.
+  const readProtectedSkills = async (
+    lifecycle: 'start' | 'reapply' | 'observe', signal: AbortSignal, accountChangesCursor?: number,
+  ): Promise<RunnerSkillsResult> => {
+    const facts = await readProtectedAdmittedFacts()?.({ kind: 'selected_skills', lifecycle,
+      ...(accountChangesCursor !== undefined ? { accountChangesCursor } : {}),
+    }, signal);
+    if (facts?.kind !== 'selected_skills') throw new PluginError({
+      code: REQUESTER_ADMITTED_FACTS_UNAVAILABLE, message: 'Requester Session Skills are unavailable',
+    });
+    return facts;
+  };
   const skillsPreparation = traceCapabilityPreparation('skills_preparation', async () => {
+    if (protectedRequesterLaunch?.projection.sessionId === currentLifecycleSession.sessionId) {
+      if (agentToolsDelivery === 'unsupported' && resolveAgentSkillsCapability(policyAgentId, sessionAgentCatalog).delivery === 'none') return null;
+      try {
+        return await readProtectedSkills('start', startupRegistrationLifetime.signal);
+      } catch (error) {
+        if (startupRegistrationLifetime.signal.aborted || !isPluginError(error)
+          || error.code !== REQUESTER_ADMITTED_FACTS_UNAVAILABLE) throw error;
+        return { plan: { plan: 'none', items: [], nativeDisables: [], diagnostics: [] },
+          indexItems: [], unavailable: true, unavailableReason: error.code } satisfies RunnerSkillsResult;
+      }
+    }
     if (runtimeAuthority.scope !== 'account' || !runtimeAuthority.accountCredentials) return null;
     const accountSnapshot = getActiveAccountSettingsSnapshot();
     return await runWithServerHttpBaseUrl(sessionOpenContext.home.serverUrl, () => resolveRunnerSkills({
@@ -3101,11 +3133,20 @@ async function runHostedSessionRuntime(
     const activeRunnerMcpAccountSnapshot = !readAdmittedMcp && receivesUserMcpServers && !managedMcpExplicitlyEmpty
       ? await resolveSessionAccountSettingsSnapshot({ mcpServerCatalog: true }) : null;
     const runnerMcpSavedSecretResources = activeRunnerMcpAccountSnapshot?.savedSecretResources;
+    const skillSessionId = currentLifecycleSession.sessionId;
+    const readAdmittedFacts = readProtectedAdmittedFacts();
     const runnerMcpSession = applyRunnerMcpSessionContext(currentLifecycleSession, {
       ...(agentToolsDelivery !== 'unsupported' ? { publishHappierSessionTasks: makeSessionTaskPublisher(session) } : {}),
       getSessionRoleContext: () => sessionRoleContext,
       readCodingPromptBehavior: () => resolveFreshSessionSystemPrompt?.readCodingPromptBehavior?.() ?? null,
       getCurrentSessionSkillItems: () => readRunnerDeliveredSkillItems(runnerSkills),
+      ...(readAdmittedFacts ? { readAdmittedSkill: createAdmittedSkillReader({
+        sessionId: skillSessionId,
+        signal: startupRegistrationLifetime.signal,
+        isCurrent: () => currentLifecycleSession.sessionId === skillSessionId && readProtectedAdmittedFacts() === readAdmittedFacts,
+        readItems: () => readRunnerDeliveredSkillItems(runnerSkills),
+        readAdmittedFacts,
+      }) } : {}),
       getCurrentResolvedRoles: sessionRoleContext.readResolvedRoles,
       getPluginMcpRuntimeRegistry: () => config.pluginMcpRuntimeRegistry ?? config.pluginRuntimeRegistryLease?.registry ?? null,
       getPluginMcpPort: () => daemonTurnContributionsBridge?.pluginMcp ?? null,
@@ -4581,6 +4622,12 @@ async function runHostedSessionRuntime(
         ...(capabilitySelectionInitialOwnerMetadata && readCapabilitySelectionOwnerMetadata && publishOwnerRuntimeFacts
           ? { ownerMetadata: { initial: capabilitySelectionInitialOwnerMetadata, read: readCapabilitySelectionOwnerMetadata,
             publish: publishOwnerRuntimeFacts } } : {}),
+        ...(protectedRequesterLaunch?.projection.sessionId === currentLifecycleSession.sessionId && runnerSkills?.selectedIds
+          ? { admittedSkillSelection: {
+            initial: runnerSkills.selectedIds,
+            read: async (signal: AbortSignal, accountChangesCursor?: number) =>
+              (await readProtectedSkills('observe', signal, accountChangesCursor)).selectedIds ?? null,
+          } } : {}),
         initialSkillRules: runnerSkills?.reach,
         initialMcpRules: runnerMcpReach,
         readMcpRules: () => {
@@ -4604,10 +4651,17 @@ async function runHostedSessionRuntime(
                 catalog: { revision: read.revision, authority: read.authority } } : null;
         },
         subscribeAccountSettings: listener => {
+          if (protectedRequesterLaunch?.projection.sessionId === currentLifecycleSession.sessionId) {
+            return currentLifecycleSession.subscribeProtectedPromptLibraryChange?.(listener) ?? (() => {});
+          }
           observeCapabilityAccountSettings = listener;
           return () => { if (observeCapabilityAccountSettings === listener) observeCapabilityAccountSettings = null; };
         },
-        ...(runtimeAuthority.scope === 'account' && runtimeAuthority.accountCredentials ? { skillsRunner: {
+        ...(protectedRequesterLaunch?.projection.sessionId === currentLifecycleSession.sessionId ? { skillsRunner: {
+          readPrepared: (signal: AbortSignal) => readProtectedSkills('reapply', signal),
+          runtime: hookRuntime,
+          onApplied: recordAppliedSkills,
+        } } : runtimeAuthority.scope === 'account' && runtimeAuthority.accountCredentials ? { skillsRunner: {
           readInput: () => ({
             ownerKey: currentLifecycleSession.sessionId, agentId: policyAgentId, machineId, directory: runtimeDirectory,
             sessionMetadata: currentLifecycleSession.getMetadataSnapshot(), credentials: runtimeAuthority.accountCredentials,
@@ -4618,11 +4672,7 @@ async function runHostedSessionRuntime(
               && getActiveAccountSettingsSnapshotLifetimeToken() === mcpAccountLifetimeToken,
           }),
           runtime: hookRuntime,
-          onApplied: (result: RunnerSkillsResult) => {
-            runnerSkills = result;
-            void publishRunnerSkillNotice(currentLifecycleSession, result).catch(error =>
-              logger.debug('[HOST RUNTIME] Skill notice publication failed', { error: String(error) }));
-          },
+          onApplied: recordAppliedSkills,
         } } : {}),
       },
       messageBuffer,

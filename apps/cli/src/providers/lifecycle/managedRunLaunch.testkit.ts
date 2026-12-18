@@ -34,6 +34,7 @@ export async function createManagedRunLaunchFixture(input: Readonly<{ directory?
   manualModelPolicy?: 'allowed' | 'catalog-only';
   supportsFreeformModelIds?: boolean;
   includeBundledDeclarations?: boolean;
+  sessionSkills?: true | 'native_mcp';
   externalProvider?: boolean;
   activateAgent?: boolean;
   sessionRunnerFactoryModule?: string;
@@ -108,7 +109,10 @@ export async function createManagedRunLaunchFixture(input: Readonly<{ directory?
           install: { manual: { kind: 'none' } },
           auth: { support: 'status_only', environmentVariables: ['RUN_NATIVE_API_KEY'], missingCredentialState: 'logged_out', loginLaunches: [] },
         } } : {}),
-        capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true,
+        capabilities: { ...(input.sessionSkills ? { tools: input.sessionSkills === 'native_mcp'
+          ? { delivery: 'native_mcp', mcpToolControl: { off: 'hidden', approval: 'native' } }
+          : { delivery: 'native_extension' },
+          skills: { delivery: 'none', nativeDisable: 'unsupported', liveReload: 'unsupported' } } : {}), sessions: { open: ['create'], delivery: ['newTurn'], cancel: true,
           ...(input.workspaceWrites ? { workspaceWrites: input.workspaceWrites } : {}),
           executionRunContext: { versions: [1] } } },
         providerRequirements: { acceptsProtocols: ['openai-responses'], required: input.requiredCapabilities ?? { streaming: true },

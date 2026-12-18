@@ -7,6 +7,7 @@ import type { RuntimeActiveTurnPermissionWitness } from '@/agent/runtime/turns/r
 import type { ResolvedRolesSnapshotV1 } from '@happier-dev/protocol';
 import type { RoleSourceReader } from '@/session/roles/roleSources';
 import type { SessionSkillReadItemV1 } from '@happier-dev/protocol/prompts/library/skills/skillReadV1';
+import type { HappyMcpSessionClient } from '../startHappyServer';
 import type { bindHappierSessionTasks } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionWorkState';
 type WorkspaceWritesPolicyPreparation = (workspaceWrites: 'allow' | 'deny', context: import('@happier-dev/protocol').ActionExecutorContext) => Promise<Readonly<{ ok: true }> | Readonly<{ ok: false; errorCode: string }>>;
 
@@ -17,6 +18,7 @@ export type RunnerMcpSessionContextAccessors = Readonly<{
   getPluginMcpRuntimeRegistry?: () => import('@/plugins/runtime/resolveExecutablePluginRuntimeRegistry').ResolvedExecutablePluginRuntimeRegistry | null;
   getPluginMcpPort?: () => import('./pluginMcpPort').PluginMcpPort | null;
   getCurrentSessionSkillItems?: () => readonly SessionSkillReadItemV1[] | null;
+  readAdmittedSkill?: HappyMcpSessionClient['readAdmittedSkill'];
   getCurrentResolvedRoles?: () => ResolvedRolesSnapshotV1;
   readRoleSources?: RoleSourceReader;
   getCurrentWorkspaceWrites?: () => 'allow' | 'deny' | undefined;
@@ -42,6 +44,7 @@ export type RunnerMcpSessionWithContext<TSession> = TSession & {
   getPluginMcpRuntimeRegistry?: RunnerMcpSessionContextAccessors['getPluginMcpRuntimeRegistry'];
   getPluginMcpPort?: RunnerMcpSessionContextAccessors['getPluginMcpPort'];
   getCurrentSessionSkillItems?: RunnerMcpSessionContextAccessors['getCurrentSessionSkillItems'];
+  readAdmittedSkill?: RunnerMcpSessionContextAccessors['readAdmittedSkill'];
   getCurrentResolvedRoles?: () => ResolvedRolesSnapshotV1;
   readRoleSources?: RoleSourceReader;
   getCurrentWorkspaceWrites?: () => 'allow' | 'deny' | undefined;
@@ -70,6 +73,7 @@ export function applyRunnerMcpSessionContext<TSession extends object>(
   if (accessors.readCodingPromptBehavior) target.readCodingPromptBehavior = accessors.readCodingPromptBehavior;
   if (accessors.getSessionRoleContext) target.getSessionRoleContext = accessors.getSessionRoleContext;
   if (accessors.getCurrentSessionSkillItems) target.getCurrentSessionSkillItems = accessors.getCurrentSessionSkillItems;
+  if (accessors.readAdmittedSkill) target.readAdmittedSkill = accessors.readAdmittedSkill;
   if (accessors.getPluginMcpRuntimeRegistry) target.getPluginMcpRuntimeRegistry = accessors.getPluginMcpRuntimeRegistry;
   if (accessors.getPluginMcpPort) target.getPluginMcpPort = accessors.getPluginMcpPort;
   if (accessors.getCurrentResolvedRoles) target.getCurrentResolvedRoles = accessors.getCurrentResolvedRoles;

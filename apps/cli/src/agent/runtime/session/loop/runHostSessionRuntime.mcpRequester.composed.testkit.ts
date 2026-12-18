@@ -26,7 +26,9 @@ export async function startMcpRequesterParent(input: Readonly<{
   sessionRow?: Parameters<ApiClient['sessionSyncClient']>[0];
   api: ApiClient;
   machineId: string;
-  snapshot: ActiveAccountSettingsSnapshot;
+  snapshot?: ActiveAccountSettingsSnapshot;
+  accountSettingsContext?: HostSessionRuntimeRunOptions['accountSettingsContext'];
+  daemonTurnContributionsBridge?: import('@/agent/runtime/session/process/agentRuntimeDaemonTurnContributionsBridge').DaemonAgentRuntimeTurnContributionsBridge;
   pluginRuntimeRegistryLease: HostSessionRuntimeConfig['pluginRuntimeRegistryLease'];
   backendTarget?: HostSessionRuntimeRunOptions['backendTarget'];
   nativeParentSelection?: boolean;
@@ -54,8 +56,10 @@ export async function startMcpRequesterParent(input: Readonly<{
   const vendorModel = { currentModelId: 'default', models: [{ id: 'default', name: 'Default' }] };
   let completeCurrentTurn: (() => void) | undefined;
   const providerInputs: Parameters<AgentSessionRuntime['send']>[0][] = [];
-  const createSdkSession = (): AgentSessionRuntime => {
+  const providerSessions: { sessionId: string; disposed: AbortSignal }[] = [];
+  const createSdkSession = (sessionId: string): AgentSessionRuntime => {
     const lifetime = new AbortController();
+    providerSessions.push({ sessionId, disposed: lifetime.signal });
     let eventSequence = 0;
     let eventListener: ((event: AgentSessionRuntimeEvent) => void) | undefined;
     let incarnationTurnId: string | null = null;
@@ -85,7 +89,7 @@ export async function startMcpRequesterParent(input: Readonly<{
   const openSdkSession: NonNullable<AgentRuntime['sessions']>['open'] = async (_request, context) => {
     context.session.services.models.bind({ read: () => vendorModel,
       subscribe(listener) { listener(vendorModel); return { dispose() {} }; } });
-    return createSdkSession();
+    return createSdkSession(context.session.id);
   };
   // Only the retained fixture Agent's external SDK open is replaced. Its
   // executable source, bootstrap, authority claim and input admission stay real.
@@ -137,7 +141,8 @@ export async function startMcpRequesterParent(input: Readonly<{
     } : {}),
   };
   const outcome = runHostSessionRuntime({ credentials: input.credentials, directory: metadata.path,
-    startedBy: input.foregroundRunnerBootstrap ? 'terminal' : 'daemon', accountSettingsContext: { ...input.snapshot, whenRefreshed: null },
+    startedBy: input.foregroundRunnerBootstrap ? 'terminal' : 'daemon',
+    accountSettingsContext: input.accountSettingsContext ?? (input.snapshot ? { ...input.snapshot, whenRefreshed: null } : null),
     ...(input.backendTarget ? { backendTarget: input.backendTarget } : {}) }, {
     ...(input.foregroundRunnerBootstrap ? nativePlan?.config : {}),
     flavor: 'pi', policyAgentId: 'pi', backendDisplayName: 'Pi', providerName: 'Pi',
@@ -163,6 +168,9 @@ export async function startMcpRequesterParent(input: Readonly<{
       return { operations: vendor, nativeRuntime: vendor };
     },
   }, {
+    ...(input.daemonTurnContributionsBridge ? { sessionLoopLifecycleDeps: {
+      daemonTurnContributionsBridge: input.daemonTurnContributionsBridge,
+    } } : {}),
     initializeBackendApiContextFn: async () => ({ api: input.api, machineId: input.machineId }),
     initializeBackendRunSessionFn: async params => {
       if (input.nativeParentSelection) {
@@ -186,6 +194,9 @@ export async function startMcpRequesterParent(input: Readonly<{
     }
     return { parent, mcpSession, readControls: () => controls,
       readProviderInputs: () => [...providerInputs],
+      readProviderSessions: () => providerSessions.map(({ sessionId, disposed }) => ({
+        sessionId, disposed: disposed.aborted,
+      })),
       completeCurrentTurn() {
         if (!completeCurrentTurn) throw new Error('Native provider turn is unavailable');
         completeCurrentTurn();
@@ -198,6 +209,11 @@ export async function startMcpRequesterParent(input: Readonly<{
         if (!startedRuntime) throw new Error('Native Session runtime is unavailable');
         await startedRuntime.sendTurnPrompt(text, { localId: crypto.randomUUID(),
           turnId: crypto.randomUUID(), userMessageSeq: 1 });
+      },
+      async reopenNativeAgent() {
+        if (!startedRuntime) throw new Error('Native Session runtime is unavailable');
+        // The fixture vendor never publishes a native conversation ID.
+        await startedRuntime.resetOrDisposeRuntime('runtime_recovery', { kind: 'create', admittedPermissionMode: 'default' });
       },
       async stop() {
       try {

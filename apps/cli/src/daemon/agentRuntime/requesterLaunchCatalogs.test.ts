@@ -11,6 +11,7 @@ import { buildPromptLibraryPhysicalKeyV1, PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLi
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { acquireRequesterAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { createDeferred } from '@/testkit/async/deferred';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
@@ -80,11 +81,19 @@ describe('Requester catalog launch bootstrap', () => {
     let ruleRevision = 3;
     let rulesDeleted = false;
     let entityId: string = MCP_SERVER_CATALOG_ACCOUNT_KEY_V1;
+    const heldPageStarted = createDeferred<number>();
+    const releaseHeldPage = createDeferred();
+    let holdNextPage = false;
     const get = vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
       const parsed = new URL(url);
       if (parsed.pathname === '/v1/account/encryption/currentness') return { status: 200, data: fact };
       if (parsed.pathname === '/v2/changes') {
         const after = Number(parsed.searchParams.get('after') ?? 0);
+        if (holdNextPage) {
+          holdNextPage = false;
+          heldPageStarted.resolve(after);
+          await releaseHeldPage.promise;
+        }
         const changes = cursor > after ? [{ cursor, kind: 'account', entityId, changedAt: 1 }] : [];
         return { status: 200, data: { changes, nextCursor: cursor } };
       }
@@ -153,20 +162,43 @@ describe('Requester catalog launch bootstrap', () => {
           await vi.waitFor(() => expect(observation.captureLaunchCatalogRead('mcp')).toBeTypeOf('function'));
           await store.readCatalogForOperation();
           expect(readRevisions()).toEqual({ mcp: 3 });
-          cursor++;
-          entityId = buildPromptLibraryPhysicalKeyV1('skill-rules');
+          const skillRulesCursor = ++cursor;
+          const skillRulesEntityId = buildPromptLibraryPhysicalKeyV1('skill-rules');
+          entityId = skillRulesEntityId;
           ruleRevision++;
           rulesDeleted = true;
-          await channel.hintAccountChange(cursor);
-          expect(readRevisions()).toEqual({});
-          await vi.waitFor(() => expect(observation.captureLaunchCatalogRead('skillRules')).toBeTypeOf('function'));
+          // The admitted runner's wake reaches the feed before the daemon's socket copy.
+          await observation.syncLaunchCatalogChanges(skillRulesCursor, new AbortController().signal);
+          expect(readRevisions()).toEqual({ mcp: 3 });
           await promptStore.readPromptLibraryCatalog(undefined, { maintainSource: false, demandKey: 'skill-rules' });
-          expect(readRevisions()).toEqual({ skillRules: 4 });
+          expect(readRevisions()).toEqual({ mcp: 3, skillRules: 4 });
+
+          const socket = channel.clients.find(client => client.connected);
+          const peer = socket?.id ? channel.server.sockets.sockets.get(socket.id) : undefined;
+          if (!socket || !peer) throw new Error('Requester observation channel is unavailable');
+          const deliverWake = async (seq: number, id: string) => {
+            const received = createDeferred();
+            socket.once('update', () => received.resolve());
+            peer.emit('update', { id: `row-${seq}`, seq, createdAt: 2,
+              body: { t: 'account-change', changeKinds: ['account'], entityIds: [id] } });
+            await received.promise;
+          };
+          entityId = buildPromptLibraryPhysicalKeyV1('folders');
+          holdNextPage = true;
+          await deliverWake(++cursor, entityId);
+          expect(await heldPageStarted.promise).toBe(skillRulesCursor);
+          expect(readRevisions().skillRules).toBeUndefined();
+          await deliverWake(skillRulesCursor, skillRulesEntityId);
+          releaseHeldPage.resolve();
+          await vi.waitFor(() => expect(observation.captureLaunchCatalogRead('skillRules')).toBeTypeOf('function'));
+          expect(readRevisions(), 'the delayed, already classified wake must preserve the published Skill Rules revision')
+            .toEqual({ mcp: 3, skillRules: 4 });
           await channel.disconnect();
           await vi.waitFor(() => expect(readRevisions()).toEqual({}));
         });
       } finally { release(); }
     } finally {
+      releaseHeldPage.resolve();
       get.mockRestore();
       await foreignBearer.dispose();
       await observation.dispose();

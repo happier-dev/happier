@@ -11,6 +11,7 @@ import { registerExecutionRunRpcHandlers } from '@/rpc/handlers/executionRuns/re
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { AgentRuntimeDaemonServiceResponseV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
+import { FIRST_PARTY_SKILLS_V1 } from '@happier-dev/protocol/prompts/library/skills/firstPartySkillsV1';
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { decodeRunnerDaemonPluginServiceWireValueV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonPluginServicesProtocol';
@@ -112,6 +113,273 @@ it('prepares an explicitly selected attached Run skill through the captured requ
     expect(authenticatedPromptReads).toEqual([`Bearer ${requester.bootstrap.credentials.token}`]);
     expect(requester.bootstrap.credentials.token).not.toBe(fixture.credentials.token);
   } finally { await fixture.cleanup(); }
+});
+
+it.each(['start', 'reapply'] as const)('prepares selected Skills at protected Session %s without an attached Run', async lifecycle => {
+  const fixture = await createAttachedManagedRunFixture({ issuedRequester: true, requesterAccountId: 'guest', sessionSkills: true });
+  const requester = fixture.requester;
+  const home = vi.mocked(axios.get);
+  const homeRead = home.getMockImplementation();
+  const { fetchSessionById } = await import('@/session/transport/http/sessionsHttp');
+  const sessionRead = vi.mocked(fetchSessionById);
+  const readOwnerSession = sessionRead.getMockImplementation();
+  if (!requester || !homeRead || !readOwnerSession) throw new Error('Expected requester and Home transport');
+  const promptReaders: string[] = [];
+  home.mockImplementation(async (url: string, config) => {
+    if (new URL(url).pathname === '/v1/account/entity-rows/prompt-library') {
+      promptReaders.push(String(config?.headers?.Authorization ?? ''));
+      return { status: 200, data: { status: 'listed', rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({
+        key, revision: 1, content: { t: 'plain', v: emptyPromptLibraryRecordV1(key) },
+      })) } };
+    }
+    return await homeRead(url, config);
+  });
+  let otherPerson = false;
+  sessionRead.mockImplementation(async input => {
+    const row = await readOwnerSession(input);
+    if (!row || input.sessionId !== 'parent-session') return row;
+    return { ...row,
+      metadata: JSON.stringify({ ...JSON.parse(row.metadata ?? '{}'), skillSelectionV1: {
+        v: 1, forceIncludeSkillIds: ['happier:happier'],
+        forceExcludeSkillIds: FIRST_PARTY_SKILLS_V1.map(skill => skill.skillId).filter(id => id !== 'happier:happier'),
+        excludeNativeSkillNames: [],
+      } }),
+      ...(otherPerson ? { share: { accessLevel: 'view' as const, canApprovePermissions: false } } : {}),
+    };
+  });
+  try {
+    // Placed Sessions can have a private requester even when there is no attached Run host.
+    delete fixture.tracked.hostedSession;
+    const readSkills = () => fixture.dispatch({ kind: 'admitted_facts.read', demand: { kind: 'selected_skills', lifecycle } });
+    let reply: unknown;
+    try { reply = await readSkills(); }
+    catch (error) { reply = { dispatcherError: String(error) }; }
+    expect(reply).toMatchObject({ ok: true, result: { facts: { kind: 'selected_skills', indexItems: [
+      expect.objectContaining({ skillId: 'happier:happier' }),
+    ] } } });
+    expect(promptReaders).toContain(`Bearer ${requester.bootstrap.credentials.token}`);
+    expect(promptReaders).not.toContain(`Bearer ${fixture.credentials.token}`);
+    otherPerson = true;
+    await expect(readSkills()).resolves.toMatchObject({ ok: false, error: { code: 'requester_admitted_facts_unavailable' } });
+  } finally {
+    home.mockImplementation(homeRead);
+    sessionRead.mockImplementation(readOwnerSession);
+    await fixture.cleanup();
+  }
+});
+
+it('opens only a listed non-built-in Skill from a protected Session Action through requester Home after reopening the native Agent in the same Session', async () => {
+  const { getActionSpec } = await import('@happier-dev/protocol/actions/actionSpecs');
+  const { SKILL_READ_ACTION_ID_V1 } = await import('@happier-dev/protocol/prompts/library/skills/skillActionIdsV1');
+  const { connectSessionMcpClient } = await import('@/mcp/runtime/sessionMcpLocalClient');
+  const { REQUESTER_ADMITTED_FACTS_UNAVAILABLE } = await import('@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol');
+  const { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } = await import('@happier-dev/protocol/storage/artifactStoredContent');
+  const { PluginError } = await import('@happier-dev/plugin-sdk');
+  const { createPlainSessionFixture } = await import('@/testkit/backends/sessionFixtures');
+  const { artifactListResponse, artifactReadResponse } = await import('@/testkit/http/artifactHome');
+  const { ArtifactReadBatchInputV1Schema } = await import('@happier-dev/protocol/artifacts/artifactAccessV1');
+  const { readHostedSessionScope, runInHostedSessionScope } = await import('@/agent/runtime/lifecycle/hostedSessionScope');
+  const { projectSessionHostRequesterSettings, readSessionHostRequesterSettingsContext } = await import('@/agent/runtime/lifecycle/sessionHostRequesterSettings');
+  const { createRequesterMcpSessionTransport } = await import('@/agent/runtime/session/loop/requesterAccountMcpSession.composed.testkit');
+  const { startMcpRequesterParent } = await import('@/agent/runtime/session/loop/runHostSessionRuntime.mcpRequester.composed.testkit');
+  const { bindRequesterSessionCredentialScope } = await import('@/persistence');
+  const { runWithServerHttpBaseUrl } = await import('@/api/client/serverHttpBaseUrl');
+  const fixture = await createAttachedManagedRunFixture({ issuedRequester: true, requesterAccountId: 'guest', sessionSkills: 'native_mcp' });
+  const readHome = vi.mocked(axios.get);
+  const originalRead = readHome.getMockImplementation();
+  const postHome = vi.mocked(axios.post);
+  const originalPost = postHome.getMockImplementation();
+  try {
+    const requester = fixture.requester;
+    if (!requester || !originalRead || !originalPost) throw new Error('Expected admitted requester and Home transport');
+    const { attribution, credentials, serverHttpBaseUrl, homeServerIdentityId } = requester.bootstrap;
+    const sessionId = fixture.context.sessionId;
+    const backendTarget = { kind: 'agent', identity: { pluginId: 'acme.managed-run', localId: 'agent' } } as const;
+    const projection = projectSessionHostRequesterSettings({ accountId: attribution.accountId,
+      serverId: attribution.serverId, sessionId, homeServerIdentityId, versionFloor: 0 }, requester.readAccountSettingsSnapshot(), backendTarget);
+    const sessionCredentials = bindRequesterSessionCredentialScope({ ...credentials }, {
+      serverId: attribution.serverId, serverHttpBaseUrl,
+      requesterSession: { sessionId, homeServerIdentityId, attribution,
+        machineAdmission: { custodianAccountId: 'account', role: 'use' } },
+    });
+    const skillId = 'selected-library-skill';
+    const skillMd = '---\nname: requester-review\ndescription: Review changes\n---\nGuest instructions';
+    const body = { v: 1, createdAtMs: 1, updatedAtMs: 1, entries: [
+      { path: 'SKILL.md', contentKind: 'utf8', contentBase64: Buffer.from(skillMd).toString('base64') },
+      { path: 'references/note.bin', contentKind: 'binary', contentBase64: 'AAEC/w==', unixMode: 0o755 },
+    ] };
+    const artifact = { id: skillId, ownerAccountId: attribution.accountId, access: 'owner', publicAudience: 'none', encryptionMode: 'plain',
+      header: encodePlainArtifactStoredContent({ v: 1, kind: 'prompt_bundle.v2', title: 'Private Skill', bundleSchemaId: 'skills.skill_md_v1' }),
+      body: encodePlainArtifactStoredContent({ body: JSON.stringify(body) }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+      headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+    const unlisted = { ...artifact, id: 'not-listed' };
+    const readArtifact = (id: string) => [artifact, unlisted].find(row => row.id === id) ?? null;
+    const expectedHome = new URL(serverHttpBaseUrl).origin;
+    const expectedBearer = `Bearer ${credentials.token}`;
+    const artifactBodyReads: string[] = [];
+    expect(credentials.token).not.toBe(fixture.credentials.token);
+    postHome.mockImplementation(async (url: string, input, config) => {
+      const { origin, pathname } = new URL(url);
+      if (pathname === '/v1/artifacts/read') {
+        expect(origin).toBe(expectedHome);
+        expect(config?.headers?.Authorization).toBe(expectedBearer);
+        const bodyRequest = ArtifactReadBatchInputV1Schema.safeParse(input);
+        if (bodyRequest.success) artifactBodyReads.push(...bodyRequest.data.artifactIds);
+        return artifactReadResponse(input, readArtifact);
+      }
+      return await originalPost(url, input, config);
+    });
+    readHome.mockImplementation(async (url: string, config) => {
+      const { origin, pathname: path } = new URL(url);
+      if (path === '/v1/account/entity-rows/prompt-library') {
+        expect(origin).toBe(expectedHome);
+        expect(config?.headers?.Authorization).toBe(expectedBearer);
+        return { status: 200, data: { status: 'listed', rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({
+          key, revision: 1, content: { t: 'plain', v: key === 'skill-rules' ? { key, value: { v: 1, rules: [{
+            id: 'guest-skill', skillId, target: { t: 'allMachines' }, enabled: true, createdAt: 1, updatedAt: 1,
+          }] } } : emptyPromptLibraryRecordV1(key) },
+        })) } };
+      }
+      if (path === '/v1/artifacts') {
+        expect(origin).toBe(expectedHome);
+        expect(config?.headers?.Authorization).toBe(expectedBearer);
+        return { status: 200, data: artifactListResponse(url, [artifact, unlisted]) };
+      }
+      if (path.startsWith('/v1/artifacts/')) {
+        expect(origin).toBe(expectedHome);
+        expect(config?.headers?.Authorization).toBe(expectedBearer);
+        const id = decodeURIComponent(path.slice('/v1/artifacts/'.length));
+        artifactBodyReads.push(id);
+        const row = readArtifact(id);
+        return { status: row ? 200 : 404, data: row };
+      }
+      return await originalRead(url, config);
+    });
+    let bodyWithheld = false;
+    const bodyReads: string[] = [];
+    const preparedSkillIds: string[] = [];
+    const transport = await createAttachedManagedRunControlTransport(fixture, {
+      afterDispatch: (request, response) => {
+        if (request.operation.kind === 'admitted_facts.read' && request.operation.demand.kind === 'selected_skill_body') {
+          bodyReads.push(request.operation.demand.item.skillId);
+        }
+        if (response.ok && response.result.kind === 'admitted_facts' && response.result.facts.kind === 'selected_skills') {
+          preparedSkillIds.push(...response.result.facts.indexItems.map(item => item.skillId));
+        }
+      },
+    });
+    try {
+      await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => runInHostedSessionScope({}, async () => {
+        readHostedSessionScope()!.protectedRequesterLaunch = { projection };
+        const { session, api } = await createRequesterMcpSessionTransport({ credentials: sessionCredentials, sessionId,
+          serverId: attribution.serverId, serverHttpBaseUrl, happyHomeDir: fixture.directory });
+        const parent = await startMcpRequesterParent({ credentials: sessionCredentials, api, session,
+          sessionRow: createPlainSessionFixture({ id: sessionId, metadata: session.getMetadataSnapshot()! }),
+          machineId: attribution.machineId, backendTarget, nativeParentSelection: true,
+          pluginRuntimeRegistryLease: fixture.fixture.lease,
+          accountSettingsContext: readSessionHostRequesterSettingsContext(projection),
+          agentConfig: { flavor: 'skill-reader', policyAgentId: fixture.fixture.agentId, backendDisplayName: 'Skill reader',
+            providerName: 'Skill reader', uiLogPrefix: '[Skill reader]', waitingForCommandLabel: 'Skill reader', agentMessageType: 'skill-reader' },
+          daemonTurnContributionsBridge: {
+            // Bridge only the process boundary. The real daemon dispatches both Skill preparation and the body read.
+            readAdmittedFacts: async (demand, signal) => {
+              if (bodyWithheld && demand.kind === 'selected_skill_body') {
+                throw new PluginError({ code: REQUESTER_ADMITTED_FACTS_UNAVAILABLE, message: 'Requester Session Skills are unavailable' });
+              }
+              const response = await dispatchCurrentAgentRuntimeDaemonServiceRequest({ authority: transport.authority, timeoutMs: null, signal,
+                createRequest: token => ({ v: 1, context: { token, sessionId }, operation: { kind: 'admitted_facts.read', demand } }) });
+              if (!response.ok) throw new PluginError({ ...response.error });
+              if (response.result.kind !== 'admitted_facts') throw new Error('Expected admitted facts');
+              return response.result.facts;
+            },
+            resolvePrompt: async () => ({ kind: 'prompt', promptAssetBlocks: [], toolPromptContributions: [] }),
+            resolveAgentComposition: async () => ({ kind: 'composition', managedPluginIds: [], selectedTools: [], selectedToolBindings: [], promptAssetBlocks: [], toolPromptContributions: [], additionalInstructions: [] }),
+            resolveComposerReference: async () => { throw new Error('Unexpected composer reference'); },
+            resolveComposerAttachment: async () => { throw new Error('Unexpected composer attachment'); },
+            afterComposerAttachmentMessageAccepted: async () => undefined,
+            transformAgentContext: async ({ payload }) => payload,
+            transformSessionInput: async ({ payload }) => payload,
+            transformAgentRequest: async ({ payload }) => payload,
+          },
+        });
+        try {
+          const readSkill = (args: unknown) => parent.mcpSession.rpcHandlerManager.invokeLocal(
+            SESSION_RPC_METHODS.SESSION_AGENT_TOOL_CALL_V1, { toolName: 'skills_read', args });
+          expect(preparedSkillIds).toContain(skillId);
+          expect(parent.readProviderSessions()).toEqual([{ sessionId, disposed: false }]);
+          await parent.submitNativePrompt('Open the selected review Skill.');
+          const [providerInput] = parent.readProviderInputs();
+          if (!providerInput) throw new Error('Expected the Skill reader input to reach the provider');
+          await vi.waitFor(() => expect(parent.mcpSession.getActiveTurnAdmissionWitness?.()).toMatchObject({
+            turnId: providerInput.delivery.turnId,
+          }), { timeout: 15_000 });
+          const beforeBody = artifactBodyReads.length;
+          const selected = await readSkill({ sessionId, name: 'requester-review', file: 'references/note.bin' });
+          expect(selected, JSON.stringify(selected)).toMatchObject({ ok: true, result: { skillId, skillMd,
+            file: { contentBase64: 'AAEC/w==', unixMode: 0o755 } } });
+          await expect(readSkill({ sessionId, skillId: 'not-listed' })).resolves.toMatchObject({ ok: false, errorCode: 'not_found' });
+          await expect(readSkill({ sessionId: 'different-session', skillId })).resolves.toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+          expect(bodyReads).toEqual([skillId]);
+          expect(artifactBodyReads.slice(beforeBody)).toEqual([skillId]);
+
+          const mcpContext = parent.parent.sessionMcpContext;
+          const toolName = getActionSpec(SKILL_READ_ACTION_ID_V1).bindings?.mcpToolName;
+          if (!mcpContext || !toolName) throw new Error('Missing native Session Skill tool');
+          const { client, close } = await connectSessionMcpClient(mcpContext);
+          try {
+            expect((await client.listTools()).tools.map(tool => tool.name)).toContain(toolName);
+            const callNativeSkill = async (id: string) => {
+              const result = await client.callTool({ name: toolName, arguments: { skillId: id } });
+              const content = Array.isArray(result.content) ? result.content[0] : undefined;
+              if (!content || content.type !== 'text') throw new Error('Expected the Skill tool result');
+              return JSON.parse(content.text);
+            };
+            await expect(callNativeSkill(skillId)).resolves.toMatchObject({ skillId, skillMd });
+            await expect(callNativeSkill('not-listed')).resolves.toMatchObject({ errorCode: 'not_found' });
+            bodyWithheld = true;
+            await expect.soft(callNativeSkill(skillId)).resolves.toMatchObject({ errorCode: REQUESTER_ADMITTED_FACTS_UNAVAILABLE });
+          } finally {
+            bodyWithheld = false;
+            await close();
+          }
+
+          parent.completeCurrentTurn();
+          await vi.waitFor(() => expect(parent.mcpSession.getActiveTurnAdmissionWitness?.()).toBeNull(), { timeout: 15_000 });
+          await parent.reopenNativeAgent();
+          expect(parent.readProviderSessions()).toEqual([
+            { sessionId, disposed: true },
+            { sessionId, disposed: false },
+          ]);
+          await expect(readSkill({ sessionId, skillId })).resolves.toMatchObject({
+            ok: false, errorCode: 'target_unavailable', details: { diagnostic: { reason: 'turn_witness_absent' } },
+          });
+          expect(bodyReads).toEqual([skillId, skillId]);
+          expect(artifactBodyReads.slice(beforeBody)).toEqual([skillId, skillId]);
+
+          await parent.submitNativePrompt('Read the selected Skill with the reopened Agent.');
+          const [, successorInput] = parent.readProviderInputs();
+          if (!successorInput) throw new Error('Expected the next input to reach the reopened provider');
+          expect(successorInput.delivery.turnId).not.toBe(providerInput.delivery.turnId);
+          await vi.waitFor(() => expect(parent.mcpSession.getActiveTurnAdmissionWitness?.()).toMatchObject({
+            turnId: successorInput.delivery.turnId,
+          }), { timeout: 15_000 });
+          await expect(readSkill({ sessionId, name: 'requester-review', file: 'references/note.bin' })).resolves.toMatchObject({
+            ok: true, result: { skillId, skillMd, file: { contentBase64: 'AAEC/w==', unixMode: 0o755 } },
+          });
+          await expect(readSkill({ sessionId, skillId: unlisted.id })).resolves.toMatchObject({ ok: false, errorCode: 'not_found' });
+          await expect(readSkill({ sessionId: 'different-session', skillId })).resolves.toMatchObject({
+            ok: false, errorCode: 'target_unavailable',
+          });
+          expect(bodyReads).toEqual([skillId, skillId, skillId]);
+          expect(artifactBodyReads.slice(beforeBody)).toEqual([skillId, skillId, skillId]);
+        } finally { await parent.stop(); }
+      }));
+    } finally { await transport.cleanup(); }
+  } finally {
+    if (originalRead) readHome.mockImplementation(originalRead);
+    if (originalPost) postHome.mockImplementation(originalPost);
+    await fixture.cleanup();
+  }
 });
 
 it('prepares an explicitly selected native Claude skill through the daemon-owned skill store', async () => {

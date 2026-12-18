@@ -155,7 +155,7 @@ import {
     createSessionClientRecoveryRuntime,
     type SessionClientRecoveryRuntime,
 } from './client/lifecycle/createSessionClientRecoveryRuntime';
-import { accountWakeNeedsHostChangesRead, registerAccountWakeConsumer, type SessionCatchUpRequest } from './sessionChangesSyncOnConnect';
+import { accountWakeMayChangeSkillRules, accountWakeNeedsHostChangesRead, registerAccountWakeConsumer, type SessionCatchUpRequest } from './sessionChangesSyncOnConnect';
 import { createSessionClientMaterializationRuntime } from './client/lifecycle/createSessionClientMaterializationRuntime';
 import { buildDurableOutboundSessionMessagePayload, buildOutboundSessionMessagePayload } from './client/transport/outboundSessionMessagePayload';
 import { redactTranscriptSecrets, registerSessionTranscriptSecret } from './client/transport/transcriptSecretRedaction';
@@ -715,6 +715,7 @@ export class ApiSessionClient extends EventEmitter {
     private protectedSettingsCarrier: 'legacy' | 'observed' | 'withdrawn' = 'legacy';
     private releaseProtectedSessionSettings?: () => void;
     private protectedSettingsRefusal?: SessionInputDispatchAdmissionError;
+    private protectedPromptLibraryChanged: ((accountChangesCursor?: number) => void) | null = null;
     private protectedSettingsRefreshAbort: AbortController | null = null;
     /** One Home read that confirms disk-started Settings for current-authority readers. */
     private cachedAccountSettingsConfirmation: Promise<boolean> | null = null;
@@ -2242,13 +2243,18 @@ export class ApiSessionClient extends EventEmitter {
             rpcHandlerManager: this.rpcHandlerManager,
             handleUserScopedUpdate: (data, socket) => this.handleUserScopedUpdate(data, socket),
             onUserSocketReconnect: this.readProtectedSessionSettings
-                ? () => { void this.refreshProtectedSessionSettings(null); }
+                ? () => { void this.refreshProtectedSessionSettings(null); this.protectedPromptLibraryChanged?.(); }
                 : undefined,
             // A content-free wake can describe any Session's activity. The
             // existing changes cursor decides whether catalogs actually changed;
             // the wake's routing skips reads this client has no consumer for.
             onAccountCatalogInvalidated: async (wake) => {
-                if (this.readProtectedSessionSettings) return;
+                if (this.readProtectedSessionSettings) {
+                    if (accountWakeMayChangeSkillRules(wake)) {
+                        this.protectedPromptLibraryChanged?.(Number.isSafeInteger(wake.seq) && wake.seq >= 0 ? wake.seq : undefined);
+                    }
+                    return;
+                }
                 if (!accountWakeNeedsHostChangesRead({ wake, token: this.token })) return;
                 await this.recoveryRuntime.syncChangesOnConnect({ reason: 'live' });
             },
@@ -2676,6 +2682,11 @@ export class ApiSessionClient extends EventEmitter {
             this.pendingClaimUsedSettingsBarrier = false;
             this.wakePendingMaterialization();
         }
+    }
+
+    subscribeProtectedPromptLibraryChange(listener: (accountChangesCursor?: number) => void): () => void {
+        this.protectedPromptLibraryChanged = listener;
+        return () => { if (this.protectedPromptLibraryChanged === listener) this.protectedPromptLibraryChanged = null; };
     }
 
     bindPromptLibraryAccountOperation(read: () => SavedSecretOperationContextV1 | undefined): () => void {

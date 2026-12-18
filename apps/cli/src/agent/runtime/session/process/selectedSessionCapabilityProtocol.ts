@@ -1,4 +1,5 @@
 import { z } from 'zod/mini';
+import { SessionSkillSelectionV1Schema } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
 import { AgentSessionSkillDeliveryV1Schema, SessionSkillPlanV1Schema } from '@happier-dev/protocol/prompts/library/skills/resolveSessionSkillPlanV1';
 import { SkillSourceFolderNameV1Schema } from '@happier-dev/protocol/prompts/library/skills/skillLibraryItemV1';
 import { SkillReadInputV1Schema } from '@happier-dev/protocol/prompts/library/skills/skillReadV1';
@@ -38,6 +39,8 @@ const SelectedSkillDeliverySchema = z.strictObject({
 export const SelectedSkillsFactsSchema = z.strictObject({
   kind: z.literal('selected_skills'),
   plan: asHostProtocolZod(SessionSkillPlanV1Schema),
+  selectedIds: z.optional(z.array(nonEmptyString)),
+  appliedSelection: z.optional(asHostProtocolZod(SessionSkillSelectionV1Schema)),
   delivery: z.optional(asHostProtocolZod(SelectedSkillDeliverySchema)),
   indexItems: z.array(SelectedSkillIndexItemSchema),
   /** The Project the Run took from its Session, kept in its launch record. */

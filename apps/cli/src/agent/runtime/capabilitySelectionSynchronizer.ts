@@ -1,3 +1,5 @@
+import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
+import { stableDiagnosticCode } from '@/agent/runtime/stableDiagnosticCode';
 import type { Metadata } from '@/api/types';
 import type { DaemonControlRequestOptions } from '@/daemon/controlClient';
 import { readCapabilityLaunchRestartFromMetadataV1, readSessionCapabilityAgentFactsV1, resolveCapabilityApplyTimingV1, type CapabilityApplyTimingInputV1 } from '@happier-dev/protocol/reach/capabilityApplyTimingV1';
@@ -49,12 +51,16 @@ export type CapabilitySelectionSynchronizerInput = Readonly<{
   isSettled: () => boolean;
   skillsRunner?: SessionSkillsReapplyRunner;
   skillsTransports?: RunnerSkillsTransports;
+  admittedSkillSelection?: Readonly<{
+    initial: readonly string[];
+    read: (signal: AbortSignal, accountChangesCursor?: number) => Promise<readonly string[] | null>;
+  }>;
   initialSkillRules?: SkillRuleObservation;
   readSkillRules?: () => SkillRuleObservation | null;
   initialMcpRules?: RunnerMcpRuleObservation & Readonly<{ selectedServerIds: readonly string[] }>;
   readMcpRules?: () => RunnerMcpRuleObservation | null;
   /** Bound through the host's incumbent captured Account subscription. */
-  subscribeAccountSettings?: (observe: () => void) => () => void;
+  subscribeAccountSettings?: (observe: (accountChangesCursor?: number) => void) => () => void;
   requestRestart?: (request: RestartSessionRunnerRequestV1, options: Pick<DaemonControlRequestOptions, 'signal'>) => Promise<RestartSessionRunnerResultV1>;
 }>;
 
@@ -110,6 +116,31 @@ export function createCapabilitySelectionSynchronizer(input: CapabilitySelection
     return JSON.stringify(resolved.skills.items.filter(item => item.selected).map(item => item.id).sort());
   };
   const initialRules = input.initialSkillRules ?? input.readSkillRules?.();
+  const serializeSkillIds = (ids: readonly string[]) => JSON.stringify([...ids].sort());
+  const initialAdmittedSkills = input.admittedSkillSelection;
+  let admittedSkillIds = initialAdmittedSkills ? serializeSkillIds(initialAdmittedSkills.initial) : null;
+  let skillRead: Promise<void> | undefined;
+  // null is a requested read without a Home cursor (for example on reconnect).
+  let pendingSkillWakeCursor: number | null | undefined;
+  const readAdmittedSkillSelection = (accountChangesCursor?: number) => {
+    if (!initialAdmittedSkills) return;
+    pendingSkillWakeCursor = accountChangesCursor === undefined
+      ? pendingSkillWakeCursor ?? null
+      : Math.max(pendingSkillWakeCursor ?? accountChangesCursor, accountChangesCursor);
+    skillRead ??= (async () => {
+      while (pendingSkillWakeCursor !== undefined && !lifetime.signal.aborted) {
+        const cursor = pendingSkillWakeCursor;
+        pendingSkillWakeCursor = undefined;
+        try {
+          const ids = await initialAdmittedSkills.read(lifetime.signal, cursor ?? undefined);
+          admittedSkillIds = ids === null ? null : serializeSkillIds(ids);
+        } catch (error) {
+          admittedSkillIds = null;
+          logger.debug('[CapabilitySelection] Admitted Skill selection unavailable', { error: String(error) });
+        }
+      }
+    })().finally(() => { skillRead = undefined; });
+  };
   // Explicit launch resolution is positive evidence even if an earlier runner's
   // pending status survives. A preserved-process attach reading today's rules
   // still cannot infer native application from that observation alone.
@@ -119,11 +150,11 @@ export function createCapabilitySelectionSynchronizer(input: CapabilitySelection
     return { selection: observed, source: 'observed' as const };
   };
   const skillBaseline = appliedRuleBaseline('skills',
-    input.initialSkillRules ? ruleSelection(input.initialSkillRules, applied) : null,
+    initialAdmittedSkills ? admittedSkillIds : input.initialSkillRules ? ruleSelection(input.initialSkillRules, applied) : null,
     initialRules ? ruleSelection(initialRules, applied) : null);
   let appliedSkillRules = skillBaseline.selection;
   let desiredSkillRules = initialRules ? ruleSelection(initialRules, desired) : appliedSkillRules;
-  let skillRulesAvailable = initialRules != null;
+  let skillRulesAvailable = initialRules != null || admittedSkillIds !== null;
   let appliedSkillRuleSource = skillBaseline.source;
   let observedSkillCatalog = initialRules?.catalog ?? null;
   let appliedSkillCatalog = appliedSkillRules === null ? null : observedSkillCatalog;
@@ -154,14 +185,17 @@ export function createCapabilitySelectionSynchronizer(input: CapabilitySelection
     observedAgentFacts = nextAgentFacts;
     if (!areSessionCapabilitySelectionsEquivalentV1(desired, next)) blocked = false;
     desired = next;
-    const rules = input.readSkillRules?.();
-    if (rules) {
+    const rules = initialAdmittedSkills ? null : input.readSkillRules?.();
+    if (initialAdmittedSkills && admittedSkillIds !== null) {
+      if (admittedSkillIds !== desiredSkillRules) blocked = false;
+      desiredSkillRules = admittedSkillIds;
+    } else if (rules) {
       const nextRules = ruleSelection(rules, desired);
       if (nextRules !== desiredSkillRules) blocked = false;
       desiredSkillRules = nextRules;
       observedSkillCatalog = rules.catalog ?? null;
     }
-    skillRulesAvailable = rules != null;
+    skillRulesAvailable = rules != null || admittedSkillIds !== null;
     const mcpRules = input.readMcpRules?.();
     if (mcpRules) {
       const nextRules = mcpRuleSelection(mcpRules, desired);
@@ -193,6 +227,7 @@ export function createCapabilitySelectionSynchronizer(input: CapabilitySelection
 
   const apply = async () => {
     if (ownerRead) await ownerRead;
+    if (skillRead) await skillRead;
     observe();
     if (lifetime.signal.aborted || !input.isStarted() || restartAccepted) return;
     const captured = desired;
@@ -240,13 +275,25 @@ export function createCapabilitySelectionSynchronizer(input: CapabilitySelection
     const launchRestart = readCapabilityLaunchRestartFromMetadataV1(snapshot());
     if (kinds.skills && !nativeChanged && agent.skillsLiveReload === 'supported' && input.skillsRunner) {
       const runner = input.skillsRunner;
-      const capturedInput = runner.readInput();
+      const capturedRunner = 'readInput' in runner ? (() => {
+        const capturedInput = runner.readInput();
+        return { ...runner, readInput: () => capturedInput };
+      })() : runner;
       const { reapplySessionSkills } = await import('@/prompts/skills/runtime/reapplySessionSkills');
-      const result = await reapplySessionSkills({ ...runner, readInput: () => capturedInput }, input.skillsTransports);
+      let appliedSkills = captured.skills;
+      let appliedRules = capturedSkillRules;
+      const result = await reapplySessionSkills({ ...capturedRunner, onApplied: prepared => {
+        if ('readPrepared' in capturedRunner) {
+          if (!prepared.appliedSelection || !prepared.selectedIds) throw new Error('Missing admitted Skill application evidence');
+          appliedSkills = prepared.appliedSelection;
+          appliedRules = serializeSkillIds(prepared.selectedIds);
+        }
+        capturedRunner.onApplied(prepared);
+      } }, input.skillsTransports, lifetime.signal);
       if (result.applied === 'live') {
-        await write({ op: 'skills_applied', skills: captured.skills });
-        applied = { ...applied, skills: captured.skills };
-        appliedSkillRules = capturedSkillRules;
+        await write({ op: 'skills_applied', skills: appliedSkills });
+        applied = { ...applied, skills: appliedSkills };
+        appliedSkillRules = appliedRules;
         appliedSkillCatalog = capturedSkillCatalog;
         appliedSkillRuleSource = 'observed';
         kinds.skills = false;
@@ -308,10 +355,10 @@ export function createCapabilitySelectionSynchronizer(input: CapabilitySelection
     const attemptedSelection = desired;
     const attemptedSkillRules = desiredSkillRules;
     const attemptedMcpRules = desiredMcpRules;
-    applying = apply().catch(async () => {
+    applying = apply().catch(async error => {
       if (lifetime.signal.aborted) return;
       blocked = true;
-      await publishReason(desired, pending(), { reason: 'apply_failed' });
+      await publishReason(desired, pending(), { reason: isPluginError(error) ? stableDiagnosticCode(error.code, 'apply_failed') : 'apply_failed' });
     }).finally(() => {
       applying = null;
       if (!lifetime.signal.aborted && !blocked && !waitForNextSettlement && !restartAccepted && input.isSettled()
@@ -333,7 +380,10 @@ export function createCapabilitySelectionSynchronizer(input: CapabilitySelection
       await flush();
     }).catch(error => logger.debug('[CapabilitySelection] Apply status publication failed', { error: String(error) }));
   };
-  const unsubscribeAccountSettings = input.subscribeAccountSettings?.(syncFromMetadata);
+  const unsubscribeAccountSettings = input.subscribeAccountSettings?.(accountChangesCursor => {
+    readAdmittedSkillSelection(accountChangesCursor);
+    syncFromMetadata();
+  });
   return {
     syncFromMetadata,
     dispose: async () => { lifetime.abort(new Error('Capability selection synchronizer disposed')); unsubscribeAccountSettings?.(); },

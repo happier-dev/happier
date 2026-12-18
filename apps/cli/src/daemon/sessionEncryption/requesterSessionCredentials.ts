@@ -416,6 +416,7 @@ export type AdmittedRequesterSessionBootstrap = Readonly<{
   accountSettingsContext: AccountSettingsContext;
   savedSecretOperationContext: SavedSecretOperationContextV1;
   readLaunchCatalogRevisions?(): RequesterLaunchCatalogRevisions;
+  syncLaunchCatalogChanges?: ReturnType<typeof acquireRequesterAccountEncryptionCurrentness>['syncLaunchCatalogChanges'];
   ensureAccountSettingsCurrent(signal?: AbortSignal): Promise<boolean>;
   refreshAccountSettings(minSettingsVersion?: number, signal?: AbortSignal): Promise<boolean>;
   subscribeAccountSettings: SavedSecretOperationContextV1['subscribeAccountSettings'];
@@ -719,6 +720,7 @@ async function prepareRequesterSessionBootstrapForAccount(
         && await approvalProfilePublication.ensureCurrent(signal), subscribeAccountSettings: settingsPublication.subscribe,
       subscribeSessionFollowRules: accountObservation.subscribeSessionFollowRules,
       readHomeSessionDefaults: accountObservation.readHomeSessionDefaults,
+      syncLaunchCatalogChanges: accountObservation.syncLaunchCatalogChanges,
         subscribeConnectedAccounts: accountObservation.subscribeConnectedAccounts,
       subscribeEncryptionCurrentness: accountObservation.subscribeWitness,
       ...(!settingsWithheld ? {

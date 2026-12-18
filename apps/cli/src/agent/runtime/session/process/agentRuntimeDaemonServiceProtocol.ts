@@ -220,10 +220,19 @@ const AdmittedFactsDemandSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('selected_skills'),
     /** The same Run's admitted MCP preparation, whose Session source is reused. */
     mcpPreparationId: z.optional(OpaqueIdSchema),
-    runId: asHostProtocolZod(ExecutionRunIdSchema), agentId: OpaqueIdSchema, directory: z.string(),
+    runId: z.optional(asHostProtocolZod(ExecutionRunIdSchema)),
+    agentId: z.optional(OpaqueIdSchema), directory: z.optional(z.string()),
     capabilitySelection: z.optional(asHostProtocolZod(SessionCapabilitySelectionV1Schema)),
     projectContext: z.optional(asHostProtocolZod(ProjectSessionDefaultsContextSelectionV1Schema)),
-  }),
+    lifecycle: z.optional(z.enum(['start', 'reapply', 'observe'])),
+    accountChangesCursor: z.optional(z.int().check(z.gte(0))),
+  }).check(z.refine(demand => demand.runId !== undefined
+    ? demand.agentId !== undefined && demand.directory !== undefined && demand.lifecycle === undefined
+      && demand.accountChangesCursor === undefined
+    : demand.agentId === undefined && demand.directory === undefined && demand.mcpPreparationId === undefined
+      && demand.capabilitySelection === undefined && demand.projectContext === undefined && demand.lifecycle !== undefined
+      && (demand.accountChangesCursor === undefined || demand.lifecycle === 'observe'),
+  { message: 'Selected Skills require either the Session lifecycle or an exact attached Run scope' })),
   z.strictObject({ kind: z.literal('session_home') }),
   z.strictObject({ kind: z.literal('session_project_prompt') }),
   z.strictObject({ kind: z.literal('session_prompt_sources'), includeProject: z.boolean() }),

@@ -34,6 +34,7 @@ import { prepareSessionStackSkillMigration } from '@/agent/runtime/startupMetada
 import { resolveSessionStackSkillSelectionForMigration } from '@/agent/runtime/mergeSessionMetadataForStartup';
 import { traceSkillPreparationPhase } from './traceSkillPreparationPhase';
 import type { RunnerSkillsUnavailableReason } from './skillNoticeDetail';
+import { SessionSkillSelectionV1Schema } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
 import type { ProjectSessionDefaultsContextSelectionV1 } from '@happier-dev/protocol/projects/projectSessionDefaultsSelectionV1';
 import type { QualifiedProjectKeyV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 
@@ -46,7 +47,7 @@ export type ResolveRunnerSkillsInput = Readonly<{
   agentHasActionChannel: boolean;
   reachContext?: ReachContextV1;
   home?: string;
-  lifecycle?: 'start' | 'reapply';
+  lifecycle?: 'start' | 'reapply' | 'observe';
   isCurrent?: () => boolean | Promise<boolean>;
   operationContext?: SavedSecretOperationContextV1;
   /** Already-admitted Run selection; detached Runs never fabricate Session metadata. */
@@ -60,6 +61,8 @@ export type RunnerSkillsResult = Readonly<{
     catalog?: Readonly<{ revision: number | 'absent'; authority: 'active' | 'inactive' }>;
     /** The Project this preparation took from the Session; absent when the caller named one. */
     inheritedProject?: QualifiedProjectKeyV1 }>;
+  selectedIds?: readonly string[];
+  appliedSelection?: import('@happier-dev/protocol/reach/sessionCapabilitySelectionV1').SessionSkillSelectionV1;
   delivery?: AgentSessionSkillDelivery; plan: SessionSkillPlanV1;
   indexItems: readonly SkillLibraryItemV1[]; unavailable?: true;
   unavailableReason?: RunnerSkillsUnavailableReason;
@@ -104,7 +107,7 @@ async function resolveRunnerSkillsForHome(input: ResolveRunnerSkillsInput, trans
   const agentSkills = resolveAgentSkillsCapability(input.agentId, input.contributes);
   const kind = resolveSkillPlanKindV1({ agentSkills, agentHasActionChannel: input.agentHasActionChannel });
   const emptyPlan: SessionSkillPlanV1 = { plan: kind, items: [], nativeDisables: [], diagnostics: [] };
-  if (kind === 'none') return { plan: emptyPlan, indexItems: [] };
+  if (kind === 'none') return { plan: emptyPlan, indexItems: [], selectedIds: [] };
   const detached = skillOwnerKind(input.ownerKey) === 'detached_run';
   const admittedProject = input.projectContext?.projectRef;
   if (!credentials) {
@@ -170,10 +173,13 @@ async function resolveRunnerSkillsForHome(input: ResolveRunnerSkillsInput, trans
       ? input.operationContext.readSnapshot() : getActiveAccountSettingsSnapshot();
     // A Session's own Account wakes can start hydration before skills admission.
     // Loading is outstanding demand, not a completed unavailable rules read.
-    if ((!snapshot?.promptLibraryCatalog || snapshot.promptLibraryCatalog.status === 'loading') && scopeKey) {
+    const capture = input.operationContext?.readLaunchCatalogRevisions;
+    const refresh = capture !== undefined && capture().skillRules === undefined;
+    if ((refresh || !snapshot?.promptLibraryCatalog || snapshot.promptLibraryCatalog.status === 'loading') && scopeKey) {
       unavailableReason = 'skill_rules_unavailable';
       await traceSkillPreparationPhase('skill_rules', () => prepareActivePromptLibraryRecord({ credentials, key: 'skill-rules', scopeKey,
-        lifetimeToken: lifetime, ...(input.operationContext ? { operationContext: input.operationContext } : {}) }));
+        lifetimeToken: lifetime, ...(refresh ? { refresh } : {}),
+        ...(input.operationContext ? { operationContext: input.operationContext } : {}) }));
       await current(); snapshot = input.operationContext ? input.operationContext.readSnapshot() : getActiveAccountSettingsSnapshot();
     }
     if (!snapshot?.promptLibraryCatalog) return { plan: emptyPlan, indexItems: [], unavailable: true, unavailableReason: 'catalog-unobserved' };
@@ -214,7 +220,10 @@ async function resolveRunnerSkillsForHome(input: ResolveRunnerSkillsInput, trans
       isFeatureEnabled: featureId => featureEnabled[featureId] === true,
       skills: { items: candidates.map(skillId => ({ skillId, name: skillId })), rules: normalizedRules },
       selection, agentAcceptsUserMcp: false }).skills;
-    const requiredPluginIds = selected.items.filter(item => item.selected && isPluginSkillIdV1(item.id)).map(item => item.id);
+    const selectedIds = selected.items.filter(item => item.selected).map(item => item.id);
+    reach = { context, rules, featureEnabled, catalog: selectedCatalog, ...(inheritedProject ? { inheritedProject } : {}) };
+    if (input.lifecycle === 'observe') return { reach, selectedIds, plan: emptyPlan, indexItems: [] };
+    const requiredPluginIds = selectedIds.filter(isPluginSkillIdV1);
     const settings = snapshot.settings;
     const [pluginSkills, additionalProjectDirectories] = await Promise.all([
       input.pluginSkills
@@ -227,19 +236,18 @@ async function resolveRunnerSkillsForHome(input: ResolveRunnerSkillsInput, trans
       }),
     ]);
     await current();
-    reach = { context, rules, featureEnabled, catalog: selectedCatalog, ...(inheritedProject ? { inheritedProject } : {}) };
     unavailableReason = 'skill_plan_unavailable';
     const { plan, contents, nativeSkills } = await traceSkillPreparationPhase('plan', () => prepareSessionSkillPlan({ artifacts, selected, agentSkills, pluginSkills,
       purpose: input.lifecycle ?? 'start', agentHasActionChannel: input.agentHasActionChannel, directory: input.directory,
       additionalProjectDirectories, home: input.home, assertCurrent: current }));
     await current();
-    if (nativeSkills === null) return { reach, plan, indexItems: [] };
+    if (nativeSkills === null) return { reach, selectedIds, plan, indexItems: [] };
     // Startup can deliver readable items, but a failed live read cannot withdraw the retained folder's content.
     if (input.lifecycle === 'reapply' && plan.items.some(item => item.reason === 'content_unreadable')) {
       return { reach, plan, indexItems: [], unavailable: true, unavailableReason: 'content_unreadable' };
     }
     const delivered = () => plan.items.filter(item => item.state === 'delivered');
-    if (plan.plan === 'index') return { reach, plan, indexItems: delivered().flatMap(item => contents.has(item.skillId) ? [contents.get(item.skillId)!.item] : []) };
+    if (plan.plan === 'index') return { reach, selectedIds, plan, indexItems: delivered().flatMap(item => contents.has(item.skillId) ? [contents.get(item.skillId)!.item] : []) };
     // Unknown native state cannot change a retained folder, including on a later live reapply.
     if (nativeSkills.status === 'failed') return { reach, plan, indexItems: [], unavailable: true, unavailableReason: 'native_scan_failed' };
     const nativeDisables = plan.nativeDisables.filter(item => item.state === 'applied').map(({ name, path }) => ({ name, path }));
@@ -262,7 +270,8 @@ async function resolveRunnerSkillsForHome(input: ResolveRunnerSkillsInput, trans
       await current();
       const failures = new Set(result.failed.map(item => item.skillId));
       for (const item of plan.items) if (failures.has(item.skillId)) { item.state = 'unavailable'; item.reason = 'materialize_failed'; }
-      return { reach, plan, indexItems: [], failureDetails: result.failed.flatMap(item => item.detail ? [{ skillId: item.skillId, detail: item.detail }] : []),
+      return { reach, selectedIds, appliedSelection: SessionSkillSelectionV1Schema.parse(selection.skills ?? {}), plan, indexItems: [],
+        failureDetails: result.failed.flatMap(item => item.detail ? [{ skillId: item.skillId, detail: item.detail }] : []),
         delivery: { pluginRoot: result.pluginRoot, skillsRoot: result.skillsRoot,
         items: result.items, nativeDisables } };
     } catch (error) {

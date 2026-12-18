@@ -41,7 +41,7 @@ import { resolveRunnerMcpServers } from '@/mcp/runtime/resolveRunnerMcpServers';
 import { refuseMcpExecutionSource, type McpExecutionSource } from '@/mcp/runtime/mcpExecutionSource';
 import { hasExplicitlyEmptyManagedMcpSelection } from '@/mcp/servers/resolveSessionCapabilitiesForDirectory';
 import { readRunnerDeliveredSkillItems, resolveRunnerSkills, type RunnerSkillsResult } from '@/prompts/skills/runtime/resolveRunnerSkills';
-import { resolveDeliveredSkillReadItemV1 } from '@happier-dev/protocol/prompts/library/promptLibraryActionOperations';
+import { createAdmittedSkillReader } from '@/prompts/skills/runtime/createAdmittedSkillReader';
 import { renderSkillIndexV1 } from '@happier-dev/protocol/prompts/library/skills/skillIndexV1';
 import { publishRunnerSkillNotice } from '@/prompts/skills/runtime/publishRunnerSkillNotice';
 import { resolveAgentToolsDelivery } from '@/agent/tools/happierTools/runtime/resolveAgentToolsDelivery';
@@ -758,19 +758,13 @@ export function registerSessionClientRuntimeHandlers(
                     getMetadataSnapshot: () => parentSessionForTools.getMetadataSnapshot(),
                     getBackendTarget: () => parentSessionForTools.getBackendTarget?.() ?? null,
                     ...(admittedSkills?.kind === 'selected_skills' && readAdmittedFacts ? {
-                        async readAdmittedSkill({ signal, ...input }: Parameters<NonNullable<HappyMcpSessionClient['readAdmittedSkill']>>[0]) {
-                            const notFound = { ok: false as const, errorCode: 'not_found', error: 'not_found' };
-                            if (!request.isCurrent() || request.signal.aborted || (input.sessionId && input.sessionId !== params.sessionId)) return notFound;
-                            const item = resolveDeliveredSkillReadItemV1(input, readRunnerDeliveredSkillItems(runSkills));
-                            if (!item) return notFound;
-                            const fact = await readAdmittedFacts({ kind: 'selected_skill_body', request: input, item },
-                                signal ? AbortSignal.any([request.signal, signal]) : request.signal);
-                            if (fact?.kind !== 'selected_skill_body') {
-                                throw new PluginError({ code: REQUESTER_ADMITTED_FACTS_UNAVAILABLE,
-                                    message: 'Requester Session facts are unavailable' });
-                            }
-                            return fact.outcome.ok ? fact.outcome.result : fact.outcome;
-                        },
+                        readAdmittedSkill: createAdmittedSkillReader({
+                            sessionId: params.sessionId,
+                            signal: request.signal,
+                            isCurrent: () => request.isCurrent(),
+                            readItems: () => readRunnerDeliveredSkillItems(runSkills),
+                            readAdmittedFacts,
+                        }),
                     } : {}),
                     getPluginMcpRuntimeRegistry: () => parentSessionForTools.getPluginMcpRuntimeRegistry?.() ?? null,
                     getMcpRequestAuthPort: () => parentSessionForTools.getMcpRequestAuthPort?.(),

@@ -14,12 +14,15 @@ import { readAdmittedSessionCapabilitySource, type AdmittedSessionCapabilitySour
 type SelectedSkillsFacts = Extract<RunnerAdmittedFacts, { kind: 'selected_skills' }>;
 
 /**
- * Prepares an attached Run's selected skills under the Session requester's
+ * Prepares a Session or attached Run's selected skills under the Session requester's
  * daemon-held custody. The client receives only the prepared delivery/index
  * projection, never the captured Account operation or its credentials.
  */
 export async function prepareAdmittedSessionSkills(input: Parameters<typeof readAdmittedSessionCapabilitySource>[0] & Readonly<{
-  runId: string;
+  runId?: string;
+  lifecycle?: 'start' | 'reapply' | 'observe';
+  accountChangesCursor?: number;
+  contributes?: Parameters<typeof resolveRunnerSkills>[0]['contributes'];
   /** The Run's MCP preparation already admitted this Session source. */
   source?: AdmittedSessionCapabilitySource;
   isCurrent(): Promise<boolean>;
@@ -32,12 +35,18 @@ export async function prepareAdmittedSessionSkills(input: Parameters<typeof read
   capabilitySelection?: import('@happier-dev/protocol').SessionCapabilitySelectionV1;
   projectContext?: import('@happier-dev/protocol/projects/projectSessionDefaultsSelectionV1').ProjectSessionDefaultsContextSelectionV1;
 }>): Promise<SelectedSkillsFacts | null> {
+  if (input.bootstrap.settingsWithheld) return null;
   const source = input.source ?? await readAdmittedSessionCapabilitySource(input);
   if (!source || !await input.bootstrap.ensureAccountSettingsCurrent(input.signal)) return null;
+  if (input.accountChangesCursor !== undefined) {
+    await input.bootstrap.syncLaunchCatalogChanges?.(input.accountChangesCursor, input.signal);
+  }
   const accountSnapshot = input.bootstrap.savedSecretOperationContext.readSnapshot();
   if (!accountSnapshot || !await input.isCurrent()) return null;
   const skills = await resolveRunnerSkills({
-    ownerKey: `${input.sessionId}/runs/${input.runId}`,
+    ownerKey: input.runId === undefined ? input.sessionId : `${input.sessionId}/runs/${input.runId}`,
+    lifecycle: input.lifecycle,
+    contributes: input.contributes,
     agentId: input.agentId,
     machineId: input.machineId,
     directory: input.directory,
@@ -59,6 +68,8 @@ export async function prepareAdmittedSessionSkills(input: Parameters<typeof read
   return SelectedSkillsFactsSchema.parse({
     kind: 'selected_skills',
     plan: skills.plan,
+    ...(input.runId === undefined && skills.selectedIds ? { selectedIds: skills.selectedIds } : {}),
+    ...(input.runId === undefined && skills.appliedSelection ? { appliedSelection: skills.appliedSelection } : {}),
     ...(skills.delivery ? { delivery: skills.delivery } : {}),
     indexItems: skills.indexItems,
     ...(skills.reach?.inheritedProject ? { inheritedProject: skills.reach.inheritedProject } : {}),

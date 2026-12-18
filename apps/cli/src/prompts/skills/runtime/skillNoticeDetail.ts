@@ -1,8 +1,10 @@
+import type { REQUESTER_ADMITTED_FACTS_UNAVAILABLE } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import type { PromptLibraryCatalogUnavailableReasonV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import type { SessionSkillPlanV1 } from '@happier-dev/protocol/prompts/library/skills/resolveSessionSkillPlanV1';
 
 /** Why a runner's skill plan is unavailable; forwarded catalog reasons keep their own identity. */
 export type RunnerSkillsUnavailableReason =
+  | typeof REQUESTER_ADMITTED_FACTS_UNAVAILABLE
   | 'requester_account_context_unavailable' | 'project_context_unavailable' | 'project_skill_migration_unavailable'
   | 'skill_rules_unavailable' | 'catalog-unobserved' | 'session_skill_selection_unavailable' | 'skill_plan_unavailable'
   | 'content_unreadable' | 'native_scan_failed' | 'materialize_failed' | 'skill_rules_changed' | 'scope-retired'
@@ -19,6 +21,7 @@ export const SKILL_NOTICE_UNKNOWN_DETAIL = 'skill_preparation_failed';
  * `satisfies` makes a new reason a compile error here instead of a raw string in the transcript.
  */
 const SKILL_NOTICE_DETAIL = {
+  requester_admitted_facts_unavailable: 'requester_admitted_facts_unavailable',
   requester_account_context_unavailable: 'requester_account_context_unavailable',
   project_context_unavailable: 'project_context_unavailable',
   project_skill_migration_unavailable: 'project_skill_migration_unavailable',

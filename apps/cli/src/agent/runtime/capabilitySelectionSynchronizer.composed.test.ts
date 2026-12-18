@@ -14,7 +14,7 @@ import { accountSettingsParse } from '@happier-dev/protocol/account/settings/acc
 import type { RestartSessionRunnerRequestV1, RestartSessionRunnerResultV1 } from '@happier-dev/protocol';
 import { RestartSessionRunnerRequestV1Schema } from '@happier-dev/protocol/sessions/control/sessionRunnerRestartV1';
 import { SessionRunnerRuntimeStateV1Schema } from '@happier-dev/protocol/sessions/control/sessionRunnerRuntimeV1';
-import { readCapabilitySelectionApplyV1, readPendingCapabilityApplyV1, resolveSelectionRestartMarkersForStartupV1, writeCapabilitySelectionApplyV1, writeSessionCapabilitySelectionToMetadataV1 } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
+import { readCapabilitySelectionApplyV1, readPendingCapabilityApplyV1, readPendingCapabilityRuleApplyV1, resolveSelectionRestartMarkersForStartupV1, writeCapabilitySelectionApplyV1, writeSessionCapabilitySelectionToMetadataV1 } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { createCapabilitySelectionSynchronizer, type CapabilitySelectionSynchronizerInput } from './capabilitySelectionSynchronizer';
 import { projectCapabilitySelectionOwnerMetadata } from './capabilitySelectionApply';
@@ -54,6 +54,30 @@ function fixture(results: RestartSessionRunnerResultV1[] = [{ ok: true, status: 
 }
 
 describe('capability selection on a Session-key-only runner', () => {
+  it('applies a changed admitted Skill selection at settlement with no host Account reader', async () => {
+    let wake = () => {};
+    let selected: readonly string[] | null = ['requester-before'];
+    const admittedSkillSelection = { initial: selected, read: async () => selected };
+    const f = fixture(undefined, {
+      subscribeAccountSettings: listener => { wake = listener; return () => {}; },
+      ...{ admittedSkillSelection },
+    });
+    try {
+      selected = null;
+      wake();
+      await f.sync.flushBeforeTurn();
+      expect(f.requests).toEqual([]);
+      selected = ['requester-after'];
+      wake();
+      await f.sync.flushBeforeTurn();
+      expect(readCapabilitySelectionApplyV1(f.metadata).skills).toEqual({ reason: 'next_turn' });
+      expect(readPendingCapabilityRuleApplyV1(f.metadata, 'skills')).toBe(true);
+      f.settle();
+      await f.sync.flushAfterSettledTurn('first');
+      expect(f.requests).toEqual([expect.objectContaining({ sessionId: 'session', reason: 'capability_selection_change' })]);
+    } finally { await f.sync.dispose(); }
+  });
+
   it('reads the selection through its daemon, sends each marker write there and asks for the restart', async () => {
     // The daemon's owner layer. The runner's own snapshot never carries these keys.
     let owner = createTestMetadata();

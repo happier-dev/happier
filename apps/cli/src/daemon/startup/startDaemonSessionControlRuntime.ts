@@ -14043,13 +14043,17 @@ export async function startDaemonSessionControlRuntime(
             }
             if (demand.kind === 'selected_skills') {
               const signal = context.signal;
-              if (!signal || !trackedSession.hostedSession) return unavailable;
+              const attached = demand.runId !== undefined;
+              if (!signal || attached && !trackedSession.hostedSession) return unavailable;
               const { prepareAdmittedSessionSkills } = await import('../agentRuntime/prepareAdmittedSessionSkills');
               const mcpPreparation = demand.mcpPreparationId
                 ? selectedMcpPreparationReleaseById.get(demand.mcpPreparationId) : undefined;
               const source = mcpPreparation?.tracked === trackedSession && mcpPreparation.runId === demand.runId
                 ? mcpPreparation.source : undefined;
+              const registry = attached ? undefined : await acquireDaemonPluginRuntimeRegistryLease();
               try {
+                const contributes = registry?.registry.contributes;
+                const agentId = demand.agentId ?? context.retainedAgent.agentId;
                 const facts = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => prepareAdmittedSessionSkills({
                   sessionId,
                   bootstrap,
@@ -14058,9 +14062,12 @@ export async function startDaemonSessionControlRuntime(
                   runId: demand.runId,
                   source,
                   machineId: params.machineId,
-                  directory: demand.directory,
-                  agentId: demand.agentId,
-                  agentHasActionChannel: true,
+                  directory: demand.directory ?? context.invocationContext.cwd,
+                  agentId,
+                  lifecycle: demand.lifecycle,
+                  accountChangesCursor: demand.accountChangesCursor,
+                  contributes,
+                  agentHasActionChannel: attached || (contributes?.catalogEntriesById[agentId]?.toolDelivery ?? 'unsupported') !== 'unsupported',
                   ...(params.skillStore ? { skillStore: params.skillStore } : {}),
                   ...(demand.capabilitySelection ? { capabilitySelection: demand.capabilitySelection } : {}),
                   ...(demand.projectContext ? { projectContext: demand.projectContext } : {}),
@@ -14074,6 +14081,8 @@ export async function startDaemonSessionControlRuntime(
                 return { ok: false, error: { code: error.code, message: error.message,
                   retryable: isPluginError(error) ? error.retryable : error.code === 'preparation_pending',
                   failureCause: projectActionFailureCauseV1(error, 'skills.prepare') } };
+              } finally {
+                await registry?.release().catch((error: unknown) => logger.debug('[Selected Skills] Registry release failed', { error: String(error) }));
               }
             }
             if (demand.kind !== 'workspace_worker_preferences') return unavailable;

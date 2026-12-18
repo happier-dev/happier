@@ -29,28 +29,11 @@ export const REQUESTER_ACCOUNT_MCP_AGENT_PLUGIN = {
   },
 };
 
-/** Home transport and vendor SDK boundaries retain the actual Session host and MCP Action invocation. */
-export async function startRequesterAccountMcpSession(input: Readonly<{
-  credentials: StoredCredentials; snapshot: ActiveAccountSettingsSnapshot;
-  serverId: string; serverHttpBaseUrl: string; accountId: string; custodianAccountId?: string; machineId: string;
-  installationId: string; sessionId: string; happyHomeDir: string;
-  pluginRuntimeRegistryLease: PluginRuntimeRegistryLease;
+/** Offline Session HTTP/socket transport for live host fixtures. */
+export async function createRequesterMcpSessionTransport(input: Readonly<{
+  credentials: StoredCredentials; sessionId: string; serverId: string; serverHttpBaseUrl: string; happyHomeDir: string;
 }>) {
-  const sessionId = input.sessionId;
-  const sessionCredentials = bindRequesterSessionCredentialScope({ ...input.credentials }, {
-    serverId: input.serverId, serverHttpBaseUrl: input.serverHttpBaseUrl,
-    requesterSession: { sessionId,
-      attribution: { serverId: input.serverId, accountId: input.accountId, machineId: input.machineId, installationId: input.installationId },
-      machineAdmission: { custodianAccountId: input.custodianAccountId ?? input.accountId, role: 'manage' },
-    },
-  });
-  const readySnapshot = { ...input.snapshot,
-    promptLibraryCatalog: { status: 'ready' as const, rows: [], tombstones: [], diagnostics: [] },
-    mcpServerCatalog: { status: 'ready' as const, authority: 'active' as const, revision: 1, diagnostics: [],
-      catalog: { v: 1 as const, servers: [], bindings: [] } },
-  };
-  setActiveAccountSettingsSnapshot(readySnapshot);
-  const session = createMutableApiSessionClientFixture({ sessionId,
+  const session = createMutableApiSessionClientFixture({ sessionId: input.sessionId,
     serverBinding: { serverId: input.serverId, serverUrl: input.serverHttpBaseUrl },
     metadata: createTestMetadata({ path: input.happyHomeDir, permissionMode: 'default',
       mcpSelectionV1: { v: 1, managedServersEnabled: false, forceIncludeServerIds: [], forceExcludeServerIds: [] } }),
@@ -73,9 +56,34 @@ export async function startRequesterAccountMcpSession(input: Readonly<{
       setSessionRuntimeControls: () => undefined, readRolePromptOrganization: async () => ({}),
     },
   });
-  const api = await runWithServerHttpBaseUrl(input.serverHttpBaseUrl, () => ApiClient.create(sessionCredentials));
+  const api = await runWithServerHttpBaseUrl(input.serverHttpBaseUrl, () => ApiClient.create(input.credentials));
   // Session construction is the Home/socket boundary; keep the canonical offline transport.
   api.sessionSyncClient = async () => session;
+  return { session, api };
+}
+
+/** Home transport and vendor SDK boundaries retain the actual Session host and MCP Action invocation. */
+export async function startRequesterAccountMcpSession(input: Readonly<{
+  credentials: StoredCredentials; snapshot: ActiveAccountSettingsSnapshot;
+  serverId: string; serverHttpBaseUrl: string; accountId: string; custodianAccountId?: string; machineId: string;
+  installationId: string; sessionId: string; happyHomeDir: string;
+  pluginRuntimeRegistryLease: PluginRuntimeRegistryLease;
+}>) {
+  const sessionId = input.sessionId;
+  const sessionCredentials = bindRequesterSessionCredentialScope({ ...input.credentials }, {
+    serverId: input.serverId, serverHttpBaseUrl: input.serverHttpBaseUrl,
+    requesterSession: { sessionId,
+      attribution: { serverId: input.serverId, accountId: input.accountId, machineId: input.machineId, installationId: input.installationId },
+      machineAdmission: { custodianAccountId: input.custodianAccountId ?? input.accountId, role: 'manage' },
+    },
+  });
+  const readySnapshot = { ...input.snapshot,
+    promptLibraryCatalog: { status: 'ready' as const, rows: [], tombstones: [], diagnostics: [] },
+    mcpServerCatalog: { status: 'ready' as const, authority: 'active' as const, revision: 1, diagnostics: [],
+      catalog: { v: 1 as const, servers: [], bindings: [] } },
+  };
+  setActiveAccountSettingsSnapshot(readySnapshot);
+  const { session, api } = await createRequesterMcpSessionTransport({ ...input, credentials: sessionCredentials });
   const parent = await runWithServerHttpBaseUrl(input.serverHttpBaseUrl, () => startMcpRequesterParent({
     credentials: sessionCredentials, session, sessionRow: createPlainSessionFixture({ id: sessionId,
       metadata: session.getMetadataSnapshot()! }), nativeParentSelection: true, api, machineId: input.machineId, snapshot: readySnapshot,

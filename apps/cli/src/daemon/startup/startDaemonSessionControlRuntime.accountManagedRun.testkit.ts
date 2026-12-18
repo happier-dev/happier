@@ -89,7 +89,6 @@ vi.mock('@/session/transport/rpc/sessionRpc', () => ({ callSessionRpc: async (in
   status: 'current', executionRunId: input.request.executionRunId, occurrenceId: input.request.expectedOccurrenceId,
   parentSessionId: 'parent-session', intent: 'review', runtimeState: 'idle', teamCredentialProviderModel: null,
 }) }));
-vi.mock('@/ui/logger', () => ({ logger: { debug: () => {}, info: () => {}, infoFile: () => {}, warn: () => {}, warnLocalFile: () => {}, error: () => {} } }));
 
 type ManagedRunLaunchFixture = Awaited<ReturnType<typeof createManagedRunLaunchFixture>>;
 type AgentRuntimeDaemonServiceDispatchContext = Parameters<AgentRuntimeDaemonServiceRoutes['dispatch']>[1];
@@ -129,6 +128,7 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
   materializationFiles?: NonNullable<Parameters<typeof createManagedRunLaunchFixture>[0]>['materializationFiles'];
   resolveRunAuthority?(request: SessionExecutionRunBrokerAuthorityRequestV1, signal?: AbortSignal): SessionExecutionRunBrokerAuthorityResponseV1 | Promise<SessionExecutionRunBrokerAuthorityResponseV1>;
   requesterAccountId?: string;
+  sessionSkills?: Parameters<typeof createManagedRunLaunchFixture>[0]['sessionSkills'];
   /** An E2EE requester Account on another person's Machine; its Settings are withheld from this installation. */
   requesterEncryption?: 'e2ee';
   /** The requester's current Role override row; absent, the prompt-library read refuses. */
@@ -152,7 +152,8 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
   reloadConfiguration();
   const fixture = await createManagedRunLaunchFixture({ directory, controller: pluginReloadController, physicalGateway: true,
     ...(input.materializationFiles ? { materializationFiles: input.materializationFiles } : {}),
-    ...(input.includeBundledDeclarations ? { includeBundledDeclarations: true } : {}) });
+    ...(input.includeBundledDeclarations ? { includeBundledDeclarations: true } : {}),
+    ...(input.sessionSkills ? { sessionSkills: input.sessionSkills } : {}) });
   preparationPhase = 'initial Provider authorization';
   const token = `e30.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.fixture`;
   const credentials: StoredCredentials = { token, encryption: null };

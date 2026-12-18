@@ -11,6 +11,7 @@ import { handleRequestAuthenticationFailure } from '@/api/connection/requestSupe
 import { readKnownPendingQueueState, readPendingExecutionRunIds, type KnownPendingQueueState } from './pendingQueueState';
 import type { SessionSnapshotRefreshReason } from './sessionSnapshotRefreshReason';
 import { readAccountSettingsVersionFromHint } from '@/settings/accountSettings/accountSettingsVersion';
+import { parsePromptLibraryPhysicalKeyV1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { ACCOUNT_CATALOGS, ACCOUNT_CATALOG_LEGACY_SETTINGS_ROOTS, hasLegacyCatalogSettingsSource, readAccountCatalogChangePlan, type AccountCatalog, type AccountCatalogLegacySourceKey } from '../client/accountCatalogChangePlan';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import {
@@ -122,6 +123,18 @@ export function accountWakeNeedsSessionChangesRead(params: Readonly<{
         params.sessionId,
         params.sessionPushesCurrent,
     );
+}
+
+// The launcher handles its own captured Account. This reader only routes a wake.
+export function accountWakeMayChangeSkillRules(wake: unknown): boolean {
+    const body = wake && typeof wake === 'object' && 'body' in wake ? wake.body : null;
+    if (!body || typeof body !== 'object' || !('t' in body) || body.t !== 'account-change') return true;
+    const { changeKinds, entityIds } = body as Readonly<{ changeKinds?: unknown; entityIds?: unknown }>;
+    const pushed = readWakePushedChangesPage(wake);
+    if (pushed === null || !Array.isArray(changeKinds) || !changeKinds.length || !Array.isArray(entityIds)) return true;
+    const isSkillRules = (id: unknown) => typeof id === 'string' && parsePromptLibraryPhysicalKeyV1(id) === 'skill-rules';
+    return (pushed?.page.changes.some(change => change.kind === 'account' && isSkillRules(change.entityId)) ?? false)
+        || changeKinds.includes('account') && (!entityIds.length || entityIds.some(isSkillRules));
 }
 
 export type AccountWakeConsumer = Readonly<{
