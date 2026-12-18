@@ -76,6 +76,46 @@ describe('Source catalog real SQLite owner', () => {
         expect(reads).toBe(1);
     });
 
+    it('uses the admitted Team once when adding a Source audience Group in the same Team', async () => {
+        const [owner, guest, otherGuest] = await Promise.all([account(), account(), account()]);
+        const team = await db.team.create({ data: { name: 'Source audience', memberships: { create: [
+            { accountId: owner.id, role: 'owner' }, { accountId: guest.id, role: 'guest' },
+            { accountId: otherGuest.id, role: 'guest' },
+        ] } } });
+        const group = await db.teamGroup.create({ data: { teamId: team.id, name: storedPlainPrivateLabel('Source readers') } });
+        const guestMembership = await db.teamMembership.findFirstOrThrow({ where: { accountId: guest.id, teamId: team.id } });
+        await db.teamGroupMembership.create({ data: { teamId: team.id, teamGroupId: group.id,
+            teamMembershipId: guestMembership.id, nativeContribution: true } });
+        const created = await inTx(tx => createProjectSourceInTx(tx, owner.id, { serverId, requestKey: crypto.randomUUID(),
+            name: 'Controlled Source', owner: { kind: 'team', teamId: team.id }, audience: [] }));
+        if (!created.ok) throw new Error(created.error);
+        const sourceId = created.source.id;
+        const audience = [{ principal: { kind: 'group', teamId: team.id, groupId: group.id }, level: 'view' }];
+        await withAuthenticatedTestApp(projectSourceRoutes, async app => {
+            const url = `/v1/projects/sources/${sourceId}`;
+            const open = (actorAccountId: string) => app.inject({ method: 'GET', url: `${url}?serverId=${serverId}`,
+                headers: { 'x-test-user-id': actorAccountId } });
+            expect((await open(guest.id)).statusCode).toBe(404);
+
+            let teamReads = 0;
+            const stop = observeSqliteRequests({ before: request => {
+                if (request.model === 'Team' && request.action === 'findMany') teamReads++;
+            } });
+            try {
+                const saved = await app.inject({ method: 'PATCH', url, headers: { 'x-test-user-id': owner.id },
+                    payload: { serverId, sourceId, expectedRevision: created.source.revision, patch: { audience } } });
+                expect(saved.statusCode, saved.body).toBe(200);
+                expect(saved.json()).toMatchObject({ ok: true, source: { id: sourceId, audience } });
+            } finally { stop(); }
+            const allowed = await open(guest.id);
+            expect(allowed.statusCode, allowed.body).toBe(200);
+            expect(allowed.json()).toMatchObject({ ok: true, source: { id: sourceId }, canManage: false });
+            expect((await open(otherGuest.id)).statusCode).toBe(404);
+            console.info('PATCH Source audience Team reads', teamReads);
+            expect(teamReads).toBe(1);
+        });
+    });
+
     it('reads the exact Source batch once while preserving a private Source refusal and current names', async () => {
         const [owner, other] = await Promise.all([account(), account()]);
         const owned = await inTx(async tx => {

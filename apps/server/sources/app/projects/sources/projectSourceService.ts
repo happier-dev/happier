@@ -85,8 +85,10 @@ function ownerFromRow(row: SourceRow) {
 export async function resolveProjectSourceAdmissionInTx(tx: Tx, actorAccountId: string, grants: readonly ProjectSourceGrantV1[], authentication: Authentication,
     owners: readonly ProjectSourceOwnerV1[] = [], admittedTeamActors: readonly TeamActorContext[] = [],
     qualifiedTeamIds?: ReadonlySet<string>,
+    prior?: ProjectSourceAdmissionFacts,
 ) {
-    const admittedByTeam = new Map(admittedTeamActors.map(context => [context.team.id, context]));
+    const admittedByTeam = new Map(prior?.contexts);
+    for (const context of admittedTeamActors) admittedByTeam.set(context.team.id, context);
     const teamIds = [...new Set([...grants.map(grant => grant.principal), ...owners]
         .flatMap(principal => principal.kind === 'account' ? [] : [principal.teamId]))];
     const contexts = new Map(await resolveTeamActorContextsInTx(tx, {
@@ -96,29 +98,38 @@ export async function resolveProjectSourceAdmissionInTx(tx: Tx, actorAccountId: 
         const admitted = admittedByTeam.get(teamId);
         if (admitted) contexts.set(teamId, admitted);
     }
-    const accountStatus = admittedTeamActors[0]?.accountStatus ?? contexts.values().next().value?.accountStatus
-        ?? (await tx.account.findUnique({ where: { id: actorAccountId }, select: { status: true } }))?.status;
-    const active = accountStatus === 'active';
-    const unverifiedContexts = [...contexts.values()].filter(context => !qualifiedTeamIds?.has(context.team.id));
-    const qualified = new Map<string, Readonly<{ ok: true }> | Readonly<{ ok: false; error: string }>>(unverifiedContexts.length
-        ? await qualifyTeamOperationAuthenticationsInTx(tx, { contexts: unverifiedContexts, ...authentication })
-        : []);
+    const admittedAccountStatus = admittedTeamActors[0]?.accountStatus ?? contexts.values().next().value?.accountStatus;
+    const active = prior?.active ?? ((admittedAccountStatus
+        ?? (await tx.account.findUnique({ where: { id: actorAccountId }, select: { status: true } }))?.status) === 'active');
+    const unverifiedContexts = [...contexts.values()].filter(context =>
+        !qualifiedTeamIds?.has(context.team.id) && !prior?.qualified.has(context.team.id));
+    const qualified = new Map(prior?.qualified);
+    if (unverifiedContexts.length) {
+        for (const [teamId, result] of await qualifyTeamOperationAuthenticationsInTx(tx, {
+            contexts: unverifiedContexts, ...authentication,
+        })) qualified.set(teamId, result);
+    }
     for (const teamId of contexts.keys()) {
         if (qualifiedTeamIds?.has(teamId)) qualified.set(teamId, { ok: true });
     }
-    const groupIds = await resolveEffectiveTeamGroupIdsForAccountInTeamsInTx(tx, { teamIds, accountId: actorAccountId });
-    const groups = new Map([...groupIds].map(([teamId, ids]) => [teamId, new Set(ids)]));
+    const groupIds = await resolveEffectiveTeamGroupIdsForAccountInTeamsInTx(tx, {
+        teamIds: teamIds.filter(teamId => !prior?.contexts.has(teamId)), accountId: actorAccountId,
+    });
+    const groups = new Map(prior?.groups);
+    for (const [teamId, ids] of groupIds) groups.set(teamId, new Set(ids));
     return composeProjectSourceAdmission({ actorAccountId, active, contexts, qualified, groups });
 }
 
-/** The Source policy consumes canonical Team, credential and Group decisions, regardless of the read shape. */
-export function composeProjectSourceAdmission(input: Readonly<{
+type ProjectSourceAdmissionFacts = Readonly<{
     actorAccountId: string;
     active: boolean;
     contexts: ReadonlyMap<string, TeamActorContext>;
     qualified: ReadonlyMap<string, Readonly<{ ok: true }> | Readonly<{ ok: false; error: string }>>;
     groups: ReadonlyMap<string, ReadonlySet<string>>;
-}>) {
+}>;
+
+/** The Source policy consumes canonical Team, credential and Group decisions, regardless of the read shape. */
+export function composeProjectSourceAdmission(input: ProjectSourceAdmissionFacts) {
     const { actorAccountId, active, contexts, qualified, groups } = input;
     const admittedTeam = (teamId: string) => {
         const context = qualified.get(teamId)?.ok === true ? contexts.get(teamId) : undefined;
@@ -133,6 +144,7 @@ export function composeProjectSourceAdmission(input: Readonly<{
         return context?.membership ? { role: context.membership.role, groupIds: groups.get(teamId) ?? new Set<string>() } : undefined;
     });
     return {
+        facts: input,
         active,
         canManageOwner,
         canManage(owner: ProjectSourceOwnerV1, audience: readonly ProjectSourceGrantV1[]) {
@@ -385,7 +397,11 @@ export async function eraseProjectSourceAccountReferencesInTx(tx: Tx, accountId:
     if (changed.length) await publishInTx(tx, changed);
 }
 
+// Internal to this owner. Never part of a Source response or repository row.
+const sourceAdmissionBasis = Symbol('sourceAdmissionBasis');
+
 export interface ProjectSourceAccess {
+    readonly [sourceAdmissionBasis]: ProjectSourceAdmissionFacts;
     readonly ok: true;
     readonly source: ProjectSourceV1;
     readonly owner: ProjectSourceOwnerV1;
@@ -433,7 +449,7 @@ function admitProjectSourceEntries(entries: readonly Readonly<{ row: ProjectSour
         const currentOwner = sourceOwner(parsed.data);
         result.set(row.id, { ok: true, source: projectSourceWithAudienceTeams(parsed.data, admission), owner: currentOwner, canManage: admission.canManage(currentOwner, grants),
             canManageOwner: admission.canManageOwner(currentOwner), canDeployMember: admission.canReadAsAccountOrTeamMember(currentOwner, grants),
-            effectivePrincipals: admission.effectivePrincipals(currentOwner, grants) });
+            effectivePrincipals: admission.effectivePrincipals(currentOwner, grants), [sourceAdmissionBasis]: admission.facts });
     }
     return result;
 }
@@ -669,7 +685,7 @@ export async function readProjectSourcesInTx(tx: Tx, actorAccountId: string, sou
 
 /** Source writes and key preparation admit the same prospective audience and owner. */
 export async function prepareProjectSourcePublicationInTx(tx: Tx, actorAccountId: string,
-    loaded: Readonly<{ source: ProjectSourceV1; owner: ProjectSourceOwnerV1; canManage: boolean; canManageOwner: boolean }>,
+    loaded: ProjectSourceAccess,
     patch: ProjectSourcePublicationPatchV1, authentication: Authentication = {},
 ): Promise<Readonly<{ ok: true; source: ProjectSourceV1; owner: ProjectSourceOwnerV1; canManage: boolean; canManageOwner: boolean }> | ProjectSourcesFailureV1> {
     if (!loaded.canManage) return denied();
@@ -682,7 +698,8 @@ export async function prepareProjectSourcePublicationInTx(tx: Tx, actorAccountId
     }
 
     const audience = patch.audience ?? source.audience;
-    const admission = await resolveProjectSourceAdmissionInTx(tx, actorAccountId, audience, authentication, [owner]);
+    const admission = await resolveProjectSourceAdmissionInTx(tx, actorAccountId, audience, authentication, [owner],
+        [], undefined, loaded[sourceAdmissionBasis]);
     const canManageOwner = admission.canManageOwner(owner);
     if (ownerChanged && !canManageOwner) return denied();
     if (patch.audience && !await validateAudienceInTx(tx, actorAccountId, patch.audience, admission, source.audience)) return denied();
