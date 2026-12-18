@@ -326,12 +326,11 @@ These three answer different questions and must not be collapsed:
   persisted and owns no unread, Follow, attention or notification decision. See
   [protocol.md](protocol.md#session-awareness-development).
 
-The 0.2 server still reads or writes `Session.lastViewedSessionSeq` and
-`Session.unreadSince` and reads the generated `Session.needsAttention` column.
-Keep those columns and their dependencies for supported 0.2 server coexistence
-and rollback. Removal requires both the end of that support window and
-upgrade evidence that legacy viewer state has migrated to
-`AccountSessionReadState`.
+Upgrades from 0.2 retain `Session.lastViewedSessionSeq` and
+`Session.unreadSince`. They seed `AccountSessionReadState`, which owns unread
+state in 0.3. The 0.3 migration drops the generated `Session.needsAttention`
+column after the viewer state has migrated. A 0.2 server still reads that
+column, so the migrated database cannot run a 0.2 server.
 
 In 0.3 development, `follow.preferences.set` writes the four relationship choices as
 `defaultRules: { assigned, direct, team, group }`, alongside any supplied

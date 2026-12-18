@@ -43,11 +43,9 @@ function throwForStatus(status: number, data: unknown): never {
     ? Object.getOwnPropertyDescriptor(data, 'error')?.value
     : undefined;
   if (status === 409 && error === 'idempotency-conflict') throw new SessionSubagentCustodyHttpError('plugin_subagent_operation_conflict');
-  if (status === 409 && error === 'capacity-exceeded') throw new SessionSubagentCustodyHttpError('plugin_subagent_idempotency_capacity_exceeded');
   if (status === 409 && error === 'cas-conflict') throw new SessionSubagentCustodyHttpError('plugin_subagent_revision_conflict');
   if (status === 409 && error === 'terminal-regression') throw new SessionSubagentCustodyHttpError('plugin_subagent_terminal_regression');
   if (status === 409 && error === 'source-retired') throw new SessionSubagentCustodyHttpError('plugin_subagent_source_retired');
-  if (status === 409 && error === 'retirement-capacity-exceeded') throw new SessionSubagentCustodyHttpError('plugin_subagent_retirement_capacity_exceeded');
   throw new SessionSubagentCustodyHttpError('plugin_subagent_durable_custody_unavailable');
 }
 

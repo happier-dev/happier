@@ -19,8 +19,6 @@ import { asProtocolZod } from "../../plugins/actions/internalProtocolZodAdapter.
 
 export const SESSION_SUBAGENT_CUSTODY_CAPABILITY_V1 = 'session.subagents.durable-custody.v1' as const;
 export const SESSION_SUBAGENT_CUSTODY_SUMMARY_PAGE_SIZE = 256;
-export const MAX_SESSION_SUBAGENT_CUSTODY_RECEIPTS = 4_096;
-export const MAX_SESSION_SUBAGENT_CUSTODY_RETIRED_GENERATIONS = 4_096;
 export const MAX_SESSION_SUBAGENT_CUSTODY_ENCRYPTED_CONTENT_CODE_UNITS = 1_500_000;
 export const SESSION_SUBAGENT_CUSTODY_RECEIPT_RETENTION_MS = 24 * 60 * 60 * 1_000;
 const IndexedKeySchema = lazyZodSchema(() => z.string().check(z.minLength(1), z.maxLength(191), z.refine((value) => value.trim().length > 0, 'must not be blank')));
@@ -245,7 +243,6 @@ export type SessionSubagentCustodyRetirementResponseV1 = z.infer<typeof SessionS
 export const SessionSubagentCustodyCapabilityV1Schema = lazyZodSchema(() => z.strictObject({
   capability: z.literal(SESSION_SUBAGENT_CUSTODY_CAPABILITY_V1),
   summaryPageSize: z.literal(SESSION_SUBAGENT_CUSTODY_SUMMARY_PAGE_SIZE),
-  maxReceipts: z.literal(MAX_SESSION_SUBAGENT_CUSTODY_RECEIPTS),
   receiptRetentionMs: z.literal(SESSION_SUBAGENT_CUSTODY_RECEIPT_RETENTION_MS),
 }));
 export type SessionSubagentCustodyCapabilityV1 = z.infer<typeof SessionSubagentCustodyCapabilityV1Schema>;

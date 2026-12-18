@@ -494,7 +494,7 @@ describe('durable subagent custody on SQLite', () => {
             .resolves.toEqual({ ...created, replayed: true });
     });
 
-    it('rejects the 4097th active receipt before mutation', async () => {
+    it('keeps a 4097th active receipt and replays its result after the former cap', async () => {
         const { account, session } = await seed();
         const receiptScope = custodyScope();
         const receiptCustodyKey = createSessionSubagentCustodyKeyV1({ ...receiptScope, sessionId: session.id });
@@ -516,83 +516,13 @@ describe('durable subagent custody on SQLite', () => {
                 expiresAt,
             })),
         });
-        const overReceiptCap = request(session.id, { scope: receiptScope, operationId: 'receipt-4097' });
-        await expect(mutateSessionSubagentCustody({ actorUserId: account.id, authentication, sessionId: session.id, request: overReceiptCap }))
-            .resolves.toEqual({ ok: false, error: 'capacity-exceeded' });
-        await expect(db.sessionSubagentCustody.count({ where: { accountId: account.id, sessionId: session.id, custodyKey: receiptCustodyKey } }))
-            .resolves.toBe(0);
+        const receipt4097 = request(session.id, { scope: receiptScope, operationId: 'receipt-4097' });
+        await expect(mutateSessionSubagentCustody({ actorUserId: account.id, authentication, sessionId: session.id, request: receipt4097 }))
+            .resolves.toMatchObject({ ok: true, replayed: false });
+        await expect(mutateSessionSubagentCustody({ actorUserId: account.id, authentication, sessionId: session.id, request: receipt4097 }))
+            .resolves.toMatchObject({ ok: true, replayed: true });
         await expect(db.sessionSubagentCustodyReceipt.count({ where: { accountId: account.id, sessionId: session.id, custodyKey: receiptCustodyKey } }))
-            .resolves.toBe(4_096);
-    });
-
-    it('enforces the actor-session active-receipt cap across custody scopes', async () => {
-        const { account: receiptOwner, session: receiptSession } = await seed();
-        const receiptScopes = [custodyScope(), custodyScope()];
-        const receiptCustodyKeys = receiptScopes.map((scope) => createSessionSubagentCustodyKeyV1({ ...scope, sessionId: receiptSession.id }));
-        const expiredScope = custodyScope();
-        const expiredCustodyKey = createSessionSubagentCustodyKeyV1({ ...expiredScope, sessionId: receiptSession.id });
-        const resultUpdatedAt = new Date();
-        await db.sessionSubagentCustodyReceipt.createMany({
-            data: [
-                ...Array.from({ length: 4_095 }, (_, index) => ({
-                    accountId: receiptOwner.id,
-                    sessionId: receiptSession.id,
-                    ...storedScope(receiptScopes[index % receiptScopes.length]!),
-                    custodyKey: receiptCustodyKeys[index % receiptCustodyKeys.length]!,
-                    operationId: `aggregate-active-operation-${index}`,
-                    requestDigest: index.toString(16).padStart(64, '0'),
-                    resultSubagentId: `aggregate-active-subagent-${index}`,
-                    resultGroupId: null,
-                    resultStatus: 'running',
-                    resultRevision: 0,
-                    resultUpdatedAt,
-                    expiresAt: new Date(Date.now() + 60_000),
-                })),
-                ...Array.from({ length: 256 }, (_, index) => ({
-                    accountId: receiptOwner.id,
-                    sessionId: receiptSession.id,
-                    ...storedScope(expiredScope),
-                    custodyKey: expiredCustodyKey,
-                    operationId: `aggregate-expired-operation-${index}`,
-                    requestDigest: `expired-${index}`,
-                    resultSubagentId: `aggregate-expired-subagent-${index}`,
-                    resultGroupId: null,
-                    resultStatus: 'completed',
-                    resultRevision: 1,
-                    resultUpdatedAt,
-                    expiresAt: new Date(1_000),
-                })),
-            ],
-        });
-        const exactReceiptCap = request(receiptSession.id, { operationId: 'aggregate-receipt-4096' });
-        await expect(mutateSessionSubagentCustody({
-            actorUserId: receiptOwner.id,
-            authentication,
-            sessionId: receiptSession.id,
-            request: exactReceiptCap,
-        })).resolves.toMatchObject({ ok: true, replayed: false });
-        await expect(mutateSessionSubagentCustody({
-            actorUserId: receiptOwner.id,
-            authentication,
-            sessionId: receiptSession.id,
-            request: exactReceiptCap,
-        })).resolves.toMatchObject({ ok: true, replayed: true });
-        const overReceiptCap = request(receiptSession.id, { operationId: 'aggregate-receipt-4097' });
-        await expect(mutateSessionSubagentCustody({
-            actorUserId: receiptOwner.id,
-            authentication,
-            sessionId: receiptSession.id,
-            request: overReceiptCap,
-        })).resolves.toEqual({ ok: false, error: 'capacity-exceeded' });
-        await expect(db.sessionSubagentCustodyReceipt.count({
-            where: { accountId: receiptOwner.id, sessionId: receiptSession.id, expiresAt: { gt: new Date() } },
-        })).resolves.toBe(4_096);
-        await expect(db.sessionSubagentCustodyReceipt.count({
-            where: { accountId: receiptOwner.id, sessionId: receiptSession.id, expiresAt: { lte: new Date() } },
-        })).resolves.toBe(0);
-        await expect(db.sessionSubagentCustody.count({
-            where: { accountId: receiptOwner.id, sessionId: receiptSession.id },
-        })).resolves.toBe(1);
+            .resolves.toBe(4_097);
     });
 
     it('retires one explicit obsolete generation across the authenticated actor, preserves current/rollback and other actors, and fences stale recreation', async () => {
@@ -673,21 +603,16 @@ describe('durable subagent custody on SQLite', () => {
         await expect(db.sessionSubagentCustodyRetiredSource.count({ where: { accountId: owner.id } })).resolves.toBe(1);
     });
 
-    it('fails the 4097th actor generation tombstone visibly without eviction or deleting its live custody', async () => {
+    it('retires a 4097th source without evicting older tombstones or keeping its custody (no fixed caps, owner ruling 2026-11-04)', async () => {
         const { account, session } = await seed();
-        const retainedGenerationId = 'retained-generation';
-        const target = request(session.id, { operationId: 'retirement-capacity-target' });
+        const target = request(session.id, { operationId: 'retirement-past-old-cap' });
         await db.sessionSubagentCustodyRetiredSource.createMany({
-            data: [
-                { accountId: account.id, pluginId: 'acme.retained', sourceCustodyKind: 'managed', sourceCustodyId: retainedGenerationId, capacitySlot: 0 },
-                ...Array.from({ length: 4_095 }, (_, index) => ({
-                    accountId: account.id,
-                    pluginId: `acme.seed-${index}`,
-                    sourceCustodyKind: 'managed',
-                    sourceCustodyId: `generation-${index}`,
-                    capacitySlot: index + 1,
-                })),
-            ],
+            data: Array.from({ length: 4_096 }, (_, index) => ({
+                accountId: account.id,
+                pluginId: `acme.seed-${index}`,
+                sourceCustodyKind: 'managed',
+                sourceCustodyId: `generation-${index}`,
+            })),
         });
         await expect(mutateSessionSubagentCustody({
             actorUserId: account.id,
@@ -698,53 +623,25 @@ describe('durable subagent custody on SQLite', () => {
 
         await expect(retireSessionSubagentCustodySource({
             actorUserId: account.id,
-            request: { pluginId: 'acme.retained', sourceCustody: { kind: 'managed', immutableGenerationId: retainedGenerationId, installSource: 'npm' } },
-        })).resolves.toEqual({ ok: true });
-        await expect(retireSessionSubagentCustodySource({
-            actorUserId: account.id,
             request: { pluginId: target.scope.pluginId, sourceCustody: target.scope.sourceCustody },
-        })).resolves.toEqual({ ok: false, error: 'retirement-capacity-exceeded' });
-        await expect(db.sessionSubagentCustodyRetiredSource.count({
-            where: { accountId: account.id },
-        })).resolves.toBe(4_096);
+        })).resolves.toEqual({ ok: true });
+        await expect(db.sessionSubagentCustodyRetiredSource.count({ where: { accountId: account.id } })).resolves.toBe(4_097);
         await expect(db.sessionSubagentCustody.count({
             where: { accountId: account.id, sessionId: session.id, custodyKey: target.custodyKey },
-        })).resolves.toBe(1);
-        await expect(db.sessionSubagentCustodyReceipt.count({
-            where: { accountId: account.id, sessionId: session.id, custodyKey: target.custodyKey },
-        })).resolves.toBe(1);
+        })).resolves.toBe(0);
     });
 
-    it('linearizes concurrent claims for the final retirement slot without oversubscription or eviction', async () => {
+    it('lands concurrent retirements of different sources and joins concurrent retirements of one source', async () => {
         const { account } = await seed();
-        await db.sessionSubagentCustodyRetiredSource.createMany({
-            data: Array.from({ length: 4_095 }, (_, index) => ({
-                accountId: account.id,
-                pluginId: `acme.seed-${index}`,
-                sourceCustodyKind: 'managed',
-                sourceCustodyId: `generation-${index}`,
-                capacitySlot: index,
-            })),
-        });
-
-        const results = await Promise.all([
-            retireSessionSubagentCustodySource({
-                actorUserId: account.id,
-                request: { pluginId: 'acme.concurrent-a', sourceCustody: { kind: 'managed', immutableGenerationId: 'generation-a', installSource: 'npm' } },
-            }),
-            retireSessionSubagentCustodySource({
-                actorUserId: account.id,
-                request: { pluginId: 'acme.concurrent-b', sourceCustody: { kind: 'managed', immutableGenerationId: 'generation-b', installSource: 'npm' } },
-            }),
-        ]);
-
-        expect(results.filter((result) => result.ok)).toHaveLength(1);
-        expect(results.filter((result) => !result.ok && result.error === 'retirement-capacity-exceeded')).toHaveLength(1);
-        await expect(db.sessionSubagentCustodyRetiredSource.count({ where: { accountId: account.id } }))
-            .resolves.toBe(4_096);
-        await expect(db.sessionSubagentCustodyRetiredSource.count({
-            where: { accountId: account.id, pluginId: { in: ['acme.concurrent-a', 'acme.concurrent-b'] } },
-        })).resolves.toBe(1);
+        const source = (name: string) => ({ pluginId: `acme.concurrent-${name}`,
+            sourceCustody: { kind: 'managed' as const, immutableGenerationId: `generation-${name}`, installSource: 'npm' as const } });
+        await expect(Promise.all([
+            retireSessionSubagentCustodySource({ actorUserId: account.id, request: source('a') }),
+            retireSessionSubagentCustodySource({ actorUserId: account.id, request: source('b') }),
+            retireSessionSubagentCustodySource({ actorUserId: account.id, request: source('c') }),
+            retireSessionSubagentCustodySource({ actorUserId: account.id, request: source('c') }),
+        ])).resolves.toEqual([{ ok: true }, { ok: true }, { ok: true }, { ok: true }]);
+        await expect(db.sessionSubagentCustodyRetiredSource.count({ where: { accountId: account.id } })).resolves.toBe(3);
     });
 
     it('leaves no stale custody after a mutation races exact-generation retirement', async () => {
@@ -841,7 +738,6 @@ describe('durable subagent custody on SQLite', () => {
                 expect(capability.json()).toEqual({
                     capability: 'session.subagents.durable-custody.v1',
                     summaryPageSize: 256,
-                    maxReceipts: 4096,
                     receiptRetentionMs: 86_400_000,
                 });
 

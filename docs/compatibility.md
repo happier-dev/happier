@@ -13069,7 +13069,9 @@ require matching daemon and Home builds. Summary lists page by retained
 subagent key at the same admitted scope. The capability advertises
 `summaryPageSize` (256), and the daemon and Home must reload together for
 the paged summary contract. Retained rows no longer consume an admission
-quota; existing receipt, payload and source-retirement limits still apply.
+quota. Receipt expiry and payload size limits still apply. The Home no longer
+advertises an aggregate receipt cap or retains a capacity slot on each retired
+source. Reload the daemon and Home together when applying these migrations.
 
 In unreleased 0.3, the Session subagent list and get Actions may return
 `nativeControlToolId` for a running child with a native Stop address. Pass that

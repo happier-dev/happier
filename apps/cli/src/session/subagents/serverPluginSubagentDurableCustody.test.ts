@@ -23,7 +23,6 @@ const tokenOnlyCredentials = {
 const capability = {
   capability: 'session.subagents.durable-custody.v1',
   summaryPageSize: 256,
-  maxReceipts: 4_096,
   receiptRetentionMs: 86_400_000,
 };
 

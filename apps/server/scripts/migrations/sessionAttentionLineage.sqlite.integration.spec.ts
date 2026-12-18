@@ -308,7 +308,8 @@ describe("SQLite 0.2 migration lineage before Account Directory", () => {
                 .get() as { sql?: string } | undefined;
             expect(sessionSql?.sql).toContain('"lastViewedSessionSeq"');
             expect(sessionSql?.sql).toContain('"unreadSince"');
-            expect(sessionSql?.sql).toContain('"needsAttention"');
+            // The 0.2 generated attention column is retired on upgrade (owner ruling 2026-11-04, audit-1103 item 7).
+            expect(sessionSql?.sql).not.toContain('"needsAttention"');
             expect(deployed.prepare(
                 "SELECT name FROM sqlite_schema WHERE type = 'index' AND name = ?",
             ).get("Session_accountId_needsAttention_meaningfulActivityAt_id_idx")).toBeUndefined();

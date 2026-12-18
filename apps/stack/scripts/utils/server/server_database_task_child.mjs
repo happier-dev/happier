@@ -316,8 +316,8 @@ async function copyLightToServer(sourceDb, targetDb, { force, access, recovery, 
   }
   const machines = await copyAll('machine');
   if (sessionRows.length) {
-    // PostgreSQL derives needsAttention. The optional provenance FKs default to NULL
-    // because this copy does not carry the token or managed Machine records they reference.
+    // Older Light databases can still expose the generated needsAttention column.
+    // The target defaults provenance FKs to NULL because the copy omits the token and managed Machine records.
     const data = sessionRows.map(({
       needsAttention: _generated,
       createdByApiTokenId: _apiToken,

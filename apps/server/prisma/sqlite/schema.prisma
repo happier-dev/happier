@@ -2136,8 +2136,6 @@ model Session {
     meaningfulActivityAt DateTime?
     /// Released compatibility storage only. Current viewer state is owned by AccountSessionReadState.
     unreadSince       DateTime?
-    /// Released generated compatibility projection; application code must not treat it as current viewer authority.
-    needsAttention    Boolean             @default(dbgenerated())
     createdAt         DateTime            @default(now())
     updatedAt         DateTime            @updatedAt
     cloudCopyLeftAt   DateTime?
@@ -2583,13 +2581,11 @@ model SessionSubagentCustodyRetiredSource {
     pluginId              String
     sourceCustodyKind     String
     sourceCustodyId       String
-    capacitySlot          Int
     retiredAt             DateTime @default(now())
 
     account Account @relation(fields: [accountId], references: [id], onDelete: Cascade)
 
     @@unique([accountId, pluginId, sourceCustodyKind, sourceCustodyId], map: "SubagentCustodyRetiredSource_key")
-    @@unique([accountId, capacitySlot], map: "SubagentCustodyRetiredSource_capacity_slot_key")
 }
 
 /// An independently owned conversation. Anchors are links, never lifetime,

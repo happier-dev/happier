@@ -1,6 +1,6 @@
 import { z } from 'zod/mini';
 
-import { SESSION_SUBAGENT_CUSTODY_SUMMARY_PAGE_SIZE, MAX_SESSION_SUBAGENT_CUSTODY_RECEIPTS, SESSION_SUBAGENT_CUSTODY_CAPABILITY_V1, SESSION_SUBAGENT_CUSTODY_RECEIPT_RETENTION_MS, SessionSubagentCustodyCapabilityV1Schema, SessionSubagentCustodyListQueryV1Schema, SessionSubagentCustodyMutationRequestV1Schema, SessionSubagentCustodyMutationResponseV1Schema, SessionSubagentCustodyPageV1Schema, SessionSubagentCustodyRetirementRequestV1Schema, SessionSubagentCustodyRetirementResponseV1Schema } from '@happier-dev/protocol/sessions/subagents/durableCustodyV1';
+import { SESSION_SUBAGENT_CUSTODY_SUMMARY_PAGE_SIZE, SESSION_SUBAGENT_CUSTODY_CAPABILITY_V1, SESSION_SUBAGENT_CUSTODY_RECEIPT_RETENTION_MS, SessionSubagentCustodyCapabilityV1Schema, SessionSubagentCustodyListQueryV1Schema, SessionSubagentCustodyMutationRequestV1Schema, SessionSubagentCustodyMutationResponseV1Schema, SessionSubagentCustodyPageV1Schema, SessionSubagentCustodyRetirementRequestV1Schema, SessionSubagentCustodyRetirementResponseV1Schema } from '@happier-dev/protocol/sessions/subagents/durableCustodyV1';
 import {
     listSessionSubagentCustody,
     mutateSessionSubagentCustody,
@@ -16,7 +16,7 @@ const ErrorSchema = z.strictObject({ error: z.string(), code: z.optional(z.strin
 
 function mutationErrorStatus(error: string): 400 | 404 | 409 | 500 {
     if (error === 'session-not-found') return 404;
-    if (error === 'source-retired' || error === 'idempotency-conflict' || error === 'capacity-exceeded' || error === 'cas-conflict' || error === 'terminal-regression') return 409;
+    if (error === 'source-retired' || error === 'idempotency-conflict' || error === 'cas-conflict' || error === 'terminal-regression') return 409;
     if (error === 'invalid-params') return 400;
     return 500;
 }
@@ -42,7 +42,6 @@ export function registerSessionSubagentCustodyRoutes(app: Fastify) {
         return reply.send({
             capability: SESSION_SUBAGENT_CUSTODY_CAPABILITY_V1,
             summaryPageSize: SESSION_SUBAGENT_CUSTODY_SUMMARY_PAGE_SIZE,
-            maxReceipts: MAX_SESSION_SUBAGENT_CUSTODY_RECEIPTS,
             receiptRetentionMs: SESSION_SUBAGENT_CUSTODY_RECEIPT_RETENTION_MS,
         });
     });
@@ -107,11 +106,7 @@ export function registerSessionSubagentCustodyRoutes(app: Fastify) {
             request: parsed.data,
         });
         if (!result.ok) {
-            const status = result.error === 'invalid-params'
-                ? 400
-                : result.error === 'retirement-capacity-exceeded'
-                        ? 409
-                        : 500;
+            const status = result.error === 'invalid-params' ? 400 : 500;
             return reply.code(status).send({ error: result.error });
         }
         return reply.send({ retired: true });

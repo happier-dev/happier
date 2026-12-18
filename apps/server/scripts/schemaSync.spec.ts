@@ -164,7 +164,7 @@ describe("schemaSync", () => {
         expect(email).toContain("@@id([accountId, normalizedEmail])");
         expect(email).toContain("@@index([normalizedEmail])");
     });
-    it("retains the predecessor Session attention fields and lookup index in every provider schema", () => {
+    it("retains predecessor Session unread state fields and drops the generated attention column in every provider schema", () => {
         for (const schemaPath of [
             "prisma/schema.prisma",
             "prisma/sqlite/schema.prisma",
@@ -172,10 +172,8 @@ describe("schemaSync", () => {
         ]) {
             const schema = readFileSync(join(serverRoot, schemaPath), "utf8");
             expect(schema).toMatch(/^\s*unreadSince\s+DateTime\?\s*$/mu);
-            expect(schema).toMatch(/^\s*needsAttention\s+Boolean\s+@default\(dbgenerated\(\)\)\s*$/mu);
-            expect(schema).toMatch(
-                /^\s*@@index\(\[accountId, needsAttention, meaningfulActivityAt(?:\(sort: Desc\))?, id(?:\(sort: Desc\))?\]\)\s*$/mu,
-            );
+            expect(schema).toMatch(/^\s*lastViewedSessionSeq\s+Int\?\s*$/mu);
+            expect(schema).not.toMatch(/^\s*needsAttention\s+Boolean\b/mu);
         }
     });
 

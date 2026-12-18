@@ -544,8 +544,9 @@ describe.each(predecessorCases)("$frontier migration lineage before Account Dire
                     `SELECT column_name FROM information_schema.columns
                      WHERE table_schema = current_schema()
                        AND table_name = 'Session'
-                       AND column_name IN ('lastViewedSessionSeq', 'unreadSince', 'needsAttention')`,
-                )).resolves.toHaveLength(3);
+                       AND column_name IN ('lastViewedSessionSeq', 'unreadSince', 'needsAttention')
+                     ORDER BY column_name`,
+                )).resolves.toEqual([{ column_name: 'lastViewedSessionSeq' }, { column_name: 'unreadSince' }]);
                 await expectPostgresMachinePoolContract(database);
             } finally {
                 await database.$disconnect();
@@ -652,8 +653,9 @@ describe.each(predecessorCases)("$frontier migration lineage before Account Dire
                     `SELECT COLUMN_NAME FROM information_schema.COLUMNS
                      WHERE TABLE_SCHEMA = DATABASE()
                        AND TABLE_NAME = 'Session'
-                       AND COLUMN_NAME IN ('lastViewedSessionSeq', 'unreadSince', 'needsAttention')`,
-                )).resolves.toHaveLength(3);
+                       AND COLUMN_NAME IN ('lastViewedSessionSeq', 'unreadSince', 'needsAttention')
+                     ORDER BY COLUMN_NAME`,
+                )).resolves.toEqual([{ COLUMN_NAME: 'lastViewedSessionSeq' }, { COLUMN_NAME: 'unreadSince' }]);
                 await expectMysqlMachinePoolContract(database);
             } finally {
                 await database.$disconnect();

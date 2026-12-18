@@ -57,7 +57,7 @@ async function startDisposablePostgres(t) {
   };
 }
 
-test('Light database copy to PostgreSQL derives generated values and commits all rows together', {
+test('Light database copy to PostgreSQL commits all rows together', {
   skip: process.env.HAPPIER_STACK_RUN_REAL_INTEGRATION_TESTS !== '1',
 }, async t => {
   const temp = await mkdtemp(join(tmpdir(), 'happier-light-postgres-copy-'));
@@ -222,7 +222,7 @@ test('Light database copy to PostgreSQL derives generated values and commits all
     }
   });
 
-  await t.test('clears provenance FKs and copies the Session, Message, and envelope with derived attention', async () => {
+  await t.test('clears provenance FKs and copies the Session, Message, and envelope', async () => {
     await writeSource(`
       INSERT INTO "AccountApiToken" ("id", "accountId", "displayPrefix", "secretDigest", "label")
         VALUES ('token-id', 'account-id', 'fixture', 'fixture-digest', 'Fixture token');
@@ -238,7 +238,6 @@ test('Light database copy to PostgreSQL derives generated values and commits all
       FROM "Session" WHERE "id" = 'session-id'`), 't|t');
     assert.equal(await target.sql(`SELECT (SELECT count(*) FROM "AccountApiToken"),
       (SELECT count(*) FROM "ManagedMachine")`), '0|0');
-    assert.equal(await target.sql(`SELECT "needsAttention" FROM "Session" WHERE "id" = 'session-id'`), 't');
     assert.equal(await target.sql(`SELECT "content"->>'c' FROM "SessionMessage" WHERE "id" = 'message-id'`), 'YWJj');
     assert.equal(await target.sql(`SELECT encode("encryptedDataKey", 'hex') FROM "SessionDataKeyEnvelope"
       WHERE "sessionId" = 'session-id' AND "recipientAccountId" = 'account-id'`), '010203');

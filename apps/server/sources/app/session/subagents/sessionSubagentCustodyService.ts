@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 
-import { SESSION_SUBAGENT_CUSTODY_SUMMARY_PAGE_SIZE, MAX_SESSION_SUBAGENT_CUSTODY_RECEIPTS, MAX_SESSION_SUBAGENT_CUSTODY_RETIRED_GENERATIONS, SESSION_SUBAGENT_CUSTODY_RECEIPT_RETENTION_MS, SessionSubagentCustodyListQueryV1Schema, SessionSubagentCustodyMutationRequestV1Schema, SessionSubagentCustodyRecordV1Schema, SessionSubagentCustodyRetirementRequestV1Schema, createSessionSubagentCustodyKeyV1, createSessionSubagentSourceCustodyStorageIdentityV1, createSessionSubagentCustodyPlainContentFingerprintV1, isSessionSubagentStatusTransitionAllowed, type SessionSubagentCustodyContentV1, type SessionSubagentCustodyMutationRequestV1, type SessionSubagentCustodyRecordV1, type SessionSubagentCustodyListQueryV1, type SessionSubagentCustodyRetirementRequestV1 } from '@happier-dev/protocol/sessions/subagents/durableCustodyV1';
+import { SESSION_SUBAGENT_CUSTODY_SUMMARY_PAGE_SIZE, SESSION_SUBAGENT_CUSTODY_RECEIPT_RETENTION_MS, SessionSubagentCustodyListQueryV1Schema, SessionSubagentCustodyMutationRequestV1Schema, SessionSubagentCustodyRecordV1Schema, SessionSubagentCustodyRetirementRequestV1Schema, createSessionSubagentCustodyKeyV1, createSessionSubagentSourceCustodyStorageIdentityV1, createSessionSubagentCustodyPlainContentFingerprintV1, isSessionSubagentStatusTransitionAllowed, type SessionSubagentCustodyContentV1, type SessionSubagentCustodyMutationRequestV1, type SessionSubagentCustodyRecordV1, type SessionSubagentCustodyListQueryV1, type SessionSubagentCustodyRetirementRequestV1 } from '@happier-dev/protocol/sessions/subagents/durableCustodyV1';
 import { isStoredContentKindAllowedForSessionByStoragePolicy } from '@happier-dev/protocol/encryption/storagePolicyDecisions';
 import { readEncryptionFeatureEnv } from '@/app/features/catalog/readFeatureEnv';
 import { resolveEncryptionWriteRejectionCode, type EncryptionPolicyRejectionCode } from '@/app/session/encryptionRejectionCodes';
@@ -29,7 +29,7 @@ export type MutateSessionSubagentCustodyParams = Readonly<{
 
 export type MutateSessionSubagentCustodyResult =
     | { ok: true; replayed: boolean; record: SessionSubagentCustodyRecordV1 }
-    | { ok: false; error: 'invalid-params' | 'session-not-found' | 'source-retired' | 'idempotency-conflict' | 'capacity-exceeded' | 'cas-conflict' | 'terminal-regression' | 'internal'; code?: EncryptionPolicyRejectionCode };
+    | { ok: false; error: 'invalid-params' | 'session-not-found' | 'source-retired' | 'idempotency-conflict' | 'cas-conflict' | 'terminal-regression' | 'internal'; code?: EncryptionPolicyRejectionCode };
 
 type CustodyPublicRow = Readonly<{
     subagentId: string;
@@ -64,7 +64,7 @@ export type ListSessionSubagentCustodyResult =
 
 export type RetireSessionSubagentCustodySourceResult =
     | { ok: true }
-    | { ok: false; error: 'invalid-params' | 'session-not-found' | 'retirement-capacity-exceeded' | 'internal' };
+    | { ok: false; error: 'invalid-params' | 'session-not-found' | 'internal' };
 
 type ReceiptRow = Readonly<{
     id: string;
@@ -261,12 +261,6 @@ async function mutateInTx(params: Readonly<{
         existingReceipt = null;
     }
     await pruneExpiredReceipts(tx, { accountId: actorUserId, sessionId, now });
-
-    // The session-wide receipt count upper-bounds every per-custodyKey subset against the same limit.
-    const aggregateReceiptCount = await tx.sessionSubagentCustodyReceipt.count({
-        where: { accountId: actorUserId, sessionId, expiresAt: { gt: now } },
-    });
-    if (aggregateReceiptCount >= MAX_SESSION_SUBAGENT_CUSTODY_RECEIPTS) return { ok: false, error: 'capacity-exceeded' };
 
     const recordKey = {
         accountId: actorUserId,
@@ -475,17 +469,7 @@ async function retireInTx(params: Readonly<{
         where: { accountId_pluginId_sourceCustodyKind_sourceCustodyId: sourceKey },
         select: { id: true },
     });
-    if (!existing) {
-        const retiredSourceCount = await tx.sessionSubagentCustodyRetiredSource.count({
-            where: { accountId: actorUserId },
-        });
-        if (retiredSourceCount >= MAX_SESSION_SUBAGENT_CUSTODY_RETIRED_GENERATIONS) {
-            return { ok: false, error: 'retirement-capacity-exceeded' };
-        }
-        await tx.sessionSubagentCustodyRetiredSource.create({
-            data: { ...sourceKey, capacitySlot: retiredSourceCount },
-        });
-    }
+    if (!existing) await tx.sessionSubagentCustodyRetiredSource.create({ data: sourceKey });
     await tx.sessionSubagentCustodyReceipt.deleteMany({ where: sourceKey });
     await tx.sessionSubagentCustody.deleteMany({ where: sourceKey });
     return { ok: true };
@@ -502,17 +486,15 @@ export async function retireSessionSubagentCustodySource(params: Readonly<{
 }>): Promise<RetireSessionSubagentCustodySourceResult> {
     const parsed = SessionSubagentCustodyRetirementRequestV1Schema.safeParse(params.request);
     if (!params.actorUserId || !parsed.success) return { ok: false, error: 'invalid-params' };
-    for (let attempt = 0; attempt <= MAX_SESSION_SUBAGENT_CUSTODY_RETIRED_GENERATIONS; attempt += 1) {
+    // A concurrent retirement of the same source loses the natural-key race once; the retry joins its tombstone.
+    for (let attempt = 0; attempt < 2; attempt += 1) {
         try {
             return await inTx((tx) => retireInTx({
                 tx,
                 actorUserId: params.actorUserId,
                 request: parsed.data,
-            }), { isolationLevel: "Serializable" /* Subagent source retirement and capacity admission must serialize with custody mutation. */ });
+            }), { isolationLevel: "Serializable" /* Subagent source retirement must serialize with custody mutation. */ });
         } catch (error) {
-            // A concurrent different source can claim the same next capacity
-            // slot. Recount under a new transaction until this exact source
-            // joins its tombstone or the durable cap becomes visible.
             if (isPrismaErrorCode(error, 'P2002')) continue;
             return { ok: false, error: 'internal' };
         }

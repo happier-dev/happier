@@ -30,9 +30,6 @@ function createDurableCustody(): PluginSubagentDurableCustody {
         if (operation.fingerprint !== fingerprint) throw new PluginError({ code: 'plugin_subagent_operation_conflict', message: 'conflict' });
         return operation.summary;
       }
-      if ([...operations.keys()].filter((candidate) => JSON.parse(candidate)[0] === input.scope).length >= 4_096) {
-        throw new PluginError({ code: 'plugin_subagent_idempotency_capacity_exceeded', message: 'capacity' });
-      }
       const recordKey = `${input.scope}\u0000${input.subagentId}`;
       const existing = records.get(recordKey);
       if (existing && ['completed', 'failed', 'aborted'].includes(existing.status) && existing.status !== input.status) {

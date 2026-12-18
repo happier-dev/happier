@@ -106,10 +106,10 @@ describe('sessionSubagentCustodyService SQL cost contract (SQLite integration)',
         );
         expect(createCaptured.result).toMatchObject({ ok: true, replayed: false, record: { revision: 0 } });
         const createSummary = createCaptured.summary!;
-        // Existing lookup + 1 aggregate count (eliminating redundant custodyKey subset count).
-        expect(countTableVerb(createSummary, 'SELECT', 'SessionSubagentCustody')).toBeLessThanOrEqual(2);
-        // Existing receipt + prune candidate check + 1 aggregate receipt count (eliminating redundant custodyKey subset count).
-        expect(countTableVerb(createSummary, 'SELECT', 'SessionSubagentCustodyReceipt')).toBeLessThanOrEqual(3);
+        // Existing lookup only: no capacity count (owner ruling 2026-11-04, audit-1103 item 7).
+        expect(countTableVerb(createSummary, 'SELECT', 'SessionSubagentCustody')).toBe(1);
+        // Existing receipt + prune candidate check; no aggregate receipt count.
+        expect(countTableVerb(createSummary, 'SELECT', 'SessionSubagentCustodyReceipt')).toBeLessThanOrEqual(2);
 
         // 2. Live idempotent replay: skips pruneExpiredReceipts scan completely (1 receipt SELECT, 0 DELETEs).
         const replayCaptured = await captureSqlTelemetry(() =>
@@ -147,7 +147,7 @@ describe('sessionSubagentCustodyService SQL cost contract (SQLite integration)',
         const updateSummary = updateCaptured.summary!;
         // Only the initial existing lookup SELECT — zero post-update findUnique reread.
         expect(countTableVerb(updateSummary, 'SELECT', 'SessionSubagentCustody')).toBe(1);
-        expect(countTableVerb(updateSummary, 'SELECT', 'SessionSubagentCustodyReceipt')).toBeLessThanOrEqual(3);
+        expect(countTableVerb(updateSummary, 'SELECT', 'SessionSubagentCustodyReceipt')).toBeLessThanOrEqual(2);
 
         // Verify persisted row matches returned updatedAt/revision.
         if (!updateCaptured.result.ok) throw new Error('Expected ok update');
