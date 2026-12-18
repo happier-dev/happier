@@ -459,6 +459,7 @@ export interface AcpBackendOptions {
   ) => Promise<SessionModel | null>;
 
   readMessageLaunchToolCallId?: (update: unknown) => string | null;
+  observeAssistantHistory?: boolean;
   readNativeChildLaunchToolCallId?: (update: unknown) => string | null;
 
   /** Private child-host seam that awaits provider-owned tool projection before canonical handling. */
@@ -1851,7 +1852,12 @@ export class AcpBackend implements CatalogAcpBackend {
    * This is only available when the agent advertises session.fork; callers should
    * treat failures as "not supported" and fall back to other mechanisms.
    */
-  async forkSession(params: Readonly<{ sessionId: SessionId; cwd?: string }>): Promise<StartSessionResult> {
+  async forkSession(params: Readonly<{
+    sessionId: SessionId;
+    cwd?: string;
+    metadata?: ForkSessionRequest['_meta'];
+    projectRefusal?: (error: RequestError) => Error | null;
+  }>): Promise<StartSessionResult> {
     if (this.disposed) {
       throw new Error('Backend has been disposed');
     }
@@ -1894,7 +1900,8 @@ export class AcpBackend implements CatalogAcpBackend {
         mcpServers: this.buildAcpMcpServersForSessionRequest(),
       };
 
-      const response = await connection.peer.forkSession(request).catch((error) => {
+      if (params.metadata) request._meta = params.metadata;
+      const response = await connection.peer.forkSession(request, params.projectRefusal).catch((error) => {
         if (error instanceof RequestError && error.code === -32601) {
           throw Object.assign(new Error(`${this.transport.agentName} does not support ACP session/fork`, { cause: error }), {
             failureCause: { ...readNativeStartupFailureDetail(error),
@@ -2382,6 +2389,8 @@ export class AcpBackend implements CatalogAcpBackend {
       onAssistantMessageObserved: () => {
         this.sawAssistantMessageSincePrompt = true;
       },
+      observeAssistantHistory: this.options.observeAssistantHistory === true
+        && source === 'live' && !replayCapture && params.sessionId === this.acpSessionId,
       ...(this.options.readMessageLaunchToolCallId
         ? { readMessageLaunchToolCallId: this.options.readMessageLaunchToolCallId }
         : {}),

@@ -905,6 +905,13 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       const canAdopt = forkCommand.childSessionMethod === 'resume' ? capabilities.resumeSession : capabilities.loadSession;
       return !hasTarget && transport.kind === 'stdio' && dependencies.exec !== undefined && canAdopt;
     }
+    if (historyFork?.kind === 'standardMetadata') {
+      const version = backend.getNegotiatedAgentVersion();
+      return capabilities.forkSession && (!hasTarget || (
+        capabilities.loadSession
+        && semver.satisfies(version ?? '', `>=${historyFork.minimumAgentVersion}`)
+      ));
+    }
     if (!historyFork || (hasTarget && historyFork.fromMessage === false)) return false;
     if (historyFork.resumeSource && !capabilities.resumeSession) return false;
     const supportsTarget = historyFork.supportsNegotiatedTarget;
@@ -1408,7 +1415,10 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         }
         if (turn.providerCheckpointAmbiguous) return;
         const history = options.definition?.history;
-        const projectCheckpoint = message.name === 'user_message_chunk'
+        const assistantHistory = message.name === 'agent_message_chunk_history';
+        const projectCheckpoint = assistantHistory
+          ? history?.projectAssistantMessageProviderCheckpoint
+          : message.name === 'user_message_chunk'
           ? awaitableAdapter.projectUserMessageProviderCheckpoint ?? history?.projectUserMessageProviderCheckpoint
           : message.name === 'prompt_response_history'
             ? history?.projectPromptResponseProviderCheckpoint
@@ -1432,7 +1442,8 @@ async function createPublicAcpConversationFromAwaitableAdapter(
           return;
         }
         if (
-          turn.providerCheckpoint !== null
+          !assistantHistory
+          && turn.providerCheckpoint !== null
           && JSON.stringify(turn.providerCheckpoint) !== JSON.stringify(parsedCheckpoint.data)
         ) {
           turn.providerCheckpoint = null;
@@ -1869,6 +1880,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     preparedProviderJournal ??= prepareProviderJournal(params);
   const childObservationCodec = executionRunRequest ? undefined : options.definition?.sessionUpdates?.projectToolChildObservations;
   const backendOptions: CreateAcpBackendOptions = {
+    ...(options.definition?.history?.projectAssistantMessageProviderCheckpoint ? { observeAssistantHistory: true } : {}),
     ...(childObservationCodec ? {
       projectToolChildObservations: (update, tool) => projectAcpToolChildObservations(childObservationCodec, update, tool),
     } : {}),
@@ -3215,7 +3227,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
           cwd: request.cwd,
         });
       }
-      if (forkCommand || fork?.supportsNegotiatedTarget || fork?.resumeSource) {
+      if (forkCommand || fork?.kind === 'standardMetadata' || fork?.supportsNegotiatedTarget || fork?.resumeSource) {
         await backend.initializeForSessionOperation();
         assertComposerCurrent(dependencies);
       }
@@ -3225,6 +3237,38 @@ async function createPublicAcpConversationFromAwaitableAdapter(
           message: 'The ACP peer did not negotiate support for the requested native fork.',
           retryable: false,
           effectAttempted: false,
+        });
+      }
+      if (fork?.kind === 'standardMetadata') {
+        const target = request.source.target;
+        const metadata = target ? fork.buildTargetMetadata(target.providerCheckpoint) : undefined;
+        if (metadata === null) {
+          throw new PluginError({
+            code: 'agent_session_fork_unavailable',
+            message: 'The selected turn has no usable provider checkpoint.',
+            retryable: false,
+            effectAttempted: false,
+          });
+        }
+        const readRejection = fork.readRejection;
+        return await backend.forkSession({
+          sessionId: request.source.providerSessionId,
+          cwd: request.cwd,
+          metadata,
+          ...(readRejection ? {
+            projectRefusal(error) {
+              const refusal = readRejection(error);
+              if (!refusal) return null;
+              return new PluginError({
+                code: 'agent_session_fork_unavailable',
+                message: refusal === 'source_unavailable'
+                  ? 'The native source session is unavailable.'
+                  : 'The selected native turn is unavailable.',
+                retryable: false,
+                effectAttempted: false,
+              });
+            },
+          } : {}),
         });
       }
       if (fork?.resumeSource) {

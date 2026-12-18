@@ -75,6 +75,7 @@ export async function handleAcpSessionNotification(params: Readonly<{
   waitingForResponse: boolean;
   onResponseTrafficObserved: (observedPromptTurnEffect: boolean) => void;
   onAssistantMessageObserved: () => void;
+  observeAssistantHistory?: boolean;
   readMessageLaunchToolCallId?: (update: unknown) => string | null;
   nativeChildUpdates?: ReadonlyMap<unknown, AcpNativeChildUpdateContext>;
   prepareToolUpdate?: (
@@ -210,6 +211,9 @@ export async function handleAcpSessionNotification(params: Readonly<{
     }
 
     if (sessionUpdateType === 'agent_message_chunk') {
+      if (params.observeAssistantHistory) {
+        params.emit({ type: 'event', name: 'agent_message_chunk_history', payload: update });
+      }
       handleAgentMessageChunk(update, ctx);
       return;
     }

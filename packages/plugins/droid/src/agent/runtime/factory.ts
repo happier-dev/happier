@@ -3,6 +3,7 @@ import { PluginError } from '@happier-dev/plugin-sdk';
 import type { AgentAcpRuntimeOptions, AgentExecutionRunOpenRequest, AgentRuntimeContext, AgentRuntimeFactory, AgentSessionOpenRequest, AgentSessionRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { createDroidChildTaskUpdates } from '../acp/childTasks.js';
+import { DROID_ACP_HISTORY } from '../acp/fork.js';
 import { DROID_ACP_COMMAND } from '../preflight.js';
 import { droidProviderModelDisplayName } from '../providerBinding/settings.js';
 import { DROID_TERMINAL_CONTRIBUTION } from '../terminal/contribution.js';
@@ -16,6 +17,7 @@ function launch<TRequest extends AgentSessionOpenRequest | AgentExecutionRunOpen
   const definition: NonNullable<AgentAcpRuntimeOptions['definition']> = {
     modelConfigOptionId: 'model',
     mcp: { policy: 'pass_through' },
+    history: DROID_ACP_HISTORY,
     sessionUpdates: {
       ...createDroidChildTaskUpdates(),
     },

@@ -69,12 +69,21 @@ export class AcpAgentPeer {
     }
   }
 
-  private async requestWithDiagnostics<Response>(request: () => Promise<Response>, prompt = false): Promise<Response> {
+  private async requestWithDiagnostics<Response>(
+    request: () => Promise<Response>,
+    prompt = false,
+    projectRefusal?: (error: RequestError) => Error | null,
+  ): Promise<Response> {
     try {
       return await request();
     } catch (error) {
       if (!(error instanceof Error)) throw error;
 
+      // A fork can project a typed vendor refusal before the arbitrary ACP error payload is discarded.
+      if (projectRefusal && error instanceof RequestError) {
+        const refusal = projectRefusal(error);
+        if (refusal) throw refusal;
+      }
       const failureCause = prompt && error instanceof RequestError ? projectAcpPromptFailureCause(error) : undefined;
       const data = (error as Error & { data?: unknown }).data;
       const dataRecord = data && typeof data === 'object' && !Array.isArray(data)
@@ -206,9 +215,9 @@ export class AcpAgentPeer {
     ) ?? {};
   }
 
-  forkSession(params: ForkSessionRequest): Promise<ForkSessionResponse> {
+  forkSession(params: ForkSessionRequest, projectRefusal?: (error: RequestError) => Error | null): Promise<ForkSessionResponse> {
     this.assertActive();
-    return this.requestWithDiagnostics(() => this.context.request(methods.agent.session.fork, params));
+    return this.requestWithDiagnostics(() => this.context.request(methods.agent.session.fork, params), false, projectRefusal);
   }
 
   listSessions(params: ListSessionsRequest): Promise<ListSessionsResponse> {

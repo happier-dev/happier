@@ -1000,6 +1000,9 @@ requested transcript sequence to a completed turn and its persisted native
 checkpoint. Selecting the final assistant reply selects the entire turn. The
 native SDK open receives that checkpoint, and the Action checks the exact open
 receipt before publishing the turn-end cutoff in child lineage.
+An ACP Agent can project its live assistant message ID into that checkpoint.
+Droid CLI 1.33.0 or newer consumes the checkpoint as target metadata on its
+standard ACP fork and opens the child on the same connection.
 When the caller selects a later committed user message, the shared Fork Action
 cuts history immediately before that message and stores its text and source
 message ID as an unsent draft in the child's owner metadata. Replay stores the

@@ -456,11 +456,14 @@ export type AgentAcpRuntimeDefinition = Readonly<{
   usage?: AgentAcpPromptUsageDefinition;
   history?: Readonly<{
     projectUserMessageProviderCheckpoint?(input: JsonValue): AgentSessionProviderCheckpoint | null;
+    /** Project the native message ID from a live assistant update. The last assistant anchor wins within its turn. */
+    projectAssistantMessageProviderCheckpoint?(input: JsonValue): AgentSessionProviderCheckpoint | null;
     projectPromptResponseProviderCheckpoint?(input: JsonValue): AgentSessionProviderCheckpoint | null;
     /** Project an exact turn anchor from a live ACP session_info_update. */
     projectSessionInfoProviderCheckpoint?(input: JsonValue): AgentSessionProviderCheckpoint | null;
     rewind?: AgentAcpRewindDefinition;
     fork?: Readonly<{
+      kind?: never;
       methods: readonly [string, ...string[]];
       /** The peer requires the source to be resumed on this connection before forking. */
       resumeSource?: true;
@@ -475,6 +478,12 @@ export type AgentAcpRuntimeDefinition = Readonly<{
         providerCheckpoint?: AgentSessionProviderCheckpoint;
       }>): JsonValue;
       readProviderSessionId(response: JsonValue): string | null;
+    } | {
+      /** The standard ACP fork opens the child, using vendor metadata for a selected target. */
+      kind: 'standardMetadata';
+      minimumAgentVersion: string;
+      buildTargetMetadata(checkpoint: AgentSessionProviderCheckpoint): Readonly<Record<string, JsonValue>> | null;
+      readRejection?(error: Readonly<{ code: number; data: unknown }>): 'source_unavailable' | 'target_unavailable' | null;
     }>;
     /** Fork latest through a vendor process, then open the returned child over ACP. */
     forkCommand?: Readonly<{

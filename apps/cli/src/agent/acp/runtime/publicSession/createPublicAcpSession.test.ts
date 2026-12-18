@@ -485,6 +485,9 @@ function writePublicComposerAgent(dir: string): string {
               ...(scenario.startsWith('agy-api-key-') ? {
                 agentInfo: { name: 'agy', version: scenario === 'agy-api-key-old-peer' ? '1.5.11' : '1.5.18' },
               } : {}),
+              ...(scenario.startsWith('standard-fork-metadata-') ? {
+                agentInfo: { name: 'fixture-acp', version: scenario.endsWith('-legacy') ? '2.0.0' : '2.1.0' },
+              } : {}),
               ...(scenario.startsWith('qwen-rewind') || scenario === 'f05-qwen-lookup-error' ? {
                 agentInfo: { name: 'qwen-code', version: scenario === 'qwen-rewind-legacy' ? '0.27.3' : '0.29.7' },
               } : {}),
@@ -500,6 +503,7 @@ function writePublicComposerAgent(dir: string): string {
                       sessionCapabilities: { list: {}, fork: {}, close: {}, delete: {} },
                     }
                   : scenario === 'session-open-capabilities' || scenario === 'retained-native-fork'
+                    || scenario.startsWith('standard-fork-metadata-')
                     ? {
                         loadSession: true,
                         sessionCapabilities: { fork: {} },
@@ -868,6 +872,15 @@ function writePublicComposerAgent(dir: string): string {
             }));
             ok(request.id, { newSessionId: 'provider-forked' });
           } else if (request.method === 'session/fork') {
+            if (scenario.startsWith('standard-fork-metadata-')) {
+              writeFileSync(join(process.cwd(), 'standard-fork-request.json'), JSON.stringify(request.params));
+              if (request.params._meta?.fixture?.through !== 'native-message-2') {
+                send({ jsonrpc: '2.0', id: request.id, error: {
+                  code: -32602, message: 'Unknown fork target', data: { kind: 'target_missing' },
+                } });
+                continue;
+              }
+            }
             if (scenario === 'retained-native-fork') {
               const retained = JSON.parse(readFileSync(join(request.params.cwd, 'native-session.json'), 'utf8'));
               if (request.params.sessionId !== retained.id) {
@@ -7044,6 +7057,50 @@ describe('createPublicAcpSession', () => {
       } finally {
         subscription.dispose();
         await session.dispose();
+      }
+    });
+  });
+
+  it.each([
+    { scenario: 'standard-fork-metadata-current', providerMessage: 'native-message-2', outcome: 'opened' },
+    { scenario: 'standard-fork-metadata-current', providerMessage: 'missing-message', outcome: 'refused' },
+    { scenario: 'standard-fork-metadata-legacy', providerMessage: 'native-message-2', outcome: 'not dispatched' },
+  ] as const)('handles a selected standard ACP fork when its result is $outcome', async ({
+    scenario, providerMessage, outcome,
+  }) => {
+    await withTempDir('happier-acp-standard-fork-metadata-', async dir => {
+      const fixture = createFixture(dir, scenario);
+      const opening = createPublicAcpSession({
+        kind: 'fork', sessionId: 'host-child', cwd: dir,
+        source: { sessionId: 'host-parent', providerSessionId: 'provider-parent', cwd: dir,
+          target: { turnId: 'host-turn-2', providerCheckpoint: providerMessage } },
+      }, {
+        ...fixture.options,
+        definition: { mcp: { policy: 'drop' }, history: { fork: {
+          kind: 'standardMetadata',
+          minimumAgentVersion: '2.1.0',
+          buildTargetMetadata: checkpoint => ({ fixture: { through: checkpoint } }),
+          readRejection: error => error.code === -32602 ? 'target_unavailable' : null,
+        } } },
+      }, fixture.dependencies);
+      if (outcome === 'opened') {
+        const child = await opening.catch(() => null);
+        try { expect(child?.getProviderSessionId()).toBe('provider-forked'); }
+        finally { await child?.dispose(); }
+      } else {
+        await expect(opening).rejects.toMatchObject({
+          code: 'agent_session_fork_unavailable',
+          data: { effectAttempted: false },
+          diagnostic: { code: 'agent_session_fork_unavailable' },
+        });
+      }
+      const forkRequest = path.join(dir, 'standard-fork-request.json');
+      if (outcome === 'not dispatched') {
+        expect(() => readFileSync(forkRequest, 'utf8')).toThrow(expect.objectContaining({ code: 'ENOENT' }));
+      } else {
+        expect(JSON.parse(readFileSync(forkRequest, 'utf8'))).toMatchObject({
+          sessionId: 'provider-parent', cwd: dir, mcpServers: [], _meta: { fixture: { through: providerMessage } },
+        });
       }
     });
   });
