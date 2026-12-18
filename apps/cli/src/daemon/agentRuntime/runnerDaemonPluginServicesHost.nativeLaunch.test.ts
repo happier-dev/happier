@@ -66,6 +66,9 @@ describe('runner native launch authority', () => {
             const passwordKey = openCode.clientAccess.injectPasswordEnvironmentKey;
             if (!passwordKey) throw new Error('Expected managed OpenCode password injection');
             const password = 'fixture-managed-server-password';
+            const selectedProvider = { HAPPIER_TEST_SELECTED_PROVIDER_KEY: 'fixture-provider-credential' };
+            const inheritedMarker = 'EXEC_INHERITED_MARKER';
+            const hostPolicy = { FIXTURE_HOST_POLICY: 'read-only' };
             const requiredFiles = variant === 'Pi' ? pi.requiredFiles : variant === 'OpenCode managed service' ? openCode.mode.launch.requiredFiles : undefined;
             const args = variant === 'Pi' ? pi.args : variant === 'OpenCode managed service' ? openCode.mode.launch.args ?? [] : ['--version'];
             let selectedMaterials: { relativePath: string; contentBase64: string }[] = [];
@@ -73,7 +76,8 @@ describe('runner native launch authority', () => {
                 status: { kind: 'effective' as const, platform: 'linux' as const, agentUser: 'happier-agent' },
                 workspaceRoots: [cwd], memberIdentity, localTransport: { agentUid: 994, agentGid: 994 },
                 launch: { managedHappierBinaryPath: '/fixture/happier-private-cwd',
-                    runtimeHome, selectedEnvironmentKeys: [], selectedMaterials,
+                    runtimeHome, selectedEnvironmentKeys: [inheritedMarker], selectedMaterials,
+                    ...(variant === 'ordinary' ? { environment: selectedProvider, providerEnvironmentKeys: Object.keys(selectedProvider) } : {}),
                     sessionMcpContext: { v: 1 as const, socketPath: join(root, 'mcp.sock'), bearerToken: 'selected-session' } } }) };
             const exec = createStablePluginExecService({ signal: controller.signal,
                 isOccurrenceCurrent: () => true, resolveExecutable: async () => ({ command: process.execPath }),
@@ -95,6 +99,7 @@ describe('runner native launch authority', () => {
             let authorizePreparedLaunch: import('@/plugins/runtime/invocation/services/exec').HostPreparedPluginExecLaunchAuthorizer | undefined;
             const runnerServices = await prepareRunnerDaemonPluginServices({
                 invocationId: 'private-cwd', signal: controller.signal, local: unavailable,
+                readLaunchEnvironment: () => ({ [inheritedMarker]: 'runner-ambient' }),
                 bindManagedServices: input => {
                     authorizePreparedLaunch = input.authorizePreparedLaunch;
                     return unavailable.managedServices;
@@ -115,7 +120,8 @@ describe('runner native launch authority', () => {
                     selectedMaterials = [{ relativePath: 'tools.mjs', contentBase64: '' }, { relativePath: 'tools.json', contentBase64: '' }];
                 }
                 const result = variant === 'ordinary'
-                    ? await runnerServices.exec.run({ executable, args: ['--version'], cwd: { root: 'workspace', relativePath: '' } })
+                    ? await runnerServices.exec.run({ executable, args: ['--version'], cwd: { root: 'workspace', relativePath: '' },
+                        env: hostPolicy, unsetEnvKeys: [inheritedMarker, 'FIXTURE_HOST_POLICY', 'happier_test_selected_provider_key'] })
                     : variant === 'OpenCode managed service'
                     ? await (async () => {
                         if (!authorizePreparedLaunch) throw new Error('Expected managed launch authorization');
@@ -141,6 +147,11 @@ describe('runner native launch authority', () => {
                 expect(frame).toMatchObject({ cwd, executable: process.execPath, args: variant === 'ordinary' ? ['--version'] : [...args],
                     nativeIdentity: { username: memberIdentity.username, home: cwd, agentUid: 994, agentGid: 994 } });
                 expect(output.cwd).toBe(process.cwd());
+                if (variant === 'ordinary') {
+                    expect(frame.environment).toMatchObject({ ...selectedProvider, ...hostPolicy, [inheritedMarker]: 'runner-ambient' });
+                    expect(frame).toHaveProperty('unsetEnvKeys', [inheritedMarker, 'FIXTURE_HOST_POLICY', 'happier_test_selected_provider_key']);
+                    expect(frame).toHaveProperty('preserveEnvKeys', expect.arrayContaining([...Object.keys(hostPolicy), ...Object.keys(selectedProvider)]));
+                }
                 if (variant === 'OpenCode managed service') {
                     expect(frame.environment).not.toHaveProperty('UNSELECTED_AMBIENT');
                     expect(frame.environment).toHaveProperty(passwordKey, password);
@@ -157,7 +168,7 @@ describe('runner native launch authority', () => {
         await withTempDir('runner-run-policy-', async root => {
             const controller = new AbortController();
             const unavailable = createUnavailablePluginServices();
-            const exec = createStablePluginExecService({ signal: controller.signal, environment: {},
+            const exec = createStablePluginExecService({ signal: controller.signal, environment: { EXEC_INHERITED_MARKER: 'ambient' },
                 isOccurrenceCurrent: () => true, resolveExecutable: async () => ({ command: process.execPath }),
                 resolvePath: async () => root });
             const services = { ...unavailable, exec, availability: (id: Parameters<typeof unavailable.availability>[0]) =>
@@ -205,8 +216,10 @@ describe('runner native launch authority', () => {
             const spec = buildOpenCodeManagedServerSpawnSpec({ id: 'review', dialect: 'v2', systemToolId: 'opencode-cli',
                 workspaceWrites: 'deny', env });
             if (spec.mode.kind !== 'spawn') throw new Error('Expected owned OpenCode server');
-            const request = { ...spec.mode.launch, stdin: new Uint8Array(), args: ['-e',
-                'process.stdout.write(JSON.stringify([process.env.OPENCODE_CONFIG_CONTENT, process.env.OPENCODE_PERMISSION]))'] };
+            const request = { ...spec.mode.launch, stdin: new Uint8Array(),
+                unsetEnvKeys: ['OPENCODE_CONFIG_CONTENT', 'OPENCODE_PERMISSION', 'EXEC_INHERITED_MARKER'],
+                args: ['-e', 'process.stdout.write(JSON.stringify([process.env.OPENCODE_CONFIG_CONTENT,'
+                    + 'process.env.OPENCODE_PERMISSION,Object.hasOwn(process.env,"EXEC_INHERITED_MARKER")]))'] };
             const installed = installPreauthorizedPluginExecSpawnForHost(exec, request, { command: process.execPath }, authorizePreparedLaunch);
             try {
                 const launched = exec.run(request);
@@ -214,7 +227,8 @@ describe('runner native launch authority', () => {
                     await expect(launched).rejects.toMatchObject({ code: 'credential_scope_denied' });
                     return;
                 }
-                const [config, permission] = JSON.parse(new TextDecoder().decode((await launched).stdout));
+                const [config, permission, inheritedMarker] = JSON.parse(new TextDecoder().decode((await launched).stdout));
+                expect(inheritedMarker).toBe(false);
                 expect(JSON.parse(config).permission).toMatchObject({ edit: 'deny' });
                 expect(JSON.parse(permission)).toMatchObject({ edit: 'deny' });
             } finally { installed.dispose(); controller.abort(); await run.disposeNativeOperation(); await host.dispose(); }
@@ -265,6 +279,7 @@ describe('runner native launch authority', () => {
             }, () => prepareRunnerDaemonPluginServices({
                 processOwner: { kind: 'session', sessionId },
                 invocationId: `native-launch-${sessionId}`, signal: controller.signal,
+                readLaunchEnvironment: () => ({ RUNNER_ONLY_MARKER: 'runner-ambient', keep: 'inherited-alias' }),
                 dispatch: async (operation, options) => {
                     const result = await host.dispatch({ sessionId,
                         runner: { pid: 123, processStartTimeMs: 1, processCommandHash: '4'.repeat(64), snapshotIdentity: 'snapshot-1' },
@@ -287,6 +302,10 @@ describe('runner native launch authority', () => {
                 const generic = await runnerServices.exec.run(request, forgedOptions);
                 expect(JSON.parse(new TextDecoder().decode(generic.stdout))).toEqual({ keep: 'request', remove: 'old' });
                 expect(prepareAgentNativeLaunch).not.toHaveBeenCalled();
+                const directUnsets = await runnerServices.exec.run({ ...request, unsetEnvKeys: ['KEEP', 'RUNNER_ONLY_MARKER'],
+                    args: ['-e', 'process.stdout.write(JSON.stringify([process.env.KEEP,Object.hasOwn(process.env,"RUNNER_ONLY_MARKER"),'
+                        + 'Object.keys(process.env).includes("keep")]))'] });
+                expect(JSON.parse(new TextDecoder().decode(directUnsets.stdout))).toEqual(['request', false, false]);
                 const nativeLaunch = issueAgentNativeLaunchQualifierForHost(runnerServices.exec);
                 const native = await runnerServices.exec.run(request, { nativeLaunch });
                 expect(JSON.parse(new TextDecoder().decode(native.stdout))).toEqual({ keep: 'native', native: 'ready' });

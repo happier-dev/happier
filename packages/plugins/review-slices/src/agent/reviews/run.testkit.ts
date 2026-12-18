@@ -52,12 +52,13 @@ export async function createClawpatchProcessFixture(mode: 'success' | 'counts-on
   };
   const commands: string[][] = [];
   const environments: unknown[] = [];
+  const unsets: (readonly string[] | undefined)[] = [];
   const configs: unknown[] = [];
   let selected: string[] = [];
   let pausedReview: (() => void) | undefined;
   const pauseNextReview = () => new Promise<void>(resolve => { pausedReview = resolve; });
   const exec: Pick<ExecService, 'run' | 'spawn'> = { async run(request, options) {
-    const args = [...request.args ?? []]; commands.push(args); environments.push(request.env);
+    const args = [...request.args ?? []]; commands.push(args); environments.push(request.env); unsets.push(request.unsetEnvKeys);
     if (args.includes('--config')) configs.push(JSON.parse(await readFile(args[args.indexOf('--config') + 1]!, 'utf8')));
     expect(request.executable).toEqual({ kind: 'managedDependency', id: 'review-executable' });
     expect(options?.signal?.aborted).toBe(false);
@@ -117,7 +118,7 @@ export async function createClawpatchProcessFixture(mode: 'success' | 'counts-on
       },
     };
   } };
-  return { directory, state, fs, commands, environments, configs, controller, exec, pauseNextReview, selected: () => selected,
+  return { directory, state, fs, commands, environments, unsets, configs, controller, exec, pauseNextReview, selected: () => selected,
     run: () => runClawpatchReview({ exec, fs, cwd: directory,
       stateRelativePath: 'repository-a', signal: controller.signal }) };
 }

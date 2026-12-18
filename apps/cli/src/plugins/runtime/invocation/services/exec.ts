@@ -69,7 +69,7 @@ import { carryNativeDockerContextSelectionForHost } from '@/deployments/secrets/
 import { createProviderRedactionLease, type ProviderRedactionLease } from '@/providers/spawn/redaction';
 import { registerSessionTranscriptSecret } from '@/api/session/client/transport/transcriptSecretRedaction';
 import type { LinuxUserSessionEnvironment } from '@/utils/processEnv/environmentKeys';
-import { buildScopedProcessEnv } from '@/utils/processEnv/buildScopedProcessEnv';
+import { buildScopedProcessEnv, stripUnsetEnvironmentVariables } from '@/utils/processEnv/buildScopedProcessEnv';
 import { resolveGitIdentityProcessEnvironment, type resolveGitIdentity } from '@/scm/gitIdentity';
 import { createHostScmCommandRunner } from '@/scm/runtime';
 import { awaitExecLaunchPreparation } from './execLaunchPreparation';
@@ -334,7 +334,7 @@ export type ResolvedPluginExecutable = Readonly<{
 
 /** Original host authority finalizes a tuple only after local declaration checks. */
 export type HostPreparedPluginExecLaunchAuthorizer = (
-    launch: HostAuthorizedPluginExecLaunch & Pick<ResolvedHostExecLaunch, 'launchEnvironmentKeys' | 'hostPolicyEnvKeys'>,
+    launch: HostAuthorizedPluginExecLaunch & Pick<ResolvedHostExecLaunch, 'launchEnvironmentKeys' | 'hostPolicyEnvKeys' | 'unsetEnvKeys'>,
     signal: AbortSignal,
     nativeLaunch?: AgentNativeLaunchQualifier,
 ) => Promise<HostAuthorizedPluginExecLaunch>;
@@ -672,11 +672,16 @@ export function spawnAuthorizedHostExecLaunchForHost(
     return supervised;
 }
 
+type HostPluginExecLaunchRequest = PluginExecSpawnRequest & Readonly<{
+    timeoutMs?: number;
+    /** Original invocation keys when the runner has already composed its environment. */
+    launchEnvironmentKeys?: readonly string[];
+}>;
+
 const INTERNAL_LAUNCH_AUTHORIZERS = new WeakMap<
     ExecService,
     (
-        request: Parameters<ExecService['spawn']>[0]
-            & Readonly<{ timeoutMs?: number }>,
+        request: HostPluginExecLaunchRequest,
         options?: Readonly<{ signal?: AbortSignal }>,
         projectLaunch?: HostProjectNativeLaunchAdmission,
         nativeExecutableOwner?: ExecService,
@@ -721,8 +726,7 @@ export function readPluginExecProcessCustodyForHost(service: ExecService): Plugi
 
 export async function authorizePluginExecLaunchForHost(
     service: ExecService,
-    request: Parameters<ExecService['spawn']>[0]
-        & Readonly<{ timeoutMs?: number }>,
+    request: HostPluginExecLaunchRequest,
     options: HostPluginExecLaunchOptions,
 ): Promise<HostAuthorizedPluginExecLaunch> {
     try {
@@ -976,6 +980,7 @@ type ResolvedHostExecLaunch = Omit<HostAuthorizedPluginExecLaunch, 'windowsVerba
     & Readonly<{
         /** Explicit invocation keys selected before merging the ambient environment. */
         launchEnvironmentKeys?: readonly string[];
+        unsetEnvKeys?: readonly string[];
         hostPolicyEnvKeys?: PluginExecSpawnRequest['hostPolicyEnvKeys'];
         githubCliFallback?: SystemToolLaunchGrantV1['githubCliFallback'];
         release?: () => void;
@@ -1121,7 +1126,7 @@ async function finalizeHostExecLaunch(input: Readonly<{
     signal: AbortSignal;
     assertCurrent(): void;
 }>): Promise<HostAuthorizedPluginExecLaunch> {
-    const { launchEnvironmentKeys, githubCliFallback, ...resolvedLaunch } = input.launch;
+    const { launchEnvironmentKeys, unsetEnvKeys, githubCliFallback, ...resolvedLaunch } = input.launch;
     let released = false;
     let nativeExecutable: ResolvedPluginExecutable | undefined;
     let secretRedactionLease = input.launch.secretRedactionLease;
@@ -1224,6 +1229,14 @@ async function finalizeHostExecLaunch(input: Readonly<{
         const gitEnvironmentKeys = Object.keys(gitEnvironment);
         const withGitIdentity = (baseEnv: Readonly<Record<string, string>>) => gitEnvironmentKeys.length
             ? buildScopedProcessEnv({ baseEnv, explicitEnv: gitEnvironment }) : baseEnv;
+        let preserveEnvKeys: string[] | undefined;
+        if (unsetEnvKeys?.length) {
+            preserveEnvKeys = [...launchEnvironmentKeys ?? []];
+            const material = isolated?.snapshot.launch;
+            for (const key of material?.providerEnvironmentKeys ?? []) {
+                if (typeof material?.environment?.[key] === 'string') preserveEnvKeys.push(key);
+            }
+        }
         if (isolated) {
             const material = isolated.snapshot.launch!;
             if (input.agentNativeLaunch && !material.sessionMcpContext) fail('agent_isolation_unavailable', 'Current Session MCP context is unavailable');
@@ -1248,6 +1261,7 @@ async function finalizeHostExecLaunch(input: Readonly<{
                 selectedEnvironmentKeys: [...material.selectedEnvironmentKeys, ...(launchEnvironmentKeys ?? []),
                     ...(input.projectLaunch?.status === 'ready' ? Object.keys(environment) : []),
                     ...gitEnvironmentKeys, PROCESS_OWNER_ENV_KEY],
+                unsetEnvKeys, preserveEnvKeys,
                 nativeSocketDirectory: input.mcpLaunchMaterial?.nativeSocketDirectory,
                 ...(isolated.snapshot.memberIdentity ? { memberIdentity: isolated.snapshot.memberIdentity } : {}),
                 sessionMcpContext: material.sessionMcpContext });
@@ -1273,6 +1287,9 @@ async function finalizeHostExecLaunch(input: Readonly<{
                 const gh = await resolveGithubCliFallback(environment, cwd ?? input.requestedCwd, sessionProcessEnvironment());
                 assertCurrent();
                 environment = { ...environment, ...gh.pathEnvironment };
+            }
+            if (unsetEnvKeys?.length) {
+                environment = stripUnsetEnvironmentVariables(environment, unsetEnvKeys, undefined, preserveEnvKeys);
             }
         }
         const invocation = resolveStablePluginExecInvocation({
@@ -1836,7 +1853,8 @@ export function createStablePluginExecService(params: Readonly<{
         projectLaunch?: HostProjectNativeLaunchAdmission, nativeExecutableOwner?: ExecService,
         prepareAgentNativeLaunch?: HostAgentNativeLaunchPreparation, hostAgentIsolation?: HostAgentIsolationLaunchContext | null,
         managedCustody?: ManagedPluginExecCustodyForHost | null, deploymentRuntimeProjection?: HostDeploymentRuntimeProjectionV1,
-        linuxUserSessionEnvironment?: LinuxUserSessionEnvironment): Promise<HostAuthorizedPluginExecLaunch> {
+        linuxUserSessionEnvironment?: LinuxUserSessionEnvironment,
+        forwardedLaunchEnvironmentKeys?: readonly string[]): Promise<HostAuthorizedPluginExecLaunch> {
         const args = [request, options, projectLaunch, nativeExecutableOwner, prepareAgentNativeLaunch, hostAgentIsolation, managedCustody] as const;
         let material: Awaited<ReturnType<typeof consumeDeploymentExecEnvForHost>> | undefined;
         let launch: HostAuthorizedPluginExecLaunch | undefined;
@@ -1856,7 +1874,7 @@ export function createStablePluginExecService(params: Readonly<{
                         return helper;
                     }, options?.signal)
                 : undefined;
-            launch = await prepareLaunch(...args, prepareRuntime, linuxUserSessionEnvironment);
+            launch = await prepareLaunch(...args, prepareRuntime, linuxUserSessionEnvironment, forwardedLaunchEnvironmentKeys);
             if (deploymentRuntimeProjection && launch.stdin) runtimeMaterial!.retainRuntimeBytes(launch.stdin);
             if (!material) {
                 // Host-native consumers can execute this tuple through their
@@ -1959,6 +1977,7 @@ export function createStablePluginExecService(params: Readonly<{
         prepareRuntime?: (host: HostRuntimeDockerTuple,
             admit: Parameters<HostDeploymentRuntimeProjectionV1['prepare']>[0]['admitNormalization']) => Promise<HostRuntimeProjectedDockerInput>,
         linuxUserSessionEnvironment?: LinuxUserSessionEnvironment,
+        forwardedLaunchEnvironmentKeys?: readonly string[],
     ): Promise<HostAuthorizedPluginExecLaunch> {
         const lifetime = managedCustody?.lifetime;
         const assertCurrent = () => guard(options?.signal, lifetime);
@@ -1984,7 +2003,7 @@ export function createStablePluginExecService(params: Readonly<{
             return fail('plugin_exec_managed_launch_authorization_unavailable', 'Physical process launch authorization is unavailable');
         }
         validateExecLaunchInput(request);
-        const launchEnvironmentKeys = Object.keys(request.env ?? {});
+        const launchEnvironmentKeys = forwardedLaunchEnvironmentKeys ?? Object.keys(request.env ?? {});
         // A placed Session's Agent names its workspace by the target path; this
         // Machine's admission resolves and authorizes the Session path instead.
         const hostCwd = typeof request.cwd === 'string' ? resolveSessionHostCwd(request.cwd) : undefined;
@@ -2014,7 +2033,7 @@ export function createStablePluginExecService(params: Readonly<{
             }
             const authorizedLaunch = { ...launch, ...(request.requiredFiles ? { requiredFiles: request.requiredFiles } : {}) };
             return hostAgentIsolation || params.agentIsolation ? await finalizeHostExecLaunch({
-                launch: { ...authorizedLaunch, launchEnvironmentKeys },
+                launch: { ...authorizedLaunch, launchEnvironmentKeys, unsetEnvKeys: request.unsetEnvKeys },
                 ...(hostCwd !== undefined ? { requestedCwd: hostCwd } : {}),
                 agentIsolation: hostAgentIsolation ?? params.agentIsolation, agentNativeLaunch,
                 ...(nativeLaunch ? { sessionMcpContext: INTERNAL_NATIVE_SESSION_CONTEXTS.get(nativeLaunch)?.(),
@@ -2156,6 +2175,8 @@ export function createStablePluginExecService(params: Readonly<{
                 ...(request.requiredFiles ? { requiredFiles: [...request.requiredFiles] } : {}),
                 env: environment,
                 launchEnvironmentKeys,
+                ...(!preauthorized?.authorizePreparedLaunch && request.unsetEnvKeys?.length
+                    ? { unsetEnvKeys: request.unsetEnvKeys } : {}),
                 ...(resolved.githubCliFallback ? { githubCliFallback: resolved.githubCliFallback } : {}),
                 ...(cwd ? { cwd } : {}),
                 ...(request.stdin ? { stdin: new Uint8Array(request.stdin) } : {}),
@@ -2207,6 +2228,7 @@ export function createStablePluginExecService(params: Readonly<{
                 ...finalized,
                 ...(launchEnvironmentKeys.length ? { launchEnvironmentKeys } : {}),
                 ...(request.hostPolicyEnvKeys?.length ? { hostPolicyEnvKeys: request.hostPolicyEnvKeys } : {}),
+                ...(request.unsetEnvKeys?.length ? { unsetEnvKeys: request.unsetEnvKeys } : {}),
             }, signal);
             try { assertCurrent(); }
             catch (error) { await authorized.release(); throw error; }
@@ -2883,7 +2905,8 @@ export function createStablePluginExecService(params: Readonly<{
         inheritedEnvironment,
         processOwner: owner, signal: signal ? AbortSignal.any([params.signal, signal]) : params.signal }));
     INTERNAL_LAUNCH_AUTHORIZERS.set(service, (request, options, project, nativeOwner, prepare, isolation, projection, linuxUserSessionEnvironment) =>
-        authorizeLaunch(request, options, project, nativeOwner, prepare, isolation, undefined, projection, linuxUserSessionEnvironment));
+        authorizeLaunch(request, options, project, nativeOwner, prepare, isolation, undefined, projection,
+            linuxUserSessionEnvironment, request.launchEnvironmentKeys));
     INTERNAL_PIPELINE_STAGE_SPAWNERS.set(service, (request, options) =>
         launchProcess(request, { signal: options.signal }, true, options.pipeStdout === true));
     INTERNAL_PROCESS_CUSTODY.set(service, custody);

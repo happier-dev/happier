@@ -3,8 +3,7 @@ import type { JsonValue } from '@happier-dev/plugin-sdk';
 
 /** Translate the host's admitted materialization, never select or acquire credentials. */
 export function roborevRunnerAccess(request: AgentExecutionRunOpenRequest, agent: string, panel: string) {
-  const env = { ...request.launchEnvironment?.values,
-    ...Object.fromEntries((request.launchEnvironment?.unset ?? []).map(key => [key, ''])) };
+  const env = { ...request.launchEnvironment?.values };
   const binding = request.providerBinding;
   const materialization = binding?.materialization ?? request.runnerConnectedAccountMaterialization;
   const selectedAccount = Boolean(request.runnerConnectedAccountPurposes?.length);

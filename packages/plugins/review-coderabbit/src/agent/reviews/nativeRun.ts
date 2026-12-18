@@ -55,11 +55,13 @@ function createRuntime(
       const child = await context.services.exec.spawn({
         executable: { kind: 'systemTool', id: CODERABBIT_SYSTEM_TOOL_ID }, args,
         cwd: { root: 'workspace', relativePath: '' },
-        ...(request.launchEnvironment ? { env: {
-          ...request.launchEnvironment.values,
-          ...(request.launchEnvironment.values.HOME ? codeRabbitHomeEnvironment(request.launchEnvironment.values.HOME) : {}),
-          ...Object.fromEntries(request.launchEnvironment.unset.map(key => [key, ''])),
-        } } : {}),
+        ...(request.launchEnvironment ? {
+          env: {
+            ...request.launchEnvironment.values,
+            ...(request.launchEnvironment.values.HOME ? codeRabbitHomeEnvironment(request.launchEnvironment.values.HOME) : {}),
+          },
+          unsetEnvKeys: request.launchEnvironment.unset,
+        } : {}),
       }, { signal });
       const subscription = child.onOutput(chunk => {
         if (chunk.stream === 'stdout') output.write(chunk.data);

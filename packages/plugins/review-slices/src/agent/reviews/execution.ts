@@ -75,8 +75,8 @@ export function createClawpatchExecutionRunFactory(): AgentExecutionRunRuntimeFa
             instructions: review.instructions, signal,
             onCleanupFailure: () => emit({ kind: 'output-delta', channel: 'reasoning',
               text: 'clawpatch cleanup failed. The original review result is preserved.\n' }),
+            unsetEnvKeys: request.launchEnvironment?.unset,
             environment: { ...request.launchEnvironment?.values,
-              ...Object.fromEntries((request.launchEnvironment?.unset ?? []).map(key => [key, ''])),
               // Native clawpatch enforces Claude >=2.1.169 for --safe-mode.
               // Host mode preserves the admitted home and subscription token.
               ...(provider === 'claude' ? { CLAWPATCH_CLAUDE_AUTH_CONTEXT: 'host' } : {}),

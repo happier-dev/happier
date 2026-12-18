@@ -6,6 +6,7 @@ import { pipeline } from 'node:stream/promises';
 import { userInfo } from 'node:os';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
+import { stripUnsetEnvironmentVariables } from '@/utils/processEnv/buildScopedProcessEnv';
 import { classifySpawnFailure } from '@/processes/spawnFailure/classifySpawnFailure';
 import { isCanonicalConnectedServiceMaterializedRoot,
   ensurePrivateConnectedServiceMaterializedRoot } from '../connectedServices/materialize/privateMaterializedRoot';
@@ -407,9 +408,12 @@ export async function executeAgentLaunchPayload(input: AgentLaunchPayload | Agen
     }
     if (io.signal?.aborted) throw new AgentLaunchDiagnosticError({ stage: 'caller_cancelled' });
     const identity = userInfo();
-    const environment = { ...resolveAgentLaunchNativeEnvironment(payload.runtimeHome), ...payload.environment,
+    const scopedEnvironment = { ...resolveAgentLaunchNativeEnvironment(payload.runtimeHome), ...payload.environment,
       HOME: io.agentHome, USER: identity.username, LOGNAME: identity.username, SHELL: '/bin/sh',
       XDG_CACHE_HOME: cacheHome };
+    const environment = payload.unsetEnvKeys?.length
+      ? stripUnsetEnvironmentVariables(scopedEnvironment, payload.unsetEnvKeys, undefined, payload.preserveEnvKeys)
+      : scopedEnvironment;
     if (io.terminal) {
       // Framing has finished. Close Node's duplicated TTY read handle while
       // the shim is still foreground; fd 0 remains available for inheritance.

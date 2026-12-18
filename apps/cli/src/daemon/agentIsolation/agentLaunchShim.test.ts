@@ -160,14 +160,22 @@ describe('Agent launch runtime home', () => {
         process.stdout.write(JSON.stringify({
           selectedDigest: require('node:crypto').createHash('sha256').update(process.env.HAPPIER_CODEX_PROVIDER_API_KEY ?? '').digest('hex'),
           ambient: 'RANDOM_SECRET' in process.env,
+          marker: Object.hasOwn(process.env, 'OPENAI_FEDERATION_RULE_ID'),
+          inheritedProviderAlias: Object.hasOwn(process.env, 'happier_codex_provider_api_key'),
+          nativeConfigDefault: Object.hasOwn(process.env, 'XDG_CONFIG_HOME'),
+          nativeHome: process.env.HOME,
           custodian: 'HAPPIER_DAEMON_TOKEN' in process.env
         }) + '\\n');
         process.stdin.pipe(process.stdout);
       `],
       cwd: agentHome, runtimeHome: join(agentHome, 'runtime', 'provider-frame'),
       environment: { PATH: process.env.PATH, HAPPIER_CODEX_PROVIDER_API_KEY: selectedKey,
+        OPENAI_FEDERATION_RULE_ID: 'outer-marker', happier_codex_provider_api_key: 'inherited-alias',
         RANDOM_SECRET: 'ambient-value', HAPPIER_DAEMON_TOKEN: 'custodian-value' },
-      selectedEnvironmentKeys: [], providerEnvironmentKeys: ['HAPPIER_CODEX_PROVIDER_API_KEY'],
+      unsetEnvKeys: ['OPENAI_FEDERATION_RULE_ID', 'XDG_CONFIG_HOME', 'happier_codex_provider_api_key'],
+      preserveEnvKeys: ['HAPPIER_CODEX_PROVIDER_API_KEY'],
+      selectedEnvironmentKeys: ['OPENAI_FEDERATION_RULE_ID', 'happier_codex_provider_api_key'],
+      providerEnvironmentKeys: ['HAPPIER_CODEX_PROVIDER_API_KEY'],
       selectedMaterials: [{ relativePath: 'files/config', contentBase64: Buffer.alloc(70_000, 65).toString('base64') }],
     });
     expect(launch.args.join('\0')).not.toContain(selectedKey);
@@ -196,7 +204,8 @@ describe('Agent launch runtime home', () => {
       const bytes = Buffer.concat(chunks);
       const newline = bytes.indexOf(10);
       expect(JSON.parse(bytes.subarray(0, newline).toString())).toEqual({
-        selectedDigest: createHash('sha256').update(selectedKey).digest('hex'), ambient: false, custodian: false,
+        selectedDigest: createHash('sha256').update(selectedKey).digest('hex'), ambient: false, marker: false,
+        inheritedProviderAlias: false, nativeConfigDefault: false, nativeHome: agentHome, custodian: false,
       });
       expect(bytes.subarray(newline + 1)).toEqual(nativeInput);
       expect(result).toEqual({ code: 0, signal: null });

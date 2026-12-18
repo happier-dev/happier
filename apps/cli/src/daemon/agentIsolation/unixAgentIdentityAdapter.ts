@@ -51,6 +51,8 @@ export function createUnixAgentIdentityLaunch(input: Readonly<{
   environment: Readonly<Record<string, string | undefined>>;
   selectedEnvironmentKeys: readonly string[];
   providerEnvironmentKeys?: readonly string[];
+  unsetEnvKeys?: readonly string[];
+  preserveEnvKeys?: readonly string[];
   selectedMaterials: readonly AgentLaunchSelectedMaterial[];
   accountSettingsApplication?: import('./agentLaunchFrame').AgentLaunchAccountSettingsApplication;
   sessionMcpContext?: SessionMcpLocalContext | null;
@@ -104,7 +106,12 @@ export function createUnixAgentIdentityLaunch(input: Readonly<{
   }
   return createUnixAgentIdentityRunAs(input.managedHappierBinaryPath, {
     v: 1, executable: input.executable, args: input.args, cwd: input.cwd,
-    runtimeHome: materialization.runtimeHome, environment, selectedMaterials: materialization.selectedMaterials,
+    runtimeHome: materialization.runtimeHome, environment,
+    ...(input.unsetEnvKeys?.length ? {
+      unsetEnvKeys: input.unsetEnvKeys,
+      ...(input.preserveEnvKeys?.length ? { preserveEnvKeys: input.preserveEnvKeys } : {}),
+    } : {}),
+    selectedMaterials: materialization.selectedMaterials,
     ...(materialization.accountSettingsApplication ? { accountSettingsApplication: materialization.accountSettingsApplication } : {}),
     ...(input.nativeSocketDirectory ? { nativeSocketDirectory: input.nativeSocketDirectory } : {}),
     ...(member ? { nativeIdentity: { username: member.username, agentUid: member.agentUid,

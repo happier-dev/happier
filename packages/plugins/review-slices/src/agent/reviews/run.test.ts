@@ -97,7 +97,8 @@ describe('native clawpatch review', () => {
       expect(terminal.kind).toBe('run-complete');
       expect(f.configs).toContainEqual(expect.objectContaining({ provider: expect.objectContaining({ codexConfig: expect.objectContaining({ model_provider: 'selected', 'model_providers.selected.env_key': 'SELECTED_KEY' }) }) }));
       expect(JSON.stringify(f.configs)).not.toContain('selected-key');
-      for (const environment of f.environments) expect(environment).toMatchObject({ SELECTED_KEY: 'selected-key', OPENAI_API_KEY: '' });
+      for (const environment of f.environments) expect(environment).toMatchObject({ SELECTED_KEY: 'selected-key' });
+      expect(f.unsets).toEqual(f.commands.map(() => ['OPENAI_API_KEY']));
     } finally { await runtime.dispose(); }
   });
   // U9/F5 replaces the former blanket Provider refusal with the admitted runner route.
@@ -157,7 +158,8 @@ describe('native clawpatch review', () => {
         expect(terminal.kind).toBe('run-complete');
         expect(f.commands.map(args => args[0])).toEqual(['init', 'map', 'review']);
         for (const args of f.commands.slice(1)) expect(args).toEqual(expect.arrayContaining(['--provider', provider, '--model', 'selected-model']));
-        for (const environment of f.environments) expect(environment).toMatchObject({ ...values, OPENAI_API_KEY: '',
+        expect(f.unsets).toEqual(f.commands.map(() => ['OPENAI_API_KEY']));
+        for (const environment of f.environments) expect(environment).toMatchObject({ ...values,
           ...(provider === 'claude' ? { CLAWPATCH_CLAUDE_AUTH_CONTEXT: 'host' } : {}) });
         if (route === 'codex-provider') {
           expect(f.configs).toHaveLength(2);
@@ -201,7 +203,7 @@ describe('native clawpatch review', () => {
   });
 
   it.each([
-    { workspaceWrites: 'deny', unset: [], expected: 'read-only' },
+    { workspaceWrites: 'deny', unset: ['clawpatch_codex_sandbox'], expected: 'read-only' },
     { workspaceWrites: 'allow', unset: [], expected: 'bypass' },
     { workspaceWrites: undefined, unset: [], expected: 'bypass' },
   ] as const)('binds the admitted $workspaceWrites policy to the native Codex sandbox', async ({ workspaceWrites, unset, expected }) => {
@@ -231,6 +233,7 @@ describe('native clawpatch review', () => {
         }); });
         expect(terminal.kind).toBe('run-complete');
         expect(f.commands.map(args => args[0])).toEqual(['init', 'map', 'review']);
+        expect(f.unsets).toEqual(f.commands.map(() => [...unset]));
         for (const environment of f.environments) expect(environment).toMatchObject({
           CLAWPATCH_CODEX_SANDBOX: expected, NATIVE_REVIEW_MARKER: 'retained',
         });

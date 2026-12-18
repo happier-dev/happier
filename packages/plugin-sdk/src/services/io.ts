@@ -110,6 +110,8 @@ export type PluginExecSpawnRequest = Readonly<{
     /** Process-only selected absolute cwd, or an existing admitted filesystem root. */
     cwd?: PluginPath | string;
     env?: Readonly<Record<string, string>>;
+    /** Keys removed from the inherited child environment. Explicit launch values take precedence. */
+    unsetEnvKeys?: readonly string[];
     /** Names in `env` whose whole value this launch generated from host policy.
      * Never name a value that includes inherited, raw or Provider input. */
     hostPolicyEnvKeys?: readonly string[];

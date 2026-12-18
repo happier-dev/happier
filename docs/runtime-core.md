@@ -57,6 +57,15 @@ over the inherited values. A host lacking this operation reports the existing
 `plugin_service_unavailable` error rather than reading another Session's
 physical process baseline.
 
+In 0.3 development, native Review tools pass the admitted values and unset keys
+through `PluginExecSpawnRequest.env` and `unsetEnvKeys`. Explicit launch values
+and selected Provider material survive by their exact keys. An unset
+still removes differently cased inherited spellings of that key. The private
+runner/daemon request preserves that distinction when the runner has already
+composed its environment. Direct Exec applies the unsets after composing the
+child environment. For requester RunAs, the matching
+launcher receives them and applies them after adding its native defaults.
+
 In 0.3 development, Codex Cloud uses a native Exec observer on the selected
 Session controller. Fresh launches carry an opaque `providerEnvironment`
 selection through Session configuration. The selected Agent plugin validates it

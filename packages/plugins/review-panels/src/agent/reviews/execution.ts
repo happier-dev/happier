@@ -98,7 +98,7 @@ export function createRoborevExecutionRunFactory(): AgentExecutionRunRuntimeFact
           const result = await runRoborevReview(context.services, {
             runId: request.runId, cwd: request.cwd, executable: { kind: 'managedDependency', id: 'review-executable' }, signal,
             instructions: input.instructions,
-            env: access.env, configuration: access.config,
+            env: access.env, unsetEnvKeys: request.launchEnvironment?.unset, configuration: access.config,
             reviewArgs: [...scopeArgs, '--panel', options?.panel ?? 'none', '--type', options?.reviewType ?? 'exhaustive',
               ...(agent ? ['--agent', agent] : []), ...(effort ? ['--reasoning', effort] : []),
               ...(access.model ? ['--model', access.model] : [])],

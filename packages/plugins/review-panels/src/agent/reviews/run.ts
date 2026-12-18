@@ -14,6 +14,7 @@ export type RoborevReviewRunInput = Readonly<{
   /** Native arguments supplied by the shared admitted scope/options adapter. */
   reviewArgs: readonly string[];
   env: Readonly<Record<string, string>>;
+  unsetEnvKeys?: readonly string[];
   signal: AbortSignal;
   instructions?: string;
   /** Native non-secret settings translated from the host's selected runner. */
@@ -36,6 +37,7 @@ export async function runRoborevReview(
   const launch = {
     executable: input.executable, cwd: input.cwd,
     env: { ...input.env, ROBOREV_DATA_DIR: dataDirectory, ROBOREV_TELEMETRY_ENABLED: '0', NO_COLOR: '1' },
+    unsetEnvKeys: input.unsetEnvKeys,
   };
   const command = async (
     phase: Exclude<RoborevReviewError['phase'], 'document'>,

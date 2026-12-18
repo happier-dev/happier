@@ -1,4 +1,4 @@
-import { stripCliApiTokenEnvironment } from '@/auth/cliApiToken';
+import { stripCliApiTokenEnvironment } from '@/auth/cliApiTokenEnvironmentCore';
 import { isValidProcessEnvKey } from './environmentKeys';
 
 /** Caller-supplied environment keys, not a snapshot of every host process field. */
@@ -26,11 +26,15 @@ export function stripUnsetEnvironmentVariables(
   environment: ProcessEnvInput,
   unsetEnvKeys: readonly string[] | undefined,
   platform: NodeJS.Platform = process.platform,
+  preserveEnvKeys?: readonly string[],
 ): Record<string, string> {
+  // Unsets match inherited spellings case-insensitively. An explicitly
+  // selected value only protects its own spelling after the merge.
+  const preserved = preserveEnvKeys?.length ? new Set(preserveEnvKeys) : undefined;
   const unsetNames = new Set(normalizeUnsetEnvKeys(unsetEnvKeys, platform).map((key) => key.toUpperCase()));
   const compactEnvironment: Record<string, string> = {};
   for (const [key, value] of Object.entries(environment)) {
-    if (typeof value !== 'string' || unsetNames.has(key.toUpperCase())) continue;
+    if (typeof value !== 'string' || (unsetNames.has(key.toUpperCase()) && !preserved?.has(key))) continue;
     compactEnvironment[key] = value;
   }
   return compactEnvironment;

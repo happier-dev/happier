@@ -28,6 +28,7 @@ export type RunClawpatchReviewInput = Readonly<{
   instructions?: string;
   onProgress?: (progress?: Readonly<{ phase: 'start' | 'done'; featureId: string; index: number; total: number }>) => void;
   environment?: Readonly<Record<string, string>>;
+  unsetEnvKeys?: readonly string[];
   /** Secret-free scalar projection of the native Codex owner's admitted config. */
   codexConfig?: Readonly<Record<string, string | number | boolean | null>>;
   signal: AbortSignal;
@@ -66,7 +67,7 @@ export async function runClawpatchReview(input: RunClawpatchReviewInput): Promis
     checkCancellation(input.signal);
     input.onProgress?.();
     const request = { executable: { kind: 'managedDependency', id: 'review-executable' } as const,
-      args: [...args, ...common], cwd: input.cwd, env: input.environment };
+      args: [...args, ...common], cwd: input.cwd, env: input.environment, unsetEnvKeys: input.unsetEnvKeys };
     const options = { signal: input.signal, outputDelivery: 'invocation' } as const;
     let result: PluginProcessResult;
     if (args[0] === 'review') {

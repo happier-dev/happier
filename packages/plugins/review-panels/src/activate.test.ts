@@ -55,7 +55,7 @@ async function runFixture(options: { processFailure?: PluginDiagnosticData; engi
   } as unknown as AgentRuntimeContext;
   const request: Extract<AgentExecutionRunOpenRequest, { kind: 'create' }> = {
     kind: 'create', runId: 'test', cwd: '/workspace', profile: { pluginId: PLUGIN_MANIFEST.id, localId: 'review' },
-    launchEnvironment: { values: { SELECTED_OVERLAY: 'value' }, unset: ['SELECTED_OVERLAY'] },
+    launchEnvironment: { values: {}, unset: ['SELECTED_OVERLAY'] },
     ...(options.launchEnvironment ? { launchEnvironment: options.launchEnvironment } : {}),
     ...(options.providerBinding ? { providerBinding: options.providerBinding } : {}),
     ...(options.runnerAgentTarget ? { runnerAgentTarget: options.runnerAgentTarget } : {}),
@@ -129,7 +129,7 @@ describe('activated roborev reviewer', () => {
     expect(config).toContain('model_provider = "selected"');
     expect(config).toContain('SELECTED_KEY');
     expect(config).not.toContain('selected-key');
-    expect(result.run.mock.calls[0]?.[0].env).toMatchObject({ SELECTED_KEY: 'selected-key', OPENAI_API_KEY: '' });
+    expect(result.run.mock.calls[0]?.[0]).toMatchObject({ env: { SELECTED_KEY: 'selected-key' }, unsetEnvKeys: ['OPENAI_API_KEY'] });
   });
   it('uses the admitted Claude runner instead of a stale engine agent and preserves its host login', async () => {
     const selectedRunner = PLUGIN_MANIFEST.contributes.agents[0]?.runnerAgents?.find(candidate =>
@@ -226,7 +226,7 @@ describe('activated roborev reviewer', () => {
     expect(result.output?.overviewMarkdown).toBe(result.output?.summary);
     expect(result.run.mock.calls.find(([request]) => request.args?.[0] === 'review')?.[0].args)
       .toEqual(['review', '--dirty', '--panel', 'fixture', '--type', 'security', '--agent', 'codex', '--reasoning', 'high', '--quiet']);
-    expect(result.run.mock.calls[0]?.[0].env).toMatchObject({ SELECTED_OVERLAY: '' });
+    expect(result.run.mock.calls[0]?.[0].unsetEnvKeys).toEqual(['SELECTED_OVERLAY']);
     expect(result.writeFile).toHaveBeenCalledWith({ root: 'pluginData', relativePath: 'runs/test/config.toml' },
       new TextEncoder().encode('review_guidelines = "Review this change."\n'), { signal: expect.any(AbortSignal) });
   });

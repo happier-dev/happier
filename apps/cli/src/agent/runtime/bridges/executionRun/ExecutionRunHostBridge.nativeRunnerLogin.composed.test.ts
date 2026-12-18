@@ -2,11 +2,19 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 import axios from 'axios';
 import { afterAll, expect, it, onTestFinished, vi } from 'vitest';
+import { accountSettingsParse, encryptSecretStringV1, ProviderConnectionIdSchema, setProviderExperimentalConfirmationV1 } from '@happier-dev/protocol';
+import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, splitProviderSettingsV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
 import { ExecutionRunStartRequestBaseSchema } from '@happier-dev/protocol/execution/runs/startRequest';
 import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { buildAcpConfigOptionOverridesV1 } from '@happier-dev/protocol/sessions/metadata/metadataOverridesV1';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { readLeasedAgentProviderBindingAdapter } from '@/plugins/runtime/providerBindings/adapter';
+import { resolveProviderModelCompatibility } from '@/providers/catalog/compatibility';
+import { resolveProviderConnectionForMachine } from '@/providers/registry/resolve';
+import { readProviderSettingsForCli } from '@/providers/settings/read';
+import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { resolveCliEngineRegistry } from '@/agent/runtime/registry/engineRegistry';
 import { selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
@@ -55,12 +63,61 @@ afterAll(async () => {
   await rm(home.directory, { recursive: true, force: true });
 });
 
+const providerModelId = 'liquid/lfm-3-1.7b:free';
+const providerConnectionId = ProviderConnectionIdSchema.parse('pc_native_review_openrouter');
+const selectedCredential = 'selected-native-review-fixture';
+const machineId = 'fixture-machine';
+
+async function createSavedProviderSnapshot(
+  fixture: Awaited<ReturnType<typeof createAuthoredAdmittedPluginRuntimeFixture>>,
+): Promise<ActiveAccountSettingsSnapshot> {
+  const credentialKey = new Uint8Array(32).fill(5);
+  const snapshot: ActiveAccountSettingsSnapshot = {
+    source: 'network', settingsVersion: 1, loadedAtMs: 1,
+    scopeKey: resolveAccountSettingsScopeKeyForToken('native-review-fixture'),
+    settingsSecretsReadKeys: [credentialKey],
+    settings: accountSettingsParse({ secrets: [{ id: 'native-review-secret', name: 'Native review fixture',
+      encryptedValue: { _isSecretValue: true,
+        encryptedValue: encryptSecretStringV1(selectedCredential, credentialKey, length => new Uint8Array(length).fill(2)) },
+    }] }),
+    providerConnectionsCatalog: { status: 'ready', revision: 1, catalog: {
+      ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+      connections: [{ v: 1, id: providerConnectionId, source: { kind: 'contribution', contributionKey: 'happier.provider.openrouter/openrouter' },
+        role: 'named', displayName: 'OpenRouter fixture', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 }],
+      manualModelsByConnectionId: { [providerConnectionId]: [{ id: providerModelId, addedAt: 1 }] },
+      secretBindingsByConnectionId: { [providerConnectionId]: { account: { apiKey: 'native-review-secret' } } },
+    } },
+  };
+  const registry = fixture.registry.contributes;
+  const settings = readProviderSettingsForCli(snapshot).settings;
+  const resolved = resolveProviderConnectionForMachine({ connectionId: providerConnectionId, machineId, providerSettings: settings, registry,
+    dnsEvidenceByEndpointUrl: new Map([['https://openrouter.ai/api/v1', ['1.1.1.1']], ['https://openrouter.ai/api', ['1.1.1.1']]]) });
+  if (resolved.status !== 'resolved') throw new Error(`Fixture Provider connection: ${resolved.status}`);
+  const granted = { ...settings, accountGrants: [{ v: 1 as const, connectionId: providerConnectionId,
+    connectionSecurityFingerprint: resolved.record.connectionSecurityFingerprint, confirmedAt: 1 }] };
+  await fixture.registry.acquireAgentCatalogEntry('codex');
+  const adapter = readLeasedAgentProviderBindingAdapter({ lease: fixture.lease, agentId: 'codex' });
+  if (!adapter) throw new Error('Expected the registered Codex Provider adapter');
+  const agentTargetKey = 'agent:happier.agent.codex/codex';
+  const compatibility = resolveProviderModelCompatibility({ record: resolved.record, providerSettings: granted,
+    agentTargetKey, support: adapter.support, adapterVersion: adapter.adapter.adapterVersion,
+    model: { id: providerModelId, name: providerModelId } });
+  if (compatibility.result.status !== 'experimental') throw new Error(`Fixture Provider compatibility: ${compatibility.result.status}`);
+  const confirmed = setProviderExperimentalConfirmationV1(granted, { connectionId: providerConnectionId, agentTargetKey,
+    modelId: compatibility.result.confirmationScope.kind === 'model' ? providerModelId : null,
+    compatibilityFingerprint: compatibility.compatibilityFingerprint, confirmedAt: 1 });
+  return { ...snapshot, providerConnectionsCatalog: { status: 'ready', revision: 1, catalog: splitProviderSettingsV1(confirmed).catalog } };
+}
+
 it.each([
-  { engineId: 'roborev', plugin: ROBOREV_PLUGIN, runner: 'codex' },
-  { engineId: 'roborev', plugin: ROBOREV_PLUGIN, runner: 'claude' },
-  { engineId: 'clawpatch', plugin: CLAWPATCH_PLUGIN, runner: 'codex' },
-  { engineId: 'clawpatch', plugin: CLAWPATCH_PLUGIN, runner: 'claude' },
-] as const)('runs explicit Machine $runner login through the registered $engineId host path', async ({ engineId, plugin, runner }) => runWithRealGitScmRuntime(async () => {
+  { engineId: 'roborev', plugin: ROBOREV_PLUGIN, runner: 'codex', login: 'explicit Machine' },
+  { engineId: 'roborev', plugin: ROBOREV_PLUGIN, runner: 'claude', login: 'explicit Machine' },
+  { engineId: 'clawpatch', plugin: CLAWPATCH_PLUGIN, runner: 'codex', login: 'explicit Machine' },
+  { engineId: 'clawpatch', plugin: CLAWPATCH_PLUGIN, runner: 'claude', login: 'explicit Machine' },
+  { engineId: 'roborev', plugin: ROBOREV_PLUGIN, runner: 'codex', login: 'saved Provider' },
+] as const)('runs $login $runner login through the registered $engineId host path', async ({ engineId, plugin, runner, login }) => runWithRealGitScmRuntime(async () => {
+  const usesSavedProvider = login === 'saved Provider';
+  const modelId = usesSavedProvider ? providerModelId : 'machine-login-model';
   const repository = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'happier-native-review-login-' });
   onTestFinished(() => rm(repository.rootPath, { recursive: true, force: true }));
   await writeFile(join(repository.rootPath, repository.trackedPath), 'reviewable change\n');
@@ -86,6 +143,8 @@ const usesHostClaude = ${JSON.stringify(engineId)} !== 'clawpatch' || args[args.
 fs.appendFileSync(${JSON.stringify(callsPath)}, JSON.stringify({ args, home: process.env.HOME, codexHome: process.env.CODEX_HOME,
   claudeHome: process.env.CLAUDE_CONFIG_DIR, codexLogin: readLogin(process.env.CODEX_HOME, 'auth.json'),
   claudeLogin: usesHostClaude ? readLogin(process.env.CLAUDE_CONFIG_DIR, 'settings.json') : null,
+  hasWorkloadIdentityMarker: Object.hasOwn(process.env, 'OPENAI_FEDERATION_RULE_ID'),
+  hasSelectedCredential: process.env.HAPPIER_CODEX_PROVIDER_API_KEY === ${JSON.stringify(selectedCredential)},
   hasAmbientCredential: ['OPENAI_API_KEY', 'AI_GATEWAY_API_KEY', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN'].some(key => Boolean(process.env[key])) }) + '\\n');
 const output = value => process.stdout.write(JSON.stringify(value));
 if (args.includes('--version')) process.stdout.write(${JSON.stringify(engineId === 'roborev' ? '0.75.0' : '0.8.4')});
@@ -122,6 +181,10 @@ else if (${JSON.stringify(engineId)} === 'roborev') {
   vi.stubEnv('CODEX_HOME', codexHome);
   vi.stubEnv('CLAUDE_CONFIG_DIR', claudeHome);
   for (const key of ['OPENAI_API_KEY', 'AI_GATEWAY_API_KEY', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN']) vi.stubEnv(key, undefined);
+  if (usesSavedProvider) {
+    vi.stubEnv('OPENAI_FEDERATION_RULE_ID', 'ambient-workload-identity-marker');
+    vi.stubEnv('HAPPIER_CODEX_PROVIDER_API_KEY', 'ambient-provider-credential');
+  }
   transport.materialize.mockReset().mockRejectedValue(new Error('Explicit Machine login must not acquire an Account'));
   transport.release.mockReset();
   vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => { throw new Error('Unexpected fixture Home request'); }));
@@ -134,10 +197,10 @@ else if (${JSON.stringify(engineId)} === 'roborev') {
   onTestFinished(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
   const fixture = await createAuthoredAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
     happyHomeDir: home.directory,
-    runtimeOptions: { pluginIds: [plugin.manifest.id, GIT_PLUGIN.manifest.id, `happier.agent.${runner}`], agentIsolation: {
+    runtimeOptions: { pluginIds: [plugin.manifest.id, GIT_PLUGIN.manifest.id, `happier.agent.${runner}`, ...(usesSavedProvider ? ['happier.provider.openrouter'] : [])], agentIsolation: {
       requesterIdentity: selectHostRequesterExecutionIdentity({ hostHomeServerIdentityId: 'fixture-home',
         hostAccountAgent: { accountId: 'fixture-account', custodianAccountId: 'fixture-account',
-          machineId: 'fixture-machine', installationId: 'fixture-installation' } }),
+          machineId, installationId: 'fixture-installation' } }),
       read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }),
     } },
     plugins: [
@@ -157,23 +220,26 @@ else if (${JSON.stringify(engineId)} === 'roborev') {
       resolveAgentIdentity: id => engineRegistry.contributions.agentDefinitionsById.get(id)?.identity ?? null,
     });
     const runnerAgentTarget = { kind: 'agent' as const, identity: { pluginId: `happier.agent.${runner}`, localId: runner } };
-    const selection = ReviewStartInputSchema.parse(applyExecutionRunChildSelection({ instructions: 'Review using Machine login',
+    const selection = ReviewStartInputSchema.parse(applyExecutionRunChildSelection({ instructions: 'Review the tracked file change',
       scope: engineId === 'roborev' ? 'changes' : 'repository', changeType: 'uncommitted', base: { kind: 'none' },
       reviewers: [{ kind: 'engine', engineId, runnerAgentTarget }],
       engines: { [engineId]: engineId === 'roborev' ? { panel: 'none', reasoning: 'low' } : {} },
-    }, { agentTargetKey: `agent:happier.agent.${runner}/${runner}`, providerConnectionId: null, modelId: 'machine-login-model' }));
+    }, { agentTargetKey: `agent:happier.agent.${runner}/${runner}`, providerConnectionId: usesSavedProvider ? providerConnectionId : null, modelId }));
     const reviewer = selection.reviewers[0];
     if (reviewer?.kind !== 'engine') throw new Error('Native reviewer selection missing');
     const sourceCustody = fixture.registry.readPluginSourceCustody?.(identity.pluginId);
     if (!sourceCustody) throw new Error('Native review source was not admitted');
+    const providerSnapshot = usesSavedProvider ? await createSavedProviderSnapshot(fixture) : undefined;
     bridge = new ExecutionRunHostBridge({ parentProvider: 'codex', cwd: repository.rootPath,
-      happyHomeDir: home.directory, resolveAccountSettings: async () => ({}),
+      happyHomeDir: home.directory, machineId, resolveAccountSettings: async () => ({}),
+      ...(providerSnapshot ? { resolveProvidersFeatureEnabled: () => true, resolveAccountSettingsSnapshot: async () => providerSnapshot } : {}),
       sendAcp: async () => {}, resolveExecutionRunProfileCatalog: () => ({ profileCatalog, engineRegistry }) });
     const started = await bridge.start({ sessionId: null, intent: 'review', backendTarget,
       runnerAgentTarget: reviewer.runnerAgentTarget, modelSelection: reviewer.modelSelection,
       sessionConfigOptionOverrides: buildAcpConfigOptionOverridesV1({ updatedAt: 1,
         overrides: { [PROVIDER_REASONING_EFFORT_OPTION_ID]: { value: 'high', updatedAt: 1 } } }),
-      connectedServices: ExecutionRunStartRequestBaseSchema.shape.connectedServices.parse(reviewer.connectedServices),
+      // This Review uses its selected saved Provider and explicitly opts out of Connected Account defaults.
+      connectedServices: ExecutionRunStartRequestBaseSchema.shape.connectedServices.parse(usesSavedProvider ? null : reviewer.connectedServices),
       instructions: selection.instructions,
       profileId: `${identity.pluginId}/review`, profileSourceCustody: sourceCustody,
       permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'streaming',
@@ -185,10 +251,16 @@ else if (${JSON.stringify(engineId)} === 'roborev') {
     });
     expect(bridge.getPublic(started.runId), JSON.stringify({ run: bridge.getPublic(started.runId), calls })).toMatchObject({ status: 'succeeded' });
     const review = calls.find(call => call.args[0] === 'review');
-    expect(review).toMatchObject({ home: machineHome, codexHome, claudeHome,
-      codexLogin: 'machine-codex', claudeLogin: 'machine-claude', hasAmbientCredential: false });
+    if (usesSavedProvider) {
+      expect(review?.args).toEqual(expect.arrayContaining(['--agent', 'codex', '--model', providerModelId]));
+      expect(review).toMatchObject({ hasSelectedCredential: true });
+      expect(review).toMatchObject({ hasWorkloadIdentityMarker: false });
+    } else {
+      expect(review).toMatchObject({ home: machineHome, codexHome, claudeHome,
+        codexLogin: 'machine-codex', claudeLogin: 'machine-claude', hasAmbientCredential: false });
+    }
     expect(review?.args).toEqual(expect.arrayContaining([engineId === 'roborev' ? '--agent' : '--provider',
-      engineId === 'roborev' && runner === 'claude' ? 'claude-code' : runner, '--model', 'machine-login-model']));
+      engineId === 'roborev' && runner === 'claude' ? 'claude-code' : runner, '--model', modelId]));
     const effortFlag = engineId === 'roborev' ? '--reasoning' : '--reasoning-effort';
     expect(review?.args.slice(review.args.indexOf(effortFlag), review.args.indexOf(effortFlag) + 2)).toEqual([effortFlag, 'high']);
     expect(transport.materialize).not.toHaveBeenCalled();

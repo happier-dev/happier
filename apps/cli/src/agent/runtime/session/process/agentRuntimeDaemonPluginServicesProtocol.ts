@@ -504,6 +504,8 @@ const ExecSpawnRequestSchema = lazyZodSchema(() => z.strictObject({
     requiredFiles: z.optional(z.array(TextSchema)),
     cwd: z.optional(z.union([PluginPathSchema, z.string().check(z.maxLength(32_768))])),
     env: z.optional(StringRecordSchema),
+    launchEnvironmentKeys: z.optional(z.array(StringRecordKeySchema)),
+    unsetEnvKeys: z.optional(z.array(StringRecordKeySchema)),
     hostPolicyEnvKeys: z.optional(z.array(StringRecordKeySchema)),
     stdin: z.optional(Base64Schema),
     maxStdoutBytes: z.optional(SafeNonNegativeIntegerSchema),
@@ -1318,6 +1320,7 @@ export const RUNNER_DAEMON_PLUGIN_SERVICE_OPERATION_V1_SCHEMAS = [
             // Resolved values travel intact to the child process, which owns the platform limit.
             env: z.record(StringRecordKeySchema, z.string()).check(z.refine(hasSupportedStringRecordEntryCount)),
             launchEnvironmentKeys: z.optional(z.array(StringRecordKeySchema)),
+            unsetEnvKeys: z.optional(z.array(StringRecordKeySchema)),
             hostPolicyEnvKeys: z.optional(z.array(StringRecordKeySchema)),
             cwd: z.optional(z.string()),
             stdin: z.optional(Base64Schema),

@@ -48,6 +48,8 @@ export type AgentLaunchPayload = Readonly<{
   runtimeHome: string;
   accountSettingsApplication?: AgentLaunchAccountSettingsApplication;
   environment: Readonly<Record<string, string>>;
+  unsetEnvKeys?: readonly string[];
+  preserveEnvKeys?: readonly string[];
   selectedMaterials: readonly AgentLaunchSelectedMaterial[];
   /** Ephemeral single-command operation launches may retire their own operation runtimeHome on clean exit. */
   retireOperationRuntime?: true;
@@ -295,11 +297,18 @@ function parseAccountSettingsApplication(value: unknown): AgentLaunchAccountSett
 const SELECTED_MATERIAL_KEYS = new Set(['relativePath', 'contentBase64']);
 const PAYLOAD_KEYS = new Set([
   'v', 'nativeIdentity', 'nativeSocketDirectory', 'executable', 'args', 'cwd',
-  'runtimeHome', 'accountSettingsApplication', 'environment', 'selectedMaterials',
+  'runtimeHome', 'accountSettingsApplication', 'environment', 'unsetEnvKeys', 'preserveEnvKeys', 'selectedMaterials',
   'retireOperationRuntime',
 ]);
 const OPERATION_CLEANUP_KEYS = new Set(['v', 'action', 'runtimeHome', 'nativeIdentity']);
 const CWD_RESOLUTION_KEYS = new Set(['v', 'action', 'nativeIdentity', 'cwd', 'workspaceRoots']);
+
+function parseOptionalEnvironmentKeys(value: unknown): readonly string[] | null | undefined {
+  if (value === undefined) return undefined;
+  const keys = readStrictArray(value);
+  return keys?.every((key): key is string =>
+    typeof key === 'string' && !FORBIDDEN_RECORD_KEYS.has(key) && ENV_KEY_PATTERN.test(key)) ? keys : null;
+}
 
 function tryParseLaunchPayload(input: unknown): AgentLaunchPayload | null {
   if (!isPlainRecord(input) || !hasOnlyAllowedKeys(input, PAYLOAD_KEYS)) return null;
@@ -341,6 +350,9 @@ function tryParseLaunchPayload(input: unknown): AgentLaunchPayload | null {
     if (FORBIDDEN_RECORD_KEYS.has(key) || !ENV_KEY_PATTERN.test(key) || !isNonNullString(val)) return null;
     environment[key] = val;
   }
+  const unsetEnvKeys = parseOptionalEnvironmentKeys(input.unsetEnvKeys);
+  const preserveEnvKeys = parseOptionalEnvironmentKeys(input.preserveEnvKeys);
+  if (unsetEnvKeys === null || preserveEnvKeys === null) return null;
   const rawMaterials = readStrictArray(input.selectedMaterials);
   if (!rawMaterials) return null;
   const selectedMaterials: AgentLaunchSelectedMaterial[] = [];
@@ -363,6 +375,8 @@ function tryParseLaunchPayload(input: unknown): AgentLaunchPayload | null {
     runtimeHome: input.runtimeHome,
     ...(accountSettingsApplication ? { accountSettingsApplication } : {}),
     environment,
+    ...(unsetEnvKeys?.length ? { unsetEnvKeys } : {}),
+    ...(preserveEnvKeys?.length ? { preserveEnvKeys } : {}),
     selectedMaterials,
     ...(input.retireOperationRuntime === true ? { retireOperationRuntime: true as const } : {}),
   };

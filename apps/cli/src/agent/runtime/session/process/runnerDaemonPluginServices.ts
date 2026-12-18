@@ -2926,6 +2926,10 @@ export async function prepareRunnerDaemonPluginServices(
                             : {}),
                         ...(request.requiredFiles ? { requiredFiles: [...request.requiredFiles] } : {}),
                         ...(request.hostPolicyEnvKeys ? { hostPolicyEnvKeys: [...request.hostPolicyEnvKeys] } : {}),
+                        ...(request.unsetEnvKeys?.length ? {
+                            launchEnvironmentKeys: Object.keys(request.env ?? {}),
+                            unsetEnvKeys: [...request.unsetEnvKeys],
+                        } : {}),
                         ...(request.cwd
                             ? { cwd: request.cwd }
                             : {}),
@@ -2971,7 +2975,7 @@ export async function prepareRunnerDaemonPluginServices(
         },
         async authorizeResolvedAgentNativeLaunch(launch, options, systemToolResolutionId) {
             assertAvailable('exec');
-            const { stdin, release: _release, requiredFiles, launchEnvironmentKeys, hostPolicyEnvKeys, ...tuple } = launch;
+            const { stdin, release: _release, requiredFiles, launchEnvironmentKeys, hostPolicyEnvKeys, unsetEnvKeys, ...tuple } = launch;
             const agentLaunchKind = options?.agentLaunchKind ?? 'exec';
             const raw = parseObjectResult(await dispatch<unknown>({
                 kind: 'plugin_exec.resolved_agent_launch.authorize_v1', ...requestBase(),
@@ -2985,6 +2989,7 @@ export async function prepareRunnerDaemonPluginServices(
                     ...(requiredFiles === undefined ? {} : { requiredFiles: [...requiredFiles] }),
                     ...(launchEnvironmentKeys === undefined ? {} : { launchEnvironmentKeys: [...launchEnvironmentKeys] }),
                     ...(hostPolicyEnvKeys === undefined ? {} : { hostPolicyEnvKeys: [...hostPolicyEnvKeys] }),
+                    ...(unsetEnvKeys === undefined ? {} : { unsetEnvKeys: [...unsetEnvKeys] }),
                     ...(stdin === undefined ? {} : { stdin: Buffer.from(stdin).toString('base64') }) },
             }, options), 'plugin_exec_launch_authorization_invalid', 'Daemon returned an invalid process launch authorization');
             return readAuthorizedExecLaunch(raw);
