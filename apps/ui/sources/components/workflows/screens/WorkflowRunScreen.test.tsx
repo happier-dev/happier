@@ -2361,6 +2361,27 @@ describe('WorkflowRunScreen', () => {
         expect(readContentProps()?.onCancel).toBeTypeOf('function');
     });
 
+    it('names a claimed scheduled Run and keeps the map loading while its Machine accepts custody', async () => {
+        getStorage().getState().updateArtifact(await sourceArtifact('owner'));
+        const run = createWorkflowRunSummaryFixture({ state: 'claimed', workflowCustodyState: 'pending', sourceArtifactId,
+            origin: { kind: 'automation', automationId: '66666666-6666-4666-8666-666666666666' } });
+        const screen = await renderRunScreen({
+            run,
+            getRunFailure: new WorkflowActionError({ message: 'Custody pending', rawCode: 'custody_pending' }),
+            wrap: (element) => {
+                getStorage().getState().upsertWorkflowRuns([workflowRunRowFromSummary(run)]);
+                return element;
+            },
+        });
+        await vi.waitFor(() => expect(detailActions.getRun).toHaveBeenCalled());
+        await act(async () => {});
+
+        expect.soft(readContentProps()?.title).toBe('Source');
+        expect.soft(readContentProps()?.errorLabel).toBeNull();
+        expect.soft(screen.findByTestId('workflow-run-invocations-loading')).not.toBeNull();
+        expect(screen.findHostByTestId('workflow-run-flow-unavailable')).toBeNull();
+    });
+
     it.each(['named', 'missing'] as const)('keeps the page and workspace on the same Run title with a %s source', async (source) => {
         const namedSource = source === 'named';
         Object.assign(platformViewport, { width: 1440, height: 900 });

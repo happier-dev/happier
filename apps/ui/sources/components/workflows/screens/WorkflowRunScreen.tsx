@@ -1145,11 +1145,14 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
     // A queued Run has no admitted content to open yet (its exact read answers custody_pending), so its own
     // lean row's access is the whole fact: the person can still Stop a Run waiting for its Machine (R12 M3).
     const neverStarted = summary?.state === 'queued' && accountLifetime?.isCurrent() === true;
+    const awaitingCustody = neverStarted || (summary?.state === 'claimed'
+        && summary.workflowCustodyState === 'pending' && accountLifetime?.isCurrent() === true);
+    const loadingRunContent = loadState === 'loading' || (awaitingCustody && loadProblem?.code === 'custody_pending');
     const callerAccess = contentBelongsToActiveScope || neverStarted ? cachedRow?.callerAccess : undefined;
     const canEdit = callerAccess?.canEdit === true;
     const acceptedSource = visibleAcceptedContext?.source;
-    // A queued Run's own lean row names its source too, so the page can title it and open its Workflow (R12 M3).
-    const sourceArtifactId = contentBelongsToActiveScope || neverStarted ? observedSourceArtifactId : null;
+    // The lean row can name the source as soon as the Run is waiting for Machine custody.
+    const sourceArtifactId = contentBelongsToActiveScope || awaitingCustody ? observedSourceArtifactId : null;
     const catalogSourceRef = acceptedSource?.kind === 'catalog' ? acceptedSource.ref : null;
     const sourceRef = sourceArtifactId ?? catalogSourceRef;
     const hasSource = sourceRef !== null;
@@ -1214,7 +1217,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
     const sourceHeaderPending = sourceAccountAvailable && sourceArtifactId !== null && sourceAccess === undefined
         && sourceReadIdentity !== sourceIdentity;
     const sourceActionPending = sourceAction === null && activelyViewed && sourceHeaderPending;
-    // A queued Run can use its source Workflow's title. PageHeader publishes the same presentation to the workspace.
+    // PageHeader publishes the same Run title to the workspace while custody is pending.
     const runTitle = presentWorkflowRunTitle(
         resolveWorkflowRunDisplayName(cachedRow?.metadata, visibleAcceptedContext ?? undefined, sourceArtifact?.title),
         { pending: loadState === 'loading' || sourceHeaderPending, state: summary?.state },
@@ -2341,17 +2344,16 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
                 accessibilitySemantics: 'alert',
             }
             : null);
-    // A queued Run's content waits on its Machine's custody: the outcome line states that wait, and the next
-    // pushed Run change reloads it, so it is not a problem with a Refresh (R12 M3).
-    const visibleProblem = neverStarted && reportedProblem?.code === 'custody_pending' ? null : reportedProblem;
+    // The outcome line states the custody wait and the next pushed Run change reloads its content.
+    const visibleProblem = awaitingCustody && reportedProblem?.code === 'custody_pending' ? null : reportedProblem;
     const openEncryptionSettings = React.useCallback(() => {
         if (!activelyViewed || !isContentIdentityCurrent(contentIdentity) || !activeAccountScope) return;
         router.push({ pathname: SETTINGS_ROUTES.accountSecurity,
             params: { serverId: activeAccountScope.serverId, accountId: activeAccountScope.accountId } } as never);
     }, [activelyViewed, activeAccountScope, contentIdentity, isContentIdentityCurrent, router]);
-    const effectiveSelectedReadPending = selectedReadPending || (!contentBelongsToActiveScope && loadState === 'loading');
+    const effectiveSelectedReadPending = selectedReadPending || (!contentBelongsToActiveScope && loadingRunContent);
     const effectiveSelectedReadProblem = selectedReadProblem
-        ?? (!contentBelongsToActiveScope && loadState === 'failed' ? loadProblem : null);
+        ?? (!contentBelongsToActiveScope && !loadingRunContent ? loadProblem : null);
     const repairReadProblem = effectiveSelectedReadProblem?.repair === 'settings' ? openEncryptionSettings
         : effectiveSelectedReadProblem?.repair === 'retry' || effectiveSelectedReadProblem?.repair === 'refresh' ? retryLoad : undefined;
     const repairVisibleProblem = visibleProblem?.repair === 'settings' ? openEncryptionSettings
@@ -2529,7 +2531,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
                 title={runTitle.title}
                 titlePending={runTitle.kind === 'pending'}
                 definition={visibleDefinition}
-                mapUnavailable={visibleDefinition === null && loadState !== 'loading'}
+                mapUnavailable={visibleDefinition === null && !loadingRunContent}
                 frozenChildren={visibleAcceptedContext?.frozenChildren}
                 materializedLeaves={visibleAcceptedContext?.materializedLeaves}
                 rolesChangedForRun={(visibleAcceptedContext?.roleOverrides?.length ?? 0) > 0}
