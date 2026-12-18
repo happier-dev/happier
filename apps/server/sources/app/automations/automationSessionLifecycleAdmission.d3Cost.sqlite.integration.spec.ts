@@ -71,17 +71,17 @@ describe('D3 session lifecycle admission cost boundaries (SQLite integration)', 
             ...(params.scoped ? { scopeSessionId: params.sessionId } : {}),
             assignments: { create: { machineId: params.machineId, enabled: true, priority: 0 } },
         } });
-        const id = AutomationTriggerIdSchema.parse(randomUUID());
+        const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
         const lifecycle = encodeAutomationSessionLifecycleConfiguration(projectAutomationSessionLifecycleStructuralTrigger(params.definition));
-        const attached = await db.automationTrigger.create({ data: {
-            id, automationId: automation.id, kind: 'sessionLifecycle', enabled: true, revision: 1,
+        await db.automationTrigger.create({ data: {
+            id: triggerId, automationId: automation.id, kind: 'sessionLifecycle', enabled: true, revision: 1,
             definitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
-                mode: 'plain', binding: { v: 1, automationId: automation.id, triggerId: id, triggerRevision: 1, triggerKind: 'sessionLifecycle' },
+                mode: 'plain', binding: { v: 1, automationId: automation.id, triggerId, triggerRevision: 1, triggerKind: 'sessionLifecycle' },
                 definition: params.definition,
             })),
             ...lifecycle,
         } });
-        return { automation, attached };
+        return { automation, triggerId };
     }
 
     async function inProgressTurn(params: Readonly<{ sessionId: string; turnId: string; originRunId?: string }>) {
@@ -133,7 +133,7 @@ describe('D3 session lifecycle admission cost boundaries (SQLite integration)', 
         })));
         expect(filtered.result).toEqual([]);
         expect.soft({ noOpUpdates: filtered.noOpUpdates, rereads: filtered.rereads }).toEqual({ noOpUpdates: 0, rereads: 0 });
-        await expect(db.automationTrigger.findUniqueOrThrow({ where: { id: blocked.attached.id }, select: { remainingOccurrences: true } }))
+        await expect(db.automationTrigger.findUniqueOrThrow({ where: { id: blocked.triggerId }, select: { remainingOccurrences: true } }))
             .resolves.toEqual({ remainingOccurrences: 1 });
 
         const terminal = await observeLockBoundary(() => inTx(tx => admitSessionLifecycleAutomationRunsTx({
@@ -144,7 +144,7 @@ describe('D3 session lifecycle admission cost boundaries (SQLite integration)', 
         })));
         expect(terminal.result).toEqual([]);
         expect({ noOpUpdates: terminal.noOpUpdates, rereads: terminal.rereads }).toEqual({ noOpUpdates: 1, rereads: 1 });
-        await expect(db.automationTrigger.findUniqueOrThrow({ where: { id: expiring.attached.id }, select: { remainingOccurrences: true } }))
+        await expect(db.automationTrigger.findUniqueOrThrow({ where: { id: expiring.triggerId }, select: { remainingOccurrences: true } }))
             .resolves.toEqual({ remainingOccurrences: 0 });
 
         const listedDefinition: AutomationSessionLifecycleTrigger = {
@@ -155,11 +155,11 @@ describe('D3 session lifecycle admission cost boundaries (SQLite integration)', 
         const revised = await scoped(listedDefinition);
         const admissions = await inTx(async tx => {
             const [prepared] = await readAutomationSessionLifecycleCandidatesInTx(tx, [current.sourceSession]);
-            expect(prepared?.rows.map(row => row.id)).toContain(revised.attached.id);
-            await tx.automationTrigger.update({ where: { id: revised.attached.id }, data: {
+            expect(prepared?.rows.map(row => row.id)).toContain(revised.triggerId);
+            await tx.automationTrigger.update({ where: { id: revised.triggerId }, data: {
                 revision: { increment: 1 },
                 definitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
-                    mode: 'plain', binding: { v: 1, automationId: revised.automation.id, triggerId: revised.attached.id,
+                    mode: 'plain', binding: { v: 1, automationId: revised.automation.id, triggerId: revised.triggerId,
                         triggerRevision: 2, triggerKind: 'sessionLifecycle' }, definition: replacementDefinition,
                 })),
                 ...encodeAutomationSessionLifecycleConfiguration(projectAutomationSessionLifecycleStructuralTrigger(replacementDefinition)),
@@ -171,8 +171,8 @@ describe('D3 session lifecycle admission cost boundaries (SQLite integration)', 
             });
         });
         expect.soft(admissions).toEqual([]);
-        await expect.soft(db.automationRun.count({ where: { triggerId: revised.attached.id } })).resolves.toBe(0);
-        await expect(db.automationTrigger.findUniqueOrThrow({ where: { id: revised.attached.id }, select: { revision: true, remainingOccurrences: true } }))
+        await expect.soft(db.automationRun.count({ where: { triggerId: revised.triggerId } })).resolves.toBe(0);
+        await expect(db.automationTrigger.findUniqueOrThrow({ where: { id: revised.triggerId }, select: { revision: true, remainingOccurrences: true } }))
             .resolves.toEqual({ revision: 2, remainingOccurrences: 1 });
     });
 
@@ -211,12 +211,12 @@ describe('D3 session lifecycle admission cost boundaries (SQLite integration)', 
             }));
             expect(ownerAdmissions).toHaveLength(1);
             await vi.waitFor(async () => {
-                await expect(db.automationRun.count({ where: { triggerId: recipientTrigger.attached.id } })).resolves.toBe(1);
+                await expect(db.automationRun.count({ where: { triggerId: recipientTrigger.triggerId } })).resolves.toBe(1);
             });
             await inTx(async () => undefined);
         } finally { stop(); }
         expect(causeGraphReads).toBe(1);
-        await expect(db.automationRun.count({ where: { triggerId: { in: [ownerTrigger.attached.id, recipientTrigger.attached.id] } } }))
+        await expect(db.automationRun.count({ where: { triggerId: { in: [ownerTrigger.triggerId, recipientTrigger.triggerId] } } }))
             .resolves.toBe(2);
     });
 
@@ -278,6 +278,6 @@ describe('D3 session lifecycle admission cost boundaries (SQLite integration)', 
             await inTx(async () => undefined);
         } finally { stop(); }
         expect(causeGraphReads).toBe(1);
-        await expect(db.automationRun.count({ where: { triggerId: providerTrigger.attached.id } })).resolves.toBe(1);
+        await expect(db.automationRun.count({ where: { triggerId: providerTrigger.triggerId } })).resolves.toBe(1);
     });
 });

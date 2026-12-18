@@ -352,8 +352,9 @@ async function admitSessionLifecycleCandidatesTx(params: Readonly<{
         if (originTriggerIds.has(listedRow.id)) continue;
         const stored = decodeAutomationSessionLifecycleConfiguration(listedRow);
         const definition = stored.definition;
-        const isCurrentTurn = definition.policy.kind === "currentTurn";
-        if (isCurrentTurn && (!("sourceTurnId" in occurrence) || definition.policy.sourceTurnId !== occurrence.sourceTurnId)) continue;
+        const policy = definition.policy;
+        const isCurrentTurn = policy.kind === "currentTurn";
+        if (isCurrentTurn && (!("sourceTurnId" in occurrence) || policy.sourceTurnId !== occurrence.sourceTurnId)) continue;
         const selected = definition.events.includes(occurrence.event);
         const enabled = listedRow.enabled && listedRow.automation.enabled;
         const matchesFilter = matchesAutomationSessionLifecycleFilter(definition.filter, occurrence.facts);
