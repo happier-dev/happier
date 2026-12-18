@@ -176,8 +176,10 @@ export function createDaemonTeamCredentialDirectMaterialReconciler(params: Reado
     });
   };
 
-  return Object.freeze({
-    async reconcile(wakeReason = 'request', sourceWake) {
+  const runPass = async (
+    wakeReason: TeamCredentialDirectMaterialWakeReason,
+    sourceWake: TeamCredentialDirectMaterialSourceWake | undefined,
+  ): Promise<TeamCredentialDirectMaterialReconcileOutputV1> => {
       const signal = params.signal;
       const observerCurrent = params.isAccountChangesObserverCurrent?.() === true;
       const readsIssued = { teamPages: 0, resourcePages: 0, qualifiedAccountLists: 0,
@@ -368,6 +370,50 @@ export function createDaemonTeamCredentialDirectMaterialReconciler(params: Reado
           ...(wakeReason.startsWith('account-') ? { accountInvalidationReason: wakeReason.slice('account-'.length) } : {}),
         });
       }
+  };
+
+  // One pass at a time. Every pass reads all current facts, so wakes arriving
+  // during a pass share one trailing pass instead of racing it; an explicit
+  // request keeps its census.
+  let running = false;
+  let trailing: {
+    wakeReason: TeamCredentialDirectMaterialWakeReason;
+    sourceWake: TeamCredentialDirectMaterialSourceWake | undefined;
+    readonly result: Promise<TeamCredentialDirectMaterialReconcileOutputV1>;
+    readonly start: () => void;
+  } | null = null;
+  const run = async (
+    wakeReason: TeamCredentialDirectMaterialWakeReason,
+    sourceWake: TeamCredentialDirectMaterialSourceWake | undefined,
+  ): Promise<TeamCredentialDirectMaterialReconcileOutputV1> => {
+    running = true;
+    try {
+      return await runPass(wakeReason, sourceWake);
+    } finally {
+      const next = trailing;
+      trailing = null;
+      running = next !== null;
+      next?.start();
+    }
+  };
+  return Object.freeze({
+    reconcile(wakeReason = 'request', sourceWake) {
+      if (!running) return run(wakeReason, sourceWake);
+      if (trailing) {
+        if (wakeReason === 'request') trailing.wakeReason = 'request';
+        if (sourceWake) trailing.sourceWake = trailing.sourceWake ? {
+          predicates: [...new Set([...trailing.sourceWake.predicates, ...sourceWake.predicates])],
+          previousRevisions: trailing.sourceWake.previousRevisions,
+          nextRevisions: sourceWake.nextRevisions,
+        } : sourceWake;
+        return trailing.result;
+      }
+      let start!: () => void;
+      const result = new Promise<void>(resolve => { start = resolve; })
+        .then(() => run(pending.wakeReason, pending.sourceWake));
+      const pending = { wakeReason, sourceWake, result, start };
+      trailing = pending;
+      return result;
     },
   });
 }

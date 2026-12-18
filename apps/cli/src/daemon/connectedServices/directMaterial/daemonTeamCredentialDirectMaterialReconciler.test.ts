@@ -1,6 +1,12 @@
+import axios from 'axios';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { accountSettingsParse, type ActionExecutorDeps } from '@happier-dev/protocol';
+import {
+  accountSettingsParse,
+  formatSavedSecretCatalogReferenceV1,
+  sealSavedSecretResourceStoredContentV1,
+  type ActionExecutorDeps,
+} from '@happier-dev/protocol';
 import type { ConnectedAccountDirectExportProjectionV1 } from '@happier-dev/protocol/connect/pluginConnectedAccountAuthenticationV2';
 import {
   NO_TEAM_CAPABILITIES_V1,
@@ -16,6 +22,16 @@ import { createQualifiedConnectedAccountEstablishedRuntimeOwner } from '../quali
 import { QualifiedConnectedAccountCredentialSnapshotV4Schema, QualifiedConnectedAccountGroupV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
 import { logger } from '@/utils/logger';
+import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { refreshSavedSecretCatalogForOperation } from '@/settings/secrets/hydrateSavedSecretCatalog';
+
+// Stored credentials are a disk boundary; every other test keeps the real reader.
+const persistenceMocks = vi.hoisted(() => ({ readStoredCredentials: vi.fn() }));
+vi.mock('@/persistence', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/persistence')>();
+  persistenceMocks.readStoredCredentials.mockImplementation(actual.readStoredCredentials);
+  return { ...actual, readStoredCredentials: persistenceMocks.readStoredCredentials };
+});
 
 vi.mock('./teamCredentialDirectMaterialHttp', () => ({
   fetchTeamCredentialDirectMaterialCensus: vi.fn(async () => ({ recipients: [], nextCursor: null })),
@@ -643,5 +659,139 @@ describe('daemon Team credential direct-material reconciler', () => {
     expect(fetchTeamCredentialDirectMaterialPreparation).toHaveBeenCalledWith(
       expect.objectContaining({ resourceId: owned.id }),
     );
+  });
+});
+
+describe('daemon Team credential direct-material wake economy', () => {
+  const providerResource = (suffix: string) => TeamCredentialResourceSummaryV1Schema.parse({
+    ...summary({ id: `resource-${suffix}` }),
+    source: { v: 1, kind: 'provider_connection', connectionId: `pc_${suffix}`,
+      connectionSecurityFingerprint: 'connection-security:v1:test', credentialSlotId: 'apiKey' },
+  });
+  const pageFor = (resources: readonly TeamCredentialResourceSummaryV1[]) =>
+    vi.fn<NonNullable<ActionExecutorDeps['homeDomainAction']>>(async () => TeamCredentialResourcePageV1Schema.parse({
+      resources, viewer: { manageCredentials: false, offerOwnCredential: true }, nextCursor: null,
+    }));
+  const preparationFor = (resources: readonly TeamCredentialResourceSummaryV1[]) => {
+    vi.mocked(fetchTeamCredentialDirectMaterialPreparation).mockImplementation(async request => {
+      const resource = resources.find(candidate => candidate.id === request.resourceId)!;
+      const source = resource.source;
+      if (source?.kind !== 'provider_connection') throw new Error('Unexpected source');
+      return { homeServerIdentityId: 'home', teamId: 'team', resourceId: resource.id, resourceRevision: 1, source,
+        sourceMember: { kind: 'provider_credential_slot', connectionId: source.connectionId, credentialSlotId: 'apiKey' },
+        sourceCredentialIncarnation: null, publishedSourceVersion: null, recipients: [], nextCursor: null };
+    });
+  };
+  const passRecords = (log: ReturnType<typeof vi.spyOn>) => log.mock.calls
+    .filter(([message]) => message === '[DAEMON RUN] Team credential direct-material pass');
+
+  beforeEach(() => { vi.mocked(fetchTeamCredentialDirectMaterialPreparation).mockReset(); });
+
+  it('runs one pass per source wake while that pass admits several Saved Secret batches concurrently', async () => {
+    resetActiveAccountSettingsSnapshotForTests();
+    const token = 'wake-economy-token';
+    const scopeKey = resolveAccountSettingsScopeKeyForToken(token);
+    persistenceMocks.readStoredCredentials.mockResolvedValue({ token, encryption: null });
+    const secretIds = ['secret-a', 'secret-b'];
+    const values = new Map(secretIds.map(id => [id, `value-${id}`]));
+    const homeRow = (resourceId: string) => ({ resourceId, encryptionMode: 'plain', recipientEnvelope: null,
+      storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'plain',
+        content: { v: 1, name: resourceId, kind: 'apiKey', value: values.get(resourceId)! } }),
+      entry: { ref: formatSavedSecretCatalogReferenceV1({ kind: 'shared_resource', id: resourceId }),
+        source: 'shared_resource', relationship: 'recipient', name: resourceId, kind: 'apiKey',
+        ownerAccountId: 'owner-account', revision: 1, materialStatus: 'ready',
+        capabilities: { use: true, rename: false, rotate: false, manageAccess: false, delete: false } } });
+    // The Home materials route is the HTTP boundary; the catalog owner,
+    // operation admission and snapshot publication below are real.
+    const catalogReads = vi.spyOn(axios, 'get').mockImplementation(async (_url, config) => {
+      const selected = (config?.params as { resourceIds?: readonly string[] } | undefined)?.resourceIds ?? secretIds;
+      await new Promise(resolve => setTimeout(resolve, 1));
+      return { status: 200, data: { resources: secretIds.filter(id => selected.includes(id)).map(homeRow) } };
+    });
+    setActiveAccountSettingsSnapshot({ source: 'network', scopeKey, settings: accountSettingsParse({}), settingsVersion: 1,
+      loadedAtMs: 1, settingsSecretsReadKeys: [], savedSecretResources: [], savedSecretCatalogState: 'ready' });
+    const resources = ['a', 'b'].map(providerResource);
+    preparationFor(resources);
+    const passLog = vi.spyOn(logger, 'debug');
+    const owner = createDaemonTeamCredentialDirectMaterialReconciler({
+      token, accountId: ACCOUNT_ID, homeDomainAction: pageFor(resources),
+      establishedRuntimeOwner: { readMaterialSnapshot: vi.fn() },
+      listAccounts: async () => ({ accounts: [] }), readGroup: async () => null,
+      // Provider direct preparation admits its source's Saved Secret at the
+      // Home before resolving (resolveAdmittedProviderConnectionDirectSourceSnapshot).
+      resolveProviderSource: async (source, signal) => {
+        await refreshSavedSecretCatalogForOperation({ expectedScopeKey: scopeKey, signal,
+          references: [{ ref: formatSavedSecretCatalogReferenceV1({ kind: 'shared_resource',
+            id: `secret-${source.connectionId.slice('pc_'.length)}` }) }] });
+        return null;
+      },
+    });
+    const passes: Promise<unknown>[] = [];
+    const drain = async () => {
+      for (let settled = -1; settled < passes.length;) {
+        settled = passes.length;
+        await Promise.all(passes);
+      }
+    };
+    const unsubscribe = subscribeTeamCredentialDirectMaterialSourceChanges((_previous, _next, wake) => {
+      // Harness stop for the self-wake loop this test reproduces.
+      if (passes.length < 10) passes.push(owner.reconcile('source-snapshot', wake).catch(() => undefined));
+    });
+    try {
+      // One real source change: the Home grants both Saved Secrets.
+      await refreshSavedSecretCatalogForOperation({ expectedScopeKey: scopeKey, refreshCatalog: true });
+      await drain();
+      expect(passes).toHaveLength(1);
+      expect(passRecords(passLog)).toHaveLength(1);
+      // One full catalog read for the change, then one selected read per source.
+      expect(catalogReads).toHaveBeenCalledTimes(3);
+
+      // A rotation found by one of the overlapping batch reads is still one
+      // real change: it wakes one pass, and that pass settles unchanged.
+      values.set('secret-b', 'rotated-b');
+      await owner.reconcile('request');
+      await drain();
+      expect(passes).toHaveLength(2);
+      expect(passRecords(passLog)).toHaveLength(3);
+      expect(catalogReads).toHaveBeenCalledTimes(7);
+      const rotated = getActiveAccountSettingsSnapshot()?.savedSecretResources?.find(row => row.resourceId === 'secret-b');
+      expect(rotated?.storedContent).toEqual(homeRow('secret-b').storedContent);
+    } finally {
+      unsubscribe();
+      await Promise.all(passes);
+      catalogReads.mockRestore();
+      passLog.mockRestore();
+      resetActiveAccountSettingsSnapshotForTests();
+    }
+  });
+
+  it('runs at most one pass at a time and folds wakes that arrive during a pass into one trailing pass', async () => {
+    const resources = ['a', 'b'].map(providerResource);
+    preparationFor(resources);
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const homeDomainAction = vi.fn<NonNullable<ActionExecutorDeps['homeDomainAction']>>(async () => {
+      inFlight++;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise(resolve => setTimeout(resolve, 1));
+      inFlight--;
+      return TeamCredentialResourcePageV1Schema.parse({
+        resources, viewer: { manageCredentials: false, offerOwnCredential: true }, nextCursor: null,
+      });
+    });
+    const passLog = vi.spyOn(logger, 'debug');
+    try {
+      const owner = reconciler(homeDomainAction);
+      const wakes = Array.from({ length: 5 }, () => owner.reconcile('source-snapshot'));
+      const request = owner.reconcile('request');
+      await Promise.all([...wakes, request]);
+      expect(maxInFlight).toBe(1);
+      expect(homeDomainAction).toHaveBeenCalledTimes(2);
+      // The folded pass still owes the census its explicit request asked for.
+      expect(passRecords(passLog).map(([, record]) => (record as { wakeReason: string }).wakeReason))
+        .toEqual(['source-snapshot', 'request']);
+      await owner.reconcile('source-snapshot');
+      expect(homeDomainAction).toHaveBeenCalledTimes(3);
+    } finally { passLog.mockRestore(); }
   });
 });

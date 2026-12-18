@@ -130,12 +130,15 @@ type AccountSettingsSlot = {
   readonly connectedServiceProjectionRevisions: Map<string, number>;
   readonly connectedServiceProjectionListeners: Set<(serviceIds?: ReadonlySet<string>) => void>;
   readonly listeners: Set<ActiveAccountSettingsSnapshotListener>;
+  // Saved Secret rows an unsettled refresh of this Account lifetime withdrew.
+  // Overlapping batch refreshes publish each other's rows at their settled value.
+  savedSecretRefreshing: Readonly<{ lifetimeToken: number; ids: Set<string> }> | undefined;
 };
 
 function createAccountSettingsSlot(): AccountSettingsSlot {
   return { active: null, published: null, lifetimeToken: 0, lifetimeEpoch: 0, acpCatalogRevision: undefined,
     connectedServicesProjectionRevision: 0, connectedServiceProjectionRevisions: new Map(),
-    connectedServiceProjectionListeners: new Set(), listeners: new Set() };
+    connectedServiceProjectionListeners: new Set(), listeners: new Set(), savedSecretRefreshing: undefined };
 }
 
 // One sequence for every slot: a lifetime token captured in one Account's slot never matches another's.
@@ -896,14 +899,29 @@ export function commitActiveSavedSecretCatalog(input: Readonly<{
   lifetimeToken: number;
   resources: readonly SavedSecretCatalogResourceInputV1[];
   state: SavedSecretCatalogState;
+  /** A batch refresh settles only the rows it read; omitted, the commit settles every row. */
+  settledResourceIds?: readonly string[];
 }>): boolean {
   const slot = slotFor(input.scopeKey);
   const previous = slot.active;
   if (!previous || previous.scopeKey !== input.scopeKey || slot.lifetimeToken !== input.lifetimeToken) return false;
   const next = replaceSavedSecretCatalogInSnapshot(previous, input);
   slot.active = next;
+  settleSavedSecretRefresh(slot, input.settledResourceIds);
   publishSavedSecretCatalogIfChanged(slot, next);
   return true;
+}
+
+function refreshingSavedSecretIds(slot: AccountSettingsSlot): Set<string> | undefined {
+  const refreshing = slot.savedSecretRefreshing;
+  return refreshing?.lifetimeToken === slot.lifetimeToken ? refreshing.ids : undefined;
+}
+
+function settleSavedSecretRefresh(slot: AccountSettingsSlot, resourceIds?: readonly string[]): void {
+  const refreshing = refreshingSavedSecretIds(slot);
+  if (!refreshing) return;
+  if (!resourceIds) refreshing.clear();
+  else for (const id of resourceIds) refreshing.delete(id);
 }
 
 /** Same material retirement for active Account and invocation-local custody. */
@@ -961,8 +979,15 @@ function savedSecretCatalogPublicationKey(snapshot: ActiveAccountSettingsSnapsho
  * so they are woken only when the authorized catalog actually changed
  * (teams-lane-10 08 §5.8; 06 L10D-R13).
  */
-function publishSavedSecretCatalogIfChanged(slot: AccountSettingsSlot, next: ActiveAccountSettingsSnapshot): void {
+function publishSavedSecretCatalogIfChanged(slot: AccountSettingsSlot, active: ActiveAccountSettingsSnapshot): void {
   const { published } = slot;
+  // A row another refresh withdrew stays at its settled value for listeners
+  // until that refresh settles it; `active` keeps it withdrawn meanwhile.
+  const refreshing = refreshingSavedSecretIds(slot);
+  const publishedRows = refreshing?.size && published?.scopeKey === active.scopeKey
+    ? new Map((published.savedSecretResources ?? []).map(row => [row.resourceId, row])) : undefined;
+  const next = publishedRows && active.savedSecretResources ? { ...active, savedSecretResources: active.savedSecretResources
+    .map(row => refreshing!.has(row.resourceId) ? publishedRows.get(row.resourceId) ?? row : row) } : active;
   const unchanged = Boolean(
     published
     && published.scopeKey === next.scopeKey
@@ -986,7 +1011,13 @@ export function beginActiveSavedSecretCatalogRefresh(input: Readonly<{
   /** A finite operation re-reads only its selected batch; other rows keep their material. */
   resourceIds?: readonly string[];
 }>): boolean {
-  return withdrawSavedSecretCatalogMaterial(input) !== null;
+  const next = withdrawSavedSecretCatalogMaterial(input);
+  if (!next) return false;
+  const slot = slotFor(input.scopeKey);
+  if (!refreshingSavedSecretIds(slot)) slot.savedSecretRefreshing = { lifetimeToken: slot.lifetimeToken, ids: new Set() };
+  const refreshing = refreshingSavedSecretIds(slot)!;
+  for (const id of input.resourceIds ?? (next.savedSecretResources ?? []).map(row => row.resourceId)) refreshing.add(id);
+  return true;
 }
 
 /**
@@ -999,7 +1030,9 @@ export function withdrawActiveSavedSecretCatalog(input: Readonly<{
 }>): boolean {
   const next = withdrawSavedSecretCatalogMaterial(input);
   if (!next) return false;
-  publishSavedSecretCatalogIfChanged(slotFor(input.scopeKey), next);
+  const slot = slotFor(input.scopeKey);
+  settleSavedSecretRefresh(slot);
+  publishSavedSecretCatalogIfChanged(slot, next);
   return true;
 }
 

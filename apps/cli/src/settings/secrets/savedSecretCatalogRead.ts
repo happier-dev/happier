@@ -108,7 +108,8 @@ export async function hydrateSavedSecretCatalog(input: Readonly<{
   const commitCatalog = async (catalog: Readonly<{ resources: readonly SavedSecretCatalogResourceInputV1[]; state: SavedSecretCatalogState }>) => {
     if (input.signal?.aborted) return false;
     if (context) return await context.isCurrent(input.signal) && context.commitCatalog(catalog);
-    return commitActiveSavedSecretCatalog({ scopeKey, lifetimeToken: lifetimeToken!, ...catalog });
+    return commitActiveSavedSecretCatalog({ scopeKey, lifetimeToken: lifetimeToken!, ...catalog,
+      ...(selected ? { settledResourceIds: selected } : {}) });
   };
   // The Home's resource owner authorizes personal and granted material.
   // Teams availability controls Team audiences, not private resource access.
