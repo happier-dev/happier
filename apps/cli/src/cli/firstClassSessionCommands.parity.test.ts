@@ -248,7 +248,7 @@ describe('first-class session command parity', () => {
     {
       command: 'spawn',
       nestedPath: ['create'],
-      args: ['--path', '/tmp/project', '--agent', 'agent:happier.agent.claude/claude', '--spawn-attempt-id', 'spawn-1', '--json'],
+      args: ['--path', '/tmp/project', '--machine-id', 'machine-1', '--agent', 'agent:happier.agent.claude/claude', '--spawn-attempt-id', 'spawn-1', '--json'],
     },
     { command: 'list', nestedPath: ['list'], args: ['--json'] },
     { command: 'send', nestedPath: ['send'], args: [sessionId, 'Hello', '--local-id', 'local-1', '--json'] },
