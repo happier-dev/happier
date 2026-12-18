@@ -37,6 +37,52 @@ import { createDeploymentApprovalScopeResolverV1 } from '@happier-dev/protocol/d
 import { machineSecretGrantTestKeys } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 describe('native restore adapter', () => {
+    it.each([false, true])('overlaps writer observation with the PostgreSQL probe and joins it before cleanup (credential failure: %s)', async failCredential => {
+        await withFiniteComposeFixture(async ({ project, root, source, io }) => {
+            const render = await project.render();
+            const activation = await machineNativeEffectAdmission.run({ operation: { operationId: 'observe-restore-seed', kind: 'deploy' },
+                keys: render.keys, settleNative: project.settleNative }, context => project.activate({ render, context }));
+            await source.commit();
+            await installRestoreBoundary(root, 'safety');
+
+            const writerIds = activation.nativeIdsForService('writer');
+            const refusal = new Error('test credential source unavailable');
+            let credentialPending = false;
+            let writerListsWhileCredentialPending = 0;
+            let writerInspections = 0;
+            const countsAtCleanup: number[] = [];
+            const observation = machineNativeEffectAdmission.run({ operation: { operationId: 'observe-restore', kind: 'restore' },
+                keys: render.keys, settleNative: project.settleNative }, context => adapter.observeOwnServerNativeRestoreDestination({
+                    project: { ...project, async settleNative() {
+                        countsAtCleanup.push(writerInspections);
+                        await project.settleNative();
+                    } }, render, activation, context,
+                    io: { ...io, async run(input) {
+                        const args = input.args ?? [];
+                        if (args.includes('label=com.docker.compose.service=writer') && credentialPending) {
+                            writerListsWhileCredentialPending++;
+                        }
+                        const result = await io.run(input);
+                        if (args.includes('inspect') && writerIds.some(id => args.includes(id))) writerInspections++;
+                        return result;
+                    } },
+                    async readDatabaseUsername() {
+                        credentialPending = true;
+                        await new Promise<void>(resolve => setImmediate(resolve));
+                        credentialPending = false;
+                        if (failCredential) throw refusal;
+                        return undefined;
+                    },
+                }, { operationId: 'observe-restore', environmentId: source.environmentId, revision: 1,
+                    target: { service: 'worker', adapter: 'postgres-v1', database } }));
+
+            if (failCredential) await expect(observation).rejects.toBe(refusal);
+            else await expect(observation).resolves.toMatchObject({ databaseExists: true, hasMeaningfulData: true, writerServices: ['writer'] });
+            expect(writerListsWhileCredentialPending).toBe(1);
+            expect(countsAtCleanup).toEqual([1]);
+        }, { nativeExecutableIo: true, writerService: true });
+    }, 60_000);
+
     it('preserves ordinary receipt publication failures outside caller cancellation', async () => {
         const observed = createDeploymentReceiptDetailV1();
         const receipt: OwnServerDeploymentReceipt = { deployment: observed.deployment,

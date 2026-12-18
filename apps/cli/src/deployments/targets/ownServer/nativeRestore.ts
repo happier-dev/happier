@@ -149,19 +149,22 @@ export function observeOwnServerNativeRestoreDestination(input: NativeRestoreSer
 export async function observeOwnServerNativeRestoreDestination(input: NativeRestoreServiceInput,
     capture: DatabaseObservation & Readonly<{ target: PostgresTarget | SqliteTarget | MongoTarget }>): Promise<DeploymentRestoreDatabaseDestinationV1 | DeploymentRestoreSqliteDestinationV1 | DeploymentRestoreMongoDestinationV1> {
     const services = restoreServices(input);
+    const readDatabaseWriters = async (targetService: string): Promise<string[]> => {
+        const writers: string[] = [];
+        for (const name of input.activation.services) {
+            if (name === targetService) continue;
+            const observed = await services.lifecycle(name).inspect({ signal: input.context.operation.signal });
+            if (observed.phase === 'running') writers.push(name);
+            else if (observed.phase !== 'stopped') throw new PluginError({ code: 'outcome_unknown', message: 'A database writer has unknown native state' });
+        }
+        return writers;
+    };
     let hasPrimaryError = false;
     try {
         return await machineNativeEffectAdmission.runStage(input.context, async () => {
             if (capture.target.adapter === 'mongo-v1') {
-                const writerServices: string[] = [];
-                for (const name of input.activation.services) {
-                    if (name === capture.target.service) continue;
-                    const observed = await services.lifecycle(name).inspect({ signal: input.context.operation.signal });
-                    if (observed.phase === 'running') writerServices.push(name);
-                    else if (observed.phase !== 'stopped') throw new PluginError({ code: 'outcome_unknown', message: 'A database writer has unknown native state' });
-                }
                 return { environmentId: capture.environmentId, revision: capture.revision, ...capture.target,
-                    hasMeaningfulData: true, writerServices };
+                    hasMeaningfulData: true, writerServices: await readDatabaseWriters(capture.target.service) };
             }
             if (capture.target.adapter === 'sqlite-v1') {
                 const target = capture.target;
@@ -181,28 +184,28 @@ export async function observeOwnServerNativeRestoreDestination(input: NativeRest
                 }
                 return createNativeSqliteRestore(input, async () => unsupported()).observe(target, { ...capture, writerServices });
             }
-            const names = await executeAdmittedServiceCommand(await services.admit(capture.target.service,
-                ['psql', '-X', '-v', 'ON_ERROR_STOP=1', '--dbname=postgres', '-At', '-c',
-                    'SELECT COALESCE(json_agg(datname),\'[]\'::json) FROM pg_database']));
-            if (names.kind !== 'completed' || names.exitCode !== 0 || names.stdoutTruncated) {
-                throw new PluginError({ code: 'outcome_unknown', message: 'The destination database observation did not settle' });
-            }
-            const databases: unknown = JSON.parse(names.stdout);
-            if (!Array.isArray(databases) || databases.some(value => typeof value !== 'string')) return unsupported();
-            const writerServices: string[] = [];
-            for (const name of input.activation.services) {
-                if (name === capture.target.service) continue;
-                const observed = await services.lifecycle(name).inspect({ signal: input.context.operation.signal });
-                if (observed.phase === 'running') writerServices.push(name);
-                else if (observed.phase !== 'stopped') throw new PluginError({ code: 'outcome_unknown', message: 'A database writer has unknown native state' });
-            }
+            const target = capture.target;
+            const probeDatabase = async (): Promise<boolean> => {
+                const names = await executeAdmittedServiceCommand(await services.admit(target.service,
+                    ['psql', '-X', '-v', 'ON_ERROR_STOP=1', '--dbname=postgres', '-At', '-c',
+                        'SELECT COALESCE(json_agg(datname),\'[]\'::json) FROM pg_database']));
+                if (names.kind !== 'completed' || names.exitCode !== 0 || names.stdoutTruncated) {
+                    throw new PluginError({ code: 'outcome_unknown', message: 'The destination database observation did not settle' });
+                }
+                const databases: unknown = JSON.parse(names.stdout);
+                if (!Array.isArray(databases) || databases.some(value => typeof value !== 'string')) return unsupported();
+                return databases.includes(target.database);
+            };
+            // Both native reads must settle before the project is released.
+            const [database, writers] = await Promise.allSettled([probeDatabase(), readDatabaseWriters(target.service)]);
+            if (database.status === 'rejected') throw database.reason;
+            if (writers.status === 'rejected') throw writers.reason;
             // Preserve any existing database, including schema-only data, with
             // the parent's safety backup. Names fit PostgreSQL's 63-byte limit.
             const identity = createHash('sha256').update(capture.operationId).digest('base64url');
-            const databaseExists = databases.includes(capture.target.database);
-            return { environmentId: capture.environmentId, revision: capture.revision, ...capture.target,
+            return { environmentId: capture.environmentId, revision: capture.revision, ...target,
                 stagingDatabase: `happier_${identity}_stage`, recoveryDatabase: `happier_${identity}_old`,
-                databaseExists, hasMeaningfulData: databaseExists, writerServices };
+                databaseExists: database.value, hasMeaningfulData: database.value, writerServices: writers.value };
         });
     } catch (error) {
         hasPrimaryError = true;
