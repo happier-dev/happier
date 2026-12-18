@@ -10,7 +10,6 @@ data class ActivityPreparedHomeContext(
   val serverId: String,
   val apiEndpoint: String,
   val accountId: String,
-  val token: String,
   val encryptionMode: String,
   val sessionLegacyEnvelopeKey: String?,
   val settingsVersion: Long,
@@ -24,6 +23,10 @@ data class ActivityPreparedHomeContext(
   val remoteAlertsAllowed: Boolean? = null,
   val machineOfflineNames: Map<String, String>? = null,
 )
+
+internal data class ActivityAuthorizedHomePreview(val prepared: ActivityPreparedHomeContext, val token: String) {
+  override fun toString() = "ActivityAuthorizedHomePreview"
+}
 
 object ActivityPreparedContext {
   private const val FILE_NAME = "happier-activity-alert-context-v1.json"
@@ -48,17 +51,16 @@ object ActivityPreparedContext {
       if (!endpoint.startsWith("https://") && !endpoint.startsWith("http://")) return null
       val accountId = row.requiredString("accountId") ?: return null
       val credential = row.opt("credential") as? JSONObject ?: return null
-      val token = credential.requiredString("token") ?: return null
       val mode = credential.requiredString("encryptionMode") ?: return null
       var sessionSelfWrappingKey: String? = null
       var accountNoticeSelfWrappingKey: String? = null
       val sessionLegacyEnvelopeKey = when (mode) {
         "plain" -> {
-          if (!credential.hasExactly("token", "encryptionMode")) return null
+          if (!credential.hasExactly("encryptionMode")) return null
           null
         }
         "legacy_e2ee", "e2ee" -> {
-          val keys = mutableListOf("token", "encryptionMode")
+          val keys = mutableListOf("encryptionMode")
           val recipient = if (credential.has("sessionLegacyEnvelopeKey")) {
             keys.add("sessionLegacyEnvelopeKey")
             credential.requiredString("sessionLegacyEnvelopeKey") ?: return null
@@ -94,7 +96,7 @@ object ActivityPreparedContext {
         }
       } else null
       if (!seen.add("$serverId\u0000$accountId")) return null
-      homes.add(ActivityPreparedHomeContext(serverId, endpoint, accountId, token, mode, sessionLegacyEnvelopeKey,
+      homes.add(ActivityPreparedHomeContext(serverId, endpoint, accountId, mode, sessionLegacyEnvelopeKey,
         settingsVersion, accountEncryptionVersion, registrationId, pushToken, ceiling, sessionSelfWrappingKey,
         accountNoticeSelfWrappingKey, homeServerIdentityId, remoteAlertsAllowed, machineOfflineNames))
     }
@@ -109,10 +111,26 @@ object ActivityPreparedContext {
   @JvmStatic fun home(context: Context, serverId: String, accountId: String): ActivityPreparedHomeContext? =
     load(context)?.firstOrNull { it.serverId == serverId && it.accountId == accountId && it.remoteAlertsAllowed != false }
 
+  internal fun authorizedHome(context: Context, serverId: String, accountId: String): ActivityAuthorizedHomePreview? =
+    home(context, serverId, accountId)?.let { authorize(context, it) }
+
   internal fun protectedPushHome(context: Context, push: ActivityProtectedPush): ActivityPreparedHomeContext? =
     load(context)?.singleOrNull {
       it.homeServerIdentityId == push.homeServerIdentityId && it.accountId == push.accountId && it.registrationId == push.registrationId
     }
+
+  internal fun authorize(context: Context, prepared: ActivityPreparedHomeContext): ActivityAuthorizedHomePreview? =
+    ActivityPreviewCredential.read(context, prepared.serverId, prepared.accountId)?.let {
+      ActivityAuthorizedHomePreview(prepared, it)
+    }
+
+  /** Called by the main-process writer on startup, before it can stage a new projection. */
+  internal fun discardPredecessor(context: Context) {
+    val destination = File(context.filesDir, FILE_NAME)
+    val existing = runCatching { destination.readText(Charsets.UTF_8) }.getOrNull()
+    if (existing != null && parse(existing) == null) destination.delete()
+    File(context.filesDir, "$FILE_NAME.staging").delete()
+  }
 
   @JvmStatic fun write(context: Context, serialized: String): Boolean {
     val incoming = parse(serialized) ?: return false
@@ -166,7 +184,7 @@ object ActivityPreparedContext {
     .put("serverId", home.serverId)
     .put("apiEndpoint", home.apiEndpoint)
     .put("accountId", home.accountId)
-    .put("credential", JSONObject().put("token", home.token).put("encryptionMode", home.encryptionMode).apply {
+    .put("credential", JSONObject().put("encryptionMode", home.encryptionMode).apply {
       if (home.sessionLegacyEnvelopeKey != null) put("sessionLegacyEnvelopeKey", home.sessionLegacyEnvelopeKey)
       if (home.sessionSelfWrappingKey != null) put("sessionSelfWrappingKey", home.sessionSelfWrappingKey)
       if (home.accountNoticeSelfWrappingKey != null) put("accountNoticeSelfWrappingKey", home.accountNoticeSelfWrappingKey)

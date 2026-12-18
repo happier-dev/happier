@@ -9,11 +9,13 @@ class HappierActivityNotificationsModule : Module() {
     Name("HappierActivityNotifications")
 
     OnCreate {
-      appContext.reactContext?.let(ActivityNotificationMainProcessHandoff::register)
+      appContext.reactContext?.let { context ->
+        ActivityPreparedContext.discardPredecessor(context)
+        ActivityNotificationMainProcessHandoff.register(context)
+      }
     }
 
-    // Android processes share the app files directory. The native consumer
-    // reads only the narrow prepared JSON projection from this directory.
+    // The prepared projection is separate from Home access custody.
     Function("prepareStorage") {
       requireContext().filesDir.absolutePath
     }
@@ -28,6 +30,10 @@ class HappierActivityNotificationsModule : Module() {
 
     Function("clearContext") {
       ActivityPreparedContext.remove(requireContext())
+    }
+
+    Function("updateAndroidPreviewCredential") { serverId: String, accountId: String?, token: String? ->
+      ActivityPreviewCredential.update(requireContext(), serverId, accountId, token)
     }
 
     Function("getCapabilities") {

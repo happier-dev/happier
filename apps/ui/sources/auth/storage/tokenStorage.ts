@@ -35,6 +35,7 @@ import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol
 import { Encryption } from '@/sync/encryption/encryption';
 import { admitReportedAccountMode, type AccountE2eeCustody } from '@happier-dev/sync-client';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
+import { updateAndroidPreviewCredential } from '../../../modules/happier-activity-notifications';
 import {
     readDeviceLocalStorageString,
     removeDeviceLocalStorageString,
@@ -172,6 +173,20 @@ export function homeAccountCredentialScope(serverId: string | null, token: strin
     if (!serverId || !token) return null;
     try { return { serverId, accountId: parseToken(token) }; }
     catch { return null; } // Malformed stored credentials cannot identify an eligible Account context.
+}
+
+type AndroidPreviewWithdrawal = Readonly<{ serverId: string; accountId: string | null }>;
+
+function clearAndroidPreviewCredential(scope: AndroidPreviewWithdrawal | null): boolean {
+    return !scope || Platform.OS !== 'android' || updateAndroidPreviewCredential(scope.serverId, scope.accountId, null);
+}
+
+function writeAndroidPreviewCredential(scope: ServerAccountScope | null, token: string): void {
+    if (scope && Platform.OS === 'android' && !updateAndroidPreviewCredential(scope.serverId, scope.accountId, token)) {
+        // The app write is already committed. Retire the older copy so native
+        // enrichment can recover through normal enrollment with the current record.
+        clearAndroidPreviewCredential(scope);
+    }
 }
 
 /** Adoption calls this only after its credential write and profile commit have succeeded. */
@@ -2230,6 +2245,7 @@ async function readCredentialsForScopedKeys(
 async function removeCredentialKeysAtomically(
     targetKeys: readonly string[],
     storageFailure: 'absent' | 'surface' = 'absent',
+    previewWithdrawal: AndroidPreviewWithdrawal | null = null,
 ): Promise<boolean> {
     const keys = uniqueStrings(targetKeys);
     const previousRawByKey = new Map<string, string | null>();
@@ -2237,6 +2253,8 @@ async function removeCredentialKeysAtomically(
         const previousRaw = await readCredentialRawByKey(key);
         previousRawByKey.set(key, previousRaw);
     }
+
+    if (!clearAndroidPreviewCredential(previewWithdrawal)) return false;
 
     for (const key of keys) {
         const previousRaw = previousRawByKey.get(key);
@@ -3172,15 +3190,29 @@ async function writeHomeCredentialsForServerScope(
     const effectiveCredentials = options.preserveHistoricalEncryption && !options.expectedCredentials
         ? credentialsForAuthenticationRefresh(currentCredentials, credentials) : credentials;
     if (!effectiveCredentials) return { stored: false, serverId: identity.serverId, rollback: null };
+    const previousPreviewScope = Platform.OS === 'android'
+        ? homeAccountCredentialScope(identity.serverId, currentCredentials?.token) : null;
+    const nextPreviewScope = Platform.OS === 'android'
+        ? homeAccountCredentialScope(identity.serverId, effectiveCredentials.token) : null;
+    if (Platform.OS === 'android' && identity.serverId) {
+        // A missing App record cannot tell us which predecessor Account may
+        // still have a protected slot. This writer already owns the exact Home.
+        const accountId = previousPreviewScope?.accountId ?? null;
+        if ((accountId === null || accountId !== nextPreviewScope?.accountId)
+            && !clearAndroidPreviewCredential({ serverId: identity.serverId, accountId })) {
+            return { stored: false, serverId: identity.serverId, rollback: null };
+        }
+    }
     const json = JSON.stringify(effectiveCredentials);
     const written = await writeCredentialRawByKey(keys.primary, json);
     if (!written) return { stored: false, serverId: identity.serverId, rollback: null };
     for (const legacyKey of keys.legacy) {
         await removeCredentialByKey(legacyKey);
     }
-    const publish = (committedServerUrl: string) => emitHomeCredentialMutation(
-        'credentials_set', committedServerUrl, options, effectiveCredentials, currentCredentials,
-    );
+    const publish = (committedServerUrl: string) => {
+        writeAndroidPreviewCredential(nextPreviewScope, effectiveCredentials.token);
+        return emitHomeCredentialMutation('credentials_set', committedServerUrl, options, effectiveCredentials, currentCredentials);
+    };
     if (!deferPublication) publish(serverUrl);
 
     let rollbackCompleted = false;
@@ -3196,6 +3228,7 @@ async function writeHomeCredentialsForServerScope(
         const currentPrimaryRaw = await readCredentialRawByKey(keys.primary, 'surface');
         const ownsPrimary = currentPrimaryRaw === json;
         if (ownsPrimary) {
+            if (!deferPublication && !clearAndroidPreviewCredential(nextPreviewScope)) return false;
             restored = previousPrimaryRaw !== null
                 ? await writeCredentialRawByKey(keys.primary, previousPrimaryRaw, 'surface')
                 : await removeCredentialByKey(keys.primary, 'surface');
@@ -3219,6 +3252,7 @@ async function writeHomeCredentialsForServerScope(
         }
         if (restored && mutated) {
             rollbackCompleted = true;
+            if (currentCredentials) writeAndroidPreviewCredential(previousPreviewScope, currentCredentials.token);
             if (!deferPublication) emitHomeCredentialMutation('credentials_removed', serverUrl, options);
         }
         return restored;
@@ -3284,6 +3318,8 @@ export async function removeHomeCredentialsUnderMutationAuthority(
     return await withHomeMutationAuthority(authority, async (owned) => {
         const keys = await getAuthKeys(serverUrl, options);
         if (!keys) return false;
+        const target = resolveHomeCredentialMutationTarget(serverUrl, options);
+        const androidServerId = Platform.OS === 'android' ? target?.serverId : undefined;
         const targetKeys = uniqueStrings([keys.primary, ...keys.legacy]);
         const removed = await serializeCredentialScopeOperations(
             targetKeys,
@@ -3294,8 +3330,11 @@ export async function removeHomeCredentialsUnderMutationAuthority(
                         const credential = parseCredentialsRaw(await readCredentialRawByKey(key, 'surface'));
                         return credential && credentialBelongsToAccount(credential, erasedAccountId) ? key : null;
                     }));
-                    return await removeCredentialKeysAtomically(uniqueStrings(matchingKeys), 'surface');
+                    return await removeCredentialKeysAtomically(uniqueStrings(matchingKeys), 'surface',
+                        androidServerId ? { serverId: androidServerId, accountId: erasedAccountId } : null);
                 }
+                let previewWithdrawal: AndroidPreviewWithdrawal | null = androidServerId
+                    ? { serverId: androidServerId, accountId: null } : null;
                 if (options.expectedCredentials || desktopHostKind() === 'tauri') {
                     let raws: (string | null)[];
                     try { raws = await Promise.all(targetKeys.map(key => readCredentialRawByKey(key, 'surface'))); }
@@ -3307,16 +3346,19 @@ export async function removeHomeCredentialsUnderMutationAuthority(
                         ? !areCredentialsEqual(currentCredentials, options.expectedCredentials)
                         : raws.some(raw => raw !== null))) return false;
                     const scope = homeAccountCredentialScope(
-                        resolveHomeCredentialMutationTarget(serverUrl, options)?.serverId ?? null, currentCredentials?.token);
+                        target?.serverId ?? null, currentCredentials?.token);
                     if (scope) await retireDesktopAccountWindowsBeforeCredentialChange([scope]);
+                    if (options.expectedCredentials && androidServerId) {
+                        previewWithdrawal = homeAccountCredentialScope(androidServerId, options.expectedCredentials.token);
+                    }
                 }
-                return await removeCredentialKeysAtomically(targetKeys);
+                return await removeCredentialKeysAtomically(targetKeys, 'absent', previewWithdrawal);
             },
             owned,
         );
         if (!removed) return false;
         const mutation = emitHomeCredentialMutation('credentials_removed', serverUrl, options);
-        retireIrohHomeTransportDiagnostics(resolveHomeCredentialMutationTarget(serverUrl, options)?.serverId ?? '');
+        retireIrohHomeTransportDiagnostics(target?.serverId ?? '');
         if (mutation) await publishDesktopAccountCredentialMutation([mutation]);
         return true;
     });
@@ -3505,6 +3547,20 @@ export const TokenStorage = {
         return await readHomeCredentials(serverUrl, options);
     },
 
+    /** Restore the derived native slot on ordinary enrollment of a retained Home sign-in. */
+    async prepareAndroidPreviewCredential(serverUrl: string, scope: ServerAccountScope, expected: AuthCredentials): Promise<boolean> {
+        return await withHomeMutationAuthority(undefined, async (authority) => {
+            const options = { serverId: scope.serverId };
+            const target = resolveHomeCredentialMutationTarget(serverUrl, options);
+            const admitted = homeAccountCredentialScope(target?.serverId ?? null, expected.token);
+            if (!admitted || admitted.serverId !== scope.serverId || admitted.accountId !== scope.accountId) return false;
+            const credential = await getHomeCredentialsUnderMutationAuthority(authority, serverUrl, options);
+            if (!areCredentialsEqual(credential, expected)) return false;
+            writeAndroidPreviewCredential(admitted, expected.token);
+            return true;
+        });
+    },
+
     /**
      * Pending account-creation custody for one exact Personal Home endpoint and optional
      * stable identity. This is device-local signing material, not a Home credential.
@@ -3658,19 +3714,21 @@ export const TokenStorage = {
             // A profile registry change between listing and scope resolution must
             // not sweep credentials for a target that no longer resolves.
             if (!keys) continue;
+            const mutationTarget = resolveHomeCredentialMutationTarget(target.serverUrl, options);
+            const androidServerId = Platform.OS === 'android' ? mutationTarget?.serverId : undefined;
             const targetKeys = uniqueStrings([keys.primary, ...keys.legacy]);
             for (const key of targetKeys) {
                 knownTargetKeys.add(key);
             }
             const targetRemoved = await serializeCredentialScopeOperations(
                 targetKeys,
-                async () => await removeCredentialKeysAtomically(targetKeys),
+                async () => await removeCredentialKeysAtomically(targetKeys, 'absent',
+                    androidServerId ? { serverId: androidServerId, accountId: null } : null),
                 authority,
             );
             allRemoved = allRemoved && targetRemoved;
 
             if (targetRemoved) {
-                const mutationTarget = resolveHomeCredentialMutationTarget(target.serverUrl, options);
                 if (mutationTarget) {
                     const mutationKey = `${mutationTarget.serverId}\u0000${mutationTarget.serverUrl}`;
                     if (!emittedMutationTargets.has(mutationKey)) {
@@ -3757,10 +3815,14 @@ export const TokenStorage = {
         return await withHomeMutationAuthority(undefined, async (authority) => {
         const keys = await getAuthKeys(serverUrl, options);
         if (!keys) return false;
-        const removeIfMatches = async (key: string): Promise<boolean> => {
+        const serverId = resolveHomeCredentialMutationTarget(serverUrl, options)?.serverId ?? null;
+        const removeIfMatches = async (key: string): Promise<boolean | 'slot_unavailable'> => {
             const raw = await readCredentialRawByKey(key);
             const parsed = parseCredentialsRaw(raw);
             if (!parsed || parsed.token !== token) return false;
+            if (Platform.OS === 'android' && !clearAndroidPreviewCredential(homeAccountCredentialScope(serverId, token))) {
+                return 'slot_unavailable';
+            }
             const removed = await removeCredentialByKey(key);
             credentialsCacheByKey.delete(key);
             return removed;
@@ -3768,16 +3830,18 @@ export const TokenStorage = {
 
         return await serializeCredentialScopeOperations([keys.primary, ...keys.legacy], async () => {
             const primaryRemoved = await removeIfMatches(keys.primary);
+            if (primaryRemoved === 'slot_unavailable') return false;
             if (primaryRemoved) {
                 emitHomeCredentialMutation('credentials_removed', serverUrl, options);
-                retireIrohHomeTransportDiagnostics(resolveHomeCredentialMutationTarget(serverUrl, options)?.serverId ?? '');
+                retireIrohHomeTransportDiagnostics(serverId ?? '');
                 return true;
             }
             for (const legacyKey of keys.legacy) {
                 const legacyRemoved = await removeIfMatches(legacyKey);
+                if (legacyRemoved === 'slot_unavailable') return false;
                 if (legacyRemoved) {
                     emitHomeCredentialMutation('credentials_removed', serverUrl, options);
-                    retireIrohHomeTransportDiagnostics(resolveHomeCredentialMutationTarget(serverUrl, options)?.serverId ?? '');
+                    retireIrohHomeTransportDiagnostics(serverId ?? '');
                     return true;
                 }
             }

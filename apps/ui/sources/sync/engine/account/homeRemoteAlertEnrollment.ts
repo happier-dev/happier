@@ -1,4 +1,4 @@
-import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
 import { readAccountRemoteAlertSettings } from '@happier-dev/protocol/account/settings/accountRemoteAlertPolicy';
 import {
@@ -223,6 +223,8 @@ export async function reconcileHomeRemoteAlertEnrollment(params: Readonly<{
             return;
         }
     }
+    if (Platform.OS === 'android'
+        && !await TokenStorage.prepareAndroidPreviewCredential(params.apiEndpoint, { serverId, accountId }, params.credentials)) return;
     // The prepared context carries this cycle's preview ceiling into the native
     // consumer, so a device policy that moved while the Home answered must never
     // be written there — not even for the moment until the comparison below.

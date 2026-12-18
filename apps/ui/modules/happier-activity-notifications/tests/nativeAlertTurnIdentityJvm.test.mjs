@@ -147,8 +147,12 @@ class JSONObject(private val raw: String = "{}") {
   fun optJSONObject(key: String): JSONObject? = values[key] as? JSONObject
   fun remove(key: String): Any? = values.remove(key)
   fun optJSONArray(key: String): JSONArray? = values[key] as? JSONArray
-  fun put(key: String, value: Any?): JSONObject { values[key] = value; return this }
-  override fun toString(): String = raw
+  fun put(key: String, value: Any?): JSONObject {
+    if (value == null) values.remove(key) else values[key] = value
+    return this
+  }
+  internal fun json(): JsonObject = JsonObject(values.mapValues { encodeRuntimeJson(it.value) })
+  override fun toString(): String = json().toString()
 
   private fun convert(value: JsonElement): Any? = when (value) {
     is JsonNull -> null
@@ -171,6 +175,17 @@ class JSONObject(private val raw: String = "{}") {
 class JSONArray(private val values: List<Any?>) {
   fun length(): Int = values.size
   fun opt(index: Int): Any? = values.getOrNull(index)
+  internal fun json(): JsonArray = JsonArray(values.map(::encodeRuntimeJson))
+  override fun toString(): String = json().toString()
+}
+
+private fun encodeRuntimeJson(value: Any?): JsonElement = when (value) {
+  null -> JsonNull
+  is JSONObject -> value.json()
+  is JSONArray -> value.json()
+  is Boolean -> JsonPrimitive(value)
+  is Number -> JsonPrimitive(value)
+  else -> JsonPrimitive(value.toString())
 }
 `;
 
@@ -468,10 +483,11 @@ fun main(args: Array<String>) {
   var scenario = "plain"
   var mode = "plain"
   var requests = 0
+  var expectedToken = "test-token"
   val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
   server.createContext("/") { exchange ->
-    check(exchange.requestHeaders.getFirst("Authorization") == "Bearer test-token")
     requests += 1
+    check(exchange.requestHeaders.getFirst("Authorization") == "Bearer $expectedToken") { "native read used a different Home or predecessor bearer" }
     val currentness = exchange.requestURI.path.endsWith("currentness")
     val sessionPreview = exchange.requestURI.path.startsWith("/v2/sessions/")
     if (!currentness && !sessionPreview) check(exchange.requestHeaders.getFirst("x-happier-account-stored-content-protocol") == "2")
@@ -503,14 +519,18 @@ fun main(args: Array<String>) {
     exchange.responseBody.use { it.write(bytes) }
   }
   server.start()
+  fun machinePreparation(version: Int, home: String = "srv-1", name: String = "edge-1", predecessor: Boolean = false): String {
+    val bearer = if (predecessor) """"token":"test-token",""" else ""
+    return """{"v":$version,"homes":[{"v":$version,"serverId":"$home","apiEndpoint":"http://127.0.0.1:\${server.address.port}","accountId":"acc-1","credential":{$bearer"encryptionMode":"$mode"},"settingsVersion":1,"accountEncryptionVersion":1,"registrationId":"registration","pushToken":"push","previewCeiling":"include_preview","remoteAlertsAllowed":true,"machineOfflineNames":{"machine-1":"$name"}}]}"""
+  }
   try {
+    check(ActivityPreviewCredential.update(context, "srv-1", "acc-1", expectedToken))
     for (case in listOf("plain", "e2ee", "runner", "stale_account", "foreign_machine", "republished_metadata", "old_preparation", "network_failure", "revoked_preparation", "status_only", "recovered")) {
       scenario = case
       mode = if (case in listOf("e2ee", "republished_metadata")) "e2ee" else "plain"
       requests = 0
-      val version = if (case == "old_preparation") 1 else 2
-      val names = """, "machineOfflineNames":{"machine-1":"edge-1"}"""
-      preparedFile.writeText("""{"v":$version,"homes":[{"v":$version,"serverId":"srv-1","apiEndpoint":"http://127.0.0.1:\${server.address.port}","accountId":"acc-1","credential":{"token":"test-token","encryptionMode":"$mode"},"settingsVersion":1,"accountEncryptionVersion":1,"registrationId":"registration","pushToken":"push","previewCeiling":"include_preview","remoteAlertsAllowed":true$names}]}""")
+      if (case == "old_preparation") preparedFile.writeText(machinePreparation(1, predecessor = true))
+      else check(ActivityPreparedContext.write(context, machinePreparation(2)))
       val phase = if (case == "recovered") "recovered" else "offline"
       val preview = if (case == "status_only") "status_only" else "include_preview"
       val body = """{"type":"machine_alert","v":1,"serverId":"srv-1","accountId":"acc-1","machineId":"machine-1","phase":"$phase","previewBehavior":"$preview"}"""
@@ -544,7 +564,7 @@ fun main(args: Array<String>) {
         "rotated_owner", "other_collaborator", "self_collaborator" -> """, "sessionSelfWrappingKey":"$selfKey""""
         else -> """, "sessionLegacyEnvelopeKey":"CQ==""""
       }
-      preparedFile.writeText("""{"v":2,"homes":[{"v":2,"serverId":"srv-1","apiEndpoint":"http://127.0.0.1:\${server.address.port}","accountId":"acc-1","credential":{"token":"test-token","encryptionMode":"$mode"$keyMaterial},"settingsVersion":1,"accountEncryptionVersion":1,"registrationId":"registration","pushToken":"push","previewCeiling":"include_preview","remoteAlertsAllowed":true}]}""")
+      check(ActivityPreparedContext.write(context, """{"v":2,"homes":[{"v":2,"serverId":"srv-1","apiEndpoint":"http://127.0.0.1:\${server.address.port}","accountId":"acc-1","credential":{"encryptionMode":"$mode"$keyMaterial},"settingsVersion":1,"accountEncryptionVersion":1,"registrationId":"registration","pushToken":"push","previewCeiling":"include_preview","remoteAlertsAllowed":true}]}"""))
       val body = """{"type":"activity_alert","v":2,"serverId":"srv-1","sessionId":"sess-1","accountId":"acc-1","event":{"type":"ready","sequenceDomain":"session_transcript","messageSeq":42},"previewBehavior":"title_only"}"""
       val message = RemoteMessage(mapOf("body" to body, "title" to "Happier", "message" to "Generic Session status"))
       val alert = ActivityRemoteAlert.parse(message) ?: error("Session alert rejected")
@@ -557,9 +577,9 @@ fun main(args: Array<String>) {
     // Silent; the isolated presenter has no foreground behavior to supply.
     ActivityNotificationMainProcessHandoff.register(context)
     val service = ActivityFirebaseMessagingService()
-    fun deliver(phase: String, visible: Boolean = true) {
+    fun deliver(phase: String, visible: Boolean = true, home: String = "srv-1", preview: String = "title_only") {
       val extras = android.os.Bundle().apply {
-        putString("body", """{"type":"machine_alert","v":1,"serverId":"srv-1","accountId":"acc-1","machineId":"machine-1","phase":"$phase","previewBehavior":"title_only"}""")
+        putString("body", """{"type":"machine_alert","v":1,"serverId":"$home","accountId":"acc-1","machineId":"machine-1","phase":"$phase","previewBehavior":"$preview"}""")
         if (visible) {
           putString("gcm.n.e", "1"); putString("gcm.n.title", "Happier")
           putString("gcm.n.body", "Generic machine status")
@@ -590,6 +610,79 @@ fun main(args: Array<String>) {
     deliver("recovered")
     check(ExpoPresentationDelegate.behaviors == listOf("default")) { "closed app lost native fallback" }
     check(ExpoPresentationDelegate.notifications.single().notificationRequest.content.body?.opt("phase") == "recovered")
+
+    fun expectColdDelivery(home: String, title: String, requestCount: Int, preview: String = "title_only") {
+      requests = 0
+      ExpoPresentationDelegate.notifications = emptyList()
+      ExpoPresentationDelegate.presented = 0
+      deliver("offline", home = home, preview = preview)
+      check(ExpoPresentationDelegate.presented == 1) { "cold delivery lost the Home-approved alert" }
+      val fallback = ExpoPresentationDelegate.notifications.single().notificationRequest
+      check(fallback.identifier == "machine_alert:$home:acc-1:machine-1")
+      check(fallback.content.body?.opt("phase") == "offline")
+      check(fallback.content.title == title && fallback.content.text == "Generic machine status" && requests == requestCount) {
+        "cold delivery did not preserve the expected privacy and authenticated request outcome"
+      }
+    }
+    for (accountMode in listOf("plain", "e2ee")) {
+      scenario = accountMode
+      mode = accountMode
+      check(ActivityPreparedContext.write(context, machinePreparation(2)))
+      expectColdDelivery("srv-1", "edge-1", 2)
+      expectColdDelivery("srv-1", "Happier", 0, preview = "status_only")
+    }
+    check(ActivityPreviewCredential.update(context, "srv-1", "acc-1", "rotated-test-token"))
+    expectedToken = "rotated-test-token"
+    expectColdDelivery("srv-1", "edge-1", 2)
+    ActivityPreviewKey.unavailable = true
+    expectColdDelivery("srv-1", "Happier", 0)
+    ActivityPreviewKey.unavailable = false
+    check(ActivityPreviewCredential.update(context, "srv-2", "acc-1", "other-home-test-token"))
+    check(ActivityPreparedContext.write(context, machinePreparation(2, "srv-2", "edge-2")))
+    check(ActivityPreviewCredential.update(context, "srv-1", "acc-1", null))
+    expectColdDelivery("srv-1", "Happier", 0)
+    deliver("recovered", visible = false)
+    check(ExpoPresentationDelegate.notifications.isEmpty()) { "quiet recovery required a signed-in preview bearer" }
+    expectedToken = "other-home-test-token"
+    expectColdDelivery("srv-2", "edge-2", 2)
+
+    check(ActivityPreviewCredential.update(context, "srv-1", "acc-1", "stale-first-account-token"))
+    check(ActivityPreviewCredential.update(context, "srv-1", "acc-2", "stale-second-account-token"))
+    check(ActivityPreviewCredential.update(context, "srv-1", "acc-1", null))
+    check(ActivityPreviewCredential.read(context, "srv-1", "acc-2") == "stale-second-account-token") {
+      "exact Account withdrawal cleared a sibling Account"
+    }
+    check(ActivityPreviewCredential.update(context, "srv-1", "acc-1", "stale-first-account-token"))
+    check(ActivityPreviewCredential.update(context, "srv-1", null, null))
+    check(ActivityPreviewCredential.read(context, "srv-1", "acc-2") == null) {
+      "Home withdrawal retained a native Account slot"
+    }
+    expectColdDelivery("srv-1", "Happier", 0)
+    expectColdDelivery("srv-2", "edge-2", 2)
+
+    // Keep otherwise working predecessor projections after genuine withdrawal.
+    expectedToken = "test-token"
+    val usedPredecessorAuthority = listOf("plain", "e2ee").filter { accountMode ->
+      scenario = accountMode
+      mode = accountMode
+      requests = 0
+      preparedFile.writeText(machinePreparation(2, predecessor = true))
+      ExpoPresentationDelegate.notifications = emptyList()
+      ExpoPresentationDelegate.presented = 0
+      deliver("offline")
+      check(ExpoPresentationDelegate.presented == 1) { "cold delivery lost the Home-approved alert" }
+      val fallback = ExpoPresentationDelegate.notifications.single().notificationRequest
+      check(fallback.identifier == "machine_alert:srv-1:acc-1:machine-1")
+      check(fallback.content.body?.opt("phase") == "offline")
+      requests != 0 || fallback.content.title != "Happier" || fallback.content.text != "Generic machine status"
+    }
+    check(usedPredecessorAuthority.isEmpty()) {
+      "C8-6 cold delivery used predecessor authority when app storage was unavailable"
+    }
+    val staging = File(context.filesDir, "\${preparedFile.name}.staging")
+    staging.writeText(machinePreparation(2, predecessor = true))
+    ActivityPreparedContext.discardPredecessor(context)
+    check(!preparedFile.exists() && !staging.exists()) { "app startup retained predecessor projection bytes" }
   } finally { ActivityNotificationMainProcessHandoff.unregister(); server.stop(0) }
 }`;
   try {
@@ -604,6 +697,7 @@ open class Context(val filesDir: File) {
   val packageName = "dev.happier"
   val applicationContext get() = this
   val packageManager = android.content.pm.PackageManager()
+  val noBackupFilesDir = File(filesDir, "no_backup").apply { mkdir() }
   var receiver: BroadcastReceiver? = null
   fun getSystemService(name: String): Any? = null
   fun unregisterReceiver(value: BroadcastReceiver) { receiver = null }
@@ -643,6 +737,8 @@ class ComponentName(context: Context, type: Class<*>)
       ['ContextCompat.kt', 'package androidx.core.content\nobject ContextCompat { const val RECEIVER_NOT_EXPORTED = 0; fun registerReceiver(context: android.content.Context, receiver: android.content.BroadcastReceiver, filter: android.content.IntentFilter, flags: Int) { context.receiver = receiver } }'],
       ['Uri.kt', 'package android.net\nobject Uri { fun encode(value: String) = java.net.URLEncoder.encode(value, "UTF-8") }'],
       ['Os.kt', 'package android.system\nobject Os { fun rename(from: String, to: String) { java.io.File(from).renameTo(java.io.File(to)) } }'],
+      // Substitute AndroidKeyStore only. The probe runs the actual scoped file and authenticated cipher.
+      ['ActivityPreviewKey.kt', 'package dev.happier.activitynotifications\ninternal object ActivityPreviewKey { private val key = javax.crypto.spec.SecretKeySpec(ByteArray(32) { 9 }, "AES"); var unavailable = false; fun read() = key.takeUnless { unavailable }; fun getOrCreate() = read() ?: error("Keystore unavailable") }'],
       ['Base64.kt', 'package android.util\nobject Base64 { const val DEFAULT = 0; const val NO_WRAP = 2; fun decode(value: String, flags: Int) = java.util.Base64.getDecoder().decode(value); fun encodeToString(value: ByteArray, flags: Int) = java.util.Base64.getEncoder().encodeToString(value) }'],
       // The JNI envelope-opening boundary is unavailable on a host JVM. Keep
       // the canonical envelope adapter and real AES-GCM worker beneath it.
@@ -668,13 +764,13 @@ class FirebaseMessagingDelegate(val context: android.content.Context) {
     ExpoPresentationDelegate(context).presentNotification(expo.modules.notifications.notifications.model.Notification(request, java.util.Date()), foregroundBehavior)
   }
 }`],
-      ['Models.kt', 'package expo.modules.notifications.notifications.model\nclass RemoteNotificationContent(message: com.google.firebase.messaging.RemoteMessage) { val body = message.data["body"]?.let { org.json.JSONObject(it) } }\nclass NotificationRequest(val identifier: String, val content: RemoteNotificationContent, trigger: Any)\nclass Notification(val notificationRequest: NotificationRequest, date: java.util.Date)'],
+      ['Models.kt', 'package expo.modules.notifications.notifications.model\nclass RemoteNotificationContent(message: com.google.firebase.messaging.RemoteMessage) { val body = message.data["body"]?.let { org.json.JSONObject(it) }; val title = message.data["title"]; val text = message.data["message"] }\nclass NotificationRequest(val identifier: String, val content: RemoteNotificationContent, trigger: Any)\nclass Notification(val notificationRequest: NotificationRequest, date: java.util.Date)'],
       ['Trigger.kt', 'package expo.modules.notifications.notifications.model.triggers\nclass FirebaseNotificationTrigger(message: com.google.firebase.messaging.RemoteMessage)'],
       ['Presentation.kt', 'package expo.modules.notifications.service.delegates\nclass ExpoPresentationDelegate(context: android.content.Context) { companion object { var dismissed = emptyList<String>(); var presented = 0; var behaviors = emptyList<String>(); var notifications = emptyList<expo.modules.notifications.notifications.model.Notification>() }; fun getAllPresentedNotifications() = notifications; fun dismissNotifications(ids: Collection<String>) { dismissed = ids.toList(); notifications = notifications.filter { it.notificationRequest.identifier !in ids } }; fun presentNotification(notification: expo.modules.notifications.notifications.model.Notification, behavior: Any?) { if (behavior == "off") return; presented += 1; behaviors = behaviors + (behavior as? String ?: "default"); notifications = notifications.filter { it.notificationRequest.identifier != notification.notificationRequest.identifier } + notification } }'],
       ['Probe.kt', probe],
     ].map(([name, source]) => { const path = join(work, name); writeFileSync(path, source); return path; });
     const classes = join(work, 'classes');
-    const realSources = ['ActivityRemoteAlert.kt', 'MachineRemoteAlert.kt', 'ActivityPreparedContext.kt', 'ActivityNotificationEnricher.kt', 'ActivityProtectedPush.kt', 'ActivityNotificationPresenter.kt', 'ActivityFirebaseMessagingService.kt', 'ActivityNotificationMainProcessHandoff.kt', 'ActivityRemoteAlertIntent.kt', 'ActivityNotificationProcess.kt', 'ActivityNotificationTokenBridge.kt', 'SessionChangedWake.kt'].map((name) => join(androidDir, name));
+    const realSources = ['ActivityRemoteAlert.kt', 'MachineRemoteAlert.kt', 'ActivityPreparedContext.kt', 'ActivityPreviewCredential.kt', 'ActivityNotificationEnricher.kt', 'ActivityProtectedPush.kt', 'ActivityNotificationPresenter.kt', 'ActivityFirebaseMessagingService.kt', 'ActivityNotificationMainProcessHandoff.kt', 'ActivityRemoteAlertIntent.kt', 'ActivityNotificationProcess.kt', 'ActivityNotificationTokenBridge.kt', 'SessionChangedWake.kt'].map((name) => join(androidDir, name));
     const cryptoSources = ['HappierCryptoWorker.kt', 'HappierCryptoWorkerBase64.kt', 'HappierCryptoWorkerTypes.kt', 'HappierCryptoWorkerSessionCrypto.kt'].map((name) => join(cryptoDir, name));
     try {
       execFileSync('java', ['-cp', toolchain.compilerJars.join(delimiter), 'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler', '-classpath', toolchain.runtimeJars.join(delimiter), '-no-stdlib', '-d', classes, '-nowarn', ...realSources, ...cryptoSources, ...sources], { stdio: ['ignore', 'pipe', 'pipe'] });

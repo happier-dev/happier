@@ -14,13 +14,13 @@ object ActivityNotificationEnricher {
   @JvmStatic fun enrichment(context: Context, alert: MachineRemoteAlert): Enrichment? {
     val prepared = ActivityPreparedContext.home(context, alert.serverId, alert.accountId) ?: return null
     if (alert.phase != "offline" || effectivePreviewBehavior(alert.previewBehavior, prepared.previewCeiling) == "status_only") return null
-    val currentness = fetchJson(prepared.apiEndpoint.trimEnd('/') + "/v1/account/encryption/currentness", prepared.token) ?: return null
-    if (!isAccountEncryptionCurrent(currentness, prepared)) return null
-    val detail = fetchJson(prepared.apiEndpoint.trimEnd('/') + "/v1/machines/" + Uri.encode(alert.machineId), prepared.token, machineStoredContent = true) ?: return null
+    val authority = ActivityPreparedContext.authorize(context, prepared) ?: return null
+    if (!isCurrentAccount(authority)) return null
+    val detail = fetchJson(prepared.apiEndpoint.trimEnd('/') + "/v1/machines/" + Uri.encode(alert.machineId), authority.token, machineStoredContent = true) ?: return null
     val machine = detail.opt("machine") as? JSONObject ?: return null
     val name = openMachineName(machine, alert, prepared) ?: return null
     return Enrichment(name, null).takeIf {
-      ActivityPreparedContext.home(context, alert.serverId, alert.accountId) == prepared
+      ActivityPreparedContext.authorizedHome(context, alert.serverId, alert.accountId) == authority
     }
   }
 
@@ -42,21 +42,22 @@ object ActivityNotificationEnricher {
 
   @JvmStatic fun enrichment(context: Context, alert: ActivityRemoteAlert): Enrichment? {
     val prepared = ActivityPreparedContext.home(context, alert.serverId, alert.accountId) ?: return null
-    val enriched = enrichment(alert, prepared)
+    val effectivePreview = effectivePreviewBehavior(alert.previewBehavior, prepared.previewCeiling)
+    if (effectivePreview == "status_only") return null
+    val authority = ActivityPreparedContext.authorize(context, prepared) ?: return null
+    val enriched = enrichment(alert, authority, effectivePreview)
     // Local device privacy, credentials, or enrollment may change while the
     // bounded network/decryption work is in flight. Re-admit the exact prepared
     // generation before returning any rich content to the presenter.
     return enriched?.takeIf {
-      ActivityPreparedContext.home(context, alert.serverId, alert.accountId) == prepared
+      ActivityPreparedContext.authorizedHome(context, alert.serverId, alert.accountId) == authority
     }
   }
 
-  private fun enrichment(alert: ActivityRemoteAlert, prepared: ActivityPreparedHomeContext): Enrichment? {
-    val effectivePreview = effectivePreviewBehavior(alert.previewBehavior, prepared.previewCeiling)
-    if (effectivePreview == "status_only") return null
-
-    if (!isCurrentAccount(prepared)) return null
-    val (session, access) = fetchSession(alert.sessionId, prepared) ?: return null
+  private fun enrichment(alert: ActivityRemoteAlert, authority: ActivityAuthorizedHomePreview, effectivePreview: String): Enrichment? {
+    val prepared = authority.prepared
+    if (!isCurrentAccount(authority)) return null
+    val (session, access) = fetchSession(alert.sessionId, authority) ?: return null
     if (!isCurrentAssignment(session, alert)) return null
     val sessionMode = session.requiredString("encryptionMode") ?: return null
     val contentKey = resolveContentKey(session, sessionMode, prepared, isOwner = access.opt("level") == "owner") ?: return null
@@ -76,7 +77,7 @@ object ActivityNotificationEnricher {
       prepared.apiEndpoint.trimEnd('/') + "/v1/sessions/" + Uri.encode(alert.sessionId) +
         "/messages?scope=main&afterSeq=" + (sequence - 1) + "&limit=1"
     } else return title?.let { Enrichment(title = it, body = null) }
-    val root = fetchJson(messageEndpoint, prepared.token)
+    val root = fetchJson(messageEndpoint, authority.token)
       ?: return title?.let { Enrichment(title = it, body = null) }
     val messages = root.optJSONArray("messages")
       ?: return title?.let { Enrichment(title = it, body = null) }
@@ -98,8 +99,11 @@ object ActivityNotificationEnricher {
     val push = ActivityProtectedPush.parse(data)
     val prepared = push?.let { ActivityPreparedContext.protectedPushHome(context, it) }
     if (push != null && prepared != null) {
-      val preview = openProtectedPush(push, prepared)
-      if (preview != null && ActivityPreparedContext.protectedPushHome(context, push) == prepared) {
+      val authority = if (prepared.encryptionMode == "plain" || prepared.previewCeiling == "status_only") null
+        else ActivityPreparedContext.authorize(context, prepared)
+      val preview = authority?.let { openProtectedPush(push, it) }
+      if (preview != null && ActivityPreparedContext.protectedPushHome(context, push)
+          ?.let { ActivityPreparedContext.authorize(context, it) } == authority) {
         extras.putString("title", preview.title)
         preview.body?.let { extras.putString("message", it) }
         preview.subtitle?.let { extras.putString("subtitle", it) }
@@ -111,25 +115,27 @@ object ActivityNotificationEnricher {
     return RemoteMessage(extras)
   }
 
-  private fun openProtectedPush(push: ActivityProtectedPush, prepared: ActivityPreparedHomeContext): ActivityProtectedPush.Preview? {
-    if (prepared.encryptionMode == "plain" || prepared.previewCeiling == "status_only" || !isCurrentAccount(prepared)) return null
+  private fun openProtectedPush(push: ActivityProtectedPush, authority: ActivityAuthorizedHomePreview): ActivityProtectedPush.Preview? {
+    val prepared = authority.prepared
+    if (!isCurrentAccount(authority)) return null
     if (push.envelope != null) {
       return push.open(prepared.accountNoticeSelfWrappingKey, null, prepared.previewCeiling)
     }
-    val (session, access) = fetchSession(push.sessionId ?: return null, prepared) ?: return null
+    val (session, access) = fetchSession(push.sessionId ?: return null, authority) ?: return null
     val mode = session.requiredString("encryptionMode") ?: return null
     val key = resolveContentKey(session, mode, prepared, isOwner = access.opt("level") == "owner") ?: return null
     return push.open(null, key, prepared.previewCeiling)
   }
 
-  private fun isCurrentAccount(prepared: ActivityPreparedHomeContext): Boolean {
+  private fun isCurrentAccount(authority: ActivityAuthorizedHomePreview): Boolean {
+    val prepared = authority.prepared
     val endpoint = prepared.apiEndpoint.trimEnd('/') + "/v1/account/encryption/currentness"
-    return fetchJson(endpoint, prepared.token)?.let { isAccountEncryptionCurrent(it, prepared) } == true
+    return fetchJson(endpoint, authority.token)?.let { isAccountEncryptionCurrent(it, prepared) } == true
   }
 
-  private fun fetchSession(sessionId: String, prepared: ActivityPreparedHomeContext): Pair<JSONObject, JSONObject>? {
-    val endpoint = prepared.apiEndpoint.trimEnd('/') + "/v2/sessions/" + Uri.encode(sessionId) + "?accessProjectionVersion=1"
-    val session = fetchJson(endpoint, prepared.token)?.optJSONObject("session") ?: return null
+  private fun fetchSession(sessionId: String, authority: ActivityAuthorizedHomePreview): Pair<JSONObject, JSONObject>? {
+    val endpoint = authority.prepared.apiEndpoint.trimEnd('/') + "/v2/sessions/" + Uri.encode(sessionId) + "?accessProjectionVersion=1"
+    val session = fetchJson(endpoint, authority.token)?.optJSONObject("session") ?: return null
     if (session.requiredString("id") != sessionId) return null
     val access = session.optJSONObject("effectiveAccess") ?: return null
     if (access.exactLong("v") != 1L || access.optJSONObject("capabilities")?.opt("readTranscript") != true) return null

@@ -2,6 +2,7 @@ import { resolveAccountContentSecretKey, type AccountScopedContentCryptoMaterial
 import { readCanonicalPaddedBase64DecodedLength } from '@happier-dev/protocol/crypto/base64';
 import { ACCOUNT_NOTICE_DATA_KEY_PURPOSE, deriveDataKeySelfWrappingKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import type { AccountEncryptionIdentity } from '@happier-dev/sync-client';
+import { Platform } from 'react-native';
 
 import { isDataKeyAuthCredentials, isLegacyAuthCredentials, isRotatedContentAuthCredentials, subscribeHomeCredentialMutations, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { encodeBase64 } from '@/encryption/base64';
@@ -174,7 +175,16 @@ export function applyHomeRemoteAlertPreparedContextMutation(
  */
 export function persistHomeRemoteAlertPreparedContext(mutation: Mutation): boolean {
     if (mutation.kind === 'upsert') {
-        return prepareActivityNotificationContext(JSON.stringify({ v: 2, homes: [mutation.context] }));
+        const context = mutation.context;
+        if (Platform.OS === 'android') {
+            const { token: _token, ...credential } = context.credential;
+            if (prepareActivityNotificationContext(JSON.stringify({ v: 2, homes: [{ ...context, credential }] }))) return true;
+            // A predecessor native reader cannot accept bearer-free bytes.
+            // Retire that scoped projection while the native capability is unavailable.
+            removeActivityNotificationContext(context.serverId, context.accountId);
+            return false;
+        }
+        return prepareActivityNotificationContext(JSON.stringify({ v: 2, homes: [context] }));
     }
     return removeActivityNotificationContext(
         mutation.serverId,

@@ -4597,12 +4597,20 @@ sender at `apps/cli/src/api/pushContentProtection.ts`.
   checks the exact Home, Account and current Machine access before presenting
   the saved name. A rename takes effect at the next enrollment. This purpose
   uses no Machine key or content root.
+  On Android, the prepared JSON omits the Home authentication token.
+  `TokenStorage` mirrors the committed token for the exact Home and Account
+  and clears the copy for the affected Account or Home when credentials are
+  withdrawn. The native process needs the prepared context and the matching
+  token to show a protected preview. If either is unavailable, including on a
+  cold start, it shows the generic notification. Ordinary enrollment can
+  restore the token copy from a retained sign-in.
 - **Prepared context backups (0.3 source).** iOS marks the App Group context
   for backup exclusion after each write, including rewrites that remove one
   Home. It uses Class B file protection. If the device is locked and the
   extension cannot open the context, the generic notification is used.
   Android's cloud and device-transfer rules exclude the context and its staging
-  file while preserving the SecureStore exclusion.
+  file while preserving the SecureStore exclusion. The separate token copy is
+  encrypted with an Android Keystore key and stored under `noBackupFilesDir`.
 - **Live Activities.** ActivityKit cannot decrypt, so by default remote updates send
   plaintext state to the Home, as before. With `encryptedContentOnly`, the update uses the
   background wake. Its `contentState` is the status-only projection, and
