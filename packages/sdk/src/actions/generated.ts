@@ -2867,6 +2867,14 @@ export type GeneratedActions = Readonly<{
       readonly apply: (input: PublicActionInputById["media.annotation.apply"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"media.annotation.apply">>;
       readonly read: (input: PublicActionInputById["media.annotation.read"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"media.annotation.read">>;
     }> ;
+    readonly pexels: Readonly<{
+      readonly acquire: (input: PublicActionInputById["media.pexels.acquire"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"media.pexels.acquire">>;
+      readonly search: (input: PublicActionInputById["media.pexels.search"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"media.pexels.search">>;
+    }> ;
+    readonly pixabay: Readonly<{
+      readonly acquire: (input: PublicActionInputById["media.pixabay.acquire"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"media.pixabay.acquire">>;
+      readonly search: (input: PublicActionInputById["media.pixabay.search"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"media.pixabay.search">>;
+    }> ;
   }> ;
   readonly memory: Readonly<{
     readonly clearIndex: (input: PublicActionInputById["memory.clear_index"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"memory.clear_index">>;
@@ -6507,6 +6515,14 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
         annotation: {
           apply: (input: PublicActionInputById["media.annotation.apply"], options?: ActionExecutionOptions) => execute("media.annotation.apply", input, options),
           read: (input: PublicActionInputById["media.annotation.read"], options?: ActionExecutionOptions) => execute("media.annotation.read", input, options),
+        },
+        pexels: {
+          acquire: (input: PublicActionInputById["media.pexels.acquire"], options?: ActionExecutionOptions) => execute("media.pexels.acquire", input, options),
+          search: (input: PublicActionInputById["media.pexels.search"], options?: ActionExecutionOptions) => execute("media.pexels.search", input, options),
+        },
+        pixabay: {
+          acquire: (input: PublicActionInputById["media.pixabay.acquire"], options?: ActionExecutionOptions) => execute("media.pixabay.acquire", input, options),
+          search: (input: PublicActionInputById["media.pixabay.search"], options?: ActionExecutionOptions) => execute("media.pixabay.search", input, options),
         },
       }) as GeneratedActions["media"];
     },

@@ -42,6 +42,22 @@ export const COPIED_STOCK_MEDIA_V1 = {
 } as const satisfies Record<string, { kind: PluginMediaKindV1 } & Record<string, unknown>>;
 export type CopiedStockMediaProviderV1 = keyof typeof COPIED_STOCK_MEDIA_V1;
 
+export const CopiedStockMediaSearchInputV1Schema = lazyZodSchema(() => z.strictObject({
+  query: z.string(),
+  cursor: z.optional(z.string()),
+  collection: z.optional(z.string()),
+}));
+
+export const CopiedStockMediaHomeRefusalV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('refused'),
+  code: z.templateLiteral([
+    z.enum(Object.keys(COPIED_STOCK_MEDIA_V1) as CopiedStockMediaProviderV1[]),
+    '_',
+    z.enum(['unavailable', 'not_configured']),
+  ]),
+}));
+export type CopiedStockMediaHomeRefusalV1 = z.infer<typeof CopiedStockMediaHomeRefusalV1Schema>;
+
 export const UNSPLASH_MEDIA_SOURCE_PATHS_V1 = {
   search: '/v1/media-sources/unsplash/search',
   acquire: '/v1/media-sources/unsplash/acquire',
@@ -190,6 +206,17 @@ export const PluginMediaSourceAcquireInputV1Schema = defineProtocolObject({
 }, { policy: 'closed' });
 export type PluginMediaSourceAcquireInputV1 = ProtocolSchemaOutput<typeof PluginMediaSourceAcquireInputV1Schema>;
 
+const CopiedMedia = defineProtocolObject({
+  kind: defineProtocolLiteral('bytes'),
+  mediaType: defineProtocolString({ pattern: '^image/[a-zA-Z0-9!#$&^_.+-]+$(?![\\s\\S])' }),
+  contentBase64: defineProtocolString({ format: 'byte', minLength: 1 }),
+  rights: Rights,
+  credit: Credit,
+}, { policy: 'closed' });
+
+export const CopiedStockMediaAcquireResultV1Schema = defineProtocolUnion([CopiedMedia, Refusal]);
+export type CopiedStockMediaAcquireResultV1 = ProtocolSchemaOutput<typeof CopiedStockMediaAcquireResultV1Schema>;
+
 export const PluginMediaSourceAcquireResultV1Schema = defineProtocolUnion([
   defineProtocolObject({
     kind: defineProtocolLiteral('link'),
@@ -197,13 +224,7 @@ export const PluginMediaSourceAcquireResultV1Schema = defineProtocolUnion([
     rights: Rights,
     credit: Credit,
   }, { policy: 'closed' }),
-  defineProtocolObject({
-    kind: defineProtocolLiteral('bytes'),
-    mediaType: defineProtocolString({ pattern: '^image/[a-zA-Z0-9!#$&^_.+-]+$(?![\\s\\S])' }),
-    contentBase64: defineProtocolString({ format: 'byte', minLength: 1 }),
-    rights: Rights,
-    credit: Credit,
-  }, { policy: 'closed' }),
+  CopiedMedia,
   Refusal,
 ]);
 export type PluginMediaSourceAcquireResultV1 = ProtocolSchemaOutput<typeof PluginMediaSourceAcquireResultV1Schema>;

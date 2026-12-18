@@ -3335,6 +3335,7 @@ const actionFamilyTranslations = { 'zh-Hant': translated({
             plugin_execution_origin: "外掛執行",
             machine_reachability: "機器可達性",
             media_annotation: "媒體註解",
+            copied_stock_media: "圖庫素材",
             usage: "用量",
             project_sources: "專案來源",
             project_execution: "專案指令碼",

@@ -68,6 +68,7 @@ export const english = {
         project_readiness: 'Project readiness',
         machine_reachability: "Machine reachability",
         media_annotation: "Media annotations",
+        copied_stock_media: "Stock media",
         plugin_execution_origin: "Plugin execution",
         usage: "Usage",
         project_sources: "Project sources",

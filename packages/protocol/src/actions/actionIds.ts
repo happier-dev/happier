@@ -330,6 +330,8 @@ import { isProjectWorkspaceSyncOpenActionV1 } from './projectActionIdsV1.js';
 import { HOME_CLIENT_SELECTION_ACTION_IDS, MACHINE_ADD_SSH_ACTION_IDS, MACHINE_PAGE_ACTION_IDS, MACHINE_ACTIVITY_LIST_ACTION_ID, MACHINE_MANAGED_INSTALLATION_ACTION_IDS, MACHINE_PAIRING_CANCEL_ACTION_ID_V1, PERSONAL_HOME_CREATE_ACTION_ID_V1 } from './specs/machineConnectionActionIdsV1.js';
 import { LOCAL_DAEMON_SERVICE_ACTION_IDS } from './specs/localDaemonServiceActionIdsV1.js';
 import { USAGE_ACTION_IDS, USAGE_COACH_ACTION_IDS, USAGE_NATIVE_IMPORT_COVERAGE_ACTION_ID_V1 } from '../usage/usageActionIdsV1.js';
+import { COPIED_STOCK_MEDIA_ACTION_ID_LIST_V1 } from './copiedStockMediaActionIdsV1.js';
+export { COPIED_STOCK_MEDIA_ACTION_IDS_V1 } from './copiedStockMediaActionIdsV1.js';
 import { MACHINE_ACCESS_ACTION_IDS, MACHINE_ACCESS_GRANT_SET_ACTION_ID_V1, MACHINE_WORK_SUMMARY_ACTION_IDS } from './specs/machine/accessActionIdsV1.js';
 import { MACHINE_VITALS_ACTION_IDS } from './specs/machineVitalsActionIdsV1.js';
 import { MACHINE_SCHEDULED_ACTION_IDS } from '../machines/scheduled/actionIdsV1.js';
@@ -700,6 +702,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
   session_organization_move: ['session.organization.move', SESSION_ORGANIZATION_PIN_SET_ACTION_ID_V1, ...SESSION_ORGANIZATION_APPEARANCE_ACTION_IDS],
   composer_ingress: ['composer.transaction.apply', 'composer.attachments.pick', 'repository.upload.pick'],
   media_annotation: ['media.annotation.read', 'media.annotation.apply'],
+  copied_stock_media: COPIED_STOCK_MEDIA_ACTION_ID_LIST_V1,
   list_reorder: ['session.pending.reorder', 'tasks.internal.reorder'],
   todo_session_link: ['tasks.internal.session.link'],
   internal_tasks: INTERNAL_TASK_ACTION_IDS,

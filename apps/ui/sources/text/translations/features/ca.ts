@@ -3411,6 +3411,7 @@ const actionFamilyTranslations = { ca: translated({
             plugin_execution_origin: "Execució de plugins",
             machine_reachability: "Connectivitat de les màquines",
             media_annotation: "Anotacions multimèdia",
+            copied_stock_media: "Contingut multimèdia de bancs",
             usage: "Ús",
             project_sources: "Fonts del projecte",
             project_execution: "Scripts del projecte",

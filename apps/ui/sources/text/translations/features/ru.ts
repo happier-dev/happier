@@ -3422,6 +3422,7 @@ const actionFamilyTranslations = { ru: translated({
             plugin_execution_origin: "Выполнение плагинов",
             machine_reachability: "Доступность машин",
             media_annotation: "Медиааннотации",
+            copied_stock_media: "Стоковые медиа",
             usage: "Использование",
             project_sources: "Источники проекта",
             project_execution: "Скрипты проекта",

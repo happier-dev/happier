@@ -3369,6 +3369,7 @@ const actionFamilyTranslations = { ja: translated({
             plugin_execution_origin: "プラグインの実行",
             machine_reachability: "マシンへの接続性",
             media_annotation: "メディアの注釈",
+            copied_stock_media: "ストック素材",
             usage: "使用状況",
             project_sources: "プロジェクトのソース",
             project_execution: "プロジェクトのスクリプト",

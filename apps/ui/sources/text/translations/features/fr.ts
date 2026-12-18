@@ -3448,6 +3448,7 @@ const actionFamilyTranslations = { fr: translated({
             plugin_execution_origin: "Exécution des plugins",
             machine_reachability: "Connectivité des machines",
             media_annotation: "Annotations multimédias",
+            copied_stock_media: "Médias de banques d’images",
             usage: "Utilisation",
             project_sources: "Sources du projet",
             project_execution: "Scripts du projet",

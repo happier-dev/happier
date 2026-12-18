@@ -301,6 +301,7 @@ import { MACHINE_GUARD_ACTION_SPECS } from './specs/machineGuard.js';
 import { TEAM_ACTION_SPECS } from './specs/teams.js';
 import { SHARED_SAVED_SECRET_ACTION_SPECS } from './specs/sharedSavedSecrets.js';
 import { HOSTED_DATA_VIEW_ACTION_SPECS } from './specs/hostedDataViews.js';
+import { COPIED_STOCK_MEDIA_ACTION_SPECS_V1 } from './specs/copiedStockMedia.js';
 import { CONNECTED_SERVICE_CONFIGURATION_ACTION_SPECS } from './specs/connectedServices.js';
 import { USAGE_SOURCE_ACTION_SPECS } from './specs/usageSources.js';
 import { USAGE_SOURCE_ACTION_INPUT_SCHEMAS, USAGE_SOURCE_ACTION_OUTPUT_SCHEMAS, type UsageSourceActionId } from '../usage/usageSources.js';
@@ -540,6 +541,7 @@ const ACTION_SPECS_WITHOUT_APPROVAL_FAMILIES: readonly (
   | (typeof TEAM_ACTION_SPECS)[number]
   | (typeof SHARED_SAVED_SECRET_ACTION_SPECS)[number]
   | (typeof HOSTED_DATA_VIEW_ACTION_SPECS)[number]
+  | (typeof COPIED_STOCK_MEDIA_ACTION_SPECS_V1)[number]
   | (typeof CONNECTED_SERVICE_CONFIGURATION_ACTION_SPECS)[number]
   | (typeof USAGE_SOURCE_ACTION_SPECS)[number]
   | (typeof PROFILE_ACTION_SPECS_V1)[number]
@@ -599,6 +601,7 @@ const ACTION_SPECS_WITHOUT_APPROVAL_FAMILIES: readonly (
   ...TEAM_ACTION_SPECS,
   ...SHARED_SAVED_SECRET_ACTION_SPECS,
   ...HOSTED_DATA_VIEW_ACTION_SPECS,
+  ...COPIED_STOCK_MEDIA_ACTION_SPECS_V1,
   ...CONNECTED_SERVICE_CONFIGURATION_ACTION_SPECS,
   ...USAGE_SOURCE_ACTION_SPECS,
   ...PROFILE_ACTION_SPECS_V1,
@@ -1568,6 +1571,7 @@ export type CanonicalActionSpecDefinition =
     }[HomeRuntimeActionIdV1]
   | (typeof USAGE_ACTION_SPECS)[number]
   | (typeof USAGE_COACH_ACTION_SPECS)[number]
+  | (typeof COPIED_STOCK_MEDIA_ACTION_SPECS_V1)[number]
   | { [Id in UsageSourceActionId]: CanonicalActionSchemaDefinition<Id,
       (typeof USAGE_SOURCE_ACTION_INPUT_SCHEMAS)[Id],
       (typeof USAGE_SOURCE_ACTION_OUTPUT_SCHEMAS)[Id]> }[UsageSourceActionId]

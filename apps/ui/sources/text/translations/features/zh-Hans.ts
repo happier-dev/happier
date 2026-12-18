@@ -3314,6 +3314,7 @@ const actionFamilyTranslations = { 'zh-Hans': translated({
             plugin_execution_origin: "插件执行",
             machine_reachability: "机器可达性",
             media_annotation: "媒体批注",
+            copied_stock_media: "图库素材",
             usage: "用量",
             project_sources: "项目来源",
             project_execution: "项目脚本",

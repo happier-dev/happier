@@ -2668,7 +2668,9 @@ export const BUNDLED_ACTION_CLI_COMMAND_ROOTS: Readonly<Record<string, Readonly<
   "media": {
     "hasRootCommand": false,
     "secondWords": [
-      "annotation"
+      "annotation",
+      "pexels",
+      "pixabay"
     ]
   },
   "memory": {

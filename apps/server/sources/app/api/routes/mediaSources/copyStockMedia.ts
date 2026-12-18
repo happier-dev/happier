@@ -4,7 +4,7 @@ import { AsyncTtlCache } from '@happier-dev/protocol';
 import {
     COPIED_STOCK_MEDIA_V1,
     type CopiedStockMediaProviderV1,
-    type PluginMediaSourceAcquireResultV1,
+    type CopiedStockMediaAcquireResultV1,
     type PluginMediaSourceSearchResultV1,
 } from '@happier-dev/protocol/plugins/contributions/media-source';
 
@@ -144,7 +144,7 @@ export async function searchCopiedStockMedia(provider: CopiedStockMediaProviderV
 const rasterMimes = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'] satisfies MediaImageMime[];
 
 export async function acquireCopiedStockMedia(provider: CopiedStockMediaProviderV1, itemRef: string, key: string,
-    signal: AbortSignal): Promise<PluginMediaSourceAcquireResultV1> {
+    signal: AbortSignal): Promise<CopiedStockMediaAcquireResultV1> {
     if (!positiveInteger.test(itemRef)) return refused(provider, 'not_found');
     try {
         let entries: Entry[];

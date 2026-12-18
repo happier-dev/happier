@@ -77,6 +77,7 @@ import { ArtifactQuotaExceededV1Schema } from '../artifacts/artifactActionsV1.js
 import { PLUGIN_AVAILABILITY_INTENT_READ_ACTION_ID } from './pluginAccountAdministrationActionIds.js';
 import { PluginAvailabilityIntentReadErrorV1Schema } from '../plugins/availability/actions.js';
 import { SOCIAL_SCHEDULED_POST_METADATA_ACTION_IDS_V1 } from '../growth/actionIdsSocialPostsV1.js';
+import { CopiedStockMediaHomeRefusalV1Schema, type CopiedStockMediaHomeRefusalV1 } from '../plugins/contributions/mediaSource.js';
 
 /**
  * Home governance and Teams are two domains but one transport family: both are
@@ -123,6 +124,7 @@ export const HOME_DOMAIN_ACTION_IDS_V1 = [
   ...SHARED_SAVED_SECRET_ACTION_IDS_V1.filter(isSharedSavedSecretHomeActionIdV1),
   ...HOSTED_DATA_VIEW_ACTION_IDS_V1,
   ...SOCIAL_SCHEDULED_POST_METADATA_ACTION_IDS_V1,
+  ...ACTION_ID_FAMILIES_V1.copied_stock_media,
   PLUGIN_WEBHOOK_STATUS_READ_ACTION_ID_V1,
   PLUGIN_AVAILABILITY_INTENT_READ_ACTION_ID,
   ...ACTION_ID_FAMILIES_V1.session_organization_resources,
@@ -174,6 +176,7 @@ export type HomeDomainActionIdV1 =
   | SharedSavedSecretHomeActionIdV1
   | typeof HOSTED_DATA_VIEW_ACTION_IDS_V1[number]
   | typeof SOCIAL_SCHEDULED_POST_METADATA_ACTION_IDS_V1[number]
+  | typeof ACTION_ID_FAMILIES_V1.copied_stock_media[number]
   | typeof PLUGIN_WEBHOOK_STATUS_READ_ACTION_ID_V1
   | typeof PLUGIN_AVAILABILITY_INTENT_READ_ACTION_ID
   | typeof ACTION_ID_FAMILIES_V1.session_organization_resources[number]
@@ -271,7 +274,8 @@ export type HomeDomainActionErrorCodeV1 =
   | 'session_absent' | 'session_active' | 'session_delete_conflict'
   | z.infer<typeof HostedAnalyticsQueryFailureV1Schema>['code']
   | z.infer<typeof HostedDataViewActionFailureV1Schema>['code']
-  | z.infer<typeof MachinePoolErrorV1Schema>['code'];
+  | z.infer<typeof MachinePoolErrorV1Schema>['code']
+  | CopiedStockMediaHomeRefusalV1['code'];
 
 // The session DELETE route predates typed error codes. Keep its exact released
 // refusals at the same Home error boundary as the other domain envelopes.
@@ -289,6 +293,8 @@ export function readHomeDomainActionErrorV1(value: unknown): Readonly<{
   details: unknown;
   actionDetails?: ReturnType<typeof projectAccountErasureDeploymentActionDetailsV1>;
 }> | null {
+  const copiedStock = CopiedStockMediaHomeRefusalV1Schema.safeParse(value);
+  if (copiedStock.success) return { code: copiedStock.data.code, details: copiedStock.data };
   const hostedDataView = HostedDataViewActionFailureV1Schema.safeParse(value);
   if (hostedDataView.success) return { code: hostedDataView.data.code, details: hostedDataView.data };
   const hostedAnalytics = HostedAnalyticsQueryFailureV1Schema.safeParse(value);
