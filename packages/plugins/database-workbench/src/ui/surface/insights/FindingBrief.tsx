@@ -22,7 +22,7 @@ import type { SessionInputHandoffInputV1 } from '@happier-dev/plugin-sdk/session
 import type { PluginUiActionControlExecution } from '@happier-dev/plugin-sdk/ui';
 import { TRIAGE_DEFAULT_INVESTIGATE_ACTION_ID_V1, TriageSessionHandoffResultV1Schema } from '@happier-dev/triage-protocol/v1';
 import { prepareTriageSessionHandoffV1, TRIAGE_SESSION_HANDOFF_ACTION_REF_V1 } from '@happier-dev/triage-sources/runtime';
-import { Action, Button, ErrorState, Row, Stack, usePluginTranslation } from '@happier-dev/plugin-ui';
+import { Action, ErrorState, Menu, Row, Stack, usePluginTranslation, type MenuItem } from '@happier-dev/plugin-ui';
 import { isPluginActionConfirmationDeclined, projectPluginActionControlExecutionV1, useExecutePluginAction, usePluginHostApi, type PluginActionExecution } from '@happier-dev/plugin-ui/hostApi';
 import { buildDatabaseFindingBriefV1, databaseFindingBaseline } from '../../../insights/brief.js';
 import { buildDatabaseFindingWorkflowSeed } from '../../../insights/findingEventSource.js';
@@ -33,6 +33,11 @@ import { statementByKey } from './statements.js';
 
 const buildAction = databaseActionLocalIdV1(DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1);
 const readAction = databaseActionLocalIdV1(DATABASE_INSIGHTS_FINDINGS_READ_ACTION_ID_V1);
+
+export type FindingBriefMenuEntry = Readonly<{
+  item: MenuItem;
+  onSelect: () => unknown;
+}>;
 
 type BriefError = { title: string; details?: string } | PluginActionExecution | null;
 
@@ -80,10 +85,12 @@ export function CaptureFindingBrief({ finding }: Readonly<{ finding: DatabaseCap
  * The Session Composer reviews the prepared brief. The finding keeps the
  * destination choices beside its Console and Workflow actions.
  */
-export function FindingBrief({ target, recordKey, sourceSelection, sourceBaseline, request, finding, baseline, lead, selectedAdvice }: Readonly<{
+export function FindingBrief({ target, recordKey, sourceSelection, sourceBaseline, request, finding, baseline, lead, more, selectedAdvice }: Readonly<{
   target: DatabaseTargetV1; recordKey: string; sourceSelection?: PluginTargetedContributionSelectionV1; request?: DatabaseStatsReadV1;
   sourceBaseline?: Extract<DatabaseInsightBriefBuildInputV1, { sourceSelection: unknown }>['baseline'];
   finding?: DatabaseFindingV1; baseline?: DatabaseFindingBriefBuildInputV1['baseline']; lead?: React.ReactNode;
+  /** The subject's quieter actions, alongside the brief's own actions. */
+  more?: readonly FindingBriefMenuEntry[];
   selectedAdvice?: Omit<Extract<DatabaseInsightBriefBuildInputV1, { indexAdvice: unknown }>, 'target'>;
 }>) {
   const t = usePluginTranslation();
@@ -92,6 +99,8 @@ export function FindingBrief({ target, recordKey, sourceSelection, sourceBaselin
   const build = useExecutePluginAction(buildAction);
   const read = useExecutePluginAction(readAction);
   const [error, setError] = React.useState<BriefError>(null);
+  const [moreOpen, setMoreOpen] = React.useState(false);
+  const closeMore = React.useCallback(() => setMoreOpen(false), []);
   const missing = t('plugins.database.insights.briefUnavailable', 'The finding brief could not be prepared.');
   const prepareInput = async (baseline?: DatabaseFindingBriefBuildInputV1['baseline'], useMountedConnection = true) => {
     if (selectedAdvice) return projectNativeJsonValueForTransport({ target, ...selectedAdvice });
@@ -185,6 +194,10 @@ export function FindingBrief({ target, recordKey, sourceSelection, sourceBaselin
     setError({ title: message });
   };
   const directCompose = useExistingSessionBriefCompose(prepare, setError);
+  const { controller: composeController } = directCompose;
+  const sendBrief = t('plugins.database.insights.sendBrief', 'Send brief');
+  const moreLabel = t('plugins.database.savedQuery.more', 'More');
+  const automates = !sourceSelection && !selectedAdvice;
   const prepareInvestigation = async ({ signal }: Readonly<{ signal: AbortSignal }>) => {
     setError(null);
     // The configured Action can outlive this pane and its Resource demand.
@@ -203,15 +216,30 @@ export function FindingBrief({ target, recordKey, sourceSelection, sourceBaselin
       <Action.Control action={TRIAGE_SESSION_HANDOFF_ACTION_REF_V1}
         controller={{ prepare: prepareInvestigation, onSettled: settleInvestigation }}
         title={t('plugins.database.insights.askInvestigation', 'Ask for investigation')} variant="secondary" />
-      <Action.Control {...directCompose}
-        title={t('plugins.database.insights.sendBrief', 'Send brief')} variant="secondary" />
+      {automates || (more?.length ?? 0) > 0 ? (
+        <Menu open={moreOpen} onOpenChange={setMoreOpen} trigger={moreLabel} triggerAccessibilityLabel={moreLabel}
+          testID="database-finding-more" triggerIcon="more" sheet={{ title: moreLabel }}
+          items={[
+            { id: 'send-brief', label: sendBrief, keepMenuOpen: true,
+              action: {
+                action: directCompose.action,
+                prepare: (_id, options) => composeController.prepare(options),
+                onSettled: execution => { closeMore(); composeController.onSettled(execution); },
+              } },
+            ...(automates ? [{ id: 'workflow', label: finding
+              ? t('plugins.database.insights.createWorkflow', 'Create workflow from finding')
+              : t('plugins.database.insights.automateStatement', 'Automate…') }] : []),
+            ...(more?.map(entry => entry.item) ?? []),
+          ]}
+          onSelect={id => {
+            if (id === 'workflow') {
+              void createWorkflow();
+              return;
+            }
+            void more?.find(candidate => candidate.item.id === id)?.onSelect();
+          }} />
+      ) : <Action.Control {...directCompose} title={sendBrief} variant="secondary" />}
     </Row>
-    {!sourceSelection && !selectedAdvice ? <Row>
-      <Button size="small" variant="plain" busy={read.execution.status === 'pending'}
-        title={finding
-          ? t('plugins.database.insights.createWorkflow', 'Create workflow from finding')
-          : t('plugins.database.insights.automateStatement', 'Automate…')} onPress={createWorkflow} />
-    </Row> : null}
     <BriefFailure error={error} />
   </Stack>;
 }

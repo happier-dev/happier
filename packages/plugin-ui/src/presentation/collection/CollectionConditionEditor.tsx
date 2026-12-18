@@ -278,7 +278,7 @@ function pickerInput(source: CollectionConditionSource, field: CollectionConditi
   };
 }
 
-function uniqueConditionOptions(options: readonly CollectionConditionValueOption[]): readonly CollectionConditionValueOption[] {
+function uniqueConditionOptions<Option extends CollectionConditionValueOption>(options: readonly Option[]): readonly Option[] {
   const seen = new Set<string>();
   return options.filter((option) => {
     const key = valueKey(option.value);
@@ -286,6 +286,18 @@ function uniqueConditionOptions(options: readonly CollectionConditionValueOption
     seen.add(key);
     return true;
   });
+}
+
+/** A finite value step for an owning collection with its own single-value condition type. */
+export function buildCollectionConditionValueChoices<Option extends CollectionConditionValueOption>(
+  options: readonly Option[],
+  idFor: (option: Option) => string,
+): readonly CollectionConditionMenuItem[] {
+  return uniqueConditionOptions(options).map(option => ({
+    id: idFor(option),
+    label: optionLabel(option),
+    ...(option.disabled === true ? { disabled: true } : {}),
+  }));
 }
 
 type ConditionValueItemOptions = Readonly<{ rowId?: string | null; checkedAtOpen?: ReadonlySet<string>; searchResult?: boolean }>;

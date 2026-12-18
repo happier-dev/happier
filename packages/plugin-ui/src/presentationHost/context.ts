@@ -63,8 +63,6 @@ import type { HappierReviewNewCommitsProps } from '../components/ReviewNewCommit
 /** Submenu trees project through the host's existing menu navigation and phone-sheet owner. */
 export type PluginUiMenuPresentation = Pick<MenuProps, 'items' | 'groups' | 'radioGroups' | 'showGroupLabels' | 'search' | 'onSelect'> & Readonly<{
   accessibilityLabel: string;
-  /** A SheetMenu applies choices in place until its explicit close control is used. */
-  keepOpen: boolean;
   /** Captured on selection from the author Menu lifetime, which survives popup closure. */
   getPreparationSignal?(): AbortSignal;
 }>;

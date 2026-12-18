@@ -458,9 +458,20 @@ export function ShareSavedQuery(
  * outside the page's providers, so the menu reads the Workbench here and hands the header an element that
  * needs only the surface contexts the bar re-provides. Its plain buttons also fold into the bar's rows.
  */
+export type SavedQueryMenu = Readonly<{
+  /** For the page header's actions: "More" on a wide page, the actions themselves under a phone header's "…". */
+  header: React.ReactElement | null;
+  /** For the page body on a phone: the Data View form a header row opens, and a failed Verify or Deprecate. */
+  body: React.ReactElement | null;
+}>;
+
+const NO_SAVED_QUERY_MENU: SavedQueryMenu = { header: null, body: null };
+
 export function useSavedQueryMenu(
-  props: Readonly<{ targetKey: string; savedQuery: ReturnType<typeof useDatabaseSavedQuery>; onShare(): void; onEditDefaults(): void; onNew(): void }>,
-): React.ReactElement | null {
+  props: Readonly<{ targetKey: string; savedQuery: ReturnType<typeof useDatabaseSavedQuery>; onShare(): void; onEditDefaults(): void; onNew(): void;
+    /** A phone header folds its actions into "…": the actions are its rows, never a second menu inside it. */
+    folded?: boolean }>,
+): SavedQueryMenu {
   const t = usePluginTranslation();
   const instance = useWorkbenchInstance();
   const { saved, badge, adoptSaved } = props.savedQuery;
@@ -470,10 +481,11 @@ export function useSavedQueryMenu(
     status: 'idle',
   });
   const exact = badge !== 'edited';
-  const input = React.useMemo(() => open && saved && exact && canAttestSavedQuery(saved)
+  const folded = props.folded === true;
+  const input = React.useMemo(() => (open || folded) && saved && exact && canAttestSavedQuery(saved)
     ? savedQueryRef(saved)
-    : null, [open, saved, exact]);
-  if (!saved) return null;
+    : null, [open, folded, saved, exact]);
+  if (!saved) return NO_SAVED_QUERY_MENU;
   const own = isOwnSavedQuery(saved);
   const settle = (value: PluginUiActionControlExecution) => {
     const settled = settleQuery(value, t);
@@ -486,7 +498,99 @@ export function useSavedQueryMenu(
     setOpen(false);
   };
   const label = t('plugins.database.savedQuery.more', 'More');
-  return (
+  const createViewLabel = t('plugins.database.savedQuery.createView', 'Create Data View');
+  const viewForm = creatingView && exact ? (
+    <SavedQueryViewForm key={JSON.stringify(savedQueryRef(saved))} query={saved}
+      onDone={() => { setOpen(false); setCreatingView(false); }} />
+  ) : null;
+  const actions = (
+    <>
+      {exact ? (
+        <Button
+          variant="plain"
+          title={createViewLabel}
+          onPress={() => setCreatingView(true)}
+        />
+      ) : null}
+      {input && saved.status === 'draft' ? (
+        <Action.Control
+          action={SAVED_DATABASE_QUERY_VERIFY_ACTION_LOCAL_ID_V1}
+          variant="plain"
+          title={t(
+            'plugins.database.savedQuery.verify',
+            'Mark revision {revision} Verified',
+            { revision: String(saved.revision) },
+          )}
+          reviewedInput={input}
+          controller={{ prepare: () => ({ input }), onSettled: settle }}
+        />
+      ) : null}
+      {input && saved.status !== 'deprecated' ? (
+        <Action.Control
+          action={SAVED_DATABASE_QUERY_DEPRECATE_ACTION_LOCAL_ID_V1}
+          variant="plain"
+          title={t(
+            'plugins.database.savedQuery.deprecate',
+            'Deprecate revision {revision}',
+            { revision: String(saved.revision) },
+          )}
+          reviewedInput={input}
+          controller={{ prepare: () => ({ input }), onSettled: settle }}
+        />
+      ) : null}
+      {own && exact && saved.parameters.length > 0 ? (
+        <Button variant="plain" title={t('plugins.database.savedQuery.editDefaults', 'Edit parameter defaults')}
+          onPress={() => {
+            setOpen(false);
+            props.onEditDefaults();
+          }} />
+      ) : null}
+      {own ? (
+        <Button
+          variant="plain"
+          title={t(
+            'plugins.database.savedQuery.shareOpen',
+            'Share for viewing…',
+          )}
+          onPress={() => {
+            setOpen(false);
+            props.onShare();
+          }}
+        />
+      ) : null}
+      <Button
+        variant="plain"
+        title={t('plugins.database.savedQuery.new', 'New query')}
+        onPress={() => {
+          setOpen(false);
+          instance.console(props.targetKey).closeSaved();
+          props.onNew();
+        }}
+      />
+    </>
+  );
+  if (folded) {
+    return {
+      header: actions,
+      // The header's "…" closes when a row is chosen, so the form it opens and a refusal it gets are drawn by the page.
+      body: (
+        <>
+          <Popover
+            open={viewForm !== null}
+            onOpenChange={(next) => { if (!next) setCreatingView(false); }}
+            trigger={createViewLabel}
+            triggerAccessibilityLabel={createViewLabel}
+            triggerHidden
+            sheet={{ title: saved.label }}
+          >
+            {viewForm}
+          </Popover>
+          <Action.Failure execution={execution} />
+        </>
+      ),
+    };
+  }
+  return { body: null, header: (
     <Popover
       open={open}
       onOpenChange={(next) => {
@@ -499,76 +603,12 @@ export function useSavedQueryMenu(
       triggerIcon="more"
       sheet={{ title: saved.label }}
     >
-      {creatingView && exact ? (
-        <SavedQueryViewForm key={JSON.stringify(savedQueryRef(saved))} query={saved}
-          onDone={() => { setOpen(false); setCreatingView(false); }} />
-      ) : <Stack gap="small">
-        {exact ? (
-          <Button
-            variant="plain"
-            title={t('plugins.database.savedQuery.createView', 'Create Data View')}
-            onPress={() => setCreatingView(true)}
-          />
-        ) : null}
-        {input && saved.status === 'draft' ? (
-          <Action.Control
-            action={SAVED_DATABASE_QUERY_VERIFY_ACTION_LOCAL_ID_V1}
-            variant="plain"
-            title={t(
-              'plugins.database.savedQuery.verify',
-              'Mark revision {revision} Verified',
-              { revision: String(saved.revision) },
-            )}
-            reviewedInput={input}
-            controller={{ prepare: () => ({ input }), onSettled: settle }}
-          />
-        ) : null}
-        {input && saved.status !== 'deprecated' ? (
-          <Action.Control
-            action={SAVED_DATABASE_QUERY_DEPRECATE_ACTION_LOCAL_ID_V1}
-            variant="plain"
-            title={t(
-              'plugins.database.savedQuery.deprecate',
-              'Deprecate revision {revision}',
-              { revision: String(saved.revision) },
-            )}
-            reviewedInput={input}
-            controller={{ prepare: () => ({ input }), onSettled: settle }}
-          />
-        ) : null}
-        {own && exact && saved.parameters.length > 0 ? (
-          <Button variant="plain" title={t('plugins.database.savedQuery.editDefaults', 'Edit parameter defaults')}
-            onPress={() => {
-              setOpen(false);
-              props.onEditDefaults();
-            }} />
-        ) : null}
-        {own ? (
-          <Button
-            variant="plain"
-            title={t(
-              'plugins.database.savedQuery.shareOpen',
-              'Share for viewing…',
-            )}
-            onPress={() => {
-              setOpen(false);
-              props.onShare();
-            }}
-          />
-        ) : null}
-        <Button
-          variant="plain"
-          title={t('plugins.database.savedQuery.new', 'New query')}
-          onPress={() => {
-            setOpen(false);
-            instance.console(props.targetKey).closeSaved();
-            props.onNew();
-          }}
-        />
+      {viewForm ?? <Stack gap="small">
+        {actions}
         <Action.Failure execution={execution} />
       </Stack>}
     </Popover>
-  );
+  ) };
 }
 
 type QueryListContinuation = { status: 'loading' } | { status: 'unavailable'; error: unknown };

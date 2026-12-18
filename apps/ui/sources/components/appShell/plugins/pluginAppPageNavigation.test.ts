@@ -403,6 +403,60 @@ describe('plugin app page host navigation (EU-5b)', () => {
         expect(readProjection).toHaveBeenCalledOnce();
         expect(navigate).toHaveBeenCalledOnce();
     });
+    it('opens an Environment database\'s Console on its root, so Back on a phone reaches the rail before the Environment', async () => {
+        // DESIGN-ACCEPT-DBW-1214 round 3: the phone Console opened from an Environment database had no way to its tables.
+        const pluginId = DATABASE_PLUGIN_ID_V1;
+        const localId = 'database-environment-workbench';
+        const accountLifetime: ActiveServerAccountScopeLifetime = {
+            scope: { serverId: 'server-1', accountId: 'owner' }, isCurrent: () => true, onRetire: () => ({ dispose() {} }),
+        };
+        const binding = normalizePluginUiDestinationBindingV1({
+            pluginId, destinationId: localId, rendererId: 'workbench', container: 'appPage', target: { kind: 'deploymentEnvironment' },
+        });
+        if (!binding) throw new Error('Environment page binding must be admitted');
+        const placement = createPagePlacement({
+            pluginId, descriptorId: localId, binding, hostOrigin: null,
+            hostAccountOrigin: { ...accountLifetime.scope, custodyId: 'bundle', sourceCustody: {
+                kind: 'bundled_first_party', packagedRuntime: { kind: 'cli_version_root', versionRootId: 'fixture' },
+            } },
+        });
+        const projection = { ...EMPTY_PLUGIN_UI_PROJECTION, surfacePlacementsById: { [placement.id]: placement } };
+        const navigate = vi.fn();
+        const app = createPluginSurfaceDestinationNavigationBinding({ targetKind: 'app', placements: [], accountLifetime,
+            enclosingOpenSurface: createDeploymentDatabaseWorkbenchDestinationHandler({
+                readLifetime: async () => accountLifetime, readProjection: async () => projection,
+                host: { navigate, stageLaunchInput: () => false },
+            }),
+        });
+        const descriptor = { ...createDatabaseDescriptorV1Fixture(), access: { canRead: true, canWrite: false },
+            target: { kind: 'deployment_service', environment: { serverId: 'server-1', projectSourceId: 'project/one', environmentId: 'environment-1' },
+                deploymentId: 'deployment-1', targetLinkId: 'link', serviceId: 'postgres', database: 'selected' } } as const;
+        const opened = await openEnvironmentWorkbenchPage({ async openSurface(view, _input, options) {
+            if (typeof view !== 'string') throw new Error('Expected the Workbench’s local destination id');
+            expect(await app.openSurface({ destination: { pluginId, localId: view }, subPath: options?.subPath,
+                ...(options?.backLocation === undefined ? {} : { backLocation: options.backLocation }) }, accountLifetime.scope)).toEqual({ ok: true });
+        } }, descriptor, { mode: 'console' });
+        if (opened.status !== 'opened') throw new Error('Expected the Environment database to open');
+        const paths = navigate.mock.calls.map(([href]) => new URL(href, 'https://example.invalid').searchParams.get('deploymentPluginPath'));
+        // The database's root first, then its Console over it.
+        expect(paths).toHaveLength(2);
+        expect(paths[1]).toBe(opened.subPath);
+        expect(opened.subPath.startsWith(paths[0]!)).toBe(true);
+        expect(paths[0]).not.toBe(opened.subPath);
+    });
+
+    it.each([
+        { back: 'none', options: {}, pushed: ['second'] },
+        { back: 'the same place', options: { backLocation: 'second' }, pushed: ['second'] },
+        { back: 'another place', options: { backLocation: 'first' }, pushed: ['first', 'second'] },
+    ])('adds a Back step only for a distinct way back ($back)', async ({ options, pushed }) => {
+        const { navigate, open, staged } = createHandler();
+        expect(await open({ destination: { pluginId: NOTES_PLUGIN_ID, localId: 'notes' }, subPath: 'second', ...options })).toEqual({ ok: true });
+        expect(navigate.mock.calls).toEqual(pushed.map(place => [`/plugins/${NOTES_PLUGIN_ID}/notes/${place}`]));
+        // Only the place itself is launched; the step under it is plain history.
+        expect(staged.map(entry => entry.subPath)).toEqual(['second']);
+    });
+
     it('pushes the generated route for the exact qualified destination', async () => {
         const { navigate, open } = createHandler();
 

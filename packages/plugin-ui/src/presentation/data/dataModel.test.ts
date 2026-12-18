@@ -234,4 +234,10 @@ describe('one duration in every reader', () => {
     expect(formatHappierDuration(999.6, 'en')).toBe('1.00 sec');
     expect(formatHappierDuration(999.4, 'en')).toBe('999 ms');
   });
+
+  it('never reads a time that took any time as none', () => {
+    expect(formatHappierDuration(0.21, 'en')).toBe('<1 ms');
+    expect(formatHappierDuration(0.6, 'en')).toBe('1 ms');
+    expect(formatHappierDuration(0, 'en')).toBe('0 ms');
+  });
 });

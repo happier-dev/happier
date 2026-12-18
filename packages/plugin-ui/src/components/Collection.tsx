@@ -92,6 +92,8 @@ import {
   type HappierCollectionTransitionPlan,
 } from '../presentation/collection/collectionTable.js';
 import { HappierDisclosure } from '../presentation/collection/Disclosure.js';
+import { useMountedRowTraversal } from '../presentation/collection/mountedRowTraversal.js';
+import { TableHeaderTraversalContext, useTableHeaderStop } from '../presentation/collection/tableHeaderTraversal.js';
 import { CollectionFoldedSearchContext, CollectionToolbarSearchContext, useHappierSearchDisclosure } from '../presentation/collection/searchDisclosure.js';
 import { useResizableListDetailGeometry, type HappierCollectionRailSizingProps } from '../presentation/collection/useResizableListDetailGeometry.js';
 import { HappierResizeHandle } from '../presentation/layout/resize/HappierResizeHandle.js';
@@ -149,6 +151,8 @@ export type CollectionField<Item> = Readonly<{
   title: string;
   /** A second header line under the title, quieter (a database column's type under its name). Table only. */
   subtitle?: string;
+  /** The column's values name rows elsewhere (a foreign key): the header carries a quiet arrow after its title. Table only. */
+  reference?: boolean;
   render: (item: Item) => ReactNode;
   /** Render only in a fitted table cell intersecting the physical viewport. */
   visibleOnly?: boolean;
@@ -625,8 +629,8 @@ export type CollectionProps<Item> = HappierCollectionRailSizingProps & Readonly<
   renderDetail?: (key: HappierCollectionKey, context: CollectionDetailRenderContext) => ReactNode;
   /**
    * The open item's identity and actions for the host's details header band. The host supplies Close.
-   * Beside the list (an in-page split), `renderDetail` receives `headerHosted: false` and owns its inline header;
-   * pushed (the detail is the page) the Collection leads it with the way back and this band. Given it, the Collection
+   * The in-page split leads with the same identity and Close; pushed, the detail leads with the way back and this band.
+   * Given it, the Collection
    * also owns the detail body's edge in every container: plain content stands on the title's edge, and sheets, page
    * states and a `PageHeader` inside keep their own edges. Without it the detail draws its own edge.
    */
@@ -873,6 +877,8 @@ type ResolvedColumn<Item> = HappierCollectionTableColumn & Readonly<{
   title: string;
   /** The header's second line (`CollectionField.subtitle`). */
   subtitle?: string;
+  /** The header's arrow (`CollectionField.reference`). */
+  reference?: true;
   /**
    * A data grid's column after the first: it opens with a second gap (inside its width), so an end-aligned figure and
    * the next column's start-aligned text never read as one value ("4,900 EUR").
@@ -939,6 +945,7 @@ type CollectionStage<Item> = Readonly<{
    * take two lines and rows size to them. Beside a detail rows keep the exact height the travel plans with.
    */
   wrapTitles: boolean;
+  discloseDetail?: (item: Item) => boolean;
   /**
    * A resting list on a narrow stage (a phone): a row's wrapping accessory (`accessoryWraps`) moves under its title,
    * on the text column, and its `⋯` keeps the title line's end.
@@ -1209,6 +1216,7 @@ function fitColumns<Item>(
     key: `field:${field.key}`,
     title: field.title,
     ...(field.subtitle === undefined ? {} : { subtitle: field.subtitle }),
+    ...(field.reference === true ? { reference: true as const } : {}),
     minWidth: field.minWidth * textScale,
     ...(field.maxWidth === undefined ? {} : { maxWidth: field.maxWidth * textScale }),
     priority: field.priority,
@@ -2292,7 +2300,12 @@ function CollectionRow<Item>(props: Readonly<{ item: Item; itemKey: string; befo
   const listAction = anatomy.action === undefined || geometry !== 'list' || (!catalog && stage.composition === 'split') ? null : anatomy.action(item);
   // A resting list (a phone, a narrow page) holds no empty cell: its rows run to the page's margin, and the
   // row's actions overlay its end (`HappierListItem`).
-  const holdsNoCell = rowAccessory == null && listAction === null;
+  const disclosureIndicator = stage.discloseDetail?.(item) === true
+    ? <View aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+        <PluginUiIconGlyph name="forward" size={resolveHappierIconSize('small')} tone="muted" />
+      </View>
+    : null;
+  const holdsNoCell = rowAccessory == null && listAction === null && disclosureIndicator === null;
   // A table row keeps the widest row control's slot whether or not it has a control of its own, so its figures stay
   // under their titles (Database Activity: only an active session can be cancelled).
   // A table that holds its rows' ⋯ at rest ends every row in a cell the row item lays out (its control, if any, then the
@@ -2312,6 +2325,7 @@ function CollectionRow<Item>(props: Readonly<{ item: Item; itemKey: string; befo
         ? { marginRight: DIRECTORY_ROW_INSET - theme.spacing.medium }
         : stage.ruledInsetPx === null ? listActionStyle : { marginRight: stage.ruledInsetPx - theme.spacing.medium }}>{listAction}</View>}
       {beneath === null ? rowAccessory : null}
+      {disclosureIndicator}
     </View>
   );
   const travel = transition?.kind === 'travel' ? transition : null;
@@ -2998,6 +3012,14 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   const gridBesideDetail = gridScroll && (composition === 'split' || (composition === 'list' && pane && openKey !== null));
   const rowGeometry: 'table' | 'list' = transition?.kind === 'travel' || (composition !== 'table' && !gridBesideDetail) ? 'list' : 'table';
   const layoutMode = resolveHappierCollectionLayoutState(geometry).mode;
+  // The host's external page scroller still owns its pages. A built-in split gives each column a bounded viewport.
+  const hasHostedScroller = useOptionalPluginUiPresentationHost()?.renderPageScroller !== undefined;
+  const containedSplit = pageScroll && !pageVirtualized && !onBodyEdge && !hasHostedScroller && !pane && target === 'split';
+  const listOnPage = pageScroll && !containedSplit;
+  const discloseDetail = useMemo(() => layoutMode === 'stacked' && composition === 'list' && detail === 'auto' &&
+    props.renderDetail !== undefined && singleChoice === undefined
+    ? (item: Item) => props.selection?.isItemActivatable?.(item) !== false : undefined,
+  [layoutMode, composition, detail, props.renderDetail, props.selection?.isItemActivatable, singleChoice]);
   const publishedComposition: HappierCollectionComposition = rowGeometry === 'table' ? 'table' : composition === 'table' ? 'list' : composition;
   const detailBeside = publishedComposition === 'split';
   const layoutState = useMemo(() => ({ mode: layoutMode, composition: publishedComposition, detailBeside }), [detailBeside, layoutMode, publishedComposition]);
@@ -3229,10 +3251,12 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   const oneLineRows = rowRole !== 'catalogRow' && isSingleLineListAnatomy(anatomy);
   const flatBrowseColors = useMemo(() => palette === null || palette.listRowRule === undefined ? palette
     : { ...palette, rowDivider: palette.listRowRule }, [palette]);
+  // A table folded to the list at rest (a phone), whether the page scrolls it or it scrolls itself.
+  const foldedTable = wrapTitles && presentation === 'table' && enclosingPageSheet === null && palette !== null;
   const dividedKeys = useMemo(() => {
-    // A page table resting as the list lies flat on its page sheet like a phone's browse list, and rules its rows of two
-    // or more lines alike (owner 2026-11-15); a one-line list parts by spacing alone.
-    if (!(pageSections || (restingOnPageSheet && !oneLineRows)) || catalogDirectory || (flatBrowseSheet && oneLineRows)) {
+    // It lies flat on its page like a phone's browse list, and rules its rows of two or more lines alike (owner
+    // 2026-11-15); a one-line list parts by spacing alone.
+    if (!(pageSections || (foldedTable && !oneLineRows)) || catalogDirectory || (flatBrowseSheet && oneLineRows)) {
       previousDividedKeys.current = null;
       return null;
     }
@@ -3246,7 +3270,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
     const next = new Set(keys);
     previousDividedKeys.current = next;
     return next;
-  }, [catalogDirectory, drawnSections, flatBrowseSheet, model.keyOf, oneLineRows, pageSections, restingOnPageSheet, sheetTable]);
+  }, [catalogDirectory, drawnSections, flatBrowseSheet, foldedTable, model.keyOf, oneLineRows, pageSections, sheetTable]);
   // An ungrouped page list (a phone, a narrow page) keeps the table's header recomposed on its sheet: what the rows
   // are on the left, the order they are in on the right (lab `rp` Hp "Started by Happier · Memory ↓").
   const sort = props.sort;
@@ -3414,6 +3438,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
     toggleExpanded: model.actions.toggleExpanded,
     tree: treeStage,
     wrapTitles,
+    discloseDetail,
     narrowRows,
     listColumns,
     bylineLayout,
@@ -3437,7 +3462,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
     dividedKeys,
     onPeekHeight,
     onPeekSettled,
-  }), [anatomy, rowRole, composition, dividedKeys, expandable, model.useExpanded, metrics, model.actions.toggleExpanded, treeStage, wrapTitles, narrowRows, listColumns, bylineLayout, ruledInsetPx, restingRuled, restingTextInsetPx, restingStyles, pageSections, catalogDirectory, directoryRow, onPeekHeight, onPeekSettled, progress, props.testID, props.useRowActions, props.useRowItem, reportAccessoryWidth, measuredAccessoryWidth, updateFocusedColumn, rowGeometry, transition, treeLeadingWidth]);
+  }), [anatomy, rowRole, composition, dividedKeys, expandable, model.useExpanded, metrics, model.actions.toggleExpanded, treeStage, wrapTitles, discloseDetail, narrowRows, listColumns, bylineLayout, ruledInsetPx, restingRuled, restingTextInsetPx, restingStyles, pageSections, catalogDirectory, directoryRow, onPeekHeight, onPeekSettled, progress, props.testID, props.useRowActions, props.useRowItem, reportAccessoryWidth, measuredAccessoryWidth, updateFocusedColumn, rowGeometry, transition, treeLeadingWidth]);
 
   // ---- the List engine's Collection facts ----
   const authorMultiple: NonNullable<CollectionProps<Item>['selection']>['multiple'] = props.selection?.multiple
@@ -3552,7 +3577,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
       } } : {}) },
     // A page scrolls around its list and keeps its own place. This view's saved offset is the list's own, so asking for
     // it on entering a view would pull the page back to the list's start.
-    scroll: { offsetRef: scrollOffsetRef, request: view.scrollRequest ?? (pageScroll ? null : viewportScrollRequest) },
+    scroll: { offsetRef: scrollOffsetRef, request: view.scrollRequest ?? (listOnPage ? null : viewportScrollRequest) },
     ...(pageSections && palette !== null ? {
       sectionHeaderTitleRole: sheetTable ? 'group' as const : 'section' as const,
       sectionHeaderStyle: {
@@ -3615,8 +3640,8 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
         />
       ),
     }),
-    ...(pageScroll ? { pageScroll: true } : {}),
-    ...(pageWindows ? { pageVirtualization: pageGeometry, ...(props.retainedRowKeys === undefined ? {} : { retainedRowKeys: props.retainedRowKeys }) } : {}),
+    ...(listOnPage ? { pageScroll: true } : {}),
+    ...(pageWindows && listOnPage ? { pageVirtualization: pageGeometry, ...(props.retainedRowKeys === undefined ? {} : { retainedRowKeys: props.retainedRowKeys }) } : {}),
     ...(nestedRows ? { collectionRole: 'treegrid' as const } : {}),
     wrapSectionHeader: (sectionKey, header) => (
       <driver.AnimatedView
@@ -3628,7 +3653,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
         {header}
       </driver.AnimatedView>
     ),
-  }), [canPeek, catalogDirectory, catalogSideList, directoryColumns, directoryHeadingInsetPx, driver, expandable, metrics, model, multipleStore, navigationKeys, nestedRows, onTableCellKey, setBranchOpen, treeNodes, props.retainedRowKeys, pageScroll, wrapTitles, ruledInsetPx, restingTextInsetPx, anatomy.loadingGlyph, pageWindows, pageGeometry, pageSections, sheetShown, pageSheetHeader, enclosingPageSheet, flatBrowseColors, flatBrowseSheet, containingMaterial, paintColor, palette, presentation, progress, props.groupAction, props.testID, scrollOffsetRef, singleChoice === undefined, tabStopKey, theme.colors.divider, theme.colors.elevatedSurface, theme.colors.surface, transition, view.scrollRequest, viewportScrollRequest, rowGeometry, props.useRowActions, restingHeadingInsetPx]);
+  }), [canPeek, catalogDirectory, catalogSideList, directoryColumns, directoryHeadingInsetPx, driver, expandable, metrics, model, multipleStore, navigationKeys, nestedRows, onTableCellKey, setBranchOpen, treeNodes, props.retainedRowKeys, listOnPage, wrapTitles, ruledInsetPx, restingTextInsetPx, anatomy.loadingGlyph, pageWindows, pageGeometry, pageSections, sheetShown, pageSheetHeader, enclosingPageSheet, flatBrowseColors, flatBrowseSheet, containingMaterial, paintColor, palette, presentation, progress, props.groupAction, props.testID, scrollOffsetRef, singleChoice === undefined, tabStopKey, theme.colors.divider, theme.colors.elevatedSurface, theme.colors.surface, transition, view.scrollRequest, viewportScrollRequest, rowGeometry, props.useRowActions, restingHeadingInsetPx]);
 
   // ---- Escape returns to the table from anywhere inside the Collection (web keyboard) ----
   const rootRef = useRef<View | null>(null);
@@ -3854,6 +3879,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
       />
     );
   };
+  const headerTraversal = useMountedRowTraversal();
   const columnHeader = !headerBar ? null : rowGeometry === 'list' && transition === null ? (
     <View style={[tableRowContentStyle, { height: headerHeight, borderBottomWidth: 1, borderBottomColor: theme.colors.divider }]}>
       {headerGlyph}
@@ -3863,13 +3889,13 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
       tableRulesOnTextEdges ? flatSectionTableRuleStyle : null]}>
       <View
         // Titles are read from the rows' own names; only sort buttons are controls a reader reaches here.
-        {...(sortableHeader || tableColumnSizing?.renderHandle !== undefined ? {} : { 'aria-hidden': true, accessibilityElementsHidden: true, importantForAccessibility: 'no-hide-descendants' as const })}
+        {...(sortableHeader || tableColumnSizing !== undefined ? {} : { 'aria-hidden': true, accessibilityElementsHidden: true, importantForAccessibility: 'no-hide-descendants' as const })}
         // No press border here: the full inset puts the first label on the rows' glyph edge.
         style={[tableRowContentStyle, { height: headerHeight - 1, paddingLeft: tableRulesOnTextEdges ? 0 : TABLE.insetStart,
           paddingRight: tableValueEndPx - (tableRulesOnTextEdges ? TABLE.insetEnd : 0) }]}
       >
         {treeStage === null ? null : <View style={{ width: TABLE.treeIndent }} />}
-        {headerColumns.map((column) => (
+        <TableHeaderTraversalContext.Provider value={headerTraversal}>{headerColumns.map((column) => (
           column.key === 'title' && namedOrderHeader && props.sort !== undefined ? (
             <CollectionOrderHeader
               key={column.key}
@@ -3898,16 +3924,10 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
               {...(props.testID === undefined ? {} : { testID: `${props.testID}:sort:${column.fieldKey}` })}
             />
           ) : (
-            <View key={column.key} style={[cellStyle(column as ResolvedColumn<unknown>), headerCellOverflow(column as ResolvedColumn<unknown>)]}
-              {...(sortableHeader && tableColumnSizing?.renderHandle === undefined ? { 'aria-hidden': true, accessibilityElementsHidden: true, importantForAccessibility: 'no-hide-descendants' as const } : {})}>
-              <HappierText variant="meta" tone={column.key === 'title' ? 'neutral' : 'muted'} numberOfLines={1}>
-                {column.title}
-              </HappierText>
-              <ColumnSubtitle column={column as ResolvedColumn<unknown>} />
-              {resizeHandle(column)}
-            </View>
+            <CollectionPlainHeader key={column.key} column={column as ResolvedColumn<unknown>} sortableHeader={sortableHeader}
+              resizeHandle={resizeHandle(column)} />
           )
-        ))}
+        ))}</TableHeaderTraversalContext.Provider>
       </View>
     </driver.AnimatedView>
   );
@@ -4042,7 +4062,8 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   const pushedPage = !pane && composition === 'detail' && detail !== 'none';
   // The host's pane, pushed over the page (a phone), is the page too: the list's own toolbar gives way to it alike.
   const panePushed = pane && openKey !== null && !panePlacement.beside;
-  const headerHosted = (pane || pushedPage) && (props.detailHeader !== undefined || props.useDetailHeader !== undefined);
+  const inlineSplit = !pane && composition === 'split';
+  const headerHosted = (pane || pushedPage || inlineSplit) && (props.detailHeader !== undefined || props.useDetailHeader !== undefined);
   const detailNode = openKey !== null && props.renderDetail !== undefined && detail !== 'none'
     ? <CollectionDetailHeadingFocusContext.Provider value={headerHosted ? null : headingFocus}>
         {props.renderDetail(openKey, { headerHosted, pushed: composition === 'detail' || (pane && !panePlacement.beside) })}
@@ -4201,24 +4222,24 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
     <ListMultiSelectionProvider store={multipleStore}>
     <CollectionDrawsSelectionBarContext.Provider value={multipleStore}>
     <HappierCollectionLayoutContext.Provider value={layoutState}>
-      <View ref={rootRef} testID={props.testID} style={pageScroll && Platform.OS !== 'web' ? nativePageRootStyle : rootStyle}
+      <View ref={rootRef} testID={props.testID} style={listOnPage && Platform.OS !== 'web' ? nativePageRootStyle : rootStyle}
         onLayout={pageScroll ? onPageViewportLayout : undefined}
         {...{ dataSet: { happierSelectionMode: multipleSnapshot.isSelectionMode ? 'true' : undefined } }}>
         {/* A page-sized collection scrolls the page's own header and footer with its items. */}
         {pageScroll || pushedPage || panePushed || headerOverList ? null : toolbarHeader}
-        <PageScroller enabled={pageScroll && !pageVirtualized && !onBodyEdge} grid={presentation === 'grid'} viewport={viewport} request={viewportScrollRequest}>
+        <PageScroller enabled={pageScroll && !pageVirtualized && !onBodyEdge} contained={containedSplit} grid={presentation === 'grid'} viewport={viewport} request={viewportScrollRequest}>
         {/* Page-sized content scrolls, so its selection bar floats over the enclosing page frame; otherwise the footer and
             the default bar stand fixed at the collection's bottom and keep their seat. */}
         <HappierPageBarFrameProvider scope={pageScroll ? 'inherit' : 'none'}>
         {pageScroll && !pushedPage && !panePushed ? toolbarHeader : null}
         {/* Page sections sit in the page's content column, on the edge of the page header and sections around them. */}
-        <PageColumn maxWidthPx={pageColumnMaxWidthPx} fill={!pageScroll}>
+        <PageColumn maxWidthPx={pageColumnMaxWidthPx} fill={!listOnPage}>
         <View ref={stageRef} testID={props.testID === undefined ? undefined : `${props.testID}:stage`} onLayout={onLayout}
-          style={[pageScroll ? pageStageStyle : rootStyle,
+          style={[listOnPage ? pageStageStyle : rootStyle,
             stageOnSheetEdge ? { marginHorizontal: stageEdgeInsetPx } : null,
             flatSectionTableInsetPx > 0 ? { marginHorizontal: flatSectionTableInsetPx } : null,
             stageLeadPx > 0 ? { paddingTop: stageLeadPx } : null]}>
-        <driver.AnimatedView value={progress} tracks={fadeTracks} style={pageScroll ? pageStageRowStyle : stageStyle}>
+        <driver.AnimatedView value={progress} tracks={fadeTracks} style={listOnPage ? pageStageRowStyle : stageStyle}>
             <View
               testID={props.listTestID}
               aria-hidden={!listVisible || undefined}
@@ -4365,15 +4386,15 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
               ]}
             >
               <HappierCollectionDetailWidthContext.Provider value={composition === 'split' && !overlayDetail && geometry?.mode === 'split' ? geometry.detailWidthPx : null}>
-                {pushedPage && openKey !== null ? pushedHeader : null}
-                <PushedDetailLeadContextInternal.Provider value={pushedLead}>
                 <HappierColumnEdgeContext.Provider value={detailColumnEdgePx}>
+                {pushedPage && openKey !== null ? pushedHeader : null}
+                {inlineSplit && headerHosted ? renderPushedHeader(props.detailOpenIntent === 'landing' ? 'inlineLanding' : 'inlineSplit') : null}
+                <PushedDetailLeadContextInternal.Provider value={pushedLead}>
                 {pane ? null : (props.detailHeader === undefined && props.useDetailHeader === undefined) ? detailNode
-                  // Given its identity, the platform draws the detail's title (pushed) and so owns its body's edge, the
-                  // same edge as in the details pane; beside the list the author's own header keeps the text edge in it.
+                  // The hosted detail body and its identity stand on the same text edge in every container.
                   : <DetailsPaneBody inset>{detailNode}</DetailsPaneBody>}
-                </HappierColumnEdgeContext.Provider>
                 </PushedDetailLeadContextInternal.Provider>
+                </HappierColumnEdgeContext.Provider>
               </HappierCollectionDetailWidthContext.Provider>
             </driver.AnimatedView>
           </driver.AnimatedView>
@@ -4477,11 +4498,12 @@ function CollectionOrderHeader(props: Readonly<{
   const mappedElsewhere = orderKeys === undefined && Object.entries(props.sort.orderColumns ?? {})
     .some(([column, keys]) => column !== props.column.key && keys.includes(props.sort.key));
   const current = mappedElsewhere ? undefined : selected;
+  const cellRef = useTableHeaderStop(current !== undefined);
   const title = props.column.title;
   const radioGroup = 'order';
   return (
     // The title starts where the column's values start (lab "Entry ⌄" over the titles), never centred in a wide cell.
-    <View style={[cellStyle(props.column), orderHeaderCellStyle, headerCellOverflow(props.column)]} aria-sort={current === undefined ? 'none' : props.sort.direction}>
+    <View ref={cellRef} style={[cellStyle(props.column), orderHeaderCellStyle, headerCellOverflow(props.column)]} aria-sort={current === undefined ? 'none' : props.sort.direction}>
       <Dropdown
         open={open}
         onOpenChange={setOpen}
@@ -4499,6 +4521,32 @@ function CollectionOrderHeader(props: Readonly<{
   );
 }
 
+/**
+ * A column title that orders nothing. Beside sortable titles a reader skips it, unless its column can be resized: then
+ * the title takes part in the header's traversal, or its edge would be out of the keyboard's reach.
+ */
+function CollectionPlainHeader(props: Readonly<{
+  column: ResolvedColumn<unknown>;
+  sortableHeader: boolean;
+  resizeHandle: ReactNode;
+}>): ReactElement {
+  const { column, resizeHandle } = props;
+  const resizable = resizeHandle != null;
+  const cellRef = useTableHeaderStop(false);
+  const title = (
+    <><HappierText variant="meta" tone={column.key === 'title' ? 'neutral' : 'muted'} numberOfLines={1}>{column.title}</HappierText>
+      <ColumnReferenceMark column={column} /></>
+  );
+  return (
+    <View ref={cellRef} style={[cellStyle(column), headerCellOverflow(column)]}
+      {...(props.sortableHeader && !resizable ? { 'aria-hidden': true, accessibilityElementsHidden: true, importantForAccessibility: 'no-hide-descendants' as const } : {})}>
+      {resizable && Platform.OS === 'web' ? <View role="group" aria-label={column.title} tabIndex={-1}>{title}</View> : title}
+      <ColumnSubtitle column={column} />
+      {resizeHandle}
+    </View>
+  );
+}
+
 /** A sortable column title: a button naming the field, its arrow beside the title while it is the active order. */
 function CollectionSortHeader(props: Readonly<{
   column: ResolvedColumn<unknown>;
@@ -4510,10 +4558,11 @@ function CollectionSortHeader(props: Readonly<{
   cellStyle?: HappierPortableStyle;
 }>): ReactElement {
   const active = props.sort.key === props.fieldKey;
+  const cellRef = useTableHeaderStop(active);
   const onChange = props.sort.onChange;
   const fieldKey = props.fieldKey;
   return (
-    <View style={[props.cellStyle ?? cellStyle(props.column), headerCellOverflow(props.column)]} aria-sort={active ? props.sort.direction : 'none'}>
+    <View ref={cellRef} style={[props.cellStyle ?? cellStyle(props.column), headerCellOverflow(props.column)]} aria-sort={active ? props.sort.direction : 'none'}>
       <HappierPressable
         accessibilityRole="button"
         accessibilityLabel={props.column.title}
@@ -4522,6 +4571,7 @@ function CollectionSortHeader(props: Readonly<{
         style={() => sortHeaderStyle}
       >
         <HappierText variant="meta" tone={active ? 'neutral' : 'muted'} numberOfLines={1}>{props.column.title}</HappierText>
+        <ColumnReferenceMark column={props.column} />
         {active ? (
           <CollectionSortArrow sort={props.sort} testID={props.testID} />
         ) : null}
@@ -4567,6 +4617,12 @@ const gridRowsStyle: HappierPortableStyle = { flexDirection: 'column', alignSelf
 const gridRowsFillStyle: HappierPortableStyle = { flex: 1, alignSelf: 'stretch' };
 
 /** A column's second header line: quiet, in the code face (a type is an identifier), on one line. */
+/** The arrow that says a column's values name rows elsewhere; its words are the row detail's ("→ customers"). */
+function ColumnReferenceMark(props: Readonly<{ column: ResolvedColumn<unknown> }>): ReactElement | null {
+  if (props.column.reference !== true) return null;
+  return <HappierText variant="meta" tone="muted" aria-hidden>↗</HappierText>;
+}
+
 function ColumnSubtitle(props: Readonly<{ column: ResolvedColumn<unknown> }>): ReactElement | null {
   if (props.column.subtitle === undefined) return null;
   return <HappierText variant="code" tone="muted" numberOfLines={1}>{props.column.subtitle}</HappierText>;
@@ -4733,6 +4789,8 @@ function CollectionContinuationReach(props: Readonly<{ load: () => void; busy: b
 }
 
 const pageScrollerStyle: HappierPortableStyle = { flex: 1, minWidth: 0, minHeight: 0 };
+const containedPageScrollRequest = { offset: 0 };
+const containedPageStyle: HappierPortableStyle = { flex: 1, minHeight: 0 };
 const pageStageRowStyle: HappierPortableStyle = { flexDirection: 'row', minWidth: 0 };
 
 /**
@@ -4753,16 +4811,19 @@ function PageColumn(props: Readonly<{ maxWidthPx: number | undefined; fill?: boo
   );
 }
 
-function PageScroller(props: Readonly<{ enabled: boolean; grid: boolean; viewport: HappierCollectionViewport; request: Readonly<{ offset: number }>; children?: ReactNode }>): ReactElement {
+function PageScroller(props: Readonly<{ enabled: boolean; contained: boolean; grid: boolean; viewport: HappierCollectionViewport; request: Readonly<{ offset: number }>; children?: ReactNode }>): ReactElement {
   const renderPageScroller = useOptionalPluginUiPresentationHost()?.renderPageScroller;
   const ownsScroll = props.enabled && renderPageScroller === undefined;
   // Web row visibility uses intersection observation. A grid also needs the near window for card mounting.
   const trackWindow = ownsScroll && (props.grid || Platform.OS !== 'web');
-  const { scroll, tracker, onScroll } = useCollectionScrollView(ownsScroll, trackWindow, props.viewport, props.request);
+  const { scroll, tracker, onScroll } = useCollectionScrollView(ownsScroll, trackWindow, props.viewport,
+    props.contained ? containedPageScrollRequest : props.request);
   if (!props.enabled) return <>{props.children}</>;
   if (renderPageScroller !== undefined) return <>{renderPageScroller(props.children)}</>;
   return (
-    <ScrollView ref={scroll} style={Platform.OS === 'web' ? pageScrollerStyle : nativePageContentStyle} keyboardShouldPersistTaps="handled" scrollEventThrottle={16}
+    <ScrollView ref={scroll} style={props.contained || Platform.OS === 'web' ? pageScrollerStyle : nativePageContentStyle}
+      contentContainerStyle={props.contained ? containedPageStyle : undefined}
+      scrollEnabled={!props.contained} keyboardShouldPersistTaps="handled" scrollEventThrottle={16}
       onLayout={tracker?.onLayout} onContentSizeChange={tracker?.onContentSizeChange}
       onScroll={onScroll}>
       {tracker === null ? props.children : <PluginUiScrollActivityProvider tracker={tracker}>{props.children}</PluginUiScrollActivityProvider>}

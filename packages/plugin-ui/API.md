@@ -1412,6 +1412,7 @@ Declaration: `dist/index.d.ts`
 - value `PropertyList` from `dist/index.d.ts`
 - type `PropertyListItem` from `dist/index.d.ts`
 - type `PropertyListProps` from `dist/index.d.ts`
+- value `PropertyListRow` from `dist/index.d.ts`
 - type `PropertyNameTones` from `dist/index.d.ts`
 - type `PublicUsageChartModels` from `dist/index.d.ts`
 - type `PublicUsageMetricId` from `dist/index.d.ts`
@@ -1743,6 +1744,7 @@ Declaration: `dist/index.d.ts`
 - value `buildCollectionConditionEditorLabels` from `dist/index.d.ts`
 - value `buildCollectionConditionMenu` from `dist/index.d.ts`
 - value `buildCollectionConditionTokens` from `dist/index.d.ts`
+- value `buildCollectionConditionValueChoices` from `dist/index.d.ts`
 - value `buildCollectionWhoseField` from `dist/index.d.ts`
 - value `buildHappierWorkMap` from `dist/index.d.ts`
 - value `capabilityCollectionAnatomy` from `dist/index.d.ts`
@@ -3493,6 +3495,7 @@ Declaration: `dist/components/index.d.ts`
 - value `PropertyList` from `dist/components/index.d.ts`
 - type `PropertyListItem` from `dist/components/index.d.ts`
 - type `PropertyListProps` from `dist/components/index.d.ts`
+- value `PropertyListRow` from `dist/components/index.d.ts`
 - type `PropertyNameTones` from `dist/components/index.d.ts`
 - type `PublicUsageChartModels` from `dist/components/index.d.ts`
 - type `PublicUsageMetricId` from `dist/components/index.d.ts`
@@ -3818,6 +3821,7 @@ Declaration: `dist/components/index.d.ts`
 - value `buildCollectionConditionEditorLabels` from `dist/components/index.d.ts`
 - value `buildCollectionConditionMenu` from `dist/components/index.d.ts`
 - value `buildCollectionConditionTokens` from `dist/components/index.d.ts`
+- value `buildCollectionConditionValueChoices` from `dist/components/index.d.ts`
 - value `buildCollectionWhoseField` from `dist/components/index.d.ts`
 - value `buildHappierWorkMap` from `dist/components/index.d.ts`
 - value `capabilityCollectionAnatomy` from `dist/components/index.d.ts`

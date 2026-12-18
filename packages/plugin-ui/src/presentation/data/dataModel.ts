@@ -67,6 +67,8 @@ export function formatHappierDataValue(value: HappierDataValue | null, locale?: 
  * keeps one precision. The unit word is the locale's own short form.
  */
 export function formatHappierDuration(ms: number, locale?: string): string {
+  // A time that took any time never reads as none: a fast query's 0.2 ms reads "<1 ms", not "0 ms".
+  if (ms > 0 && Math.round(ms) === 0) return `<${formatMilliseconds(1, locale)}`;
   // Rounded first, so 999.6 ms reads "1.00 sec" rather than "1,000 ms".
   if (Math.abs(Math.round(ms)) < 1000) {
     return formatMilliseconds(Math.round(ms), locale);

@@ -11,7 +11,7 @@ import {
   Text,
   usePluginTranslation,
 } from '@happier-dev/plugin-ui';
-import { CollectionConditionTokens, useHappierCollectionLayout } from '@happier-dev/plugin-ui/components';
+import { CollectionConditionTokens, useHappierCollectionLayout, useHappierPageChrome } from '@happier-dev/plugin-ui/components';
 import {
   useRelationSummary,
   useWorkbenchInstance,
@@ -36,6 +36,8 @@ export function RelationHeader(
      * the toolbar keeps the view and the filter on one line).
      */
     operations?: React.ReactNode;
+    /** The row actions in the header's "…" on a wider page (lab dbBrowse/grid). */
+    more?: React.ReactNode;
     /**
      * The rows have no key, so they can be added but not changed or removed: said once beside the toolbar, before
      * a row is opened (lab dbBrowse/noPk). `insert` says whether adding is still offered.
@@ -49,6 +51,8 @@ export function RelationHeader(
   const relation = location.relation!;
   const previous = location.fkTrail.at(-1);
   const layout = useHappierCollectionLayout();
+  // A phone's stack header keeps Refresh among its actions; a wider page draws it at the toolbar's end (lab dbBrowse/grid).
+  const folded = useHappierPageChrome()?.showsTitle === true;
   const { summary, estimatesUnavailable } = useRelationSummary(props.targetKey, relation,
     layout?.mode === 'split' || layout?.mode === 'measuring');
   const rows = formatCount(summary?.approxRows, { approximate: true, full: true });
@@ -89,6 +93,13 @@ export function RelationHeader(
           ]
         : [],
     [sort, translate],
+  );
+  const refresh = (
+    <IconButton
+      accessibilityLabel={translate('plugins.database.refresh', 'Refresh')}
+      icon={<Icon name="refresh" />}
+      onPress={() => instance.refresh(props.targetKey, relation)}
+    />
   );
   return (
     <Stack gap="small">
@@ -142,11 +153,8 @@ export function RelationHeader(
         actions={
           <>
             {props.operations}
-            <IconButton
-              accessibilityLabel={translate('plugins.database.refresh', 'Refresh')}
-              icon={<Icon name="refresh" />}
-              onPress={() => instance.refresh(props.targetKey, relation)}
-            />
+            {props.more}
+            {folded ? refresh : null}
           </>
         }
       />
@@ -177,6 +185,7 @@ export function RelationHeader(
             ) : null}
             <Stack grow />
             {props.trailing}
+            {folded ? null : refresh}
           </Row>
           {isView && location.mode === 'data' ? (
             // A view's rows are a query's answer: say why they cannot be edited, with the way to its query

@@ -504,6 +504,7 @@ export function DeploymentDatabasePage(
           destination: qualifyPluginContributionReferenceV1(view, DATABASE_PLUGIN_ID_V1),
           ...(input === undefined ? {} : { input }),
           ...(options?.subPath === undefined ? {} : { subPath: options.subPath }),
+          ...(options?.backLocation === undefined ? {} : { backLocation: options.backLocation }),
           ...(options?.instanceKey === undefined ? {} : { instanceKey: options.instanceKey }),
         });
         if (!result.ok) throw new PluginError({ code: result.reason });

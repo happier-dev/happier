@@ -17,16 +17,19 @@ import {
 } from '@happier-dev/plugin-sdk/database';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { isPluginError } from '@happier-dev/plugin-sdk';
-import { Action, Button, ContentInset, ErrorState, Icon, IconButton, LoadingState, Row, ScrollArea, Select, Stack, Text, usePluginTranslation } from '@happier-dev/plugin-ui';
+import { Action, CodeBlock, ContentInset, ErrorState, Icon, IconButton, LoadingState, Metric, Row, ScrollArea, Select, Stack, Text, usePluginTranslation } from '@happier-dev/plugin-ui';
 import { type PluginActionExecution, useExecutePluginAction } from '@happier-dev/plugin-ui/hostApi';
+import { databaseMeanTimeMs } from '../../../insights/presentation.js';
 import { workbenchTargetKey } from '../../../targetIdentity.js';
 import { useDatabaseInsights, useWorkbenchInstance, WorkbenchProvider } from '../../hooks.js';
 import { databaseFailureDetails } from '../../operationError.js';
 import { createResource } from '../../resource.js';
 import { useResource } from '../../resourceHooks.js';
 import { ACTIVITY_READ } from './ActivityView.js';
-import { FindingBrief } from './FindingBrief.js';
+import { useDetailIsPage } from './detailIsPage.js';
+import { FindingBrief, type FindingBriefMenuEntry } from './FindingBrief.js';
 import { formatCount, formatDuration, formatMoment } from './format.js';
+import { useCopyText } from './CopyText.js';
 import { STATEMENTS_BY_TOTAL_TIME } from './statements.js';
 import { InsightsSchemaSelection, insightsSchemaStatsSelection } from './TablesView.js';
 
@@ -214,9 +217,11 @@ function FindingsGroup({ target, request, shapes, choice, onDetailIsPageChange }
       preferredListRatio={0.62}
       detailHeader={key => {
         const object = byKey.get(key)?.object;
-        return { title: object ? object.kind === 'index' ? object.name : object.relation.name
+        const title = object
+          ? object.kind === 'index' ? object.name : object.relation.name
           : request.group === 'statements' ? t('plugins.database.insights.statement', 'Statement')
-            : t('plugins.database.insights.findings', 'Findings') };
+            : t('plugins.database.insights.findings', 'Findings');
+        return { title };
       }}
       renderDetail={(key, { pushed }) => {
         const finding = byKey.get(key);
@@ -242,10 +247,7 @@ function NativeFinding({ target, request, recordKey, isPage, onDetailIsPageChang
   dismissalKey?: string; onDismiss: (key: string) => void;
 }>) {
   const t = usePluginTranslation();
-  React.useLayoutEffect(() => {
-    onDetailIsPageChange(isPage);
-    return () => onDetailIsPageChange(false);
-  }, [isPage, onDetailIsPageChange]);
+  useDetailIsPage(isPage, onDetailIsPageChange);
   const selectedRequest = React.useMemo(() => {
     if (relation && (request.group === 'tables' || request.group === 'indexes')) {
       return { ...request, selection: { relation } };
@@ -259,6 +261,9 @@ function NativeFinding({ target, request, recordKey, isPage, onDetailIsPageChang
     () => (execution.status === 'success' ? DatabaseFindingReadResultV1Schema.safeParse(execution.result) : null),
     [execution],
   );
+  const rawShape = parsed?.success && parsed.data.ok ? parsed.data.finding.normalizedShape : undefined;
+  const shape = rawShape ? displayDatabaseStatementShape(rawShape) : undefined;
+  const copy = useCopyText(shape, t('plugins.database.insights.copyStatement', 'Copy statement'));
   if (demandError) return <Failure details={demandError.details} retry={refresh} />;
   if (execution.status === 'idle' || execution.status === 'pending') {
     return <LoadingState layout="line" rows={3} />;
@@ -269,7 +274,9 @@ function NativeFinding({ target, request, recordKey, isPage, onDetailIsPageChang
   if (!parsed?.success) return <Failure retry={refresh} />;
   if (!parsed.data.ok) return <Failure details={databaseFailureDetails(parsed.data)} retry={refresh} />;
   const { finding } = parsed.data;
-  const shape = finding.normalizedShape ? displayDatabaseStatementShape(finding.normalizedShape) : finding.omittedTextReason;
+  const { calls, totalTimeMs } = finding.summary;
+  const mean = calls === undefined || totalTimeMs === undefined ? null : formatDuration(databaseMeanTimeMs(BigInt(calls), totalTimeMs));
+  const total = formatDuration(totalTimeMs);
   const dismissFinding = async () => {
     if (!dismissalKey) return;
     setDismissError(null);
@@ -282,16 +289,30 @@ function NativeFinding({ target, request, recordKey, isPage, onDetailIsPageChang
         : t('plugins.database.insights.dismissFailed', 'The finding could not be dismissed.'));
     }
   };
-  return <ScrollArea><Stack gap="medium">
+  // As a statement's detail reads (dbInsights/findings): the statement in the code face, what it costs, then one action in
+  // sight and the rest, Dismiss included, behind More.
+  const more: FindingBriefMenuEntry[] = [];
+  if (shape) more.push({ item: { id: 'copy-statement', label: copy.label, icon: copy.icon, keepMenuOpen: true },
+    onSelect: copy.copy });
+  if (dismissalKey) more.push({
+    item: { id: 'dismiss-finding', label: t('plugins.database.insights.dismissFinding', 'Dismiss finding'),
+      destructive: true, disabled: dismiss.execution.status === 'pending' },
+    onSelect: dismissFinding,
+  });
+  return <ScrollArea><Stack gap="large">
+    {shape ? <CodeBlock code={shape} language="sql" wrap /> : null}
     <ContentInset>
-      <Stack gap="medium">
-        {shape ? <Text>{shape}</Text> : null}
+      <Stack gap="large">
+        {!shape && finding.omittedTextReason ? <Text tone="secondary" value={finding.omittedTextReason} /> : null}
         {finding.coverage.status === 'partial' ? <Text tone="secondary">{finding.coverage.reasons.join(', ')}</Text> : null}
-        <Row gap="small" wrap>
-          <FindingBrief target={target} recordKey={recordKey} request={selectedRequest} finding={finding} />
-          {dismissalKey ? <Button size="small" variant="secondary" busy={dismiss.execution.status === 'pending'}
-            title={t('plugins.database.insights.dismissFinding', 'Dismiss finding')} onPress={dismissFinding} /> : null}
-        </Row>
+        {calls !== undefined || total ? <Row gap="large" wrap>
+          {calls !== undefined ? <Metric size="stat" showLabel label={t('plugins.database.insights.calls', 'Calls')}
+            value={formatCount(calls, { full: true }) ?? calls} /> : null}
+          {total ? <Metric size="stat" showLabel label={t('plugins.database.insights.totalTime', 'Total time')} value={total} /> : null}
+          {mean ? <Metric size="stat" showLabel label={t('plugins.database.insights.mean', 'Mean')} value={mean} /> : null}
+        </Row> : null}
+        <FindingBrief target={target} recordKey={recordKey} request={selectedRequest} finding={finding}
+          more={more} />
       </Stack>
     </ContentInset>
     {typeof dismissError === 'string' ? <ErrorState layout="line" title={dismissError} />

@@ -2565,7 +2565,8 @@ function renderListItem(
   const identifierContent = identifier === true ? {
     ...(item.title ? { titleContent: <IdentifierRun text={item.title} /> } : {}),
     ...(item.detail ? { detailContent: <IdentifierRun text={item.detail} /> } : {}),
-  } : identifier === 'subtitle' && item.subtitle ? { subtitleContent: <IdentifierRun text={item.subtitle} /> } : null;
+  } : identifier === 'subtitle' && item.subtitle
+    ? { subtitleContent: <IdentifierRun text={item.subtitle} />, subtitleQualifiesTitle: true } : null;
   const hasSecondaryActions =
     secondaryActions !== undefined &&
     secondaryActions.length > 0 &&

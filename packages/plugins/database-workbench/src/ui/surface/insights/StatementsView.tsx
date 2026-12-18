@@ -21,6 +21,7 @@ import {
 } from '@happier-dev/plugin-ui';
 import { WorkbenchProvider, useWorkbenchInstance } from '../../hooks.js';
 import { formatCount, formatDuration, formatPercent } from './format.js';
+import { type DetailIsPageChange, useDetailIsPage } from './detailIsPage.js';
 import { StatementDetail } from './StatementDetail.js';
 import { summarizeChanges, summarizeTotals, type StatementView } from './statements.js';
 
@@ -158,6 +159,7 @@ function ShareBar(props: Readonly<{ view: StatementView }>) {
     <CapacityBar
       theme={theme}
       size="inline"
+      height={2}
       showCaption={false}
       // A share is context for the row, not a state: muted ink, as a request's waterfall draws its steps (lab
       // dbInsights/statements); a full-ink bar out-shouted the statement it measures.
@@ -208,6 +210,12 @@ function StatementByline(props: Readonly<{ view: StatementView }>) {
   );
 }
 
+/** The opened statement, and whether it is the page (pushed over its list on a phone). */
+function StatementPage(props: Readonly<{ isPage: boolean; onDetailIsPageChange?: DetailIsPageChange; children: React.ReactNode }>) {
+  useDetailIsPage(props.isPage, props.onDetailIsPageChange);
+  return props.children;
+}
+
 /**
  * Where the database spends its time: statements by total time, the producer's ranking (P4 §9: no thresholds).
  * A statement opens in the details pane; on a phone it pushes.
@@ -219,6 +227,7 @@ export function StatementsView(
     loading: boolean;
     descriptor: DatabaseDescriptorV1;
     onOpenConsole?: (sql: string) => void;
+    onDetailIsPageChange?: DetailIsPageChange;
   }>,
 ) {
   const translate = usePluginTranslation();
@@ -342,7 +351,9 @@ export function StatementsView(
         detailHeader={() => ({
           title: translate('plugins.database.insights.statement', 'Statement'),
         })}
-        renderDetail={() => detail}
+        renderDetail={(_key, { pushed }) => (
+          <StatementPage isPage={pushed} onDetailIsPageChange={props.onDetailIsPageChange}>{detail}</StatementPage>
+        )}
       />
     </Stack>
   );

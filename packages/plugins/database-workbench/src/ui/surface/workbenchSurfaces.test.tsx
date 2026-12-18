@@ -508,6 +508,21 @@ function daemonAnswers(targets: readonly DatabaseDescriptorV1[], editableTextRef
 }
 
 
+/** The Browse row actions in the header's "…" (lab dbBrowse/grid): their names, or one pressed. */
+async function rowActions(fixture: Awaited<ReturnType<typeof createPluginUiTestkit>>): Promise<readonly (string | undefined)[]> {
+  const more = await fixture.queryByRole('button', { name: 'More' });
+  if (!more) return [];
+  await fixture.press(more);
+  const names = (await fixture.queryAllByRole('menuitem')).map(item => item.name);
+  // Open, the trigger is another semantic target (expanded), so it is found again to close the menu.
+  await fixture.press(await fixture.getByRole('button', { name: 'More' }));
+  return names;
+}
+async function pressRowAction(fixture: Awaited<ReturnType<typeof createPluginUiTestkit>>, name: 'New row' | 'Export…') {
+  await fixture.press(await fixture.findByRole('button', { name: 'More' }));
+  await fixture.press(await fixture.findByRole('menuitem', { name }));
+}
+
 /** Reads settle through real promises; let them land before asking what is on screen. */
 async function settle(rounds = 10) {
     for (let index = 0; index < rounds; index += 1) await act(async () => { await Promise.resolve(); });
@@ -530,7 +545,7 @@ describe('Database workbench surfaces', () => {
     });
     try {
       await fixture.findByRole('button', { name: '48212' });
-      expect(Boolean(await fixture.queryByRole('button', { name: 'New row' }))).toBe(canWrite);
+      expect((await rowActions(fixture)).includes('New row')).toBe(canWrite);
       await fixture.press(await fixture.findByRole('button', { name: '48212' }));
       await settle(20);
       expect(Boolean(await fixture.queryByRole('button', { name: 'Delete row' }))).toBe(canWrite);
@@ -1641,6 +1656,35 @@ describe('Database workbench surfaces', () => {
       expect(await fixture.findByRole('menuitem', { name: 'paid_at · timestamptz' })).toBeTruthy();
       expect(await fixture.findByRole('menuitem', { name: 'total · numeric' })).toBeTruthy();
       expect(onChange).not.toHaveBeenCalled();
+    } finally { await fixture.dispose(); }
+  });
+
+  it('binds a declared enum choice as a text comparison, including the empty string', async () => {
+    const onChange = vi.fn();
+    const columns = [{ name: 'status', typeLabel: 'invoice_status', kind: 'text', allowedValues: ['open', '', 'uncollectible'] }] as const;
+    const observeMenu = vi.fn<PluginUiPresentationHost['renderPopover']>(() => null);
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'enum-filter', mountNonce: 'enum-filter' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: defineUiSurface(context => <PluginUiHostPresentationScope
+        environment={projectHappierUiEnvironment(context.surface)}
+        presentationHost={{ renderCodeBlock: () => null, renderIcon: () => null,
+          renderMarkdown: () => null, renderPopover: observeMenu }}>
+        <RowFilters columns={columns} conditions={undefined} onChange={onChange} />
+      </PluginUiHostPresentationScope>),
+      surfaceContext: createSurfaceContextFixture(), adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+    });
+    try {
+      await fixture.press(await fixture.getByRole('button', { name: 'Filter' }));
+      const menu = observeMenu.mock.calls.findLast(([input]) => input.open)?.[0].menu;
+      const column = menu?.items?.find(item => item.label === 'status');
+      const equal = column?.submenu?.items.find(item => item.label === 'is…');
+      const choices = equal?.submenu?.items ?? [];
+      expect(choices.map(item => item.label)).toEqual(['open', 'Empty string', 'uncollectible']);
+      const empty = choices.find(item => item.label === 'Empty string');
+      if (!menu || !empty) throw new Error('Expected the shared enum value step');
+      await act(async () => menu.onSelect(empty.id));
+      expect(onChange).toHaveBeenCalledWith({ kind: 'comparison', column: 'status', operator: 'eq', value: { type: 'text', value: '' } });
     } finally { await fixture.dispose(); }
   });
 
@@ -3146,7 +3190,10 @@ describe('Database workbench surfaces', () => {
     try {
       await settle(20);
       executeAction.mockClear();
-      await fixture.press(await fixture.getByRole('button', { name: 'New row' }));
+      // The Browse toolbar has its own test. Reach Review through either placement of New row.
+      const inlineNewRow = await fixture.queryByRole('button', { name: 'New row' });
+      if (inlineNewRow) await fixture.press(inlineNewRow);
+      else await pressRowAction(fixture, 'New row');
       expect(await fixture.getByRole('textbox', { name: 'id' })).toBeTruthy();
       const id = document.querySelector<HTMLInputElement>('input[aria-label="id"]')!;
       await act(async () => {
@@ -3165,6 +3212,8 @@ describe('Database workbench surfaces', () => {
       const reviewTitle = environment === 'production' ? 'Apply 1 change to Production' : 'Review 1 change';
       expect(await fixture.getByRole('heading', { name: reviewTitle })).toBeTruthy();
       expect(document.body.textContent).toContain(`in ${environmentName}`);
+      // Production says what Apply does to it, once (lab dbEdit/production); elsewhere nothing is added.
+      expect(document.body.textContent?.includes('Customers see the result as soon as it’s applied.')).toBe(environment === 'production');
       // The title says Production once; the description names the database and Environment without repeating it
       // ("These changes go to app in Production on Production" read twice on live).
       expect(document.body.textContent).not.toContain('on Production');
@@ -3246,7 +3295,7 @@ describe('Database workbench surfaces', () => {
     });
     try {
       await settle(20);
-      await fixture.press(await fixture.getByRole('button', { name: 'New row' }));
+      await pressRowAction(fixture, 'New row');
       await fixture.press(await fixture.getByRole('button', { name: 'Stage row' }));
       await fixture.press(await fixture.getByRole('button', { name: 'Review' }));
       await act(async () => control.press('Apply to Production'));
@@ -3265,7 +3314,7 @@ describe('Database workbench surfaces', () => {
       expect(control.presentation('Apply to Production')?.variant).toBe('secondary');
       await fixture.press(setup);
       await settle(5);
-      expect(control.presentation('Apply to Production')?.variant).toBe('destructive');
+      expect(control.presentation('Apply to Production')?.variant).toBe('primary');
       expect(write).toHaveBeenCalledTimes(1);
       await act(async () => control.press('Apply to Production'));
       expect(write).toHaveBeenCalledTimes(2);
@@ -3289,12 +3338,12 @@ describe('Database workbench surfaces', () => {
       launchInput: projectNativeJsonValueForTransport({ scope, descriptor: connected }), subPath: 'data/public/invoices',
       surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
         pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } }),
-      adapter: createPluginUiRnwSemanticSurfaceAdapter({ detailsPane: { available: true } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ detailsPane: { available: true }, overlays: true }),
       handlers: { ...connectionResourceHandlers(connected), executeAction },
     });
     try {
       const row = await fixture.findByRole('button', { name: '48212' });
-      expect(Boolean(await fixture.queryByRole('button', { name: 'New row' }))).toBe(canWrite);
+      expect((await rowActions(fixture)).includes('New row')).toBe(canWrite);
       if (!canWrite) {
         await fixture.press(row);
         expect(await fixture.getByText('Only this Environment’s database editors can make changes.')).toBeTruthy();
@@ -3373,7 +3422,7 @@ describe('Database workbench surfaces', () => {
     });
     try {
       await settle(20);
-      await fixture.press(await fixture.getByRole('button', { name: 'New row' }));
+      await pressRowAction(fixture, 'New row');
       // Each field shows the column it fills (TRACKING 1360), not only its type.
       expect(await fixture.getByText('number')).toBeDefined();
       await fixture.press(await fixture.getByRole('button', { name: 'Stage row' }));
@@ -3464,7 +3513,7 @@ describe('Database workbench surfaces', () => {
     });
     try {
       await vi.waitFor(async () => expect(await fixture.getByText('INV-2026-04812')).toBeTruthy());
-      await fixture.press(await fixture.getByRole('button', { name: 'New row' }));
+      await pressRowAction(fixture, 'New row');
       await fixture.press(await fixture.getByRole('button', { name: 'Stage row' }));
       await fixture.press(await fixture.getByRole('button', { name: 'Review' }));
       await act(async () => control.press('Apply 1 change'));
@@ -3610,7 +3659,7 @@ describe('Database workbench surfaces', () => {
     try {
       await settle(20);
       await page.press(await page.getByRole('button', { name: 'History' }));
-      const listed = (await page.getAllByRole('button')).map(button => button.name ?? '').filter(name => name.startsWith('SELECT '));
+      const listed = (await page.getAllByRole('menuitem')).map(item => item.name ?? '').filter(name => name.startsWith('SELECT '));
       expect(listed).toEqual(['SELECT latest', 'SELECT earlier']);
     } finally { await page.dispose(); }
   });
@@ -3784,7 +3833,7 @@ describe('Database workbench surfaces', () => {
       await leaveWith('50000');
       expect(await fixture.queryByText('Enter a valid int4 value')).toBeUndefined();
       await fixture.press(await fixture.getByRole('radio', { name: 'true' }));
-      expect(document.querySelector('[aria-label="id"]')).toBeNull();
+      expect(document.querySelector('input[aria-label="id"]')).toBeNull();
       expect(document.body.textContent).toContain('jsonb · Read only');
       await fixture.press(await fixture.findByRole('button', { name: 'Review' }));
       await settle(10);
@@ -3928,7 +3977,7 @@ describe('Database workbench surfaces', () => {
       expect(document.querySelector(`[aria-label="status changed from open to ${quotedValue}"]`)).toBeTruthy();
       await fixture.press(await fixture.getByRole('button', { name: 'Cancel' }));
 
-      await fixture.press(await fixture.findByRole('button', { name: 'New row' }));
+      await pressRowAction(fixture, 'New row');
       const newRowStatus = document.querySelectorAll<HTMLElement>('[role="dialog"][aria-label="New row"] [role="button"][aria-label="status"]');
       expect(newRowStatus).toHaveLength(1);
       await act(async () => { newRowStatus[0]!.click(); });
@@ -4017,6 +4066,30 @@ describe('Database workbench surfaces', () => {
       expect(document.querySelector('[aria-label="note changed from Net 30 to Revised draft"]')).toBeTruthy();
     } finally { await fixture.dispose(); }
   });
+  it('keeps New row and Export in the header "…" and Refresh at the toolbar end on a wider page (lab dbBrowse/grid)', async () => {
+    const connected = { ...descriptor, access: { canRead: true, canWrite: true } };
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'desktop-row-actions', mountNonce: 'desktop-row-actions' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: renderPage,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor: connected }), subPath: 'data/public/invoices',
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+        pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
+      handlers: { ...connectionResourceHandlers(connected), executeAction: daemonAnswers([connected], true) },
+    });
+    try {
+      await fixture.findByRole('button', { name: '48212' });
+      // No bordered triggers beside the view and the filter: the two row actions wait in the header's "…".
+      expect((await fixture.getAllByRole('button')).filter(button => button.name === 'New row' || button.name === 'Export…')).toHaveLength(0);
+      expect(await rowActions(fixture)).toEqual(['New row', 'Export…']);
+      // Refresh closes the toolbar, after Filter.
+      const buttons = (await fixture.getAllByRole('button')).map(button => button.name);
+      expect(buttons.indexOf('Refresh')).toBeGreaterThan(buttons.indexOf('Filter'));
+      await pressRowAction(fixture, 'New row');
+      expect(await fixture.getByRole('button', { name: 'Stage row' })).toBeTruthy();
+    } finally { await fixture.dispose(); }
+  });
+
   it('folds New row and Export into the phone navigation actions and keeps the toolbar to its view and filter (lab dbBrowse/gridp)', async () => {
     const connected = { ...descriptor, access: { canRead: true, canWrite: true } };
     // A phone stack header shows the title and draws the page's actions in its own band (the host folds them).
@@ -4089,7 +4162,7 @@ describe('Database workbench surfaces', () => {
       },
     });
     try {
-      await fixture.press(await fixture.findByRole('button', { name: 'New row' }));
+      await pressRowAction(fixture, 'New row');
       await fixture.press(await fixture.getByRole('button', { name: 'Stage row' }));
       await fixture.press(await fixture.findByRole('button', { name: 'Review' }));
       await act(async () => control.press('Apply 1 change'));
@@ -4111,7 +4184,7 @@ describe('Database workbench surfaces', () => {
       expect(control.presentation('Apply 1 change')).toBeUndefined();
       expect(await fixture.getByText('A new row may already have been saved. Check the table, then take it back here. Add it again only if it’s missing.')).toBeTruthy();
       await fixture.press(await fixture.getByRole('button', { name: 'Take back New row' }));
-      await fixture.press(await fixture.findByRole('button', { name: 'New row' }));
+      await pressRowAction(fixture, 'New row');
       await fixture.press(await fixture.getByRole('button', { name: 'Stage row' }));
       await fixture.press(await fixture.findByRole('button', { name: 'Review' }));
       await vi.waitFor(() => expect(control.presentation('Apply 1 change')?.disabled).toBe(false));
@@ -4304,7 +4377,60 @@ describe('Database workbench surfaces', () => {
       expect(bar).not.toBeNull();
     } finally { await fixture.dispose(); }
   });
-  it('windows a large Console history and can load a visible statement', async () => {
+  it('opens the scoped History menu from the phone run bar and disables it when cleared', async () => {
+    const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(390);
+    const actions = createPluginUiActionControlTestHost(async () => ({ ok: true, result: null }));
+    let saved: unknown = { sql: '', history: [{ sql: 'SELECT 1 AS first' }] };
+    const phoneChrome = { showsTitle: true, publishTitle: () => {},
+      renderNavigationActions: (actions: ReactNode) => <div data-testid="phone-navigation-actions">{actions}</div> };
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'phone-history', mountNonce: 'phone-history' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: context => <HappierPageChromeProvider chrome={phoneChrome}>
+        <PluginUiHostPresentationScope
+          environment={projectHappierUiEnvironment(context.surface)}
+          presentationHost={{
+            renderCodeBlock: () => null, renderIcon: () => null, renderMarkdown: () => null,
+            renderPopover: input => input.open ? phoneSheet(input, 240) : null,
+            renderActionControl: ({ control, presentation }) =>
+              <Button title={presentation.title} disabled={!control || presentation.disabled}
+                onPress={() => { void actions.press(presentation.title); }} />,
+          }}>{renderPage(context)}</PluginUiHostPresentationScope>
+      </HappierPageChromeProvider>,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor }), subPath: 'console',
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+        pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
+      handlers: { ...connectionResourceHandlers(), executeAction: daemonAnswers([descriptor]), replacePageLocation: async ({ subPath }) => subPath,
+        actionControl: actions.handler,
+        confirm: async () => true,
+        deviceState: request => {
+          if (!request.key?.includes('database-console')) return { status: 'ready', value: null };
+          if (request.operation === 'write') saved = request.value;
+          return { status: 'ready', value: saved };
+        } },
+    });
+    const header = () => document.querySelector('[data-testid="phone-navigation-actions"]')?.textContent ?? '';
+    try {
+      await settle(20);
+      expect(header()).not.toContain('History');
+      const actionBar = document.querySelector('[data-testid="database-console-run-bar"]');
+      expect(actionBar?.textContent).toContain('History');
+      expect(actionBar?.textContent).toContain('Explain');
+      expect(actionBar?.textContent).toContain('Run');
+      await fixture.press(await fixture.getByRole('button', { name: 'History' }));
+      expect(await fixture.findByRole('menuitem', { name: 'SELECT 1 AS first' })).toBeTruthy();
+      expect(await fixture.getByRole('group', { name: 'On this device · statements only' })).toBeTruthy();
+      await fixture.press(await fixture.getByRole('menuitem', { name: 'Clear history' }));
+      await settle(20);
+      // Clearing closes the list and the action bar offers no empty menu.
+      expect(await fixture.queryByRole('menuitem', { name: 'Clear history' })).toBeUndefined();
+      expect(actionBar?.textContent).toContain('No history yet');
+      expect(await fixture.queryByRole('button', { name: 'History' })).toBeUndefined();
+      expect((await fixture.getByRole('button', { name: 'No history yet' })).state?.disabled).toBe(true);
+    } finally { width.mockRestore(); await fixture.dispose(); }
+  });
+  it('loads the selected statement from a large Console history', async () => {
     const history = Array.from({ length: 500 }, (_, index) => ({ sql: `SELECT ${index + 10_000}` }));
     const fixture = await createPluginUiTestkit({
       identity: { instanceId: 'history-window', mountNonce: 'history-window' },
@@ -4313,23 +4439,17 @@ describe('Database workbench surfaces', () => {
       surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
         pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID,
       }, container: 'appPage' }, target: { kind: 'app' } }),
-      adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true, createScrollActivityTracker: () => ({
-        onScroll() {}, onLayout() {}, onContentSizeChange() {},
-        subscribe: () => () => {}, getWindow: () => ({ top: 0, bottom: 640 }),
-        measureSpan: async () => ({ top: 0 }), invalidateLayout() {}, getLayoutRevision: () => 0,
-      }) }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
       handlers: { ...connectionResourceHandlers(), executeAction: daemonAnswers([descriptor]),
         deviceState: request => ({ status: 'ready', value: request.key?.includes('database-console') ? { sql: '', history } : null }) },
     });
     try {
       await settle(20);
       await fixture.press(await fixture.getByRole('button', { name: 'History' }));
-      const visible = (await fixture.getAllByRole('button')).filter(button => /^SELECT 10\d{3}$/.test(button.name ?? ''));
-      expect(visible.length).toBeGreaterThan(0);
-      expect(visible.length).toBeLessThan(history.length);
-      const first = visible[0]!;
+      const first = await fixture.getByRole('menuitem', { name: 'SELECT 10499' });
       await fixture.press(first);
       expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Code"]')?.value).toBe(first.name);
+      expect(await fixture.queryByRole('menuitem', { name: first.name })).toBeUndefined();
     } finally { await fixture.dispose(); }
   });
 
@@ -4373,7 +4493,7 @@ describe('Database workbench surfaces', () => {
     try {
       await settle(20);
       await other.press(await other.getByRole('button', { name: 'History' }));
-      expect(await other.getByRole('button', { name: "SELECT 'env-b'" })).toBeTruthy();
+      expect(await other.getByRole('menuitem', { name: "SELECT 'env-b'" })).toBeTruthy();
     } finally { await other.dispose(); }
 
     const page = await open('env-a', 'history-a');
@@ -4381,22 +4501,22 @@ describe('Database workbench surfaces', () => {
       await settle(20);
       await page.press(await page.getByRole('button', { name: 'History' }));
       const clear = async () => {
-        await page.press(await page.getByRole('button', { name: 'Clear history' }));
+        await page.press(await page.getByRole('menuitem', { name: 'Clear history' }));
         await settle();
       };
       await clear();
       expect(confirm).toHaveBeenCalledOnce();
-      expect(await page.getByRole('button', { name: "SELECT 'env-a'" })).toBeTruthy();
+      expect(await page.getByRole('menuitem', { name: "SELECT 'env-a'" })).toBeTruthy();
 
       storageUnavailable = true;
       await clear();
       expect(await page.getByText("Couldn't clear your history. Try again.")).toBeTruthy();
       expect(document.body.textContent).not.toContain('storage_unavailable');
-      expect(await page.getByRole('button', { name: "SELECT 'env-a'" })).toBeTruthy();
+      expect(await page.getByRole('menuitem', { name: "SELECT 'env-a'" })).toBeTruthy();
 
       storageUnavailable = false;
       await clear();
-      expect(await page.queryByRole('button', { name: 'Clear history' })).toBeFalsy();
+      expect(await page.queryByRole('menuitem', { name: 'Clear history' })).toBeFalsy();
       expect(await page.queryByRole('button', { name: 'History' })).toBeFalsy();
       expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Code"]')?.value).toBe('SELECT 42');
     } finally { await page.dispose(); }
@@ -4410,7 +4530,7 @@ describe('Database workbench surfaces', () => {
     try {
       await settle(20);
       await otherReopened.press(await otherReopened.getByRole('button', { name: 'History' }));
-      expect(await otherReopened.getByRole('button', { name: "SELECT 'env-b'" })).toBeTruthy();
+      expect(await otherReopened.getByRole('menuitem', { name: "SELECT 'env-b'" })).toBeTruthy();
     } finally { await otherReopened.dispose(); }
   });
 
@@ -4534,7 +4654,7 @@ describe('Database workbench surfaces', () => {
             columns: ['id', 'customer_id', 'invoice_key', 'total'].map(name => ({ name, nativeType: 'int8', semanticType: 'integer' })),
             rows: [{ cells: ['1001', '2002', '3003', '4004'].map(value => ({ type: 'integer', value })) }],
             command: 'SELECT',
-            durationMs: 42,
+            durationMs: 301.34,
             completeness: { complete: true },
           }] } };
         },
@@ -4551,7 +4671,8 @@ describe('Database workbench surfaces', () => {
       await settle(20);
       expect(await fixture.getByText('1001')).toBeTruthy();
       expect(await fixture.getByText('2002 · 3003 · 4,004')).toBeTruthy();
-      expect(await fixture.getByText('1 row · 42 ms')).toBeTruthy();
+      // One duration format: no decimals that come and go between runs (DESIGN-ACCEPT-DBW-1214 round 4, 16).
+      expect(await fixture.queryByText('1 row · 301 ms')).toBeDefined();
       expect(renderResult).toHaveBeenCalled();
       // The perf journey dbw-console-run waits on a result row.
       expect(document.querySelector('[data-testid^="database-result-row:"]')).not.toBeNull();

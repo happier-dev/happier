@@ -11,7 +11,7 @@ import { Avatar, Icon, TaskStatusGlyph, HappierStatusDot, Text } from '@happier-
 
 type PopoverInput = Parameters<PluginUiPresentationHost['renderPopover']>[0];
 type MenuInput = PopoverInput & Readonly<{ menu: NonNullable<PopoverInput['menu']> }>;
-type MenuProjectionInput = Pick<MenuInput['menu'], 'items' | 'groups' | 'radioGroups' | 'keepOpen' | 'showGroupLabels'>;
+type MenuProjectionInput = Pick<MenuInput['menu'], 'items' | 'groups' | 'radioGroups' | 'showGroupLabels'>;
 
 function projectMenu(menu: MenuProjectionInput, canCommitActions: boolean, theme: ReturnType<typeof useHappierUiTheme>) {
     const source = resolveHappierMenuContent(menu);
@@ -41,7 +41,7 @@ function projectMenu(menu: MenuProjectionInput, canCommitActions: boolean, theme
                 : item.icon ? { icon: <Icon name={item.icon} size="small" tone={item.destructive ? 'danger' : 'secondary'} /> } : {}),
         ...(item.kind === 'checkbox' ? { checked: item.checked, multiSelect: true }
             : item.kind === 'radio' ? { checked: radioGroups.get(item.radioGroupId)?.selectedId === item.id } : {}),
-        ...(item.kind === 'checkbox' || (menu.keepOpen && item.action === undefined) ? { keepMenuOpen: true } : {}),
+        ...(item.keepMenuOpen ? { keepMenuOpen: true } : {}),
         ...(item.action?.accessibilityLabel === undefined ? {} : { accessibilityLabel: item.action.accessibilityLabel }),
         ...(item.price !== undefined ? {
             accessibilityLabel: item.action?.accessibilityLabel ?? [item.label, item.subtitle, item.price].filter(Boolean).join(' · '),
@@ -85,11 +85,11 @@ function projectMenu(menu: MenuProjectionInput, canCommitActions: boolean, theme
 export function PluginUiMenuPresentation({ input, controls }: Readonly<{ input: MenuInput; controls?: PluginSurfaceActionControls }>): React.ReactElement {
     const theme = useHappierUiTheme();
     const menu = input.menu;
-    const { items: menuItems, groups, radioGroups, keepOpen, showGroupLabels } = menu;
+    const { items: menuItems, groups, radioGroups, showGroupLabels } = menu;
     const canCommitActions = controls !== undefined;
     const { items, allItems, separateCategories, categoryTitles } = React.useMemo(
-        () => projectMenu({ items: menuItems, groups, radioGroups, keepOpen, showGroupLabels }, canCommitActions, theme),
-        [menuItems, groups, radioGroups, keepOpen, showGroupLabels, canCommitActions, theme],
+        () => projectMenu({ items: menuItems, groups, radioGroups, showGroupLabels }, canCommitActions, theme),
+        [menuItems, groups, radioGroups, showGroupLabels, canCommitActions, theme],
     );
     return <DropdownMenu open={input.open} onOpenChange={open => { if (!open) input.onRequestClose(); }}
         trigger={null} items={items} search={menu.search !== undefined} searchControl={menu.search}

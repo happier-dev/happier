@@ -874,6 +874,70 @@ describe('Collection table', () => {
     }
   });
 
+  it('marks a reference column in its header and keeps its name', () => {
+    const fields = [{ key: 'customer', title: 'customer_id', subtitle: 'bigint', minWidth: 96, priority: 1, sortable: true, reference: true, render: (item: Entry) => item.title },
+      { key: 'plain', title: 'number', minWidth: 96, priority: 1, sortable: true, render: (item: Entry) => item.title }];
+    const view = mount({ anatomy: { ...anatomy, columnsOverflow: 'scroll' as const, fields }, detail: 'none', sort: { key: 'plain', direction: 'ascending', onChange: () => {} } });
+    try {
+      view.measure(1200);
+      const header = (name: string) => view.container.querySelector(`[role="button"][aria-label="${name}"]`);
+      expect(header('customer_id')?.textContent).toBe('customer_id↗');
+      expect(header('number')?.textContent).toBe('number↑');
+    } finally { view.unmount(); }
+  });
+
+  it('gives the column titles one Tab stop, with the resize edge of the column it stands on', async () => {
+    const onChange = vi.fn();
+    const onResizeEnd = vi.fn();
+    const field = (index: number) => ({ key: `c${index}`, title: `Column ${index}`, minWidth: 100, priority: 1,
+      // The last two columns order nothing but can be resized, as every column of a sized table can.
+      ...(index < 11 ? { sortable: true } : {}), render: (item: Entry) => item.title });
+    const fields = Array.from({ length: 12 }, (_unused, index) => field(index + 1));
+    const columns = (shown: typeof fields) => ({ ...anatomy, columnsOverflow: 'scroll' as const, fields: shown });
+    const resizable = [2, 3, 12];
+    const sizing = { widths: new Map(resizable.map(index => [`c${index}`, 120])), onResizeEnd };
+    const sort = { key: 'c3', direction: 'ascending' as const, onChange };
+    const view = mount({ anatomy: columns(fields), detail: 'none', reducedMotion: true, sort, tableColumnSizing: sizing });
+    const settle = () => act(async () => { await Promise.resolve(); });
+    const named = (label: string) => view.container.querySelector<HTMLElement>(`[aria-label="${label}"]`)!;
+    const stops = () => [...view.container.querySelectorAll<HTMLElement>('[tabindex="0"]')].map(node => node.getAttribute('aria-label') ?? '')
+      .filter(label => /^(Resize )?Column \d+$/u.test(label));
+    const press = (label: string, key: string) => act(async () => {
+      named(label).dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+    });
+    try {
+      view.measure(1200);
+      await settle();
+      // It starts on the sorted column.
+      expect(stops()).toEqual(['Column 3', 'Resize Column 3']);
+      act(() => named('Column 3').focus());
+      await press('Column 3', 'ArrowLeft');
+      expect(document.activeElement).toBe(named('Column 2'));
+      expect(stops()).toEqual(['Column 2', 'Resize Column 2']);
+      await press('Column 2', 'Home');
+      expect(document.activeElement?.getAttribute('aria-label')).toBe('Entry');
+      expect(stops()).toEqual([]);
+      // A title that orders nothing still takes its turn: its edge is reached from it.
+      await press('Entry', 'End');
+      expect(document.activeElement).toBe(named('Column 12'));
+      expect(stops()).toEqual(['Column 12', 'Resize Column 12']);
+      await press('Column 12', 'ArrowLeft');
+      expect(document.activeElement).toBe(named('Column 11'));
+      expect(onChange).not.toHaveBeenCalled();
+      // The edge keeps its own arrows, and leaves the stop on its column.
+      act(() => named('Resize Column 12').focus());
+      await press('Resize Column 12', 'ArrowRight');
+      expect(onResizeEnd).toHaveBeenCalledWith(expect.objectContaining({ columnKey: 'c12' }));
+      expect(stops()).toEqual(['Column 12', 'Resize Column 12']);
+      // A hidden column hands the stop back to the sorted one.
+      await view.update({ anatomy: columns(fields.slice(0, 11)) });
+      await settle();
+      expect(stops()).toEqual(['Column 3', 'Resize Column 3']);
+    } finally {
+      view.unmount();
+    }
+  });
+
   it('commits a pointer resize once after displaying its preview', async () => {
     const onResizeEnd = vi.fn();
     const anatomyWithField = { ...anatomy, columnsOverflow: 'scroll' as const, fields: [
@@ -3327,6 +3391,26 @@ describe('detail auto', () => {
     view.unmount();
   });
 
+  it('names and closes an inline split detail without putting its title on the page', async () => {
+    const view = mount({
+      detailHeader: (key) => ({ title: `Entry ${key}`, subtitle: 'Captured locally' }),
+      renderDetail: (key, { headerHosted }) => <Text>{headerHosted ? `Detail ${key}` : `Unhosted ${key}`}</Text>,
+    });
+    try {
+      view.measure(1440);
+      await view.setOpen('a');
+      const detail = view.query('collection-detail')!;
+      expect(detail.querySelector('[role="heading"]')?.textContent).toBe('Entry a');
+      expect(detail.textContent).toContain('Captured locally');
+      expect(view.container.textContent).toContain('Detail a');
+      act(() => { detail.querySelector<HTMLElement>('[aria-label="Close"]')!.click(); });
+      expect(view.openChanges).toEqual([null]);
+      await view.update({ detailOpenIntent: 'landing' });
+      expect(detail.querySelector('[role="heading"]')?.textContent).toBe('Entry a');
+      expect(detail.querySelector('[aria-label="Close"]')).toBeNull();
+    } finally { view.unmount(); }
+  });
+
   it('pushes the detail where both panes do not fit, and never shows the table there', async () => {
     const view = mount();
     view.measure(390);
@@ -4884,6 +4968,16 @@ describe('row hairlines', () => {
       view.unmount();
       (globalThis as { matchMedia?: unknown }).matchMedia = matchMedia;
     }
+  });
+
+  // The database's rows at 390: the grid that scrolls itself folded to two-line rows with nothing between them, while the
+  // page's own tables ruled theirs (DESIGN.md "One list-row rule, in every list and column, at every width").
+  it.each([undefined, 'page'] as const)('rules the two-line rows of a table folded to a phone list (scroll: %s)', (scroll) => {
+    const view = mount({ presentation: 'table', detail: 'none', grouped: false, minListWidth: 420, ...(scroll ? { scroll } : {}) });
+    try {
+      view.measure(374);
+      expect(entries.map((entry) => footRules(view.query(`row:${entry.id}:cell`)!).length)).toEqual([1, 1, 0]);
+    } finally { view.unmount(); }
   });
 
   // DBW-PAGES-1212 p86 (Workbench Overview → Tables at 390): the folded table's lines ran 56-381 on a page whose text and

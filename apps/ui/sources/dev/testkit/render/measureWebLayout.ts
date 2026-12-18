@@ -76,6 +76,8 @@ export type WebLayoutMeasurement = Readonly<{
     rects: ReadonlyMap<string, readonly WebLayoutRect[]>;
     /** The one box for a test id; throws when it is missing, so a renamed id never measures nothing. */
     rect: (testId: string) => WebLayoutRect;
+    /** The test id each of `tabPresses` reached, in order (null where the control has none). */
+    tabStops: readonly (string | null)[];
     /** Boxes of every element whose own text is exactly `text`. */
     textRects: (text: string) => readonly WebLayoutRect[];
 }>;
@@ -255,6 +257,8 @@ export async function measureWebLayout(container: HTMLElement, options: Readonly
     focusedTestId?: string;
     /** A key pressed once the control holds focus, as a reader does while a landing still holds it. */
     keyAfterFocus?: string;
+    /** Tab presses from the page's start (or the focused control); `tabStops` names what each one reached. */
+    tabPresses?: number;
     /** Test ids whose box sides are hit-tested too (`receivesPointerAtEdges`). */
     edgeProbeTestIds?: readonly string[];
     /** Optional visual evidence of the same settled layout measured below. */
@@ -354,6 +358,11 @@ export async function measureWebLayout(container: HTMLElement, options: Readonly
         if (options.textBaselines !== undefined) await page.evaluate(() => document.fonts.ready.then(() => undefined));
         if (options.focusedTestId) await page.getByTestId(options.focusedTestId).focus();
         if (options.keyAfterFocus) await page.keyboard.press(options.keyAfterFocus);
+        const tabStops: (string | null)[] = [];
+        for (let press = 0; press < (options.tabPresses ?? 0); press += 1) {
+            await page.keyboard.press('Tab');
+            tabStops.push(await page.evaluate(() => document.activeElement?.getAttribute('data-testid') ?? null));
+        }
         if (process.env.HAPPIER_TEST_WEB_LAYOUT_DEBUG) {
             console.log('DEBUG', await page.evaluate((selector: string) => Array.from(document.querySelectorAll(selector)).map((element) => {
                 const chain: string[] = [];
@@ -441,6 +450,7 @@ export async function measureWebLayout(container: HTMLElement, options: Readonly
         for (const [id, rect] of measured.byTestId) rects.set(id, [...(rects.get(id) ?? []), rect]);
         return {
             rects,
+            tabStops,
             rect: (testId) => {
                 const found = rects.get(testId)?.[0];
                 if (found === undefined) throw new Error(`measureWebLayout: no element with data-testid "${testId}"`);

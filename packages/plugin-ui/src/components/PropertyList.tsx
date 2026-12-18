@@ -261,50 +261,56 @@ export function PropertyList(props: PropertyListProps): ReactElement {
       style={{ gap: theme.spacing.xsmall }}
     >
       {props.items.map((item) => (
-        <View
-          key={item.id}
-          testID={
-            props.testID === undefined
-              ? undefined
-              : `${props.testID}.${item.id}`
-          }
-          style={{
-            // A value is a short summary that opens its picker, so it stays beside its label on every width
-            // (ui-craft: only a switch, a short value or a chevron sits right of a label).
-            flexDirection: 'row',
-            alignItems: 'center',
-            gap: theme.spacing.medium,
-            minHeight: theme.spacing.xlarge + theme.spacing.small,
-          }}
-        >
-          <View style={{ width: PROPERTY_LABEL_WIDTH_PX, flexShrink: 0 }}>
-            <Text
-              variant="meta"
-              tone="secondary"
-              value={item.label}
-              numberOfLines={1}
+        <PropertyListRow key={item.id} label={item.label}
+          testID={props.testID === undefined ? undefined : `${props.testID}.${item.id}`}>
+          {item.value === null || item.valueLeading === undefined ? null : (
+            // Decoration: the value's words already name it, so the mark is not announced a second time.
+            <View aria-hidden importantForAccessibility="no-hide-descendants">{item.valueLeading}</View>
+          )}
+          {/* A value that opens its picker is a quiet button whose words stand on the value edge (its hover slab
+              reaches into the gutter), so editable and read-only values read as one column. */}
+          <View style={{ flexShrink: 1, minWidth: 0 }}><HappierTextActionEdgeContext.Provider value="start">
+            <PropertyValue
+              item={item}
+              disabled={props.disabled === true || item.busy === true}
+              {...(props.testID === undefined
+                ? {}
+                : { testID: `${props.testID}.${item.id}.value` })}
             />
+            </HappierTextActionEdgeContext.Provider>
           </View>
-          <View style={{ flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: theme.spacing.xsmall }}>
-            {item.value === null || item.valueLeading === undefined ? null : (
-              // Decoration: the value's words already name it, so the mark is not announced a second time.
-              <View aria-hidden importantForAccessibility="no-hide-descendants">{item.valueLeading}</View>
-            )}
-            {/* A value that opens its picker is a quiet button whose words stand on the value edge (its hover slab
-                reaches into the gutter), so editable and read-only values read as one column. */}
-            <View style={{ flexShrink: 1, minWidth: 0 }}><HappierTextActionEdgeContext.Provider value="start">
-              <PropertyValue
-                item={item}
-                disabled={props.disabled === true || item.busy === true}
-                {...(props.testID === undefined
-                  ? {}
-                  : { testID: `${props.testID}.${item.id}.value` })}
-              />
-              </HappierTextActionEdgeContext.Provider>
-            </View>
-          </View>
-        </View>
+        </PropertyListRow>
       ))}
+    </View>
+  );
+}
+
+/** The shared label and value columns. A field that needs room can put its value below its label and type. */
+export function PropertyListRow(props: Readonly<{
+  label: string;
+  typeLabel?: string;
+  detail?: ReactNode;
+  valueBelow?: boolean;
+  children: ReactNode;
+  testID?: string;
+}>): ReactElement {
+  const { spacing } = usePluginTheme();
+  return (
+    <View testID={props.testID} style={{
+      flexDirection: props.valueBelow ? 'column' : 'row',
+      alignItems: props.valueBelow ? 'stretch' : 'center',
+      gap: props.valueBelow ? spacing.xsmall : spacing.medium,
+      minHeight: spacing.xlarge + spacing.small,
+    }}>
+      <View style={props.valueBelow ? undefined : { width: PROPERTY_LABEL_WIDTH_PX, flexShrink: 0 }}>
+        <Text variant={props.typeLabel === undefined ? 'meta' : 'label'} tone={props.typeLabel === undefined ? 'secondary' : 'neutral'}
+          value={props.label} numberOfLines={props.valueBelow ? undefined : 1} />
+        {props.typeLabel === undefined ? null : <Text variant="code" tone="secondary" value={props.typeLabel} />}
+        {props.detail}
+      </View>
+      <View style={{ flex: props.valueBelow ? undefined : 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: spacing.xsmall }}>
+        {props.valueBelow ? <View style={{ flex: 1, minWidth: 0 }}>{props.children}</View> : props.children}
+      </View>
     </View>
   );
 }
@@ -668,16 +674,16 @@ function PropertyChoiceMenu(
         ? [{ id: DIRECTORY_STATUS_ID, label: translate('happier.plugin-ui.propertyList.loading', 'Loading\u2026'), disabled: true }]
         : [{ id: DIRECTORY_STATUS_ID, label: directory.unavailableLabel
             ?? translate('happier.plugin-ui.propertyList.unavailable', 'This list couldn\u2019t be loaded'), disabled: true },
-          ...(directory.retry === undefined ? [] : [{ id: DIRECTORY_RETRY_ID, label: translate('happier.plugin-ui.propertyList.retry', 'Try again') }])];
+          ...(directory.retry === undefined ? [] : [{ id: DIRECTORY_RETRY_ID, label: translate('happier.plugin-ui.propertyList.retry', 'Try again'), keepMenuOpen: true }])];
     return [
       ...readPropertyChoices(editor.choices).map((choice): MenuItem => ({
         ...propertyChoiceMenuItem(choice),
         ...(multiple
           ? { kind: 'checkbox' as const, checked: chosen.has(choice.id) }
-          : { kind: 'radio' as const, radioGroupId }),
+          : { kind: 'radio' as const, radioGroupId, keepMenuOpen: true }),
       })),
       ...(clearable && !multiple
-        ? [{ id: CLEAR_ID, label: clearLabel ?? translate('happier.plugin-ui.propertyList.clear', 'Clear') }]
+        ? [{ id: CLEAR_ID, label: clearLabel ?? translate('happier.plugin-ui.propertyList.clear', 'Clear'), keepMenuOpen: true }]
         : []),
       ...directoryItems,
     ];

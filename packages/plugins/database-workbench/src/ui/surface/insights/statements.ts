@@ -4,7 +4,7 @@ import type {
     DatabaseStatsReadV1,
 } from '@happier-dev/plugin-sdk/database';
 import { WORKBENCH_DISPLAY_PAGE_ROWS } from '../mount.js';
-import { projectDatabaseStatementMetrics, selectDatabaseStatement } from '../../../insights/presentation.js';
+import { databaseMeanTimeMs, projectDatabaseStatementMetrics, selectDatabaseStatement } from '../../../insights/presentation.js';
 
 export type StatementsObservation = Extract<
   DatabaseStatsObservationV1,
@@ -86,7 +86,7 @@ export function summarizeTotals(
     calls += BigInt(view.row.calls);
     timeMs += view.row.totalTimeMs;
   }
-  return { calls, timeMs, meanMs: calls > 0n ? timeMs / Number(calls) : null };
+  return { calls, timeMs, meanMs: databaseMeanTimeMs(calls, timeMs) };
 }
 
 export function summarizeChanges(
@@ -108,7 +108,7 @@ export function summarizeChanges(
   return {
     calls,
     timeMs,
-    meanMs: calls > 0n ? timeMs / Number(calls) : null,
+    meanMs: databaseMeanTimeMs(calls, timeMs),
     compared: compared.length,
   };
 }

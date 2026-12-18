@@ -221,10 +221,15 @@ describe('controlled overlay presentation', () => {
     function Choices() {
       const anchor = useRef<HTMLButtonElement>(null);
       const [open, setOpen] = useState(false);
+      const [checked, setChecked] = useState<readonly string[]>([]);
       return <><button ref={anchor} onClick={() => setOpen(true)}>Move</button>{open ? <HostedAnchoredMenu anchorRef={anchor} onOpenChange={setOpen} accessibilityLabel="Move to"
-        items={[{ id: 'first', label: 'First' }, { id: 'second', label: 'Second' }]}
-        groups={[{ id: 'unavailable', accessibilityLabel: 'Unavailable', items: [{ id: 'locked', label: 'Locked', subtitle: 'Read only', disabled: true }] }]}
-        onSelect={id => { selected.push(id); }} /> : null}</>;
+        items={[{ id: 'first', label: 'First' }, { id: 'second', label: 'Second' },
+          { id: 'starred', label: 'Starred', kind: 'checkbox', checked: checked.includes('starred') }]}
+        groups={[
+          { id: 'unavailable', accessibilityLabel: 'Unavailable', items: [{ id: 'locked', label: 'Locked', subtitle: 'Read only', disabled: true }] },
+          { id: 'filters', accessibilityLabel: 'Filters', items: [{ id: 'shared', label: 'Shared', kind: 'checkbox', checked: checked.includes('shared') }] },
+        ]}
+        onSelect={id => { selected.push(id); setChecked(values => [...values, id]); }} /> : null}</>;
     }
     const context = createSurfaceContext();
     const mount = mountThroughReactNativeWeb(<PluginUiProvider hostApi={createHostApiStub(context)} context={context}><Choices /></PluginUiProvider>);
@@ -239,13 +244,21 @@ describe('controlled overlay presentation', () => {
       expect(mount.container.querySelector('[role="group"][aria-label="Unavailable"]')?.textContent).toContain('Unavailable');
       expect(rows()[2]?.getAttribute('aria-disabled')).toBe('true');
       await key('ArrowDown'); expect(document.activeElement).toBe(rows()[1]);
-      await key('ArrowDown'); expect(document.activeElement).toBe(rows()[1]);
-      await key('ArrowUp'); expect(document.activeElement).toBe(rows()[0]);
+      await key('ArrowDown'); expect(document.activeElement?.getAttribute('aria-label')).toBe('Starred');
+      await key('ArrowDown'); expect(document.activeElement?.getAttribute('aria-label')).toBe('Shared');
+      await key('Home'); expect(document.activeElement).toBe(rows()[0]);
       await key('Escape'); expect(mount.container.querySelector('dialog')).toBeNull(); expect(document.activeElement).toBe(anchor);
       expect(selected).toEqual([]);
       await act(async () => anchor.click()); await key('ArrowDown'); await key('Enter');
       expect(selected).toEqual(['second']); expect(mount.container.querySelector('dialog')).toBeNull(); expect(document.activeElement).toBe(anchor);
       await act(async () => anchor.click());
+      const checkbox = (label: string) => mount.container.querySelector<HTMLElement>(`[role="menuitemcheckbox"][aria-label="${label}"]`);
+      for (const label of ['Starred', 'Shared']) {
+        expect(checkbox(label)?.getAttribute('aria-checked')).toBe('false');
+        await act(async () => checkbox(label)!.click());
+        expect(checkbox(label)?.getAttribute('aria-checked')).toBe('true');
+      }
+      expect(selected).toEqual(['second', 'starred', 'shared']);
       await act(async () => mount.container.querySelector('dialog')!.dispatchEvent(new Event('cancel', { cancelable: true })));
       expect(mount.container.querySelector('dialog')).toBeNull(); expect(document.activeElement).toBe(anchor);
     } finally {

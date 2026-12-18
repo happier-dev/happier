@@ -20,30 +20,37 @@ import type { StatementView } from './statements.js';
 import { projectDatabaseStatementMetrics } from '../../../insights/presentation.js';
 import { workbenchTargetKey } from '../../../targetIdentity.js';
 import { databaseStatementBaseline } from '../../../insights/brief.js';
+import { useCopyText } from './CopyText.js';
 import { FindingBrief } from './FindingBrief.js';
-import { StatementIndexAdvice } from './StatementIndexAdvice.js';
+import { StatementIndexAdvice, useStatementIndexAdvice } from './StatementIndexAdvice.js';
 
 /**
  * One statement: its shape, what it costs, what changed since your last look, and where to go next. The same body
  * serves the page's details pane, the rail's details tab and the phone's pushed page.
  */
-export function StatementDetail(
-  props: Readonly<{
+export function StatementDetail(props: StatementDetailProps) {
+  // Another statement starts its own check and its own menu.
+  return <StatementDetailBody key={JSON.stringify([workbenchTargetKey(props.descriptor.target), props.view.row.key])} {...props} />;
+}
+
+type StatementDetailProps = Readonly<{
     view: StatementView;
     descriptor: DatabaseDescriptorV1;
     /** Opens the shape in the Console beside its tables; absent where the Console isn't reachable. */
     onOpenConsole?: (sql: string) => void;
-  }>,
-) {
+  }>;
+
+function StatementDetailBody(props: StatementDetailProps) {
   const translate = usePluginTranslation();
   const { row, change } = props.view;
   const { engine, target } = props.descriptor;
-  const detailKey = JSON.stringify([workbenchTargetKey(target), row.key]);
+  const advice = useStatementIndexAdvice(target, row.key);
   const hit = projectDatabaseStatementMetrics(row).bufferHitRatio;
   const mean = formatDuration(props.view.meanMs);
   const changedMean = change ? formatDuration(change.meanTimeMs) : null;
   // The shape is the fingerprint key; the person reads it as SQL.
   const shape = row.shape === undefined ? undefined : displayDatabaseStatementShape(row.shape);
+  const copy = useCopyText(shape, translate('plugins.database.insights.copyStatement', 'Copy statement'));
   const onOpenConsole = props.onOpenConsole;
   const openConsole = shape && onOpenConsole ? () => onOpenConsole(shape) : null;
   return (
@@ -54,11 +61,6 @@ export function StatementDetail(
           language="sql"
           // A statement is read whole before it is copied or explained, never scrolled sideways.
           wrap
-          copyLabel={translate(
-            'plugins.database.insights.copyStatement',
-            'Copy statement',
-          )}
-          copiedLabel={translate('plugins.database.insights.copied', 'Copied')}
         />
       ) : null}
       <ContentInset testID="statement-detail-content">
@@ -146,15 +148,22 @@ export function StatementDetail(
               variant="meta"
               value={translate(
                 'plugins.database.insights.explainHint',
-                'Statement statistics say how much time it takes, not why. Open it in the Console and Explain shows how it reads its rows.',
+                'Statement statistics show how long it takes. Open the statement in the Console and choose Explain to see how it reads rows.',
               )}
             />
           ) : null}
           <FindingBrief
-            key={detailKey}
             target={target}
             recordKey={row.key}
             baseline={databaseStatementBaseline(props.view.observation, row)}
+            more={shape ? [
+              ...(engine === 'postgresql' ? [{
+                item: { id: 'check-index', label: translate('plugins.database.insights.adviceCheck', 'Check for index suggestions'),
+                  disabled: advice.execution.status === 'pending' },
+                onSelect: advice.run,
+              }] : []),
+              { item: { id: 'copy-statement', label: copy.label, icon: copy.icon, keepMenuOpen: true }, onSelect: copy.copy },
+            ] : undefined}
             lead={openConsole ? (
               <Button
                 variant="primary"
@@ -164,7 +173,7 @@ export function StatementDetail(
               />
             ) : null}
           />
-          {engine === 'postgresql' && shape ? <StatementIndexAdvice key={`advice:${detailKey}`} target={target} statementKey={row.key} /> : null}
+          <StatementIndexAdvice target={target} statementKey={row.key} advice={advice} />
         </Stack>
       </ContentInset>
     </Stack>

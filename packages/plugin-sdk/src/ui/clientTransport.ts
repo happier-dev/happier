@@ -1410,6 +1410,7 @@ export async function createPluginUiHostApiClientFromTransport(
                 destination,
                 ...(input === undefined ? {} : { input }),
                 ...(requestOptions?.subPath === undefined ? {} : { subPath: requestOptions.subPath }),
+                ...(requestOptions?.backLocation === undefined ? {} : { backLocation: requestOptions.backLocation }),
                 ...(requestOptions?.instanceKey === undefined ? {} : { instanceKey: requestOptions.instanceKey }),
                 ...(requestOptions?.presentation === undefined ? {} : { presentation: requestOptions.presentation }),
             }, requestOptions?.signal);

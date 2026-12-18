@@ -1775,6 +1775,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.capture.cleared'
     | 'plugins.database.capture.exampleRequest'
     | 'plugins.database.capture.executions'
+    | 'plugins.database.capture.executionsInRequest'
     | 'plugins.database.capture.incomplete'
     | 'plugins.database.capture.inspectRequest'
     | 'plugins.database.capture.lastGapStoreBusy'
@@ -1795,6 +1796,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.capture.queries'
     | 'plugins.database.capture.readFailed'
     | 'plugins.database.capture.reading'
+    | 'plugins.database.capture.repeatDistinct'
     | 'plugins.database.capture.restartRequired'
     | 'plugins.database.capture.retry'
     | 'plugins.database.capture.statement'
@@ -1898,8 +1900,10 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.console.explainViewText'
     | 'plugins.database.console.history'
     | 'plugins.database.console.historyFailed'
+    | 'plugins.database.console.historyNone'
     | 'plugins.database.console.historyOneRow'
     | 'plugins.database.console.historyRows'
+    | 'plugins.database.console.historyScope'
     | 'plugins.database.console.mode'
     | 'plugins.database.console.mysqlNote'
     | 'plugins.database.console.noRows'
@@ -1973,6 +1977,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.filter.contains'
     | 'plugins.database.filter.custom'
     | 'plugins.database.filter.empty'
+    | 'plugins.database.filter.emptyString'
     | 'plugins.database.filter.is'
     | 'plugins.database.filter.isNot'
     | 'plugins.database.filter.notEmpty'
@@ -2057,7 +2062,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.insights.setup.askAgent'
     | 'plugins.database.insights.setup.askAgentLabel'
     | 'plugins.database.insights.setup.composePreload'
-    | 'plugins.database.insights.setup.copied'
     | 'plugins.database.insights.setup.copy'
     | 'plugins.database.insights.setup.enable'
     | 'plugins.database.insights.setup.enableFailed'
@@ -2167,6 +2171,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.review.delete'
     | 'plugins.database.review.insert'
     | 'plugins.database.review.oneChange'
+    | 'plugins.database.review.productionConsequence'
+    | 'plugins.database.review.productionConsequenceDetail'
     | 'plugins.database.review.reloadIncomplete'
     | 'plugins.database.review.reloadMissing'
     | 'plugins.database.review.reloadRow'
@@ -7722,6 +7728,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.capture.cleared",
   "plugins.database.capture.exampleRequest",
   "plugins.database.capture.executions",
+  "plugins.database.capture.executionsInRequest",
   "plugins.database.capture.incomplete",
   "plugins.database.capture.inspectRequest",
   "plugins.database.capture.lastGapStoreBusy",
@@ -7742,6 +7749,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.capture.queries",
   "plugins.database.capture.readFailed",
   "plugins.database.capture.reading",
+  "plugins.database.capture.repeatDistinct",
   "plugins.database.capture.restartRequired",
   "plugins.database.capture.retry",
   "plugins.database.capture.statement",
@@ -7845,8 +7853,10 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.console.explainViewText",
   "plugins.database.console.history",
   "plugins.database.console.historyFailed",
+  "plugins.database.console.historyNone",
   "plugins.database.console.historyOneRow",
   "plugins.database.console.historyRows",
+  "plugins.database.console.historyScope",
   "plugins.database.console.mode",
   "plugins.database.console.mysqlNote",
   "plugins.database.console.noRows",
@@ -7920,6 +7930,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.filter.contains",
   "plugins.database.filter.custom",
   "plugins.database.filter.empty",
+  "plugins.database.filter.emptyString",
   "plugins.database.filter.is",
   "plugins.database.filter.isNot",
   "plugins.database.filter.notEmpty",
@@ -8004,7 +8015,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.insights.setup.askAgent",
   "plugins.database.insights.setup.askAgentLabel",
   "plugins.database.insights.setup.composePreload",
-  "plugins.database.insights.setup.copied",
   "plugins.database.insights.setup.copy",
   "plugins.database.insights.setup.enable",
   "plugins.database.insights.setup.enableFailed",
@@ -8114,6 +8124,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.review.delete",
   "plugins.database.review.insert",
   "plugins.database.review.oneChange",
+  "plugins.database.review.productionConsequence",
+  "plugins.database.review.productionConsequenceDetail",
   "plugins.database.review.reloadIncomplete",
   "plugins.database.review.reloadMissing",
   "plugins.database.review.reloadRow",

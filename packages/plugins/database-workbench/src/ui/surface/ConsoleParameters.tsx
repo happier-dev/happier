@@ -1,5 +1,6 @@
 import * as React from 'react';
 import {
+  HappierFieldRow,
   Menu,
   Row,
   Stack,
@@ -66,16 +67,15 @@ export function ConsoleParameters(
           'Parameters · sent separately from the statement, never pasted into it',
         )}
       />
-      <Row gap="medium" align="center" wrap>
+      <Stack gap="small">
         {props.slots.map((slot) => {
           const input = inputAt(slot);
           const invalid =
             input.type !== 'null' &&
             input.text !== '' &&
             readConsoleParameter(input) === undefined;
-          return (
-            // A narrow pane wraps a parameter's value under its type rather than past the edge.
-            <Row key={`${slot.index}:${slot.placeholder}`} gap="xsmall" align="center" wrap>
+          const type = (
+            <Row gap="xsmall" align="center">
               <Text variant="code" tone="secondary" value={slot.placeholder} />
               <SlotType
                 placeholder={slot.placeholder}
@@ -83,35 +83,37 @@ export function ConsoleParameters(
                 options={typeOptions}
                 onChange={(type) => replace(slot, { ...input, type })}
               />
-              {input.type === 'null' ? null : (
-                <TextField
-                  label={translate(
-                    'plugins.database.console.parameterValue',
-                    'Value of {placeholder}',
-                    { placeholder: slot.placeholder },
-                  )}
-                  placeholder={translate('plugins.database.console.parameterPlaceholder', 'Value')}
-                  value={input.text}
-                  onChange={(text) => replace(slot, { ...input, text })}
-                  autoCorrect={false}
-                  autoCapitalize="none"
-                />
+            </Row>
+          );
+          return (
+            <Stack key={slot.index} gap="xsmall">
+              {input.type === 'null' ? type : (
+                <HappierFieldRow style={{ alignItems: 'center' }}>
+                  {type}
+                  <TextField
+                    presentation="field"
+                    label={translate('plugins.database.console.parameterValue', 'Value of {placeholder}', {
+                      placeholder: slot.placeholder,
+                    })}
+                    placeholder={translate('plugins.database.console.parameterPlaceholder', 'Value')}
+                    value={input.text}
+                    onChange={(text) => replace(slot, { ...input, text })}
+                    autoCorrect={false}
+                    autoCapitalize="none"
+                  />
+                </HappierFieldRow>
               )}
               {invalid ? (
                 <Text
                   variant="meta"
                   tone="danger"
-                  value={translate(
-                    'plugins.database.console.parameterInvalid',
-                    'Not a valid {type}',
-                    { type: input.type },
-                  )}
+                  value={translate('plugins.database.console.parameterInvalid', 'Not a valid {type}', { type: input.type })}
                 />
               ) : null}
-            </Row>
+            </Stack>
           );
         })}
-      </Row>
+      </Stack>
     </Stack>
   );
 }

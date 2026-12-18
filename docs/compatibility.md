@@ -12880,6 +12880,13 @@ delivery intent because older strict request and response readers reject it.
 
 ## SDK protocol evolution
 
+In unreleased 0.3, the closed V1 plugin UI `openSurface` request accepts an
+optional `backLocation`. The App validates it within the opened page and
+uses a distinct location as the first Back step. Workspace and Environment
+Database Console use the database root for that step. Omitting the field
+preserves single-location navigation. Matching App, Protocol, SDK and
+Workbench builds carry this field under the unpublished direct cut.
+
 In unreleased 0.3, the closed `PluginUiContextEnrichmentV1` publication accepts an
 optional `agentEdit`: the words for the last edit an agent made through that
 mount, and the surface's own Action call that reverses it or puts it back. The

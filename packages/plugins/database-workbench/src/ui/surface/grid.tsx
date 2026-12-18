@@ -7,7 +7,7 @@ import { presentCell } from './cells.js';
 import { countLabel } from './sizes.js';
 
 export type GridColumn = Pick<ReturnType<typeof projectColumn>, 'name' | 'typeLabel' | 'kind'>
-    & Partial<Pick<ReturnType<typeof projectColumn>, 'primaryKey' | 'foreignKey' | 'identifierLabel'>>;
+    & Partial<Pick<ReturnType<typeof projectColumn>, 'primaryKey' | 'foreignKey' | 'identifierLabel' | 'allowedValues'>>;
 
 /** A key or reference column names rows rather than counting anything. */
 export function isIdentifierColumn(column: GridColumn | undefined): boolean {
@@ -41,8 +41,11 @@ const CHARACTER_WIDTH = 8;
 const IDENTIFIER_CHARACTER_WIDTH = 8.4;
 const HEADER_CHARACTER_WIDTH = 6.6;
 const HEADER_SORT_ROOM = 12;
+/** The reference arrow after a foreign key's name. */
+const HEADER_REFERENCE_ROOM = 9;
 function headerWidth(column: GridColumn): number {
-    return Math.max(column.name.length, column.typeLabel.length) * HEADER_CHARACTER_WIDTH + HEADER_SORT_ROOM;
+    return Math.max(column.name.length, column.typeLabel.length) * HEADER_CHARACTER_WIDTH + HEADER_SORT_ROOM
+        + (column.foreignKey === undefined ? 0 : HEADER_REFERENCE_ROOM);
 }
 function gridColumnWidth(column: GridColumn, longestValue: number): number {
     const bounds = KIND_WIDTH[column.kind];
@@ -176,6 +179,7 @@ export function useGridAnatomy<Row extends GridRow, Column extends GridColumn = 
         const fields: CollectionField<Row>[] = rest.map((column, index) => ({
             key: column.name, title: column.name, subtitle: column.typeLabel, minWidth: columnWidths[index + 1] ?? gridColumnWidth(column, 0), priority: rest.length - index,
             align: column.kind === 'number' ? 'end' as const : 'start' as const, sortable,
+            ...(column.foreignKey === undefined ? {} : { reference: true }),
             render: (row: Row) => renderCell(row, column, index + 1),
         }));
         return {
@@ -210,7 +214,7 @@ export function useGridAnatomy<Row extends GridRow, Column extends GridColumn = 
                     }
                     const cell = row.cells[at];
                     if (cell === undefined || cell.type === 'null' || cell.type === 'partial') continue;
-                    const text = presentCell(cell, translate, { identifier: isId }).text;
+                    const text = presentCell(cell, translate, { identifier: isId, brief: true }).text;
                     out = count === 0 ? text : `${out} · ${text}`;
                     count += 1;
                     if (count >= BYLINE_VALUES) break;

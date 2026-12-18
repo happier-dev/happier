@@ -9,7 +9,7 @@ import {
   type DatabaseTargetV1,
 } from '@happier-dev/plugin-sdk/database';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
-import { Action, Button, ErrorState, Metric, Row, Stack, Text, usePluginTranslation } from '@happier-dev/plugin-ui';
+import { Action, ErrorState, Metric, Row, Stack, Text, usePluginTranslation } from '@happier-dev/plugin-ui';
 import { useExecutePluginAction } from '@happier-dev/plugin-ui/hostApi';
 
 import { FindingBrief } from './FindingBrief.js';
@@ -41,8 +41,8 @@ function canRetry(reason: DatabaseStatsReasonV1): boolean {
   return reason === 'hypopg_missing' || reason === 'visibility_restricted';
 }
 
-export function StatementIndexAdvice({ target, statementKey }: Readonly<{ target: DatabaseTargetV1; statementKey: string }>) {
-  const t = usePluginTranslation();
+/** One statement's index check, started from its More menu. */
+export function useStatementIndexAdvice(target: DatabaseTargetV1, statementKey: string) {
   const { execute, execution } = useExecutePluginAction(action);
   const lifetime = useRef<AbortController | null>(null);
   useEffect(() => () => {
@@ -56,13 +56,19 @@ export function StatementIndexAdvice({ target, statementKey }: Readonly<{ target
       operation: 'stats.read', target, request,
     }), { signal: lifetime.current.signal });
   };
-  const checkLabel = t('plugins.database.insights.adviceCheck', 'Check for index suggestions');
+  return { execution, request, run };
+}
+
+/** What the check found; nothing until it is asked for. */
+export function StatementIndexAdvice({ target, statementKey, advice }: Readonly<{
+  target: DatabaseTargetV1; statementKey: string; advice: ReturnType<typeof useStatementIndexAdvice>;
+}>) {
+  const t = usePluginTranslation();
+  const { execution, request, run } = advice;
   const retryLabel = t('plugins.database.insights.adviceRetry', 'Retry');
-  if (execution.status === 'idle' || execution.status === 'pending') {
-    // A quiet text action under the statement's lead actions (lab dbInsights/detail "Automate…"), at its own width.
-    return <Row><Button variant="plain" size="small"
-      title={execution.status === 'pending' ? t('plugins.database.insights.adviceChecking', 'Checking for index suggestions…') : checkLabel}
-      disabled={execution.status === 'pending'} onPress={run} /></Row>;
+  if (execution.status === 'idle') return null;
+  if (execution.status === 'pending') {
+    return <Text tone="secondary" value={t('plugins.database.insights.adviceChecking', 'Checking for index suggestions…')} />;
   }
   if (execution.status === 'error' || execution.status === 'outcomeUnknown') {
     return <Action.Failure execution={execution} onRetry={run} retryLabel={retryLabel} />;

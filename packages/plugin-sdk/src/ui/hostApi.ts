@@ -490,6 +490,12 @@ export type OpenSurfaceOptions = PluginCancellationOptions & Readonly<{
     presentation?: import('@happier-dev/protocol/plugins/ui/client').PluginUiOpenSurfaceRequestV1['presentation'];
     subPath?: string;
     /**
+     * A full-page destination's location that Back returns to before leaving the page, when `subPath` opens a place
+     * under it (a database's Console under the database's root). The host pushes it first; equal to `subPath`, or
+     * absent, it adds nothing. Non-page destinations reject it, as they reject `subPath`.
+     */
+    backLocation?: string;
+    /**
      * Optional opaque instance identity for a same-plugin destination. The
      * Protocol request schema owns validation and the host owns any reuse or
      * presentation policy; callers never turn it into a route or namespace.

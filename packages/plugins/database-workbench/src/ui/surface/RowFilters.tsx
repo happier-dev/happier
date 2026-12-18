@@ -10,7 +10,7 @@ import {
   type MenuItem,
   type PluginTranslate,
 } from '@happier-dev/plugin-ui';
-import { CollectionConditionTokens } from '@happier-dev/plugin-ui/components';
+import { buildCollectionConditionValueChoices, CollectionConditionTokens } from '@happier-dev/plugin-ui/components';
 import {
   readConsoleParameter,
   type ConsoleParameterInput,
@@ -47,7 +47,7 @@ function combine(
 
 /** Which comparisons a column's kind of value supports (D27 #3); JSON and bytes only test for a value. */
 function operatorsFor(
-  kind: GridColumn['kind'],
+  column: GridColumn,
   translate: PluginTranslate,
 ): readonly Readonly<{ value: Operator; label: string }>[] {
   const empty = [
@@ -68,7 +68,8 @@ function operatorsFor(
     value: 'ne' as const,
     label: translate('plugins.database.filter.isNot', 'is not'),
   };
-  switch (kind) {
+  if (column.allowedValues?.length) return [is, isNot, ...empty];
+  switch (column.kind) {
     case 'text':
       return [
         is,
@@ -213,8 +214,20 @@ function FilterAdder(
     meta: column.typeLabel,
     submenu: {
       title: `${column.name} · ${column.typeLabel}`,
-      items: operatorsFor(column.kind, translate).map(({ value, label }): MenuItem => {
+      items: operatorsFor(column, translate).map(({ value, label }): MenuItem => {
         if (value === 'empty' || value === 'notEmpty') return { id: conditionId(column.name, value), label };
+        const choices = column.allowedValues?.map(value => ({
+          value,
+          ...(value === '' ? { label: translate('plugins.database.filter.emptyString', 'Empty string') } : {}),
+        }));
+        if (choices?.length && (value === 'eq' || value === 'ne')) return {
+          id: conditionId(column.name, value),
+          label: `${label}…`,
+          submenu: {
+            title: `${column.name} ${label}`,
+            items: buildCollectionConditionValueChoices(choices, choice => enumChoiceId(column.name, value, choice.value)),
+          },
+        };
         return {
           id: conditionId(column.name, value),
           label: `${label}…`,
@@ -234,6 +247,12 @@ function FilterAdder(
     },
   })), [columns, onAdd, open, setMenuOpen, translate]);
   const onSelect = React.useCallback((id: string) => {
+    const choice = readEnumChoice(id);
+    if (choice !== null) {
+      onAdd(choice);
+      setMenuOpen(false);
+      return;
+    }
     const picked = readValueFreeConditionId(id);
     if (picked === null) return;
     onAdd({ kind: 'null', column: picked.column, isNull: picked.operator === 'empty' });
@@ -261,6 +280,22 @@ function FilterAdder(
 
 const NO_MENU_ITEMS: readonly MenuItem[] = Object.freeze([]);
 const CONDITION_PREFIX = 'condition:';
+const ENUM_CHOICE_PREFIX = 'enum:';
+function enumChoiceId(column: string, operator: 'eq' | 'ne', text: string) {
+  return ENUM_CHOICE_PREFIX + JSON.stringify([column, operator, text]);
+}
+function readEnumChoice(id: string): DatabaseFilterV1 | null {
+  if (!id.startsWith(ENUM_CHOICE_PREFIX)) return null;
+  try {
+    const choice: unknown = JSON.parse(id.slice(ENUM_CHOICE_PREFIX.length));
+    if (!Array.isArray(choice)) return null;
+    const [column, operator, text] = choice;
+    if (typeof column !== 'string' || (operator !== 'eq' && operator !== 'ne') || typeof text !== 'string') return null;
+    return { kind: 'comparison', column, operator, value: { type: 'text', value: text } };
+  } catch {
+    return null;
+  }
+}
 /** A condition row's id: its operator and its column, the column last so any name round-trips whole. */
 function conditionId(column: string, operator: Operator): string {
   return `${CONDITION_PREFIX}${operator}:${column}`;

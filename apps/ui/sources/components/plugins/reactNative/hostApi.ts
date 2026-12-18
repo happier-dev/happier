@@ -1620,6 +1620,7 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
                 // destination. Forwarded verbatim; the mounted handler's
                 // Protocol schema owns what a legal location is.
                 ...(options?.subPath !== undefined ? { subPath: options.subPath } : {}),
+                ...(options?.backLocation !== undefined ? { backLocation: options.backLocation } : {}),
                 ...(options?.instanceKey !== undefined ? { instanceKey: options.instanceKey } : {}),
                 ...(options?.presentation !== undefined ? { presentation: options.presentation } : {}),
             }, options?.signal ? { signal: options.signal } : undefined);

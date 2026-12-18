@@ -323,8 +323,9 @@ export function DetailPage(props: DetailPageProps): ReactElement {
  * Where a pushed detail's header stands: `band` (fixed above the detail, the default); `story`, the title leading the
  * detail's own scrolling story (`useDetailPageLead`), which leaves the way back to the band; `backOnly`, the band's
  * part while the story carries the title: the way back, and the compact title handed to navigation that shows one.
+ * An inline split keeps its title and Close in the pane. A default landing item has no selection to close.
  */
-export type PushedDetailHeaderPlacementInternal = 'band' | 'story' | 'backOnly';
+export type PushedDetailHeaderPlacementInternal = 'band' | 'story' | 'backOnly' | 'inlineSplit' | 'inlineLanding';
 
 export function PushedDetailHeader(props: Readonly<Pick<DetailsPaneProps, 'title' | 'subtitle' | 'leading' | 'subtitleLeading' | 'subtitleAttention' | 'titlePresentation' | 'actions' | 'onClose' | 'testID'>
   & {
@@ -333,8 +334,9 @@ export function PushedDetailHeader(props: Readonly<Pick<DetailsPaneProps, 'title
     backLabel?: string;
   }>): ReactElement {
   // The story mirrors the band's identity; the band remains the single publisher.
-  useDetailPageTitle(props.title, props.placement !== 'story');
   const placement = props.placement ?? 'band';
+  const inlineSplit = placement === 'inlineSplit' || placement === 'inlineLanding';
+  useDetailPageTitle(props.title, placement !== 'story' && !inlineSplit);
   const headingRef = useCollectionDetailHeadingBindingInternal();
   const translate = usePluginTranslation();
   // The navigation's own Back already returns to the list here: one way back, not two.
@@ -345,7 +347,7 @@ export function PushedDetailHeader(props: Readonly<Pick<DetailsPaneProps, 'title
   // One band above a pushed detail: where the navigation draws one, the way back joins it (lab alert-detail-pr 390).
   // Never read from `chromeBack`: the published Back itself makes the navigation show one, and would withdraw itself.
   // Only one placement publishes the way back: the story's title leaves it to the band (never two publishers).
-  const publishBack = collectionBack || placement === 'story' ? undefined : chrome?.publishBack;
+  const publishBack = collectionBack || placement === 'story' || inlineSplit ? undefined : chrome?.publishBack;
   const latestClose = useRef(props.onClose);
   latestClose.current = props.onClose;
   const backLabel = props.backLabel;
@@ -357,7 +359,7 @@ export function PushedDetailHeader(props: Readonly<Pick<DetailsPaneProps, 'title
   }, [backLabel, publishBack]);
   const backTestID = props.testID === undefined ? {} : { testID: `${props.testID}:back` };
   // The story's title publishes nothing, but its band does whenever the navigation takes a published way back.
-  const backInBand = hostBack || (placement === 'story' && !collectionBack ? chrome?.publishBack !== undefined : publishBack !== undefined);
+  const backInBand = inlineSplit || hostBack || (placement === 'story' && !collectionBack ? chrome?.publishBack !== undefined : publishBack !== undefined);
   // A phone's local Back row takes the actions from the same host that lends them to the list toolbar.
   // When the route draws Back instead, the route already has the actions.
   const localBackActions = !backInBand && placement !== 'story' && chrome?.largeTitle === true
@@ -367,7 +369,7 @@ export function PushedDetailHeader(props: Readonly<Pick<DetailsPaneProps, 'title
   // band has the way back. The title row keeps only the mark and the name, and the facts run from the mark's edge
   // under both, on every pushed detail (delta checks 29 and 30).
   const actionsInBackRow = !backInBand && props.actions != null;
-  const actionsAboveTitle = backInBand && props.actions != null && placement !== 'backOnly';
+  const actionsAboveTitle = !inlineSplit && backInBand && props.actions != null && placement !== 'backOnly';
   const backRowActions = actionsInBackRow || localBackActions != null;
   const back = (style?: HappierStyleProp, textEdge: 'start' | null = null) => <View style={[style, !backRowActions ? null : {
     flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
@@ -414,7 +416,14 @@ export function PushedDetailHeader(props: Readonly<Pick<DetailsPaneProps, 'title
           ] })}
         // A crumb title leads with a control only beside the list (the pane's band); the pushed page names itself.
         {...(props.leading === undefined || props.titlePresentation === 'crumb' ? {} : { leading: props.leading, markSpan: 'title' as const })}
-        {...(actionsInBackRow || actionsAboveTitle ? {} : { actions: props.actions })}
+        {...(placement === 'inlineSplit' ? { actions: <View style={{ flexDirection: 'row', alignItems: 'center', gap: HAPPIER_PAGE_METRICS.rowLeadingGapPx }}>
+          {props.actions}
+          <IconButton
+            accessibilityLabel={translate('happier.plugin-ui.modalHeader.close', 'Close')}
+            icon={<Icon name="close" tone="secondary" />}
+            onPress={props.onClose}
+          />
+        </View> } : actionsInBackRow || actionsAboveTitle ? {} : { actions: props.actions })}
         // The mark hangs from the title's first line; the item's actions stand above the title (see above).
         actionsLayout="hang"
         // On the header's back line (a row) the way back grows to the line's end, so its actions stand on the far edge.

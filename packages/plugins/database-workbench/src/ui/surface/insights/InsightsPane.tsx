@@ -23,6 +23,7 @@ import {
 import { ACTIVITY_READ, ActivityView } from './ActivityView.js';
 import { formatMoment } from './format.js';
 import { InsightsSetup } from './InsightsSetup.js';
+import type { DetailIsPageChange } from './detailIsPage.js';
 import { NativeFindings } from './NativeFindings.js';
 import { InsightSources, useInsightSources } from './InsightSources.js';
 import {
@@ -142,7 +143,7 @@ export function InsightsPane(props: Readonly<{ targetKey: string }>) {
     ? 'statements' : selectedTab;
   const presented = usePluginSurfaceActivity().active;
   // An opened item that is the page (a phone's push) stands alone: the title and the tabs step aside.
-  const hideChrome = (tab === 'queries' || tab === 'findings') && detailIsPage;
+  const hideChrome = detailIsPage;
   const statements = useInsightsStatements(props.targetKey, { presented: presented && tab === 'statements' });
   const activity = useDatabaseActivity(props.targetKey, ACTIVITY_READ, tab === 'activity' && presented);
   const openConsole = React.useCallback(
@@ -221,6 +222,7 @@ export function InsightsPane(props: Readonly<{ targetKey: string }>) {
             descriptor={descriptor}
             statements={statements}
             onOpenConsole={openConsole}
+            onDetailIsPageChange={setDetailIsPage}
           />
         </Tabs.Item>
         <Tabs.Item
@@ -263,6 +265,7 @@ function StatementsPanel(
     statements: ReturnType<typeof useInsightsStatements>;
     descriptor: DatabaseDescriptorV1;
     onOpenConsole: (sql: string) => void;
+    onDetailIsPageChange: DetailIsPageChange;
   }>,
 ) {
   const translate = usePluginTranslation();
@@ -298,6 +301,7 @@ function StatementsPanel(
         complete={available?.completeness.complete === true}
         loading={stats.status === 'loading'}
         onOpenConsole={props.onOpenConsole}
+        onDetailIsPageChange={props.onDetailIsPageChange}
       />
     </Stack>
   );

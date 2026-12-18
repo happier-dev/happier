@@ -144,6 +144,29 @@ describe('plugin page anatomy through the shared page owners', () => {
     } finally { mount.unmount(); }
   });
 
+  // DESIGN-ACCEPT-DBW-1214 round 3 (defect 2): a phone's row page read "id / 3 / bigint · key"; a column's type names
+  // what the field is, so a value that moves beneath follows it. A description still follows its value.
+  it.each([
+    { identifier: 'subtitle' as const, order: ['id', 'bigint · key', '48212'] },
+    { identifier: undefined, order: ['id', '48212', 'bigint · key'] },
+  ])('keeps a moved value after a subtitle that names the title ($identifier)', ({ identifier, order }) => {
+    const mount = mountPage(<PublicUi.ItemGroup title="Row">
+      <PublicUi.Item testID="field-row" title="id" subtitle="bigint · key" detail="48212" {...(identifier ? { identifier } : {})} />
+    </PublicUi.ItemGroup>);
+    try {
+      const row = mount.container.querySelector<HTMLElement>('[data-testid="field-row"]')!;
+      const handler = (node: Element) => (node as unknown as { __reactLayoutHandler?: (event: HappierLayoutChangeEvent) => void }).__reactLayoutHandler;
+      const layout = (node: Element, width: number) => act(() => handler(node)!({ nativeEvent: { layout: { x: 0, y: 0, width, height: 52 } } }));
+      layout(row, 200);
+      for (const node of Array.from(row.querySelectorAll<HTMLElement>('[aria-hidden="true"]')).filter(node => handler(node))) {
+        layout(node, node.textContent === 'id' ? 20 : 180);
+      }
+      const visible = row.cloneNode(true) as HTMLElement;
+      visible.querySelectorAll('[aria-hidden="true"]').forEach(node => node.remove());
+      expect(visible.textContent).toBe(order.join(''));
+    } finally { mount.unmount(); }
+  });
+
   it('measures a narrow page row\'s detail in the type it draws, so a time that cannot fit beside the label moves beneath instead of wrapping', () => {
     const value = 'Oct 22, 2026, 12:23 PM';
     const mount = mountPage(<PublicUi.ItemGroup title="Incoming messages">

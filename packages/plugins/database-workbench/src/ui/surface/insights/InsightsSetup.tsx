@@ -2,7 +2,7 @@ import * as React from 'react';
 import type { DatabaseDescriptorV1, DatabaseStatsObservationV1, DatabaseTargetV1, DatabaseTaskEvidenceV1 } from '@happier-dev/plugin-sdk/database';
 import { DATABASE_STATS_ENABLE_ACTION_ID_V1, databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
-import { isPluginActionConfirmationDeclined, usePluginHostApi, type PluginActionExecution } from '@happier-dev/plugin-ui/hostApi';
+import { isPluginActionConfirmationDeclined, type PluginActionExecution } from '@happier-dev/plugin-ui/hostApi';
 import { projectPluginActionRejectionV1 } from '@happier-dev/plugin-ui/actionSettlement';
 import {
   Action,
@@ -14,7 +14,6 @@ import {
   Stack,
   SurfaceState,
   Text,
-  useHappierCopyFeedback,
   usePluginTranslation,
   type PluginTranslate,
 } from '@happier-dev/plugin-ui';
@@ -25,6 +24,7 @@ import { workbenchTargetKey } from '../../workbench.js';
 import { buildDatabaseFindingBriefV1 } from '../../../insights/brief.js';
 import { createDatabaseBriefHandoffControl, parseDatabaseWorktreeDraftPlacement, type DatabaseDraftPlacement } from '../../../insights/migration.js';
 import type { WorkbenchLaunchInput } from '../mount.js';
+import { CopyText } from './CopyText.js';
 import { STATEMENTS_BY_TOTAL_TIME } from './statements.js';
 
 type Unavailable = Extract<
@@ -193,18 +193,6 @@ function TelemetrySetupControl({ scope, placement, presentation }: Readonly<{
     title={t('plugins.database.insights.setup.addTelemetry', 'Add telemetry to this app')} />;
 }
 
-/** The setting travels by Copy; the setup state names it in its description rather than printing it (lab dbInsights). */
-function CopySetting({ setting }: Readonly<{ setting: string }>) {
-  const translate = usePluginTranslation();
-  const hostApi = usePluginHostApi();
-  const feedback = useHappierCopyFeedback();
-  return <Button variant="plain" size="small" icon={<Icon name={feedback.isCopied() ? 'check' : 'copy'} size="small" />}
-    title={feedback.isCopied()
-      ? translate('plugins.database.insights.setup.copied', 'Copied')
-      : translate('plugins.database.insights.setup.copy', 'Copy the setting')}
-    onPress={() => { void feedback.copy(() => hostApi.writeClipboard(setting)); }} />;
-}
-
 type InsightsSetupProps = Readonly<{
     observation: Unavailable;
     size?: 'pane' | 'details' | 'page' | 'phone';
@@ -275,7 +263,8 @@ function InsightsSetupContent(props: InsightsSetupProps & { canWrite: boolean })
                     presentation={{ icon: 'generate' }}
                     accessibilityLabel={translate('plugins.database.insights.setup.askAgentLabel', 'Ask an agent to enable pg_stat_statements')}
                     title={translate('plugins.database.insights.setup.askAgent', 'Ask an agent…')} /> : null}
-                  {remediation ? <CopySetting setting={remediation} /> : null}
+                  {/* The setting travels by Copy; the setup state names it in its description rather than printing it (lab dbInsights). */}
+                  {remediation ? <CopyText text={remediation} glyph title={translate('plugins.database.insights.setup.copy', 'Copy the setting')} /> : null}
                   {onRetry ? <Button variant="plain" size="small" icon={<Icon name="refresh" size="small" />} onPress={onRetry}
                     title={translate('plugins.database.retry', 'Try again')} /> : null}
                 </Row>

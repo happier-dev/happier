@@ -12,6 +12,7 @@ import {
   PageHeader,
   Row,
   Stack,
+  Status,
   Surface,
   Text,
   usePluginTranslation,
@@ -33,6 +34,12 @@ import { renderWorkbenchWriteSetup } from './writeSetup.js';
 
 /** A bar at the page's end stands clear of its edge. */
 const PAGE_END = { paddingBottom: HAPPIER_PAGE_METRICS.cardPaddingPx } as const;
+const REVIEW_COLUMN = {
+  ...PAGE_END,
+  alignSelf: 'center',
+  width: '100%',
+  maxWidth: HAPPIER_PAGE_METRICS.columnMaxWidthPx.reading,
+} as const;
 
 function countLine(
   counts: Readonly<{ edits: number; inserts: number; removals: number }>,
@@ -372,7 +379,7 @@ export function StagedReview(
   const environmentName = target?.kind === 'managed_deployment' ? descriptor.origin.environmentName
     : target?.kind === 'deployment_service' ? descriptor.origin.label : undefined;
   return (
-    <Stack gap="large" grow style={PAGE_END}>
+    <Stack gap="large" grow style={REVIEW_COLUMN}>
       {/* The Review stands in the page's column, so its title is a page title on the content edge; Cancel ends it. */}
       <PageHeader
         // On Production the title is the confirmation itself (lab dbEdit/production): the verb, the count and where.
@@ -414,7 +421,16 @@ export function StagedReview(
                 )
         }
       />
-      {production && target ? host?.renderProductionBackup?.(target) : null}
+      {/* Production is said once more, as its consequence (lab dbEdit/production: one amber line), with the
+          Environment's backup under it on the title's text edge. */}
+      {production ? <ContentInset>
+        <Stack gap="small">
+          <Status tone="attention" presentation="notice"
+            label={translate('plugins.database.review.productionConsequence', 'This changes Production data.')}
+            value={translate('plugins.database.review.productionConsequenceDetail', 'Customers see the result as soon as it’s applied.')} />
+          {target ? host?.renderProductionBackup?.(target) : null}
+        </Stack>
+      </ContentInset> : null}
       <List
         rovingFocus={focusRequest ? { focusRequest } : {}}
         sections={review.map(group => ({
@@ -472,7 +488,7 @@ export function StagedReview(
           {...apply}
           reviewedInput={reviewedInput}
           disabled={!access.canWrite}
-          variant={refusalStands ? 'secondary' : production ? 'destructive' : 'primary'}
+          variant={refusalStands ? 'secondary' : 'primary'}
           title={
             production
               ? translate('plugins.database.review.applyProduction', 'Apply to Production')

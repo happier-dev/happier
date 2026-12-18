@@ -292,7 +292,7 @@ export function resolvePluginSurfaceDestinationOpen(input: Omit<
     // it rather than silently losing a caller-visible location while still
     // reporting navigation success.
     if (placement.binding.container !== 'appPage' && placement.binding.container !== 'settingsPage'
-        && input.request.subPath !== undefined) {
+        && (input.request.subPath !== undefined || input.request.backLocation !== undefined)) {
         return {
             ok: false,
             code: 'invalid_payload',

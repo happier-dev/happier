@@ -184,39 +184,40 @@ describe('public PropertyList', () => {
     } finally { mount.unmount(); }
   });
 
-  it('reads a directory of choices when its picker opens, says while it reads, and offers one retry when it cannot', async () => {
+  it('keeps the directory picker and its search open through a retry', async () => {
     const opened: string[] = [];
+    let fail!: () => void;
+    let finish!: () => void;
     function Directory(): ReactElement {
-      const [status, setStatus] = useState<'idle' | 'loading' | 'ready' | 'unavailable'>('idle');
+      const [status, setStatus] = useState<'loading' | 'ready' | 'unavailable'>('loading');
+      fail = () => setStatus('unavailable');
+      finish = () => setStatus('ready');
       const choices = status === 'ready' ? [{ id: 'ada', label: 'Ada Lovelace', subtitle: '@ada', person: 'Ada Lovelace' }] : [];
       return <PluginUi.PropertyList testID="props" items={[{
         id: 'assignee', label: 'Assignees', value: null, editor: { kind: 'choices', value: [], searchable: true, onCommit: () => {}, choices,
-          directory: { status: status === 'idle' ? 'loading' : status, onOpen: () => { opened.push('open'); setStatus('loading'); },
-            ...(status === 'unavailable' ? { retry: () => { opened.push('retry'); setStatus('ready'); } } : {}) } },
+          directory: { status, onOpen: () => { opened.push('open'); },
+            ...(status === 'unavailable' ? { retry: () => { opened.push('retry'); setStatus('loading'); } } : {}) } },
       }]} />;
     }
     const mount = mountWithPopoverHost(<Directory />);
     try {
-      expect(opened, 'nothing is read before the picker opens').toEqual([]);
+      const search = () => mount.container.querySelector<HTMLInputElement>('[data-testid="props.assignee.value.search"]');
+      const rows = () => Array.from(mount.container.querySelectorAll<HTMLElement>('[role^="menuitem"]'));
+      expect(opened).toEqual([]);
       await act(async () => { mount.container.querySelector<HTMLElement>('[data-testid="props.assignee.value"]')!.click(); });
       expect(opened).toEqual(['open']);
-      expect(mount.container.querySelector('input:not([type="search"])[aria-label="Assignees"]'), 'a person is picked, never typed').toBeNull();
-      const rows = () => Array.from(mount.container.querySelectorAll<HTMLElement>('[role^="menuitem"]'));
+      expect(mount.container.querySelector('input:not([type="search"])[aria-label="Assignees"]')).toBeNull();
       expect(rows().map(row => row.textContent)).toEqual(['Loading…']);
       expect(rows()[0]!.getAttribute('aria-disabled')).toBe('true');
-      await act(async () => { mount.container.querySelector<HTMLElement>('[data-testid="props.assignee.value"]')!.click(); });
-      // The owner reports the read failed; reopening says so in one line and offers one retry.
-      const failed = mountWithPopoverHost(<PluginUi.PropertyList testID="failed" items={[{
-        id: 'assignee', label: 'Assignees', value: null, editor: { kind: 'choices', value: [], searchable: true, onCommit: () => {}, choices: [],
-          directory: { status: 'unavailable', retry: () => { opened.push('retry'); } } },
-      }]} />);
-      try {
-        await act(async () => { failed.container.querySelector<HTMLElement>('[data-testid="failed.assignee.value"]')!.click(); });
-        const failedRows = Array.from(failed.container.querySelectorAll<HTMLElement>('[role^="menuitem"]'));
-        expect(failedRows.map(row => row.textContent)).toEqual(['This list couldn’t be loaded', 'Try again']);
-        await act(async () => { failedRows[1]!.click(); });
-        expect(opened).toEqual(['open', 'retry']);
-      } finally { failed.unmount(); }
+      await act(async () => { typeInto(search()!, 'a'); fail(); });
+      expect(rows().map(row => row.textContent)).toEqual(['This list couldn’t be loaded', 'Try again']);
+      await act(async () => { rows()[1]!.click(); });
+      expect(opened).toEqual(['open', 'retry']);
+      expect(search()?.value).toBe('a');
+      expect(rows().map(row => row.textContent)).toEqual(['Loading…']);
+      await act(async () => { finish(); });
+      expect(search()?.value).toBe('a');
+      expect(rows().map(row => row.getAttribute('aria-label'))).toEqual(['Ada Lovelace · @ada']);
     } finally { mount.unmount(); }
   });
 

@@ -335,6 +335,22 @@ export function IconButton(props: IconButtonProps): ReactElement {
   return <IconButtonLocal {...props} />;
 }
 
+IconButton.happierPageOperation = (
+  props: IconButtonProps,
+  resolveText: HappierPageOperationTextResolver = value => value,
+): HappierPageOperation | null => {
+  const title = resolveText(props.accessibilityLabel, props.accessibilityLabelKey);
+  if (!props.onPress || !title?.trim()) return null;
+  return {
+    id: props.testID ?? title,
+    title,
+    testID: props.testID,
+    disabled: props.disabled,
+    pending: props.busy,
+    onPress: props.onPress,
+  };
+};
+
 function IconButtonLocal({
   accessibilityLabel,
   accessibilityLabelKey,

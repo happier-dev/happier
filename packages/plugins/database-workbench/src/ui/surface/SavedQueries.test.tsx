@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { act, Profiler, type ReactNode } from 'react';
+import { act, isValidElement, Profiler, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDatabaseDescriptorV1Fixture } from '@happier-dev/database-protocol/testing/v1';
@@ -30,6 +30,7 @@ import * as transport from '@happier-dev/plugin-sdk/protocol';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
 import { defineUiSurface } from '@happier-dev/plugin-ui';
 import { usePluginUiSurfaceBridge } from '@happier-dev/plugin-ui/advanced';
+import { HappierPageChromeProvider } from '@happier-dev/plugin-ui/presentation';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { TEAM_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
 import { ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEWS_PLUGIN_ID, ArtifactActionOutputSchemasV1 } from '@happier-dev/plugin-sdk/resources';
@@ -214,7 +215,9 @@ const headerBarMenu: { current: ReactNode } = { current: null };
 function HeaderBarProbe(props: Readonly<{ targetKey: string }>) {
   const bridge = usePluginUiSurfaceBridge();
   const savedQuery = useDatabaseSavedQuery(props.targetKey);
-  headerBarMenu.current = bridge(useSavedQueryMenu({ targetKey: props.targetKey, savedQuery, onShare() {}, onEditDefaults() {}, onNew() {} }));
+  const menu = useSavedQueryMenu({ targetKey: props.targetKey, savedQuery, onShare() {}, onEditDefaults() {}, onNew() {} });
+  // The origin hook returns its header element directly; the candidate publishes it in the menu result.
+  headerBarMenu.current = bridge(isValidElement(menu) ? menu : menu?.header ?? null);
   return null;
 }
 
@@ -222,6 +225,8 @@ async function mountConsole(
   options: Readonly<{
     sql: string;
     headerBar?: boolean;
+    /** Mount under a phone's page chrome, which takes the header's actions into its navigation bar. */
+    phone?: boolean;
     onHeaderCommit?: () => void;
     teams?: readonly { id: string; name: string }[];
     showRail?: boolean;
@@ -296,13 +301,17 @@ async function mountConsole(
   }
   let consoleReads = 0;
   let consoleText: JsonValue = { sql: options.sql, history: [] };
+  const phoneChrome = { showsTitle: true, publishTitle: () => {},
+    renderNavigationActions: (actions: ReactNode) => <div data-testid="phone-navigation-actions">{actions}</div> };
   const page = await createPluginUiTestkit({
     identity: {
       instanceId: 'saved-query-console',
       mountNonce: 'saved-query-console',
     },
     authorPlugin: { id: 'happier.database', version: '0.0.0' },
-    surface: defineUiSurface(MountedConsole),
+    surface: defineUiSurface((context: RenderContext) => options.phone
+      ? <HappierPageChromeProvider chrome={phoneChrome}><MountedConsole {...context} /></HappierPageChromeProvider>
+      : <MountedConsole {...context} />),
     surfaceContext: createSurfaceContextFixture({
       mount: {
         kind: 'destination',
@@ -497,6 +506,26 @@ describe('saved queries in the Console', () => {
       await act(async () => bar.unmount());
       barHost.remove();
     }
+  });
+
+  it('lists the saved query\'s actions as rows of a phone header\'s "…", with no "More" menu inside it', async () => {
+    // DBW ORCH 10:30 (design round 4): on a phone the saved query's "More" opened a second menu inside "…".
+    const sql = 'SELECT 1 AS answer';
+    const { page, control, remote, instance, targetKey } = await mountConsole({ sql, phone: true });
+    const saved = SavedDatabaseQueryReadResultV1Schema.parse(await remote.invoke('queries/save', {
+      label: 'Answer', connectionRef, sql, parameters: [],
+    }));
+    await act(async () => { await instance.console(targetKey).openSaved({ ...saved, sql }); });
+    await settle();
+    const header = document.querySelector('[data-testid="phone-navigation-actions"]');
+    expect(header).not.toBeNull();
+    expect(header?.querySelector('[aria-label="More"]')).toBeNull();
+    for (const name of ['Create Data View', 'Share for viewing…', 'New query']) expect(header?.textContent).toContain(name);
+    expect(control.presentation('Mark revision 1 Verified')).toBeDefined();
+    // The form a row opens is the page's own sheet, so it outlives the "…" that closes on the press.
+    await page.press(await page.getByRole('button', { name: 'Create Data View' }));
+    await settle();
+    expect(await page.getByText('Presentation')).toBeTruthy();
   });
 
   it('saves the Console statement as a draft, runs it as itself, verifies it, and drops trust on an edit', async () => {

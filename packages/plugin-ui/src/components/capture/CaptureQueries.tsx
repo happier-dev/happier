@@ -191,17 +191,22 @@ export function CaptureQueries(
     more?: CapturePageMore | null;
     detail?: CaptureListDetail<DatabaseCaptureSummaryV1>;
     onOpen?: (item: DatabaseCaptureSummaryV1) => void;
+    /** The groups page already shows the statement shape. */
+    statementExecutions?: true;
   }>,
 ) {
   const text = usePluginTranslation();
-  const { locale } = props;
+  const { locale, statementExecutions } = props;
   const { facts, shape } = React.useMemo(() => {
     return {
       facts: (item: DatabaseCaptureSummaryV1) =>
-        [item.serviceName || null, captureTimeOf(locale, item.at)]
-          .filter((part): part is string => part !== null)
+        (statementExecutions
+          ? [[item.endpointMethod, item.endpointRoute].filter(Boolean).join(' '), item.serviceName]
+          : [item.serviceName, captureTimeOf(locale, item.at)])
+          .filter(Boolean)
           .join(' · '),
       shape: (item: DatabaseCaptureSummaryV1) => {
+        if (statementExecutions) return captureTimeOf(locale, item.at);
         if (item.kind === 'transaction') {
           switch (item.outcome) {
             case 'commit': return text('happier.plugin-ui.capture.transactionCommitted', 'Transaction · committed');
@@ -215,7 +220,7 @@ export function CaptureQueries(
           : displayDatabaseStatementShape(item.shape);
       },
     };
-  }, [locale, text]);
+  }, [locale, statementExecutions, text]);
   const anatomy = React.useMemo<
     CollectionAnatomy<DatabaseCaptureSummaryV1>
   >(() => {
@@ -223,7 +228,7 @@ export function CaptureQueries(
       glyph: () => null,
       loadingGlyph: false,
       title: shape,
-      titleIdentifier: true,
+      titleIdentifier: !statementExecutions,
       byline: facts,
       titleMeta: (item) => (
         <CaptureTimeMeta
@@ -233,13 +238,13 @@ export function CaptureQueries(
         />
       ),
       titleMetaAlign: 'row',
-      accessibilityLabel: (item) => `${shape(item)}, ${facts(item)}`,
+      accessibilityLabel: (item) => [shape(item), facts(item)].filter(Boolean).join(', '),
       testID: (item) => `telemetry.capture.query.${item.id}`,
       columnTitles: {
         title: text('happier.plugin-ui.capture.statement', 'Statement'),
       },
     };
-  }, [facts, locale, shape, text]);
+  }, [facts, locale, shape, statementExecutions, text]);
   // The open statement is named by its shape, with where and when under it; its full SQL is the body.
   const detailHeader = React.useCallback(
     (item: DatabaseCaptureSummaryV1) => ({ title: shape(item), subtitle: facts(item) }),

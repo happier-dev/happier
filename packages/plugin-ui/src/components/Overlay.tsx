@@ -562,6 +562,8 @@ type MenuItemBase = Readonly<{
   action?: PluginUiActionBinding<string>;
   id: string;
   label: string;
+  /** Keep an in-place row open on selection. Checkboxes default to staying open. */
+  keepMenuOpen?: boolean;
   /** A consequential operation uses the theme's danger tone. */
   destructive?: boolean;
   /** Identity glyph owned by the existing public icon catalog. */
@@ -803,9 +805,7 @@ function MenuRows({
     } else {
       onSelect(item.id);
     }
-    // Toggling a checkbox row is one of several choices, so the menu stays
-    // open for the next; an action or a radio choice completes the menu.
-    if (item.kind !== 'checkbox') controls.requestClose('selection');
+    if (!item.keepMenuOpen) controls.requestClose('selection');
   }, [controls, getPreparationSignal, onSelect]);
   const onItemKey = useCallback((key: string, currentIndex: number) => {
     return handleKeyPress(key, selectItem, currentIndex);
@@ -971,24 +971,38 @@ function MenuRows({
 export type PopoverSheet = Readonly<{ title: string; footer?: ReactNode; header?: 'none' }>;
 
 type MenuSheetProps = Readonly<{
-  /** The phone sheet's title and its pinned footer; choices then apply in place and never close it. */
+  /** The phone sheet's title and its pinned footer. */
   sheet?: PopoverSheet;
   /** How many choices are in force, drawn on a `well` trigger. */
   triggerCount?: number;
 }>;
 
 
-/** A menu's rows with each Action binding settling through the menu's commit (read at settle time). */
+function resolveMenuRowRetention<Item extends MenuItem>(item: Item): Item {
+  return item.kind === 'checkbox' && item.keepMenuOpen === undefined
+    ? { ...item, keepMenuOpen: true }
+    : item;
+}
+
+/** Resolve row retention and bind Actions before either presentation receives the rows. */
 function bindMenuActionItems(
   items: readonly MenuItem[],
   commit: Readonly<{ current: (apply: () => unknown) => Promise<boolean> }>,
 ): MenuItem[] {
-  return items.map((item): MenuItem => {
+  return items.map((input): MenuItem => {
+    const item = resolveMenuRowRetention(input);
     const binding = item.action;
     const bound: MenuItem = binding ? { ...item, action: { ...binding,
       onSettled: execution => commit.current(async () => await binding.onSettled(execution) ?? execution),
     } } : item;
-    if (bound.submenu) return { ...bound, submenu: { ...bound.submenu, items: bindMenuActionItems(bound.submenu.items, commit) } };
+    if (bound.submenu) {
+      const { readChoices } = bound.submenu;
+      return { ...bound, submenu: {
+        ...bound.submenu,
+        items: bindMenuActionItems(bound.submenu.items, commit),
+        ...(readChoices === undefined ? {} : { readChoices: () => readChoices().map(resolveMenuRowRetention) }),
+      } };
+    }
     return bound;
   });
 }
@@ -1042,7 +1056,7 @@ function MenuPresentation({
       // One menu owner: a host draws every menu (its material, rows, search, keyboard and phone panel) from these
       // semantic rows. The package's own rows below are only for a host without a menu.
       menu={{ items: boundItems, groups: boundGroups, radioGroups, showGroupLabels, search, onSelect,
-        accessibilityLabel: popover.triggerAccessibilityLabel, keepOpen: sheet !== undefined, getPreparationSignal }}
+        accessibilityLabel: popover.triggerAccessibilityLabel, getPreparationSignal }}
       presentation={kind}
       initialFocusRef={initialFocusRef}
       {...(sheet === undefined ? {} : { sheet })}
@@ -1058,13 +1072,7 @@ function MenuPresentation({
           onSelect={id => onSelect(id, { anchorRef: controls.anchorRef })}
           open={popover.open}
           triggerAccessibilityLabel={popover.triggerAccessibilityLabel}
-          // A sheet of choices applies each one where it is touched: only Escape (or its own footer) closes it.
-          controls={sheet === undefined ? controls : {
-            ...controls,
-            requestClose: (reason) => {
-              if (reason === 'escape') controls.requestClose(reason);
-            },
-          }}
+          controls={controls}
           initialFocusRef={initialFocusRef}
           showGroupLabels={showGroupLabels}
           restingHighlight={controls.presentation !== 'sheet'}
@@ -1221,6 +1229,8 @@ export type HostedAnchoredMenuProps = Readonly<{
 export function HostedAnchoredMenu(props: HostedAnchoredMenuProps): ReactElement {
   const dialog = useRef<HTMLDialogElement>(null);
   const initialFocusRef = useRef<View | null>(null);
+  const items = useMemo(() => props.items.map(resolveMenuRowRetention), [props.items]);
+  const groups = useMemo(() => props.groups.map(group => ({ ...group, items: group.items.map(resolveMenuRowRetention) })), [props.groups]);
   const theme = usePluginTheme();
   const margin = theme.spacing.small;
   const maxHeight = Math.max(0, (props.anchorRef.current?.ownerDocument.defaultView?.innerHeight ?? 0) - margin * 2);
@@ -1259,14 +1269,14 @@ export function HostedAnchoredMenu(props: HostedAnchoredMenuProps): ReactElement
       if (anchor.isConnected) anchor.focus();
     };
   }, [margin, props.anchorRef]);
-  useLayoutEffect(() => { initialFocusRef.current?.focus?.(); }, [props.items, props.groups]);
+  useLayoutEffect(() => { initialFocusRef.current?.focus?.(); }, [items, groups]);
   return <dialog ref={dialog} aria-label={props.accessibilityLabel}
     onCancel={event => { event.preventDefault(); props.onOpenChange(false); }}
     onClick={event => { if (event.target === event.currentTarget) props.onOpenChange(false); }}
     style={{ position: 'fixed', margin: 0, padding: 0, border: 0, background: 'transparent', color: 'inherit', maxWidth: `calc(100vw - ${margin * 2}px)` }}>
     <OverlayFieldTriggerContext.Provider value={null}>
       <FloatingScrollSurface maxHeight={maxHeight}>
-        <MenuRows ungroupedItems={props.items} groups={props.groups} radioGroups={[]} onSelect={props.onSelect}
+        <MenuRows ungroupedItems={items} groups={groups} radioGroups={[]} onSelect={props.onSelect}
           open showGroupLabels triggerAccessibilityLabel={props.accessibilityLabel} controls={controls} initialFocusRef={initialFocusRef} />
       </FloatingScrollSurface>
     </OverlayFieldTriggerContext.Provider>

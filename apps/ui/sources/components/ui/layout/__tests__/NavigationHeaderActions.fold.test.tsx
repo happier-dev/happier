@@ -25,7 +25,7 @@ function barOf(header: React.ReactElement<{ children: React.ReactNode }>): React
         && typeof child.type === 'function' && child.type.name === 'HeaderFitSlot'
         ? React.Children.toArray((child.props as { children?: React.ReactNode }).children) : [child]);
 }
-const { Button: PluginButton } = await import('../../../../../../../packages/plugin-ui/src/components/Button');
+const { Button: PluginButton, IconButton: PluginIconButton } = await import('../../../../../../../packages/plugin-ui/src/components/Button');
 
 it('folds a page\'s header operations into rows of the one phone menu, in their visible words, destructive last (DESIGN-15 R4, DESIGN-16 D7)', async () => {
     const pause = vi.fn();
@@ -77,7 +77,11 @@ it('folds a page\'s header operations into rows of the one phone menu, in their 
 
 it('folds an icon-only page action into a row in the words of its accessible name (DESIGN-15 R4)', async () => {
     const add = vi.fn();
-    const actions = <View><IconButton testID="add" iconName="plus" accessibilityLabel="New template" variant="plain" onPress={add} /></View>;
+    const refresh = vi.fn();
+    const actions = <View>
+        <IconButton testID="add" iconName="plus" accessibilityLabel="New template" variant="plain" onPress={add} />
+        <PluginIconButton testID="plugin-refresh" icon={<View />} accessibilityLabel="Refresh" onPress={refresh} />
+    </View>;
     function Publisher() {
         useNavigationHeaderActions({ enabled: true, primary: null, actions });
         return null;
@@ -90,7 +94,12 @@ it('folds an icon-only page action into a row in the words of its accessible nam
         const menu = React.Children.toArray(barOf(options.headerRight()))
             .find((child): child is React.ReactElement<React.ComponentProps<typeof PageHeaderMenu>> => React.isValidElement(child) && child.type === PageHeaderMenu);
         expect(menu!.props.content).toBeUndefined();
-        expect(menu!.props.actions).toMatchObject([{ testID: 'add', title: 'New template' }]);
+        expect(menu!.props.actions).toMatchObject([
+            { testID: 'add', title: 'New template' },
+            { testID: 'plugin-refresh', title: 'Refresh' },
+        ]);
+        await menu!.props.actions[1]!.onSelect();
+        expect(refresh).toHaveBeenCalledOnce();
         await menu!.props.actions[0]!.onSelect();
         expect(add).toHaveBeenCalledTimes(1);
     } finally {

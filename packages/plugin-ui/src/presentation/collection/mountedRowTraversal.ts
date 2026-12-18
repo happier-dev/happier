@@ -5,13 +5,13 @@ import { useOptionalHappierUiLocalization } from '../../environment/context.js';
 import type { HappierFocusable } from '../portableTypes.js';
 import { resolveHappierRovingSelection, resolveHappierRovingTabStop, type HappierRovingCollectionItem } from './semantics.js';
 
-type MountedRowTraversal = ReturnType<typeof createMountedRowTraversal>;
+export type MountedRowTraversal = ReturnType<typeof createMountedRowTraversal>;
 
 export const MountedRowTraversalContext = createContext<MountedRowTraversal | null>(null);
 
 /** Adapts the shared roving rules to compound rows that mount in their own groups. */
 function createMountedRowTraversal(rtl: boolean) {
-  const targets = new Map<HTMLElement, boolean>();
+  const targets = new Map<HTMLElement, Readonly<{ selected: boolean; onTabStop?: (isTabStop: boolean) => void }>>();
   let focused: HTMLElement | null = null;
   let tabStop: HTMLElement | null = null;
   let queued = false;
@@ -19,8 +19,14 @@ function createMountedRowTraversal(rtl: boolean) {
   const orderedTargets = () => [...targets.keys()].sort((left, right) =>
     left.compareDocumentPosition(right) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
   const setTabStop = (next: HTMLElement | null) => {
-    if (tabStop && tabStop !== next) tabStop.tabIndex = -1;
-    if (next) next.tabIndex = 0;
+    if (tabStop && tabStop !== next) {
+      tabStop.tabIndex = -1;
+      targets.get(tabStop)?.onTabStop?.(false);
+    }
+    if (next) {
+      next.tabIndex = 0;
+      targets.get(next)?.onTabStop?.(true);
+    }
     tabStop = next;
   };
   const scheduleTabStop = () => {
@@ -33,13 +39,14 @@ function createMountedRowTraversal(rtl: boolean) {
       focused = null;
       const rows = orderedTargets();
       const index = resolveHappierRovingTabStop({ entries: { selectableCount: rows.length },
-        selectedIndex: rows.findIndex(row => targets.get(row) === true) });
+        selectedIndex: rows.findIndex(row => targets.get(row)?.selected === true) });
       setTabStop(index === null ? null : rows[index]!);
     });
   };
 
   return {
-    row(selected: boolean): HappierRovingCollectionItem {
+    /** `onTabStop` follows the row's hold on the stop, for a second control that shares it. */
+    row(selected: boolean, onTabStop?: (isTabStop: boolean) => void) {
       let node: HTMLElement | null = null;
       return {
         // The compound owner sets the single web tab stop after refs attach.
@@ -47,7 +54,7 @@ function createMountedRowTraversal(rtl: boolean) {
         register(target: HappierFocusable | null) {
           if (node) targets.delete(node);
           node = target instanceof HTMLElement ? target : null;
-          if (node) targets.set(node, selected);
+          if (node) targets.set(node, { selected, onTabStop });
           scheduleTabStop();
         },
         onFocus() {
@@ -66,7 +73,7 @@ function createMountedRowTraversal(rtl: boolean) {
           rows[next]?.focus();
           return true;
         },
-      };
+      } satisfies HappierRovingCollectionItem;
     },
   };
 }

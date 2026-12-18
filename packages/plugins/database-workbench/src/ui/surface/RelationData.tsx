@@ -16,11 +16,12 @@ import {
   ContentInset,
   EmptyState,
   ErrorState,
-  Heading,
   IconButton,
   Icon,
   Item,
   ItemGroup,
+  PropertyListRow,
+  Menu,
   Row,
   ScrollArea,
   Select,
@@ -174,8 +175,6 @@ function RowDetail(
     incoming: readonly DatabaseIncomingForeignKeyV1[];
     /** The columns a unique index makes a row's name. */
     uniqueColumns: readonly string[];
-    /** Beside the table the pane draws its own identity and Close; pushed or in the host pane the band does. */
-    inlineHeader: Readonly<{ onClose: () => void }> | null;
   }>,
 ) {
   const translate = usePluginTranslation();
@@ -260,22 +259,9 @@ function RowDetail(
   // The row's name and Close stay put; its fields scroll under them, so a long row (its JSON last) is always reachable.
   return (
     <Stack gap="medium" grow>
-      {props.inlineHeader ? (
-        <Row gap="small" align="center">
-          <Stack grow gap="xsmall">
-            <Heading level={2} value={identityLine.title} />
-            <Text variant="meta" tone="secondary" value={identityLine.subtitle} numberOfLines={1} />
-          </Stack>
-          <IconButton
-            accessibilityLabel={translate('plugins.database.row.close', 'Close row')}
-            icon={<Icon name="close" tone="secondary" />}
-            onPress={props.inlineHeader.onClose}
-          />
-        </Row>
-      ) : null}
       <ScrollArea>
       <Stack gap="medium">
-      <ItemGroup surface="sheet">
+      <Stack gap="small">
         {props.columns.map((column, index) => (
           <RowField
             key={column.name}
@@ -293,7 +279,7 @@ function RowDetail(
             foreignKey={column.foreignKey}
           />
         ))}
-      </ItemGroup>
+      </Stack>
       <ReferencedBy rowKey={props.row.rowKey} incoming={props.incoming} tools={props.tools} />
       {props.editable && identity ? (
         <Row gap="small">
@@ -478,14 +464,11 @@ function RowField(
     translate: PluginTranslate;
     tools: ValueTools;
     foreignKey: ForeignKey | undefined;
-    /** The sheet's hairline below this field: the sheet hands it to each of its rows (never after the last). */
-    showDivider?: boolean;
   }>,
 ) {
   const { state, staged } = useWorkbenchStagedCell(props.reviewKey, props.rowKey, props.column.name);
   /** The last text left in the field did not read as the column's type; nothing was staged for it. */
   const [refused, setRefused] = React.useState(false);
-  const divider = props.showDivider === undefined ? {} : { showDivider: props.showDivider };
   const shown = presentCell(props.cell, props.translate, { identifier: isIdentifierColumn(props.column) });
   const editable = props.editable && isEditableCell(props.column, props.cell);
   const focusTarget = usePluginUiFocusTarget();
@@ -518,56 +501,31 @@ function RowField(
       loaded={text} tools={props.tools} translate={props.translate} json={json} /> : null;
     if (reference) {
       return (
-        <Item
-          title={props.column.name}
-          {...divider}
-          subtitle={typeLine}
-          identifier="subtitle"
-          accessory={
-            // The value is the way to the row it names (D27 #3): accent ink and the destination arrow, as the
-            // grid header marks a reference column.
-            <Button
-              variant="plain"
-              size="small"
-              accessibilityLabel={props.translate('plugins.database.row.openReferenceValue', 'Open {value} in {table}', { value: text, table: reference.table })}
-              onPress={() => props.tools.openReference(props.rowKey, reference.name)}
-            >
-              <Row gap="xsmall" align="center">
-                <Text value={text} tone="info" numberOfLines={1} />
-                <Icon name="external" size="small" tone="info" />
-              </Row>
-            </Button>
-          }
-        >{partial ? inspectedValue : null}</Item>
+        <PropertyListRow label={props.column.name} typeLabel={typeLine} valueBelow={partial}>
+          <Button
+            variant="plain"
+            size="small"
+            accessibilityLabel={props.translate('plugins.database.row.openReferenceValue', 'Open {value} in {table}', { value: text, table: reference.table })}
+            onPress={() => props.tools.openReference(props.rowKey, reference.name)}
+          >
+            <Row gap="xsmall" align="center">
+              <Text value={text} tone="info" numberOfLines={1} />
+              <Icon name="external" size="small" tone="info" />
+            </Row>
+          </Button>
+          {partial ? inspectedValue : null}
+        </PropertyListRow>
       );
     }
-    // One rule places a value: beside its name while it is short, otherwise beneath, with the type kept under the
-    // name. The row never measures its way into a third order (name, value, type).
     const beneath = json || long || inspect;
-    if (beneath) {
-      return (
-        <Item
-          title={props.column.name}
-          {...divider}
-          subtitle={typeLine}
-          identifier="subtitle"
-          {...(props.column.kind === 'text' && text.length > LONG_TEXT_CHARACTERS ? {
-            detail: props.translate('plugins.database.row.characters', '{count} characters', { count: String(text.length) }),
-          } : {})}
-          accessoryBelow
-          accessory={inspectedValue ?? <Text value={text} />}
-        />
-      );
-    }
+    const length = props.column.kind === 'text' && text.length > LONG_TEXT_CHARACTERS
+      ? props.translate('plugins.database.row.characters', '{count} characters', { count: String(text.length) })
+      : undefined;
     return (
-      <Item
-        title={props.column.name}
-        {...divider}
-        subtitle={typeLine}
-        identifier="subtitle"
-        detail={text}
-        detailTone={shown.tone === 'muted' ? 'muted' : 'neutral'}
-      />
+      <PropertyListRow label={props.column.name} typeLabel={typeLine} valueBelow={beneath}
+        detail={length ? <Text variant="meta" tone="secondary" value={length} /> : null}>
+        {inspectedValue ?? <Text value={text} tone={shown.tone === 'muted' ? 'muted' : 'neutral'} />}
+      </PropertyListRow>
     );
   }
   // SQLite can store a non-text value in a column displayed as text.
@@ -585,84 +543,78 @@ function RowField(
     if (next !== undefined) stage(next);
   };
   return (
-    <Item
-      title={props.column.name}
-      {...divider}
-      subtitle={typeLine}
-      identifier="subtitle"
-      {...(state.kind === 'edited' ? { detail: props.translate('plugins.database.cell.edited', 'Edited'), detailTone: 'attention' as const } : {})}
-      accessoryBelow
-      accessory={
-        <Stack gap="small">
-          {/* One field edits every value in place and stages on leaving it (Tab, a click elsewhere) or on
-              submit. A long value is read whole (lab dbBrowse/longValue): the field grows and Return is a new line.
-              The stored text is kept exactly, its spaces included. */}
-          {props.column.kind === 'bool' ? (
-            <Select
-              presentation="segmented"
-              label={props.column.name}
-              focusTarget={focusTarget}
-              options={BOOLEAN_OPTIONS}
-              value={current?.type === 'boolean' ? String(current.value) : ''}
-              onChange={(value) => { if (typeof value === 'string') commit(value); }}
-            />
-          ) : props.column.allowedValues && textual ? (
-            <Select
-              presentation="field"
-              label={props.column.name}
-              focusTarget={focusTarget}
-              options={[...props.column.allowedValues.map(value => ({ value, label: value || props.translate('plugins.database.cell.empty', 'empty') })),
-                ...(props.column.nullable ? [{ value: null, label: props.translate('plugins.database.row.null', 'SQL NULL') }] : [])]}
-              value={current?.type === 'text' ? current.value : current?.type === 'null' ? null : undefined}
-              onChange={(value) => { if (typeof value === 'string') commit(value); else if (value === null) stage({ type: 'null' }); }}
-            />
-          ) : <TextField
-            presentation="field"
-            {...(long && textual ? { multiline: true, minLines: 1 } : {})}
+    <PropertyListRow label={props.column.name} typeLabel={typeLine} valueBelow={long}
+      detail={state.kind === 'edited' ? <Text variant="meta" tone="attention"
+        value={props.translate('plugins.database.cell.edited', 'Edited')} /> : null}>
+      <Stack gap="small" grow>
+        {/* One field edits every value in place and stages on leaving it (Tab, a click elsewhere) or on
+            submit. A long value is read whole (lab dbBrowse/longValue): the field grows and Return is a new line.
+            The stored text is kept exactly, its spaces included. */}
+        {props.column.kind === 'bool' ? (
+          <Select
+            presentation="segmented"
             label={props.column.name}
             focusTarget={focusTarget}
-            value={current === undefined || current.type === 'partial' ? '' : parameterInput(current).text}
-            {...(isNull ? { placeholder: 'NULL' } : {})}
-            {...(refused ? { error: props.translate('plugins.database.row.invalidValue', 'Enter a valid {type} value', { type: props.column.typeLabel }) } : {})}
-            onChange={ignoreDraft}
-            onCommit={commit}
-            trim={false}
-            autoCorrect={false}
-            autoCapitalize="none"
-          />}
-          {reference || (!props.column.allowedValues && ((isNull && textual) || (!isNull && props.column.nullable))) ? (
-            <Row gap="small" wrap>
-              {props.column.allowedValues ? null : isNull ? !textual ? null : (
-                <Button
-                  variant="plain"
-                  size="small"
-                  title={props.translate('plugins.database.row.setEmpty', 'Set to empty text')}
-                  accessibilityLabel={props.translate('plugins.database.row.setEmptyNamed', 'Set {column} to empty text', { column: props.column.name })}
-                  onPress={() => stage({ type: 'text', value: '' })}
-                />
-              ) : props.column.nullable ? (
-                // Unknown nullability still offers NULL: the engine refuses it at Apply and the change stays staged.
-                <Button
-                  variant="plain"
-                  size="small"
-                  title={props.translate('plugins.database.row.setNull', 'Set to NULL')}
-                  accessibilityLabel={props.translate('plugins.database.row.setNullNamed', 'Set {column} to NULL', { column: props.column.name })}
-                  onPress={() => { setRefused(false); stage({ type: 'null' }); }}
-                />
-              ) : null}
-              {reference ? (
-                <Button
-                  variant="plain"
-                  size="small"
-                  title={props.translate('plugins.database.row.openReference', 'Open in {table}', { table: reference.table })}
-                  onPress={() => props.tools.openReference(props.rowKey, reference.name)}
-                />
-              ) : null}
-            </Row>
-          ) : null}
-        </Stack>
-      }
-    />
+            options={BOOLEAN_OPTIONS}
+            value={current?.type === 'boolean' ? String(current.value) : ''}
+            onChange={(value) => { if (typeof value === 'string') commit(value); }}
+          />
+        ) : props.column.allowedValues && textual ? (
+          <Select
+            presentation="field"
+            label={props.column.name}
+            focusTarget={focusTarget}
+            options={[...props.column.allowedValues.map(value => ({ value, label: value || props.translate('plugins.database.cell.empty', 'empty') })),
+              ...(props.column.nullable ? [{ value: null, label: props.translate('plugins.database.row.null', 'SQL NULL') }] : [])]}
+            value={current?.type === 'text' ? current.value : current?.type === 'null' ? null : undefined}
+            onChange={(value) => { if (typeof value === 'string') commit(value); else if (value === null) stage({ type: 'null' }); }}
+          />
+        ) : <TextField
+          presentation="field"
+          {...(long && textual ? { multiline: true, minLines: 1 } : {})}
+          label={props.column.name}
+          focusTarget={focusTarget}
+          value={current === undefined || current.type === 'partial' ? '' : parameterInput(current).text}
+          {...(isNull ? { placeholder: 'NULL' } : {})}
+          {...(refused ? { error: props.translate('plugins.database.row.invalidValue', 'Enter a valid {type} value', { type: props.column.typeLabel }) } : {})}
+          onChange={ignoreDraft}
+          onCommit={commit}
+          trim={false}
+          autoCorrect={false}
+          autoCapitalize="none"
+        />}
+        {reference || (!props.column.allowedValues && ((isNull && textual) || (!isNull && props.column.nullable))) ? (
+          <Row gap="small" wrap>
+            {props.column.allowedValues ? null : isNull ? !textual ? null : (
+              <Button
+                variant="plain"
+                size="small"
+                title={props.translate('plugins.database.row.setEmpty', 'Set to empty text')}
+                accessibilityLabel={props.translate('plugins.database.row.setEmptyNamed', 'Set {column} to empty text', { column: props.column.name })}
+                onPress={() => stage({ type: 'text', value: '' })}
+              />
+            ) : props.column.nullable ? (
+              // Unknown nullability still offers NULL: the engine refuses it at Apply and the change stays staged.
+              <Button
+                variant="plain"
+                size="small"
+                title={props.translate('plugins.database.row.setNull', 'Set to NULL')}
+                accessibilityLabel={props.translate('plugins.database.row.setNullNamed', 'Set {column} to NULL', { column: props.column.name })}
+                onPress={() => { setRefused(false); stage({ type: 'null' }); }}
+              />
+            ) : null}
+            {reference ? (
+              <Button
+                variant="plain"
+                size="small"
+                title={props.translate('plugins.database.row.openReference', 'Open in {table}', { table: reference.table })}
+                onPress={() => props.tools.openReference(props.rowKey, reference.name)}
+              />
+            ) : null}
+          </Row>
+        ) : null}
+      </Stack>
+    </PropertyListRow>
   );
 }
 
@@ -770,6 +722,9 @@ export function RelationData(
   // there, and the toolbar keeps the view and the filter on one line (lab dbBrowse/gridp).
   const folded = useHappierPageChrome()?.showsTitle === true;
   const [newRowOpen, setNewRowOpen] = React.useState(false);
+  // On a wider page the same two actions wait in the header's "…" (lab dbBrowse/grid); both open the controlled
+  // New row and Export the phone fold drives, so each keeps one owner of its open state.
+  const [moreOpen, setMoreOpen] = React.useState(false);
   const sortKey = location.sort[0];
   const sort = React.useMemo(
     () => ({
@@ -810,7 +765,6 @@ export function RelationData(
     setPageHistory(previous.slice(0, -1));
     void location.navigate({ page: last.page });
   }, [location, previous]);
-  const closeRow = React.useCallback(() => openRow(null), [openRow]);
   // Pushed (a phone) or in the host pane, the band names the row; beside the table the pane names it itself.
   const detailHeader = React.useCallback((key: string) => {
     const row = rowsByKey.get(key);
@@ -972,6 +926,26 @@ export function RelationData(
               <Action.Failure execution={navigate.execution} />
             </Stack>
           }
+          {...(!folded && ((page.capabilities.insert && page.insertColumns) || (page.rows.length > 0 && page.exportInput)) ? { more: (
+            <Menu
+              open={moreOpen}
+              onOpenChange={setMoreOpen}
+              trigger={translate('plugins.database.savedQuery.more', 'More')}
+              triggerAccessibilityLabel={translate('plugins.database.savedQuery.more', 'More')}
+              triggerIcon="more"
+              items={[
+                ...(page.capabilities.insert && page.insertColumns
+                  ? [{ id: 'new-row', label: translate('plugins.database.row.new', 'New row') }] : []),
+                ...(page.rows.length > 0 && page.exportInput
+                  ? [{ id: 'export', label: translate('plugins.database.export.title', 'Export…') }] : []),
+              ]}
+              onSelect={(id) => {
+                setMoreOpen(false);
+                if (id === 'new-row') setNewRowOpen(true);
+                else exportController.setOpen(true);
+              }}
+            />
+          ) } : {})}
           {...(folded ? { operations: <>
             {page.capabilities.insert && page.insertColumns
               // Secondary: both fold into the header's "…"; a phone's browse page has no primary of its own (lab gridp).
@@ -985,14 +959,14 @@ export function RelationData(
               {page.capabilities.insert && page.insertColumns ? (
                 <NewRow key={JSON.stringify([location.targetKey, props.relation])}
                   columns={page.insertColumns} targetKey={location.targetKey} relation={props.relation}
-                  {...(folded ? { control: { open: newRowOpen, onOpenChange: setNewRowOpen, triggerHidden: true } } : {})} />
+                  control={{ open: newRowOpen, onOpenChange: setNewRowOpen, triggerHidden: true }} />
               ) : null}
               <RowsExportTrigger
                 controller={exportController}
                 page={page}
                 selection={selection}
                 filtered={location.conditions !== undefined}
-                folded={folded}
+                folded
               />
             </Row>
           }
@@ -1009,7 +983,7 @@ export function RelationData(
       minDetailWidth={320}
       preferredListRatio={0.66}
       detailHeader={detailHeader}
-      renderDetail={(_key, detailContext) =>
+      renderDetail={() =>
         open ? (
           <WorkbenchProvider instance={instance}>
             <RowDetail
@@ -1019,7 +993,6 @@ export function RelationData(
               tools={tools}
               incoming={page.incomingForeignKeys ?? NO_INCOMING}
               uniqueColumns={page.uniqueColumns ?? NO_UNIQUE}
-              inlineHeader={detailContext.headerHosted ? null : { onClose: closeRow }}
               reviewKey={reviewKey}
               editable={page.capabilities.edit}
               editCell={editCell}

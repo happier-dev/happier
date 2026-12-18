@@ -194,6 +194,11 @@ export type HappierListItemProps = Readonly<{
   subtitleContent?: ReactNode;
   detailContent?: ReactNode;
   /**
+   * The subtitle names what the title is (a database column's type under its name), not a description of the
+   * value. A value that moves beneath then follows it, so the name and what it is stay together.
+   */
+  subtitleQualifiesTitle?: boolean;
+  /**
    * Optional line bounds for the three semantic text slots.
    *
    * They exist because a virtualized collection with no fixed row height
@@ -655,6 +660,7 @@ export function HappierListItem({
   detail,
   titleContent,
   subtitleContent,
+  subtitleQualifiesTitle,
   detailContent,
   titleNumberOfLines,
   subtitleNumberOfLines,
@@ -945,6 +951,11 @@ export function HappierListItem({
 
   const renderSemanticContent = (isBusy: boolean, includeAccessory: boolean) => {
     if (!resolvedTheme) return customContent;
+    const detailBeneathText = detailBeneath && detail ? <HappierText
+      textScale={textScale}
+      style={{ ...resolveHappierPageTextStyle('rowDescription', hostTypography), ...pageRowMetrics?.subtitle,
+        color: detailTone === undefined ? resolvedTheme.colors.secondaryText : resolveHappierToneTextColor(resolvedTheme, detailTone) }}
+    >{detailContent ?? detail}</HappierText> : null;
     const busyIndicator = isBusy ? (
       <HappierSpinner
         aria-hidden
@@ -1067,11 +1078,8 @@ export function HappierListItem({
               )}
             </HappierText>
           ) : null}
-          {detailBeneath && detail ? <HappierText
-            textScale={textScale}
-            style={{ ...resolveHappierPageTextStyle('rowDescription', hostTypography), ...pageRowMetrics?.subtitle,
-              color: detailTone === undefined ? resolvedTheme.colors.secondaryText : resolveHappierToneTextColor(resolvedTheme, detailTone) }}
-          >{detailContent ?? detail}</HappierText> : null}
+          {/* A moved value answers the label: under it, before a description, after what names the label. */}
+          {subtitleQualifiesTitle === true ? null : detailBeneathText}
           {subtitle ? (
             <HappierText
               numberOfLines={subtitleNumberOfLines}
@@ -1083,6 +1091,7 @@ export function HappierListItem({
               {subtitleContent ?? subtitle}
             </HappierText>
           ) : null}
+          {subtitleQualifiesTitle === true ? detailBeneathText : null}
           {customContent}
         </View>
         {detail && !detailBeneath ? (

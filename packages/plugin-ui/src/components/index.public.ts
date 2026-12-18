@@ -93,6 +93,7 @@ export {
   buildCollectionConditionMenu,
   buildCollectionWhoseField,
   buildCollectionConditionTokens,
+  buildCollectionConditionValueChoices,
   collectionConditionOperatorChoices,
   isCollectionConditionMenuId,
   resolveCollectionConditionMenuSelection,
@@ -140,7 +141,7 @@ export { FactStrip, type FactStripProps } from './FactStrip.js';
 export { InlineCode, type InlineCodeProps } from './InlineCode.js';
 export { TaskStatusGlyph, type TaskStatusCategory, type TaskStatusGlyphProps } from './TaskStatusGlyph.js';
 export { ProgressRing, type ProgressRingProps } from './ProgressRing.js';
-export { PropertyList, type PropertyChoice, type PropertyChoiceDirectory, type PropertyEditor, type PropertyListItem, type PropertyListProps, type PropertyNameTones } from './PropertyList.js';
+export { PropertyList, PropertyListRow, type PropertyChoice, type PropertyChoiceDirectory, type PropertyEditor, type PropertyListItem, type PropertyListProps, type PropertyNameTones } from './PropertyList.js';
 export { RelationList, type RelationListEntry, type RelationListProps } from './RelationList.js';
 export { CheckStatusGlyph, type CheckStatusGlyphProps, type CheckStatusKind } from './CheckStatusGlyph.js';
 export { AnsiText, type AnsiTextProps } from './AnsiText.js';

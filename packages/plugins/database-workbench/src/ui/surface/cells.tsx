@@ -23,7 +23,11 @@ export function presentCell(
   cell: DatabaseCellV1 | undefined,
   translate: PluginTranslate,
   /** A key or a reference names a row: its digits are an identity, never a grouped quantity (48212, not 48,212). */
-  options?: Readonly<{ identifier?: boolean }>,
+  options?: Readonly<{
+    identifier?: boolean;
+    /** One value among others on a list row's second line: JSON is named by its type, never spelled out. */
+    brief?: boolean;
+  }>,
 ): CellPresentation {
   if (!cell) return { text: '', tone: 'muted', code: false, incomplete: false };
   switch (cell.type) {
@@ -66,7 +70,7 @@ export function presentCell(
       };
     case 'json':
       return {
-        text: cell.value,
+        text: options?.brief === true ? 'JSON' : cell.value,
         tone: 'neutral',
         code: true,
         incomplete: false,

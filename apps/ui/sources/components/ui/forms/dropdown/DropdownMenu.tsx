@@ -6,6 +6,8 @@ import { useUnistyles } from 'react-native-unistyles';
 
 import { Popover, type PopoverAnchor, type PopoverPlacement, type PopoverRenderProps } from '@/components/ui/popover';
 import { PhoneSheetPushContext } from '@/components/ui/popover/phoneSheetPush';
+import { PhonePushedViewContext, type PhonePushedView } from '@/components/ui/popover/phonePushedView';
+import { ESCAPE_LAYER_PRIORITIES, useEscapeLayer } from '@/keyboard/escape';
 import { POPOVER_PREFERRED_ROOM_PX } from '@/components/ui/popover/popoverPreferredRoom';
 import { FloatingOverlay, type FloatingOverlayArrow } from '@/components/ui/overlays/FloatingOverlay';
 import { t } from '@/text';
@@ -114,8 +116,9 @@ export type DropdownMenuSubmenu = Readonly<{
     items: ReadonlyArray<DropdownMenuItem>;
     readChoices?: () => ReadonlyArray<DropdownMenuItem>;
     /**
-     * Content instead of items (a filter editor beside its row): drawn in the submenu's own surface. Choices
-     * inside it leave the submenu open; Escape, Left and the pointer leaving return to the menu.
+     * Content instead of items (a filter editor, a picker): a phone pushes it, elsewhere it stands in place of
+     * this menu's rows. A press or a key opens it, never a resting pointer. Choices inside it leave it open;
+     * Back, Escape and Left return to the row that opened it.
      */
     renderContent?: (layout: PopoverRenderProps) => React.ReactNode;
     /** `none`: the content carries its own header, so a phone sheet's band shows only its Back. */
@@ -429,18 +432,48 @@ const NO_SELECTABLE_ITEMS: ReadonlyArray<SelectableMenuItem> = Object.freeze([])
 const EnclosingMenuCloseContext = React.createContext<(() => void) | null>(null);
 const TRIGGER_WRAPPER_STYLE: ViewStyle = { position: 'relative' };
 
-/** A content submenu's surface: Left from inside it returns to its row (`handleSubmenuBackKey`). */
-function renderSubmenuContent(
-    render: (layout: PopoverRenderProps) => React.ReactNode,
-    back: () => void,
-): (layout: PopoverRenderProps) => React.ReactNode {
-    return (layout) => (
+/**
+ * A content submenu's body (a form or a picker), on its menu's padding. Left from inside it returns to its row
+ * (`handleSubmenuBackKey`). A phone pushes it; elsewhere it stands in place of the level it came from
+ * (`inPlace`): it opens on its first field, and Escape goes back one level before the menu closes.
+ */
+function SubmenuContent(props: Readonly<{
+    layout: PopoverRenderProps;
+    render: (layout: PopoverRenderProps) => React.ReactNode;
+    back: () => void;
+    paddingPx: number;
+    inPlace?: Readonly<{ minWidthPx: number | null }>;
+}>) {
+    const { back, inPlace } = props;
+    const frameRef = React.useRef<View>(null);
+    useEscapeLayer({
+        enabled: inPlace !== undefined,
+        priority: ESCAPE_LAYER_PRIORITIES.popover,
+        allowEditableTarget: true,
+        onBrowserBack: back,
+        onEscape: () => {
+            back();
+            return true;
+        },
+    });
+    const opensOnField = inPlace !== undefined;
+    React.useEffect(() => {
+        if (!opensOnField || Platform.OS !== 'web') return;
+        const frame = frameRef.current as unknown as HTMLElement | null;
+        (frame?.querySelector<HTMLElement>('input, textarea, select') ?? frame?.querySelector<HTMLElement>('button, [tabindex="0"]'))?.focus();
+    }, [opensOnField]);
+    return (
         <View
+            ref={frameRef}
             testID="dropdown-submenu-content"
+            style={{ padding: props.paddingPx, ...(inPlace?.minWidthPx ? { minWidth: inPlace.minWidthPx } : {}) }}
             // react-native-web forwards key events on a View; RN's ViewProps does not declare them.
             {...{ onKeyDown: (event: unknown) => { handleSubmenuBackKey(event, back); } }}
         >
-            {render(layout)}
+            {/* A form's own pickers answer the form: choosing in one leaves the form and its menu open. */}
+            <EnclosingMenuCloseContext.Provider value={null}>
+                {props.render(inPlace ? { ...props.layout, requestClose: back } : props.layout)}
+            </EnclosingMenuCloseContext.Provider>
         </View>
     );
 }
@@ -787,10 +820,26 @@ function DropdownMenuOpenPopover(hostProps: Readonly<{
         return findMenuItem(activeSubmenu.itemId) ?? null;
     }, [activeSubmenu, findMenuItem]);
     const openSubmenu = activeSubmenuItem?.submenu;
+    // A form or picker never cascades: a third panel has no room beside a toolbar near the window's edge.
+    const contentSubmenu = openSubmenu?.renderContent ? openSubmenu : null;
+    // A picker that draws its own header (`sheetHeader: 'none'`) keeps its own insets and its own title.
+    const contentOwnsHeader = contentSubmenu?.sheetHeader === 'none';
+    const contentTitle = contentOwnsHeader ? undefined : contentSubmenu?.title ?? activeSubmenuItem?.title;
+    const levelWidthPxRef = React.useRef<number | null>(null);
     const activeSubmenuItems = React.useMemo(() => openSubmenu?.readChoices?.() ?? openSubmenu?.items,
         [openSubmenu]);
 
     const resultsRef = React.useRef<SelectableMenuResultsHandle>(null);
+    const returnToItemIdRef = React.useRef<string | null>(null);
+    const backFromContent = React.useCallback(() => {
+        returnToItemIdRef.current = activeSubmenu?.itemId ?? null;
+        setActiveSubmenu(null);
+    }, [activeSubmenu]);
+    const contentView = React.useMemo<PhonePushedView>(
+        () => ({ ...(contentTitle === undefined ? {} : { title: contentTitle }), back: backFromContent }),
+        [backFromContent, contentTitle],
+    );
+    const outerPushedView = React.useContext(PhonePushedViewContext);
     // The highlighted row scrolls into view only when the keyboard moves it (or on opening its current choice):
     // a menu that opens on its first row stays at its top, so its first heading is never scrolled under the fade.
     const [highlightOrigin, setHighlightOrigin] = React.useState<'opening' | 'keyboard' | 'pointer'>('opening');
@@ -857,6 +906,13 @@ function DropdownMenuOpenPopover(hostProps: Readonly<{
         [filteredCategories, props.popoverAccessibilityLabel],
     );
     const highlightedId = filteredItems[selectedIndex]?.id ?? null;
+    // Back from a content level gives focus to the row that opened it, once the rows are drawn again.
+    React.useEffect(() => {
+        const itemId = returnToItemIdRef.current;
+        if (itemId === null || activeSubmenu) return;
+        returnToItemIdRef.current = null;
+        resultsRef.current?.focusItem(filteredItems.findIndex((item) => item.id === itemId));
+    }, [activeSubmenu, filteredItems]);
     // A pointer open highlights no row until the person hovers or uses the keyboard: a resting highlight on the first
     // row reads as a choice already made. A menu opened from the keyboard shows where the keys will move from.
     const [highlightVisible, setHighlightVisible] = React.useState(false);
@@ -974,9 +1030,10 @@ function DropdownMenuOpenPopover(hostProps: Readonly<{
     // The pointer rests on a row: the shared hover intent opens its submenu after a dwell, or closes
     // another open one after the grace period.
     const handleHoverItem = React.useCallback((item: SelectableMenuItem, anchorRef: React.RefObject<unknown>) => {
-        const opensSubmenu = item.hasSubmenu === true && item.disabled !== true;
+        // A content submenu replaces these rows, so only a press or a key opens it, never a resting pointer.
+        const opensSubmenu = item.hasSubmenu === true && item.disabled !== true && !findMenuItem(item.id)?.submenu?.renderContent;
         submenuHover.hoverItem(item.id, opensSubmenu ? () => handleOpenSubmenu(item.id, anchorRef) : null);
-    }, [handleOpenSubmenu, submenuHover]);
+    }, [findMenuItem, handleOpenSubmenu, submenuHover]);
     const handleSubmenuSurfacePointerChange = submenuHover.surfacePointerChange;
 
     const handlePressMenuItem = React.useCallback((item: SelectableMenuItem, primaryModifier?: true) => {
@@ -1062,6 +1119,7 @@ function DropdownMenuOpenPopover(hostProps: Readonly<{
                 requestPopoverCloseRef.current = requestClose;
                 // A phone's menu pushes its submenus in place: no hover intent opens or closes them.
                 const hoverIntent = presentation !== 'sheet' && pushesSubmenus !== true;
+                const contentInPlace = hoverIntent ? contentSubmenu : null;
                 return <>
                 {/* Pointer presence on this surface drives submenu hover intent (web pointers only). */}
                 <View
@@ -1074,16 +1132,18 @@ function DropdownMenuOpenPopover(hostProps: Readonly<{
                     onPointerLeave={hoverIntent && (Platform.OS === 'web' || props.onSurfacePointerChange) ? (event: unknown) => {
                         props.onSurfacePointerChange?.(false, event);
                         // Leaving this menu for anywhere but its open submenu closes that submenu after the grace.
-                        submenuHover.scheduleClose(event);
+                        // Content in place is this surface: it ends by Back, Escape or Left.
+                        if (!contentInPlace) submenuHover.scheduleClose(event);
                     } : undefined}
                 >
                 <EnclosingMenuCloseContext.Provider value={closeForChoice}>
+                <PhonePushedViewContext.Provider value={contentInPlace ? contentView : outerPushedView}>
                 <FloatingOverlay
                     themeSurface={{ surface: 'menu', part: 'root' }}
                     // The search field stays pinned above the scrolling results, so a long list scrolled to
                     // its current choice never carries the field out of view.
-                    header={props.header || props.search ? <>{props.header}{searchField}</> : undefined}
-                    footer={props.footerNote ? <DropdownMenuFooterNoteLine note={props.footerNote} />
+                    header={!contentInPlace && (props.header || props.search) ? <>{props.header}{searchField}</> : undefined}
+                    footer={contentInPlace ? undefined : props.footerNote ? <DropdownMenuFooterNoteLine note={props.footerNote} />
                         : typeof props.footer === 'function' ? props.footer(selection) : props.footer}
                     maxHeight={maxHeight}
                     edgeFades={{ top: true, bottom: true }}
@@ -1114,8 +1174,17 @@ function DropdownMenuOpenPopover(hostProps: Readonly<{
                         props.overlayStyle ?? null,
                     ]}
                 >
-                    {props.renderContent ? props.renderContent({ maxHeight, maxWidth, placement, presentation, requestClose }) : <View
-                        onLayout={searchable ? onResultsLayout : undefined}
+                    {contentInPlace?.renderContent ? <SubmenuContent
+                        layout={{ maxHeight, maxWidth, placement, presentation, requestClose }}
+                        render={contentInPlace.renderContent}
+                        back={backFromContent}
+                        paddingPx={contentOwnsHeader ? 0 : contentPadding}
+                        inPlace={{ minWidthPx: levelWidthPxRef.current }}
+                    /> : props.renderContent ? props.renderContent({ maxHeight, maxWidth, placement, presentation, requestClose }) : <View
+                        onLayout={(event: LayoutChangeEvent) => {
+                            levelWidthPxRef.current = event.nativeEvent.layout.width;
+                            if (searchable) onResultsLayout(event);
+                        }}
                         style={{ paddingBottom: resultsPaddingBottom, minHeight: searchable ? resultsMinHeight : undefined }}
                     >
                         {props.leadingContent}
@@ -1147,10 +1216,11 @@ function DropdownMenuOpenPopover(hostProps: Readonly<{
                         />
                     </View>}
                 </FloatingOverlay>
+                </PhonePushedViewContext.Provider>
                 </EnclosingMenuCloseContext.Provider>
                 </View>
                 {/* This menu closes itself and its enclosing menu for a submenu's choice (`handleSubmenuSelect`). */}
-                {activeSubmenu && activeSubmenuItem?.submenu ? (
+                {activeSubmenu && activeSubmenuItem?.submenu && !contentInPlace ? (
                     <EnclosingMenuCloseContext.Provider value={null}>
                     <DropdownMenu
                         open={true}
@@ -1181,7 +1251,12 @@ function DropdownMenuOpenPopover(hostProps: Readonly<{
                         popoverAccessibilityLabel={activeSubmenuItem.submenu.title ?? activeSubmenuItem.title}
                         {...(activeSubmenuItem.submenu.sheetHeader ? { popoverSheetHeader: activeSubmenuItem.submenu.sheetHeader } : {})}
                         {...(activeSubmenuItem.submenu.renderContent ? {
-                            renderContent: renderSubmenuContent(activeSubmenuItem.submenu.renderContent, () => setActiveSubmenu(null)),
+                            renderContent: (layout: PopoverRenderProps) => <SubmenuContent
+                                layout={layout}
+                                render={activeSubmenuItem.submenu!.renderContent!}
+                                back={() => setActiveSubmenu(null)}
+                                paddingPx={contentOwnsHeader ? 0 : contentPadding}
+                            />,
                         } : {})}
                         onKeyboardBack={() => setActiveSubmenu(null)}
                         onSurfacePointerChange={handleSubmenuSurfacePointerChange}

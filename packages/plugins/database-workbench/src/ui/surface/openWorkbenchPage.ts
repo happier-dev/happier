@@ -33,7 +33,10 @@ export async function openWorkbenchDescriptorPage(
 ): Promise<{ status: 'opened'; subPath: string } | { status: 'unavailable' }> {
     if (signal?.aborted) return { status: 'unavailable' };
     const page = workbenchPageDestination(descriptor, place);
-    await ui.openSurface(page.destination, undefined, { subPath: page.subPath, ...(signal ? { signal } : {}) });
+    // A place stands on its database's root, the rail a phone shows, so Back reaches the tables before leaving.
+    const root = workbenchPageDestination(descriptor).subPath;
+    await ui.openSurface(page.destination, undefined, { subPath: page.subPath,
+      ...(root === page.subPath ? {} : { backLocation: root }), ...(signal ? { signal } : {}) });
     return { status: 'opened', subPath: page.subPath };
 }
 

@@ -1,0 +1,64 @@
+// @vitest-environment jsdom
+
+import * as React from 'react';
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { View } from 'react-native';
+import { expect, it, vi } from 'vitest';
+
+import { installWebLayoutBridge, measureWebLayout } from '@/dev/testkit/render/measureWebLayout';
+
+/** Evidence for defect 7 (UI SYSTEM ORCH 00:18): a content submenu stands in its level, at 1440 and 390. */
+
+vi.mock('react-native', async () => vi.importActual('react-native-web'));
+vi.mock('react-native-reanimated', async () => (await import('@/dev/testkit/mocks/reanimated')).createReanimatedWebHostsMock());
+vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
+vi.mock('@/utils/web/radixCjs', async () => (await import('@/dev/testkit/mocks/radixCjs')).createRadixCjsRealModule());
+vi.mock('@/utils/web/reactDomCjs', async () => { const dom = await import('react-dom'); return { requireReactDOM: () => dom }; });
+vi.mock('react-native-keyboard-controller', async () => {
+  const { View } = await import('react-native');
+  return { KeyboardAvoidingView: View };
+});
+installWebLayoutBridge();
+
+const columns = ['id', 'customer_id', 'number', 'status', 'amount_cents', 'currency', 'due_at'];
+
+it.each([{ width: 1440, height: 900 }, { width: 390, height: 844 }])('draws the value step in place of its level at $width px', async ({ width, height }) => {
+  const { DropdownMenu } = await import('./DropdownMenu');
+  // RNW's window reads the document's box, which jsdom reports as 0 (a phone) at every width.
+  const spies = [vi.spyOn(document.documentElement, 'clientWidth', 'get').mockReturnValue(width),
+    vi.spyOn(document.documentElement, 'clientHeight', 'get').mockReturnValue(height)];
+  window.dispatchEvent(new Event('resize'));
+  const host = document.createElement('div');
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  try {
+    await act(async () => { root.render(
+      <View style={{ width, height, alignItems: 'flex-end', padding: 24 }}>
+        <DropdownMenu open onOpenChange={() => {}} onSelect={() => {}} trigger={<View testID="shot-trigger" style={{ width: 80, height: 32 }} />}
+          items={columns.map(name => ({ id: name, title: name, testID: `shot-${name}`, submenu: { title: `${name} is`, items: [],
+            renderContent: () => <View testID="shot-form" style={{ gap: 8 }}>
+              <input aria-label="Value" placeholder="Value" style={{ height: 32 }} />
+              <button type="button">Add filter</button>
+            </View> } }))} />
+      </View>,
+    ); });
+    await vi.waitFor(() => expect(document.querySelector('[data-testid="shot-status"]')).not.toBeNull());
+    // A row opens its submenu once it has a box, so the browser lays the menu out first.
+    await measureWebLayout(document.body, { viewport: { width, height }, settle: replay => act(replay) });
+    await act(async () => {
+      const row = document.querySelector<HTMLElement>('[data-testid="shot-status:scroll-frame"]')!;
+      (row.querySelector<HTMLElement>('[tabindex]') ?? row).focus();
+      (document.activeElement as HTMLElement).dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+    });
+    await vi.waitFor(() => expect(document.querySelector('[data-testid="shot-form"]')).not.toBeNull());
+    const evidence = process.env.HAPPIER_TEST_WEB_LAYOUT_SHOTS;
+    const measured = await measureWebLayout(document.body, { viewport: { width, height }, settle: replay => act(replay),
+      ...(evidence ? { screenshotPath: `${evidence}/content-submenu-${width}.png` } : {}) });
+    // One level stands where the menu was: the rows gave way to the value step (a phone keeps them, undrawn, under its push).
+    expect((measured.rects.get('shot-number') ?? []).every(box => box.width === 0)).toBe(true);
+    const form = measured.rect('shot-form');
+    expect(form.left).toBeGreaterThanOrEqual(0);
+    expect(form.right).toBeLessThanOrEqual(width);
+  } finally { await act(async () => root.unmount()); host.remove(); spies.forEach(spy => spy.mockRestore()); window.dispatchEvent(new Event('resize')); }
+}, 300_000);

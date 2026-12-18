@@ -630,10 +630,19 @@ function openResolvedPluginPage(input: Readonly<{
             return { ok: false, code: 'unsupported_method', reason: 'plugin_surface_open_launch_input_unsupported' };
         }
     }
-    const routePath = page.target.kind === 'machine' || page.target.kind === 'deploymentEnvironment'
+    const routeFor = (location: string) => page.target.kind === 'machine' || page.target.kind === 'deploymentEnvironment'
         || (page.target.kind === 'app' && page.target.context)
-        ? buildPluginPageRoutePath({ ...page.target, pluginId: page.pluginId, localId: page.localId, subPath })
-        : appendPluginPageRouteSubPath(page.routePath, subPath);
+        ? buildPluginPageRoutePath({ ...page.target, pluginId: page.pluginId, localId: page.localId, subPath: location })
+        : appendPluginPageRouteSubPath(page.routePath, location);
+    const routePath = routeFor(subPath);
+    // A place opened from elsewhere stands on the location the caller names as its way back (a database's root under
+    // its Console): that location is pushed first, so Back walks the page before leaving it.
+    const backLocation = request.backLocation === undefined ? null : normalizePluginUiSubPathV1(request.backLocation);
+    if (request.backLocation !== undefined && (backLocation === null
+        || (page.target.kind === 'app' && !page.target.context && !readPluginAppPageLocation(backLocation)))) {
+        return { ok: false, code: 'invalid_payload', reason: 'plugin_surface_open_sub_path_invalid' };
+    }
+    const backRoutePath = backLocation === null || backLocation === subPath ? null : routeFor(backLocation);
     if (request.presentation === 'window') {
         // A new realm restores through the incumbent page fallback. Runtime
         // launch input remains one-shot in its original mounted scope.
@@ -658,7 +667,8 @@ function openResolvedPluginPage(input: Readonly<{
             outcome = { ok: false, code: 'unavailable', reason: 'plugin_surface_open_origin_unavailable' };
             return;
         }
-        const navigation = input.navigate(routePath);
+        const back = backRoutePath === null ? undefined : input.navigate(backRoutePath);
+        const navigation = back ? back.then(() => input.navigate(routePath)) : input.navigate(routePath);
         if (navigation) return navigation.then(() => { outcome = { ok: true }; });
         outcome = { ok: true };
     });

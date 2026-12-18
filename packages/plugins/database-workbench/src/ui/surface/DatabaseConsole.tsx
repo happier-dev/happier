@@ -7,21 +7,25 @@ import {
   ErrorState,
   Item,
   List,
+  Menu,
   PageHeader,
-  Popover,
   Row,
   Select,
   Stack,
   Text,
   usePluginTranslation,
+  useSurfaceContext,
+  type MenuGroup,
   type PluginTranslate,
 } from '@happier-dev/plugin-ui';
 import {
   CodeEditor,
   Collection,
   HAPPIER_PAGE_METRICS,
+  formatHappierDuration,
   useHappierCollection,
   useHappierCollectionLayout,
+  useHappierPageChrome,
   type CodeEditorHandle,
 } from '@happier-dev/plugin-ui/components';
 import { projectPluginActionRejectionV1, useHostDatabaseWorkbench, usePluginHostApi, type PluginActionExecution } from '@happier-dev/plugin-ui/hostApi';
@@ -102,10 +106,10 @@ const ResultRows = React.memo(function ResultRows(
       footer={
         // The run's outcome in one quiet line on the page's text edge: how many rows came back, or that only the first
         // ones did.
-        <ContentInset><Text
-          tone="secondary"
-          variant="meta"
-          value={statementSummary(props.result.completeness.complete
+        <ContentInset><RunSummary
+          translate={props.translate}
+          durationMs={props.result.durationMs}
+          label={props.result.completeness.complete
             ? rows.length === 1
               ? props.translate('plugins.database.console.oneRow', '1 row')
               : props.translate('plugins.database.console.rowCount', '{count} rows', { count: String(rows.length) })
@@ -113,19 +117,20 @@ const ResultRows = React.memo(function ResultRows(
               'plugins.database.console.partial',
               'Showing the first {count} rows',
               { count: String(rows.length) },
-            ), props.result.durationMs, props.translate)}
+            )}
         /></ContentInset>
       }
     />
   );
 });
 
-const statementMilliseconds = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
-
-function statementSummary(label: string, durationMs: number | undefined, translate: PluginTranslate) {
-  return durationMs === undefined ? label : translate('plugins.database.console.timedResult', '{label} · {duration} ms', {
-    label, duration: statementMilliseconds.format(durationMs),
-  });
+/** A run's outcome and its time, in the one duration format (`formatHappierDuration`). */
+function RunSummary(props: Readonly<{ label: string; durationMs: number | undefined; translate: PluginTranslate }>) {
+  const { locale } = useSurfaceContext();
+  return <Text tone="secondary" variant="meta" value={props.durationMs === undefined ? props.label
+    : props.translate('plugins.database.console.timedResult', '{label} · {duration}', {
+      label: props.label, duration: formatHappierDuration(props.durationMs, locale),
+    })} />;
 }
 
 function ConsoleResult(
@@ -160,9 +165,10 @@ function ConsoleResult(
   if (last.columns.length === 0) {
     return (
       <ContentInset>
-        <Text
-          tone="secondary"
-          value={statementSummary(
+        <RunSummary
+          translate={props.translate}
+          durationMs={last.durationMs}
+          label={
             last.affectedRows === '1'
               ? props.translate('plugins.database.console.affectedOne', '1 row changed')
               : last.affectedRows !== undefined
@@ -171,10 +177,8 @@ function ConsoleResult(
                   '{count} rows changed',
                   { count: last.affectedRows },
                 )
-              : props.translate('plugins.database.console.done', 'Done'),
-            last.durationMs,
-            props.translate,
-          )}
+              : props.translate('plugins.database.console.done', 'Done')
+          }
         />
       </ContentInset>
     );
@@ -187,17 +191,35 @@ const HistoryMenu = React.memo(function HistoryMenu(
     history: readonly ConsoleHistoryEntry[];
     onPick: (sql: string) => void;
     clearHistory: () => Promise<void>;
+    open: boolean;
+    onOpenChange: (open: boolean) => void;
+    /** A folded desktop header opens it through its navigation action. */
+    folded: boolean;
+    inRunBar: boolean;
   }>,
 ) {
   const translate = usePluginTranslation();
   const host = usePluginHostApi();
-  const [open, setOpen] = React.useState(false);
+  const { open, onOpenChange: setOpen } = props;
   const [execution, setExecution] = React.useState<PluginActionExecution>({ status: 'idle' });
   const clearing = React.useRef(false);
-  // It is kept in the order it ran; the newest leads the list (lab dbConsole/history).
-  const newestFirst = React.useMemo(() => [...props.history].reverse(), [props.history]);
-  if (props.history.length === 0) return null;
   const label = translate('plugins.database.console.history', 'History');
+  const pending = execution.status === 'pending';
+  const groups = React.useMemo<readonly MenuGroup[]>(() => open ? [{
+    id: 'statements',
+    accessibilityLabel: translate('plugins.database.console.historyScope', 'On this device · statements only'),
+    showLabel: true,
+    items: props.history.map((entry, index) => {
+      const subtitle = describeHistoryEntry(entry, translate);
+      return { id: String(index), label: entry.sql, ...(subtitle === undefined ? {} : { subtitle }) };
+    }).reverse(),
+  }, {
+    id: 'history-actions',
+    accessibilityLabel: label,
+    showLabel: false,
+    items: [{ id: 'clear', label: translate('plugins.database.console.clearHistory', 'Clear history'),
+      destructive: true, disabled: pending, keepMenuOpen: true }],
+  }] : [], [label, open, pending, props.history, translate]);
   const clearHistory = async () => {
     if (clearing.current) return;
     clearing.current = true;
@@ -217,64 +239,46 @@ const HistoryMenu = React.memo(function HistoryMenu(
       clearing.current = false;
     }
   };
-  const describe = ({ finishedAt, rowCount, failed }: ConsoleHistoryEntry) => [
+  if (props.history.length === 0) return props.inRunBar
+    ? <Button title={translate('plugins.database.console.historyNone', 'No history yet')} variant="secondary" disabled />
+    : null;
+  return <Menu
+    open={open}
+    onOpenChange={next => {
+      setOpen(next);
+      setExecution({ status: 'idle' });
+    }}
+    trigger={label}
+    triggerAccessibilityLabel={label}
+    triggerAppearance="control"
+    triggerSize={props.inRunBar ? 'normal' : 'small'}
+    triggerDisclosure={!props.inRunBar}
+    triggerHidden={props.folded}
+    groups={groups}
+    onSelect={id => {
+      if (id === 'clear') {
+        void clearHistory();
+        return;
+      }
+      const entry = props.history[Number(id)];
+      if (entry !== undefined) props.onPick(entry.sql);
+    }}
+    sheet={{ title: label, ...(execution.status !== 'error' && execution.status !== 'outcomeUnknown' ? {} : {
+      footer: <ErrorState layout="line"
+        title={translate('plugins.database.console.clearHistoryUnavailable', "Couldn't clear your history. Try again.")} />,
+    }) }}
+  />;
+});
+
+function describeHistoryEntry({ finishedAt, rowCount, failed }: ConsoleHistoryEntry, translate: PluginTranslate) {
+  return [
     finishedAt === undefined ? undefined : historyClock.format(finishedAt),
     failed ? translate('plugins.database.console.historyFailed', 'Failed') : undefined,
     rowCount === undefined ? undefined : rowCount === '1'
       ? translate('plugins.database.console.historyOneRow', '1 row')
       : translate('plugins.database.console.historyRows', '{count} rows', { count: formatCount(rowCount, { full: true }) ?? rowCount }),
   ].filter(Boolean).join(' · ') || undefined;
-  return (
-    <Popover
-      open={open}
-      onOpenChange={(next) => {
-        setOpen(next);
-        setExecution({ status: 'idle' });
-      }}
-      trigger={label}
-      triggerAccessibilityLabel={label}
-      triggerAppearance="text"
-      triggerSize="small"
-      triggerDisclosure
-    >
-      {open ? (
-        <>
-          <List
-            items={newestFirst}
-            keyForItem={(entry, index) => `${newestFirst.length - index}:${entry.sql}`}
-            pageLayout={{ estimatedRowHeight: HAPPIER_PAGE_METRICS.rowMinHeightPx }}
-            renderItem={(entry) => (
-              // A statement is code: the row's title in the code face, two lines at most (lab dbConsole/history).
-              <Item
-                title={entry.sql}
-                subtitle={describe(entry)}
-                titleNumberOfLines={2}
-                identifier
-                onPress={() => {
-                  props.onPick(entry.sql);
-                  setOpen(false);
-                }}
-              />
-            )}
-          />
-          <Button
-            variant="plain"
-            title={translate('plugins.database.console.clearHistory', 'Clear history')}
-            busy={execution.status === 'pending'}
-            disabled={execution.status === 'pending'}
-            onPress={() => { void clearHistory(); }}
-          />
-          {execution.status === 'error' || execution.status === 'outcomeUnknown' ? (
-            <ErrorState
-              layout="line"
-              title={translate('plugins.database.console.clearHistoryUnavailable', "Couldn't clear your history. Try again.")}
-            />
-          ) : null}
-        </>
-      ) : null}
-    </Popover>
-  );
-});
+}
 
 function editorPosition(document: string, offset: number) {
   const lines = document.slice(0, offset).split(/\r\n|\r|\n/);
@@ -376,16 +380,18 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; savedQuery: Re
     ? translate('plugins.database.console.readModeRefusal', 'Read mode only runs statements that leave the database unchanged.')
     : error?.message;
   const { savedQuery } = props;
+  // A phone's header folds its actions into "…": History and the saved query's actions are its rows and open what they
+  // name, never a second menu inside the first (as Browse's New row and Export…).
+  const folded = useHappierPageChrome()?.showsTitle === true;
   const savedQueryMenu = useSavedQueryMenu({ targetKey: props.targetKey, savedQuery, onShare: () => props.onFlow('share'),
-    onEditDefaults: () => props.onFlow('save'), onNew: () => sql.setText('') });
+    onEditDefaults: () => props.onFlow('save'), onNew: () => sql.setText(''), folded });
   const readRecovery = useWorkbenchReadRecovery(descriptor.target, error?.code, () => {
     if (error) sql.dismissError(error);
   });
   const access = useDatabaseAccess(props.targetKey, false);
   const machineLabel = useDatabaseMachineDisplayName(props.targetKey);
   const writeUnavailableReason = access.canWrite ? undefined
-    : databaseWriteAccessReason(translate, access.summary?.reason, access.environmentTarget !== null)
-      ?? translate('plugins.database.access.readOnly', 'Read only');
+    : databaseWriteAccessReason(translate, access.summary?.reason, access.environmentTarget !== null);
   const writeSetup = error
     ? renderWorkbenchWriteSetup(host, access.environmentTarget, error.code, () => sql.dismissError(error))
     : null;
@@ -401,14 +407,18 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; savedQuery: Re
       {
         value: 'write',
         label: translate('plugins.database.console.write', 'Write'),
+        disabled: !access.canWrite,
         ...(writeUnavailableReason ? { unavailableReason: writeUnavailableReason } : {}),
       },
     ],
-    [writeUnavailableReason, translate],
+    [access.canWrite, writeUnavailableReason, translate],
   );
   // A phone (the split pushed) recomposes as lab dbConsole/consolep: the mode under the title, the statement and its
   // answer in the middle, and Explain and Run at the pane's end, where a thumb reaches them.
   const stacked = useHappierCollectionLayout()?.mode === 'stacked';
+  // Open for one database's Console; another database's starts closed.
+  const [historyOpenFor, setHistoryOpenFor] = React.useState<string | null>(null);
+  const setHistoryOpen = React.useCallback((open: boolean) => setHistoryOpenFor(open ? props.targetKey : null), [props.targetKey]);
   const modeControl = (
     <Select
       label={translate('plugins.database.console.mode', 'Mode')}
@@ -452,6 +462,18 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; savedQuery: Re
   const engineIsMysql = descriptor.engine === 'mysql';
   // Wide, the run bar sits between what is sent and what comes back: statement, its parameters, then Run (lab p7AddNow/params).
   // The editor and the result share the pane's height: the editor needs a bounded box to draw in at all.
+  const history = (
+    <HistoryMenu
+      key={props.targetKey}
+      history={sql.history}
+      onPick={sql.setText}
+      clearHistory={sql.clearHistory}
+      open={historyOpenFor === props.targetKey}
+      onOpenChange={setHistoryOpen}
+      folded={folded && !stacked}
+      inRunBar={stacked}
+    />
+  );
   return (
     <Stack gap="medium" grow>
       <PageHeader
@@ -470,18 +492,18 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; savedQuery: Re
         ]}
         actions={
           <Row gap="small" align="center">
-            <HistoryMenu
-              key={props.targetKey}
-              history={sql.history}
-              onPick={sql.setText}
-              clearHistory={sql.clearHistory}
-            />
+            {stacked ? null : folded ? (
+              <Button variant="secondary" disabled={sql.history.length === 0} onPress={() => setHistoryOpen(true)}
+                title={sql.history.length === 0
+                  ? translate('plugins.database.console.historyNone', 'No history yet')
+                  : translate('plugins.database.console.history', 'History')} />
+            ) : history}
             {/* A query is saved against a saved connection; a Dev servers database has none to name. */}
             {descriptor.target.kind === 'connection' && (!savedQuery.saved || savedQuery.badge === 'edited') ? (
               <Button variant="secondary" title={translate('plugins.database.savedQuery.save', 'Save query')}
                 onPress={() => props.onFlow('save')} />
             ) : null}
-            {savedQueryMenu}
+            {savedQueryMenu.header}
           </Row>
         }
       />
@@ -498,7 +520,7 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; savedQuery: Re
           />
         </ContentInset>
       ) : null}
-      {stacked ? <ContentInset>{modeControl}</ContentInset> : null}
+      {stacked || folded ? <ContentInset>{stacked ? modeControl : null}{folded ? <>{stacked ? null : history}{savedQueryMenu.body}</> : null}</ContentInset> : null}
       {/* A blur can publish pending SQL during a Run press. Keep parameter changes inside the editor pane so they cannot move the toolbar under the pointer. */}
       <Stack gap="medium" style={EDITOR_PANE_STYLE}>
         <DatabaseConsoleEditor targetKey={props.targetKey} error={sql.error} />
@@ -556,12 +578,17 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; savedQuery: Re
       </Stack>
       {stacked ? (
         <ContentInset>
-          <Row gap="small" align="center" justify="flex-end" wrap>
-            {explainControl}
-            {analyzeControl}
-            {stopControl}
-            {runControl}
-          </Row>
+          <Stack gap="small">
+            <Row gap="small" align="center" wrap>
+              {analyzeControl}
+              {stopControl}
+            </Row>
+            <Row gap="small" align="center" wrap testID="database-console-run-bar">
+              {history}
+              {explainControl}
+              <Stack grow align="stretch">{runControl}</Stack>
+            </Row>
+          </Stack>
         </ContentInset>
       ) : null}
     </Stack>

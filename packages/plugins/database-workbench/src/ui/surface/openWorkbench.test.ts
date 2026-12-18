@@ -74,7 +74,10 @@ it('opens the addressed database and relation through the existing navigation ho
   expect(decodeWorkbenchSubPath(result.subPath.slice(prefix.length))).toEqual({
     target: descriptor.target, display: { engine: 'postgresql', label: 'Database', origin: 'api' }, place, root: false,
   });
-  expect(openSurface).toHaveBeenCalledWith(WORKBENCH_PAGE_VIEW_ID, undefined, { subPath: result.subPath, signal });
+  const options = openSurface.mock.calls[0]?.[2];
+  expect(openSurface.mock.calls[0]).toEqual([WORKBENCH_PAGE_VIEW_ID, undefined, { subPath: result.subPath, backLocation: expect.any(String), signal }]);
+  // Back from the place reaches the same database's root, the rail a phone shows.
+  expect(decodeWorkbenchSubPath(options!.backLocation!.slice(prefix.length))).toMatchObject({ target: descriptor.target, root: true });
   expect(() => invokeOpenWorkbench({ descriptor, place: { mode: 'other' } }, { ui: { openSurface }, signal })).toThrow();
   await expect(invokeOpenWorkbench({ descriptor }, { ui: { openSurface }, signal: AbortSignal.abort() })).resolves.toEqual({ status: 'unavailable' });
   expect(openSurface).toHaveBeenCalledTimes(1);
