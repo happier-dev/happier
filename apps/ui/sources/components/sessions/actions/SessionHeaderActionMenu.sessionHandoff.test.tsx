@@ -39,17 +39,6 @@ const createDefaultActionExecutorMock = vi.hoisted(() => vi.fn());
 const openSessionForkStrategyFlowMock = vi.hoisted(() => vi.fn());
 const clipboardMock = vi.hoisted(() => vi.fn(async (_text: string) => true));
 vi.mock('expo-clipboard', () => ({ setStringAsync: clipboardMock }));
-// The account encryption-mode HTTP adapter is a network boundary; a plain account writes plain display envelopes.
-vi.mock('@/sync/api/account/apiAccountEncryptionMode', async (importOriginal) => ({
-  ...await importOriginal<typeof import('@/sync/api/account/apiAccountEncryptionMode')>(),
-  fetchAccountEncryptionMode: async () => ({ mode: 'plain' }),
-}));
-// The session-organization HTTP adapter is the network boundary; scope resolution and the writer stay real.
-const appearanceRequestMock = vi.hoisted(() => vi.fn(async () => ({ appearance: null })));
-vi.mock('@/sync/api/session/sessionOrganizationApi', async (importOriginal) => ({
-  ...await importOriginal<typeof import('@/sync/api/session/sessionOrganizationApi')>(),
-  setSessionAppearance: appearanceRequestMock,
-}));
 const modalAlertMock = vi.hoisted(() => vi.fn());
 const modalPromptMock = vi.hoisted(() => vi.fn(async () => null as string | null));
 const resolveSessionTargetServerIdMock = vi.hoisted(() => vi.fn());
@@ -384,16 +373,34 @@ vi.mock('@/sync/sync', () => ({
   },
 }));
 
-vi.mock('@/hooks/server/useFeatureEnabled', () => ({
-  useFeatureEnabled: () => true,
-}));
+vi.mock('@/hooks/server/useFeatureEnabled', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/hooks/server/useFeatureEnabled')>();
+  return {
+    ...actual,
+    useFeatureEnabled: ((featureId, scope) => {
+      const handoffEnabled = actual.useFeatureEnabled(featureId === 'sessions.handoff' ? featureId : null, scope);
+      return featureId === 'sessions.handoff' ? handoffEnabled : true;
+    }) satisfies typeof actual.useFeatureEnabled,
+  };
+});
 
-vi.mock('@/sync/domains/features/featureDecisionRuntime', async (importOriginal) => ({
-  // The menu also reads the runtime snapshot (Hub/handoff readers); keep the real owner and pin only this server's read.
-  ...await importOriginal<typeof import('@/sync/domains/features/featureDecisionRuntime')>(),
-  useServerFeaturesSnapshotForServerId: () => serverSnapshotState.current,
-  useServerFeaturesRuntimeSnapshot: () => serverSnapshotState.current,
-}));
+vi.mock('@/sync/domains/features/featureDecisionRuntime', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/sync/domains/features/featureDecisionRuntime')>();
+  return {
+    ...actual,
+    useServerFeaturesSnapshotForServerId: () => serverSnapshotState.current,
+    useServerFeaturesRuntimeSnapshot: () => serverSnapshotState.current,
+    useServerFeaturesMainSelectionSnapshot: ((serverIds, options) => {
+      const snapshot = serverSnapshotState.current;
+      const enabled = options?.enabled ?? true;
+      return React.useMemo(() => ({
+        status: 'ready' as const,
+        serverIds: [...serverIds],
+        snapshotsByServerId: enabled ? Object.fromEntries(serverIds.map(id => [id, snapshot])) : {},
+      }), [serverIds, snapshot, enabled]);
+    }) satisfies typeof actual.useServerFeaturesMainSelectionSnapshot,
+  };
+});
 
 vi.mock('@/sync/domains/scope/activeServerAccountScope', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/sync/domains/scope/activeServerAccountScope')>(),
@@ -551,6 +558,7 @@ describe('SessionHeaderActionMenu handoff', () => {
       await Promise.all(fireAndForgetMock.mock.calls.map(([promise]) => promise));
     });
     expect(clipboardMock).toHaveBeenCalledWith([
+      'Happier session name: workspace',
       'Happier session ID: header-information',
       'Codex session ID: current-id',
       'Happier logs: /tmp/session.log',
@@ -567,45 +575,6 @@ describe('SessionHeaderActionMenu handoff', () => {
       expect(clipboardMock).toHaveBeenLastCalledWith(expected);
     }
 
-  });
-
-  it('offers Set color only where the server stores session colours, and writes the chosen colour for this session', async () => {
-    const { SessionHeaderActionMenu } = await import('./SessionHeaderActionMenu');
-    const { upsertServerProfile } = await import('@/sync/domains/server/serverProfiles');
-    const { TokenStorage } = await import('@/auth/storage/tokenStorage');
-    const { getStorage } = await import('@/sync/domains/state/storageStore');
-    const profile = await upsertServerProfile({ serverUrl: 'https://header-colours.example', name: 'Header colour test' });
-    resolveSessionTargetServerIdMock.mockReturnValue(profile.id);
-    const session = createSessionFixture({ id: 'header-colour', serverId: profile.id });
-    const credentialsSpy = vi.spyOn(TokenStorage, 'getCredentialsForServerUrl')
-      .mockResolvedValue({ token: 'header-token', secret: 'header-secret' } as any);
-    const openMenu = async (screen: Awaited<ReturnType<typeof renderScreen>>) => {
-      await act(async () => {
-        screen.findByType('DropdownMenu' as React.ElementType).props.onOpenChange(true);
-      });
-      return screen.findByType('DropdownMenu' as React.ElementType);
-    };
-    try {
-      const unsupported = await renderOpenMenu(<SessionHeaderActionMenu sessionId={session.id} session={session} />);
-      expect(((await openMenu(unsupported)).props.items as Array<{ id: string }>).map((item) => item.id))
-        .not.toContain('ui.session.appearance-color');
-      await unsupported.unmount();
-
-      getStorage().setState({ sessionOrganizationSessionAppearancesSupportedByServerId: { [profile.id]: true } } as any);
-      const screen = await renderOpenMenu(<SessionHeaderActionMenu sessionId={session.id} session={session} />);
-      const dropdown = await openMenu(screen);
-      const colorItem = (dropdown.props.items as any[]).find((item) => item.id === 'ui.session.appearance-color');
-      expect(colorItem?.submenu?.items.some((item: { swatch?: unknown }) => item.swatch)).toBe(true);
-      const green = (colorItem.submenu.items as Array<{ id: string }>).find((item) => item.id.endsWith(':accent:green'))!;
-      await act(async () => {
-        dropdown.props.onSelect(green.id);
-        await Promise.all(fireAndForgetMock.mock.calls.map(([promise]) => promise));
-      });
-      expect(appearanceRequestMock).toHaveBeenCalledWith(expect.objectContaining({ sessionId: session.id }));
-    } finally {
-      credentialsSpy.mockRestore();
-      getStorage().setState({ sessionOrganizationSessionAppearancesSupportedByServerId: {} } as any);
-    }
   });
 
   it('omits the provider ID choice when none is available', async () => {
@@ -1213,13 +1182,13 @@ describe('SessionHeaderActionMenu handoff', () => {
     }
     await flushHookEffects({ cycles: 1 });
 
-    expect(runSessionHandoffPickerFlowMock).toHaveBeenCalledWith({
+    expect(runSessionHandoffPickerFlowMock).toHaveBeenCalledWith(expect.objectContaining({
       execute: expect.any(Function),
       sessionId: 'sess_1',
       sourceMachineId: 'machine_rebound',
       serverId: 'server_a',
       placement: 'session_action_menu',
-    });
+    }));
   });
 
   it('renders the session action menu trigger with the expected accessibility contract when actions are available', async () => {
@@ -2051,6 +2020,7 @@ describe('SessionHeaderActionMenu handoff', () => {
         />);
 
     const dropdown = screen.findByType('DropdownMenu' as any);
+    expect(dropdown.props.items.find((item: { id: string }) => item.id === 'session.handoff')?.disabled).toBe(true);
     await act(async () => {
       dropdown.props.onSelect('session.handoff');
     });
@@ -2105,13 +2075,13 @@ describe('SessionHeaderActionMenu handoff', () => {
     }
     await flushHookEffects({ cycles: 1 });
 
-    expect(runSessionHandoffPickerFlowMock).toHaveBeenCalledWith({
+    expect(runSessionHandoffPickerFlowMock).toHaveBeenCalledWith(expect.objectContaining({
       execute: expect.any(Function),
       sessionId: 'sess_1',
       sourceMachineId: 'machine_rebound',
       serverId: 'server_a',
       placement: 'session_action_menu',
-    });
+    }));
   });
 
   it('surfaces session.handoff when the preferred session server id is resolved for the current session', async () => {

@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { ActionIdFamilyV1 } from '@happier-dev/protocol/actions/actionIds';
+import { HappierBodyEdgeContext } from '@happier-dev/plugin-ui/presentation';
 
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { SelectionList } from '@/components/ui/selectionList/SelectionList';
@@ -196,22 +197,25 @@ export const ActionPicker = React.memo(function ActionPicker(props: ActionPicker
 
     return (
         <View testID={testID} style={styles.fill}>
-            <SelectionList
-                testID={`${testID}.list`}
-                inputTestID={`${testID}.search`}
-                rootStep={rootStep}
-                selection={listSelection}
-                selectionMark="checkbox"
-                optionsHostInlineControls
-                filters={filters}
-                inputValue={query}
-                onChangeInputValue={setQuery}
-                onSelect={onSelect}
-                onRequestClose={noop}
-                fillAvailableSpace
-                keyboardHintsEnabled={false}
-                listAccessibilityLabel={t('actionPicker.title')}
-            />
+            {/* With no rows, the state line starts at the same edge as the picker controls. */}
+            <HappierBodyEdgeContext.Provider value={sections.length === 0}>
+                <SelectionList
+                    testID={`${testID}.list`}
+                    inputTestID={`${testID}.search`}
+                    rootStep={rootStep}
+                    selection={listSelection}
+                    selectionMark="checkbox"
+                    optionsHostInlineControls
+                    filters={filters}
+                    inputValue={query}
+                    onChangeInputValue={setQuery}
+                    onSelect={onSelect}
+                    onRequestClose={noop}
+                    fillAvailableSpace
+                    keyboardHintsEnabled={false}
+                    listAccessibilityLabel={t('actionPicker.title')}
+                />
+            </HappierBodyEdgeContext.Provider>
             <ActionPickerSummary
                 testID={`${testID}.summary`}
                 catalog={catalog}

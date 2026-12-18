@@ -6,8 +6,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { API_TOKEN_FULL_GRANT_V1} from '@happier-dev/protocol/auth/apiTokenGrant';
 import { AccountApiTokenSummaryV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
 
-import { measureWebLayout } from '@/dev/testkit/render/measureWebLayout';
+import { installWebLayoutBridge, measureWebLayout } from '@/dev/testkit/render/measureWebLayout';
 import { CustomModal } from '@/modal/components/CustomModal';
+import { t } from '@/text';
 import { ApiTokenCreateModal } from './ApiTokenCreateModal';
 import {
     apiTokenReadWireFixture,
@@ -25,6 +26,8 @@ vi.mock('react-native-reanimated', async () => {
 });
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
+
+installWebLayoutBridge();
 
 describe('API token modal browser layout', () => {
     afterEach(disposeApiTokenSettingsControllerHarnesses);
@@ -91,6 +94,37 @@ describe('API token modal browser layout', () => {
                 expect(card.left).toBeGreaterThan(0);
                 expect(card.right).toBeLessThan(viewport.width);
             }
+
+            const press = async (testID: string) => {
+                const element = document.querySelector<HTMLElement>(`[data-testid="${testID}"]`);
+                expect(element, testID).not.toBeNull();
+                await act(async () => element!.click());
+            };
+            if (!edit) await press('settings-api-tokens-create-continue');
+            await press('api-token-grant-actions');
+            await press('api-token-grant-actions-scope-only');
+
+            const picker = 'api-token-grant-actions-picker';
+            const options = { viewport, settle: (replay: () => Promise<void>) => act(replay) };
+            const open = await measureWebLayout(document.body, options);
+            const cardId = edit ? 'settings-api-tokens-edit-modal' : 'settings-api-tokens-create-modal';
+            const rows = open.rect(`${picker}.list:bodyVirtualizedList`);
+            const summary = open.rect(`${picker}.summary`);
+            const done = open.rect('api-token-grant-picker-done');
+            expect(open.rect(cardId).height).toBeCloseTo(card.height, 0);
+            expect(rows.height).toBeGreaterThan(0);
+            expect(rows.bottom).toBeCloseTo(summary.top, 0);
+            expect(open.rect('modal-card-footer').top - summary.bottom).toBeCloseTo(24, 0);
+            expect(done.bottom).toBeLessThanOrEqual(open.rect(cardId).bottom);
+
+            const search = document.querySelector<HTMLInputElement>(`[data-testid="${picker}.search"]`)!;
+            await act(async () => {
+                Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, 'zzzzzzzzzz');
+                search.dispatchEvent(new Event('input', { bubbles: true }));
+            });
+            const noMatches = t('actionPicker.noMatches');
+            const empty = await measureWebLayout(document.body, { ...options, texts: [noMatches] });
+            expect(empty.textRects(noMatches)[0]?.left).toBeCloseTo(rows.left, 0);
         } finally {
             await act(async () => root.unmount());
             host.remove();

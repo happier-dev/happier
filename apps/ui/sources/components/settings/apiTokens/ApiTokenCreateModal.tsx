@@ -255,6 +255,7 @@ function ApiTokenCreateContent(props: Readonly<{ controller: ApiTokenSettingsCon
                 reducedMotion={reducedMotion}
                 testID="settings-api-tokens-create-step"
                 style={pickerFills ? styles.filled : undefined}
+                contentStyle={pickerFills ? styles.filled : undefined}
             >
                 {reveal ? (
                     <View style={styles.revealStep}>

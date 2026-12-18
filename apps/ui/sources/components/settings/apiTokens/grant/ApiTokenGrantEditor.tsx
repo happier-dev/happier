@@ -170,7 +170,13 @@ export const ApiTokenGrantEditor = React.memo(function ApiTokenGrantEditor(props
     }, [commit]);
 
     return (
-        <StepTransitionFrame transitionKey={picker ?? 'summary'} direction={picker ? 'forward' : 'backward'} testID={testID} style={fills ? styles.filling : undefined}>
+        <StepTransitionFrame
+            transitionKey={picker ?? 'summary'}
+            direction={picker ? 'forward' : 'backward'}
+            testID={testID}
+            style={fills ? styles.filling : undefined}
+            contentStyle={fills ? styles.filling : undefined}
+        >
             {picker === null ? (
                 <View style={styles.stack}>
                     <ApiTokenGrantAccessSection
@@ -501,7 +507,7 @@ function CheckRow(props: Readonly<{
 }
 
 /** "Every …" or "Only these": the scope choice every picker opens with (the canonical radio rows). */
-function ScopeChoice(props: Readonly<{
+const ScopeChoice = React.memo(function ScopeChoice(props: Readonly<{
     testIDPrefix: string;
     allTitle: string;
     onlyTitle: string;
@@ -544,13 +550,14 @@ function ScopeChoice(props: Readonly<{
             />
         </ItemGroup>
     );
-}
+});
 
 /** Every action, or only the ones chosen in the shared picker. It fills the height its container gives it. */
 const ApiTokenGrantActionsPicker = React.memo(function ApiTokenGrantActionsPicker(props: GrantPartProps) {
     const { value, onChange } = props;
     const { actions } = value;
     usePreferredLanguage(actions !== null);
+    const setAllActions = useEventCallback((all: boolean) => onChange(setApiTokenGrantAllActions(value, all)));
     const setActions = useEventCallback((next: ActionPickerSelection) => {
         onChange({ ...value, actions: { families: [...next.families], ids: [...next.ids] } });
     });
@@ -564,7 +571,7 @@ const ApiTokenGrantActionsPicker = React.memo(function ApiTokenGrantActionsPicke
                 all={props.value.approvalProfile ? null : actions === null}
                 currentTitle={props.value.approvalProfile ? t('settingsApiTokens.detail.readOnlyActions') : undefined}
                 disabled={props.disabled}
-                onChange={(all) => onChange(setApiTokenGrantAllActions(value, all))}
+                onChange={setAllActions}
             />
             {actions ? (
                 <ActionPicker

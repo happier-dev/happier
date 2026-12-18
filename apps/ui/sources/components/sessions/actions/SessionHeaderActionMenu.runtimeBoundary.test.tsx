@@ -382,7 +382,8 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
         await act(async () => {
             expect(executeCommandPaletteKeyboardCommand(`session.action:${SESSION_ACTION_RENAME_ID}`)).toBe('handled');
         });
-        expect(modalPrompt).toHaveBeenCalledWith(expect.any(String), expect.any(String), expect.objectContaining({ defaultValue: expect.any(String) }));
+        expect(modalPrompt).toHaveBeenCalledTimes(1);
+        expect(modalPrompt.mock.lastCall?.[2]).toMatchObject({ defaultValue: expect.any(String) });
         const editingTags = commands.find(command => command.id === 'session.action:ui.session.tags.edit')!.action();
         await flushHookEffects();
         const tagsModal = modalShow.mock.calls.at(-1)![0] as { component: React.ComponentType<Record<string, unknown>>; props: Record<string, unknown> };
@@ -475,7 +476,7 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
         } finally { await screen.unmount(); }
     });
 
-    it('offers a labelled reset in the session header for an override and clears back to the project colour', async () => {
+    it('offers Session color on a supporting Home, writes an override and resets to the project color', async () => {
         const serverId = homes.homes.projection!.id;
         const session = storage.getState().sessions.sess_1!;
         const sessionKey = buildSessionOrganizationSessionKey(serverId, session.id);
@@ -485,20 +486,26 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
         const ownColor = { kind: 'accent', key: 'green' } as const;
         const resetId = `${SESSION_ACTION_SET_APPEARANCE_COLOR_ID}:remove`;
         const target = { sessionId: session.id, serverId, workspaceKey };
-        const handleWrite = vi.fn(() => Response.json({ appearance: null }));
-        setAppearanceReply = handleWrite;
+        const handleWrite = vi.fn(({ display }: { display: unknown }) => Response.json({
+            appearance: display === null ? null : { sessionId: session.id, display, updatedAt: 99 },
+        }));
+        setAppearanceReply = body => handleWrite(body as { display: unknown });
 
         storage.setState({
-            sessionOrganizationSessionAppearancesSupportedByServerId: { [serverId]: true },
+            sessionOrganizationSessionAppearancesSupportedByServerId: {},
             sessionOrganizationAppearancesBySessionKey: {},
             sessionOrganizationLabelsByLabelKey: {},
         });
         const screen = await renderOpenMenu(<SessionHeaderActionMenu sessionId={session.id} session={session} />);
         const menu = (): DropdownMenuProps => screen.findByType<typeof DropdownMenu>(DropdownMenu).props;
-        const resetItem = () => menu().items.find(row => row.id === SESSION_ACTION_SET_APPEARANCE_COLOR_ID)
-            ?.submenu?.items.find(row => row.id === resetId);
+        const colorItem = () => menu().items.find(row => row.id === SESSION_ACTION_SET_APPEARANCE_COLOR_ID);
+        const resetItem = () => colorItem()?.submenu?.items.find(row => row.id === resetId);
 
-        expect(menu().items.some(row => row.id === SESSION_ACTION_SET_APPEARANCE_COLOR_ID)).toBe(true);
+        expect(colorItem()).toBeUndefined();
+        await act(async () => {
+            storage.setState({ sessionOrganizationSessionAppearancesSupportedByServerId: { [serverId]: true } });
+        });
+        expect(colorItem()).toBeDefined();
         expect(resetItem()).toBeUndefined();
         await act(async () => {
             storage.setState({ sessionOrganizationLabelsByLabelKey: {
@@ -511,19 +518,20 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
         expect(selectEffectiveSessionAppearanceColor(storage.getState(), target)).toEqual(projectColor);
         expect(resetItem()).toBeUndefined();
 
-        await act(async () => {
-            storage.setState({ sessionOrganizationAppearancesBySessionKey: {
-                [sessionKey]: {
-                    sessionId: session.id, updatedAt: 1,
-                    display: { t: 'plain', v: { color: ownColor } }, displayState: { status: 'available', value: null },
-                },
-            } });
-        });
+        const colorChoice = colorItem()?.submenu?.items.find(row => row.id.endsWith(':accent:green'));
+        expect(colorChoice?.swatch).toBeTruthy();
+        await act(async () => { menu().onSelect(colorChoice!.id); });
+        await vi.waitFor(() => expect(handleWrite).toHaveBeenNthCalledWith(1, {
+            display: { t: 'plain', v: { color: ownColor } },
+        }));
+        await vi.waitFor(() => expect(storage.getState().sessionOrganizationAppearancesBySessionKey[sessionKey])
+            .toMatchObject({ updatedAt: 99 }));
         expect(selectEffectiveSessionAppearanceColor(storage.getState(), target)).toEqual(ownColor);
+        await act(async () => { menu().onOpenChange(true); });
         expect(resetItem()?.title).toBeTruthy();
         expect(resetItem()?.swatch).toBeUndefined();
         await act(async () => { menu().onSelect(resetId); });
-        await vi.waitFor(() => expect(handleWrite).toHaveBeenCalledWith({ display: null }));
+        await vi.waitFor(() => expect(handleWrite).toHaveBeenNthCalledWith(2, { display: null }));
         expect(selectEffectiveSessionAppearanceColor(storage.getState(), target)).toEqual(projectColor);
         await act(async () => { menu().onOpenChange(true); });
         expect(resetItem()).toBeUndefined();

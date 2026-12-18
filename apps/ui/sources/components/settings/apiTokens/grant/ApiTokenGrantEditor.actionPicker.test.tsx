@@ -115,7 +115,7 @@ describe('choosing a token’s Actions', () => {
         await picker.screen.pressByTestIdAsync(sectionAction);
         expect(picker.actions().ids).toContain('scm.worktree.remove');
         expect(picker.screen.findByTestId(sectionAction)?.props.accessibilityLabel)
-            .toMatch(/^actionPicker\.clear(?:,|$)/);
+            .toBe('Clear, Source control');
         await picker.screen.pressByTestIdAsync(sectionAction);
         expect(picker.actions()).toEqual({ families: [], ids: ['session.list'] });
     });
