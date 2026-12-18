@@ -2212,6 +2212,9 @@ describe('multi-Home Session creation composition', () => {
     }
 
     it('restores and persists an exact Gemini Provider model through the New Session screen', async () => {
+        const { ASSET_PACK_ARTIFACT_KIND_V1 } = await import('@happier-dev/protocol/artifacts/artifactKindV1');
+        const { packAssetKey } = await import('@/components/store/catalog/resolveAssetPackPickerData');
+        const { storage } = await import('@/sync/domains/state/storage');
         const coreHttp = await createDraftSurfaceCoreHttpBoundary();
         sessionHttpBoundary = url => {
             const path = new URL(url).pathname;
@@ -2221,11 +2224,21 @@ describe('multi-Home Session creation composition', () => {
         ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA('gemini-provider-restore', { applyConnectionManager: true }));
         const scope = { serverId: homeAScopeId, accountId: 'account-a' };
         const draftId = crypto.randomUUID();
+        await act(async () => { await sync!.fetchArtifactsList(); });
         const { SessionModelSelectionV1Schema } = await import('@happier-dev/protocol/providers/selection/v1');
         const selection = SessionModelSelectionV1Schema.parse({ v: 1, updatedAt: 123, ref: {
             agentTargetKey: 'agent:happier.agent.gemini/gemini',
             providerConnectionId: 'pc_01J00000000000000000000000', modelId: 'gateway/only',
         } });
+        const expression = { kind: 'pack_asset' as const, packId: 'wizard-pack', assetId: 'wizard-stamp', version: '1', label: 'wizardstamp' };
+        storage.getState().applyArtifacts([{
+            id: expression.packId, title: 'Wizard Pack', isDecrypted: true,
+            rawHeader: { kind: ASSET_PACK_ARTIFACT_KIND_V1, title: 'Wizard Pack' },
+            body: JSON.stringify({ kind: 'asset', version: expression.version, itemType: 'emoji', items: [{
+                id: expression.assetId, label: expression.label, mediaType: 'image/png', contentBase64: 'cG5n',
+            }] }),
+            headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+        }]);
         const { readNewSessionDraftFromRepository, writeNewSessionDraftToRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
         const { flushSessionDraft, resetSessionDraftRepositoryForTests } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
         writeNewSessionDraftToRepository({ scope, draftId, materializationIntent: 'seeded', draft: {
@@ -2243,6 +2256,23 @@ describe('multi-Home Session creation composition', () => {
         try {
             await vi.waitFor(() => expect(screen.findByType(NewSessionWizard).props.agent.modelSelection).toEqual(selection));
             expect(screen.findByType(NewSessionWizard).props.agent.modelMode).toBe('gateway/only');
+            const text = 'Use this gateway model :wizardstam';
+            const editor = screen.findAllByTestId('new-session-composer-input').find(node =>
+                typeof node.props.onStateChange === 'function' && typeof node.props.onChangeText === 'function');
+            if (!editor) throw new Error('Expected the mounted Wizard editor');
+            await act(async () => {
+                editor.props.onFocus?.();
+                editor.props.onChangeText(text);
+                editor.props.onStateChange({ text, selection: { start: text.length, end: text.length } });
+            });
+            const row = `agent-input-command-menu:list:command-menu-root:option:expression:pack:${packAssetKey(expression)}`;
+            await flushHookEffects();
+            expect(screen.findByTestId(row)).not.toBeNull();
+            await screen.pressByTestIdAsync(row);
+            await flushHookEffects();
+            expect(screen.findByType(NewSessionWizard).props.footer.composerDocument?.attachments).toEqual([
+                expect.objectContaining({ value: expression }),
+            ]);
             await act(async () => { screen.findByType(NewSessionWizard).props.profiles.openProfileEdit({ profileId: 'profile-edit' }); });
             expect(readNewSessionDraftFromRepository({ scope, draftId })?.modelSelection).toEqual(selection);
             await flushSessionDraft({ scope, address: { kind: 'newSession', draftId } });
@@ -2252,7 +2282,70 @@ describe('multi-Home Session creation composition', () => {
         try {
             await vi.waitFor(() => expect(reopened.findByType(NewSessionWizard).props.agent.modelSelection).toEqual(selection));
             expect(reopened.findByType(NewSessionWizard).props.agent.modelMode).toBe('gateway/only');
+            expect(reopened.findByType(NewSessionWizard).props.footer.composerDocument?.attachments).toEqual([
+                expect.objectContaining({ value: expression }),
+            ]);
             expect(readNewSessionDraftFromRepository({ scope, draftId })?.modelSelection).toEqual(selection);
+        } finally { await reopened.unmount(); }
+    });
+
+    it('reopens an exact Side Chat draft with the rich expression staged by its mounted composer', async () => {
+        const { ASSET_PACK_ARTIFACT_KIND_V1 } = await import('@happier-dev/protocol/artifacts/artifactKindV1');
+        const { packAssetKey } = await import('@/components/store/catalog/resolveAssetPackPickerData');
+        const { storage } = await import('@/sync/domains/state/storage');
+        const { flushSessionDraft, resetSessionDraftRepositoryForTests } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+        const { SideChatDraft } = await import('../../sideChat/SideChatDraft');
+        const { NewSessionComposerCard } = await import('../components/NewSessionComposerCard');
+        const coreHttp = await createDraftSurfaceCoreHttpBoundary();
+        sessionHttpBoundary = url => {
+            const path = new URL(url).pathname;
+            return path === '/v1/machines' ? Response.json([]) : coreHttp(path);
+        };
+        const arranged = await arrangeFocusedHomeA('side-chat-expression-reopen', { applyConnectionManager: true });
+        await act(async () => { await sync!.fetchArtifactsList(); });
+        const scope = { serverId: arranged.homeAScopeId, accountId: 'account-a' };
+        const draftId = '00000000-0000-4000-8000-000000000959';
+        const expression = { kind: 'pack_asset' as const, packId: 'side-chat-pack', assetId: 'side-chat-stamp', version: '1', label: 'sidechatstamp' };
+        storage.getState().applyArtifacts([{
+            id: expression.packId, title: 'Side Chat Pack', isDecrypted: true,
+            rawHeader: { kind: ASSET_PACK_ARTIFACT_KIND_V1, title: 'Side Chat Pack' },
+            body: JSON.stringify({ kind: 'asset', version: expression.version, itemType: 'emoji', items: [{
+                id: expression.assetId, label: expression.label, mediaType: 'image/png', contentBase64: 'cG5n',
+            }] }),
+            headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+        }]);
+        const element = () => <InjectedAuthProvider credentials={arranged.credentials}>
+            <SideChatDraft scope={scope} route={{ rendererId: null }} params={{ draftId }}
+                onCreated={() => {}} onComposerAgentChange={() => {}} withdrawn={false} />
+        </InjectedAuthProvider>;
+        const screen = await renderScreen(element());
+        try {
+            await vi.waitFor(() => expect(screen.root.findAllByType(NewSessionComposerCard)).toHaveLength(1));
+            const text = 'Ask from Side Chat :sidechatstam';
+            const editor = screen.findAllByTestId('new-session-composer-input').find(node =>
+                typeof node.props.onStateChange === 'function' && typeof node.props.onChangeText === 'function');
+            if (!editor) throw new Error('Expected the mounted Side Chat editor');
+            await act(async () => {
+                editor.props.onFocus?.();
+                editor.props.onChangeText(text);
+                editor.props.onStateChange({ text, selection: { start: text.length, end: text.length } });
+            });
+            const row = `agent-input-command-menu:list:command-menu-root:option:expression:pack:${packAssetKey(expression)}`;
+            await flushHookEffects();
+            expect(screen.findByTestId(row)).not.toBeNull();
+            await screen.pressByTestIdAsync(row);
+            await flushHookEffects();
+            expect(screen.findByType(NewSessionComposerCard).props.panelProps.composerDocument?.attachments).toEqual([
+                expect.objectContaining({ value: expression }),
+            ]);
+            await flushSessionDraft({ scope, address: { kind: 'newSession', draftId } });
+        } finally { await screen.unmount(); }
+        resetSessionDraftRepositoryForTests();
+        const reopened = await renderScreen(element());
+        try {
+            await vi.waitFor(() => expect(reopened.findByType(NewSessionComposerCard).props.panelProps.composerDocument?.attachments).toEqual([
+                expect.objectContaining({ value: expression }),
+            ]));
         } finally { await reopened.unmount(); }
     });
 
