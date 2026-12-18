@@ -979,6 +979,14 @@ export function admissionCommandIdentity({ repoDir = process.cwd(), cwd = proces
         if (!token.includes('=')) index += 1;
         continue;
       }
+      if (node && (token === '--input-type' || token.startsWith('--input-type='))) {
+        const separate = token === '--input-type';
+        const inputType = separate ? tokens[index + 1] : token.slice('--input-type='.length);
+        if (/^(?:commonjs|module)(?:-typescript)?$/u.test(inputType ?? '')) {
+          if (separate) index += 1;
+          continue;
+        }
+      }
       if (node && (/^-r.+/u.test(token) || /^--max[-_]old[-_]space[-_]size=\d+$/u.test(token)
         || /^--(?:enable-source-maps|experimental-strip-types|experimental-transform-types|no-warnings)$/u.test(token))) continue;
       if (forExactOffer) return null;

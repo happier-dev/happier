@@ -1300,6 +1300,8 @@ test('an exact admission offer carries the same identity and judgment without se
       ['focused-validation', ['pnpm', 'exec', 'vitest', 'run', '--maxWorkers=1'], [testB], 'GREEN', 'vitest'],
       ['focused-validation', ['node', '--import', './private-loader.mjs', '--test', testA], [testA], 'GREEN', 'node --test'],
       ['focused-validation', ['node', '-e', secret], [], 'GREEN', 'node'],
+      ['focused-validation', ['node', '--input-type=module', '-e', secret], [], 'GREEN', 'node'],
+      ['focused-validation', ['node', '--input-type', 'commonjs', '-e', secret], [], 'GREEN', 'node'],
       ['focused-validation', ['node', '--enable-source-maps', 'scripts/compiler.mjs'], [], 'GREEN', 'node scripts/compiler.mjs'],
       ['focused-validation', ['node', '--max-old-space-size=4096', 'scripts/compiler.mjs'], [], 'GREEN', 'node scripts/compiler.mjs'],
       ['compilation-cli', ['node', 'scripts/compiler.mjs', '--singleThreaded'], [], 'GREEN', 'node scripts/compiler.mjs'],
@@ -1341,7 +1343,11 @@ test('an exact admission offer carries the same identity and judgment without se
     assert.equal(requests.length, cases.length * 2);
     assert.notEqual(seen[0].judgment.commandDigest, seen[1].judgment.commandDigest);
     assert.ok(seen.at(-2).cpuCost < seen.at(-1).cpuCost);
-    for (const command of [['bash', '-c', secret], ['node', '--env-file', 'private.env', 'scripts/compiler.mjs']]) {
+    for (const command of [
+      ['bash', '-c', secret],
+      ['node', '--env-file', 'private.env', 'scripts/compiler.mjs'],
+      ['node', '--input-type', '--env-file', 'private.env', '-e', secret],
+    ]) {
       assert.equal(await admissionClient.projectExactAdmission({ repoDir: fixture.root, phase: 'GREEN',
         request: { resourceClass: 'focused-validation', component: 'apps/stack', command, tests: [], green } }), null);
     }
