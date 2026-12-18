@@ -1062,18 +1062,63 @@ the move; offer another path for touch, as Manage spaces does. The strip's swipe
 drag and shortcuts need the host, so a hosted-web surface keeps selection, arrow
 keys and add only.
 
+The selected view can drive both the strip and the Collection model. In this
+example, `page` is the domain's loaded window for `selectedId`. The caller also
+owns the branch choices and updates the open set when the model asks to change
+one.
+
 ```tsx
-<CollectionSavedViewsStrip
-  scope={host}
-  items={views} // { id, label, icon? }
-  selectedId={selectedId}
-  labels={{ title: words.views, add: words.newView }}
-  onSelect={setSelectedId}
-  onAdd={openNewView}
-  onReorder={(id, beforeId) => saveOrder(id, beforeId)}
-  shortcuts
-/>
+import {
+  Collection, CollectionSavedViewsStrip, useHappierCollection,
+} from '@happier-dev/plugin-ui/components';
+
+const model = useHappierCollection({
+  items: page.items, // Rows have id, title and parentId (or null).
+  keyOf: (item) => item.id,
+  parentKey: showTree ? (item) => item.parentId : undefined,
+  branches: { open: openBranches, onOpenChange: setBranchOpen },
+  openKey,
+  onOpenChange: setOpenKey,
+  window: page.hasMore
+    ? { kind: 'partial', continuations: [{
+        key: 'next', label: words.loadMore, load: loadNextPage, busy: page.loadingMore,
+      }] }
+    : { kind: 'complete' },
+});
+
+return <>
+  <CollectionSavedViewsStrip
+    scope={host}
+    items={views} // { id, label, icon? }
+    selectedId={selectedId}
+    labels={{ title: words.views, add: words.newView }}
+    onSelect={setSelectedId}
+    onAdd={openNewView}
+    onReorder={(id, beforeId) => saveOrder(id, beforeId)}
+    shortcuts
+  />
+  <Collection
+    model={model}
+    presentation="table"
+    minListWidth={280}
+    minDetailWidth={420}
+    preferredListRatio={0.4}
+    accessibilityLabel={words.items}
+    anatomy={{
+      glyph: () => null,
+      title: (item) => item.title,
+      accessibilityLabel: (item) => item.title,
+      columnTitles: { title: words.item },
+    }}
+  />
+</>;
 ```
+
+A table draws the open branches when it has room. When it falls back to a list,
+only root rows are drawn. Keep the same model and open-branch choices so the
+branches return with the table. `loadNextPage` asks the domain to append to the
+same view's window. While it loads, `busy` applies to that continuation. A
+partial window describes the loaded portion even when it contains no matches.
 
 `CollectionConditionTokens` keeps a collection's active conditions visible as removable
 chips. Supply `tokens` (`id`, `label`, `valueLabel`), `onRemove`, a `testIDPrefix`,
