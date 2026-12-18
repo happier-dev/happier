@@ -3059,6 +3059,61 @@ console.log('HAPPIER_ROLLING_CHANGED_TESTS ' + JSON.stringify({ tree, rows }));
   assert.doesNotMatch(board, /FIXTURE-1/u);
 });
 
+test('rolling changed tests retry a busy host but preserve a failed process on its first worker', { skip: process.platform === 'win32' }, async t => {
+  const { repo, state, bin, write, git, admissionLog } = await exactTreeWorkerFixture(t, {
+    verifyCompiler: false, focusedWorkers: ['nl1', 'nl3'],
+  });
+  const file = 'scripts/workspaces/affected.test.mjs';
+  await write(file, 'export {};\n');
+  git('add', '--', file);
+  git('commit', '-qm', 'Change an affected test');
+  const checkpoint = join(state, 'rolling-head-changed-tests');
+  const base = git('rev-parse', 'HEAD^');
+  await writeFile(checkpoint, base);
+  const worker = 'worker-exit.mjs';
+  const env = { ...process.env, GIT_SSH_VARIANT: 'ssh', PATH: `${bin}:${process.env.PATH}`, HAPPIER_COMMIT_TYPECHECK_DIR: state,
+    HAPPIER_COMMIT_TYPECHECK_WORKERS: 'nl1 nl3', FIXTURE_CHANGED_TEST_WORKER_RESULT: join(repo, worker) };
+  delete env.NODE_TEST_CONTEXT;
+  const run = () => spawnSync(process.execPath, [fileURLToPath(new URL('./commitPackageTypecheck.mjs', import.meta.url)), '--rolling-changed-tests'],
+    { cwd: repo, env, encoding: 'utf8' });
+  for (const [failure, attempts] of [
+    ["console.error('[preferred-execution] heavyweight admission refused (HSTACK_MEMORY_BUSY)'); process.exitCode = 75;", 2],
+    ["console.error('Connection timed out during banner exchange'); process.exitCode = 255;", 2],
+    [`import { execFileSync } from 'node:child_process';
+      const cwd = ${JSON.stringify(repo)};
+      if (execFileSync('git', ['rev-parse', 'HEAD'], { cwd, encoding: 'utf8' }).trim() === ${JSON.stringify(git('rev-parse', 'HEAD'))}) {
+        execFileSync('git', ['commit', '-qm', 'Unrelated edit', '--allow-empty'], { cwd });
+      }
+      console.error('fixture setup failed'); process.exitCode = 1;`, 1],
+  ]) {
+    await write(worker, failure);
+    await writeFile(admissionLog, '');
+    const result = run();
+    assert.equal(result.status, 75, result.stderr);
+    assert.equal(readFileSync(admissionLog, 'utf8').split('admit focused-validation').length - 1, attempts, result.stderr);
+    assert.equal(readFileSync(checkpoint, 'utf8'), base);
+  }
+  assert.match(readFileSync(join(state, 'verdicts.log'), 'utf8'), /CHANGED-TESTS-INCOMPLETE .*nl1.*\(1\)/u);
+  // A corrected runner landing under the same lock must still get its turn.
+  await write('scripts/workspaces/fixture-runner.mjs', 'export {};');
+  git('add', '--', 'scripts/workspaces/fixture-runner.mjs');
+  await write(worker, `
+import { execFileSync } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
+const cwd = ${JSON.stringify(repo)};
+if (!existsSync('scripts/workspaces/fixture-runner.mjs')) {
+  execFileSync('git', ['commit', '-qm', 'Correct runner'], { cwd });
+  process.exitCode = 1;
+} else {
+  const { tree } = JSON.parse(readFileSync(process.env.HAPPIER_ROLLING_TEST_REQUEST_FILE, 'utf8'));
+  console.log('HAPPIER_ROLLING_CHANGED_TESTS ' + JSON.stringify({ tree, rows: [{ file: ${JSON.stringify(file)}, status: 'pass' }] }));
+}
+`);
+  const result = run();
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(readFileSync(checkpoint, 'utf8'), git('rev-parse', 'HEAD'));
+});
+
 test('rolling changed tests publish one INFO for each historical worker refusal and never call it RED', { skip: process.platform === 'win32' }, async t => {
   const { repo, state, bin, write, git } = await exactTreeWorkerFixture(t, { verifyCompiler: false });
   const file = 'scripts/workspaces/affected.test.mjs';

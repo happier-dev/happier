@@ -2227,6 +2227,10 @@ function archiveGitWorkerTooling(controllerTree, toolPaths, quote) {
   return `git --git-dir "$repository" archive ${quote(controllerTree)} -- ${toolPaths.map(quote).join(' ')} | tar -xf - -C "$runner"`;
 }
 
+function retryableSshConnection(reason) {
+  return reason === 'ssh-connect-unreachable' || reason === 'ssh-connect-timeout' || reason === 'ssh-multiplex-session-refused';
+}
+
 export async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, entry, args, cwd, env, worker = ssh.alias,
   log = console.error, spawnWorker = spawn, signal, toolPaths = GIT_WORKER_TOOL_PATHS, request, streamOutput = false, exactWait }) {
   const { buildSshWorkerArgs, posixQuote, wrapRemoteScript } = await import('../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs');
@@ -2288,7 +2292,8 @@ export async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, e
   const sshArgs = sshCommand(command);
   const workerRows = args.includes('--worker-rows');
   const workerRuntimeEntries = args.includes('--worker-runtime-entry-loads');
-  const capturesRefusal = workerRuntimeEntries || args.includes('--worker-changed-tests');
+  const changedTests = args.includes('--worker-changed-tests');
+  const capturesRefusal = workerRuntimeEntries || changedTests;
   const scope = args.find(arg => arg.startsWith('--scope='))?.slice('--scope='.length) ?? 'packages';
   signal?.throwIfAborted();
   // The standalone exact runner has one terminal SSH dispatch and no result
@@ -2332,11 +2337,15 @@ export async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, e
     signal?.addEventListener('abort', release, { once: true });
     let diagnostic;
     let refusal;
+    let connectionFailure;
     const observeRefusal = line => {
       const detail = line.trim().replace(/^Error: /u, '');
       const code = detail.startsWith(`${COMMIT_GATE_DISK_LOW}:`) ? COMMIT_GATE_DISK_LOW
         : /^\[preferred-execution\] heavyweight admission refused \((HSTACK_[A-Z0-9_]+)(?=[:)])/u.exec(detail)?.[1]
-          ?? (/^ssh: (?:connect to host |Could not resolve hostname )/u.test(detail) ? 'worker-unreachable' : undefined);
+          ?? (!changedTests && /^ssh: (?:connect to host |Could not resolve hostname )/u.test(detail) ? 'worker-unreachable' : undefined);
+      if (changedTests && retryableSshConnection(classifyDevTargetSshDiagnostic(detail))) {
+        connectionFailure ??= { code: 'worker-unreachable', detail: redactFailureDiagnostic(detail, env) };
+      }
       if (code) refusal ??= { code, detail: redactFailureDiagnostic(detail, env) };
       if (workerRuntimeEntries && (code || detail.startsWith('commit tree entry loads unavailable:'))) {
         diagnostic ??= redactFailureDiagnostic(detail, env);
@@ -2364,6 +2373,7 @@ export async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, e
     child.on('close', (status, exitSignal) => {
       signal?.removeEventListener('abort', release);
       const stalled = finishProgress?.();
+      if (status === 255) refusal ??= connectionFailure;
       resolveResult({ status, signal: exitSignal, stdout: output.join(''), failure: stalled ?? failure, diagnostic,
         ...(refusal ? { refusal } : {}) });
     });
@@ -2593,12 +2603,12 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
           const stderr = (push.stderr ?? '').trim();
           log(`[rolling-head-typecheck] worker ${worker} Git push failed for ${label}: ${stderr}`);
           lastFailure = unavailable('worker-git-push-failed', worker);
-          if (retry) continue;
-          // A manual replay has no dispatch retry. SSH initialization (255) or
-          // Git transport (128) can fail before the worker receives its command.
-          if (lane === 'replay' && (push.status === 255 || push.status === 128)) {
+          if (retry && lane !== CHANGED_TESTS_LANE) continue;
+          // Replays and changed tests only retry a known connection failure.
+          // SSH (255) or Git (128) can fail before the worker receives its command.
+          if ((lane === 'replay' || lane === CHANGED_TESTS_LANE) && (push.status === 255 || push.status === 128)) {
             const reason = stderr.split(/\r?\n/u).map(classifyDevTargetSshDiagnostic).find(Boolean);
-            if (reason === 'ssh-connect-unreachable' || reason === 'ssh-connect-timeout' || reason === 'ssh-multiplex-session-refused') continue;
+            if (retryableSshConnection(reason)) continue;
           }
           return lastFailure;
         }
@@ -4055,12 +4065,15 @@ function changedTestHistory(git, base, head) {
   return touched;
 }
 
-async function probeChangedTests(git, dispatch, commit, files) {
+async function probeChangedTests(git, dispatch, commit, files, controller) {
   const tree = git(['rev-parse', `${commit}^{tree}`]).trim();
   const run = await dispatch([tree], { label: `changed tests ${commit}`,
+    toolingTree: controller === commit ? tree : git(['rev-parse', `${controller}^{tree}`]).trim(),
     unavailable: (code, worker) => ({ status: 75, failure: { code }, worker }),
     args: ['--worker-changed-tests', `--tree=${tree}`], request: files,
-    retry: result => result.status !== 0 || Boolean(result.refusal) });
+    // A worker exit without rows is incomplete, not evidence that moving the same test will help.
+    retry: result => [COMMIT_GATE_DISK_LOW, 'worker-unreachable', 'HSTACK_MEMORY_BUSY', 'HSTACK_CPU_BUSY',
+      'HSTACK_WORKSPACE_RESOURCE_BUSY', 'HSTACK_ADMISSION_UNAVAILABLE', 'HSTACK_DISK_UNAVAILABLE'].includes(result.refusal?.code) });
   const worker = run.worker ?? 'none eligible';
   const notRun = (code, detail) =>
     Object.assign(new Error(`Worker ${inlineCode(worker)}: not run. ${detail}`), { code, worker });
@@ -4113,7 +4126,7 @@ async function attributeChangedTests({ repo, git, dispatch, head, checked, touch
       try {
         if (commit === checked) confirmed = group;
         else {
-          const replay = await probeChangedTests(git, dispatch, commit, group.map(row => row.file));
+          const replay = await probeChangedTests(git, dispatch, commit, group.map(row => row.file), checked);
           confirmed = replay.rows.filter(row => row.status === 'fail');
           const unavailable = replay.rows.filter(row => row.status === 'unavailable');
           if (unavailable.length) notifyChangedTests({ repo, git, head: checked, status: 'INCOMPLETE', rows: unavailable,
@@ -4144,6 +4157,7 @@ async function rollingChangedTests(repo, env = process.env) {
   delete workerEnv.HAPPIER_COMMIT_GATE_ARRIVED_AT;
   const dispatch = gitTreeWorker({ repo, state, env: workerEnv, log: console.error, lane: CHANGED_TESTS_LANE,
     entry: 'scripts/workspaces/commitPackageTypecheck.mjs', resourceClass: 'focused-validation' });
+  let incomplete;
   for (;;) {
     let attempted;
     const status = await withRollingLane(state, CHANGED_TESTS_LANE, async () => {
@@ -4153,12 +4167,17 @@ async function rollingChangedTests(repo, env = process.env) {
       const touched = changedTestHistory(git, base, attempted);
       const exact = touched.length === 1 ? touched[0] : undefined;
       const checked = exact?.commit ?? attempted;
+      // A newer HEAD can still select the same single test commit. Keep its failure,
+      // but let a newly arrived test change receive the catch-up it was promised.
+      if (checked === incomplete?.checked
+        && !git(['diff', '--name-only', incomplete.attempted, attempted, '--', ...GIT_WORKER_TOOL_PATHS, ':(glob)**/.gitattributes'])) return 75;
       const files = exact?.files ?? (touched.length ? changedTestFiles(git, checked, base) : []);
       if (files.length) {
         let results;
         try {
-          results = await probeChangedTests(git, dispatch, checked, files);
+          results = await probeChangedTests(git, dispatch, checked, files, attempted);
         } catch (error) {
+          incomplete = { checked, attempted };
           const detail = redactFailureDiagnostic(error.message);
           appendFileSync(join(state, 'verdicts.log'), `${new Date().toISOString()} CHANGED-TESTS-INCOMPLETE head=${checked} base=${base} ${detail}\n`);
           if (existsSync(join(repo, BOARD_PATH))) notifyChangedTests({ repo, git, head: checked, status: 'INCOMPLETE', rows: [], context: detail, refusal: error });
