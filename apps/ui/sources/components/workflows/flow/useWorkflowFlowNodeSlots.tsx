@@ -227,7 +227,7 @@ function createNodeSlots(props: FlowNodeInputs) {
             if (FLOW_MARKED_KINDS.has(node.kind)) {
                 // On a Run the lifecycle owns the Wait's one state mark. Its authored
                 // hand belongs in the editor; beside a completion check it contradicts it.
-                const glyph = node.kind === 'wait' && props.hasRunStates
+                const glyph = node.kind === 'wait' && props.hasRunStates && props.hasSlots === undefined
                     ? undefined : FLOW_KIND_GLYPH[node.kind];
                 // On the editable Canvas the number reads inline in the title (lab `canvas-authoring`), so the
                 // name keeps its width beside the mark.

@@ -4,6 +4,8 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { createWorkflowDefinitionFixture, createWorkflowInvocationIndexFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { renderScreen } from '@/dev/testkit';
+import { Icon } from '@/components/ui/icons/Icon';
+import { WORKFLOW_BLOCK_KIND_GLYPH } from '../presentation/workflowBlockKindGlyph';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { buildWorkflowEditorDraftFromDefinition } from '@/sync/domains/workflows/workflowAuthoring';
 
@@ -141,7 +143,7 @@ describe('workflow canvas authoring', () => {
     expect(screen.findHostByTestId('canvas-run-provenance')).toBeNull();
   });
 
-  it('keeps accepted Run statuses on their step IDs after the draft order changes', async () => {
+  it('keeps accepted Run statuses and the Wait kind mark after the draft order changes', async () => {
     const { storage } = await import('@/sync/domains/state/storageStore');
     const previous = storage.getState();
     const runId = 'canvas-reordered-run';
@@ -150,15 +152,18 @@ describe('workflow canvas authoring', () => {
         runId, scope: dragScope, parentRevision: 1, mode: 'replace', nextCursor: null,
         invocations: [
           createWorkflowInvocationIndexFixture({ runId, id: 'root', lifecycle: 'running' }),
-          createWorkflowInvocationIndexFixture({ runId, id: 'fetch-result', parentRecordId: 'root', memberOrdinal: '0', sequence: '1', lifecycle: 'completed' }),
-          createWorkflowInvocationIndexFixture({ runId, id: 'post-result', parentRecordId: 'root', memberOrdinal: '2', sequence: '2', lifecycle: 'waiting_for_review' }),
+          createWorkflowInvocationIndexFixture({ runId, id: 'fetch-result', parentRecordId: 'root', memberOrdinal: '0', sequence: '1', lifecycle: 'running' }),
+          createWorkflowInvocationIndexFixture({ runId, id: 'post-result', parentRecordId: 'root', memberOrdinal: '2', sequence: '2', lifecycle: 'completed' }),
         ],
         invocationDetails: [],
       });
       const { screen } = await renderCanvas(null, runId, undefined, 'Run 2 in history');
       const { runStates } = screen.root.findByType(WorkflowFlowView).props;
-      expect(runStates.get('fetch')?.[0]?.lifecycle).toBe('completed');
-      expect(runStates.get('post')?.[0]?.lifecycle).toBe('waiting_for_review');
+      expect(runStates.get('fetch')?.[0]?.lifecycle).toBe('running');
+      expect(runStates.get('post')?.[0]?.lifecycle).toBe('completed');
+      const waitCard = screen.findByTestId('canvas-node-post');
+      const kindMarks = waitCard?.findAllByType(Icon).filter(mark => mark.props.name === WORKFLOW_BLOCK_KIND_GLYPH.wait);
+      expect(kindMarks).toHaveLength(1);
       expect(screen.findHostByTestId('canvas-run-provenance')?.props.children ?? '').toContain('Run 2 in history');
       expect(screen.findHostByTestId('canvas-node-fetch-engine')).not.toBeNull();
     } finally {
