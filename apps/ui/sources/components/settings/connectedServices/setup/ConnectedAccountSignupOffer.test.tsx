@@ -292,24 +292,31 @@ describe('ConnectedAccountSignupOffer', () => {
   it.each([
     ['an empty answer', () => Response.json({ offers: [] })],
     ['a failed read', () => new Response('down', { status: 503 })],
-  ])('offers no referral that arrived after the sheet closed when the reopened read settles on %s', async (_name, settle) => {
+  ])('ignores a pending referral from the closed sheet when the reopened read settles on %s', async (_name, settle) => {
     await onHome(HAPPIER_CLOUD_SERVER_URL, true);
     await setShowReferralLinks(true);
-    // The person closes the sheet before the first answer comes back.
     const late = createDeferred<Response>();
     offers = () => late.promise;
     const first = await render();
+    await vi.waitFor(() => expect(offerReads).toHaveLength(1));
+
+    const sibling = await render();
     await flush();
+    expect(offerReads).toHaveLength(1);
     await first.unmount();
-    await act(async () => late.resolve(Response.json({ offers: [railwayOffer('referral_credit', 'Get $20 of Railway credit')] })));
-    await flush();
+    await sibling.unmount();
 
     const held = createDeferred<Response>();
     offers = () => held.promise;
     const reopened = await render();
     await flush();
-    expect(offerReads).toHaveLength(2);
+
+    await act(async () => late.resolve(Response.json({ offers: [railwayOffer('referral_credit', 'Get $20 of Railway credit')] })));
+    await flush();
     expect(reopened.findAllHostsByTestId('connect-sheet:signup:benefit')).toHaveLength(0);
+    expect(reopened.findAllHostsByTestId('connect-sheet:signup:disclosure')).toHaveLength(0);
+    expect(reopened.findAllHostsByTestId('connect-sheet:signup:create')).toHaveLength(0);
+    expect(offerReads).toHaveLength(2);
 
     await act(async () => held.resolve(settle()));
     await flush();

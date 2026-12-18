@@ -37,7 +37,7 @@ const LOADING: ProviderOffersEntry = Object.freeze({
 });
 
 let entries = new WeakMap<ActiveServerAccountScopeLifetime, ProviderOffersEntry>();
-let inFlight = new WeakMap<ActiveServerAccountScopeLifetime, Promise<void>>();
+let inFlight = new WeakMap<ActiveServerAccountScopeLifetime, AbortController>();
 let demand = new WeakMap<ActiveServerAccountScopeLifetime, number>();
 const listeners = new Set<() => void>();
 
@@ -58,47 +58,43 @@ function notify(): void {
   for (const listener of listeners) listener();
 }
 
-function load(account: ActiveServerAccountScopeLifetime): Promise<void> {
-  const running = inFlight.get(account);
-  if (running) return running;
+async function load(account: ActiveServerAccountScopeLifetime): Promise<void> {
+  if (!demand.has(account) || inFlight.has(account)) return;
   const controller = new AbortController();
   const retirement = account.onRetire(() => controller.abort());
-  const promise = (async () => {
-    try {
-      const result = await fetchProviderOffers(
-        {
-          region: readDeviceRegionCode(),
-          platformMode: readProviderOfferPlatformMode(),
-        },
-        controller.signal,
-      );
-      // An answer nobody waits for anymore is dropped, so a later reopen never starts from it.
-      if (!account.isCurrent() || !demand.has(account)) return;
-      publish(
-        account,
-        result.kind === 'unavailable'
-          ? { status: 'unavailable', offers: NO_OFFERS }
-          : {
-              status: 'ready',
-              offers: result.offers.length === 0 ? NO_OFFERS : result.offers,
-            },
-      );
-    } catch (error) {
-      if (!account.isCurrent() || !demand.has(account)) return;
-      // A failed refresh keeps what was read before; with nothing read, the consumer says it failed.
-      const previous = entries.get(account);
-      if (!previous || previous.status === 'loading')
-        publish(account, { status: 'error', offers: NO_OFFERS });
-      log.log(
-        `[provider-offers] read failed: ${error instanceof Error ? error.message : String(error)}`,
-      );
-    }
-  })().finally(() => {
+  inFlight.set(account, controller);
+  try {
+    const result = await fetchProviderOffers(
+      {
+        region: readDeviceRegionCode(),
+        platformMode: readProviderOfferPlatformMode(),
+      },
+      controller.signal,
+    );
+    // A reopened consumer owns a fresh read, even if the previous response finished after abort.
+    if (!account.isCurrent() || inFlight.get(account) !== controller) return;
+    publish(
+      account,
+      result.kind === 'unavailable'
+        ? { status: 'unavailable', offers: NO_OFFERS }
+        : {
+            status: 'ready',
+            offers: result.offers.length === 0 ? NO_OFFERS : result.offers,
+          },
+    );
+  } catch (error) {
+    if (!account.isCurrent() || inFlight.get(account) !== controller) return;
+    // A failed refresh keeps what was read before; with nothing read, the consumer says it failed.
+    const previous = entries.get(account);
+    if (!previous || previous.status === 'loading')
+      publish(account, { status: 'error', offers: NO_OFFERS });
+    log.log(
+      `[provider-offers] read failed: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  } finally {
     retirement.dispose();
-    if (inFlight.get(account) === promise) inFlight.delete(account);
-  });
-  inFlight.set(account, promise);
-  return promise;
+    if (inFlight.get(account) === controller) inFlight.delete(account);
+  }
 }
 
 function subscribe(listener: () => void): () => void {
@@ -117,6 +113,9 @@ function retain(account: ActiveServerAccountScopeLifetime): () => void {
     if (remaining > 0) demand.set(account, remaining);
     else {
       demand.delete(account);
+      const abandoned = inFlight.get(account);
+      inFlight.delete(account);
+      abandoned?.abort();
       if (entries.delete(account)) notify();
     }
   };
