@@ -18,6 +18,7 @@ const activeServerState = vi.hoisted(() => ({
 vi.mock('@/sync/http/client', () => ({
   serverFetch: serverFetchMock,
   createServerFetchForActiveServer: () => serverFetchMock,
+  createServerFetchForPublicDiscovery: () => serverFetchMock,
 }));
 
 vi.mock('@/sync/domains/server/serverRuntime', () => ({

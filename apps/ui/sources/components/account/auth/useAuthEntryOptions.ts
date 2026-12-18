@@ -20,7 +20,8 @@ import {
 } from '@/sync/api/capabilities/serverFeaturesClient';
 import { createServerUrlComparableKey } from '@/sync/domains/server/url/serverUrlCanonical';
 import { t } from '@/text';
-import { getServerRetentionPolicy } from '@/sync/api/capabilities/serverRetentionPolicyClient';
+import { getServerRetentionPolicy, type PublicRetentionPolicyEndpoint } from '@/sync/api/capabilities/serverRetentionPolicyClient';
+import { createServerFetchForPublicDiscovery } from '@/sync/http/client';
 import { formatServerRetentionDisclosure } from '@/sync/domains/server/retention/formatServerRetentionPolicy';
 import type { RelayRetentionDisclosureState } from '@/components/onboarding/unauthShell/RelayRetentionDisclosure';
 import {
@@ -225,12 +226,13 @@ function createCachedAuthEntryObservation(
  * disclosure never falls silent (silence would read as "nothing is deleted").
  */
 function readRetentionDisclosure(params: Readonly<{
-    serverId: string;
+    publicEndpoint: PublicRetentionPolicyEndpoint;
     force: boolean;
     isCurrent: () => boolean;
     apply: (disclosure: RelayRetentionDisclosureState | null) => void;
 }>): void {
-    void getServerRetentionPolicy({ serverId: params.serverId, force: params.force }).then((read) => {
+    if (!params.isCurrent()) return;
+    void getServerRetentionPolicy({ publicEndpoint: params.publicEndpoint, force: params.force }).then((read) => {
         if (!params.isCurrent()) return;
         if (read.status === 'ready') {
             const summary = formatServerRetentionDisclosure(read.policy);
@@ -334,11 +336,14 @@ export function useAuthEntryOptions(): AuthEntryOptions {
     React.useEffect(() => {
         let mounted = true;
         let authEntryController: AbortController | null = null;
+        const enrollmentPolicyController = new AbortController();
         let enrollmentTransport: HomeEnrollmentTransport | null = null;
         const releaseEnrollmentTransport = () => {
             const transport = enrollmentTransport;
             enrollmentTransport = null;
-            if (transport) fireAndForget(transport.close(), { tag: 'useAuthEntryOptions.releaseEnrollmentTransport' });
+            if (!transport) return;
+            enrollmentPolicyController.abort();
+            fireAndForget(transport.close(), { tag: 'useAuthEntryOptions.releaseEnrollmentTransport' });
         };
         setEnrollmentRead(null);
         setVerifiedServerFeatures(null);
@@ -408,6 +413,18 @@ export function useAuthEntryOptions(): AuthEntryOptions {
                     }
                 }
 
+                const homeEndpoint = enrollmentTransport ? {
+                    endpointUrl: enrollmentTransport.canonicalServerUrl,
+                    runtimeOrigin: enrollmentTransport.runtimeOrigin ?? undefined,
+                    ...(enrollmentTransport.homeCarrier ? { homeCarrier: enrollmentTransport.homeCarrier } : {}),
+                    serverId: enrollmentTransport.homeServerIdentityId,
+                } : {
+                    endpointUrl: activeServerSnapshot.serverUrl,
+                    runtimeOrigin: activeServerSnapshot.runtimeOrigin,
+                    ...(activeHomeCarrier ? { homeCarrier: activeHomeCarrier } : {}),
+                    serverId: activeServerSnapshot.serverId,
+                };
+
                 // Independent observations share the mount/target cancellation lifetime.
                 const [featuresSnapshot, authEntry] = await Promise.all([
                         verifiedFeatures ?? (enrollmentTransport ? probeServerFeaturesAtUrl({
@@ -425,17 +442,7 @@ export function useAuthEntryOptions(): AuthEntryOptions {
                         })),
                         fetchHomeAuthEntry({
                             signal: controller.signal,
-                            ...(enrollmentTransport ? {
-                                endpointUrl: enrollmentTransport.canonicalServerUrl,
-                                runtimeOrigin: enrollmentTransport.runtimeOrigin,
-                                ...(enrollmentTransport.homeCarrier ? { homeCarrier: enrollmentTransport.homeCarrier } : {}),
-                                serverId: enrollmentTransport.homeServerIdentityId,
-                            } : {
-                                endpointUrl: activeServerSnapshot.serverUrl,
-                                runtimeOrigin: activeServerSnapshot.runtimeOrigin,
-                                ...(activeHomeCarrier ? { homeCarrier: activeHomeCarrier } : {}),
-                                serverId: activeServerSnapshot.serverId,
-                            }),
+                            ...homeEndpoint,
                         }).then((entry) => {
                             // A failed entry read can already ask for Retry while the feature catalog is still in flight.
                             // Let that catalog finish so a usable released fallback can still take over.
@@ -545,14 +552,22 @@ export function useAuthEntryOptions(): AuthEntryOptions {
                     setVerifiedServerFeatures(null);
                 }
                 commitUsableObservation(observation, !!verifiedFeatures);
-                // This disclosure reader has no enrollment transport. A canonical loopback
-                // address can belong to another machine, so leave the disclosure absent here.
-                if (!verifiedFeatures && observation.serverAvailability === 'ready' && !enrollmentTransport) {
-                    // Sign-in never waits on this: the disclosure fills in beside the actions.
+                if (!verifiedFeatures && features && observation.serverAvailability === 'ready') {
+                    // Auth-entry Retry retires one attempt. The policy belongs to the admitted Home.
+                    const isPolicyTargetCurrent = () => mounted && !enrollmentPolicyController.signal.aborted;
+                    const requestPolicy = createServerFetchForPublicDiscovery(
+                        activeServerSnapshot, enrollmentTransport?.createRequest({ credentials: null }),
+                    );
                     readRetentionDisclosure({
-                        serverId: activeServerSnapshot.serverId,
+                        publicEndpoint: {
+                            serverId: homeEndpoint.serverId,
+                            endpointUrl: homeEndpoint.endpointUrl,
+                            generation: activeServerSnapshot.generation,
+                            request: (path, init) => requestPolicy(path, { ...init, signal: enrollmentPolicyController.signal }),
+                            features,
+                        },
                         force: false,
-                        isCurrent: () => mounted,
+                        isCurrent: isPolicyTargetCurrent,
                         apply: (retentionDisclosure) => setOptions((current) => (
                             !current.showAuthActions || isSameRetentionDisclosure(current.retentionDisclosure ?? null, retentionDisclosure)
                                 ? current

@@ -12,6 +12,7 @@ import { cancelHomeArrival } from '@/components/hub/homeArrival';
 import { PreAuthOnboardingWizardEntry } from '@/components/onboarding/preAuth/PreAuthOnboardingWizardEntry';
 import { flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { emailPasswordHomeLoginEntryFixture } from '@/dev/testkit/fixtures/authEntryFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { homeConnectionDescriptorFixture } from '@/dev/testkit/fixtures/homeConnectionFixtures';
 import { encodeBase64 } from '@/encryption/base64';
@@ -323,6 +324,89 @@ describe('FO-2a: Welcome verified /v1/features reuse (same Home and while curren
         resetServerProfilesRuntimeForTests();
         resetServerFeaturesClientForTests();
     });
+
+    it.each(['direct open', 'retry after a failed feature read'] as const)(
+        'reads public readiness for an identity-known HTTP Home before sign-in (%s)',
+        async (scenario) => {
+            const home = 'http://happier-settings-qa.localhost:3014';
+            const identity = 'srv_settings_qa';
+            let featuresAvailable = scenario === 'direct open';
+            let policyAvailable = featuresAvailable;
+            const entry = emailPasswordHomeLoginEntryFixture();
+            network.mockImplementation(async (input) => {
+                const url = new URL(String(input));
+                if (url.origin !== home) return new Response(null, { status: 404 });
+                if (url.pathname === '/v1/auth/entry') return json(entry);
+                if (url.pathname === '/health') return json({ status: 'ok' });
+                if (url.pathname === '/v2/retention-policy') {
+                    return policyAvailable ? json({
+                        version: 2,
+                        enabled: true,
+                        complete: true,
+                        domains: [{ id: 'sessions', policy: { mode: 'delete_older_than', days: 13 } }],
+                    }) : new Response(null, { status: 503 });
+                }
+                if (url.pathname !== '/v1/features') return new Response(null, { status: 404 });
+                return featuresAvailable
+                    ? json(buildFeaturesPayload({
+                        canonicalServerUrl: home,
+                        serverIdentityId: identity,
+                        keyChallengeV2: true,
+                    }))
+                    : new Response(null, { status: 503 });
+            });
+
+            const profile = await adoptHomeProfile({
+                descriptor: { serverUrl: home, canonicalServerUrl: home, homeServerIdentityId: identity },
+                source: 'url',
+            });
+            await setActiveServer({ serverId: profile.id });
+            const active = getActiveServerSnapshot();
+            expect(active.serverUrl).toBe(home);
+            expect(active.runtimeOrigin).toBeUndefined();
+
+            const hook = await renderHook(() => useAuthEntryOptions(), { wrapper: signedOut });
+            try {
+                await flushHookEffects({ cycles: 4, turns: 8 });
+                expect(network.mock.calls.some(([input]) => new URL(String(input)).pathname === '/v1/auth/entry')).toBe(true);
+                if (scenario === 'retry after a failed feature read') {
+                    expect(hook.getCurrent().serverAvailability).toBe('unavailable');
+                    featuresAvailable = true;
+                    await act(async () => hook.getCurrent().retryServerCheck());
+                    await flushHookEffects({ cycles: 4, turns: 8 });
+                }
+                expect(hook.getCurrent().serverAvailability).toBe('ready');
+                expect(hook.getCurrent()).toMatchObject({
+                    showAuthActions: true,
+                    verifiedServerFeatures: { endpointUrl: home, serverIdentityId: identity },
+                });
+                const policyCalls = () => network.mock.calls.filter(([input]) =>
+                    new URL(String(input)).pathname === '/v2/retention-policy');
+                expect(policyCalls()).toHaveLength(1);
+                if (scenario === 'retry after a failed feature read') {
+                    const disclosure = hook.getCurrent().retentionDisclosure;
+                    expect(disclosure?.kind).toBe('unreadable');
+                    if (disclosure?.kind !== 'unreadable') throw new Error('Expected the policy retry');
+                    policyAvailable = true;
+                    await act(async () => disclosure.retry());
+                    await flushHookEffects({ cycles: 4, turns: 8 });
+                    expect(policyCalls()).toHaveLength(2);
+                }
+                expect(hook.getCurrent().retentionDisclosure).toEqual({
+                    kind: 'summary',
+                    summary: expect.any(String),
+                });
+                expect(featureOrigins()).toContain(home);
+                for (const [input, init] of [...featureCalls(), ...policyCalls()]) {
+                    expect(new URL(String(input)).origin).toBe(home);
+                    expect(new Headers(init?.headers).get('authorization')).toBeNull();
+                    expect(init?.credentials).toBe('omit');
+                }
+            } finally {
+                await hook.unmount();
+            }
+        },
+    );
 
     it('reuses Welcome verified /v1/features on Create Account for the same current Home (1 total, 0 on click)', async () => {
         const homeA = 'https://home-a.example.test';

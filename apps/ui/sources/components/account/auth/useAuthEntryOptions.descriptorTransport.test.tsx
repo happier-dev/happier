@@ -47,6 +47,10 @@ function network(home: HomeConnectionDescriptorV1, origin: string) {
         const target = String(url);
         if (!target.startsWith(origin)) return new Response('', { status: 503 });
         if (target.endsWith('/v1/auth/entry')) return new Response('', { status: 404 });
+        if (target.endsWith('/v2/retention-policy')) {
+            return Response.json({ version: 2, enabled: true, complete: true,
+                domains: [{ id: 'toolOutputs', policy: { mode: 'delete_older_than', days: 30 } }] });
+        }
         return new Response(JSON.stringify(target.endsWith('/v1/auth') ? { token: 'signed-in-target-token' }
             : createRootLayoutFeaturesResponse({ capabilities: {
                 server: { canonicalServerUrl: home.canonicalServerUrl },
@@ -146,7 +150,8 @@ it('uses the descriptor carrier for exact Home discovery and the actual sign-in 
     await vi.waitFor(() => expect(hook.getCurrent().serverAvailability).toBe('ready'));
     expect(hook.getCurrent().homeTransport).toMatchObject({ runtimeOrigin: origin });
     expect(hook.getCurrent().observedHomeServerIdentityId).toBe(home.homeServerIdentityId);
-    expect(hook.getCurrent().retentionDisclosure).toBeNull();
+    await flushHookEffects();
+    expect(hook.getCurrent().retentionDisclosure).toMatchObject({ kind: 'summary' });
     expect(await authGetTokenAtEndpoint({
         endpointUrl: home.canonicalServerUrl, serverIdentityId: home.homeServerIdentityId,
         secret: new Uint8Array(32).fill(3), requireKeyChallengeV2: false,
@@ -154,10 +159,11 @@ it('uses the descriptor carrier for exact Home discovery and the actual sign-in 
         runtimeOrigin: hook.getCurrent().homeTransport?.runtimeOrigin ?? undefined,
     })).toMatchObject({ token: 'signed-in-target-token' });
     expect(boundary.fetch.mock.calls.map(([url]) => String(url))).toEqual(expect.arrayContaining([
-        `${origin}/v1/features`, `${origin}/v1/auth/entry`, `${origin}/v1/auth`,
+        `${origin}/v1/features`, `${origin}/v1/auth/entry`, `${origin}/v1/auth`, `${origin}/v2/retention-policy`,
     ]));
+    const [, policyRequest] = boundary.fetch.mock.calls.find(([url]) => String(url) === `${origin}/v2/retention-policy`) ?? [];
+    expect(policyRequest?.credentials).toBe('omit');
     expect(boundary.fetch.mock.calls.some(([url]) => String(url).startsWith(home.canonicalServerUrl))).toBe(false);
-    expect(boundary.fetch.mock.calls.some(([url]) => String(url).endsWith('/v2/retention-policy'))).toBe(false);
     await hook.unmount();
 });
 

@@ -1,4 +1,5 @@
 import { AsyncTtlCache } from '@happier-dev/protocol/common/asyncTtlCache';
+import type { FeaturesResponse } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { ServerRetentionPolicyV2Schema } from '@happier-dev/protocol/retention/serverRetentionPolicyV2';
 
 import {
@@ -8,7 +9,7 @@ import {
     resolveHttpConditionalScope,
     writeConditionalHttpCache,
 } from '@/sync/api/httpConditionalCache';
-import { serverFetch } from '@/sync/http/client';
+import { serverFetch, type ServerFetch } from '@/sync/http/client';
 import { getServerFeaturesSnapshot } from './serverFeaturesClient';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import {
@@ -38,6 +39,15 @@ export type ServerRetentionPolicyRead =
     | Readonly<{ status: 'ready'; policy: ServerRetentionPolicyView }>
     | Readonly<{ status: 'failed' }>;
 
+/** Welcome's admitted anonymous transport and its observation of this exact Home. */
+export type PublicRetentionPolicyEndpoint = Readonly<{
+    serverId: string;
+    endpointUrl: string;
+    generation: ReturnType<typeof getActiveServerSnapshot>['generation'];
+    request: ServerFetch;
+    features: FeaturesResponse;
+}>;
+
 function joinBaseAndPath(baseUrl: string, path: string): string {
     return `${String(baseUrl).replace(/\/+$/, '')}${path}`;
 }
@@ -51,11 +61,16 @@ function joinBaseAndPath(baseUrl: string, path: string): string {
 export async function getServerRetentionPolicy(params?: {
     serverId?: string;
     force?: boolean;
+    publicEndpoint?: PublicRetentionPolicyEndpoint;
 }): Promise<ServerRetentionPolicyRead> {
     const active = getActiveServerSnapshot();
     const requested = String(params?.serverId ?? '').trim();
-    const explicit = requested.length > 0 && !areServerProfileIdentifiersEquivalent(requested, active.serverId);
-    const cacheKey = explicit ? resolveServerProfileScopeIdForIdentifier(requested) : active.serverId;
+    const endpoint = params?.publicEndpoint;
+    const explicit = !endpoint && requested.length > 0 && !areServerProfileIdentifiersEquivalent(requested, active.serverId);
+    const serverId = endpoint?.serverId ?? (explicit ? resolveServerProfileScopeIdForIdentifier(requested) : active.serverId);
+    const cacheKey = endpoint
+        ? JSON.stringify(['public', serverId, endpoint.endpointUrl, endpoint.generation])
+        : serverId;
 
     const cached = cache.get(cacheKey);
     if (!params?.force && cached && cache.isFresh(cached)) {
@@ -71,15 +86,15 @@ export async function getServerRetentionPolicy(params?: {
             cache.setError(cacheKey);
             return { status: 'failed' };
         };
-        const explicitProfile = explicit ? getServerProfileById(cacheKey) : null;
+        const explicitProfile = explicit ? getServerProfileById(serverId) : null;
         const explicitUrl = explicit ? normalizeBaseUrl(explicitProfile?.serverUrl ?? '') : null;
         if (explicit && !explicitUrl) return fail();
 
         const conditionalScope = resolveHttpConditionalScope({
             namespace: 'server-retention-policy',
-            serverId: cacheKey,
-            endpointUrl: explicit ? explicitUrl : active.serverUrl,
-            generation: explicit ? '' : active.generation,
+            serverId,
+            endpointUrl: endpoint?.endpointUrl ?? (explicit ? explicitUrl : active.serverUrl),
+            generation: endpoint?.generation ?? (explicit ? '' : active.generation),
         });
         const conditionalKey = buildHttpConditionalCacheKey(conditionalScope, '/v2/retention-policy');
         const conditionalCached = readConditionalHttpCache<ServerRetentionPolicyView>(conditionalKey);
@@ -96,7 +111,7 @@ export async function getServerRetentionPolicy(params?: {
                     url: joinBaseAndPath(explicitUrl!, '/v2/retention-policy'),
                     init: requestInit,
                 })
-                : await serverFetch(
+                : await (endpoint?.request ?? serverFetch)(
                     '/v2/retention-policy',
                     requestInit,
                     { includeAuth: false, retry: 'none' },
@@ -106,6 +121,10 @@ export async function getServerRetentionPolicy(params?: {
             }
             if (response.status === 404) {
                 deleteConditionalHttpCacheEntry(conditionalKey);
+                if (endpoint) {
+                    const legacy = readServerRetentionPolicy(endpoint.features);
+                    return legacy ? succeed(legacy) : fail();
+                }
                 const features = await getServerFeaturesSnapshot({ serverId: requested || undefined });
                 const legacy = features.status === 'ready' ? readServerRetentionPolicy(features.features) : null;
                 return legacy ? succeed(legacy) : fail();

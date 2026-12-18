@@ -180,7 +180,7 @@ describe('useAuthEntryOptions', () => {
         });
     });
 
-    it('does not offer a retention retry when the selected Home uses its enrollment transport', async () => {
+    it('keeps the delayed anonymous enrollment policy and its retry across a same-Home auth-entry retry', async () => {
         const home = await adoptPersonalHomeProfileAndComplete({
             source: 'desktop-personal-home',
             descriptorAuthority: 'current_connection_observation',
@@ -196,11 +196,40 @@ describe('useAuthEntryOptions', () => {
             Object.assign(response.capabilities, { serverIdentity: { serverIdentityId: 'srv_descriptor' } });
             return Response.json(response);
         };
+        const pendingPolicy = createDeferred<Response>();
+        retention = () => pendingPolicy.promise;
+        entry = () => new Response('', { status: 503 });
         const hook = await mount();
         await settle();
-        expect(hook.getCurrent().serverAvailability).toBe('ready');
-        expect(hook.getCurrent().retentionDisclosure).toBeNull();
-        expect(calls('/v2/retention-policy')).toHaveLength(0);
+        expect(hook.getCurrent()).toMatchObject({ serverAvailability: 'ready', authEntryUnavailable: true });
+        expect(calls('/v2/retention-policy')).toHaveLength(1);
+        const initialEntryCalls = calls('/v1/auth/entry').length;
+        entry = () => new Response('', { status: 404 });
+        await act(async () => hook.getCurrent().retryServerCheck());
+        await settle();
+        expect(calls('/v1/auth/entry')).toHaveLength(initialEntryCalls + 1);
+        expect(hook.getCurrent()).toMatchObject({ serverAvailability: 'ready', authEntryUnavailable: false });
+        expect(calls('/v2/retention-policy')[0]?.[1]?.signal?.aborted).toBe(false);
+
+        pendingPolicy.resolve(new Response('', { status: 503 }));
+        await settle();
+        const unreadable = hook.getCurrent().retentionDisclosure;
+        expect(unreadable).toMatchObject({ kind: 'unreadable' });
+        retention = () => Response.json(ServerRetentionPolicyV2Schema.parse({ version: 2, enabled: true, complete: true,
+            domains: [{ id: 'toolOutputs', policy: { mode: 'delete_older_than', days: 30 } }] }));
+        if (unreadable?.kind !== 'unreadable') return;
+        await act(async () => unreadable.retry());
+        await settle();
+        const policyCalls = calls('/v2/retention-policy');
+        expect(policyCalls).toHaveLength(2);
+        for (const [requestUrl, requestInit] of policyCalls) {
+            expect(new URL(String(requestUrl)).origin).toBe(endpoint);
+            expect(new Headers(requestInit?.headers).get('authorization')).toBeNull();
+            expect(requestInit?.credentials).toBe('omit');
+        }
+        expect(hook.getCurrent().retentionDisclosure).toMatchObject({
+            kind: 'summary', summary: expect.stringContaining('tool outputs after 30 days'),
+        });
     });
 
     it('projects the active Home carrier as the exact authentication transport', async () => {

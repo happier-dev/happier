@@ -11,8 +11,8 @@ import {
     captureHomeCredentialReadSuccessor,
     captureHomeCredentialRecovery,
 } from '@/sync/runtime/orchestration/homeAccountChange';
-import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
-import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { getActiveServerSnapshot, type ActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { areServerProfileIdentifiersEquivalent, getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import { toServerUrlDisplay } from '@/sync/domains/server/url/serverUrlDisplay';
 import { isLoopbackHostname } from '@happier-dev/protocol/server/urls/loopbackHostname';
@@ -36,7 +36,11 @@ import {
     resolveAccountStoredContentCompatibilityHeaders,
     stripAccountStoredContentCompatibilityHeader,
 } from './accountStoredContentCompatibility';
-import { resolveActiveServerRuntimeOrigin } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
+import {
+    isServerRuntimeTransportPublished,
+    resolveActiveServerRuntimeOrigin,
+    resolveSavedHomeRuntimeOrigin,
+} from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
 import { getActiveServerHomeCarrier } from '@/sync/domains/server/serverRuntime';
 import { ServerScopedTransportUnavailableError, type HomeCarrier } from '@/sync/runtime/homeCarrier';
 import { normalizeRequestBodyHeaders } from './requestBodyHeaders';
@@ -1335,6 +1339,35 @@ export function createServerFetchForActiveServer(
         if (normalizeEndpointBase(observation.runtimeOrigin) !== normalizedRuntimeOrigin) return null;
         if (observation.homeCarrierEndpointId !== homeCarrierEndpointId) return null;
         return observation;
+    });
+}
+
+/**
+ * Capture the current Home for its anonymous discovery reads. A saved direct address
+ * can answer before sign-in publishes a carrier. A Home with a descriptor still uses
+ * the request its enrollment carrier already admitted, when supplied.
+ */
+export function createServerFetchForPublicDiscovery(
+    snapshot: ActiveServerSnapshot,
+    admittedRequest?: ServerFetch,
+): (path: string, init?: RequestInit) => Promise<Response> {
+    const { serverId, generation } = snapshot;
+    const unpublishedProfile = admittedRequest || isServerRuntimeTransportPublished(snapshot) ? null : getServerProfileById(serverId);
+    const request = admittedRequest ?? (unpublishedProfile && !unpublishedProfile.homeConnectionDescriptor
+        ? createServerFetchAtEndpoint({
+            endpointUrl: snapshot.serverUrl,
+            runtimeOrigin: resolveSavedHomeRuntimeOrigin(snapshot.serverUrl) ?? undefined,
+            serverId,
+            credentials: null,
+            isCurrent: () => {
+                const current = getActiveServerSnapshot();
+                return current.serverId === serverId && current.generation === generation;
+            },
+        })
+        : serverFetch);
+
+    return (path, init) => request(path, { ...init, credentials: 'omit' }, {
+        includeAuth: false, retry: 'none', expectedActiveServer: { serverId, generation },
     });
 }
 

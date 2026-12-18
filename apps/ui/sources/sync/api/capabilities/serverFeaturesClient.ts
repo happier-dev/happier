@@ -777,15 +777,13 @@ async function getServerFeaturesSnapshotWithRetry(
                                 },
                                 { includeAuth: true, retry: 'none' },
                             )
-                            : await serverHttp.serverFetch(
+                            : await serverHttp.createServerFetchForPublicDiscovery(activeSnapshot)(
                                 '/v1/features',
                                 {
                                     method: 'GET',
                                     signal,
                                     ...(primaryConditionalEtag ? { headers: { 'If-None-Match': primaryConditionalEtag.etag } } : {}),
                                 },
-                                // Public discovery must remain usable before a Home credential exists.
-                                { includeAuth: false, retry: 'none' },
                             );
                     }
                     if (requestSignedHome) {
