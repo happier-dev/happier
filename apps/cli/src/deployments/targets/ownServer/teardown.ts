@@ -23,7 +23,7 @@ import { removeOrphanedPrivateServiceRelaysForProjects } from './privateServiceC
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { createDeploymentTeardownExecutor, DeploymentTeardownObservationSchema, selectDeploymentTeardownStepResources, type DeploymentTeardownBoundary } from '../../actions/teardown';
 import type { DeploymentReceiptDispatchV1 } from '../../createCliDeploymentActionDeps';
-import type { OwnServerDeploymentTargetHostInput } from './ownServerDeploymentTarget';
+import type { OwnServerDeploymentReceipt, OwnServerDeploymentTargetHostInput } from './ownServerDeploymentTarget';
 import { resolveOwnServerDeploymentIdentityForHost } from './paths';
 import { projectOwnServerEnvironmentRemovalArchiveOrigins, retireEmptyOwnServerDeploymentEnvironment } from './releaseRetention';
 import { retireOwnServerImageArchiveOriginsForHost } from './releaseProvenance';
@@ -554,7 +554,7 @@ export function createOwnServerTeardownForHost(host: Host) {
         },
         executeNative,
         async execute(request: DeploymentReceiptDispatchV1, openedEnvironment?: DeploymentEnvironmentDetailV1,
-            admittedReceipt?: DeploymentReceiptDetailV1) {
+            admittedReceipt?: OwnServerDeploymentReceipt) {
             if (request.actionId !== 'deployments.teardown') return failure('unsupported_action');
             const environment = openedEnvironment ?? await host.readEnvironment({ environmentId: request.input.environmentId,
                 targetLinkId: request.input.targetLinkId, context: request.context });

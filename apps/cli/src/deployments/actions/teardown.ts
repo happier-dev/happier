@@ -10,7 +10,7 @@ import { projectDeploymentTransitionOutcomeUnknownForHost } from '../deploymentT
 import { projectDeploymentReceiptFailure } from '../deploymentFailure';
 import { DeploymentNativeCleanupWarningV1Schema } from '@happier-dev/protocol/deployments/deploymentReceiptResultV1';
 import type { DeploymentReceiptDispatchV1 } from '../createCliDeploymentActionDeps';
-import type { OwnServerDeploymentTargetHostInput, OwnServerDeploymentTransition } from '../targets/ownServer/ownServerDeploymentTarget';
+import type { OwnServerDeploymentReceipt, OwnServerDeploymentTargetHostInput, OwnServerDeploymentTransition } from '../targets/ownServer/ownServerDeploymentTarget';
 
 type Result = DeploymentReceiptResultV1 | ActionExecuteFailure;
 export type DeploymentTeardownBoundaryRequest = Readonly<{
@@ -86,7 +86,7 @@ export function createDeploymentTeardownExecutor(host: Pick<OwnServerDeploymentT
         boundary?: DeploymentTeardownBoundary;
     }>) {
     return async (request: DeploymentReceiptDispatchV1, openedEnvironment?: DeploymentEnvironmentDetailV1,
-        admittedReceipt?: DeploymentReceiptDetailV1): Promise<Result> => {
+        admittedReceipt?: OwnServerDeploymentReceipt): Promise<Result> => {
         if (request.actionId !== 'deployments.teardown') return failure('unsupported_action');
         // The installed target must advertise actual owned-removal producers.
         // A missing producer cannot mark a receipt running or remove anything.

@@ -4,9 +4,10 @@ import { createContributedDomainActionsForHost } from './contributedDomainAction
 
 const unavailable = async (): Promise<never> => { throw new TypeError('Storage reader failed'); };
 const base = { serverId: 'home', machineId: 'machine', serverHttpBaseUrl: 'https://home.test',
-    credentials: { token: 'test-token', encryption: null }, readEnvironment: unavailable, readReceipt: unavailable };
+    credentials: { token: 'test-token', encryption: null }, readEnvironment: unavailable,
+    readEnvironmentMetadata: unavailable, readReceipt: unavailable };
 const target = createContributedDeploymentTargetForHost({ ...base, resolveRequesterIdentity: unavailable,
-    readEnvironmentMetadata: unavailable, readTargetLink: unavailable, readPreparedDeploymentContent: unavailable,
+    readTargetLink: unavailable, readPreparedDeploymentContent: unavailable,
     assertCurrent: unavailable, createCandidate: unavailable, writeTransition: unavailable });
 
 it('keeps uncoded log preparation errors in the shared Action vocabulary', async () => {
