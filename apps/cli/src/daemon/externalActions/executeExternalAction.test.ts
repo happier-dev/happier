@@ -9,7 +9,7 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { isDeploymentChildRootActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { projectAccountRowReadResponse } from '@/testkit/http/projectAccountRows';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
-import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createAccountSealCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import tweetnacl from 'tweetnacl';
 import axios from 'axios';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
@@ -58,7 +58,7 @@ import { registerApprovalRpcHandlers } from '@/rpc/handlers/approvals';
 import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
 import { createDaemonApprovalExecutionAuthorizationPreparer } from './approvalExecutionAuthorization';
 import { createDaemonApprovalExecutionOriginCurrentness } from './daemonExternalActionTargetResolver';
-import { ManagedAdmissionComputeInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { ManagedAdmissionComputeInputV1Schema, managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedMachineEnrollmentIdentityV1Schema, ManagedMachineFullV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
@@ -133,6 +133,19 @@ const enrollmentIdentity = ManagedMachineEnrollmentIdentityV1Schema.parse({
   kind: 'dedicatedDaemonUser', username: 'happier', serviceMode: 'user',
   role: 'server', adminAccessAtCreation: 'preauthorized',
 });
+
+function serveHomeFeaturesWithoutWorkflows(serverIdentityId: string) {
+  resetServerFeaturesClientForTests();
+  const fetchFeatures = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+    const url = input instanceof Request ? input.url : String(input);
+    expect(['/v1/features', '/v1/features/authenticated']).toContain(new URL(url).pathname);
+    return Response.json({ features: { workflows: { enabled: false } }, capabilities: { serverIdentity: { serverIdentityId } } });
+  });
+  onTestFinished(() => {
+    fetchFeatures.mockRestore();
+    resetServerFeaturesClientForTests();
+  });
+}
 
 function createSessionStatusResult(title: string) {
   return SessionStatusActionResultV1Schema.parse({ session: { id: 'session-1', createdAt: 0, updatedAt: 0,
@@ -251,7 +264,8 @@ describe('executeExternalAction', () => {
       baseline: { machineId: target.machineId, directory: '/workspace' }, ledSubtreeSessionIds: [],
       workDepthLimit: 4, roles: {}, callerPermissionCeiling: 'default',
     } satisfies NonNullable<ActionExecutorContext['agentStartContext']>;
-    const realExecutor = createActionExecutor({ ...createUnavailableHostActionDeps(), runActionOperation: operations.runActionOperation,
+    const realExecutor = createActionExecutor({ ...createUnavailableHostActionDeps(),
+      actionAutomations: createEmptyActionAutomationPort(accountPrincipal.accountId), runActionOperation: operations.runActionOperation,
       // The spawned Agent process is the external boundary; Action policy,
       // operation admission, terminal storage and output projection stay real.
       sessionSpawnNew: async request => {
@@ -347,7 +361,8 @@ describe('executeExternalAction', () => {
       organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' as const } }));
     const settings = ActionsSettingsV1Schema.parse({ v: 1, scopedApprovalPreferences: [{ actionId: binding.actionId,
       scope: target, approvalRequiredSurfaces: [], approvalWaivedSurfaces: ['api'] }] });
-    const realExecutor = createActionExecutor({ ...createUnavailableHostActionDeps(), sessionSpawnNew: spawnEffect });
+    const realExecutor = createActionExecutor({ ...createUnavailableHostActionDeps(),
+      actionAutomations: createEmptyActionAutomationPort(spawnPrincipal.accountId), sessionSpawnNew: spawnEffect });
     const result = await executeExternalAction({ actionId: binding.actionId, envelope, principal: spawnPrincipal,
       currentMachineId: target.machineId, currentInstallationId: 'installation', currentServerId: 'home-profile',
       executionAuthorization: authorization,
@@ -1064,6 +1079,7 @@ describe('executeExternalAction', () => {
     } finally { get.mockRestore(); post.mockRestore(); }
   });
   it.each([null, 'credential_scope_denied', 'invalid_token'] as const)('preserves terminal E2EE identity and reports verify authorization refusal (refused: %s)', async refused => {
+    serveHomeFeaturesWithoutWorkflows('srv_home');
     const accountId = 'bob-terminal';
     const token = `fixture.${Buffer.from(JSON.stringify({ sub: accountId, session: 'bob-terminal-session', tokenEpoch: 7,
       provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`;
@@ -1086,6 +1102,16 @@ describe('executeExternalAction', () => {
     const settings = prepareAccountSettingsV2Content({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials, raw: {}, envelopeKind: 'encrypted' });
     let effects = 0;
     let servedContext: ActionExecutorContext | undefined;
+    const nativeInventory = vi.fn(async () => { throw new Error('Home owns managed inventory'); });
+    const request = vi.spyOn(axios, 'request').mockImplementation(async config => {
+      expect(config).toMatchObject({ method: 'POST',
+        url: `https://home.test${managedMachineActionEndpointPathV1(actionId)}`, data: { homeId: 'srv_home' },
+        headers: { [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: authorization.token,
+          [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: expect.any(String) } });
+      expect(config.headers).not.toHaveProperty('Authorization');
+      effects++;
+      return { status: 200, data: { machines: [] } };
+    });
     const get = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
       expect(config?.headers?.Authorization).toBe(`Bearer ${token}`);
       const path = new URL(String(url)).pathname;
@@ -1114,13 +1140,18 @@ describe('executeExternalAction', () => {
         serverHttpBaseUrl: 'https://home.test', isCurrent: async () => true,
         createExecutor: admitted => {
           expect(admitted.credentials.token).toBe(token);
-          return createCliActionExecutorFromCredentials({ credentials: admitted.credentials,
+          const executor = createCliActionExecutorFromCredentials({ credentials: admitted.credentials,
             readCredentials: async () => await admitted.isCurrent() ? admitted.credentials : null,
             serverId: 'profile', serverApiUrl: admitted.serverHttpBaseUrl, serverIdentityId: 'srv_home', machineId: target.machineId,
             actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1(admitted.accountSettingsContext!.settings.actionsSettingsV1),
               getAccountSettings: () => admitted.accountSettingsContext!.settings },
-            managedMachineAction: async ({ context }) => { effects++; servedContext = context; return { machines: [] }; },
+            externalActionMachineRequestPrivateKey: installation.secretKey, externalActionMachineInstallationId: 'alice-installation',
+            managedMachineAction: nativeInventory,
           });
+          return { ...executor, execute: async (...args) => {
+            servedContext = args[2];
+            return await executor.execute(...args);
+          } };
         },
       }),
     });
@@ -1134,7 +1165,8 @@ describe('executeExternalAction', () => {
       }
       expect(result, JSON.stringify(result)).toMatchObject({ kind: 'response', response: { v: 2 } });
       if (result.kind !== 'response') throw new Error('Expected terminal encrypted reply');
-      expect(openExternalActionResponseV2({ envelope: result.response, request: envelope, binding, material })).toMatchObject({
+      const opened = openExternalActionResponseV2({ envelope: result.response, request: envelope, binding, material });
+      expect(opened, JSON.stringify(opened)).toMatchObject({
         ok: true, result: { machines: [] },
       });
       expect(openExternalActionResponseV2({ envelope: result.response, request: envelope,
@@ -1145,12 +1177,15 @@ describe('executeExternalAction', () => {
       expect(await run({ accountId, authority: 'present_user', authentication: { kind: 'account', tokenEpoch: 7 } }))
         .toMatchObject({ kind: 'invalid_request', errorCode: 'invalid_encrypted_envelope' });
       expect(effects).toBe(1);
-    } finally { get.mockRestore(); post.mockRestore(); }
+      expect(nativeInventory).not.toHaveBeenCalled();
+    } finally { request.mockRestore(); get.mockRestore(); post.mockRestore(); }
   });
   it('materializes an approved Saved Secret binding through the E2EE private Account receiver', async () => {
     const accountId = 'account-owner', serverId = 'srv_bindings', serverHttpBaseUrl = 'https://bindings-home.test';
+    serveHomeFeaturesWithoutWorkflows(serverId);
     const token = `fixture.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
     const credentials = { token, encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(19) } };
+    const sealCurrentness = await createAccountSealCurrentnessFixture(credentials, serverId);
     const material = { type: 'dataKey' as const, machineKey: deriveAccountMachineKeyFromRecoverySecret(credentials.encryption.secret) };
     const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(21));
     const installed = { machineId: 'machine-a', installationId: 'installation-a', publicKey: encodeBase64(installation.publicKey, 'base64url'),
@@ -1219,9 +1254,7 @@ describe('executeExternalAction', () => {
       if (path === '/v1/account/profile') return { status: 200, data: { id: accountId } };
       if (path === '/v2/account/settings') return { status: 200, data: { content: settings, version: 1 } };
       if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
-      if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'e2ee', version: 1,
-        signingKeyFingerprint: null, contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(
-          tweetnacl.box.keyPair.fromSecretKey(material.machineKey).publicKey), updatedAt: 1 } };
+      if (path === '/v1/account/encryption/currentness') return { status: 200, data: sealCurrentness };
       if (path === '/v1/account/saved-secrets/resources/materials') {
         materialReads++;
         return { status: 200, data: { resources: [{ resourceId: 'approved-credential', encryptionMode: 'e2ee',
@@ -1284,6 +1317,7 @@ describe('executeExternalAction', () => {
         prepareRequesterAccountContext: request => prepareRequesterAccountActionContext({ authorization: request.authorization,
           purpose: { kind: 'external_action' }, machineId: installed.machineId, installationId: installed.installationId,
           installationPrivateKey: installation.secretKey, serverId, serverIdentityId: serverId, serverHttpBaseUrl,
+          ownCredentials: credentials,
           isCurrent: () => verify({ authorization: request.authorization, effectActionId: actionId, target,
             privateKey: installation.secretKey, installationId: installed.installationId, serverHttpBaseUrl }),
           createExecutor: admitted => createCliActionExecutorFromCredentials({ credentials: admitted.credentials,
@@ -1335,9 +1369,10 @@ describe('executeExternalAction', () => {
       installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });
     let featureReads = 0;
     resetServerFeaturesClientForTests();
-    const fetchBoundary = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
-      featureReads++;
-      return new Response(JSON.stringify({ features: { sessions: { enabled: true, agentSwitching: { enabled: false } } }, capabilities: {} }),
+    const fetchBoundary = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (new URL(url).pathname === '/v1/features') featureReads++;
+      return new Response(JSON.stringify({ features: { workflows: { enabled: false }, sessions: { enabled: true, agentSwitching: { enabled: false } } }, capabilities: {} }),
         { status: 200, headers: { 'content-type': 'application/json' } });
     });
     // Only HTTP is substituted: private opening, requester admission, Action policy and coordinator are real.
@@ -1393,16 +1428,20 @@ describe('executeExternalAction', () => {
     } finally { get.mockRestore(); post.mockRestore(); fetchBoundary.mockRestore(); resetServerFeaturesClientForTests(); }
   });
   it.each(['default', 'yolo'] as const)('keeps authenticated API-token %s input inside its grant at the real transition coordinator', async permissionMode => {
+    const token = `fixture.${Buffer.from(JSON.stringify({ sub: principal.accountId })).toString('base64url')}.signature`;
     let featureReads = 0;
     resetServerFeaturesClientForTests();
+    const automationFeatures = { status: 'ready', provenance: 'authenticated',
+      features: { features: { workflows: { enabled: false } }, capabilities: {} } } as const;
     const fetchBoundary = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
       featureReads++;
-      return new Response(JSON.stringify({ features: { sessions: { enabled: true, agentSwitching: { enabled: false } } }, capabilities: {} }),
+      return new Response(JSON.stringify({ features: { workflows: { enabled: false }, sessions: { enabled: true, agentSwitching: { enabled: false } } }, capabilities: {} }),
         { status: 200, headers: { 'content-type': 'application/json' } });
     });
     try {
       const settings = normalizeActionsSettingsV1({ v: 1, actions: {}, approvalWaivedSurfaces: { 'session.agent.transition': ['api'] } });
-      const executor = createCliActionExecutor({ token: 'api-credential', credentials: { token: 'api-credential', encryption: null }, sessionId: '', mode: 'plain', ctx: null,
+      const executor = createCliActionExecutor({ token, credentials: { token, encryption: null }, sessionId: '', mode: 'plain', ctx: null,
+        resolveServerFeaturesSnapshot: () => automationFeatures,
         actionsSettingsProvider: { getActionsSettings: () => settings } });
       const result = await executor.execute('session.agent.transition', {
         sessionId: 'session-1', expectedCurrentAgentId: 'claude', selection: { v: 1, agentId: 'codex' },
@@ -1429,6 +1468,7 @@ describe('executeExternalAction', () => {
     expect(result).toMatchObject({ errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND });
   });
   it('does not promote a raw resolved Session context without admitted private requester custody', async () => {
+    serveHomeFeaturesWithoutWorkflows('srv_home');
     const accountId = 'unadmitted-session';
     const credentials = { token: `fixture.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`, encryption: null };
     const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
@@ -1451,6 +1491,7 @@ describe('executeExternalAction', () => {
     ['foreign', 'present_user', 'account'], ['own', 'account_automation', 'account'],
     ['foreign', 'account_automation', 'account'], ['own', 'account_automation', 'terminal'],
   ] as const)('enforces controller credential custody and preserves own-Account Ask through the private requester factory for %s %s %s', async (custody, authority, authenticationKind) => {
+    serveHomeFeaturesWithoutWorkflows('srv_home');
     const accountId = 'bob-private-ask';
     const custodianAccountId = custody === 'own' ? accountId : 'alice';
     const token = `fixture.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
@@ -1487,7 +1528,7 @@ describe('executeExternalAction', () => {
     setActiveAccountSettingsSnapshot(aliceSnapshot);
     let effects = 0;
     const approvals: ApprovalRequest[] = [];
-    const approvalArtifacts = new Map<string, Record<string, unknown>>();
+    const approvalArtifacts = new Map<string, { id: string } & Record<string, unknown>>();
     // HTTP is the only substituted owner. Private credential opening,
     // requester admission, policy, receiver signing and Artifact codec stay real.
     const get = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
@@ -1506,12 +1547,14 @@ describe('executeExternalAction', () => {
     });
     const post = vi.spyOn(axios, 'post').mockImplementation(async (url, raw: unknown) => {
       if (new URL(String(url)).pathname === `/v1/actions/${actionId}/execution-authorization/verify`) return { status: 200, data: { ok: true } };
+      if (new URL(String(url)).pathname === '/v1/artifacts/read')
+        return artifactReadResponse(raw, id => approvalArtifacts.get(id) ?? null);
       expect(new URL(String(url)).pathname).toBe('/v1/artifacts');
-      if (!raw || typeof raw !== 'object' || !('id' in raw) || !('body' in raw)) throw new Error('Malformed requester Artifact');
+      if (!raw || typeof raw !== 'object' || !('id' in raw) || typeof raw.id !== 'string' || !('body' in raw)) throw new Error('Malformed requester Artifact');
       const body = typeof raw.body === 'string' ? decodePlainArtifactStoredContent(raw.body) : null;
       if (!body || typeof body !== 'object' || !('body' in body) || typeof body.body !== 'string') throw new Error('Missing private approval');
       approvals.push(ApprovalRequestV2Schema.parse(JSON.parse(body.body)));
-      approvalArtifacts.set(String(raw.id), { ...raw, ownerAccountId: accountId, access: 'owner', encryptionMode: 'plain',
+      approvalArtifacts.set(raw.id, { ...raw, id: raw.id, ownerAccountId: accountId, access: 'owner', encryptionMode: 'plain',
         publicAudience: 'none', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
         headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
       return { status: 200, data: { id: raw.id, headerVersion: 1, bodyVersion: 1 } };
@@ -1549,6 +1592,7 @@ describe('executeExternalAction', () => {
   });
 
   it('preserves own original Account Project HTTP custody without inventing a requester box', async () => {
+    serveHomeFeaturesWithoutWorkflows('srv_own');
     const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(27));
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'own-account' })).toString('base64url')}.signature`;
     const credentials = { token, encryption: null };
@@ -1737,8 +1781,8 @@ describe('executeExternalAction', () => {
     let homeCurrent = true;
     let retired: (() => Promise<boolean>) | undefined;
     let deliveredTo: string | undefined;
-    let custodyChecks = 0;
-    let admittedCustodyChecks = 0;
+    let homeProofChecks = 0;
+    let admittedHomeProofChecks = 0;
     const get = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
       expect(config?.headers?.Authorization).toBe('Bearer bob-private');
       if (String(url).endsWith('/v1/account/profile')) return { status: 200, data: { id: 'bob' } };
@@ -1750,34 +1794,39 @@ describe('executeExternalAction', () => {
     });
     const post = vi.spyOn(axios, 'post').mockImplementation(async url => {
       expect(String(url)).toBe(`https://home.test/v1/actions/${actionId}/execution-authorization/verify`);
+      homeProofChecks++;
       return { status: homeCurrent ? 200 : 403, data: { ok: homeCurrent } };
     });
     const run = () => executeExternalAction({ actionId, envelope, principal: accountPrincipal, surface: 'cli',
       currentMachineId: target.machineId, currentServerId: 'profile', currentInstallationId: 'installation',
       executionAuthorization: authorization, externalActionMachineRequestPrivateKey: installation.secretKey,
-      verifyExecutionAuthorization: async () => homeCurrent,
+      verifyExecutionAuthorization: async () => { homeProofChecks++; return homeCurrent; },
       resolveTarget: createDaemonExternalActionTargetResolver({ credentials: { token: 'alice-custodian', encryption: null } }),
       executor: createActionExecutor(createUnavailableHostActionDeps()),
       prepareRequesterAccountContext: async ({ authorization: root }) => {
         const prepared = await prepareRequesterAccountActionContext({ authorization: root, purpose: { kind: 'external_action' },
           machineId: target.machineId, installationId: 'installation', installationPrivateKey: installation.secretKey,
           serverId: 'profile', serverIdentityId: 'home', serverHttpBaseUrl: 'https://home.test',
-          isCurrent: async () => { custodyChecks += 1; return homeCurrent; },
+          // Installed ingress checks local custody when projecting admitted ports.
+          isCustodyCurrent: async () => true,
+          isCurrent: async () => { homeProofChecks++; return homeCurrent; },
           createExecutor: admitted => {
             retired = admitted.isCurrent;
             // The private runtime owns credentials, but Project effects still require original Home HTTP authority on the carrier.
             return createActionExecutor({ ...createUnavailableHostActionDeps(),
-            // Notification delivery is the external boundary; admission and crypto owners stay real.
-            notificationsNotifyMe: async (_input, context) => {
-              expect(custodyChecks - admittedCustodyChecks).toBe(0);
-              deliveredTo = context.externalActionExecutionAuthorization?.requesterAccountProjection?.accountId;
-              expect(context.externalActionExecutionAuthorization?.requesterHttpProjection?.accountId).toBe('bob');
-              expect(JSON.stringify(context.externalActionExecutionAuthorization)).not.toContain('requesterAccountContext');
-              return { attemptedChannels: 1, deliveredChannels: deliveredTo === 'bob' ? 1 : 0 };
-            } });
+              actionAutomations: createEmptyActionAutomationPort(accountPrincipal.accountId),
+              // Notification delivery is the external boundary; admission and crypto owners stay real.
+              notificationsNotifyMe: async (_input, context) => {
+                expect(homeProofChecks - admittedHomeProofChecks).toBe(0);
+                deliveredTo = context.externalActionExecutionAuthorization?.requesterAccountProjection?.accountId;
+                expect(context.externalActionExecutionAuthorization?.requesterHttpProjection?.accountId).toBe('bob');
+                expect(JSON.stringify(context.externalActionExecutionAuthorization)).not.toContain('requesterAccountContext');
+                return { attemptedChannels: 1, deliveredChannels: deliveredTo === 'bob' ? 1 : 0 };
+              },
+            });
           },
         });
-        admittedCustodyChecks = custodyChecks;
+        admittedHomeProofChecks = homeProofChecks;
         return prepared;
       },
     });
@@ -1800,6 +1849,7 @@ describe('executeExternalAction', () => {
     ['current', 'execute', 'account_automation'], ['newly persisted', 'prepare', 'account_automation'],
   ] as const)('preserves signed own-Account UI authority and %s review before native %s for %s', async (policy, operation, authority) => {
     vi.stubEnv('HAPPIER_ACCOUNT_SETTINGS_MODE', 'auto');
+    serveHomeFeaturesWithoutWorkflows('srv_home');
     const accountId = 'ask-fresh-account';
     const token = `fixture.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
     const credentials = { token, encryption: null };
@@ -1824,7 +1874,7 @@ describe('executeExternalAction', () => {
       loadedAtMs: Date.now(), settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
     let effects = 0;
     const savedApprovals: ApprovalRequest[] = [];
-    const approvalArtifacts = new Map<string, Record<string, unknown>>();
+    const approvalArtifacts = new Map<string, { id: string } & Record<string, unknown>>();
     // HTTP is the only substituted owner here: real credential scoping,
     // settings publication, policy, input signing and private Artifact codec run.
     const get = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
@@ -1845,12 +1895,14 @@ describe('executeExternalAction', () => {
     const post = vi.spyOn(axios, 'post').mockImplementation(async (url, raw: unknown) => {
       if (new URL(String(url)).pathname === `/v1/actions/${actionId}/execution-authorization/verify`) return policy === 'refused by Home'
         ? { status: 403, data: { ok: false } } : { status: 200, data: { ok: true } };
+      if (new URL(String(url)).pathname === '/v1/artifacts/read')
+        return artifactReadResponse(raw, id => approvalArtifacts.get(id) ?? null);
       expect(new URL(String(url)).pathname).toBe('/v1/artifacts');
-      if (!raw || typeof raw !== 'object' || !('id' in raw) || !('body' in raw)) throw new Error('Malformed Artifact request');
+      if (!raw || typeof raw !== 'object' || !('id' in raw) || typeof raw.id !== 'string' || !('body' in raw)) throw new Error('Malformed Artifact request');
       const body = typeof raw.body === 'string' ? decodePlainArtifactStoredContent(raw.body) : null;
       if (!body || typeof body !== 'object' || !('body' in body) || typeof body.body !== 'string') throw new Error('Missing private approval body');
       savedApprovals.push(ApprovalRequestV2Schema.parse(JSON.parse(body.body)));
-      approvalArtifacts.set(String(raw.id), { ...raw, ownerAccountId: accountId, access: 'owner', encryptionMode: 'plain',
+      approvalArtifacts.set(raw.id, { ...raw, id: raw.id, ownerAccountId: accountId, access: 'owner', encryptionMode: 'plain',
         publicAudience: 'none', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
         headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
       return { status: 200, data: { id: raw.id, headerVersion: 1, bodyVersion: 1 } };
@@ -1916,7 +1968,8 @@ describe('executeExternalAction', () => {
     ['plain', 'machines.managed.acquire', 'own', 'account_automation'], ['e2ee', 'machines.managed.acquire', 'own', 'account_automation'],
     ['plain', 'machines.managed.acquire', 'admitted requester', 'account_automation'],
     ['e2ee', 'machines.managed.acquire', 'admitted requester', 'account_automation'],
-  ] as const)('preserves exact-Account confirmation or deferred human replay for %s %s %s %s', async (mode, actionId, custody, authority) => {
+  ] as const)('honors exact-Account confirmation, replay, and custody for %s %s %s %s', async (mode, actionId, custody, authority) => {
+    serveHomeFeaturesWithoutWorkflows('srv_home');
     const accountPrincipal = { accountId: 'requester', authority,
       authentication: { kind: 'account' as const, tokenEpoch: 7 } };
     const target = { kind: 'machine' as const, machineId: 'controller' };
@@ -1967,6 +2020,7 @@ describe('executeExternalAction', () => {
     } } : {}) });
     const artifacts = new Map<string, ApprovalRequest>();
     const states: string[] = [];
+    const updateRefusals: Array<{ previous: string; next: string; changedFields: string[]; errorCode: string }> = [];
     const confirm = vi.fn(async () => true);
     let effects = 0;
     // Persistent Artifact IO is substituted; its immutable subject and
@@ -1979,12 +2033,21 @@ describe('executeExternalAction', () => {
         return { artifactId };
       },
       approvalsGet: async ({ artifactId }: { artifactId: string }) => artifacts.get(artifactId) ?? null,
-      approvalsUpdate: async ({ artifactId, request }: { artifactId: string; request: ApprovalRequest }) => {
+      approvalsUpdate: async ({ artifactId, request, expectedStatus }: {
+        artifactId: string; request: ApprovalRequest; expectedStatus?: ApprovalRequest['status'];
+      }) => {
         const previous = artifacts.get(artifactId);
         if (!previous) throw new Error('Missing approval Artifact');
+        const admitted = decideApprovalRequestTransition(previous, request, { expectedStatus });
+        if (!admitted.ok) {
+          const incumbent = Object.fromEntries(Object.entries(previous));
+          const candidate = Object.fromEntries(Object.entries(request));
+          const changedFields = [...new Set([...Object.keys(incumbent), ...Object.keys(candidate)])]
+            .filter(key => JSON.stringify(incumbent[key]) !== JSON.stringify(candidate[key]));
+          updateRefusals.push({ previous: previous.status, next: request.status, changedFields, errorCode: admitted.errorCode });
+          return admitted;
+        }
         const next = ApprovalRequestV2Schema.parse(request);
-        const admitted = decideApprovalRequestTransition(previous, next);
-        if (!admitted.ok) return admitted;
         artifacts.set(artifactId, next); states.push(next.status);
         return { ok: true as const };
       },
@@ -2059,18 +2122,21 @@ describe('executeExternalAction', () => {
     const handlers = new Map<string, (input: unknown, context?: RpcHandlerContext) => Promise<unknown>>();
     registerApprovalRpcHandlers({ rpcHandlerManager: { registerHandler: (method, handler) => { handlers.set(method, handler); } },
       actionExecutor: custody === 'own' ? daemon : createActionExecutor(createUnavailableHostActionDeps()) });
-    const freshAdmission = { ...authorization };
-    // The already-admitted private host facet is not a wire field. Generic installed-box admission is tested at RpcHandlerManager.
-    Object.defineProperty(freshAdmission, 'requesterAccountExecutor', { value: daemon, enumerable: false });
     // Both native acquire and retained bootstrap retry execute on their controller.
     const client = createActionExecutor({ ...createUnavailableHostActionDeps(), ...approvalStore,
       isApprovalExecutionOriginCurrent: currentness,
       approvalRequestApprovedReplay: async request => {
         if (request.request.v !== 2 || resolveApprovalExecutor(request.request).kind !== 'daemon') return null;
-        const result = await handlers.get(RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED)!({ artifactId: request.artifactId },
-          { callerAuthority: 'present_user', signal: new AbortController().signal,
-            ...(custody === 'admitted requester' ? { callerInputAuthorization: freshAdmission } : {}) });
-        return projectExternalActionExecutionResultV1(result);
+        const method = request.decision ? RPC_METHODS.APPROVAL_REQUEST_DECIDE : RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED;
+        const result = await handlers.get(method)!({ artifactId: request.artifactId,
+          ...(request.decision ? { decision: request.decision, originServerId: request.request.executionOriginV1.serverId,
+            serverIdentityId: request.request.executionOriginV1.serverIdentityId } : {}) },
+          { callerAuthority: 'present_user', signal: new AbortController().signal });
+        const execution = projectExternalActionExecutionResultV1(result);
+        if (execution || !request.decision) return execution;
+        const output = getActionSpec('approval.request.decide').outputSchema?.safeParse(result);
+        if (!output?.success) throw new Error('Invalid approval decision RPC result');
+        return { ok: true, result: output.data };
       },
       managedMachineAction: async () => { throw new Error('Controller approval must not execute in the app'); },
     });
@@ -2111,6 +2177,17 @@ describe('executeExternalAction', () => {
       expect(effects).toBe(1);
       return;
     }
+    if (custody === 'admitted requester') {
+      // The controller codec opens the exact Action. It never gives that
+      // controller the requester's private Account Artifact credentials.
+      expect(result, JSON.stringify(result)).toMatchObject({
+        ok: false, errorCode: 'requester_context_unavailable', effectAttempted: false,
+      });
+      expect(artifacts.size).toBe(0);
+      expect(confirm).not.toHaveBeenCalled();
+      expect(effects).toBe(0);
+      return;
+    }
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'approval-1', actionId } });
     expect(effects).toBe(0);
     const approval = ApprovalRequestV2Schema.parse(artifacts.get('approval-1'));
@@ -2125,7 +2202,9 @@ describe('executeExternalAction', () => {
     const decision = await client.execute('approval.request.decide', { artifactId: 'approval-1', decision: 'approve' },
       { surface: 'ui', authority: 'present_user', serverId: 'profile', serverIdentityId: 'srv_home',
         runtimeAccountId: accountPrincipal.accountId });
-    expect(decision, JSON.stringify(decision)).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true, result: { managedId: 'retained' } } } });
+    expect(decision, JSON.stringify({ decision, states, updateRefusals })).toMatchObject({
+      ok: true, result: { status: 'executed', execution: { ok: true, result: { managedId: 'retained' } } },
+    });
     expect(states).toEqual(['open', 'approved', 'executing', 'executed']);
     expect(artifacts.size).toBe(1);
     expect(effects).toBe(1);
@@ -2133,8 +2212,7 @@ describe('executeExternalAction', () => {
       ? await client.replayApprovedApprovalRequest({ artifactId: 'approval-1', callerAuthority: 'present_user',
         currentAccount: { accountId: accountPrincipal.accountId, serverId: 'profile', serverIdentityId: 'srv_home' } })
       : await handlers.get(RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED)!({ artifactId: 'approval-1' },
-        { callerAuthority: 'present_user', signal: new AbortController().signal,
-          ...(custody === 'admitted requester' ? { callerInputAuthorization: freshAdmission } : {}) });
+        { callerAuthority: 'present_user', signal: new AbortController().signal });
     expect(repeated).toEqual(decision);
     expect(effects).toBe(1);
   });
@@ -2378,7 +2456,8 @@ describe('executeExternalAction', () => {
         externalActionMachineRequestPrivateKey: tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(8)).secretKey,
         verifyExecutionAuthorization: async () => true,
         resolveTarget: createDaemonExternalActionTargetResolver({ credentials: { token: 'alice', encryption: null } }),
-        executor: createActionExecutor({ ...createUnavailableHostActionDeps(), notificationsNotifyMe: deliver }),
+        executor: createActionExecutor({ ...createUnavailableHostActionDeps(),
+          actionAutomations: createEmptyActionAutomationPort(principal.accountId), notificationsNotifyMe: deliver }),
       });
       expect(await run()).toMatchObject({ kind: 'response', response: { execution: {
         ok: true, result: { attemptedChannels: 1, deliveredChannels: 1 },
@@ -2408,7 +2487,8 @@ describe('executeExternalAction', () => {
     } };
     // Host launch is the OS effect boundary; all ingress, crypto, target and Action logic are real.
     const sessionSpawnNew = vi.fn(async () => SESSION_SPAWN_PENDING_RESULT);
-    const executor = createActionExecutor({ ...createUnavailableHostActionDeps(), sessionSpawnNew });
+    const executor = createActionExecutor({ ...createUnavailableHostActionDeps(),
+      actionAutomations: createEmptyActionAutomationPort(binding.accountId), sessionSpawnNew });
     let current = true;
     const run = (material = machineMaterial) => executeExternalAction({
       actionId: binding.actionId, envelope,
@@ -2592,7 +2672,8 @@ describe('executeExternalAction', () => {
       currentInstallationId: 'installation-1', verifyExecutionAuthorization: async () => true,
       resolveEncryption: async () => ({ serverIdentityId: binding.serverIdentityId, material }),
       resolveTarget: async () => binding.target,
-      executor: createActionExecutor({ ...createUnavailableHostActionDeps(), sessionPermissionModeSet }),
+      executor: createActionExecutor({ ...createUnavailableHostActionDeps(),
+        actionAutomations: createEmptyActionAutomationPort(binding.accountId), sessionPermissionModeSet }),
     });
     if (result.kind !== 'response' || result.response.v !== 2) throw new Error('Expected protected response');
     expect(openExternalActionResponseV2({ envelope: result.response, binding, material, request: envelope }))
@@ -2612,7 +2693,8 @@ describe('executeExternalAction', () => {
       credentialId: '00000000-0000-4000-8000-000000000001', actionId: 'session.spawn_new',
       requestId: 'bound-create', target: { kind: 'machine' as const, machineId: 'machine-1' } };
     const sessionSpawnNew = vi.fn(async () => SESSION_SPAWN_PENDING_RESULT);
-    const executor = createActionExecutor({ ...createUnavailableHostActionDeps(), sessionSpawnNew });
+    const executor = createActionExecutor({ ...createUnavailableHostActionDeps(),
+      actionAutomations: createEmptyActionAutomationPort(binding.accountId), sessionSpawnNew });
     const run = async (directory: unknown) => {
       const envelope = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material, input: {
         creationKey: 'create-bound',
@@ -3634,6 +3716,7 @@ describe('executeExternalAction', () => {
         accountId: 'account-1',
         principalId: 'principal-1',
         credentialId: 'credential-1',
+        grant: API_TOKEN_FULL_GRANT_V1,
         authority: 'account_automation',
       },
       currentMachineId: 'machine-1',
@@ -3653,6 +3736,7 @@ describe('executeExternalAction', () => {
 
     expect(execute).toHaveBeenCalledTimes(1);
     expect(resolveTarget).toHaveBeenCalledWith({
+      onAdmittedSessionMachine: expect.any(Function),
       actionId: 'session.spawn_new',
       actionInput: { directory: '/workspace', prompt: 'hello' },
       target: undefined,
@@ -3674,6 +3758,7 @@ describe('executeExternalAction', () => {
           accountId: 'account-1',
           principalId: 'principal-1',
           credentialId: 'credential-1',
+          grant: API_TOKEN_FULL_GRANT_V1,
         }),
         externalActionTarget: { kind: 'machine', machineId: 'machine-1' },
         defaultSessionMachineId: 'machine-1',
@@ -3879,6 +3964,7 @@ describe('executeExternalAction', () => {
     });
 
     expect(resolveTarget).toHaveBeenCalledWith({
+      onAdmittedSessionMachine: expect.any(Function),
       actionId: 'session.open',
       actionInput: { sessionId: 'session-other-machine' },
       target: { kind: 'session', sessionId: 'session-other-machine' },
@@ -3920,6 +4006,7 @@ describe('executeExternalAction', () => {
     });
 
     expect(resolveTarget).toHaveBeenCalledWith({
+      onAdmittedSessionMachine: expect.any(Function),
       actionId: 'session.open',
       actionInput: { sessionId: 'session-1' },
       target: { kind: 'session', sessionId: 'session-1' },
@@ -4207,6 +4294,7 @@ describe('executeExternalAction', () => {
     const sessionSpawnNew = vi.fn(async () => SESSION_SPAWN_PENDING_RESULT);
     const executor = createActionExecutor({
       ...createUnavailableHostActionDeps(),
+      actionAutomations: createEmptyActionAutomationPort(principal.accountId),
       profileActionExecute: async () => ({ ok: true, result: { status: 'absent' } }),
       sessionSpawnNew,
     });
