@@ -1,10 +1,11 @@
+import { setImmediate as yieldToEventLoop } from "node:timers/promises";
+
 import * as privacyKit from "privacy-kit";
 import { z } from "zod/mini";
 
-export interface RemoteMcpWireTool {
+interface RemoteMcpToolMetadata {
     readonly name: string;
     readonly description: string;
-    readonly inputSchema: Readonly<Record<string, unknown>>;
     readonly annotations: Readonly<{
         title?: string;
         readOnlyHint: boolean;
@@ -12,10 +13,18 @@ export interface RemoteMcpWireTool {
     }>;
 }
 
+export interface RemoteMcpWireTool extends RemoteMcpToolMetadata {
+    readonly inputSchema: Readonly<Record<string, unknown>>;
+}
+
+export interface RemoteMcpToolDescriptor extends RemoteMcpToolMetadata {
+    projectInputSchema(): RemoteMcpWireTool["inputSchema"];
+}
+
 export interface RemoteMcpToolsListCatalog {
-    readonly tools: readonly RemoteMcpWireTool[];
-    getCompactTools(): readonly RemoteMcpWireTool[];
+    readonly tools: readonly RemoteMcpToolDescriptor[];
     getSearchHaystacks(): readonly string[];
+    materializeTools(tools: readonly RemoteMcpToolDescriptor[], compact: boolean): Promise<readonly RemoteMcpWireTool[]>;
 }
 
 /**
@@ -37,6 +46,9 @@ const COMPACT_OBJECT_JSON_SCHEMA: Readonly<Record<string, unknown>> = Object.fre
     type: "object",
     properties: Object.freeze({}),
 });
+
+// Cold full catalogs can still include more than a thousand real schema projections.
+const REMOTE_MCP_CATALOG_YIELD_BATCH_SIZE = 32;
 
 const SCHEMA_MAP_KEYWORDS = new Set([
     "properties",
@@ -140,19 +152,58 @@ function compactJsonSchemaNode(node: unknown): unknown {
 }
 
 export function createRemoteMcpToolsListCatalog(
-    tools: readonly RemoteMcpWireTool[],
+    tools: readonly RemoteMcpToolDescriptor[],
 ): RemoteMcpToolsListCatalog {
-    const wireTools = Object.freeze([...tools]);
-    let compactTools: readonly RemoteMcpWireTool[] | undefined;
+    const catalogTools = Object.freeze([...tools]);
+    const fullTools = new WeakMap<RemoteMcpToolDescriptor, RemoteMcpWireTool>();
+    const compactTools = new WeakMap<RemoteMcpToolDescriptor, RemoteMcpWireTool>();
     let searchHaystacks: readonly string[] | undefined;
+    let completeFullTools: Promise<readonly RemoteMcpWireTool[]> | undefined;
+    let completeCompactTools: Promise<readonly RemoteMcpWireTool[]> | undefined;
+
+    async function materializeSelectedTools(
+        selected: readonly RemoteMcpToolDescriptor[],
+        compact: boolean,
+    ): Promise<readonly RemoteMcpWireTool[]> {
+        const cache = compact ? compactTools : fullTools;
+        const result: RemoteMcpWireTool[] = [];
+        let projected = 0;
+        for (const [index, tool] of selected.entries()) {
+            let wireTool = cache.get(tool);
+            if (wireTool === undefined) {
+                wireTool = Object.freeze({
+                    name: tool.name,
+                    description: tool.description,
+                    inputSchema: compact ? COMPACT_OBJECT_JSON_SCHEMA : tool.projectInputSchema(),
+                    annotations: tool.annotations,
+                });
+                // Remember each completed projection before yielding so other pages can reuse it.
+                cache.set(tool, wireTool);
+                if (!compact && ++projected === REMOTE_MCP_CATALOG_YIELD_BATCH_SIZE && index + 1 < selected.length) {
+                    projected = 0;
+                    await yieldToEventLoop();
+                }
+            }
+            result.push(wireTool);
+        }
+        return result;
+    }
+
     return {
-        tools: wireTools,
-        getCompactTools: () => compactTools ??= Object.freeze(
-            wireTools.map((tool) => Object.freeze({ ...tool, inputSchema: COMPACT_OBJECT_JSON_SCHEMA })),
-        ),
+        tools: catalogTools,
         getSearchHaystacks: () => searchHaystacks ??= Object.freeze(
-            wireTools.map((tool) => `${tool.name} ${tool.description} ${tool.annotations.title ?? ""}`.toLowerCase()),
+            catalogTools.map((tool) => `${tool.name} ${tool.description} ${tool.annotations.title ?? ""}`.toLowerCase()),
         ),
+        materializeTools(selected, compact) {
+            if (selected !== catalogTools) return materializeSelectedTools(selected, compact);
+            if (compact) return completeCompactTools ??= materializeSelectedTools(selected, true);
+
+            // Concurrent complete lists share the cold projection and its cooperative work budget.
+            return completeFullTools ??= materializeSelectedTools(selected, false).catch((error: unknown) => {
+                completeFullTools = undefined;
+                throw error;
+            });
+        },
     };
 }
 
@@ -235,15 +286,15 @@ function parseRemoteMcpToolsListParams(rawParams: Record<string, unknown>): Pars
 }
 
 function filterToolsByQuery(
-    tools: readonly RemoteMcpWireTool[],
+    tools: readonly RemoteMcpToolDescriptor[],
     searchHaystacks: readonly string[],
     query: string,
-): readonly RemoteMcpWireTool[] {
+): readonly RemoteMcpToolDescriptor[] {
     const tokens = query.toLowerCase().split(/\s+/u).filter(Boolean);
     if (tokens.length === 0) {
         return tools;
     }
-    const matched: RemoteMcpWireTool[] = [];
+    const matched: RemoteMcpToolDescriptor[] = [];
     for (let i = 0; i < tools.length; i += 1) {
         const haystack = searchHaystacks[i]!;
         let allMatch = true;
@@ -260,27 +311,30 @@ function filterToolsByQuery(
     return matched;
 }
 
-export function listRemoteMcpTools(
+export async function listRemoteMcpTools(
     catalog: RemoteMcpToolsListCatalog,
     params: Record<string, unknown>,
 ):
-    | Readonly<{ ok: true; result: { tools: readonly RemoteMcpWireTool[]; nextCursor?: string } }>
-    | Readonly<{ ok: false; message: string }> {
+    Promise<
+        | Readonly<{ ok: true; result: { tools: readonly RemoteMcpWireTool[]; nextCursor?: string } }>
+        | Readonly<{ ok: false; message: string }>
+    > {
     const parsed = parseRemoteMcpToolsListParams(params);
     if (!parsed.ok) return parsed;
 
-    const baseTools = parsed.compact ? catalog.getCompactTools() : catalog.tools;
-    const matched = parsed.query ? filterToolsByQuery(baseTools, catalog.getSearchHaystacks(), parsed.query) : baseTools;
+    const matched = parsed.query
+        ? filterToolsByQuery(catalog.tools, catalog.getSearchHaystacks(), parsed.query)
+        : catalog.tools;
     const offset = parsed.decodedCursor?.o ?? 0;
     if (offset > 0 && offset >= matched.length) {
         return { ok: false, message: "Invalid cursor" };
     }
     if (parsed.cursor === undefined && parsed.limit === undefined) {
-        return { ok: true, result: { tools: matched } };
+        return { ok: true, result: { tools: await catalog.materializeTools(matched, parsed.compact) } };
     }
 
     const pageSize = parsed.limit ?? parsed.decodedCursor?.l ?? DEFAULT_REMOTE_MCP_TOOLS_LIST_PAGE_SIZE;
-    const tools = matched.slice(offset, offset + pageSize);
+    const tools = await catalog.materializeTools(matched.slice(offset, offset + pageSize), parsed.compact);
     const nextOffset = offset + tools.length;
     return {
         ok: true,

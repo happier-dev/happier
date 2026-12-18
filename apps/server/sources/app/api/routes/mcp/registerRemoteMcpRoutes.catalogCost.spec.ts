@@ -3,6 +3,9 @@ import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-
 import { describe, expect, it, vi } from "vitest";
 import { remoteMcpTestRequest } from "./remoteMcpTestWire";
 
+// Transform the route graph before entering timed cases. Each probe reloads it to reset the catalog.
+import "./registerRemoteMcpRoutes";
+
 import { MCP_PROTOCOL_VERSION_2026_07_28 } from "@happier-dev/protocol/mcp/protocol2026V1";
 
 import type { Fastify as AppFastify } from "@/app/api/types";
@@ -21,27 +24,42 @@ function createMinimalAuthedApp(dispatch?: ExternalActionDaemonDispatcher): AppF
     return typed;
 }
 
+async function createColdCatalogProbe(dispatch?: ExternalActionDaemonDispatcher) {
+    vi.resetModules();
+    const jsonSchemaModule = await import("@happier-dev/protocol/actions/actionInputJsonSchema");
+    const schemaSpy = vi.spyOn(jsonSchemaModule, "zodSchemaToJsonSchemaObject");
+    const { registerRemoteMcpRoutes } = await import("./registerRemoteMcpRoutes");
+    const app = createMinimalAuthedApp();
+    registerRemoteMcpRoutes(app, dispatch ? { dispatch } : undefined);
+    await app.ready();
+    schemaSpy.mockClear();
+    return { app, schemaSpy };
+}
+
+function requestToolsList(app: AppFastify, params: Record<string, unknown>) {
+    return app.inject(remoteMcpTestRequest({
+        method: "POST",
+        url: "/mcp",
+        payload: { jsonrpc: "2.0", id: "catalog", method: "tools/list", params },
+    }));
+}
+
+type ListedToolsResponse = {
+    jsonrpc: string;
+    id: string;
+    result: {
+        tools: Array<{ name: string; inputSchema: unknown }>;
+        nextCursor?: string;
+    };
+};
+
 describe("registerRemoteMcpRoutes catalog cost contracts", () => {
     it("resolves tools/call without eagerly compiling JSON schemas for the full tools/list catalog", async () => {
-        vi.resetModules();
-        const freshJsonSchemaMod = await import("@happier-dev/protocol/actions/actionInputJsonSchema");
-        const freshActionSpecsMod = await import("@happier-dev/protocol/actions/actionSpecs");
-        // Warm protocol's own static ActionSpec registry & family normalization before spying
-        // so we measure only Remote MCP's catalog schema compilation cost.
-        freshActionSpecsMod.listActionSpecs();
-        freshActionSpecsMod.listActionSpecMcpToolBindings();
-        const schemaSpy = vi.spyOn(freshJsonSchemaMod, "zodSchemaToJsonSchemaObject");
-        const { registerRemoteMcpRoutes } = await import("./registerRemoteMcpRoutes");
-
         const dispatch: ExternalActionDaemonDispatcher = vi.fn(async () => ({
             kind: "placement_error" as const,
             code: "target_unavailable" as const,
         }));
-        const app = createMinimalAuthedApp(dispatch);
-        registerRemoteMcpRoutes(app, { dispatch });
-        await app.ready();
-        // Exclude Fastify route-registration schema compilation; measure only request handling.
-        schemaSpy.mockClear();
+        const { app, schemaSpy } = await createColdCatalogProbe(dispatch);
 
         try {
             const res = await app.inject(remoteMcpTestRequest({
@@ -80,6 +98,45 @@ describe("registerRemoteMcpRoutes catalog cost contracts", () => {
             }));
             expect(listRes.statusCode).toBe(200);
             expect(schemaSpy.mock.calls.length).toBeGreaterThan(500);
+        } finally {
+            schemaSpy.mockRestore();
+            await app.close();
+        }
+    }, 60_000);
+
+    it("serves a cold compact catalog without materializing any full JSON Schemas", async () => {
+        const { app, schemaSpy } = await createColdCatalogProbe();
+        try {
+            const response = await requestToolsList(app, { compact: true });
+            expect(response.statusCode).toBe(200);
+            const payload = response.json<ListedToolsResponse>();
+            expect(payload).toMatchObject({ jsonrpc: "2.0", id: "catalog" });
+            expect(payload.result.tools.length).toBeGreaterThan(500);
+            expect(payload.result.nextCursor).toBeUndefined();
+            for (const tool of payload.result.tools) {
+                expect(tool.inputSchema).toEqual({ type: "object", properties: {} });
+            }
+            expect(schemaSpy).toHaveBeenCalledTimes(0);
+        } finally {
+            schemaSpy.mockRestore();
+            await app.close();
+        }
+    }, 60_000);
+
+    it("materializes only the selected page of full JSON Schemas on a cold filtered request", async () => {
+        const { app, schemaSpy } = await createColdCatalogProbe();
+        try {
+            const response = await requestToolsList(app, { query: "session_message", limit: 1 });
+            expect(response.statusCode).toBe(200);
+            const payload = response.json<ListedToolsResponse>();
+            expect(payload).toMatchObject({ jsonrpc: "2.0", id: "catalog", result: { nextCursor: expect.any(String) } });
+            expect(payload.result.tools).toHaveLength(1);
+            const [tool] = payload.result.tools;
+            expect(tool).toMatchObject({
+                name: "session_message_send",
+                inputSchema: { type: "object", anyOf: expect.any(Array) },
+            });
+            expect(schemaSpy).toHaveBeenCalledTimes(payload.result.tools.length);
         } finally {
             schemaSpy.mockRestore();
             await app.close();
@@ -152,18 +209,7 @@ describe("registerRemoteMcpRoutes catalog cost contracts", () => {
     }, 60_000);
 
     it("yields to the event loop during cold tools/list materialization and coalesces concurrent cold callers", async () => {
-        vi.resetModules();
-        const freshJsonSchemaMod = await import("@happier-dev/protocol/actions/actionInputJsonSchema");
-        const freshActionSpecsMod = await import("@happier-dev/protocol/actions/actionSpecs");
-        freshActionSpecsMod.listActionSpecs();
-        freshActionSpecsMod.listActionSpecMcpToolBindings();
-        const schemaSpy = vi.spyOn(freshJsonSchemaMod, "zodSchemaToJsonSchemaObject");
-        const { registerRemoteMcpRoutes } = await import("./registerRemoteMcpRoutes");
-
-        const app = createMinimalAuthedApp();
-        registerRemoteMcpRoutes(app);
-        await app.ready();
-        schemaSpy.mockClear();
+        const { app, schemaSpy } = await createColdCatalogProbe();
 
         try {
             let coldSettled = false;

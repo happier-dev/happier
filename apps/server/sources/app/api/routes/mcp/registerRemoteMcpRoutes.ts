@@ -70,7 +70,7 @@ import {
     createRemoteMcpToolsListCatalog,
     listRemoteMcpTools,
     type RemoteMcpToolsListCatalog,
-    type RemoteMcpWireTool,
+    type RemoteMcpToolDescriptor,
 } from "./remoteMcpToolsListCatalog";
 
 export const REMOTE_MCP_HTTP_PATH = "/mcp" as const;
@@ -106,18 +106,7 @@ let cachedRawBindingIndex: ReadonlyMap<string, ActionId> | null = null;
 const cachedEligibleActionByToolName = new Map<string, ActionId | null>();
 const cachedInputJsonSchemaByTarget = new WeakMap<object, Readonly<Record<string, unknown>>>();
 let cachedCatalog: RemoteMcpToolsListCatalog | null = null;
-let pendingCatalogPromise: Promise<RemoteMcpToolsListCatalog> | null = null;
-
-// Yield between bounded schema-projection chunks during one-time cold materialization
-// (outside any DB transaction or lock) so cold POST /mcp tools/list does not block the
-// event loop for multiple seconds across 1,200+ Action specs.
-const REMOTE_MCP_CATALOG_YIELD_BATCH_SIZE = 32;
-
-function yieldEventLoopTurn(): Promise<void> {
-    return new Promise((resolve) => {
-        setImmediate(resolve);
-    });
-}
+let cachedMachineSelector: unknown;
 
 function isStandaloneRemoteMcpSpecEligible(spec: ReturnType<typeof getActionSpec>): boolean {
     return (
@@ -146,13 +135,22 @@ function acceptsRemoteMcpMachineSelector(spec: ReturnType<typeof getActionSpec>)
     return fields !== null && !fields.has("machineId");
 }
 
+function buildActionExecuteInputJsonSchema(): Readonly<Record<string, unknown>> {
+    const schema = zodSchemaToJsonSchemaObject(actionExecuteToolInputSchema, { target: "draft-7" });
+    cachedMachineSelector ??= (schema.properties as Readonly<Record<string, unknown>>).machineId;
+    return schema;
+}
+
 function withRemoteMcpMachineSelector(
     schema: Readonly<Record<string, unknown>>,
-    machineSelector: unknown,
 ): Readonly<Record<string, unknown>> {
+    // A named-only page needs this Action input field without the full action_execute schema.
+    cachedMachineSelector ??= Object.freeze(compactRemoteMcpInputSchema(
+        zodSchemaToJsonSchemaObject(actionExecuteToolInputSchema.shape.machineId, { target: "draft-7" }),
+    ));
     const properties = schema.properties && typeof schema.properties === "object"
         ? schema.properties as Readonly<Record<string, unknown>> : {};
-    return Object.freeze({ ...schema, properties: { ...properties, machineId: machineSelector } });
+    return Object.freeze({ ...schema, properties: { ...properties, machineId: cachedMachineSelector } });
 }
 
 /** Splits a selector-accepting named tool's machineId from its Action input. */
@@ -226,61 +224,36 @@ function buildInputJsonSchema(spec: ReturnType<typeof getActionSpec>): Readonly<
     return result;
 }
 
-function getStandaloneRemoteMcpCatalog(): RemoteMcpToolsListCatalog | Promise<RemoteMcpToolsListCatalog> {
+function getStandaloneRemoteMcpCatalog(): RemoteMcpToolsListCatalog {
     if (cachedCatalog !== null) {
         return cachedCatalog;
     }
-    if (pendingCatalogPromise !== null) {
-        return pendingCatalogPromise;
+    const tools: RemoteMcpToolDescriptor[] = [{
+        name: ACTION_EXECUTE_TOOL_NAME,
+        description: "Run an Action by its catalog id. Use machineId with action.spec.search or action.spec.get to discover the selected Machine's installed Actions, and with a qualified contributed Action id to run it. Put the Action arguments inside input.",
+        projectInputSchema: buildActionExecuteInputJsonSchema,
+        annotations: { title: "Execute Action", readOnlyHint: false, destructiveHint: true },
+    }];
+    for (const toolName of getRawMcpBindingIndex().keys()) {
+        const actionId = resolveStandaloneRemoteMcpActionId(toolName);
+        if (!actionId) continue;
+        const spec = getActionSpec(actionId);
+        tools.push({
+            name: toolName,
+            description: spec.description ?? spec.title ?? spec.id,
+            projectInputSchema: () => {
+                const schema = buildInputJsonSchema(spec);
+                return acceptsRemoteMcpMachineSelector(spec) ? withRemoteMcpMachineSelector(schema) : schema;
+            },
+            annotations: {
+                ...(spec.title ? { title: spec.title } : {}),
+                readOnlyHint: spec.sideEffectClass === "none" || spec.sideEffectClass === "read",
+                destructiveHint: spec.safety === "danger",
+            },
+        });
     }
-    const build = (async (): Promise<RemoteMcpToolsListCatalog> => {
-        const rawBindings = getRawMcpBindingIndex();
-        const executeInputSchema = zodSchemaToJsonSchemaObject(actionExecuteToolInputSchema, { target: "draft-7" });
-        const machineSelector = (executeInputSchema.properties as Readonly<Record<string, unknown>>).machineId;
-        const wireTools: RemoteMcpWireTool[] = [{
-            name: ACTION_EXECUTE_TOOL_NAME,
-            description: "Run an Action by its catalog id. Use machineId with action.spec.search or action.spec.get to discover the selected Machine's installed Actions, and with a qualified contributed Action id to run it. Put the Action arguments inside input.",
-            inputSchema: executeInputSchema,
-            annotations: { title: "Execute Action", readOnlyHint: false, destructiveHint: true },
-        }];
-        let processed = 0;
-        for (const [toolName, actionId] of rawBindings) {
-            const spec = getActionSpec(actionId);
-            if (!isStandaloneRemoteMcpSpecEligible(spec)) {
-                cachedEligibleActionByToolName.set(toolName, null);
-            } else {
-                cachedEligibleActionByToolName.set(toolName, actionId);
-                const readOnlyHint = spec.sideEffectClass === "none" || spec.sideEffectClass === "read";
-                const destructiveHint = spec.safety === "danger";
-                wireTools.push({
-                    name: toolName,
-                    description: spec.description ?? spec.title ?? spec.id,
-                    inputSchema: acceptsRemoteMcpMachineSelector(spec)
-                        ? withRemoteMcpMachineSelector(buildInputJsonSchema(spec), machineSelector)
-                        : buildInputJsonSchema(spec),
-                    annotations: {
-                        ...(spec.title ? { title: spec.title } : {}),
-                        readOnlyHint,
-                        destructiveHint,
-                    },
-                });
-            }
-            processed += 1;
-            if (processed % REMOTE_MCP_CATALOG_YIELD_BATCH_SIZE === 0) {
-                await yieldEventLoopTurn();
-            }
-        }
-        const catalog = createRemoteMcpToolsListCatalog(wireTools);
-        cachedCatalog = catalog;
-        return catalog;
-    })();
-    pendingCatalogPromise = build;
-    void build.finally(() => {
-        if (pendingCatalogPromise === build) {
-            pendingCatalogPromise = null;
-        }
-    });
-    return build;
+    cachedCatalog = createRemoteMcpToolsListCatalog(tools);
+    return cachedCatalog;
 }
 
 async function resolveRemoteMcpActionTarget(
@@ -667,7 +640,7 @@ export function registerRemoteMcpRoutes(
         const request = requestInfo && requestContext.get(requestInfo);
         const server = new Server(REMOTE_MCP_SERVER_INFO, { capabilities: REMOTE_MCP_CAPABILITIES });
         server.setRequestHandler("tools/list", { params: ToolsListParamsSchema }, async (params) => {
-            const listed = listRemoteMcpTools(await getStandaloneRemoteMcpCatalog(), params);
+            const listed = await listRemoteMcpTools(getStandaloneRemoteMcpCatalog(), params);
             if (!listed.ok) {
                 throw new ProtocolError(ProtocolErrorCode.InvalidParams, listed.message);
             }
