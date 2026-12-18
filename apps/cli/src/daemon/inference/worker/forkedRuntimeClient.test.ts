@@ -1355,6 +1355,42 @@ describe('forked voice inference runtime client', () => {
     await client.stop();
   });
 
+  it.each([
+    { event: 'result', code: 'completed' },
+    { event: 'caller abort', code: 'cancelled' },
+    { event: 'worker exit', code: 'runtime_unavailable' },
+  ])('settles background removal on $event after the ordinary IPC deadline', async ({ event, code }) => {
+    vi.useFakeTimers();
+    const runRequest = Promise.withResolvers<string>();
+    const fake = createFakeChannel({
+      onRequest: (frame) => {
+        if (frame.kind === 'run') runRequest.resolve(frame.id);
+      },
+    });
+    const abort = new AbortController();
+    const ordinaryDeadlineMs = 30_000;
+    const client = createForkedVoiceInferenceRuntimeClient({
+      channelFactory: async () => fake.channel,
+      requestTimeoutMs: ordinaryDeadlineMs,
+    });
+    try {
+      const result = client.runBackgroundRemoval!({
+        packId: 'background-pack', inputPath: '/tmp/subject.png', outputPath: '/tmp/cutout.png', signal: abort.signal,
+      }).then(() => ({ code: 'completed' }), (error: unknown) => error);
+
+      await vi.advanceTimersByTimeAsync(1);
+      const id = await runRequest.promise;
+      await vi.advanceTimersByTimeAsync(ordinaryDeadlineMs + 1);
+      if (event === 'result') fake.reply({ kind: 'result', id, result: { kind: 'run' } });
+      else if (event === 'caller abort') abort.abort();
+      else fake.crash();
+
+      await expect(result).resolves.toMatchObject({ code });
+    } finally {
+      await client.stop();
+    }
+  });
+
   it('uses the measured native-operation deadline for synchronous synthesis', async () => {
     vi.useFakeTimers();
     const fake = createFakeChannel({ onRequest: () => {} });

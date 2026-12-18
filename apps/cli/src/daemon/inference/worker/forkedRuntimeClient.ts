@@ -746,7 +746,8 @@ export function createForkedVoiceInferenceRuntimeClient(
           throw createVoiceInferenceError('runtime_invalid');
         }
       },
-      { signal: input.signal, terminateChannelOnAbort: true },
+      // The Vision operation ends on its caller's signal, result or worker exit.
+      { signal: input.signal, terminateChannelOnAbort: true, timeoutMs: 0 },
     );
   }
 

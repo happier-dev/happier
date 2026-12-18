@@ -16313,5 +16313,7 @@ reads. The pack format is the same in both cases.
 Design uses BiRefNet Lite (~98.5 MB) by default and offers BiRefNet General
 (~473.5 MB). Both run through the same local CPU runtime. The Vision worker
 releases its resident model after the last admitted use and exits the slot.
+Inference ends on the result, operation cancellation or worker exit. The
+worker applies its existing warm-up deadline when loading the model.
 Memory's built-in embedding presets use the same pack installer and their
 existing demand child. Their installed manifest digest scopes vector identity.
