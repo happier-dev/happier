@@ -34,7 +34,7 @@ function resolveInitialInstallEnv(env) {
   return resolved;
 }
 
-async function installInitialDependencies({ repoDir, env, stdio = 'inherit' }) {
+async function installInitialDependencies({ repoDir, env, signal, stdio = 'inherit' }) {
   const installEnv = resolveInitialInstallEnv(env);
   await ensurePackageManagerStore(installEnv);
   for (const path of [
@@ -48,25 +48,27 @@ async function installInitialDependencies({ repoDir, env, stdio = 'inherit' }) {
   await run(invocation.command, invocation.args, {
     cwd: repoDir,
     env: installEnv,
+    signal,
+    ownedProcessGroup: Boolean(signal),
     stdio,
     captureFailureDiagnostic: true,
   });
 }
 
-async function prepareInitialUiOutputs({ repoDir, env, force, stdio = 'inherit', quiet = false }) {
+async function prepareInitialUiOutputs({ repoDir, env, force, signal, stdio = 'inherit', quiet = false }) {
   // Installation precedes source registration; readiness does not require published workspace dist.
   await import(new URL('../../../../../packages/cli-common/registerSourceRuntime.mjs', import.meta.url));
   const installEnv = resolveInitialInstallEnv(env);
-  const runPnpm = async (args, postinstallEnv = installEnv, cwd = repoDir) => {
+  const runPnpm = async (args, { env, signal, cwd = repoDir }) => {
     const invocation = resolvePnpmStoreInvocation(resolvePnpmCommandInvocation(args, { preferPath: true }), { pnpmArgs: args });
     await run(invocation.command, invocation.args, {
-      cwd, env: postinstallEnv, stdio, captureFailureDiagnostic: true,
+      cwd, env, signal, ownedProcessGroup: Boolean(signal), stdio, captureFailureDiagnostic: true,
     });
   };
   await ensureUiPostinstallOutputs(join(repoDir, 'apps', 'ui'), repoDir, {
-    force, env: installEnv, quiet,
-    runPostinstall: async (postinstallEnv) => runPnpm(['--filter', '@happier-dev/app', 'run', '--silent', 'postinstall:real'], postinstallEnv),
-    restoreDependencies: async ({ cwd = repoDir } = {}) => runPnpm(['install', '--force', ...REMOTE_INITIAL_DEPENDENCY_INSTALL_ARGS.slice(1)], installEnv, cwd),
+    force, env: installEnv, signal, quiet,
+    runPostinstall: (env, signal) => runPnpm(['--filter', '@happier-dev/app', 'run', '--silent', 'postinstall:real'], { env, signal }),
+    restoreDependencies: options => runPnpm(['install', '--force', ...REMOTE_INITIAL_DEPENDENCY_INSTALL_ARGS.slice(1)], options),
   });
 }
 
@@ -135,18 +137,18 @@ export async function bootstrapRemoteDependencies({
   let refreshed = false;
   // A generation-managed tree installs into `installCwd` (a new dependency
   // generation) and switches to it; readers of the live tree are never drained.
-  const installAndPrepare = async ({ env: installEnv = env, installCwd = repoDir, publishInstallation } = {}) => {
-    await installInitialDependenciesImpl({ repoDir: installCwd, env: installEnv });
+  const installAndPrepare = async ({ env: installEnv = env, signal: installSignal = signal, installCwd = repoDir, publishInstallation } = {}) => {
+    await installInitialDependenciesImpl({ repoDir: installCwd, env: installEnv, ...(installSignal ? { signal: installSignal } : {}) });
     await publishInstallation?.();
     refreshed = true;
   };
   // Every role reads the same installed tree. Complete the canonical UI
   // postinstall under its mutation lock, including warm trees with lost patches.
   // A healthy warm tree is inspected without rewriting dependency bytes.
-  const onDependenciesReady = async ({ env: readyEnv = env } = {}) => {
-    await prepareInitialUiOutputs({ repoDir, env: readyEnv, force: refreshed });
+  const onDependenciesReady = async ({ env: readyEnv = env, signal: readySignal = signal } = {}) => {
+    await prepareInitialUiOutputs({ repoDir, env: readyEnv, signal: readySignal, force: refreshed });
     const { ensureServerGeneratedProviderOutputs } = await import('../proc/pm.mjs');
-    await ensureServerGeneratedProviderOutputs(join(repoDir, 'apps', 'server'), repoDir, { env: readyEnv });
+    await ensureServerGeneratedProviderOutputs(join(repoDir, 'apps', 'server'), repoDir, { env: readyEnv, signal: readySignal });
   };
   if (sourceToolsOnly) {
     // A warm starter verifies the completed install without retaining a lease.
@@ -183,7 +185,7 @@ export async function bootstrapRemoteDependencies({
   const dependencyOwnerReady = dependencyOwnerEntrypoints.every((entrypoint) => packageExists(entrypoint));
   if (!dependencyOwnerReady) {
     await withDependencyRefreshImpl(
-      { installDir: repoDir, componentDir, env, onDependenciesReady, generationInstall: true },
+      { installDir: repoDir, componentDir, env, onDependenciesReady, signal, generationInstall: true },
       installAndPrepare,
     );
     const { ensureWorkspacePackagesBuiltByName } = await loadWorkspaceBuildOwner();
@@ -202,10 +204,10 @@ export async function bootstrapRemoteDependencies({
   await ensureDepsInstalled(
     componentDir,
     'remote Happier workspace',
-    { env },
+    { env, ...(signal ? { signal } : {}) },
   );
   const { ensureServerGeneratedProviderOutputs } = await import('../proc/pm.mjs');
-  await ensureServerGeneratedProviderOutputs(join(repoDir, 'apps', 'server'), repoDir, { env });
+  await ensureServerGeneratedProviderOutputs(join(repoDir, 'apps', 'server'), repoDir, { env, signal });
   // Standalone Stack commands need the emitted workspace closure from bootstrap.
   // A paired workspace preparation will emit it before dispatch.
   if (!workspacePreparationFollows && /^apps\/stack(?:\/|$)/u.test(componentPath)) {

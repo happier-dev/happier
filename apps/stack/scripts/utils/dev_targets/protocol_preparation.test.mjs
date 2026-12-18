@@ -8,12 +8,158 @@ import { delimiter, dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { prepareCommandProtocolExports } from './native_execution_projection.mjs';
-import { inspectDependencyRefresh, publishDependencyRefreshMarker, resolveDependencyRefreshLockPath, withDependencyRefresh } from '../proc/dependency_refresh.mjs';
+import { inspectDependencyRefresh, isDependencyRefreshLockActive, publishDependencyRefreshMarker, resolveDependencyRefreshLockPath, withDependencyRefresh } from '../proc/dependency_refresh.mjs';
+import { createAdmissionBroker } from '../proc/admission_broker.mjs';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { withPatchedProcessEnv } from '../../testkit/core/env_scope.mjs';
+import { buildNativeAdmissionFixtureEnv, installNativeAdmissionFixture } from '../../testkit/core/native_admission_fixture.mjs';
+import { writeFakeBin } from '../../testkit/core/fake_bin_harness.mjs';
 
 const entry = fileURLToPath(new URL('./native_execution_projection.mjs', import.meta.url));
+
+test('a cold validation basis waits without a writer and releases its installer grant before the payload',
+  { skip: process.platform !== 'linux', timeout: 15_000 }, async t => {
+    const root = await mkdtemp('/var/tmp/hstack-');
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const native = await installNativeAdmissionFixture({ root });
+    const requestedClasses = [];
+    const totalMemoryKiB = 64 * 1024 * 1024;
+    let availableMemoryKiB = 1;
+    const broker = createAdmissionBroker({
+      root: native.admissionRoot,
+      oldLockPath: join(root, 'legacy-admission.lock'),
+      sampleResources: async () => ({ availableMemoryKiB, totalMemoryKiB }),
+      readCpuCapacity: () => 16,
+      admitDisk: ({ resourceClass }) => {
+        requestedClasses.push(resourceClass);
+        return { admitted: true };
+      },
+    });
+    await broker.start();
+    t.after(() => broker.close());
+    const { withRemoteValidationDependencies } = await import('./remote_validation_dependency_view.mjs');
+    const repoDir = join(root, 'basis');
+    const workerRepoDir = join(root, 'incompatible-lender');
+    const installLog = join(root, 'install-log');
+    const postinstallLog = join(root, 'ui-postinstall-log');
+    const uiOutput = 'node_modules/react-native-enriched-markdown/lib/module/web/streamingReveal.js';
+    const baseEnv = buildNativeAdmissionFixtureEnv();
+    const { binDir } = writeFakeBin({ root, name: 'pnpm', content: `#!${process.execPath}
+const { appendFileSync, existsSync, mkdirSync, readFileSync, readlinkSync, writeFileSync } = require('node:fs');
+const { dirname } = require('node:path');
+if (process.argv[2] === '--version') { console.log('12.14.0'); process.exit(0); }
+if (process.argv.includes('postinstall:real')) {
+  const linuxProcess = pid => {
+    const stat = readFileSync('/proc/' + pid + '/stat', 'utf8');
+    const [, parent, group] = stat.slice(stat.lastIndexOf(') ') + 2).split(' ');
+    return { parent, group };
+  };
+  const leaf = linuxProcess(process.pid);
+  let ancestor = leaf.parent;
+  // The evaluator runs at the basis, while pnpm runs in the revision staging tree.
+  while (Number(ancestor) > 1 && readlinkSync('/proc/' + ancestor + '/cwd') !== ${JSON.stringify(repoDir)}) {
+    ancestor = linuxProcess(ancestor).parent;
+  }
+  writeFileSync(${JSON.stringify(postinstallLog)}, JSON.stringify({
+    evaluatorGroup: Number(ancestor) > 1 ? linuxProcess(ancestor).group : null,
+    postinstallGroup: leaf.group,
+    slot: process.env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT || null,
+    writer: existsSync(process.env.FIXTURE_DEPENDENCY_WRITER),
+  }));
+  const output = ${JSON.stringify(uiOutput)};
+  mkdirSync(dirname(output), { recursive: true });
+  writeFileSync(output, 'prepared by UI postinstall');
+  process.exit(0);
+}
+if (process.argv[2] !== 'install') process.exit(97);
+appendFileSync(${JSON.stringify(installLog)}, JSON.stringify({
+  slot: process.env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT || null,
+  writer: existsSync(process.env.FIXTURE_DEPENDENCY_WRITER),
+}) + '\\n');
+mkdirSync('node_modules', { recursive: true });
+writeFileSync('node_modules/installed.txt', 'basis dependency');
+` });
+    const env = {
+      ...baseEnv, PATH: [binDir, dirname(process.execPath), baseEnv.PATH].join(delimiter),
+      HAPPIER_DEV_TARGET_EXECUTION: '1', HAPPIER_REMOTE_EXEC_COMMAND_TEMP: root,
+      HAPPIER_STACK_HOME_DIR: join(root, 'home'), HAPPIER_STACK_STORAGE_DIR: join(root, 'storage'),
+      HAPPIER_STACK_SKIP_REFRESH_DEPS: '0', HAPPIER_STACK_DISABLE_REFRESH_DEPS: '0',
+      HAPPIER_STACK_PM_CACHE_BASE_DIR: '', HAPPIER_STACK_ENV_FILE: '',
+      HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT: native.admissionRoot,
+      HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE: 'fixture',
+      HAPPIER_BUILD_DEPENDENCY_CUSTODY: '', npm_execpath: '', npm_node_execpath: '',
+    };
+    env.FIXTURE_DEPENDENCY_WRITER = resolveDependencyRefreshLockPath(repoDir, env);
+    for (const checkout of [repoDir, workerRepoDir]) {
+      await mkdir(checkout);
+      await writeFile(join(checkout, 'package.json'), '{"private":true,"packageManager":"pnpm@12.14.0"}');
+      await writeFile(join(checkout, 'pnpm-workspace.yaml'), 'packages:\n  - apps/*\n');
+      await writeFile(join(checkout, 'pnpm-lock.yaml'), `# ${checkout}\n`);
+    }
+    const uiDir = join(repoDir, 'apps/ui');
+    await mkdir(uiDir, { recursive: true });
+    await writeFile(join(uiDir, 'package.json'), JSON.stringify({
+      name: '@happier-dev/app', scripts: { 'postinstall:real': 'node postinstall.mjs' },
+    }));
+    const cancellation = new AbortController();
+    const invoke = async () => await withRemoteValidationDependencies({
+      repoDir, workerRepoDir, env, signal: AbortSignal.any([t.signal, cancellation.signal]), log: () => {},
+    }, async ({ borrowed, env: payloadEnv }) => {
+      assert.equal(borrowed, true);
+      assert.equal(payloadEnv.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT, undefined);
+      const { slot } = JSON.parse(await readFile(installLog, 'utf8'));
+      const slotPrefix = 'slot-' + Number(slot).toString(36) + '-';
+      assert.equal((await readdir(native.admissionRoot)).some(name => name.startsWith(slotPrefix)), false,
+        'the basis install slot listener must close before payload dispatch');
+      assert.equal(isDependencyRefreshLockActive({ installDir: repoDir, env }), true, 'the mounted view retains its writer');
+      assert.equal(await readFile(join(repoDir, uiOutput), 'utf8'), 'prepared by UI postinstall');
+      return await readFile(join(repoDir, 'node_modules/installed.txt'), 'utf8');
+    });
+    let settled = false;
+    const cold = invoke().then(value => ({ value }), error => ({ error })).finally(() => { settled = true; });
+    let warm;
+    try {
+      while (!settled && broker.status().waitingCount === 0) await delay(10, undefined, { signal: t.signal });
+      if (settled) {
+        const { error } = await cold;
+        const launches = await readFile(installLog, 'utf8').catch(cause => {
+          if (cause.code === 'ENOENT') return '';
+          throw cause;
+        });
+        if (error && !launches) throw error;
+        assert.fail(`basis installation ran before admission: ${launches.trim()}`);
+      }
+      assert.equal(broker.status().waitingCount, 1, 'a mismatched lender must send the real basis install to admission');
+      assert.equal(isDependencyRefreshLockActive({ installDir: repoDir, env }), false);
+      await assert.rejects(access(installLog), { code: 'ENOENT' });
+      availableMemoryKiB = totalMemoryKiB;
+      const { value, error } = await cold;
+      if (error) throw error;
+      assert.equal(value, 'basis dependency');
+      const installed = await readFile(installLog, 'utf8');
+      const launch = JSON.parse(installed);
+      assert.ok(launch.slot);
+      assert.equal(launch.writer, true);
+      const postinstall = JSON.parse(await readFile(postinstallLog, 'utf8'));
+      assert.ok(postinstall.evaluatorGroup, 'the UI package manager runs below the basis evaluator');
+      assert.equal(postinstall.postinstallGroup, postinstall.evaluatorGroup,
+        'the evaluator must drain its UI package manager in the same process group');
+      assert.equal(postinstall.slot, launch.slot, 'UI postinstall inherits the basis installer grant');
+      assert.equal(postinstall.writer, true);
+      assert.deepEqual(requestedClasses, ['dependency-install']);
+      while (broker.status().activeCount > 0) await delay(10, undefined, { signal: t.signal });
+      availableMemoryKiB = 1;
+      warm = invoke();
+      assert.equal(await warm, 'basis dependency');
+      assert.equal(await readFile(installLog, 'utf8'), installed);
+      assert.deepEqual(requestedClasses, ['dependency-install']);
+    } finally {
+      cancellation.abort();
+      await Promise.allSettled([cold, warm]);
+    }
+  });
 
 for (const mode of ['live', 'artifact']) {
   test(`protocol preparation uses the target generator in ${mode} mode`, async t => {

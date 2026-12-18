@@ -184,19 +184,19 @@ export async function withRemoteValidationDependencies({
     });
     if (!budget.admitted) throw Object.assign(new Error(budget.reason), budget);
   };
-  const result = await withDependencyRefreshLock(mutation, async custody => {
-    if (!commandOwned && !await allAbsent()) return { existing: true };
-    return await withBasisDependencyInstall({ repoDir, workspaceDirs: dirs, env, signal, beforeInstall, snapshotOnly: localTooling },
-      (sourceDir, workspaceLinks, identity) => {
-        log(`[dev-targets] worker replica uses the shared install for dependency identity ${identity}`);
-        // Capture consumers dereference the mounted modules under this pinned install.
-        return stageView({ custody, publication: sourceDir, installIdentity: identity, stage: async staging => {
-          await mountRevisionWorkspaceDependencies({
-            sourceDir, captureDir: repoDir, workspaceDirs: dirs, workspaceLinks, capturedOnly: true, modulesViewDir: staging,
-          });
-          await publishDependencyRefreshMarker({ installDir: staging, identity });
-        } });
+  const result = await withBasisDependencyInstall({
+    repoDir, workspaceDirs: dirs, env, signal, beforeInstall, snapshotOnly: localTooling, mutation,
+    needsBasis: async () => commandOwned || await allAbsent(),
+    useCurrent: () => ({ existing: true }),
+  }, (sourceDir, workspaceLinks, identity, custody) => {
+    log(`[dev-targets] worker replica uses the shared install for dependency identity ${identity}`);
+    // Capture consumers dereference the mounted modules under this pinned install.
+    return stageView({ custody, publication: sourceDir, installIdentity: identity, stage: async staging => {
+      await mountRevisionWorkspaceDependencies({
+        sourceDir, captureDir: repoDir, workspaceDirs: dirs, workspaceLinks, capturedOnly: true, modulesViewDir: staging,
       });
+      await publishDependencyRefreshMarker({ installDir: staging, identity });
+    } });
   });
   return result.existing ? await install('the replica already has dependencies') : result.value;
 }

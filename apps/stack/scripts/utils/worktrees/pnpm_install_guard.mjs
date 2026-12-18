@@ -18,11 +18,11 @@ export async function withPnpmInstallGuard({ installDir, componentDir = installD
   let refreshed = false;
   return await withDependencyRefresh({
     installDir, componentDir, env,
-    onDependenciesReady: () => ensureUiPostinstallOutputs(uiDir, installDir, { env, quiet, force: refreshed }),
-  }, async ({ env: installEnv }) => {
+    onDependenciesReady: ({ env, signal }) => ensureUiPostinstallOutputs(uiDir, installDir, { env, signal, quiet, force: refreshed }),
+  }, async ({ env: installEnv, signal }) => {
     await install({ env: installEnv });
     if (String(installEnv.HAPPIER_DEV_TARGET_EXECUTION ?? '').trim() === '1') {
-      await ensureServerGeneratedProviderOutputs(join(installDir, 'apps', 'server'), installDir, { env: installEnv, quiet });
+      await ensureServerGeneratedProviderOutputs(join(installDir, 'apps', 'server'), installDir, { env: installEnv, signal, quiet });
     }
     // Complete lifecycle outputs after replacing dependency bytes.
     // Complete the same mandatory UI preparation as the PM refresh owner

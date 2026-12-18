@@ -292,14 +292,14 @@ async function repairCorruptedCliPkgrollInstallIfNeeded(cliDir, { quiet = false,
     // eslint-disable-next-line no-console
     console.log(`[local] repairing corrupted pkgroll install at ${pkgrollCliPath}...`);
   }
-  await withDependencyRefresh({ installDir, componentDir: cliDir, env, force: true, generationInstall: true }, async ({ env: installEnv, installCwd = installDir, publishInstallation }) => {
+  await withDependencyRefresh({ installDir, componentDir: cliDir, env, force: true, generationInstall: true }, async ({ env: installEnv, signal, installCwd = installDir, publishInstallation }) => {
     // A concurrent repair may have finished while this caller waited.
     if ((await readScriptEntrypointKind(pkgrollCliPath)) !== 'shell-wrapper') return;
-    await runPm(pm, repairArgs, { cwd: installCwd, stdio, env: installEnv, captureFailureDiagnostic: true });
+    await runPm(pm, repairArgs, { cwd: installCwd, stdio, env: installEnv, signal, ownedProcessGroup: Boolean(signal), captureFailureDiagnostic: true });
     await publishInstallation?.();
     const monorepoRoot = coerceHappyMonorepoRootFromPath(cliDir);
     await ensureUiPostinstallOutputs(monorepoRoot ? join(monorepoRoot, 'apps', 'ui') : cliDir,
-      installDir, { quiet, env, pm, force: true });
+      installDir, { quiet, env: installEnv, signal, pm, force: true });
   });
 
   if ((await readScriptEntrypointKind(pkgrollCliPath)) !== 'node-module') {
@@ -482,6 +482,7 @@ export async function ensureServerGeneratedProviderOutputs(componentDir, install
     await runPm(pm, [...args, ...(check ? ['--check'] : [])], {
       cwd: pm.name === 'pnpm' ? installDir : componentDir,
       stdio: check || quiet ? 'ignore' : 'inherit', env: childEnv, signal,
+      ownedProcessGroup: !check && Boolean(signal),
     });
   };
   // A borrowed view already holds the writer and owns only its private outputs.
@@ -520,7 +521,9 @@ export async function ensureServerGeneratedProviderOutputs(componentDir, install
   });
 }
 
-export async function ensureUiPostinstallOutputs(componentDir, installDir, { quiet = false, env: envIn, pm: pmIn, force = false } = {}) {
+export async function ensureUiPostinstallOutputs(componentDir, installDir, {
+  quiet = false, env: envIn, pm: pmIn, force = false, signal, useContainingProcessGroup = false,
+} = {}) {
   let env = envIn ?? process.env;
   let pm = pmIn;
   const prepare = async () => {
@@ -529,24 +532,31 @@ export async function ensureUiPostinstallOutputs(componentDir, installDir, { qui
     pm = await getComponentPm(installDir, env);
   };
   const stdio = quiet ? 'ignore' : 'inherit';
+  const runUiPm = (args, { signal, ...options }) => runPm(pm, args, {
+    stdio, ...options,
+    ...(useContainingProcessGroup
+      ? { forwardParentSignals: false }
+      : { signal, ownedProcessGroup: Boolean(signal) }),
+  });
   await prepareUiPostinstallOutputs(componentDir, installDir, {
-    quiet, force, env,
-    runPostinstall: async (postinstallEnv) => {
+    quiet, force, env, signal,
+    runPostinstall: async (postinstallEnv, signal) => {
       await prepare();
       if (pm.name === 'pnpm') {
         await ensurePnpmReady({ dir: installDir, env, quiet, pm });
-        await runPm(pm, ['--filter', '@happier-dev/app', 'run', '--silent', 'postinstall:real'], { cwd: installDir, stdio, env: postinstallEnv });
+        await runUiPm(['--filter', '@happier-dev/app', 'run', '--silent', 'postinstall:real'], { cwd: installDir, env: postinstallEnv, signal });
       } else {
-        await runPm(pm, ['run', '-s', 'postinstall:real'], { cwd: componentDir, stdio, env: postinstallEnv });
+        await runUiPm(['run', '-s', 'postinstall:real'], { cwd: componentDir, env: postinstallEnv, signal });
       }
     },
-    restoreDependencies: async ({ cwd = installDir } = {}) => {
+    restoreDependencies: async ({ cwd, env: repairEnv, signal }) => {
       await prepare();
       const repairArgs = buildDependencyInstallArgs(pm.name, {
         force: true,
       });
       repairArgs.push('--ignore-scripts');
-      await runPm(pm, repairArgs, { cwd, stdio, env, captureFailureDiagnostic: true });
+      const restoreEnv = pmIn ? repairEnv : await preparePmEnv(installDir, repairEnv);
+      await runUiPm(repairArgs, { cwd, env: restoreEnv, signal, captureFailureDiagnostic: true });
     },
   });
 }
@@ -560,14 +570,14 @@ export async function installFrozenDependencies(installDir, { quiet = false, env
   const env = resolveLockedInstallEnv(await preparePmEnv(installDir, envIn));
   const pm = await getComponentPm(installDir, env);
   if (pm.name === 'pnpm') await ensurePnpmReady({ dir: installDir, env, quiet, pm });
-  await runPm(pm, buildDependencyInstallArgs(pm.name), { cwd: installDir, stdio: quiet ? 'ignore' : 'inherit', env, signal,
+  await runPm(pm, buildDependencyInstallArgs(pm.name), { cwd: installDir, stdio: quiet ? 'ignore' : 'inherit', env, signal, ownedProcessGroup: Boolean(signal),
     captureFailureDiagnostic: true });
 }
 
-async function ensureComponentPrerequisites(componentDir, _label, { quiet = false, env = process.env, pm } = {}) {
+async function ensureComponentPrerequisites(componentDir, _label, { quiet = false, env = process.env, signal, pm } = {}) {
   const installDir = resolveDependencyInstallRoot(componentDir);
-  await ensureServerGeneratedProviderOutputs(componentDir, installDir, { quiet, env, pm });
-  await ensureUiPostinstallOutputs(componentDir, installDir, { quiet, env, pm });
+  await ensureServerGeneratedProviderOutputs(componentDir, installDir, { quiet, env, signal, pm });
+  await ensureUiPostinstallOutputs(componentDir, installDir, { quiet, env, signal, pm });
 }
 
 async function ensurePnpmReady({ dir, env, quiet = false, pm }) {
@@ -733,17 +743,17 @@ async function ensureComponentDependenciesInstalled(
     ? join(monorepoRoot, 'apps', 'ui') : null;
   const needsSharedUiRepair = sharedUiDir && (
     dependencyReadiness.required
-    || (await inspectUiPostinstallOutputs(sharedUiDir, installDir, { env })).length > 0
+    || (await inspectUiPostinstallOutputs(sharedUiDir, installDir, { env, signal })).length > 0
   );
   const guardedDependencyReadyAction = onDependenciesReady || prepareComponentOutputs || needsSharedUiRepair
-    ? async ({ env: readyEnv = env } = {}) => {
+    ? async ({ env: readyEnv = env, signal: readySignal = signal } = {}) => {
         await ensureCanonicalPnpmReady();
         // CLI, server and Stack callers share UI's installed dependencies too.
         // Inspection is read-only when healthy; repairs remain under admission.
-        if (sharedUiDir) await ensureUiPostinstallOutputs(sharedUiDir, installDir, { quiet, env, pm });
-        if (onDependenciesReady) await onDependenciesReady({ env: readyEnv });
+        if (sharedUiDir) await ensureUiPostinstallOutputs(sharedUiDir, installDir, { quiet, env: readyEnv, signal: readySignal, pm });
+        if (onDependenciesReady) await onDependenciesReady({ env: readyEnv, signal: readySignal });
         if (prepareComponentOutputs) {
-          await ensureComponentPrerequisites(componentDir, label, { quiet, env: readyEnv, pm });
+          await ensureComponentPrerequisites(componentDir, label, { quiet, env: readyEnv, signal: readySignal, pm });
         }
       }
     : null;
@@ -755,9 +765,9 @@ async function ensureComponentDependenciesInstalled(
   const admitCurrentTree = async ({ refreshExisting }) => {
     if (pm.name !== 'pnpm' || onDependenciesReady || needsSharedUiRepair) return false;
     const readiness = await inspectDependencyRefresh({ installDir, componentDir, env });
-    if (readiness.required || (await inspectUiPostinstallOutputs(componentDir, installDir, { env })).length > 0) return false;
+    if (readiness.required || (await inspectUiPostinstallOutputs(componentDir, installDir, { env, signal })).length > 0) return false;
     await withDependencyRefresh({ installDir, componentDir, env, refreshExisting, signal, generationInstall: true }, refreshDependencies);
-    if (prepareComponentOutputs) await ensureComponentPrerequisites(componentDir, label, { quiet, env, pm });
+    if (prepareComponentOutputs) await ensureComponentPrerequisites(componentDir, label, { quiet, env, signal, pm });
     return true;
   };
   const prepareWithoutInstall = async () => {
@@ -767,22 +777,23 @@ async function ensureComponentDependenciesInstalled(
       await withDependencyRefresh({ installDir, componentDir, env, signal,
         refreshExisting: false, onDependenciesReady: guardedDependencyReadyAction }, async () => {});
     } else {
-      await ensureComponentPrerequisites(componentDir, label, { quiet, env, pm });
+      await ensureComponentPrerequisites(componentDir, label, { quiet, env, signal, pm });
     }
   };
   const installArgs = buildDependencyInstallArgs(pm.name);
   // A generation-managed tree installs into `installCwd` (a new dependency
   // generation) and switches to it before preparing outputs in place.
-  const installAndPrepare = async (installEnv = env, { installCwd = installDir, publishInstallation } = {}) => {
-    await runPm(pm, installArgs, { cwd: installCwd, stdio, env: installEnv, signal, captureFailureDiagnostic: true });
+  const installAndPrepare = async (installEnv = env, { installCwd = installDir, publishInstallation, signal: installSignal = signal } = {}) => {
+    await runPm(pm, installArgs, { cwd: installCwd, stdio, env: installEnv, signal: installSignal,
+      ownedProcessGroup: Boolean(installSignal), captureFailureDiagnostic: true });
     await publishInstallation?.();
     if (pm.name === 'pnpm' && String(installEnv.HAPPIER_DEV_TARGET_EXECUTION ?? '').trim() === '1') {
-      await ensureServerGeneratedProviderOutputs(join(installDir, 'apps', 'server'), installDir, { quiet, env: installEnv, pm });
+      await ensureServerGeneratedProviderOutputs(join(installDir, 'apps', 'server'), installDir, { quiet, env: installEnv, signal: installSignal, pm });
     }
     const uiDir = sharedUiDir ?? componentDir;
     // The full installed tree belongs to every worker role. A markdown sentinel
     // cannot prove changed patches or generated worker/webview assets are current.
-    await ensureUiPostinstallOutputs(uiDir, installDir, { quiet, env: installEnv, pm, force: true });
+    await ensureUiPostinstallOutputs(uiDir, installDir, { quiet, env: installEnv, signal: installSignal, pm, force: true });
   };
   const refreshDependencies = async ({ env: installEnv = env, ...generation } = {}) => {
     await ensureCanonicalPnpmReady();
@@ -819,18 +830,18 @@ async function ensureComponentDependenciesInstalled(
     }
 
     if (prepareComponentOutputs && pm.name !== 'pnpm') {
-      await ensureComponentPrerequisites(componentDir, label, { quiet, env, pm });
+      await ensureComponentPrerequisites(componentDir, label, { quiet, env, signal, pm });
     }
     return;
   }
 
-  const installFirstRun = async ({ env: installEnv = env } = {}) => {
+  const installFirstRun = async ({ env: installEnv = env, signal: installSignal = signal } = {}) => {
     await ensureCanonicalPnpmReady();
     if (!quiet) {
       // eslint-disable-next-line no-console
       console.log(`[local] installing ${label} dependencies (first run)...`);
     }
-    await installAndPrepare(installEnv);
+    await installAndPrepare(installEnv, { signal: installSignal });
   };
   if (pm.name === 'pnpm') {
     await withDependencyRefresh(
@@ -846,7 +857,7 @@ async function ensureComponentDependenciesInstalled(
   } else {
     await installFirstRun();
   }
-  if (pm.name !== 'pnpm') await ensureComponentPrerequisites(componentDir, label, { quiet, env, pm });
+  if (pm.name !== 'pnpm') await ensureComponentPrerequisites(componentDir, label, { quiet, env, signal, pm });
 }
 
 async function runStackWorkspacePackageScript(packageDir, script, { env, quiet, args = [], timeoutMs, captureFailureDiagnostic = quiet }) {

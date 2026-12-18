@@ -611,6 +611,10 @@ is never relocked remotely. Concurrent consumers share a failed attempt too;
 the failure records its input identity, so unchanged inputs keep the typed
 refusal while a later synced correction can install. Cold trees retain explicit
 bootstrap, and refresh-disable flags remain effective.
+On Linux workers, dependency installation and UI repairs that may restore
+package bytes acquire `dependency-install` admission before taking the writer.
+Work with an existing grant reuses it. Healthy dependency readiness takes no
+installer admission.
 Command admission and long-lived source CLI execution hold
 no dependency reader lease. Each entry-load graph takes the owner's shared reader
 scope for its actual imports, releases it when the graph finishes, and checks

@@ -1,14 +1,12 @@
 // @happier-test-preparation source
 import assert from 'node:assert/strict';
-import childProcess from 'node:child_process';
-import { once } from 'node:events';
-import { syncBuiltinESMExports } from 'node:module';
 import { cp, lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 
-import { adoptDependencyInstallation, assertDependenciesReady, inspectDependencyInputs, inspectDependencyRefresh, markDependencyMutation,
+import { adoptDependencyInstallation, assertDependenciesReady, inspectDependencyInputs, inspectDependencyRefresh, isDependencyRefreshLockActive, markDependencyMutation,
   publishDependencyRefreshMarker, readDependencyPublicationState, resolveDependencyRefreshLockPath, resolveDependencyRefreshMarkerPath,
   resolveLockedInstallEnv, temporaryDependencyViewMarker, withDependencyConsumption, withDependencyRefresh, withDependencyRefreshLock } from './dependency_refresh.mjs';
 import { ensureDepsInstalled } from './pm.mjs';
@@ -18,45 +16,139 @@ import { expoExec } from '../expo/command.mjs';
 import { mountCapturedWorkspaceDependencies } from '../../../../../scripts/workspaces/buildInputConvergence.mjs';
 import { moveInPlaceInstallationIntoGeneration } from './dependency_generations.mjs';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
+import { writeFakeBin } from '../../testkit/core/fake_bin_harness.mjs';
 import { startRunningStackOwner } from '../../testkit/core/running_stack_owner.mjs';
 import { inspectUiPostinstallOutputs } from './ui_postinstall.mjs';
 import { buildNativeAdmissionFixtureEnv, installNativeAdmissionFixture } from '../../testkit/core/native_admission_fixture.mjs';
 import { createAdmissionBroker } from './admission_broker.mjs';
 
-test('dependency mutation launches no unadmitted installer processes', { skip: process.platform !== 'linux' }, async t => {
+test('remote bootstrap admits only cold installation and broken output repair before taking the writer',
+  { skip: process.platform !== 'linux', timeout: 15_000 }, async t => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-dependency-capacity-' });
   const native = await installNativeAdmissionFixture({ root: fixture.root });
-  const broker = createAdmissionBroker({ root: native.admissionRoot,
+  const totalMemoryKiB = 64 * 1024 * 1024;
+  let availableMemoryKiB = 1;
+  const requestedClasses = [];
+  const broker = createAdmissionBroker({
+    root: native.admissionRoot,
     oldLockPath: fixture.path('old-admission.lock'),
-    sampleResources: async () => ({ availableMemoryKiB: 64 * 1024 * 1024, totalMemoryKiB: 64 * 1024 * 1024 }) });
+    sampleResources: async () => ({ availableMemoryKiB, totalMemoryKiB }),
+    readCpuCapacity: () => 16,
+    admitDisk: ({ resourceClass }) => {
+      requestedClasses.push(resourceClass);
+      return { admitted: true };
+    },
+  });
   await broker.start();
   t.after(() => broker.close());
-  const originalSpawn = childProcess.spawn;
-  let unadmittedInstallers = 0;
-  const spawn = t.mock.method(childProcess, 'spawn', (command, args, options) => {
-    if (command === '/bin/sh' && args.at(-1)?.endsWith('/native_host_admission_state.sh')) {
-      args = [...args.slice(0, -1), join(dirname(native.admissionClientPath), 'native_host_admission_state.sh')];
-    }
-    if (command === process.execPath && args.includes('fixture-installer')) {
-      if (!options.env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT) unadmittedInstallers++;
-    }
-    return originalSpawn(command, args, options);
+  const baseEnv = buildNativeAdmissionFixtureEnv();
+  const installDir = fixture.path('checkout');
+  const installLog = fixture.path('install.log');
+  const uiDir = join(installDir, 'apps', 'ui');
+  const uiOutput = join(installDir, 'node_modules', 'react-native-enriched-markdown', 'lib', 'module', 'web', 'streamingReveal.js');
+  const mixedUiPackage = fixture.path('mixed-ui-package');
+  const { binDir } = writeFakeBin({ root: fixture.root, name: 'pnpm', content: `#!/usr/bin/env node
+const { appendFileSync, existsSync, mkdirSync, rmSync, writeFileSync } = require('node:fs');
+if (process.argv[2] === 'install') {
+  appendFileSync(${JSON.stringify(installLog)}, JSON.stringify({
+    slot: process.env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT || null,
+    writer: existsSync(process.env.FIXTURE_DEPENDENCY_WRITER),
+  }) + '\\n');
+  mkdirSync('node_modules', { recursive: true });
+  rmSync(${JSON.stringify(mixedUiPackage)}, { force: true });
+} else if (process.argv.includes('postinstall:real')) {
+  if (existsSync(${JSON.stringify(mixedUiPackage)})) process.exit(1);
+  mkdirSync(${JSON.stringify(dirname(uiOutput))}, { recursive: true });
+  writeFileSync(${JSON.stringify(uiOutput)}, 'ready');
+} else process.exit(97);
+` });
+  const env = {
+    ...baseEnv,
+    PATH: [binDir, dirname(process.execPath), baseEnv.PATH].join(delimiter),
+    HAPPIER_STACK_HOME_DIR: fixture.root,
+    HAPPIER_STACK_PM_CACHE_BASE_DIR: '',
+    pnpm_config_store_dir: fixture.path('store'),
+    HAPPIER_STACK_SKIP_REFRESH_DEPS: '0',
+    HAPPIER_STACK_DISABLE_REFRESH_DEPS: '0',
+    HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR: '',
+    HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT: native.admissionRoot,
+    HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE: 'fixture',
+    HAPPIER_BUILD_DEPENDENCY_CUSTODY: '',
+  };
+  env.FIXTURE_DEPENDENCY_WRITER = resolveDependencyRefreshLockPath(installDir, env);
+  await mkdir(uiDir, { recursive: true });
+  await writeFile(join(installDir, 'package.json'), '{"private":true}');
+  await writeFile(join(uiDir, 'package.json'), JSON.stringify({ name: '@happier-dev/app', scripts: { 'postinstall:real': 'node postinstall' } }));
+  const cancellation = new AbortController();
+  const bootstrap = () => bootstrapRemoteDependencies({
+    repoDir: installDir, validationKind: 'source-test', executionPlacement: 'remote', env,
+    signal: AbortSignal.any([t.signal, cancellation.signal]),
   });
-  syncBuiltinESMExports();
-  try {
-    const env = { ...buildNativeAdmissionFixtureEnv(), HAPPIER_STACK_HOME_DIR: fixture.root,
-      HAPPIER_STACK_SKIP_REFRESH_DEPS: '0', HAPPIER_STACK_DISABLE_REFRESH_DEPS: '0' };
-    await writeFile(fixture.path('package.json'), '{"private":true}');
-    await withDependencyRefresh({ installDir: fixture.root, env, signal: t.signal }, async ({ env: installEnv }) => {
-      const child = childProcess.spawn(process.execPath, ['-e', 'process.exit(0)', 'fixture-installer'],
-        { env: installEnv, stdio: 'ignore' });
-      assert.deepEqual(await once(child, 'close'), [0, null]);
-      await mkdir(fixture.path('node_modules'));
+  const start = () => {
+    const operation = { settled: false };
+    operation.result = bootstrap().then(value => {
+      operation.settled = true;
+      return { value };
+    }, error => {
+      operation.settled = true;
+      return { error };
     });
-    assert.equal(unadmittedInstallers, 0, 'cold dependency refresh must acquire host capacity before launching an installer');
+    return operation;
+  };
+  const awaitAdmissionOrSettlement = async operation => {
+    while (!operation.settled && broker.status().waitingCount === 0) {
+      await delay(10, undefined, { signal: t.signal });
+    }
+    if (operation.settled) {
+      const { error } = await operation.result;
+      if (error) throw error;
+    }
+  };
+  const cold = start();
+  let warm;
+  let repair;
+  const readInstalls = async () => (await readFile(installLog, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+  try {
+    await awaitAdmissionOrSettlement(cold);
+    assert.equal(broker.status().waitingCount, 1, 'cold bootstrap must wait for host capacity');
+    assert.equal(await isDependencyRefreshLockActive({ installDir, env }), false);
+    await assert.rejects(readFile(installLog), { code: 'ENOENT' });
+    availableMemoryKiB = totalMemoryKiB;
+    assert.deepEqual(await cold.result, {
+      value: { refreshed: true, reason: 'stale-inputs', stacksNeedingRestart: [] },
+    });
+    const installs = await readInstalls();
+    assert.equal(installs.length, 1);
+    assert.deepEqual(requestedClasses, ['dependency-install']);
+    assert.ok(installs[0].slot, 'the installer process must inherit a real broker slot');
+    assert.equal(installs[0].writer, true);
+
+    availableMemoryKiB = 1;
+    warm = start();
+    await awaitAdmissionOrSettlement(warm);
+    assert.equal(broker.status().waitingCount, 0, 'warm bootstrap must not request installer capacity');
+    assert.deepEqual(await warm.result, { value: { refreshed: false, reason: 'up-to-date' } });
+    assert.deepEqual(await readInstalls(), installs);
+    assert.deepEqual(requestedClasses, ['dependency-install']);
+
+    await rm(uiOutput);
+    await writeFile(mixedUiPackage, 'a failed postinstall requires pristine package bytes');
+    repair = start();
+    await awaitAdmissionOrSettlement(repair);
+    assert.equal(broker.status().waitingCount, 1, 'broken UI output repair waits before taking the writer');
+    assert.equal(isDependencyRefreshLockActive({ installDir, env }), false);
+    assert.deepEqual(await readInstalls(), installs);
+    availableMemoryKiB = totalMemoryKiB;
+    assert.deepEqual(await repair.result, { value: { refreshed: false, reason: 'up-to-date' } });
+    const afterRepair = await readInstalls();
+    assert.equal(afterRepair.length, 2);
+    assert.deepEqual(requestedClasses, ['dependency-install', 'dependency-install']);
+    assert.ok(afterRepair[1].slot, 'the pristine restore process must inherit the repair grant');
+    assert.equal(afterRepair[1].writer, true);
+    assert.equal(await readFile(uiOutput, 'utf8'), 'ready');
   } finally {
-    spawn.mock.restore();
-    syncBuiltinESMExports();
+    cancellation.abort();
+    await Promise.all([cold.result, warm?.result, repair?.result]);
   }
 });
 

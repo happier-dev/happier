@@ -18,8 +18,9 @@ test('UI WASM postinstall leaves the hardlinked package store pristine', async t
   await mkdir(uiDir, { recursive: true });
   await cp(new URL('../../../../../apps/ui/tools/', import.meta.url), tools, { recursive: true });
   await mkdir(join(uiDir, 'scripts'));
-  await cp(new URL('../../../../../apps/ui/scripts/sourceUiAssetPaths.mjs', import.meta.url),
-    join(uiDir, 'scripts/sourceUiAssetPaths.mjs'));
+  for (const script of ['sourceUiAssetPaths.mjs', 'localeAssetPaths.cjs']) {
+    await cp(new URL(`../../../../../apps/ui/scripts/${script}`, import.meta.url), join(uiDir, 'scripts', script));
+  }
   await writeFile(join(uiDir, 'package.json'), '{}');
   const moduleDir = fixture.path('node_modules');
   await mkdir(moduleDir);

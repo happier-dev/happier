@@ -264,11 +264,12 @@ async function installRevisionDependencies({ baseDir, staging, workspaceDirs, wo
     await installFrozenDependencies(staging, { env, signal });
     // UI verification imports packages through the borrowed modules. Its Node
     // realpath cache must exit before staging is renamed and the base mounts
-    // the published installation.
+    // the published installation. Keep its PM descendants in the evaluator's
+    // process group so cancellation drains them before returning to this writer.
     await run(process.execPath, ['--conditions=happier-source', '--input-type=module', '--eval', `
       const [owner, componentDir, installDir] = process.argv.slice(1);
       const { ensureUiPostinstallOutputs } = await import(owner);
-      await ensureUiPostinstallOutputs(componentDir, installDir, { quiet: true, force: true });
+      await ensureUiPostinstallOutputs(componentDir, installDir, { quiet: true, force: true, useContainingProcessGroup: true });
     `, '--', new URL('../utils/proc/pm.mjs', import.meta.url).href, join(baseDir, 'apps', 'ui'), staging],
     { cwd: baseDir, env, signal, ownedProcessGroup: true });
   } finally {

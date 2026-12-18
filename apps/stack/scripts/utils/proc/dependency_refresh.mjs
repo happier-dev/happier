@@ -313,6 +313,26 @@ export async function waitForDependencyRefresh({ installDir, env = process.env, 
   assertDependencyPublicationComplete(installDir, publication);
 }
 
+/** A worker mutation takes capacity before requesting its dependency writer. */
+export async function withDependencyInstallAdmission({ installDir, env, signal, isRequired }, action) {
+  if (process.platform !== 'linux' || String(env.HAPPIER_DEV_TARGET_EXECUTION ?? '').trim() !== '1') {
+    return await action(env, signal);
+  }
+  const lockPath = resolveDependencyRefreshLockPath(installDir, env);
+  // The writer owner reports the existing ordering error for a nested reader.
+  if (hasDependencyReadLock(lockPath, env)) return await action(env, signal);
+  const requireInherited = Boolean(dependencyWriters.getStore()?.get(lockPath)?.active
+    || inheritedDependencyWriter(lockPath, env));
+  // A repair probe reads even a previously interrupted tree under the stable
+  // checkout lock. Release it before asking for mutation capacity.
+  if (!requireInherited && isRequired
+    && !await withDependencyReadLock({ lockPath, installDir, env, signal, stableCheckout: true }, isRequired)) return;
+  const { runHostAdmittedTask } = await import('./admission_client.mjs');
+  return await runHostAdmittedTask({
+    className: 'dependency-install', repoDir: installDir, env, signal, requireInherited,
+  }, action);
+}
+
 async function refreshRemoteDependenciesIfNeeded({ installDir, env, signal }) {
   if (String(env.HAPPIER_DEV_TARGET_EXECUTION ?? '').trim() !== '1' || isDependencyRefreshDisabled(env)) return;
   if (!await waitForDependencyRefreshWriter({ installDir, env, signal })) return;
@@ -326,13 +346,13 @@ async function refreshRemoteDependenciesIfNeeded({ installDir, env, signal }) {
   };
   if (!await needsRefresh()) return;
   const { ensureDepsInstalled } = await import('./pm.mjs');
-  // Keep admission under the existing writer: concurrent consumers share both
-  // success and failure, without holding reader custody or retrying an install.
-  await withDependencyRefreshLock({ installDir, env, signal, isRequired: needsRefresh }, async () => {
-    if (await needsRefresh()) {
-      await ensureDepsInstalled(installDir, 'remote source runtime', { env, signal, prepareComponentOutputs: false });
-    }
-  });
+  // Concurrent consumers share success and failure through the existing writer.
+  await withDependencyInstallAdmission({ installDir, env, signal }, async (env, signal) =>
+    await withDependencyRefreshLock({ installDir, env, signal, isRequired: needsRefresh }, async () => {
+      if (await needsRefresh()) {
+        await ensureDepsInstalled(installDir, 'remote source runtime', { env, signal, prepareComponentOutputs: false });
+      }
+    }));
 }
 
 function isPathInside(rootPath, candidatePath) {
@@ -619,7 +639,7 @@ function assertDependencyPublicationComplete(installDir, publication) {
 async function assertMandatoryOutputsReady({ installDir, componentDir, env, signal }) {
   const uiDir = join(installDir, 'apps', 'ui');
   for (const dir of new Set([uiDir, componentDir])) {
-    const failures = await inspectUiPostinstallOutputs(dir, installDir, { env });
+    const failures = await inspectUiPostinstallOutputs(dir, installDir, { env, signal });
     if (failures.length) throw dependenciesNeedRefresh(installDir, 'ui-postinstall-incomplete', failures.join('; '));
   }
   const { ensureServerGeneratedProviderOutputs } = await import('./pm.mjs');
@@ -811,7 +831,7 @@ export async function withDependencyRefresh({
         // custody for a readiness callback that may perform no mutation.
         await assertDependencyTreeWritable(installDir);
         signal?.throwIfAborted();
-        await onDependenciesReady({ env });
+        await onDependenciesReady({ env, signal });
       }
       signal?.throwIfAborted();
       return { refreshed: false, reason: readiness.required ? 'refresh-disabled' : 'up-to-date' };
@@ -825,7 +845,7 @@ export async function withDependencyRefresh({
   // during staging. Only finite checkout readers drain before switching paths.
   const generations = generationInstall && isDependencyGenerationManaged(installDir);
   let pruneAfterRelease = false;
-  const result = await withDependencyRefreshLock({ installDir, env, signal, admitReaders: generations,
+  const refreshWithWriter = async (env, signal) => await withDependencyRefreshLock({ installDir, env, signal, admitReaders: generations,
     isRequired: force ? undefined : async () => {
       const readiness = await inspectDependencyRefresh({ installDir, componentDir, runtimeIdentity, env });
       skippedReadiness = readiness;
@@ -854,7 +874,7 @@ export async function withDependencyRefresh({
     let generation = null;
     let published = !generations;
     const runRefresh = async () => {
-      if (!generations) return await refresh({ env: installEnv });
+      if (!generations) return await refresh({ env: installEnv, signal });
       // Readers prune outside the writer: pin the generation being installed,
       // before it exists, until this attempt ends (2026-11-18 14:49Z: departing
       // readers removed it mid-install). Any pruner honours a live retention record.
@@ -884,7 +904,7 @@ export async function withDependencyRefresh({
       };
       try {
         generation = await createDependencyGeneration(installDir, { name });
-        await refresh({ env: installEnv, installCwd: generation.genRoot, publishInstallation });
+        await refresh({ env: installEnv, signal, installCwd: generation.genRoot, publishInstallation });
         await publishInstallation();
       } catch (error) {
         if (!published) {
@@ -932,7 +952,7 @@ export async function withDependencyRefresh({
         }
       }
       if (onDependenciesReady) {
-        await onDependenciesReady({ env: installEnv });
+        await onDependenciesReady({ env: installEnv, signal });
         readinessUnderWriter = true;
       }
     } catch (error) {
@@ -964,12 +984,15 @@ export async function withDependencyRefresh({
     if (stacksNeedingRestart.length) console.log(`[local] Stacks running on pre-refresh dependencies; restart at the next owner boundary: ${stacksNeedingRestart.join(', ')}`);
     return { refreshed: true, reason: force ? 'forced-refresh' : 'stale-inputs', stacksNeedingRestart };
   });
+  const result = canInstall
+    ? await withDependencyInstallAdmission({ installDir, env, signal }, refreshWithWriter)
+    : await refreshWithWriter(env, signal);
   // Outside the writer: the generation just replaced is removed as soon as
   // no reader that entered before the switch still holds it.
   if (pruneAfterRelease) {
     await pruneDependencyGenerations(installDir, { readersDir: `${resolveDependencyRefreshLockPath(installDir, env)}.readers` });
   }
-  if (onDependenciesReady && !readinessUnderWriter) await onDependenciesReady({ env });
+  if (onDependenciesReady && !readinessUnderWriter) await onDependenciesReady({ env, signal });
   signal?.throwIfAborted();
   return result ?? { refreshed: false, reason: skippedReadiness.required ? 'refresh-disabled' : 'up-to-date' };
 }

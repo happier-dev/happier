@@ -320,14 +320,13 @@ export async function prepareCommandProtocolExports({
 
   const { withBasisDependencyInstall } = await import('./basis_dependency_install.mjs');
   const { readWorkspacePackages } = await import('../../../../../packages/cli-common/sourceRuntimeEntries.mjs');
-  return await withDependencyRefreshLock(mutation, async () => {
-    const installed = await readiness(repository);
-    if (installed && !installed.required) return await prepare();
-    const workspaceDirs = [...(await readWorkspacePackages(repository)).values()]
-      .map(workspace => relative(repository, workspace.root)).filter(Boolean);
-    return await withBasisDependencyInstall({ repoDir: repository, workspaceDirs, env, signal },
-      dir => withProtocolTools(dir, { replace: true }));
-  });
+  const workspaceDirs = [...(await readWorkspacePackages(repository)).values()]
+    .map(workspace => relative(repository, workspace.root)).filter(Boolean);
+  return await withBasisDependencyInstall({
+    repoDir: repository, workspaceDirs, env, signal, mutation,
+    needsBasis: async () => (await readiness(repository))?.required !== false,
+    useCurrent: prepare,
+  }, dir => withProtocolTools(dir, { replace: true }));
 }
 
 async function main() {

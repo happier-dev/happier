@@ -5,7 +5,7 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { readJsonIfExists, writeJsonAtomic } from '../fs/json.mjs';
-import { dependencyInstallationFailure, isDependencyRefreshDisabled, markDependencyMutation, removeInstalledDependencyQuarantine, withDependencyConsumption, withDependencyRefresh, withDependencyRefreshLock } from './dependency_refresh.mjs';
+import { dependencyInstallationFailure, isDependencyRefreshDisabled, markDependencyMutation, removeInstalledDependencyQuarantine, resolveLockedInstallEnv, withDependencyConsumption, withDependencyInstallAdmission, withDependencyRefresh, withDependencyRefreshLock } from './dependency_refresh.mjs';
 import { isDependencyGenerationManaged } from './dependency_generations.mjs';
 
 function resolveUiPostinstallMarkerPath(installDir) {
@@ -73,11 +73,16 @@ async function inspectUiPostinstallFreshness(componentDir, installDir, pkg, env)
   return { markerPath, fingerprints, stale };
 }
 
-async function inspectUiPostinstallState(componentDir, installDir, { env = process.env, checkFreshness = true } = {}) {
+async function readUiPostinstallPackage(componentDir) {
   const manifestPath = join(componentDir, 'package.json');
-  if (!existsSync(manifestPath)) return { failures: [], freshness: null };
+  if (!existsSync(manifestPath)) return null;
   const pkg = JSON.parse(await readFile(manifestPath, 'utf8'));
-  if (pkg?.name !== '@happier-dev/app' || typeof pkg?.scripts?.['postinstall:real'] !== 'string') return { failures: [], freshness: null };
+  return pkg?.name === '@happier-dev/app' && typeof pkg?.scripts?.['postinstall:real'] === 'string' ? pkg : null;
+}
+
+async function inspectUiPostinstallState(componentDir, installDir, { env = process.env, checkFreshness = true } = {}) {
+  const pkg = await readUiPostinstallPackage(componentDir);
+  if (!pkg) return { failures: [], freshness: null };
   const freshness = checkFreshness ? await inspectUiPostinstallFreshness(componentDir, installDir, pkg, env) : null;
   const staleFailures = freshness?.stale.map(task => `Stale UI postinstall task: ${task}`) ?? [];
 
@@ -118,6 +123,8 @@ async function inspectUiPostinstallState(componentDir, installDir, { env = proce
 }
 
 export async function inspectUiPostinstallOutputs(componentDir, installDir, options = {}) {
+  // The authored manifest can rule out UI inspection without touching installed files.
+  if (!await readUiPostinstallPackage(componentDir)) return [];
   return await withDependencyConsumption({ installDir, env: options.env, signal: options.signal },
     async () => (await inspectUiPostinstallState(componentDir, installDir, options)).failures);
 }
@@ -132,18 +139,16 @@ export async function ensureUiPostinstallOutputs(componentDir, installDir, {
   runPostinstall,
   restoreDependencies,
 } = {}) {
-  const manifestPath = join(componentDir, 'package.json');
-  if (!existsSync(manifestPath)) return;
-  const pkg = JSON.parse(await readFile(manifestPath, 'utf8'));
-  if (pkg?.name !== '@happier-dev/app' || typeof pkg?.scripts?.['postinstall:real'] !== 'string') return;
-  // Repair can inspect an unfinished installation. Use its existing writer
-  // scope so inspection neither races a refresh nor requires publication first.
-  return await withDependencyRefreshLock({ installDir, env, signal }, async () => {
+  if (!await readUiPostinstallPackage(componentDir)) return;
+  // A repair may need to restore pristine package bytes. Get installer
+  // capacity before touching them, and keep the writer through both attempts.
+  const repairUnderWriter = async (env, signal) => await withDependencyRefreshLock({ installDir, env, signal }, async context => {
     // Another preparer may already have repaired the outputs while we waited.
     const before = await inspectUiPostinstallState(componentDir, installDir, { env });
     if (!force && before.failures.length === 0) return;
     if (!quiet) console.log('[local] repairing happier-ui postinstall outputs...');
-    const postinstallEnv = { ...env,
+    const installEnv = resolveLockedInstallEnv(env, context);
+    const postinstallEnv = { ...installEnv,
       HAPPIER_UI_POSTINSTALL_DEPENDENCIES_ONLY: env.HAPPIER_UI_POSTINSTALL_DEPENDENCIES_ONLY ?? '1' };
     // Real output failures and forced preparation keep the full repair path.
     // Source-input changes alone run only their affected active producer tasks.
@@ -154,8 +159,9 @@ export async function ensureUiPostinstallOutputs(componentDir, installDir, {
     await markDependencyMutation({ installDir, env, output: 'ui-dependency-outputs' });
     let restoredDependencies = false;
     try {
-      await runPostinstall(postinstallEnv);
+      await runPostinstall(postinstallEnv, signal);
     } catch {
+      signal?.throwIfAborted();
       // Changed patch inputs can leave a mixed tree. Re-extract pristine bytes
       // through the caller's PM adapter, then retry the same UI postinstall.
       if (!quiet) console.log('[local] repairing mixed happier-ui patched dependency bytes...');
@@ -164,12 +170,15 @@ export async function ensureUiPostinstallOutputs(componentDir, installDir, {
       try {
         if (isDependencyGenerationManaged(installDir)) {
           await withDependencyRefresh({ installDir, env, signal, force: true, generationInstall: true },
-            async ({ installCwd, publishInstallation }) => { await restoreDependencies({ cwd: installCwd }); await publishInstallation(); });
-        } else await restoreDependencies({ cwd: installDir });
+            async ({ env, signal, installCwd, publishInstallation }) => {
+              await restoreDependencies({ cwd: installCwd, env, signal });
+              await publishInstallation();
+            });
+        } else await restoreDependencies({ cwd: installDir, env: installEnv, signal });
       }
       catch (error) { signal?.throwIfAborted(); throw dependencyInstallationFailure(error); }
       restoredDependencies = true;
-      await runPostinstall(postinstallEnv);
+      await runPostinstall(postinstallEnv, signal);
     }
     const failures = await inspectUiPostinstallOutputs(componentDir, installDir, { env, checkFreshness: false });
     if (failures.length > 0) {
@@ -182,4 +191,9 @@ export async function ensureUiPostinstallOutputs(componentDir, installDir, {
       await writeJsonAtomic(before.freshness.markerPath, { version: 1, tasks: before.freshness.fingerprints });
     }
   });
+  return await withDependencyInstallAdmission({
+    installDir, env, signal,
+    isRequired: force ? undefined : async () =>
+      (await inspectUiPostinstallState(componentDir, installDir, { env })).failures.length > 0,
+  }, repairUnderWriter);
 }

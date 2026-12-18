@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { chmod, mkdtemp, mkdir, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 
+import { isDependencyRefreshLockActive } from './dependency_refresh.mjs';
 import { ensureDepsInstalled } from './pm.mjs';
 
 async function writePnpmInstallStub(binDir) {
@@ -14,13 +15,13 @@ async function writePnpmInstallStub(binDir) {
     pnpmPath,
     [
       '#!/usr/bin/env node',
-      "const { mkdirSync, writeFileSync } = require('node:fs');",
-      "if (process.env.HAPPIER_SCOPE_LOG) require('node:fs').appendFileSync(process.env.HAPPIER_SCOPE_LOG, `${process.env.HAPPIER_INSTALL_SCOPE || ''}\\n`);",
+      "const { appendFileSync, mkdirSync, writeFileSync } = require('node:fs');",
       "if (process.argv[2] === '--version') {",
       "  process.stdout.write('12.14.0\\n');",
       '  process.exit(0);',
       '}',
       "if (process.argv[2] === 'install') {",
+      "  appendFileSync(process.env.HAPPIER_SCOPE_LOG, `${process.env.HAPPIER_INSTALL_SCOPE || ''}\\n`);",
       "  mkdirSync('node_modules', { recursive: true });",
       "  writeFileSync('node_modules/.pnpm-integrity', 'fixture\\n');",
       '}',
@@ -38,7 +39,6 @@ test('ensureDepsInstalled retains cold output exclusion and runs subsequent warm
 
   const componentDir = join(root, 'apps', 'ui');
   const binDir = join(root, 'bin');
-  const dependencyLockPath = join(root, '.project', 'tmp', 'dependency-install.lock');
   const cliLockPath = join(root, '.project', 'tmp', 'cli-dist-build.lock');
   await Promise.all([
     writeFile(join(root, 'pnpm-workspace.yaml'), 'packages:\n  - apps/*\n'),
@@ -62,7 +62,15 @@ test('ensureDepsInstalled retains cold output exclusion and runs subsequent warm
   const env = {
     ...process.env,
     PATH: [binDir, String(process.env.PATH ?? '')].filter(Boolean).join(delimiter),
+    npm_execpath: '',
     CI: '1',
+    // This checkout owns a cold installation. Exact-tree's borrowed view
+    // disables refresh only for the test runner's enclosing checkout.
+    HAPPIER_DEV_TARGET_EXECUTION: '',
+    HAPPIER_STACK_SKIP_REFRESH_DEPS: '0',
+    HAPPIER_STACK_DISABLE_REFRESH_DEPS: '0',
+    HAPPIER_INSTALL_SCOPE: '',
+    HAPPIER_STACK_HOME_DIR: root,
     HAPPIER_STACK_ENV_FILE: '',
     HAPPIER_STACK_PM_CACHE_BASE_DIR: join(root, 'cache'),
     HAPPIER_SCOPE_LOG: join(root, 'scope.log'),
@@ -72,6 +80,7 @@ test('ensureDepsInstalled retains cold output exclusion and runs subsequent warm
   const releaseFirstActionPromise = new Promise((resolve) => {
     releaseFirstAction = resolve;
   });
+  t.after(() => releaseFirstAction());
   let markFirstActionStarted;
   const firstActionStarted = new Promise((resolve) => {
     markFirstActionStarted = resolve;
@@ -81,7 +90,7 @@ test('ensureDepsInstalled retains cold output exclusion and runs subsequent warm
     quiet: true,
     env,
     onDependenciesReady: async () => {
-      assert.equal((await stat(dependencyLockPath)).isFile(), true);
+      assert.equal(isDependencyRefreshLockActive({ installDir: root, env }), true);
       await assert.rejects(() => stat(cliLockPath), { code: 'ENOENT' });
       events.push('first:action:start');
       markFirstActionStarted();
@@ -91,6 +100,7 @@ test('ensureDepsInstalled retains cold output exclusion and runs subsequent warm
   });
   await Promise.race([
     firstActionStarted,
+    firstEnsure.then(() => assert.fail('the cold install finished before its readiness action started')),
     // Remote test lanes can spend more than 500ms scheduling the Pnpm stub under
     // machine load. This deadline guards a real deadlock without racing setup.
     delay(5_000).then(() => {
@@ -102,7 +112,7 @@ test('ensureDepsInstalled retains cold output exclusion and runs subsequent warm
     quiet: true,
     env,
     onDependenciesReady: async () => {
-      await assert.rejects(() => stat(dependencyLockPath), { code: 'ENOENT' });
+      assert.equal(isDependencyRefreshLockActive({ installDir: root, env }), false);
       await assert.rejects(() => stat(cliLockPath), { code: 'ENOENT' });
       events.push('second:action');
     },
@@ -114,8 +124,8 @@ test('ensureDepsInstalled retains cold output exclusion and runs subsequent warm
   await Promise.all([firstEnsure, secondEnsure]);
   assert.deepEqual(events, ['first:action:start', 'first:action:end', 'second:action']);
   assert.deepEqual(
-    new Set((await (await import('node:fs/promises')).readFile(join(root, 'scope.log'), 'utf8')).split('\n').filter(Boolean)),
-    new Set(['cli']),
-    'Stack-managed dependency refresh must not run shared-package or server build postinstalls',
+    (await readFile(join(root, 'scope.log'), 'utf8')).trimEnd().split('\n'),
+    ['cli'],
+    'one cold install selects the CLI lifecycle scope and warm readiness reuses it',
   );
 });
