@@ -49,12 +49,13 @@ test('dev --server-url uses remote server mode', async () => {
   const devScript = join(packageRoot, 'scripts', 'dev.mjs');
 
   const res = await runNode(
-    [devScript, '--json', '--server-url=https://api.example.com', '--no-dev-targets'],
+    [devScript, '--json', '--no-server', '--server-url=https://api.example.com', '--no-dev-targets'],
     { cwd: repoRoot, env: process.env }
   );
   assert.equal(res.code, 0, `expected exit 0, got ${res.code}\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`);
   const parsed = JSON.parse(res.stdout);
   assert.equal(parsed.startServer, false);
+  assert.equal(parsed.serverPort, null);
   assert.equal(parsed.serverConnectionSource, 'cli-arg');
   assert.equal(parsed.internalServerUrl, 'https://api.example.com');
   assert.equal(parsed.publicServerUrl, 'https://api.example.com');

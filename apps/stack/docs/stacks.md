@@ -171,7 +171,12 @@ port moves to a free alternative and `stack info --json` reports the previous
 and current ports with reason `previous-port-occupied` under
 `runtime.portAllocations.controller` and `runtime.portAllocations.servers.<target>`.
 Explicit port pins and auxiliary infrastructure ports still fail closed when occupied.
-A remembered allocation alone is not a running service or a verified endpoint.
+When availability of an automatically chosen port is inconclusive, startup
+looks for a confirmed free alternative. A remembered allocation alone is not a
+running service or a verified endpoint.
+
+`hstack dev <name> --no-server --server-url=<url>` uses the supplied Home and
+starts without selecting a local server port.
 Archiving a Stack on its execution host releases its service port reservations.
 Any listener still bound on that host continues to occupy its port.
 

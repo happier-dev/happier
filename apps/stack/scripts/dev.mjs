@@ -63,7 +63,7 @@ import {
 } from './utils/dev/devReloadCoordinator.mjs';
 import { resolveDevPriorRuntimeServer } from './utils/dev/priorRuntimeServer.mjs';
 import { prepareDevProxyStartup, resolveDevProxyStableHost, shouldEnableStackDevProxy } from './utils/dev/devProxy.mjs';
-import { resolveDevServerConnection } from './utils/dev/resolveDevServerConnection.mjs';
+import { isDevServerRequested, resolveDevServerConnection } from './utils/dev/resolveDevServerConnection.mjs';
 import { observeRuntimePortOwnedByStackDevProxy, selectLocalServerPortCandidateForStack } from './utils/server/resolve_stack_server_port.mjs';
 import { createListenerOwnershipCommandScope } from './utils/server/listener_ownership.mjs';
 import {
@@ -307,13 +307,15 @@ async function main() {
     });
   }
 
-  const serverPort = await selectLocalServerPortCandidateForStack({
-    env: baseEnv,
-    stackMode,
-    stackName,
-    runtimeStatePath,
-    defaultPort: 3005,
-  });
+  const serverPort = isDevServerRequested({ flags, kv })
+    ? await selectLocalServerPortCandidateForStack({
+        env: baseEnv,
+        stackMode,
+        stackName,
+        runtimeStatePath,
+        defaultPort: 3005,
+      })
+    : null;
   // IMPORTANT:
   // - Only the main stack should ever auto-enable (or prefer) Tailscale Serve by default.
   // - Non-main stacks should default to localhost URLs unless the user explicitly configured a public URL
@@ -322,7 +324,9 @@ async function main() {
     !stackMode ||
     stackName === 'main' ||
     (baseEnv.HAPPIER_STACK_TAILSCALE_SERVE ?? '0').toString().trim() === '1';
-  const resolvedUrls = await resolveServerUrls({ env: baseEnv, serverPort, allowEnable: allowEnableTailscale });
+  const resolvedUrls = serverPort == null
+    ? null
+    : await resolveServerUrls({ env: baseEnv, serverPort, allowEnable: allowEnableTailscale });
   const serverConnection = resolveDevServerConnection({
     flags,
     kv,
@@ -331,13 +335,13 @@ async function main() {
     requireMobileReachability: startMobile,
   });
   const requestedStartServer = serverConnection.startServer;
-  const localInternalServerUrl = resolvedUrls.internalServerUrl;
+  const localInternalServerUrl = resolvedUrls?.internalServerUrl;
   const internalServerUrl = serverConnection.internalServerUrl;
   let publicServerUrl = serverConnection.publicServerUrl;
   // The public ingress origin is resolved per start (Tailscale/relay/LAN) and every UI client uses it.
   // The server's signed auth audience uses the stack-owned canonical origin instead, so a changed
   // ingress can never rotate it.
-  const canonicalServerUrl = resolvedUrls.canonicalServerUrl;
+  const canonicalServerUrl = resolvedUrls?.canonicalServerUrl;
   const uiApiUrl = serverConnection.uiApiUrl;
   const serverConnectionSource = serverConnection.source;
   const restart = flags.has('--restart');

@@ -33,7 +33,7 @@ import { resolveStackServerEndpoint } from '../utils/server/urls.mjs';
 import { getServerComponentName, waitForServerReady } from '../utils/server/server.mjs';
 import { resolveStackOwnedListenPid } from '../utils/server/listener_ownership.mjs';
 import { parseArgs } from '../utils/cli/args.mjs';
-import { resolveDevServerConnection } from '../utils/dev/resolveDevServerConnection.mjs';
+import { isDevServerRequested, resolveDevServerConnection } from '../utils/dev/resolveDevServerConnection.mjs';
 import { getCliHomeDirFromEnvOrDefault } from '../utils/stack/dirs.mjs';
 import { pruneStackRunnerLogs } from '../utils/stack/runner_log_retention.mjs';
 import { resolveVerifiedStackServerEndpoint, resolveVerifiedStackUiEndpoint } from '../utils/stack/verified_endpoints.mjs';
@@ -1012,6 +1012,7 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
         return;
       }
 
+      const serverRequested = isDevServerRequested(parseArgs(args));
       const pinnedServerPort = Boolean((stackEnv.HAPPIER_STACK_SERVER_PORT ?? '').trim());
       const serverComponent = (stackEnv.HAPPIER_STACK_SERVER_COMPONENT ?? '').toString().trim() || 'happier-server-light';
       const managedInfra =
@@ -1303,163 +1304,154 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
           // Restart: already handled above (stopStackWithEnv is ownership-gated).
         }
 
-        // Ephemeral ports: allocate at start time, store only in runtime state (not in stack env).
-        if (!pinnedServerPort) {
-        const reserved = await collectReservedStackPorts({ excludeStackName: stackName });
-
-        // Also avoid ports held by other *running* ephemeral stacks.
-        const names = await listAllStackNames();
-        for (const n of names) {
-          if (n === stackName) continue;
-          const p = getStackRuntimeStatePath(n);
-          // eslint-disable-next-line no-await-in-loop
-          const st = await readStackRuntimeStateFile(p);
-          const pid = Number(st?.ownerPid);
-          if (!isPidAlive(pid)) continue;
-          const ports = st?.ports && typeof st.ports === 'object' ? st.ports : {};
-          for (const v of Object.values(ports)) {
-            const num = Number(v);
-            if (Number.isFinite(num) && num > 0) reserved.add(num);
-          }
-        }
-
-        const startPort = getDefaultPortStart(stackName);
+        // External Homes still use the runner lifecycle, without allocating local service ports.
+        if (!pinnedServerPort || !serverRequested) {
         const ports = {};
-
-        const parsePortOrNull = (v) => {
-          const n = Number(v);
-          return Number.isFinite(n) && n > 0 ? n : null;
-        };
-        // Port reuse:
-        // - Restart keeps auxiliary ports fail closed; automatic controller ports may move around a foreign listener.
-        // - Recovery reuse: retain a proven stack-owned server while only its requested UI/mobile
-        //   companion is missing. Remembered choices are preferences, never ownership.
-        const wantsHardReuse = isTrueRestart;
-        const adoptOccupiedRuntimePorts = shouldAdoptOccupiedRuntimePortsForRecovery(existingRuntimeStatus);
-        const wantsRecoveryReuse = !wantsRestart && adoptOccupiedRuntimePorts;
         let controllerAllocation = readStackPortAllocations(runtimeState)?.controller ?? null;
-        const selectControllerPort = preferredServerPort => selectStackServicePort({
-          startPort, preferredServerPort, reservedPorts: reserved,
-          onPortChange: allocation => { controllerAllocation = allocation; },
-        });
+        if (serverRequested) {
+          const reserved = await collectReservedStackPorts({ excludeStackName: stackName });
 
-        const candidatePorts =
-          (wantsHardReuse || wantsRecoveryReuse) && existingPorts
-            ? {
-                server: parsePortOrNull(existingPorts.server),
-                backend: parsePortOrNull(existingPorts.backend),
-                pg: parsePortOrNull(existingPorts.pg),
-                redis: parsePortOrNull(existingPorts.redis),
-              }
-            : null;
-
-        const canReuse =
-          candidatePorts &&
-          candidatePorts.server &&
-          (serverComponent !== 'happier-server' || candidatePorts.backend) &&
-          (!managedInfra || (candidatePorts.pg && candidatePorts.redis));
-
-        if (canReuse) {
-          ports.server = candidatePorts.server;
-          if (serverComponent === 'happier-server') {
-            ports.backend = candidatePorts.backend;
-            if (managedInfra) {
-              ports.pg = candidatePorts.pg;
-              ports.redis = candidatePorts.redis;
+          // Also avoid ports held by other *running* ephemeral stacks.
+          const names = await listAllStackNames();
+          for (const n of names) {
+            if (n === stackName) continue;
+            const p = getStackRuntimeStatePath(n);
+            // eslint-disable-next-line no-await-in-loop
+            const st = await readStackRuntimeStateFile(p);
+            const pid = Number(st?.ownerPid);
+            if (!isPidAlive(pid)) continue;
+            const ports = st?.ports && typeof st.ports === 'object' ? st.ports : {};
+            for (const v of Object.values(ports)) {
+              const num = Number(v);
+              if (Number.isFinite(num) && num > 0) reserved.add(num);
             }
           }
 
-          // A replacement controller must not take one of this same stack's
-          // retained auxiliary ports while its services are stopped.
-          for (const [portName, port] of Object.entries(ports)) {
-            if (portName !== 'server') reserved.add(port);
-          }
+          const startPort = getDefaultPortStart(stackName);
 
-          // Fail-closed if any of the reused ports are unexpectedly occupied (prevents cross-stack collisions).
-          const toCheck = Object.entries(ports)
-            .map(([portName, value]) => ({ portName, port: Number(value) }))
-            .filter(({ port }) => Number.isFinite(port) && port > 0);
-          for (const { portName, port: p } of toCheck) {
-            // eslint-disable-next-line no-await-in-loop
-            if (!(await isTcpPortFree(p))) {
-              if (adoptOccupiedRuntimePorts) {
-                if (portName !== 'server') {
-                  // eslint-disable-next-line no-await-in-loop
-                  await assertOccupiedRecoveryAuxiliaryPortOwnedByStack({
-                    stackName,
-                    envPath,
-                    portName,
-                    port: p,
-                  });
+          const parsePortOrNull = (v) => {
+            const n = Number(v);
+            return Number.isFinite(n) && n > 0 ? n : null;
+          };
+          // Port reuse:
+          // - Restart keeps auxiliary ports fail closed; automatic controller ports may move around a foreign listener.
+          // - Recovery reuse: retain a proven stack-owned server while only its requested UI/mobile
+          //   companion is missing. Remembered choices are preferences, never ownership.
+          const wantsHardReuse = isTrueRestart;
+          const adoptOccupiedRuntimePorts = shouldAdoptOccupiedRuntimePortsForRecovery(existingRuntimeStatus);
+          const wantsRecoveryReuse = !wantsRestart && adoptOccupiedRuntimePorts;
+          const selectControllerPort = preferredServerPort => selectStackServicePort({
+            startPort, preferredServerPort, reservedPorts: reserved,
+            onPortChange: allocation => { controllerAllocation = allocation; },
+          });
+
+          const candidatePorts =
+            (wantsHardReuse || wantsRecoveryReuse) && existingPorts
+              ? {
+                  server: parsePortOrNull(existingPorts.server),
+                  backend: parsePortOrNull(existingPorts.backend),
+                  pg: parsePortOrNull(existingPorts.pg),
+                  redis: parsePortOrNull(existingPorts.redis),
                 }
-                continue;
+              : null;
+
+          const canReuse =
+            candidatePorts &&
+            candidatePorts.server &&
+            (serverComponent !== 'happier-server' || candidatePorts.backend) &&
+            (!managedInfra || (candidatePorts.pg && candidatePorts.redis));
+
+          if (canReuse) {
+            ports.server = candidatePorts.server;
+            if (serverComponent === 'happier-server') {
+              ports.backend = candidatePorts.backend;
+              if (managedInfra) {
+                ports.pg = candidatePorts.pg;
+                ports.redis = candidatePorts.redis;
               }
-              if (portName === 'server') {
-                ports.server = await selectControllerPort(p);
-                continue;
-              }
-              if (isTrueRestart && !wantsJson) {
-                // Try one more safe cleanup of stack-owned processes and re-check.
-                restartDeferredBrowserCleanup = true;
-                const stopResult = await stopObservedStackForRestart({
-                  rootDir,
-                  stackName,
-                  baseDir,
-                  env,
-                  incumbentRuntimeState: runtimeState,
-                  scriptPath,
-                  preserveDaemon: preserveDaemonForRestart,
-                });
-                preservedDaemonForRestart = preservedDaemonForRestart || (preserveDaemonForRestart
-                  && stopResult?.stopAuthorization?.authorized === true);
-                // eslint-disable-next-line no-await-in-loop
-                if (await isTcpPortFree(p)) {
+            }
+
+            // A replacement controller must not take one of this same stack's
+            // retained auxiliary ports while its services are stopped.
+            for (const [portName, port] of Object.entries(ports)) {
+              if (portName !== 'server') reserved.add(port);
+            }
+
+            // Fail-closed if any of the reused ports are unexpectedly occupied (prevents cross-stack collisions).
+            const toCheck = Object.entries(ports)
+              .map(([portName, value]) => ({ portName, port: Number(value) }))
+              .filter(({ port }) => Number.isFinite(port) && port > 0);
+            for (const { portName, port: p } of toCheck) {
+              // eslint-disable-next-line no-await-in-loop
+              if (!(await isTcpPortFree(p))) {
+                if (adoptOccupiedRuntimePorts) {
+                  if (portName !== 'server') {
+                    // eslint-disable-next-line no-await-in-loop
+                    await assertOccupiedRecoveryAuxiliaryPortOwnedByStack({
+                      stackName,
+                      envPath,
+                      portName,
+                      port: p,
+                    });
+                  }
                   continue;
                 }
+                if (portName === 'server') {
+                  ports.server = await selectControllerPort(p);
+                  continue;
+                }
+                if (isTrueRestart && !wantsJson) {
+                  // Try one more safe cleanup of stack-owned processes and re-check.
+                  restartDeferredBrowserCleanup = true;
+                  const stopResult = await stopObservedStackForRestart({
+                    rootDir,
+                    stackName,
+                    baseDir,
+                    env,
+                    incumbentRuntimeState: runtimeState,
+                    scriptPath,
+                    preserveDaemon: preserveDaemonForRestart,
+                  });
+                  preservedDaemonForRestart = preservedDaemonForRestart || (preserveDaemonForRestart
+                    && stopResult?.stopAuthorization?.authorized === true);
+                  // eslint-disable-next-line no-await-in-loop
+                  if (await isTcpPortFree(p)) {
+                    continue;
+                  }
 
+                }
+                throw new Error(
+                  `[stack] ${stackName}: cannot reuse port ${p} on restart (port is not free).\n` +
+                    `[stack] Fix: stop the process using it, or re-run without --restart to allocate new ports.`
+                );
               }
-              throw new Error(
-                `[stack] ${stackName}: cannot reuse port ${p} on restart (port is not free).\n` +
-                  `[stack] Fix: stop the process using it, or re-run without --restart to allocate new ports.`
-              );
+            }
+          } else {
+            ports.server = await selectControllerPort(controllerAllocation?.port ?? existingPorts?.server);
+            reserved.add(ports.server);
+
+            if (serverComponent === 'happier-server') {
+              ports.backend = await pickNextFreeTcpPort(ports.server + 10, { reservedPorts: reserved });
+              reserved.add(ports.backend);
+              if (managedInfra) {
+                ports.pg = await pickNextFreeTcpPort(ports.server + 1000, { reservedPorts: reserved });
+                reserved.add(ports.pg);
+                ports.redis = await pickNextFreeTcpPort(ports.pg + 1, { reservedPorts: reserved });
+                reserved.add(ports.redis);
+              }
             }
           }
-        } else {
-          ports.server = await selectControllerPort(controllerAllocation?.port ?? existingPorts?.server);
-          reserved.add(ports.server);
-
-          if (serverComponent === 'happier-server') {
-            ports.backend = await pickNextFreeTcpPort(ports.server + 10, { reservedPorts: reserved });
-            reserved.add(ports.backend);
-            if (managedInfra) {
-              ports.pg = await pickNextFreeTcpPort(ports.server + 1000, { reservedPorts: reserved });
-              reserved.add(ports.pg);
-              ports.redis = await pickNextFreeTcpPort(ports.pg + 1, { reservedPorts: reserved });
-              reserved.add(ports.redis);
-            }
-          }
-        }
-
-        // Sanity: if somehow the server port is now occupied, fail closed (avoids killPortListeners nuking random processes).
-        if (!adoptOccupiedRuntimePorts && !(await isTcpPortFree(Number(ports.server)))) {
-          throw new Error(`[stack] ${stackName}: picked server port ${ports.server} but it is not free`);
         }
 
         const childEnv = {
           ...env,
-          HAPPIER_STACK_EPHEMERAL_PORTS: '1',
-          HAPPIER_STACK_SERVER_PORT: String(ports.server),
-          ...(serverComponent === 'happier-server' && ports.backend
-            ? {
-                HAPPIER_STACK_SERVER_BACKEND_PORT: String(ports.backend),
-              }
-            : {}),
-          ...(managedInfra && ports.pg
-            ? {
-                HAPPIER_STACK_PG_PORT: String(ports.pg),
-                HAPPIER_STACK_REDIS_PORT: String(ports.redis),
-              }
-            : {}),
+          ...(!pinnedServerPort ? { HAPPIER_STACK_EPHEMERAL_PORTS: '1' } : {}),
+          ...(ports.server ? { HAPPIER_STACK_SERVER_PORT: String(ports.server) } : {}),
+          ...(ports.backend ? { HAPPIER_STACK_SERVER_BACKEND_PORT: String(ports.backend) } : {}),
+          ...(ports.pg ? {
+            HAPPIER_STACK_PG_PORT: String(ports.pg),
+            HAPPIER_STACK_REDIS_PORT: String(ports.redis),
+          } : {}),
         };
 
         // Background dev auth flow (automatic):
@@ -1470,7 +1462,7 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
         // IMPORTANT:
         // We must NOT start the daemon before credentials exist in orchestrated flows (setup-pr/review-pr),
         // because the daemon can enter its own auth flow and become stranded (lock held, no machine registration).
-        if (background && scriptPath === 'dev.mjs') {
+        if (background && scriptPath === 'dev.mjs' && !pinnedServerPort) {
           const startUi = resolveRequestedStackServeUi({ args, env });
           const startDaemon = resolveStackDaemonStartRequested({
             env,
@@ -1524,7 +1516,7 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
               startedRuntime = await recordStart(createOuterStackRuntimeStartPublication({
                 stackName,
                 scriptPath,
-                ephemeral: true,
+                ephemeral: !pinnedServerPort,
                 ownerPid: child.pid,
                 ports,
                 portAllocations: controllerAllocation ? { controller: controllerAllocation } : null,
@@ -1556,7 +1548,7 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
             scriptPath,
             args,
             env: childEnv,
-            localServerUrl: `http://127.0.0.1:${ports.server}`,
+            localServerUrl: ports.server ? `http://127.0.0.1:${ports.server}` : undefined,
           });
 
           // Fail fast if the runner dies immediately or never exposes HTTP.
@@ -1612,7 +1604,7 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
             if (!isPidAlive(child.pid)) {
               throw new Error(
                 `[stack] ${stackName}: runner health check passed, but runner is not running.\n` +
-                  `[stack] This usually means the chosen port (${ports.server}) is already in use by another process.\n` +
+                  (ports.server ? `[stack] The chosen port (${ports.server}) may be in use by another process.\n` : '') +
                   `[stack] log: ${logPath}`
               );
             }

@@ -16,6 +16,10 @@ function parseHttpUrl(raw, { label }) {
   return normalizeUrlNoTrailingSlash(parsed.toString());
 }
 
+export function isDevServerRequested({ flags, kv }) {
+  return !flags.has('--no-server') && !String(kv.get('--server-url') ?? '').trim();
+}
+
 export function resolveDevServerConnection({
   flags,
   kv,
@@ -37,7 +41,7 @@ export function resolveDevServerConnection({
   const publicServerUrlIsExplicit = Boolean(
     advertisedServerUrl || String(resolvedLocalUrls?.envPublicUrl ?? '').trim(),
   );
-  const useExternalServer = noServer || Boolean(serverUrlFromArg);
+  const useExternalServer = !isDevServerRequested({ flags, kv });
 
   if (serverUrlFromArg && (kv.has('--server') || kv.has('--server-flavor'))) {
     throw new Error('[dev] --server-url cannot be combined with --server or --server-flavor');

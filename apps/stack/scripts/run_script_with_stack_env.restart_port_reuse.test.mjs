@@ -1,6 +1,7 @@
 // @happier-test-preparation source-condition
 import { sanitizeStackTestRunnerEnv } from './utils/test/test_env.mjs';
 import test from 'node:test';
+import net from 'node:net';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -17,7 +18,7 @@ import { createTempFixture } from './testkit/core/temp_fixture.mjs';
 import { runCommandCapture, runNodeCapture } from './testkit/core/run_node_capture.mjs';
 import { withPatchedProcessEnv } from './testkit/core/env_scope.mjs';
 import { resolveDevTargetMutagenRuntime } from './utils/dev_targets/mutagen_runtime.mjs';
-import { pickNextFreeTcpPort } from './utils/net/ports.mjs';
+import { observeTcpPortAvailability, pickNextFreeTcpPort } from './utils/net/ports.mjs';
 import { withJsonOwnerFileLock } from './utils/proc/jsonOwnerFileLock.mjs';
 import { markDependencyMutation, withDependencyRefreshLock } from './utils/proc/dependency_refresh.mjs';
 import { resolveStackCleanupExecutorLockTimeoutMs } from './utils/stack/stop.mjs';
@@ -69,13 +70,64 @@ test('same-stack allocation reports a foreign occupied controller port and leave
   assert.deepEqual(changes, [{ previousPort: 43123, port: 43124, reason: 'previous-port-occupied' }]);
 });
 
-test('same-stack allocation fails closed on inconclusive previous-port availability', async () => {
-  await assert.rejects(stackEnvRunner.allocateFreshEphemeralServerPort({
-    startPort: 3009, preferredServerPort: 43123,
-    observeTcpPortAvailabilityImpl: async () => ({ status: 'inconclusive', reason: 'interface-inventory-unavailable' }),
-    pickNextFreeTcpPortImpl: async () => 43124,
-    isTcpPortFreeImpl: async () => true,
-  }), error => error.code === 'EPORTSELECTIONINCONCLUSIVE');
+test('same-stack allocation moves from an inconclusive remembered controller port without reporting occupancy', async () => {
+  const previousPort = 3010;
+  const changes = [];
+  let now = 0;
+  const probeOptions = {
+    nowImpl: () => now,
+    networkInterfacesImpl: () => ({ status: 'complete', interfaces: {
+      lo: [{ address: '127.0.0.1', family: 'IPv4' }],
+    } }),
+    probeTcpPortBindingImpl: async port => {
+      if (port === previousPort) {
+        now += 1_000;
+        return { status: 'timeout', reason: 'port-bind-timeout' };
+      }
+      return { status: 'free' };
+    },
+  };
+  const selected = await stackEnvRunner.allocateFreshEphemeralServerPort({
+    startPort: previousPort,
+    preferredServerPort: previousPort,
+    observeTcpPortAvailabilityImpl: port => observeTcpPortAvailability(port, probeOptions),
+    pickNextFreeTcpPortImpl: (port, options) => pickNextFreeTcpPort(port, { ...options, ...probeOptions }),
+    isTcpPortFreeImpl: async port => (await observeTcpPortAvailability(port, probeOptions)).status === 'free',
+    onPortChange: change => changes.push(change),
+  });
+  assert.equal(selected, previousPort + 1);
+  assert.deepEqual(changes, [{ port: selected }]);
+});
+
+test('App-only Stack dev launches with the external Home without allocating a remembered server port', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-external-controller-' });
+  const stackName = 'external-controller';
+  const storageDir = fixture.path('stacks');
+  const baseDir = join(storageDir, stackName);
+  const marker = fixture.path('runner-env');
+  const statePath = join(baseDir, 'stack.runtime.json');
+  withPatchedProcessEnv(t, { HAPPIER_STACK_STORAGE_DIR: storageDir, HAPPIER_STACK_REPO_DIR: fixture.root,
+    HAPPIER_STACK_SERVER_PORT: undefined });
+  for (const directory of [baseDir, fixture.path('scripts'), ...['cli', 'server', 'ui'].map(app => fixture.path('apps', app))]) {
+    await mkdir(directory, { recursive: true });
+  }
+  await writeFile(fixture.path('package.json'), '{"private":true}');
+  for (const app of ['cli', 'server', 'ui']) await writeFile(fixture.path('apps', app, 'package.json'), '{}');
+  await writeFile(join(baseDir, 'env'), `HAPPIER_STACK_REPO_DIR=${fixture.root}\n`);
+  await writeFile(statePath, JSON.stringify({ version: 1, stackName, processes: {},
+    portAllocations: { controller: { port: 3010 } } }));
+  await writeFile(fixture.path('scripts', 'dev.mjs'), `import {writeFile} from 'node:fs/promises';
+    await writeFile(${JSON.stringify(marker)}, JSON.stringify({ args: process.argv.slice(2), port: process.env.HAPPIER_STACK_SERVER_PORT }));`);
+  const home = 'https://home.example.test';
+  t.mock.method(net, 'createServer', () => { throw new Error('server bind unavailable'); });
+  await stackEnvRunner.runStackScriptWithStackEnv({ rootDir: fixture.root, stackName, scriptPath: 'dev.mjs',
+    args: ['--no-server', `--server-url=${home}`, '--no-daemon', '--no-browser', '--no-dev-targets'] });
+  const launched = JSON.parse(await readFile(marker, 'utf8'));
+  assert.equal(launched.port, undefined);
+  assert.ok(launched.args.includes(`--server-url=${home}`));
+  const stopped = JSON.parse(await readFile(statePath, 'utf8'));
+  assert.deepEqual(stopped.portAllocations.controller, { port: 3010 });
+  assert.equal(stopped.ports, undefined);
 });
 
 test('a stopped or rebooted stack reuses its controller socket through real foreground launches', async t => {

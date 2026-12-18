@@ -42,12 +42,11 @@ export async function selectStackServicePort({
   onPortChange,
 } = {}) {
   const previousPort = coercePort(preferredServerPort);
-  if (previousPort && !reservedPorts.has(previousPort)) {
+  let previousPortOccupied = previousPort != null && reservedPorts.has(previousPort);
+  if (previousPort && !previousPortOccupied) {
     const availability = await observeTcpPortAvailabilityImpl(previousPort);
-    if (availability?.status === 'free') return previousPort;
-    if (availability?.status !== 'occupied') {
-      throw Object.assign(new Error(`[stack] remembered port ${previousPort} availability is inconclusive`), { code: 'EPORTSELECTIONINCONCLUSIVE' });
-    }
+    if (availability.status === 'free') return previousPort;
+    previousPortOccupied = availability.status === 'occupied';
     reservedPorts.add(previousPort);
   }
 
@@ -56,7 +55,11 @@ export async function selectStackServicePort({
   for (let attempt = 0; attempt < 2; attempt += 1) {
     selectedPort = await pickNextFreeTcpPortImpl(startPort, { reservedPorts });
     if (await isTcpPortFreeImpl(selectedPort)) {
-      if (previousPort) onPortChange?.({ previousPort, port: selectedPort, reason: 'previous-port-occupied' });
+      if (previousPort) {
+        onPortChange?.(previousPortOccupied
+          ? { previousPort, port: selectedPort, reason: 'previous-port-occupied' }
+          : { port: selectedPort });
+      }
       return selectedPort;
     }
     reservedPorts.add(selectedPort);

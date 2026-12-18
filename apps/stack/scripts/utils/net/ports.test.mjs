@@ -331,6 +331,25 @@ test('pickNextFreeTcpPort spends its probe budget only on unreserved ports', asy
   assert.deepEqual(probes, [firstCandidate, firstCandidate + 1]);
 });
 
+test('inconclusive binds do not exhaust the scan before a later port proves free', async () => {
+  const startPort = 40_000;
+  const firstFreePort = 40_200;
+  let now = 0;
+  const port = await pickNextFreeTcpPort(startPort, {
+    nowImpl: () => now,
+    networkInterfacesImpl: () => completeNetworkInterfaceInventory({
+      lo0: [{ address: '127.0.0.1', family: 'IPv4', internal: true }],
+    }),
+    probeTcpPortBindingImpl: async (candidate) => {
+      now += 1;
+      if (candidate < startPort + 6) return { status: 'in_use' };
+      if (candidate < firstFreePort) return { status: 'timeout', reason: 'port-bind-timeout' };
+      return { status: 'free' };
+    },
+  });
+  assert.equal(port, firstFreePort);
+});
+
 test('pickNextFreeTcpPort does not accept late free evidence beyond its absolute deadline', async () => {
   let now = 0;
   await assert.rejects(
