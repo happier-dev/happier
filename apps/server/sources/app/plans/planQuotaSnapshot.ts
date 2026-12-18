@@ -8,6 +8,7 @@ import { readBackupVaultGenerationStartInTx } from '@/app/backupVault/lifecycle'
 import { measuredVaultBytes } from '@/app/economics/operatorCosts';
 import { countConcurrentAutomationRunsInTx, countConcurrentInteractiveRunsInTx, countRegisteredPersistentMachinesInTx,
     readHostedAccountLimitsInTx, readHostedTeamLimitsInTx, type HostedAccountLimitsResult, TEAM_LIMIT_SCALING_DIMENSION } from './accountPlanEntitlement';
+import { resolveAccountAllowances } from './accountLimits';
 import { formatUtcUsagePeriod, MAX_HOSTED_USAGE_BUCKET_UNITS, RESETTABLE_HOSTED_USAGE_BUCKET_METRICS,
     utcUsagePeriodExpiresAt } from './hostedUsageBucket';
 
@@ -26,6 +27,11 @@ export function resolveAccountQuotaOwner(accountId: string, team: Readonly<{ id:
 }
 
 export function bucketLimit(limits: AccountLimitsV1, metric: BucketMetric, selfHosted: boolean): number | null {
+    if (metric === 'hosted_ingress_events') {
+        const ingress = resolveAccountAllowances(limits, { selfHosted }).hostedIngressEventsPerMonth;
+        if (ingress.kind === 'unlimited') return null;
+        return ingress.kind === 'limited' ? ingress.value : 0;
+    }
     if (selfHosted) return null;
     return readAccountPlanMonthlyQuotaLimit(limits, metric) ?? 0;
 }

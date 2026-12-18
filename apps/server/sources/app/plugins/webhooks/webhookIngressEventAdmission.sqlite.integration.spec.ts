@@ -14,7 +14,10 @@ import { setupTelegramChatEventSource, setupTelegramChannels, testTelegramConnec
 import { registerPluginWebhookEndpointRoutes } from "@/app/api/routes/plugins/webhooks/registerPluginWebhookEndpointRoutes";
 import { PluginWebhookActionHttpPathsV1, PluginWebhookEndpointEnsureResultV1Schema } from "@happier-dev/protocol/plugins/webhooks/endpointV1";
 import { machinesRoutes } from "@/app/api/routes/machines/machinesRoutes";
-import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
+import { AccountPlanResponseV1Schema } from "@happier-dev/protocol/plans/accountPlanV1";
+import { auth } from "@/app/auth/auth";
+import { registerAccountPlanRoute } from "@/app/plans/registerAccountPlanRoute";
+import { createAuthenticatedTestApp, withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { admitAutomationEventV1 } from "@/app/automations/automationEventAdmissionService";
 import { subscribeHostedPresetWake } from "@/app/automations/automationScheduleWake";
 import { db } from "@/storage/db";
@@ -312,6 +315,68 @@ describe("verified webhook/channel ingress -> admitAutomationEventV1 (Gate 2 pt 
             .toEqual({ state: "skipped" });
         expect(await send(91002)).toEqual({ kind: "accepted", duplicate: true, deliveryId: second.deliveryId });
         expect(await db.automationRun.count({ where: { automationId: automation.id } })).toBe(2);
+    });
+
+    it.each([
+        { limit: 1, accepted: [true, false], used: 1 },
+        { limit: 0, accepted: [false, false], used: 0 },
+        { limit: null, accepted: [true, true], used: 0 },
+    ])("reports the enforced base-only ingress allowance (limit $limit)", async ({ limit, accepted, used }) => {
+        process.env.HAPPIER_FEATURE_PLANS__ENABLED = "1";
+        delete process.env.HAPPIER_PLANS__CONFIG;
+        // Keep the Plan screen available for the unlimited ingress case.
+        process.env.HAPPIER_MACHINES__REGISTERED_PERSISTENT_MAX = "1";
+        if (limit === null) delete process.env.HAPPIER_INGRESS__EVENTS_PER_MONTH_MAX;
+        else process.env.HAPPIER_INGRESS__EVENTS_PER_MONTH_MAX = String(limit);
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const presetId = randomUUID();
+        await seedHostedPreset(account.id, presetId);
+        const secret = "ingress-quota-fixture";
+        const { route, endpoint } = await seedTelegramPresetEndpoint({
+            accountId: account.id, presetId, opaqueRouteId: "base-only-ingress-quota",
+            secret, sourceInstanceId: "telegram-chat-101",
+        });
+        await seedPresetBackedAutomationAndTrigger({
+            accountId: account.id, presetId, endpointId: endpoint.id, pluginId: "happier.channel.telegram",
+            eventLocalId: "telegram-message", name: "Base-only ingress",
+        });
+        const now = new Date();
+        const send = (updateId: number) => ingestPluginWebhookV1({
+            opaqueRouteId: route.opaqueRouteId,
+            rawBody: new TextEncoder().encode(JSON.stringify({
+                update_id: updateId,
+                message: {
+                    message_id: updateId, date: Math.floor(now.getTime() / 1000),
+                    chat: { id: 101, type: "private" },
+                    from: { id: 555, is_bot: false, first_name: "Ada" }, text: "Base-only ingress",
+                },
+            })),
+            headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": secret },
+            now,
+        });
+        for (const [index, isAccepted] of accepted.entries()) {
+            const result = await send(index + 91010);
+            expect(result, JSON.stringify(result)).toMatchObject(isAccepted
+                ? { kind: "accepted", duplicate: false }
+                : { kind: "rejected", statusCode: 429, code: "quotaExceeded" });
+        }
+        const token = await auth.createToken(account.id, undefined, {
+            signIn: "new", kind: "account", authority: "present_user",
+        });
+        await withAuthenticatedTestApp(registerAccountPlanRoute, async app => {
+            const response = await app.inject({
+                method: "GET", url: "/v1/account/plan?includeQuota=1",
+                headers: { authorization: `Bearer ${token}` },
+            });
+            expect(response.statusCode).toBe(200);
+            const plan = AccountPlanResponseV1Schema.parse(response.json());
+            expect(plan.plan).toBeNull();
+            expect(plan.offers.plans).toEqual([]);
+            expect(plan.offers.baseLimits?.hostedIngressEventsPerMonth).toBe(limit ?? undefined);
+            expect(plan.quota?.meters.find(meter => meter.metric === "hosted_ingress_events")).toMatchObject({
+                used, baseLimit: limit, limit, remaining: limit === null ? null : limit - used,
+            });
+        }, { authentication: "real" });
     });
 
     it.each(["active", "revoked"] as const)("binds a controllerless Telegram delivery to its admitted Run machine and preserves replay and reply receipts (%s endpoint)", async (endpointState) => {
