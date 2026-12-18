@@ -293,6 +293,7 @@ export type Copy = Readonly<{
     offTitle: string;
     offBody: string;
     turnOn: string;
+    turnOnAndRestart: string;
     turnOnFailed: string;
     turnOff: string;
     turnOffFailed: string;
@@ -308,6 +309,7 @@ export type Copy = Readonly<{
     restartReason: string;
     waitingTitle: string;
     waitingBody: string;
+    waitingRestartBody: string;
     emptyEndpointsTitle: string;
     emptyEndpointsBody: string;
     faultFailedTitle: (p: Readonly<{ service: string }>) => string;
@@ -696,8 +698,9 @@ const en: Copy = {
     on: 'Capture on',
     off: 'Request capture is off',
     offTitle: 'See what your dev servers do',
-    offBody: 'Each request’s route, time, database queries and logs, kept on this Machine. Turning capture on restarts the dev servers once.',
+    offBody: 'Each request’s route, time, database queries and logs, kept on this Machine.',
     turnOn: 'Turn on capture',
+    turnOnAndRestart: 'Turn on and restart',
     turnOnFailed: 'Capture could not be turned on.',
     turnOff: 'Turn off capture',
     turnOffFailed: 'Capture could not be turned off.',
@@ -713,6 +716,7 @@ const en: Copy = {
     restartReason: 'Capture changed while they were running.',
     waitingTitle: 'Waiting for the first request',
     waitingBody: 'Open the app and its requests appear here as they happen.',
+    waitingRestartBody: 'If a service is still running from before Capture was turned on, restart it in Dev servers to start capturing. Open the app and its requests appear here as they happen.',
     emptyEndpointsTitle: 'No grouped endpoints',
     emptyEndpointsBody: 'Requests without a route template appear in Traces.',
     faultFailedTitle: ({ service }) => `${service} isn’t running`,

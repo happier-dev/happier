@@ -163,15 +163,19 @@ export function LocalServiceCaptureView(
   // Running, but its launch points at capture listeners the previous daemon held: capture says nothing true for it.
   const listenersLost = fault?.state === 'listenersLost';
   const restarting = serviceAction.pendingId === 'restart';
-  const restart = async () => {
-    if (!selected || restarting) return;
+  const restart = React.useCallback(async (): Promise<boolean> => {
+    if (!selected || restarting) return false;
     if (await serviceAction.run({
       id: 'restart',
       serviceName: selected.name,
       failureTitle: t('localServices.actions.failureTitle.restart', { service: selected.name }),
       action: selected.run,
-    })) retry();
-  };
+    })) {
+      retry();
+      return true;
+    }
+    return false;
+  }, [restarting, retry, selected, serviceAction.run]);
   const traceDetail = React.useMemo<CaptureListDetail<DatabaseCaptureSummaryV1>>(() => ({
     openId: openTraceId,
     onOpenChange: setOpenTraceId,
@@ -206,14 +210,14 @@ export function LocalServiceCaptureView(
       if (!lifetime?.isCurrent()) return;
       if (outcome.kind === 'approval_pending')
         requestApproval(outcome.artifactId);
-      else retry();
+      else if (!(await restart())) retry();
     } catch (error) {
       if (lifetime?.isCurrent())
         alertCaptureFailure(error, t('deploymentTelemetry.local.turnOnFailed'));
     } finally {
       setTurningOn(false);
     }
-  }, [lifetime, reads, requestApproval, retry, turningOn]);
+  }, [lifetime, reads, requestApproval, restart, retry, turningOn]);
 
   // Turning capture off and clearing it live here, in the view's "…": capture has one control owner on the page.
   const turnOff = React.useCallback(async () => {
@@ -359,7 +363,7 @@ export function LocalServiceCaptureView(
           ? {}
           : {
               action: {
-                label: t('deploymentTelemetry.local.turnOn'),
+                label: t(selected ? 'deploymentTelemetry.local.turnOnAndRestart' : 'deploymentTelemetry.local.turnOn'),
                 onPress: () => {
                   void turnOn();
                 },
@@ -396,7 +400,11 @@ export function LocalServiceCaptureView(
         kind="empty"
         iconName="globe"
         title={t(ungroupedRequests ? 'deploymentTelemetry.local.emptyEndpointsTitle' : 'deploymentTelemetry.local.waitingTitle')}
-        reason={t(ungroupedRequests ? 'deploymentTelemetry.local.emptyEndpointsBody' : 'deploymentTelemetry.local.waitingBody')}
+        reason={t(ungroupedRequests
+          ? 'deploymentTelemetry.local.emptyEndpointsBody'
+          : !restartRequired
+            ? 'deploymentTelemetry.local.waitingRestartBody'
+            : 'deploymentTelemetry.local.waitingBody')}
         {...(openApp ? {
           action: {
             label: t('localServices.actions.openA11y', { service: openApp.address }),
@@ -476,7 +484,7 @@ export function LocalServiceCaptureView(
             testID={`${testID}-retained`}
             reason={t('ui.pluginUi.captureRetained')}
             action={approval.approvalPending ? undefined : {
-              label: t('deploymentTelemetry.local.turnOn'),
+              label: t(selected ? 'deploymentTelemetry.local.turnOnAndRestart' : 'deploymentTelemetry.local.turnOn'),
               onPress: turnOn,
               busy: turningOn,
               disabled: turningOn,

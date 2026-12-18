@@ -450,6 +450,7 @@ describe('LocalServiceCaptureView', () => {
       await screen.pressByTestIdAsync('capture-menu');
       await act(async () => { await new Promise(resolve => setTimeout(resolve, 60)); });
       expect(screen.findByTestId('capture-turn-on')).not.toBeNull();
+      expect(screen.getTextContent()).toContain('Turn on capture');
       await screen.pressByTestIdAsync('capture-turn-on');
       await settle();
       expect(calls.filter(call => call.actionId.endsWith('/capture/configure')).map(call => call.input)).toEqual([
@@ -518,6 +519,7 @@ describe('LocalServiceCaptureView', () => {
     try {
       expect(screen.findByTestId('capture-off')).not.toBeNull();
       expect(screen.findByTestId('capture-menu')).toBeNull();
+      const turnOnLabel = screen.getTextContent();
       expect(
         calls.some((call) => call.actionId.endsWith('/capture/logs/list')),
       ).toBe(true);
@@ -536,13 +538,34 @@ describe('LocalServiceCaptureView', () => {
       });
       expect(screen.findByTestId('capture-off')).toBeNull();
       expect(screen.findByTestId('telemetry.capture.logs.empty')).not.toBeNull();
-      await screen.pressByTestIdAsync('capture-menu');
-      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 60)); });
-      await screen.pressByTestIdAsync('capture-menu.restart');
-      await act(async () => { await vi.waitFor(() => expect(run).toHaveBeenCalledOnce()); });
+      // `settle` crosses the Configure Action and its owned restart before this assertion.
+      expect(run).toHaveBeenCalledOnce();
+      expect(turnOnLabel).toContain('Turn on and restart');
     } finally {
       screen.unmount();
     }
+  });
+
+  it('keeps restart guidance after turning capture on without a selected Dev server', async () => {
+    let enabled = false;
+    const { invoke, calls } = machine(call => {
+      if (call.actionId.endsWith('/capture/configure')) {
+        enabled = true;
+        return { ok: true, enabled };
+      }
+      if (call.actionId.endsWith('/capture/status')) return { ok: true, source, coverage, enabled };
+      return { ok: true, source, items: [] };
+    });
+    const screen = await renderScreen(view(invoke, 'endpoints'));
+    try {
+      await settle();
+      expect(screen.getTextContent()).toContain('Turn on capture');
+      await screen.pressByTestIdAsync('capture-turn-on');
+      await settle();
+      expect(calls.some(call => call.actionId.endsWith('/capture/configure'))).toBe(true);
+      expect(screen.findByTestId('capture-restart')).toBeNull();
+      expect(screen.getTextContent()).toContain('If a service is still running from before Capture was turned on');
+    } finally { screen.unmount(); }
   });
 
   it('is the one place that turns capture off and clears it: its menu turns the Project switch off and clears this checkout (Retry stays on the gaps line)', async () => {
@@ -591,7 +614,7 @@ describe('LocalServiceCaptureView', () => {
     }
   });
 
-  it('shows Turn on capture waiting for approval, not a failure, when the policy holds it', async () => {
+  it('keeps Turn on and restart waiting for approval, without restarting an unreviewed service', async () => {
     const { invoke } = machine((call) => {
       if (call.actionId.endsWith('/capture/configure'))
         return {
@@ -604,15 +627,18 @@ describe('LocalServiceCaptureView', () => {
       return { ok: true, source, items: [] };
     });
     modal.spies.alert.mockClear();
-    const screen = await renderScreen(view(invoke, 'logs'));
+    const run = vi.fn(async () => ({ status: 'succeeded' }));
+    const screen = await renderScreen(view(invoke, 'logs', undefined, true, { name: 'billing-api', run }));
     await settle();
     try {
+      expect(screen.getTextContent()).toContain('Turn on and restart');
       await screen.pressByTestIdAsync('capture-turn-on');
       await settle();
       expect(modal.spies.alert).not.toHaveBeenCalled();
       expect(screen.findByTestId('capture-approval')).not.toBeNull();
       // Nothing changed yet: the Project switch is still off until the approval runs.
       expect(screen.findByTestId('capture-off')).not.toBeNull();
+      expect(run).not.toHaveBeenCalled();
     } finally {
       screen.unmount();
     }
