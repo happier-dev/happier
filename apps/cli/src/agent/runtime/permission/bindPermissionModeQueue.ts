@@ -211,9 +211,24 @@ export function registerPermissionModeMessageQueueBinding(opts: {
     }
 
     if (claimedProviderAction === 'interrupt_and_send') {
+      const claimedInterruptTurnToken = steer?.getClaimedSteerTurnToken?.();
       steerSequence = steerSequence.then(async () => {
         if (!isCurrentBinding(session, messageBindingGeneration)) return;
         try {
+          if (claimedInterruptTurnToken !== undefined && steer?.getActiveTurnToken) {
+            const activeTurnToken = steer.getActiveTurnToken();
+            if (activeTurnToken === null) {
+              // The targeted turn already ended and no successor turn is active; enqueue directly
+              // without issuing a spurious cancel.
+              pushToQueueBestEffort('send');
+              return;
+            }
+            if (claimedInterruptTurnToken === null || activeTurnToken !== claimedInterruptTurnToken) {
+              // A different successor turn is now active; settle pre-effect without cancelling it.
+              await blockPendingDelivery('provider_rejected_before_acceptance');
+              return;
+            }
+          }
           if (!steer?.cancelActiveTurn) {
             throw new Error('active-turn cancellation is unavailable');
           }
@@ -264,6 +279,9 @@ export function registerPermissionModeMessageQueueBinding(opts: {
       const applyConfigDelta = didChangePermissionMode ? steer.applyConfigDeltaInFlight : undefined;
       steerSequence = steerSequence.then(async () => {
         if (!isCurrentBinding(session, messageBindingGeneration)) return;
+        let dispatchTurnToken: unknown = claimedSteerTurnToken !== undefined
+          ? claimedSteerTurnToken
+          : steer.getActiveTurnToken?.();
         if (!canSteerNow()) {
           await queueUnavailableSteer();
           return;
@@ -307,7 +325,6 @@ export function registerPermissionModeMessageQueueBinding(opts: {
           }
         }
         let didInvokeSteerText = false;
-        let dispatchTurnToken: unknown = claimedSteerTurnToken;
         try {
           if (!isCurrentBinding(session, messageBindingGeneration)) return;
           await steerReplaySeedRetirement.drain();
@@ -385,7 +402,9 @@ export function registerPermissionModeMessageQueueBinding(opts: {
             ...(steer.supportsNativeCommandInFlightSteer?.() === false ? { allowNativeCommandSteer: false } : {}),
           };
           const steerOptions = Object.keys(baseSteerOptions).length > 0 ? baseSteerOptions : undefined;
-          if (dispatchTurnToken === undefined) {
+          if (claimedSteerTurnToken === undefined) {
+            // Refresh to the turn that `steerText` actually targets if an unclaimed steer crossed
+            // a turn boundary during preparation, while keeping the pre-prep token for prep errors.
             dispatchTurnToken = steer.getActiveTurnToken?.();
           }
           didInvokeSteerText = true;

@@ -280,12 +280,15 @@ export function createSessionProviderInputConsumer<Mode, Message>(
         if (!providerInputAdmissionOpen && result.type === 'materialized') {
           const localId = readPendingLocalId(result.localId);
           if (localId && targetSession.blockPendingMessageDelivery) {
-            await targetSession.blockPendingMessageDelivery({
+            const blocked = await targetSession.blockPendingMessageDelivery({
               localIds: [localId],
               reason: 'unknown',
-            });
+            }).catch(() => false);
+            return blocked === true
+              ? { type: 'no_pending' }
+              : { type: 'retryable_transport' };
           }
-          return { type: 'no_pending' };
+          return { type: 'retryable_transport' };
         }
         return result;
       } finally {
@@ -775,7 +778,7 @@ async function materializePendingMessage<Mode, Message>(
   if (result.type === 'deferred' && result.reason === 'supervisor_auth_failed') {
     throw new PendingQueueMaterializationAuthError();
   }
-  if (result.type !== 'retryable_transport') return null;
+  if (result.type !== 'retryable_transport' || !opts.isProviderInputAdmissionOpen()) return null;
 
   // A transport retry without a server-provided delay can otherwise consume the only
   // eligibility wake and then wait forever for another event. Reuse the session client's

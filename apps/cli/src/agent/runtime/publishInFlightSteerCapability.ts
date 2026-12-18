@@ -39,7 +39,7 @@ export function publishInFlightSteerCapability(opts: {
   extraCapabilities?: Partial<NonNullable<AgentState['capabilities']>>;
 }): Promise<boolean> {
   try {
-    let applied = true;
+    let applied = false;
     const result = opts.session.updateAgentState((currentState) => {
       if (opts.isCurrent && !opts.isCurrent()) {
         applied = false;
@@ -49,6 +49,7 @@ export function publishInFlightSteerCapability(opts: {
         runtime: opts.runtime,
         nowMs: opts.nowMs,
       });
+      applied = true;
       return {
         ...currentState,
         capabilities: {

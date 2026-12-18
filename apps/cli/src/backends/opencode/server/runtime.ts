@@ -553,6 +553,19 @@ export function createOpenCodeServerRuntime(params: {
         answerArray: string[][];
         emitToolResult: boolean;
       }>;
+  const retainActiveNativeChildEntries = <Value>(
+    entries: Map<string, Value> | null,
+  ): Map<string, Value> | null => {
+    if (!entries || sidechainIdByRemoteSessionId.size === 0) return null;
+    const retained = new Map<string, Value>();
+    for (const [key, value] of entries) {
+      if ([...sidechainIdByRemoteSessionId.keys()].some((id) => key.startsWith(`${id}\u0000`))) {
+        retained.set(key, value);
+      }
+    }
+    return retained.size > 0 ? retained : null;
+  };
+
   let pendingQuestionRepliesByKey: Map<string, PendingQuestionReply> | null = null;
   let pendingPermissionRepliesByKey: Map<string, 'once' | 'reject'> | null = null;
   let userMessageIdLastTimestampMs = 0;
@@ -1680,8 +1693,8 @@ export function createOpenCodeServerRuntime(params: {
     unconfirmedQuestionBlockerIds = null;
     authoritativeRequestInventoryRefreshInFlight = null;
     authoritativeRequestInventoryRefreshRerunRequested = false;
-    pendingQuestionRepliesByKey = null;
-    pendingPermissionRepliesByKey = null;
+    pendingQuestionRepliesByKey = retainActiveNativeChildEntries(pendingQuestionRepliesByKey);
+    pendingPermissionRepliesByKey = retainActiveNativeChildEntries(pendingPermissionRepliesByKey);
     activeLifecycleMarkerId = null;
   };
 
@@ -2681,6 +2694,17 @@ export function createOpenCodeServerRuntime(params: {
   const backgroundTaskByRemoteSessionId = new Map<string, NonNullable<ReturnType<typeof parseOpenCodeToolPart>>>();
 
   const retireNativeChildAttention = (remoteSessionId: string): void => {
+    const childPrefix = `${remoteSessionId}\u0000`;
+    if (pendingPermissionRepliesByKey) {
+      for (const key of [...pendingPermissionRepliesByKey.keys()]) {
+        if (key.startsWith(childPrefix)) pendingPermissionRepliesByKey.delete(key);
+      }
+    }
+    if (pendingQuestionRepliesByKey) {
+      for (const key of [...pendingQuestionRepliesByKey.keys()]) {
+        if (key.startsWith(childPrefix)) pendingQuestionRepliesByKey.delete(key);
+      }
+    }
     // The permission owner already persists the exact native session linkage in request input.
     const requests = params.session.getAgentStateSnapshot?.()?.requests ?? {};
     for (const [requestId, request] of Object.entries(requests)) {
@@ -4090,6 +4114,16 @@ export function createOpenCodeServerRuntime(params: {
     return work;
   };
 
+  const assertProviderRequestReplyAcknowledged = (
+    acknowledged: boolean,
+    kind: 'permissionReply' | 'questionReply' | 'questionReject',
+    requestId: string,
+  ): void => {
+    if (acknowledged !== true) {
+      throw new Error(`OpenCode ${kind} was not acknowledged for request ${requestId}`);
+    }
+  };
+
   const handleQuestionAsked = async (req: OpenCodeQuestionRequest) => {
     if (req.sessionID !== sessionId && !sidechainIdByRemoteSessionId.has(req.sessionID)) return;
     const child = sidechainIdByRemoteSessionId.get(req.sessionID);
@@ -4098,17 +4132,38 @@ export function createOpenCodeServerRuntime(params: {
     const replyKey = `${req.sessionID}\u0000${req.id}`;
     const pendingRepliesForOwningTurn = pendingQuestionRepliesByKey ?? new Map<string, PendingQuestionReply>();
     pendingQuestionRepliesByKey = pendingRepliesForOwningTurn;
+    const setPendingQuestionReply = (reply: PendingQuestionReply): void => {
+      pendingRepliesForOwningTurn.set(replyKey, reply);
+      if (child && questionIsStillCurrent()) {
+        pendingQuestionRepliesByKey ??= new Map<string, PendingQuestionReply>();
+        pendingQuestionRepliesByKey.set(replyKey, reply);
+      }
+    };
+    const clearPendingQuestionReply = (): void => {
+      pendingRepliesForOwningTurn.delete(replyKey);
+      if (child) {
+        pendingQuestionRepliesByKey?.delete(replyKey);
+      }
+    };
     const existingReply = pendingRepliesForOwningTurn.get(replyKey);
     if (existingReply) {
       const c = await ensureClient();
       if (!questionIsStillCurrent()) return;
       if (existingReply.kind === 'reject') {
-        await c.questionReject({ requestId: req.id });
-        pendingRepliesForOwningTurn.delete(replyKey);
+        assertProviderRequestReplyAcknowledged(
+          await c.questionReject({ requestId: req.id }),
+          'questionReject',
+          req.id,
+        );
+        clearPendingQuestionReply();
         return;
       }
-      await c.questionReply({ requestId: req.id, answers: existingReply.answerArray });
-      pendingRepliesForOwningTurn.delete(replyKey);
+      assertProviderRequestReplyAcknowledged(
+        await c.questionReply({ requestId: req.id, answers: existingReply.answerArray }),
+        'questionReply',
+        req.id,
+      );
+      clearPendingQuestionReply();
       if (existingReply.emitToolResult) {
         params.session.sendAgentMessage(provider, {
           type: 'tool-result',
@@ -4136,14 +4191,18 @@ export function createOpenCodeServerRuntime(params: {
       const answerArray = questions.map(() => ['OK']);
       const c = await ensureClient();
       if (!questionIsStillCurrent()) return;
-      pendingRepliesForOwningTurn.set(replyKey, {
+      setPendingQuestionReply({
         kind: 'reply',
         answers: {},
         answerArray,
         emitToolResult: false,
       });
-      await c.questionReply({ requestId: req.id, answers: answerArray });
-      pendingRepliesForOwningTurn.delete(replyKey);
+      assertProviderRequestReplyAcknowledged(
+        await c.questionReply({ requestId: req.id, answers: answerArray }),
+        'questionReply',
+        req.id,
+      );
+      clearPendingQuestionReply();
       return;
     }
 
@@ -4241,12 +4300,16 @@ export function createOpenCodeServerRuntime(params: {
         type: 'message',
         message: 'Question request handling failed. For safety, the request was rejected.',
       });
-      pendingRepliesForOwningTurn.set(replyKey, { kind: 'reject' });
+      setPendingQuestionReply({ kind: 'reject' });
       try {
         const c = await ensureClient();
         if (!questionIsStillCurrent()) return;
-        await c.questionReject({ requestId: req.id });
-        pendingRepliesForOwningTurn.delete(replyKey);
+        assertProviderRequestReplyAcknowledged(
+          await c.questionReject({ requestId: req.id }),
+          'questionReject',
+          req.id,
+        );
+        clearPendingQuestionReply();
       } catch (replyError) {
         logger.debug('[OpenCodeServer] failed to reject question request after handler error', {
           requestId: req.id,
@@ -4266,7 +4329,7 @@ export function createOpenCodeServerRuntime(params: {
       const answersByKey = decision.answers;
       const answers = answersByKey && typeof answersByKey === 'object' && !Array.isArray(answersByKey) ? answersByKey : {};
       const answerArray = buildQuestionAnswersArray({ questions, answersByQuestionKey: answers });
-      pendingRepliesForOwningTurn.set(replyKey, {
+      setPendingQuestionReply({
         kind: 'reply',
         answers,
         answerArray,
@@ -4274,8 +4337,12 @@ export function createOpenCodeServerRuntime(params: {
       });
       const c = await ensureClient();
       if (!questionIsStillCurrent()) return;
-      await c.questionReply({ requestId: req.id, answers: answerArray });
-      pendingRepliesForOwningTurn.delete(replyKey);
+      assertProviderRequestReplyAcknowledged(
+        await c.questionReply({ requestId: req.id, answers: answerArray }),
+        'questionReply',
+        req.id,
+      );
+      clearPendingQuestionReply();
       params.session.sendAgentMessage(provider, {
         type: 'tool-result',
         callId: req.id,
@@ -4285,11 +4352,15 @@ export function createOpenCodeServerRuntime(params: {
       return;
     }
 
-    pendingRepliesForOwningTurn.set(replyKey, { kind: 'reject' });
+    setPendingQuestionReply({ kind: 'reject' });
     const c = await ensureClient();
     if (!questionIsStillCurrent()) return;
-    await c.questionReject({ requestId: req.id });
-    pendingRepliesForOwningTurn.delete(replyKey);
+    assertProviderRequestReplyAcknowledged(
+      await c.questionReject({ requestId: req.id }),
+      'questionReject',
+      req.id,
+    );
+    clearPendingQuestionReply();
   };
 
   const handlePermissionAsked = async (req: OpenCodePermissionRequest) => {
@@ -4299,21 +4370,42 @@ export function createOpenCodeServerRuntime(params: {
     const replyKey = `${req.sessionID}\u0000${req.id}`;
     const pendingRepliesForOwningTurn = pendingPermissionRepliesByKey ?? new Map<string, 'once' | 'reject'>();
     pendingPermissionRepliesByKey = pendingRepliesForOwningTurn;
+    const setPendingPermissionReply = (reply: 'once' | 'reject'): void => {
+      pendingRepliesForOwningTurn.set(replyKey, reply);
+      if (child && permissionIsStillCurrent()) {
+        pendingPermissionRepliesByKey ??= new Map<string, 'once' | 'reject'>();
+        pendingPermissionRepliesByKey.set(replyKey, reply);
+      }
+    };
+    const clearPendingPermissionReply = (): void => {
+      pendingRepliesForOwningTurn.delete(replyKey);
+      if (child) {
+        pendingPermissionRepliesByKey?.delete(replyKey);
+      }
+    };
     const existingReply = pendingRepliesForOwningTurn.get(replyKey);
     if (existingReply) {
       const c = await ensureClient();
       if (!permissionIsStillCurrent()) return;
-      await c.permissionReply({ requestId: req.id, reply: existingReply });
-      pendingRepliesForOwningTurn.delete(replyKey);
+      assertProviderRequestReplyAcknowledged(
+        await c.permissionReply({ requestId: req.id, reply: existingReply }),
+        'permissionReply',
+        req.id,
+      );
+      clearPendingPermissionReply();
       return;
     }
     const sendRecordedPermissionReply = async (
       clientToUse: OpenCodeServerRuntimeClient,
       reply: 'once' | 'reject',
     ): Promise<void> => {
-      pendingRepliesForOwningTurn.set(replyKey, reply);
-      await clientToUse.permissionReply({ requestId: req.id, reply });
-      pendingRepliesForOwningTurn.delete(replyKey);
+      setPendingPermissionReply(reply);
+      assertProviderRequestReplyAcknowledged(
+        await clientToUse.permissionReply({ requestId: req.id, reply }),
+        'permissionReply',
+        req.id,
+      );
+      clearPendingPermissionReply();
     };
     const isParentRequest = req.sessionID === sessionId;
     if (isParentRequest) {
@@ -4358,7 +4450,7 @@ export function createOpenCodeServerRuntime(params: {
       }
     } catch (error) {
       if (!permissionIsStillCurrent()) return;
-      pendingRepliesForOwningTurn.set(replyKey, 'reject');
+      setPendingPermissionReply('reject');
       logger.debug('[OpenCodeServer] permission handler threw; rejecting permission request (fail-closed)', {
         requestId: req.id,
         permission: req.permission,
@@ -4369,8 +4461,12 @@ export function createOpenCodeServerRuntime(params: {
         message: 'Permission request handling failed. For safety, the request was rejected.',
       });
       try {
-        await c.permissionReply({ requestId: req.id, reply: 'reject' });
-        pendingRepliesForOwningTurn.delete(replyKey);
+        assertProviderRequestReplyAcknowledged(
+          await c.permissionReply({ requestId: req.id, reply: 'reject' }),
+          'permissionReply',
+          req.id,
+        );
+        clearPendingPermissionReply();
       } catch (replyError) {
         logger.debug('[OpenCodeServer] failed to reject permission request after handler error (non-fatal)', {
           requestId: req.id,
@@ -5911,12 +6007,12 @@ export function createOpenCodeServerRuntime(params: {
               turnTerminalAssistantEvidenceSeen = (
                 turnTerminalAssistantEvidenceSeen || snapshot.turnTerminalAssistantEvidenceSeen
               );
+              reconcileLiveObservedUserMessagesAgainstPendingSteers();
               const deferredPreSteerEntries = [...deferredPreSteerTerminalAssistantInfos.values()];
               deferredPreSteerTerminalAssistantInfos.clear();
               for (const deferredInfo of deferredPreSteerEntries) {
                 observeAssistantCompletionInfoForActiveTurn(deferredInfo);
               }
-              reconcileLiveObservedUserMessagesAgainstPendingSteers();
               syncInFlightSteerState();
             }
           }
@@ -6067,8 +6163,8 @@ export function createOpenCodeServerRuntime(params: {
       inFlightQuestionIds = new Set<string>();
       unconfirmedPermissionBlockerIds = new Set<string>();
       unconfirmedQuestionBlockerIds = new Set<string>();
-      pendingPermissionRepliesByKey = new Map<string, 'once' | 'reject'>();
-      pendingQuestionRepliesByKey = new Map<string, PendingQuestionReply>();
+      pendingPermissionRepliesByKey = retainActiveNativeChildEntries(pendingPermissionRepliesByKey) ?? new Map<string, 'once' | 'reject'>();
+      pendingQuestionRepliesByKey = retainActiveNativeChildEntries(pendingQuestionRepliesByKey) ?? new Map<string, PendingQuestionReply>();
       syncInFlightSteerState();
 
       const serverReadyForPrompt = await waitForServerConnectedBeforePrompt(thisTurnDeferred, promptSessionId);
@@ -6517,6 +6613,8 @@ export function createOpenCodeServerRuntime(params: {
         const childSessionIds = Array.from(sidechainIdByRemoteSessionId.keys());
         sidechainIdByRemoteSessionId.clear();
         for (const childSessionId of childSessionIds) retireNativeChildAttention(childSessionId);
+        pendingPermissionRepliesByKey = null;
+        pendingQuestionRepliesByKey = null;
         backgroundTaskByRemoteSessionId.clear();
         completedBackgroundTaskCallKeys.clear();
         sidechainStreamSeenBySidechainId.clear();

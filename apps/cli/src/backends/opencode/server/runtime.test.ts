@@ -16309,27 +16309,34 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
     }
   });
 
-  it('retries the exact decided permission and question replies across inventory refresh even if permission mode changes', async () => {
+  it('retries the exact decided permission and question replies across inventory refresh even if permission mode changes or V1 returns false', async () => {
     const restoreEnv = withEnvForTest({
       HAPPIER_OPENCODE_SERVER_STATUS_POLL_ENABLED: '0',
     });
     const client = createFakeClient();
-    const session = createFakeSession();
+    let agentState: AgentState = { requests: {}, completedRequests: {} };
+    const session = { ...createFakeSession(), getAgentStateSnapshot: () => agentState };
+    const permissionSession = createMutableApiSessionClientFixture({
+      overrides: {
+        sessionId: session.sessionId,
+        getAgentStateSnapshot: () => agentState,
+        updateAgentState: async (updater) => {
+          agentState = updater(agentState);
+        },
+        updateAgentStateRequestSettlement: async (updater) => {
+          agentState = updater(agentState);
+        },
+      },
+    });
+    const permissionHandler = new ProviderEnforcedPermissionHandler(permissionSession, { logPrefix: '[Test]' });
+    const respondToPermission = (payload: unknown) => permissionSession.rpcHandlerManager.invokeLocal('permission', payload);
     let currentPermissionMode: 'default' | 'yolo' = 'default';
-    const permissionHandler = {
-      handleToolCall: vi.fn(async (_id: string, toolName: string) => {
-        if (toolName === 'AskUserQuestion') {
-          return { decision: 'approved' as const, answers: { 'Pick one?': ['Option A'] } };
-        }
-        return { decision: 'denied' as const };
-      }),
-    };
     const runtime = createOpenCodeServerRuntime({
       directory: '/tmp',
       session,
       messageBuffer: new MessageBuffer(),
       mcpServers: {},
-      permissionHandler: permissionHandler as unknown as ProviderEnforcedPermissionHandler,
+      permissionHandler,
       getPermissionMode: () => currentPermissionMode,
       onThinkingChange: vi.fn(),
     }, {
@@ -16347,11 +16354,12 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
         void promptPromise.catch(() => undefined);
         await expect.poll(() => client.sessionPromptAsync.mock.calls.length).toBe(1);
 
-        // User denies perm_deny in default mode, but the reject POST fails transiently.
-        // Before inventory refresh finishes, user switches session mode to yolo.
+        // User denies perm_deny through the real permission RPC boundary in default mode,
+        // and the V1 client returns false (unacknowledged). Before inventory refresh finishes,
+        // user switches session mode to yolo.
         let releasePermList!: (rows: Array<Record<string, unknown>>) => void;
         client.permissionReply
-          .mockRejectedValueOnce(new Error('transient reject failure'))
+          .mockResolvedValueOnce(false)
           .mockResolvedValueOnce(true);
         client.permissionList.mockImplementationOnce(() => new Promise((resolve) => {
           releasePermList = resolve;
@@ -16363,31 +16371,33 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
             properties: { id: 'perm_deny', sessionID: 'ses_1', permission: 'bash', patterns: ['rm -rf /tmp/x'], always: [], metadata: {} },
           },
         });
+        await expect.poll(() => Object.keys(agentState.requests ?? {})).toContain('perm_deny');
+        await respondToPermission({ id: 'perm_deny', approved: false, decision: 'denied' });
         await expect.poll(() => client.permissionReply.mock.calls.length).toBe(1);
         expect(client.permissionReply).toHaveBeenNthCalledWith(1, { requestId: 'perm_deny', reply: 'reject' });
-        expect(permissionHandler.handleToolCall).toHaveBeenCalledTimes(1);
+        expect(runtime.canSteerPrompt()).toBe(false);
 
-        // Switch mode to yolo before inventory refresh completes; retry MUST still send 'reject', NOT 'once'.
+        // Switch mode to yolo before inventory refresh completes; retry MUST still send 'reject', NOT 'once',
+        // and must NOT create a new UI permission request.
         currentPermissionMode = 'yolo';
         releasePermList([
           { id: 'perm_deny', sessionID: 'ses_1', permission: 'bash', patterns: ['rm -rf /tmp/x'], always: [], metadata: {} },
         ]);
         await expect.poll(() => client.permissionReply.mock.calls.length).toBe(2);
         expect(client.permissionReply).toHaveBeenNthCalledWith(2, { requestId: 'perm_deny', reply: 'reject' });
-        expect(permissionHandler.handleToolCall).toHaveBeenCalledTimes(1);
+        expect(Object.keys(agentState.requests ?? {})).not.toContain('perm_deny');
         await expect.poll(() => runtime.canSteerPrompt()).toBe(true);
 
-        // Question reply transient failure must retry exact recorded answers without re-prompting handleToolCall.
+        // Question reply V1 `false` acknowledgement must retain exact user answers without emitting a premature
+        // tool-result or re-prompting through the permission handler, and succeed on retry.
+        const toolResultsBeforeQuestion = sentAgentMessagesOfType(session, 'tool-result').length;
+        let releaseQuestionList!: (rows: Array<Record<string, unknown>>) => void;
         client.questionReply
-          .mockRejectedValueOnce(new Error('transient question failure'))
+          .mockResolvedValueOnce(false)
           .mockResolvedValueOnce(true);
-        client.questionList.mockResolvedValueOnce([
-          {
-            id: 'q_keep_answer',
-            sessionID: 'ses_1',
-            questions: [{ question: 'Pick one?', header: 'Choice', options: [{ label: 'Option A', description: 'A' }] }],
-          },
-        ]);
+        client.questionList.mockImplementationOnce(() => new Promise((resolve) => {
+          releaseQuestionList = resolve;
+        }));
         await client.__emit({
           directory: '/tmp',
           payload: {
@@ -16399,9 +16409,29 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
             },
           },
         });
+        await expect.poll(() => Object.keys(agentState.requests ?? {})).toContain('q_keep_answer');
+        await respondToPermission({
+          id: 'q_keep_answer',
+          approved: true,
+          decision: 'approved',
+          structuredAnswersV1: { 'Pick one?': ['Option A'] },
+        });
+        await expect.poll(() => client.questionReply.mock.calls.length).toBe(1);
+        // Must NOT emit tool-result while questionReply returned false!
+        expect(sentAgentMessagesOfType(session, 'tool-result').length).toBe(toolResultsBeforeQuestion);
+        expect(runtime.canSteerPrompt()).toBe(false);
+
+        releaseQuestionList([
+          {
+            id: 'q_keep_answer',
+            sessionID: 'ses_1',
+            questions: [{ question: 'Pick one?', header: 'Choice', options: [{ label: 'Option A', description: 'A' }] }],
+          },
+        ]);
         await expect.poll(() => client.questionReply.mock.calls.length).toBe(2);
         expect(client.questionReply).toHaveBeenNthCalledWith(2, { requestId: 'q_keep_answer', answers: [['Option A']] });
-        expect(permissionHandler.handleToolCall).toHaveBeenCalledTimes(2);
+        expect(Object.keys(agentState.requests ?? {})).not.toContain('q_keep_answer');
+        expect(sentAgentMessagesOfType(session, 'tool-result').length).toBe(toolResultsBeforeQuestion + 1);
         await expect.poll(() => runtime.canSteerPrompt()).toBe(true);
       } finally {
         await runtime.cancel().catch(() => {});
@@ -16481,6 +16511,106 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
         await expect(runtime.steerPrompt('second live steer', { localId: 'local-live-reconcile-u3' }))
           .resolves.toBeUndefined();
         expect(client.sessionPromptAsync).toHaveBeenCalledTimes(3);
+      } finally {
+        await runtime.cancel().catch(() => {});
+        await promptPromise?.catch(() => undefined);
+        await runtime.reset().catch(() => {});
+      }
+    } finally {
+      restoreEnv();
+    }
+  });
+
+  it('reconciles buffered live steer user text before replaying deferred terminal replies on 409 rollback', async () => {
+    const restoreEnv = withEnvForTest({
+      HAPPIER_OPENCODE_SERVER_STATUS_POLL_ENABLED: '0',
+    });
+    const client = createFakeClient();
+    const session = createFakeSession();
+    const runtime = createOpenCodeServerRuntime({
+      directory: '/tmp',
+      session,
+      messageBuffer: new MessageBuffer(),
+      mcpServers: {},
+      permissionHandler: createFakePermissionHandler() as unknown as ProviderEnforcedPermissionHandler,
+      onThinkingChange: vi.fn(),
+    }, {
+      createClient: async () => client as unknown as OpenCodeServerRuntimeClient,
+    });
+
+    let promptPromise: Promise<void> | null = null;
+    try {
+      try {
+        await runtime.startOrLoad({ resumeId: 'ses_1', importHistory: false });
+        runtime.beginTurn();
+        promptPromise = (runtime as unknown as {
+          sendPromptWithMeta: (params: { text: string; localId: string }) => Promise<void>;
+        }).sendPromptWithMeta({ text: 'base task', localId: 'local-rollback-order-u1' });
+        void promptPromise.catch(() => undefined);
+        await expect.poll(() => client.sessionPromptAsync.mock.calls.length).toBe(1);
+
+        // Steer U2 is accepted without caller messageId.
+        await runtime.steerPrompt('keep going', { localId: 'local-rollback-order-u2' });
+
+        // Steer U3 sends identical text; hold U3's POST in flight while U2's user message and terminal
+        // assistant reply arrive over live SSE.
+        let rejectSteer3!: (err: Error) => void;
+        client.sessionPromptAsync.mockImplementationOnce((args) => {
+          args?.beforePostCheck?.();
+          args?.onBeforePost?.();
+          return new Promise<void>((_resolve, reject) => {
+            rejectSteer3 = reject;
+          });
+        });
+        const steer3Promise = runtime.steerPrompt('keep going', { localId: 'local-rollback-order-u3' });
+        await expect.poll(() => client.sessionPromptAsync.mock.calls.length).toBe(3);
+
+        // U2's user message arrives while U3 is in flight (buffered because U3 is in_flight with identical text),
+        // followed by U2's terminal assistant reply (deferred while U3 is in flight).
+        await client.__emit({
+          directory: '/tmp',
+          payload: {
+            type: 'message.updated',
+            properties: { info: { id: 'msg_u2_buffered', sessionID: 'ses_1', role: 'user', time: { created: 110 } } },
+          },
+        });
+        await client.__emit({
+          directory: '/tmp',
+          payload: {
+            type: 'message.part.updated',
+            properties: {
+              part: { id: 'p_u2_buf', sessionID: 'ses_1', messageID: 'msg_u2_buffered', type: 'text', text: 'keep going' },
+            },
+          },
+        });
+        await client.__emit({
+          directory: '/tmp',
+          payload: {
+            type: 'message.updated',
+            properties: {
+              info: {
+                id: 'msg_a2_deferred',
+                sessionID: 'ses_1',
+                role: 'assistant',
+                parentID: 'msg_u2_buffered',
+                finish: 'stop',
+                time: { created: 111, completed: 115 },
+              },
+            },
+          },
+        });
+
+        // U3 returns 409 -> rollback MUST match msg_u2_buffered BEFORE replaying msg_a2_deferred so
+        // terminal evidence is immediately satisfied even if idle history read fails!
+        rejectSteer3(new Error('OpenCode HTTP POST /api/session/ses_1/prompt failed: 409 Conflict'));
+        await expect(steer3Promise).rejects.toBeInstanceOf(ProviderPromptSubmissionRejectedBeforeEffectError);
+
+        client.sessionMessagesListRaw.mockRejectedValueOnce(new Error('history read unavailable'));
+        await client.__emit({
+          directory: '/tmp',
+          payload: { type: 'session.idle', properties: { sessionID: 'ses_1' } },
+        });
+        await expect(promptPromise).resolves.toBeUndefined();
       } finally {
         await runtime.cancel().catch(() => {});
         await promptPromise?.catch(() => undefined);

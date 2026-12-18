@@ -172,5 +172,14 @@ describe('publishInFlightSteerCapability — unavailable-reason seam (lane P, O-
     state = pendingUpdater!(state);
     await expect(secondWrite).resolves.toBe(false);
     expect(state.capabilities?.inFlightSteerAvailable).toBe(false);
+
+    // No-op session stubs that resolve updateAgentState without calling updater must return false.
+    const noopSession = {
+      updateAgentState: async (_updater: (current: AgentState) => AgentState) => undefined,
+    };
+    await expect(publishInFlightSteerCapability({
+      session: noopSession as any,
+      runtime: { supportsInFlightSteer: () => true, canSteerPrompt: () => true } as any,
+    })).resolves.toBe(false);
   });
 });

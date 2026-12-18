@@ -1737,4 +1737,167 @@ describe('registerPermissionModeMessageQueueBinding (steer-bounce corrective pub
     expect(steerText).toHaveBeenCalledTimes(1);
     expect(session.blockPendingMessageDelivery).not.toHaveBeenCalled();
   });
+
+  it('binds claimed interrupt_and_send to the claimed turn so it never cancels a successor turn, and enqueues directly if idle', async () => {
+    const { queue } = createQueue();
+    const { session, emitUserMessage } = createSessionHarness();
+    const turn1 = { id: 'turn-1' };
+    const turn2 = { id: 'turn-2' };
+    let activeTurnToken: unknown = turn1;
+    let claimedTurnToken: unknown = turn1;
+    let releaseFirstSteer!: () => void;
+    const cancelActiveTurn = vi.fn(async () => undefined);
+    const steerText = vi.fn(async () => {
+      await new Promise<void>((resolve) => {
+        releaseFirstSteer = resolve;
+      });
+    });
+
+    registerPermissionModeMessageQueueBinding({
+      session: session as any,
+      queue,
+      getCurrentPermissionMode: () => 'default',
+      setCurrentPermissionMode: () => {},
+      inFlightSteer: {
+        isTurnInFlight: () => activeTurnToken !== null,
+        supportsInFlightSteer: () => true,
+        canSteerPrompt: () => activeTurnToken !== null,
+        getActiveTurnToken: () => activeTurnToken,
+        getClaimedSteerTurnToken: () => claimedTurnToken,
+        cancelActiveTurn,
+        steerText,
+      },
+    } as any);
+
+    // Hold steerSequence busy on turn 1 while an interrupt_and_send targeting turn 1 is queued behind it.
+    emitUserMessage(
+      { content: { text: 'steer turn 1' }, localId: 'local-hold-turn1', meta: {} },
+      { pendingProviderAction: 'steer', pendingRequestedAction: { v: 1, kind: 'steer_if_active' } },
+    );
+    await vi.waitFor(() => expect(steerText).toHaveBeenCalledTimes(1));
+
+    claimedTurnToken = turn1;
+    emitUserMessage(
+      { content: { text: 'interrupt turn 1' }, localId: 'local-interrupt-stale-turn1', meta: {} },
+      { pendingProviderAction: 'interrupt_and_send' },
+    );
+
+    // Turn 1 finishes and Turn 2 starts before interrupt_and_send executes.
+    activeTurnToken = turn2;
+    releaseFirstSteer();
+    await waitForSteerWork();
+
+    expect(cancelActiveTurn).not.toHaveBeenCalled();
+    expect(session.blockPendingMessageDelivery).toHaveBeenCalledWith({
+      localIds: ['local-interrupt-stale-turn1'],
+      reason: 'provider_rejected_before_acceptance',
+    });
+    expect(queue.size()).toBe(0);
+
+    // If the targeted turn already ended and NO successor turn is active (activeTurnToken === null),
+    // enqueue directly as 'send' without calling cancelActiveTurn.
+    claimedTurnToken = turn2;
+    activeTurnToken = null;
+    emitUserMessage(
+      { content: { text: 'send now after idle' }, localId: 'local-interrupt-already-idle', meta: {} },
+      { pendingProviderAction: 'interrupt_and_send' },
+    );
+    await waitForSteerWork();
+
+    expect(cancelActiveTurn).not.toHaveBeenCalled();
+    expect(queue.size()).toBe(1);
+  });
+
+  it('captures dispatch turn token before prompt preparation for unclaimed steers so a prep failure after turn rollover does not poison turn 2', async () => {
+    const { queue } = createQueue();
+    const { session, emitUserMessage } = createSessionHarness();
+    let agentState: Record<string, any> = {
+      capabilities: { inFlightSteerAvailable: true, inFlightSteerUnavailableReason: null },
+    };
+    const turn1 = { id: 'turn-1' };
+    const turn2 = { id: 'turn-2' };
+    let activeTurnToken: unknown = turn1;
+    const steerText = vi.fn(async () => undefined);
+    const sessionWithPrep = {
+      ...session,
+      updateAgentState: vi.fn((updater: (current: Record<string, any>) => Record<string, any>) => {
+        agentState = updater(agentState);
+      }),
+      getMetadataSnapshot: () => ({}),
+    };
+
+    registerPermissionModeMessageQueueBinding({
+      session: sessionWithPrep as any,
+      queue,
+      getCurrentPermissionMode: () => 'default',
+      setCurrentPermissionMode: () => {},
+      inFlightSteer: {
+        isTurnInFlight: () => true,
+        supportsInFlightSteer: () => true,
+        canSteerPrompt: () => true,
+        getActiveTurnToken: () => activeTurnToken,
+        isProviderNativeCommand: async () => {
+          // Turn 1 ends and Turn 2 opens during prompt preparation before preparation throws.
+          activeTurnToken = turn2;
+          throw new Error('prompt preparation failed');
+        },
+        steerText,
+      },
+    } as any);
+
+    emitUserMessage({ content: { text: 'unclaimed prep fail' }, localId: 'local-unclaimed-prep-fail', meta: {} });
+    await waitForSteerWork();
+
+    expect(steerText).not.toHaveBeenCalled();
+    expect(queue.size()).toBe(1);
+    expect(agentState.capabilities?.inFlightSteerAvailable).toBe(true);
+    expect(agentState.capabilities?.inFlightSteerUnavailableReason).toBeNull();
+
+    // Conversely, if preparation succeeds across Turn 2 -> Turn 3 rollover and steerText itself
+    // dispatches into Turn 3 and bounces while Turn 3 is still active, unsafe_window MUST publish for Turn 3.
+    const turn3 = { id: 'turn-3' };
+    let prepCallCount = 0;
+    const bounceSteerText = vi.fn(async () => {
+      throw new Error('turn 3 unsafe window');
+    });
+    const { queue: queue2 } = createQueue();
+    const { session: session2, emitUserMessage: emitUserMessage2 } = createSessionHarness();
+    let agentState2: Record<string, any> = {
+      capabilities: { inFlightSteerAvailable: true, inFlightSteerUnavailableReason: null },
+    };
+    let activeTurn2: unknown = turn2;
+    registerPermissionModeMessageQueueBinding({
+      session: {
+        ...session2,
+        updateAgentState: vi.fn((updater: (current: Record<string, any>) => Record<string, any>) => {
+          agentState2 = updater(agentState2);
+        }),
+        getMetadataSnapshot: () => ({}),
+      } as any,
+      queue: queue2,
+      getCurrentPermissionMode: () => 'default',
+      setCurrentPermissionMode: () => {},
+      inFlightSteer: {
+        isTurnInFlight: () => true,
+        supportsInFlightSteer: () => true,
+        canSteerPrompt: () => true,
+        getActiveTurnToken: () => activeTurn2,
+        isProviderNativeCommand: async () => {
+          prepCallCount += 1;
+          activeTurn2 = turn3;
+          return false;
+        },
+        steerText: bounceSteerText,
+      },
+    } as any);
+
+    emitUserMessage2({ content: { text: 'unclaimed turn 3 bounce' }, localId: 'local-unclaimed-turn3-bounce', meta: {} });
+    await waitForSteerWork();
+
+    expect(prepCallCount).toBe(1);
+    expect(bounceSteerText).toHaveBeenCalledTimes(1);
+    expect(queue2.size()).toBe(1);
+    expect(agentState2.capabilities?.inFlightSteerAvailable).toBe(false);
+    expect(agentState2.capabilities?.inFlightSteerUnavailableReason).toBe('unsafe_window');
+  });
 });
