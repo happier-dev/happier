@@ -64,13 +64,15 @@ export const ThemeProfileEditorView = React.memo(
     const phone = useDeviceType() === 'phone';
     const { header } = props;
   const onShare = header.onShare;
-  // Share as plugin follows Export file; destructive rows stay last.
+  // Share as plugin follows Store publication or Export file; destructive rows stay last.
   const headerMenu = React.useMemo(() => {
     if (!onShare) return header.menu;
     const share = { id: 'share-plugin', title: t('settingsAppearance.themeProfiles.shareAsPlugin'), onSelect: onShare };
     const exportIndex = header.menu.findIndex((action) => action.id === 'export');
+    const publishIndex = header.menu.findIndex((action) => action.id === 'publish-store');
     const firstDestructive = header.menu.findIndex((action) => action.destructive === true);
-    const at = exportIndex >= 0 ? exportIndex + 1 : firstDestructive >= 0 ? firstDestructive : header.menu.length;
+    const at = publishIndex >= 0 ? publishIndex + 1 : exportIndex >= 0 ? exportIndex + 1
+      : firstDestructive >= 0 ? firstDestructive : header.menu.length;
     return [...header.menu.slice(0, at), share, ...header.menu.slice(at)];
   }, [header.menu, onShare]);
     const views = React.useMemo(

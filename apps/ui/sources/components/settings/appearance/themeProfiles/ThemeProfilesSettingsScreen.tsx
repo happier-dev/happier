@@ -18,6 +18,7 @@ import { buildThemePresetSourceOptions } from './themeProfilePresetOptions';
 import { ThemeLibraryView } from './ThemeLibraryView';
 import { useThemeActionExecution } from './useThemeActionExecution';
 import { useThemePluginShare } from './useThemePluginShare';
+import { useThemeStorePublish } from './useThemeStorePublish';
 import { useThemeLibraryModel, type ThemeLibraryModelInput } from './useThemeLibraryModel';
 import { ThemeDevicePickerHost } from './ThemeDevicePickerHost';
 import type { ThemeDevicePickerInput } from './useThemeDevicePicker';
@@ -64,6 +65,7 @@ export const ThemeProfilesSettingsScreen = React.memo(function ThemeProfilesSett
     const darkDevicesAnchor = React.useRef<unknown>(null);
     const dismissDevices = React.useCallback(() => setDeviceTarget(null), []);
     const share = useThemePluginShare(execute, inventory.entries);
+    const publishToStore = useThemeStorePublish();
     const labels = React.useMemo(() => ({
         sourceYours: t('settingsAppearance.themeProfiles.sourceYours'),
         sourceStore: t('settingsAppearance.themeProfiles.sourceStore'),
@@ -75,11 +77,12 @@ export const ThemeProfilesSettingsScreen = React.memo(function ThemeProfilesSett
         onCreate: (from?: string) => router.push(profileEditorRoute('new', from)),
         onEdit: (id: string) => router.push(profileEditorRoute(id)),
         onExport: (id: string) => router.push(profileExportRoute(id)),
+        onPublishToStore: (reference: ThemeReference, name: string) => publishToStore(reference, name),
         onShare: (reference: ThemeReference) => share([reference]),
         onImport: () => router.push('/settings/appearance/themes/import'),
         onOpenStore: () => router.push(buildPluginsHomeRoute('app', { view: 'kind', kind: 'theme' }) as never),
         onUpdate: () => router.push('/settings/system-status'),
-    }), [router, share]);
+    }), [publishToStore, router, share]);
     const input: ThemeLibraryModelInput = {
         options,
         pluginNames,

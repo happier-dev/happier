@@ -564,6 +564,34 @@ describe('Theme profile settings screen', () => {
         expect(getThemeProfiles().activeProfileIds.light).toBeNull();
     });
 
+    it('opens the shared Store sheet for a saved theme from its library and editor menus', async () => {
+        const profile = { ...baseProfile('ocean'), name: 'Ocean at dusk' };
+        setThemeProfiles({ activeProfileIds: { light: profile.id, dark: null }, profiles: [profile] });
+        const tileId = getThemePresetSourceReferenceId({ kind: 'artifact', id: profile.id });
+        const library = await renderProfilesScreen();
+        await vi.waitFor(() => expect(findTileMenuAction(library, tileId, 'delete')).toBeDefined());
+        expect(findTileMenuAction(library, tileId, 'share-plugin')).toBeDefined();
+        const publishFromLibrary = findTileMenuAction(library, tileId, 'publish-store');
+        expect(publishFromLibrary).toBeDefined();
+        const libraryCalls = vi.mocked(Modal.show).mock.calls.length;
+        await act(async () => { publishFromLibrary!.onSelect(); });
+        await vi.waitFor(() => expect(vi.mocked(Modal.show).mock.calls.length).toBeGreaterThan(libraryCalls));
+        expect(vi.mocked(Modal.show).mock.calls.at(-1)?.[0]).toMatchObject({ props: {
+            artifactId: profile.id, kind: THEME_ARTIFACT_KIND, scope: account.scope,
+        } });
+
+        const editor = await renderEditorScreen(profile.id);
+        await vi.waitFor(async () => expect(await findHeaderMenuAction(editor, 'share-plugin')).toBeDefined());
+        const publishFromEditor = await findHeaderMenuAction(editor, 'publish-store');
+        expect(publishFromEditor).toBeDefined();
+        const editorCalls = vi.mocked(Modal.show).mock.calls.length;
+        await act(async () => { publishFromEditor!.onSelect(); });
+        await vi.waitFor(() => expect(vi.mocked(Modal.show).mock.calls.length).toBeGreaterThan(editorCalls));
+        expect(vi.mocked(Modal.show).mock.calls.at(-1)?.[0]).toMatchObject({ props: {
+            artifactId: profile.id, kind: THEME_ARTIFACT_KIND, scope: account.scope,
+        } });
+    });
+
     it('names the contributing plugin in the library and in-use slot', async () => {
         const pluginId = 'sample.palette';
         const contributionId = 'paper';

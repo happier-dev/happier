@@ -40,6 +40,7 @@ export type ThemeLibraryModelInput = Readonly<{
     onCreate: (from?: string) => void;
     onEdit: (id: string) => void;
     onExport: (id: string) => void;
+    onPublishToStore?: (reference: ThemeReference, name: string) => void;
     onShare?: (reference: ThemeReference) => void;
     onImport: () => void;
     onOpenStore?: () => void;
@@ -120,6 +121,11 @@ export function useThemeLibraryModel(input: ThemeLibraryModelInput, execute: The
         menu.push({ id: 'duplicate', title: t('settingsAppearance.themeProfiles.duplicateTheme'), onSelect: () => input.onCreate(option.id) });
         if (option.reference) menu.push({ id: 'export', title: input.labels.exportFile, onSelect: () => input.onExport(option.id) });
         const reference = option.reference;
+        const publishReference = option.entry?.editable && reference?.kind === 'artifact' ? reference : null;
+        const publishToStore = input.onPublishToStore;
+        if (publishReference && publishToStore) {
+            menu.push({ id: 'publish-store', title: t('capabilities.store.community.publish.entry'), onSelect: () => publishToStore(publishReference, title(option)) });
+        }
         const share = input.onShare;
         return { key: option.id, name: title(option), sourceLabel: sourceLabel(option), preview: previewFor(option, option.preferredMode),
             dual: (option.entry?.modes?.length ?? 1) > 1,
@@ -127,7 +133,7 @@ export function useThemeLibraryModel(input: ThemeLibraryModelInput, execute: The
                 option.entry?.miniatures?.[previewMode] ? { kind: 'miniature' as const, miniature: option.entry.miniatures[previewMode]! } : previewFor(option, previewMode)])), menu,
             ...(option.entry?.editable && reference ? { onDelete: () => deleteTheme(option.id, reference) } : {}),
             ...(option.entry?.editable && reference && share ? { onShare: () => share(reference) } : {}) };
-    }), [input.options, input.onEdit, input.onCreate, input.onExport, input.onShare, input.labels, title, sourceLabel, previewFor, deleteTheme]);
+    }), [input.options, input.onEdit, input.onCreate, input.onExport, input.onPublishToStore, input.onShare, input.labels, title, sourceLabel, previewFor, deleteTheme]);
     const retainedTiles = React.useRef<readonly ThemeLibraryTile[]>([]);
     retainedTiles.current = retainDeep(retainedTiles.current, tiles);
     const stableTiles = retainedTiles.current;

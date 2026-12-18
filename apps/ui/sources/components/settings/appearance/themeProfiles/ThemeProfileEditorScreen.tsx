@@ -36,6 +36,7 @@ import { confirmThemeProfileDelete, useThemeActionExecution } from './useThemeAc
 import { createThemeProfileEditorActions } from './themeProfileEditorActions';
 import { useThemeProfileEditorPreview } from './useThemeProfileEditorPreview';
 import { useThemePluginShare } from './useThemePluginShare';
+import { useThemeStorePublish } from './useThemeStorePublish';
 import type { ThemeEditorView, ThemeProfileEditorViewProps } from './themeProfileEditorViewTypes';
 import { buildThemeProfileTokenGroups, getThemeProfileRecentColors, resolveThemeProfileEditorDraft } from './themeProfileEditorModel';
 import {
@@ -148,6 +149,7 @@ function ThemeProfileEditorDraft({ profileId, previewRef, startFrom, requestedVi
     const readonly = !isNewProfile && sourceProfile?.source !== undefined && sourceProfile.source.kind !== 'yours';
     const entries = useThemeLibraryEntries(presented && (isNewProfile || sourceProfile !== null && !readonly));
     const share = useThemePluginShare(executeTheme, entries);
+    const publishToStore = useThemeStorePublish();
     const persisted = !isNewProfile && sourceDocument !== null;
     const presetOptions = React.useMemo(() => buildThemePresetSourceOptions(entries), [entries]);
     const initialPresetId = initialSource.current ? getThemePresetSourceReferenceId(initialSource.current) : initialMode;
@@ -273,6 +275,10 @@ function ThemeProfileEditorDraft({ profileId, previewRef, startFrom, requestedVi
         if (!initialSource.current) return;
         router.push(profileExportRoute(getThemePresetSourceReferenceId(initialSource.current)));
     }, [router]);
+    const publishSavedTheme = React.useCallback(() => {
+        if (reference?.kind !== 'artifact') return;
+        publishToStore(reference, profileDisplayName?.trim() || t('settingsAppearance.themeProfiles.newTheme'));
+    }, [profileDisplayName, publishToStore, reference]);
 
     const updateColor = React.useCallback((tokenId: string, value: string) => {
         if (readonly) return;
@@ -379,9 +385,11 @@ function ThemeProfileEditorDraft({ profileId, previewRef, startFrom, requestedVi
             },
             { id: 'export', title: t('settingsAppearance.themeProfiles.exportFile'), onSelect: exportProfile },
         ] : []),
+        ...(persisted && !readonly && reference?.kind === 'artifact'
+            ? [{ id: 'publish-store', title: t('capabilities.store.community.publish.entry'), onSelect: publishSavedTheme }] : []),
         ...(inUse && !readonly ? [{ id: 'deactivate', title: t('settingsAppearance.themeProfiles.deactivateProfile'), onSelect: deactivate }] : []),
         ...(persisted && !readonly ? [{ id: 'delete', title: t('settingsAppearance.themeProfiles.deleteTheme'), onSelect: deleteProfile }] : []),
-    ], [cloneProfile, deactivate, deleteProfile, exportProfile, inUse, isNewProfile, persisted, readonly, resetMode]);
+    ], [cloneProfile, deactivate, deleteProfile, exportProfile, inUse, isNewProfile, persisted, publishSavedTheme, readonly, reference?.kind, resetMode]);
     const resolvedDraft = React.useMemo(() => draft ? resolveThemeProfileEditorDraft(draft, mode) : null, [draft, mode]);
     const markPalette = resolvedDraft?.theme;
 

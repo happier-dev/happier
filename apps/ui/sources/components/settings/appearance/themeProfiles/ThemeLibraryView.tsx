@@ -369,7 +369,7 @@ function TileMenu(props: Readonly<{ tile: ThemeLibraryTile }>) {
     [props.tile.menu],
   );
   const { onShare, onDelete } = props.tile;
-  // Share as plugin after the file export; Delete last, in the danger tone.
+  // Share as plugin follows Store publication (or file export); Delete stays last, in the danger tone.
   const verbs = React.useMemo(() => [
     ...actions,
     ...(onShare ? [{ id: 'share-plugin', title: t('settingsAppearance.themeProfiles.shareAsPlugin'), onSelect: onShare }] : []),
