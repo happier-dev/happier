@@ -119,7 +119,6 @@ describe('My work mixed collection', () => {
         try {
             const discussions = () => hook.getCurrent().snapshots.filter(entry => entry.kind === 'discussions');
             const reviews = () => hook.getCurrent().snapshots.filter(entry => entry.kind === 'reviews');
-            await waitForHomeGovernance(() => expect(discussions()).toHaveLength(2));
             expect(discussions().every(entry => entry.snapshot.status === 'idle')).toBe(true);
             expect(requestsAt(DISCUSSION_HTTP_PATHS_V1.collection)).toEqual([]);
 
@@ -146,6 +145,15 @@ describe('My work mixed collection', () => {
             expect(discussions().flatMap(entry => entry.snapshot.items.map(row => row.id)).sort()).toEqual(['alice', 'alice-later', 'bea']);
             expect(requestsAt('/v1/reviews/list')).toHaveLength(4);
             expect(requestsAt(DISCUSSION_HTTP_PATHS_V1.collection)).toHaveLength(3);
+            await hook.rerender({ ...all, active: false });
+            const covered = hook.getCurrent().snapshots;
+            await act(async () => {
+                await discussions().find(entry => entry.source.binding.serverId === right)!.source.loadMore();
+            });
+            expect(hook.getCurrent().snapshots).toBe(covered);
+            await hook.rerender(all);
+            expect(discussions().flatMap(entry => entry.snapshot.items.map(row => row.id)).sort())
+                .toEqual(['alice', 'alice-later', 'bea', 'bea-later']);
             expect(requestsAt(DISCUSSION_HTTP_PATHS_V1.attention)).toEqual([]);
         } finally { await hook.unmount(); }
     });

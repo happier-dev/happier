@@ -4,6 +4,8 @@ import type { AccountSettingsScope } from '@/sync/domains/settings/scope/account
 export type StorageSubscriptionScope = Readonly<{
     [Key in keyof StorageState]?: true | readonly PropertyKey[];
 }>;
+export const EMPTY_STORAGE_SCOPE: StorageSubscriptionScope = Object.freeze({});
+
 type Notification = Readonly<{ kind: 'state'; state: StorageState; previous: StorageState }>
     | Readonly<{ kind: 'settings'; scope: AccountSettingsScope }>;
 type Subscription = { listener: (event: Notification) => void; active: boolean; order: number };

@@ -1,3 +1,4 @@
+import { EMPTY_STORAGE_SCOPE } from '@/sync/domains/state/storageSubscriptions';
 import { readSessionArchivePending, readSessionArchiveOperationsForServers, projectSessionArchiveRow, projectSessionArchiveRowsByServerId } from '../domains/session/listing/sessionArchiveState';
 import { resolveSessionRpcAvailabilityState } from '../domains/session/sessionRpcAvailability';
 import React from 'react';
@@ -743,7 +744,6 @@ export function useSessionListPreferredMetadata(
     resolveSessionListPreferredSessionMetadataFromState(state, normalizedTarget ?? '')));
 }
 
-const EMPTY_STORAGE_SCOPE: StorageSubscriptionScope = Object.freeze({});
 
 export function useSessionListRenderable(id: string): SessionListRenderableSession | null {
   const activeServerId = normalizeTrimmedString(useActiveServerSnapshot().serverId);

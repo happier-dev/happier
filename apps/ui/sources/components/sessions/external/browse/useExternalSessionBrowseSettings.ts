@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { configuredExternalSessionSourceSettingsKeys } from '@happier-dev/protocol/plugins/backendExternalSessionSourceInstances';
 
 import { DAEMON_AGENT_CATALOG_SECTIONS } from '@/agents/backendCatalog/agentCatalogSections';
@@ -19,13 +20,14 @@ export function useExternalSessionBrowseSettings(params: Readonly<{
     serverId?: string | null;
     projectionInputs: DaemonMergedProjectionInputs | null | undefined;
 }>) {
+    const presented = useLayoutPresentationActive();
     const sources = params.agentId
         ? params.projectionInputs?.pluginProjectionV2?.agentsById[params.agentId]?.externalSessions?.sources
         : undefined;
     const accountFieldIds = React.useMemo(() => configuredExternalSessionSourceSettingsKeys(sources ?? []), [sources]);
-    const accountLifetime = useActiveServerAccountScopeLifetime(accountFieldIds.length > 0);
+    const accountLifetime = useActiveServerAccountScopeLifetime(presented && accountFieldIds.length > 0);
     const serverId = params.serverId ?? accountLifetime?.scope.serverId ?? null;
-    const enabled = selectActiveServerAccountScopeForServer(accountLifetime?.scope ?? null, serverId) !== null;
+    const enabled = presented && selectActiveServerAccountScopeForServer(accountLifetime?.scope ?? null, serverId) !== null;
     const { snapshot, readiness } = useAgentScopedPluginSettingsSnapshot({
         agentId: params.agentId,
         machineId: params.machineId,

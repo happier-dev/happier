@@ -3,7 +3,6 @@ import { SESSION_LIST_KINDS_V1, type SessionListKindV1 } from '@happier-dev/prot
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import type { View } from 'react-native';
 import {
-  collectionConditionValueLabels,
   type CollectionConditionValueCountRequest,
   type CollectionConditionValueCounts,
 } from '@happier-dev/plugin-ui/components';
@@ -22,86 +21,20 @@ import {
   buildSessionListFilterEditorLabels,
   readSessionListScopeLabel,
 } from './SessionListFilterControl';
-import { readWorkKindLabel, resolveSessionListFilterScopeAvailability } from './sessionListFilterEditorModel';
+import { readWorkKindLabel } from './sessionListFilterEditorModel';
 import { getMyWorkKindOptions } from './sessionListViewFilters';
 import { buildSessionListFilterTagOptions } from './sessionListFilterTagOptions';
-import {
-  buildSessionListConditionBindings,
-  buildSessionListConditionModel,
-  resolveSessionListBaseConditionFields,
-} from './sessionListConditionFields';
 import { useSessionListFilter, type SessionListFilterEditorProps } from './SessionListFilterEditor';
 import { toStoredSessionListFilter } from './storedSessionListFilter';
-import { useProjectPickerOptions } from '@/components/projects/useProjectPickerOptions';
-import { buildSessionListFilterSectionOptions } from './useSessionListFilterLocalOptions';
 import { useSessionListSpaceNavigation } from './useSessionListSpaceNavigation';
 import { suggestSessionSpaceIcon } from './sessionSpaceIconSuggestion';
 import { SessionSpaceTabDropZone, type SessionSpaceDrop } from './SessionSpaceTabDropZone';
 import { projectSessionOrganizationSections } from '@/sync/domains/session/organization/sections';
 import type { SessionListViewFilterController } from './useSessionListViewFilterController';
-import { useSessionListFilterMachineOptions } from './useSessionListFilterMachineOptions';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import type { SessionListConditionToken } from './SessionListFilterEditor';
 
-export type SessionListConditionToken = Readonly<{
-  rowId: string;
-  fieldId: string;
-  field: string;
-  values: readonly string[];
-}>;
-
-/** Fields that are on or off read by their name alone ("Needs me"). */
 const TOGGLE_FIELDS: ReadonlySet<string> = new Set(['attention', 'coordinator', 'includeInactive']);
-
-/** The conditions the list shows beyond its base, in words: the save form's name and summary. */
-export function useSessionListConditionTokens(
-  controller: SessionListViewFilterController,
-  organizationProjectionsByServerId: Readonly<
-    Record<string, SessionOrganizationProjection>
-  >,
-  baseFilters: SessionListViewFilterController['filters'],
-): readonly SessionListConditionToken[] {
-  const projects = useProjectPickerOptions();
-  const machines = useSessionListFilterMachineOptions(controller.filters.machines);
-  const language = usePreferredLanguage();
-  return React.useMemo(() => {
-    const labels = buildSessionListFilterEditorLabels();
-    const library = controller.viewContext.kind === 'sessionsLibrary';
-    const baseIncludeInactive = baseFilters.includeInactive ?? true;
-    const hidden = resolveSessionListBaseConditionFields({
-      filters: controller.filters,
-      base: baseFilters,
-      includeInactive: controller.includeInactive,
-      baseIncludeInactive,
-    });
-    const choices = buildSessionListConditionBindings({
-      editorLabels: labels,
-      copy: library ? { ...labels.conditions, fields: { ...labels.conditions.fields, sections: t('sessionsList.library.folder') } } : labels.conditions,
-      scopesAvailable: resolveSessionListFilterScopeAvailability(controller),
-      homes: controller.homeOptions,
-      tags: buildSessionListFilterTagOptions({ homeOptions: controller.homeOptions, organizationProjectionsByServerId }),
-      projects,
-      ...(controller.filters.sections ? {
-        sections: buildSessionListFilterSectionOptions(controller.homeOptions, organizationProjectionsByServerId, library),
-      } : {}),
-      audiences: buildSessionListFilterAudienceOptions(controller.homeOptions, controller.viewContext),
-      machines,
-      fixedShow: controller.fixedShow,
-      kinds: getMyWorkKindOptions(controller),
-      attentionAvailable: controller.queryEnabled,
-      inactiveVisibilityAvailable: controller.corpusStorage === 'active',
-      sourceAvailable: controller.sourceAvailable,
-    });
-    const model = buildSessionListConditionModel(controller.filters, controller.includeInactive, choices.bindings);
-    return model.rows.flatMap((row) => {
-      if (hidden.has(row.fieldId)) return [];
-      // Tokens say what narrows the list beyond its space; its own Whose is not one.
-      if (row.fieldId === 'scope' && controller.filters.scope === baseFilters.scope) return [];
-      // A picked Status group reads as its one word, as in the editor.
-      const values = collectionConditionValueLabels(row.field, row.values, choices.formatValue);
-      const field = row.operator === 'is_not' ? `${row.field.label} ${labels.conditions.operators.is_not}` : row.field.label;
-      return [{ rowId: row.id, fieldId: row.fieldId, field, values }];
-    });
-  }, [baseFilters, controller, language, machines, organizationProjectionsByServerId, projects]);
-}
 
 const isToggleToken = (token: SessionListConditionToken) => TOGGLE_FIELDS.has(token.fieldId);
 
@@ -152,11 +85,6 @@ export function useSessionListSpaceChrome(
     navigation.acknowledgeFilterOpenRequest();
   }, [navigation]);
 
-  const allTokens = useSessionListConditionTokens(
-    controller,
-    input.organizationProjectionsByServerId,
-    controller.contextDefaultFilters,
-  );
   const closeFilter = React.useCallback(() => setFilterOpen(false), []);
   const storedFilter = React.useMemo(() => toStoredSessionListFilter(controller.filters), [controller.filters]);
   const organizationProjections = input.organizationProjectionsByServerId;
@@ -167,35 +95,7 @@ export function useSessionListSpaceChrome(
       .find((candidate) => candidate.address.sectionId === section.sectionId);
     return held?.display.status === 'available' ? held.display.value.icon : null;
   }), [controller.filters, organizationProjections]);
-  const suggestion = React.useMemo(() => ({
-    name: suggestSpaceName(allTokens, t('sessionsList.spacesNew')),
-    icon: suggestedIcon,
-  }), [allTokens, suggestedIcon]);
-  /** What narrows the list beyond its space, one word or value list per condition. */
-  const conditionWords = React.useMemo(
-    () => allTokens.map((token) => isToggleToken(token) ? token.field : token.values.join(', ')),
-    [allTokens],
-  );
-  const summary = React.useMemo(() => [
-    readSessionListScopeLabel(controller.filters.scope),
-    ...conditionWords,
-  ], [conditionWords, controller.filters.scope]);
-  const editing = useCollectionSpaceEditing({
-    entityKind: 'sessionWork',
-    testIDPrefix: 'session-list-space',
-    scope: controller.spaceSettingsScope,
-    spaces: controller.spaces,
-    selectedSpace: controller.activeSpace,
-    currentFilter: storedFilter,
-    preserveFilterOnEdit: controller.savedSpaceHasUnavailableHomes,
-    suggestion,
-    summary,
-    everywhereChoice: true,
-    anchorRef,
-    onWillOpenForm: closeFilter,
-  });
-  const { openSaveAs, openEdit, saveChanges, formOverlay: overlays } = editing;
-  const stripReorder = React.useMemo(() => ({ entityKind: 'sessionWork' as const, invoke: editing.invoke }), [editing.invoke]);
+  const onSaveAsSpace = useEventCallback(() => editing.openSaveAs());
 
   const { homeOptions, viewContext } = controller;
   const audienceOptions = React.useMemo(
@@ -248,10 +148,40 @@ export function useSessionListSpaceChrome(
     // token line measured before the shared menu: removing a token returns that field to them.
     baseFilters: controller.contextDefaultFilters,
     baseIncludeInactive: controller.contextDefaultFilters.includeInactive ?? true,
-    ...(titleMode ? { onSaveAsSpace: openSaveAs } : {}),
+    ...(titleMode ? { onSaveAsSpace } : {}),
   }), [audienceOptions, controller, homeOptions, input.conditionValueCounts, input.filterResult,
-    input.onConditionValueCountRequest, labels, library, onOpenArchived, openSaveAs, organizationProjections, selectableKinds, tagOptions, titleMode, viewContext]);
+    input.onConditionValueCountRequest, labels, library, onOpenArchived, onSaveAsSpace, organizationProjections, selectableKinds, tagOptions, titleMode, viewContext]);
   const filter = useSessionListFilter(editorProps, filterOpen);
+  const allTokens = filter.tokens;
+  const suggestion = React.useMemo(() => ({
+    name: suggestSpaceName(allTokens, t('sessionsList.spacesNew')),
+    icon: suggestedIcon,
+  }), [allTokens, suggestedIcon]);
+  /** What narrows the list beyond its space, one word or value list per condition. */
+  const conditionWords = React.useMemo(
+    () => allTokens.map((token) => isToggleToken(token) ? token.field : token.values.join(', ')),
+    [allTokens],
+  );
+  const summary = React.useMemo(() => [
+    readSessionListScopeLabel(controller.filters.scope),
+    ...conditionWords,
+  ], [conditionWords, controller.filters.scope]);
+  const editing = useCollectionSpaceEditing({
+    entityKind: 'sessionWork',
+    testIDPrefix: 'session-list-space',
+    scope: controller.spaceSettingsScope,
+    spaces: controller.spaces,
+    selectedSpace: controller.activeSpace,
+    currentFilter: storedFilter,
+    preserveFilterOnEdit: controller.savedSpaceHasUnavailableHomes,
+    suggestion,
+    summary,
+    everywhereChoice: true,
+    anchorRef,
+    onWillOpenForm: closeFilter,
+  });
+  const { openSaveAs, openEdit, saveChanges, formOverlay: overlays } = editing;
+  const stripReorder = React.useMemo(() => ({ entityKind: 'sessionWork' as const, invoke: editing.invoke }), [editing.invoke]);
 
   const shortcutLabels = useKeyboardShortcutLabels();
   const stripItems = React.useMemo(

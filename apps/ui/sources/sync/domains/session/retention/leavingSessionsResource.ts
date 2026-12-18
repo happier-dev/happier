@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { ALWAYS_ACTIVE, useActiveGatedExternalStore, type ActiveSignal } from '@/utils/react/activeGatedExternalStore';
 
 import { log } from '@/log';
 import {
@@ -241,9 +242,9 @@ export function retireLeavingSessions(homeId?: string): void {
 }
 
 /** Selects without adding demand: for leaves under a surface that already retains the read. */
-export function useLeavingSessionsValue<T>(select: (entry: LeavingSessionsEntry) => T): T {
+export function useLeavingSessionsValue<T>(select: (entry: LeavingSessionsEntry) => T, gate: ActiveSignal = ALWAYS_ACTIVE): T {
     const getSnapshot = React.useCallback(() => select(getLeavingSessionsEntry()), [select]);
-    return React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+    return useActiveGatedExternalStore(gate, subscribe, getSnapshot);
 }
 
 export function resetLeavingSessionsResourceForTests(): void {

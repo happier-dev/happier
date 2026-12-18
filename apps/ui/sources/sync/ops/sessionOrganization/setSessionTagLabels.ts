@@ -1,6 +1,7 @@
 import { SessionOrganizationBatchResponseV1Schema, type SessionOrganizationBatchResponseV1 } from '@happier-dev/protocol/sessions/organization/batch';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import {
+    buildSessionOrganizationServerKey,
     normalizeSessionTagLabels,
     readSessionOrganizationTagLabel,
     type UiSessionOrganizationTag,
@@ -11,6 +12,8 @@ import { createSessionOrganizationTagWithLabel, type SessionTagActionExecute } f
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { createFrontDoorActionExecute, requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { parseToken } from '@/utils/auth/parseToken';
+
+import { sessionOrganizationStoreFor } from './sessionOrganizationAccountStore';
 
 const executeTagAction = createFrontDoorActionExecute();
 
@@ -45,22 +48,24 @@ export async function setSessionTagLabels(params: Readonly<{
         const context = { surface: 'ui' as const, authority: 'present_user' as const,
             actionCaller: { kind: 'host' as const }, serverId: account.serverId, expectedAccountId };
         const labels = normalizeSessionTagLabels(params.tags);
-        let received = false;
-        const snapshot = await fetchAndApplySessionOrganizationSnapshot({
-            credentials: account.credentials,
-            serverId: account.serverId,
-            requestAtEndpoint: account.request,
-            shouldContinue: account.accountLifetime.isCurrent,
-            onSnapshotReceived: () => { received = true; },
-            request: {
-                includeFolders: false,
-                includeTags: true,
-                includeLabels: false,
-            },
-        });
-        account.assertCurrent();
-        if (!received || !snapshot) throw new Error('Session organization is unavailable');
-        const currentTags = snapshot.tags.filter(tag => tag.archivedAt === null);
+        const held = sessionOrganizationStoreFor(account).sessionOrganizationTagsByTagKey;
+        let currentTags = Object.entries(held).flatMap(([key, tag]) =>
+            tag.archivedAt === null && key === buildSessionOrganizationServerKey(account.serverId, tag.tagId) ? [tag] : []);
+        // Replacing every visible label needs the complete catalog. Deltas only need the labels they address.
+        if (mode === 'set' || labels.some(label => !findTagByLabel(currentTags, label))) {
+            let received = false;
+            const snapshot = await fetchAndApplySessionOrganizationSnapshot({
+                credentials: account.credentials,
+                serverId: account.serverId,
+                requestAtEndpoint: account.request,
+                shouldContinue: account.accountLifetime.isCurrent,
+                onSnapshotReceived: () => { received = true; },
+                request: { includeFolders: false, includeTags: true, includeLabels: false },
+            });
+            account.assertCurrent();
+            if (!received || !snapshot) throw new Error('Session organization is unavailable');
+            currentTags = snapshot.tags.filter(tag => tag.archivedAt === null);
+        }
 
         const usedIds = new Set(currentTags.map((tag) => tag.tagId));
         const resolvedTags: UiSessionOrganizationTag[] = [];

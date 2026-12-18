@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { collectionConditionValueLabels } from '@happier-dev/plugin-ui/components';
 import type { EntityListFilterResultV1 } from '@happier-dev/protocol/collections/filter/entityListFilterV1';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
@@ -140,7 +142,17 @@ const LIBRARY_FIELDS = new Set(['projects', 'agents', 'machines', 'startedBy', '
 const LIBRARY_LOCKED_FIELDS: ReadonlySet<string> = new Set();
 
 /** One Sessions filter: the shared filter's source, and how many conditions it says beyond its base. */
-export type SessionListFilter = Readonly<{ build: CollectionFilterBuilder; activeCount: number }>;
+export type SessionListConditionToken = Readonly<{
+    rowId: string;
+    fieldId: string;
+    field: string;
+    values: readonly string[];
+}>;
+export type SessionListFilter = Readonly<{
+    build: CollectionFilterBuilder;
+    activeCount: number;
+    tokens: readonly SessionListConditionToken[];
+}>;
 
 /**
  * The Sessions binding of the one filter menu (`CollectionFilter`): the Session registry's conditions with Whose
@@ -149,6 +161,7 @@ export type SessionListFilter = Readonly<{ build: CollectionFilterBuilder; activ
  * asks for them.
  */
 export function useSessionListFilter(props: SessionListFilterEditorProps, menuOpen: boolean): SessionListFilter {
+    const presented = useLayoutPresentationActive();
     const audienceServerIds = React.useMemo(
         () => props.homes.map((home) => home.serverId),
         [props.homes],
@@ -159,7 +172,7 @@ export function useSessionListFilter(props: SessionListFilterEditorProps, menuOp
     const teamAudienceSelected = [...props.filters.audiences.include, ...props.filters.audiences.exclude]
         .some((audience) => audience.kind !== 'outside_teams');
     // Closed and with no Team condition on, the filter asks the Teams directory for nothing.
-    const teamAudienceDemanded = teamAudienceEnabled && (menuOpen || openedFieldId !== null || teamAudienceSelected);
+    const teamAudienceDemanded = presented && teamAudienceEnabled && (menuOpen || openedFieldId !== null || teamAudienceSelected);
     const directory = useTeamsDirectory({
         enabled: teamAudienceDemanded,
         serverIds: audienceServerIds,
@@ -363,8 +376,10 @@ export function useSessionListFilter(props: SessionListFilterEditorProps, menuOp
         props.removeAuthoritativelyDeletedSelections,
         props.teamAudienceContext,
     ]);
-    const projects = useProjectPickerOptions();
-    const model = React.useMemo(() => buildSessionListFilterEditorModel({
+    const pickerDemanded = presented && (menuOpen || openedFieldId !== null);
+    const hasSelectedProjects = props.filters.projects !== undefined;
+    const projects = useProjectPickerOptions(presented && (menuOpen || openedFieldId === 'projects' || hasSelectedProjects));
+    const model = React.useMemo(() => pickerDemanded ? buildSessionListFilterEditorModel({
         filters: props.filters,
         includeInactive: props.includeInactive,
         inactiveVisibilityAvailable: props.inactiveVisibilityAvailable,
@@ -382,8 +397,9 @@ export function useSessionListFilter(props: SessionListFilterEditorProps, menuOp
         fixedShow: props.fixedShow,
         kinds: props.kinds,
         archivedLabel: props.onOpenArchived ? props.labels.archived : undefined,
-    }), [
+    }) : null, [
         audiences,
+        pickerDemanded,
         props.filters,
         props.fixedAudienceKeys,
         props.fixedHomeServerIds,
@@ -410,7 +426,7 @@ export function useSessionListFilter(props: SessionListFilterEditorProps, menuOp
         } : null);
     }, [audienceContextKey, props.teamAudienceContext]);
     const syncedAudienceStep = React.useMemo(() => {
-        if (props.teamAudienceContext?.kind !== 'global' || !drilledTeam) return null;
+        if (!model || props.teamAudienceContext?.kind !== 'global' || !drilledTeam) return null;
         for (const section of model.rootStep.sections) {
             if (section.kind !== 'static') continue;
             for (const option of section.options) {
@@ -423,7 +439,7 @@ export function useSessionListFilter(props: SessionListFilterEditorProps, menuOp
             }
         }
         return null;
-    }, [drilledTeam, model.rootStep.sections, props.teamAudienceContext]);
+    }, [drilledTeam, model, props.teamAudienceContext]);
     const handleSelect = React.useCallback((optionId: string) => {
         if (optionId === SESSION_LIST_FILTER_ARCHIVED_DESTINATION_OPTION_ID) {
             props.onOpenArchived?.();
@@ -606,7 +622,7 @@ export function useSessionListFilter(props: SessionListFilterEditorProps, menuOp
     // search, pagination and the Team drill-down behave as before. Status is the shared menu's grouped field.
     const renderValuePicker = React.useCallback<HappierCollectionConditionValuePicker>(({ field, operator, onChange, close, maxHeight }) => {
         const sectionId = SESSION_LIST_PICKER_SECTIONS[field.id];
-        if (!sectionId) return null;
+        if (!sectionId || !model) return null;
         const section = model.rootStep.sections.find((candidate) => candidate.id === sectionId)
             // While the Teams directory is still answering there are no audience rows yet; the list
             // opens empty and its pagination footer says it is loading.
@@ -648,7 +664,7 @@ export function useSessionListFilter(props: SessionListFilterEditorProps, menuOp
                 testID="session-list-filter-editor"
             />
         );
-    }, [handleActiveStepChange, handleSelect, model.rootStep, model.selection, pagination, props.disableTransitions,
+    }, [handleActiveStepChange, handleSelect, model, pagination, props.disableTransitions,
         props.labels.sharedWith, props.teamAudienceContext, props.filters, props.fixedAudienceKeys, syncedAudienceStep, teamAudienceEnabled]);
 
     const activeCount = conditionModel.rows.filter((row) => !hiddenFieldIds.has(row.fieldId)).length;
@@ -683,7 +699,15 @@ export function useSessionListFilter(props: SessionListFilterEditorProps, menuOp
         testID: 'session-list-filter-conditions',
     }), [activeCount, addableFieldIds, choices.formatValue, conditionModel, doneLabel, fieldGroups, handleEdit,
         handleValuePickerChange, hiddenFieldIds, library, onSaveAsSpace, renderValuePicker]);
-    return React.useMemo(() => ({ build, activeCount }), [activeCount, build]);
+    const tokens = React.useMemo(() => heldModel.rows.flatMap(row => {
+        if (hiddenFieldIds.has(row.fieldId)) return [];
+        if (row.fieldId === 'scope' && props.filters.scope === baseFilters.scope) return [];
+        const field = row.operator === 'is_not'
+            ? `${row.field.label} ${conditionLabels.operators.is_not}` : row.field.label;
+        return [{ rowId: row.id, fieldId: row.fieldId, field,
+            values: collectionConditionValueLabels(row.field, row.values, choices.formatValue) }];
+    }), [baseFilters.scope, choices.formatValue, conditionLabels, heldModel.rows, hiddenFieldIds, props.filters.scope]);
+    return React.useMemo(() => ({ build, activeCount, tokens }), [activeCount, build, tokens]);
 }
 
 const styles = StyleSheet.create((theme) => ({

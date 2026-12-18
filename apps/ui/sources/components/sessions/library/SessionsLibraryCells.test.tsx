@@ -7,6 +7,8 @@ import { serveAccountHomes, type ServedHomeRequest } from '@/dev/testkit/harness
 import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { t } from '@/text';
 
+import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+
 import { readSessionsLibraryEngine, SessionsLibraryLeadStatus, SessionsLibraryStarterName } from './SessionsLibraryCells';
 
 afterEach(standardCleanup);
@@ -37,6 +39,32 @@ it('gives an open lead the same done/total chip as the column row', async () => 
   expect(screen.findByTestId('session-row-progress-chip:lead-row')).toBeTruthy();
   expect(screen.getTextContent()).toContain('1/2');
   expect(screen.findByTestId('session-row-progress-chip:quiet-row')).toBeNull();
+});
+
+it('releases the status deadline while the Library row is covered and arms it on reveal', async () => {
+  vi.useFakeTimers();
+  try {
+    const now = Date.now();
+    const session = createSessionListRenderableSessionFixture({
+      id: 'covered-lead',
+      active: true,
+      activeAt: now,
+      thinking: true,
+      thinkingAt: now,
+    });
+    const scene = (active: boolean) => <PluginSurfaceFocusEligibilityProvider active={active}>
+      <SessionsLibraryLeadStatus session={session} occurrenceId="covered-lead" />
+    </PluginSurfaceFocusEligibilityProvider>;
+    const before = vi.getTimerCount();
+    const screen = await renderScreenWithHappierUi(scene(true));
+    try {
+      expect(vi.getTimerCount() - before).toBe(1);
+      await screen.update(scene(false));
+      expect(vi.getTimerCount() - before).toBe(0);
+      await screen.update(scene(true));
+      expect(vi.getTimerCount() - before).toBe(1);
+    } finally { await screen.unmount(); }
+  } finally { vi.useRealTimers(); }
 });
 
 it('names the Engine by its Agent catalog title, not the raw agent id', () => {

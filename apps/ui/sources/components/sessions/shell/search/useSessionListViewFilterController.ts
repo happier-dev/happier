@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useShallow } from 'zustand/react/shallow';
 
 import { useSessionListMountedHomeIds, useSessionListSelectionState } from '@/hooks/session/useSessionListSelectionState';
@@ -41,6 +42,8 @@ import { toStoredSessionListFilter } from './storedSessionListFilter';
 import type { SessionListSpaceMembership } from '@/sync/domains/session/listing/sessionListWorkFilter';
 import { useStorage } from '@/sync/domains/state/storageStore';
 import { projectSessionSpaceMemberships, selectSessionSpaceMembershipTags } from '@/sync/domains/session/organization/spaceMembership';
+
+const NO_MEMBERSHIP_TAGS = Object.freeze({});
 
 export type SessionListCorpusStorage = 'active' | 'archived';
 export type SessionListCorpusPresentation = 'semantic_query' | 'legacy_owner_or_direct';
@@ -177,7 +180,9 @@ export function useSessionListViewFilterController(
     const accountScopeResolutions = useServerCredentialAccountScopeResolutions(credentialServerIds);
     const viewerAccountIdByServerId = React.useMemo(() => new Map([...accountScopeResolutions].flatMap(([serverId, resolution]) =>
         resolution.kind === 'bound' ? [[serverId, resolution.scope.accountId] as const] : [])), [accountScopeResolutions]);
-    const membershipTags = useStorage(useShallow(state => selectSessionSpaceMembershipTags(state.sessionOrganizationTagsByTagKey, spaceSettingsScope)));
+    const presented = useLayoutPresentationActive();
+    const membershipTags = useStorage(useShallow(state => presented && spaceSettingsScope
+        ? selectSessionSpaceMembershipTags(state.sessionOrganizationTagsByTagKey, spaceSettingsScope) : NO_MEMBERSHIP_TAGS));
     const spaces = React.useMemo(() => projectSessionSpaceMemberships(catalogSpaces, membershipTags, viewerAccountIdByServerId),
         [catalogSpaces, membershipTags, viewerAccountIdByServerId]);
     const selectedSpace = library ? null : spaces.find(space => space.id === catalogSelectedSpace?.id) ?? null;

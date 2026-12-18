@@ -19,7 +19,7 @@ import { readSessionListEndedDurationMs, readSessionListScmFacts } from '@/compo
 import { sessionTagKey } from '@/components/sessions/shell/sessionTagUtils';
 import { resolveSessionListViewEmptyState } from '@/components/sessions/shell/sessionListViewEmptyStateModel';
 import { useSessionListSearchTextByKey } from '@/components/sessions/shell/useSessionListSearchTextByKey';
-import { SessionListSurfaceDataActiveProvider } from '@/components/sessions/shell/surface/sessionListSurfaceDataActive';
+import { SessionListSurfaceDataActiveProvider, useSessionListSurfaceDataActiveSignal } from '@/components/sessions/shell/surface/sessionListSurfaceDataActive';
 import { ActionListSection } from '@/components/ui/lists/ActionListSection';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { PageContentColumn } from '@/components/ui/lists/PageContentColumn';
@@ -72,12 +72,14 @@ const byUpdated = (left: SessionsLibraryRow, right: SessionsLibraryRow) => {
 };
 
 function SessionsLibraryScm({ row, field }: Readonly<{ row: SessionsLibraryRow; field: 'pullRequest' | 'changes' }>) {
+    const gate = useSessionListSurfaceDataActiveSignal();
     const snapshotValue = useSessionProjectScmSummarySelection(
         row.session?.id ?? null, row.item.serverId, snapshot => {
             const facts = readSessionListScmFacts(snapshot, row.session?.metadata?.branch, field === 'pullRequest', field === 'changes');
             if (field === 'pullRequest') return facts?.pullRequestNumber ? `#${facts.pullRequestNumber}` : null;
             return facts?.changedFiles ? t('detailsSurface.history.filesChanged', { count: facts.changedFiles }) : null;
         },
+        gate,
     );
     return snapshotValue === null ? null : <CollectionCellText>{snapshotValue}</CollectionCellText>;
 }

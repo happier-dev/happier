@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useLayoutPresentationActive, usePresentedValue } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useLocalSearchParams, useNavigation, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { WorkspaceRouteEntry } from '@/components/appShell/workspace/createWorkspaceRouteEntry';
 
@@ -34,6 +35,7 @@ const ExternalSessionsBrowseRouteContent = React.memo(function ExternalSessionsB
     routeScope: ExternalSessionsBrowseRouteScope;
 }>) {
     const router = useRouter();
+    const presented = useLayoutPresentationActive();
     const navigation = useNavigation();
     const connectedServicesV2 = useProfile((profile) => profile.connectedServicesV2, ['connectedServicesV2']);
     const routeScope = props.routeScope;
@@ -44,7 +46,7 @@ const ExternalSessionsBrowseRouteContent = React.memo(function ExternalSessionsB
     const daemonMergedProjection = useDaemonMergedProjectionInputs({
         machineId: resolvedScope?.machineId ?? null,
         serverId: resolvedScope?.serverId ?? null,
-        enabled: resolvedScope !== null,
+        enabled: presented && resolvedScope !== null,
         refreshKey: projectionRefreshKey,
         sections: EXTERNAL_SESSION_BROWSE_PROJECTION_SECTIONS,
     });
@@ -58,7 +60,7 @@ const ExternalSessionsBrowseRouteContent = React.memo(function ExternalSessionsB
         serverId: resolvedScope?.serverId,
         projectionInputs: daemonMergedProjection.inputs,
     });
-    const lockScope = React.useMemo(() => {
+    const resolvedLockScope = React.useMemo(() => {
         if (!resolvedScope || !projection || settingsPending) {
             return null;
         }
@@ -99,6 +101,7 @@ const ExternalSessionsBrowseRouteContent = React.memo(function ExternalSessionsB
         settingsPending,
     ]);
 
+    const lockScope = usePresentedValue(resolvedLockScope);
     const machine = useMachine(resolvedScope?.machineId ?? '', resolvedScope !== null);
     const retryProjection = React.useCallback(() => {
         setProjectionRefreshKey((current) => current + 1);

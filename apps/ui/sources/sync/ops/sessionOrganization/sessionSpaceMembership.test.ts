@@ -197,6 +197,23 @@ describe('Space membership through the Action front door', () => {
         expect(f.read().assigned).toEqual([c]);
     });
 
+    it('toggles a held ordinary label without downloading the tag inventory again', async () => {
+        const f = await fixture();
+        const { setSessionTagLabels } = await import('./setSessionTagLabels');
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const credentials = await TokenStorage.getCredentialsForServerUrl('https://membership.example');
+        const snapshots = () => homes.requests.filter(({ path }) => path.split('?')[0] === '/v2/session-organization').length;
+        const input = { credentials: credentials!, serverId: f.serverId, sessionIds: ['s'] };
+        await setSessionTagLabels({ ...input, tags: [] });
+        expect(f.read().assigned).toEqual([]);
+        const warm = snapshots();
+        await setSessionTagLabels({ ...input, tags: ['Visible'], mode: 'add' });
+        expect(f.read().assigned).toEqual(['ordinary']);
+        await setSessionTagLabels({ ...input, tags: ['Visible'], mode: 'remove' });
+        expect(f.read().assigned).toEqual([]);
+        expect(snapshots() - warm).toBe(0);
+    });
+
     it('editing the ordinary tag presentation preserves held private membership assignments', async () => {
         const f = await fixture(); f.seedPrivate(); f.seedUnknown();
         const { setSessionTagLabels } = await import('./setSessionTagLabels');

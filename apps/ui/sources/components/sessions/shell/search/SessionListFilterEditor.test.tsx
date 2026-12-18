@@ -30,6 +30,9 @@ import { SessionListSearchChrome } from './SessionListSearchChrome';
 import { useSessionListSpaceChrome } from './useSessionListSpaceChrome';
 import { Text } from '@/components/ui/text/Text';
 import { fromStoredSessionListFilter, toStoredSessionListFilter } from './storedSessionListFilter';
+import { createProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { storage } from '@/sync/domains/state/storageStore';
 
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -84,6 +87,32 @@ function editorProps(overrides: HarnessOverrides = {}): SessionListFilterEditorP
 }
 
 describe('the Sessions filter menu', () => {
+    it('does not read the Projects picker rows until the filter menu requests them', async () => {
+        const previous = storage.getState();
+        const scope = { serverId: getActiveServerSnapshot().serverId, accountId: 'filter-project-picker' };
+        let projectRowsRead = 0;
+        const snapshot = createProjectAccountRowsFixture(scope, { workspaceRefs: [{
+            id: 'filter-workspace', serverId: scope.serverId, machineId: 'm', rootPath: '/release',
+            projectKey: 'release-project', label: 'Release project', createdAtMs: 1,
+        }] });
+        storage.setState({ profileScope: scope, projectAccountRows: { ...snapshot, get workspaceRefs() {
+            projectRowsRead += 1;
+            return snapshot.workspaceRefs;
+        } } });
+        const props = editorProps({ homes: [{ serverId: scope.serverId, label: 'Home' }] });
+        function Filter({ open }: { open: boolean }) {
+            useSessionListFilter(props, open);
+            return null;
+        }
+        try {
+            const screen = await renderScreen(<Filter open={false} />);
+            expect(projectRowsRead).toBe(0);
+            await screen.update(<Filter open />);
+            expect(projectRowsRead).toBeGreaterThan(0);
+            await screen.unmount();
+        } finally { storage.setState(previous, true); }
+    });
+
     it('keeps the fixed Runs filter summary visible at its default and Reset preserves the Runs destination', async () => {
         let owner: ReturnType<typeof useSessionListViewFilters> | null = null;
         function RunsFilterSummaryHarness() {

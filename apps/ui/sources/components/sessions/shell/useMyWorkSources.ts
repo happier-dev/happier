@@ -1,5 +1,7 @@
 import * as React from 'react';
 import { REVIEW_LIST_PAGE_LIMIT_DEFAULT_V1, type ReviewListResponseV1 } from '@happier-dev/protocol/reviews/reviewListV1';
+import { useBooleanSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { useActiveGatedExternalStore } from '@/utils/react/activeGatedExternalStore';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { createDiscussionClient } from '@/sync/api/discussions/discussionActions';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -102,7 +104,8 @@ function useSelectedSources<Kind, Snapshot>(
             },
         };
     }, [sources]);
-    const snapshots = React.useSyncExternalStore(store.subscribe, store.read, store.read);
+    const gate = useBooleanSignal(active);
+    const snapshots = useActiveGatedExternalStore(gate, store.subscribe, store.read);
     React.useEffect(() => {
         if (!active) return;
         const releases = sources.filter(source => source.binding.isCurrent())

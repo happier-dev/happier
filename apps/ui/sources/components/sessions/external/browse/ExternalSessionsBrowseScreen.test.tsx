@@ -40,6 +40,7 @@ import type {
 } from '@/agents/backendCatalog/mergedProjectionTypes';
 import { installNewSessionComponentsCommonModuleMocks } from '../../new/components/newSessionComponentsTestHelpers';
 import { clearMachineAdministrationTargetPreferenceFixture, machineAdministrationTargetPreferencesFixture, readMachineAdministrationTargetPreferencesFixture, setMachineAdministrationTargetPreferenceFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
+import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -2386,6 +2387,26 @@ describe('ExternalSessionsBrowseScreen', () => {
         });
 
         expect(onPickRemoteSessionId).not.toHaveBeenCalled();
+    });
+
+    it('defers daemon projection invalidations until the retained Browse tab is presented', async () => {
+        const { ExternalSessionsBrowseScreen } = await externalSessionsBrowseScreenModulePromise;
+        const scene = (active: boolean) => <PluginSurfaceFocusEligibilityProvider active={active}>
+            <ExternalSessionsBrowseScreen />
+        </PluginSurfaceFocusEligibilityProvider>;
+        const screen = await renderScreen(scene(true));
+        const projectionReads = () => network.requests.filter(({ method, targetId }) =>
+            method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE && targetId === 'machine-1').length;
+        try {
+            await waitForHomeGovernance(() => expect(projectionReads()).toBe(1));
+            await screen.update(scene(false));
+            const before = projectionReads();
+            await act(async () => publishMachineContributionRegistryProjectionInvalidation({ machineId: 'machine-1', serverId: serverA }, 'authority'));
+            await flushHookEffects();
+            expect(projectionReads() - before).toBe(0);
+            await screen.update(scene(true));
+            await waitForHomeGovernance(() => expect(projectionReads() - before).toBe(1));
+        } finally { await screen.unmount(); }
     });
 
     it('links a candidate press captured before a daemon liveness round trip', async () => {

@@ -1,7 +1,10 @@
+import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { renderHook, standardCleanup } from '@/dev/testkit';
+import { renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { storage } from '@/sync/domains/state/storageStore';
 import type { CollectionSpacesV1 } from '@happier-dev/protocol/collections/spaces/collectionSpacesV1';
 import { clearPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
 import { selectCollectionSpace } from '@/sync/domains/session/listing/sessionListSpaces';
@@ -100,6 +103,35 @@ function paneState() {
 }
 
 describe('useSessionListViewFilterController retention lifetime', () => {
+    it('reads updated space membership only when its Sessions tab is presented', async () => {
+        harness.accountScope = { serverId: 'home-a', accountId: 'account-a' };
+        harness.settingsVersion = 1;
+        function Sessions() {
+            useSessionListViewFilterController();
+            return null;
+        }
+        const scene = (active: boolean) => <PluginSurfaceFocusEligibilityProvider active={active}>
+            <Sessions />
+        </PluginSurfaceFocusEligibilityProvider>;
+        const previous = storage.getState().sessionOrganizationTagsByTagKey;
+        const screen = await renderScreen(scene(false));
+        let reads = 0;
+        try {
+            await act(async () => storage.setState({ sessionOrganizationTagsByTagKey: new Proxy({}, {
+                ownKeys: target => {
+                    reads += 1;
+                    return Reflect.ownKeys(target);
+                },
+            }) }));
+            expect(reads).toBe(0);
+            await screen.update(scene(true));
+            expect(reads).toBeGreaterThan(0);
+        } finally {
+            await screen.unmount();
+            storage.setState({ sessionOrganizationTagsByTagKey: previous });
+        }
+    });
+
     it('invalidates row-selection scope for every new narrowing field', () => {
         const filters = createSessionListViewFilterDefaults({ homeServerIds: ['home-a'] });
         const eligibility = { eligibleHomeServerIds: ['home-a'], eligibleAudiences: [], eligibleTagIds: [] };

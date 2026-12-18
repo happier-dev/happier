@@ -235,7 +235,7 @@ export const ExternalSessionsBrowseScreen = React.memo((props: Readonly<{
     const daemonMergedProjection = useDaemonMergedProjectionInputs({
         machineId: effectiveSelectedMachineId,
         serverId: effectiveSelectedServerId,
-        enabled: effectiveSelectedMachineId !== null,
+        enabled: presentationActive && effectiveSelectedMachineId !== null,
         refreshKey: daemonProjectionRefreshKey,
         sections: EXTERNAL_SESSION_BROWSE_PROJECTION_SECTIONS,
         retainInputsAcrossScopeChange: true,
@@ -443,7 +443,7 @@ export const ExternalSessionsBrowseScreen = React.memo((props: Readonly<{
     const contentLifetime = props.accountLifetime ?? credentialScopes.get(credentialServerId) ?? null;
     const memoryProvider = useMemorySearchProvider(credentialServerId && effectiveSelectedMachineId
         ? { kind: 'exact', serverId: credentialServerId, machineId: effectiveSelectedMachineId } : { kind: 'none' },
-    { enabled: searchTarget === 'content', conversationSearch: true, corpora: ['external_transcripts'] });
+    { enabled: presentationActive && searchTarget === 'content', conversationSearch: true, corpora: ['external_transcripts'] });
     const sourceDeclaration = React.useMemo(
         () => (selectedProviderId
             ? daemonMergedProjectionInputs?.pluginProjectionV2

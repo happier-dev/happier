@@ -1,3 +1,4 @@
+import { EMPTY_STORAGE_SCOPE } from '@/sync/domains/state/storageSubscriptions';
 import * as React from 'react';
 
 import type { SessionLeavingRule } from '@/sync/api/session/apiSessionLeaving';
@@ -9,6 +10,7 @@ import {
     type LeavingSessionsData,
     type LeavingSessionsEntry,
 } from '@/sync/domains/session/retention/leavingSessionsResource';
+import { useBooleanSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useStorage } from '@/sync/domains/state/storage';
 import type { StorageState } from '@/sync/store/types';
 
@@ -80,9 +82,10 @@ export function projectLeavingSessionsView(
 }
 
 function useLeavingSessionsViewValue(enabled: boolean): LeavingSessionsView | null {
-    const entry = useLeavingSessionsValue(selectEntry);
+    const gate = useBooleanSignal(enabled);
+    const entry = useLeavingSessionsValue(selectEntry, gate);
     React.useEffect(() => (enabled ? retainLeavingSessions() : undefined), [enabled, entry.serverId]);
-    const data = entry.status === 'ready' || entry.status === 'loading' ? entry.data : null;
+    const data = enabled && (entry.status === 'ready' || entry.status === 'loading') ? entry.data : null;
     const sessions = data?.sessions ?? EMPTY_SESSIONS;
     const serverId = entry.serverId;
     const pinScope = React.useMemo(() => ({
@@ -93,7 +96,7 @@ function useLeavingSessionsViewValue(enabled: boolean): LeavingSessionsView | nu
     const pinnedKey = useStorage(React.useCallback(
         (state: StorageState) => selectPinnedLeavingKey(state, serverId, sessions),
         [serverId, sessions],
-    ), pinScope);
+    ), enabled ? pinScope : EMPTY_STORAGE_SCOPE);
     return React.useMemo(
         () => (enabled ? projectLeavingSessionsView(serverId, data, pinnedKey) : null),
         [data, enabled, pinnedKey, serverId],
