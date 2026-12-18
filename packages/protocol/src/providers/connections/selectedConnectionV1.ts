@@ -47,9 +47,9 @@ export function projectSelectedProviderConnectionV1(input: Readonly<{
   if (!connection) return null;
   const { endpointOverridesByMachineId, ...connectionFacts } = connection;
   const machineOverrides = endpointOverridesByMachineId?.[machineId];
-  const slots = catalog.secretBindingsByConnectionId[connectionId];
+  const slots = catalog.secretBindingsByConnectionId[connection.id];
   const machineSlots = slots?.byMachineId?.[machineId];
-  const manualModels = catalog.manualModelsByConnectionId[connectionId];
+  const manualModels = catalog.manualModelsByConnectionId[connection.id];
   const parsed = SelectedProviderConnectionV1Schema.safeParse({
     machineId,
     revision: snapshot.revision,
