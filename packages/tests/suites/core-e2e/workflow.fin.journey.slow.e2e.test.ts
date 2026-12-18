@@ -1,8 +1,13 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { connectUiPersonActionClient } from '@happier-tests/ui-action-client';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { DaemonTerminalEnsureResponseSchema } from '@happier-dev/protocol/daemon/terminal';
+import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { HomeRetentionDryRunResultV1Schema } from '@happier-dev/protocol/home/governance';
 import { WorkflowDefinitionCreateResultV1Schema, WorkflowDefinitionGetResultV1Schema, WorkflowDefinitionListResultV1Schema,
   WorkflowInvocationGetResultV1Schema, WorkflowInvocationListResultV1Schema, WorkflowRunGetResultV1Schema,
@@ -10,6 +15,10 @@ import { WorkflowDefinitionCreateResultV1Schema, WorkflowDefinitionGetResultV1Sc
 import { WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { WORKFLOW_STARTER_EXAMPLES_V1 } from '@happier-dev/protocol/workflows/builtins/examples';
 import { resolveSessionAgentPickerSelectionFields } from '../../../../apps/ui/sources/components/sessions/agentPicker/sessionAgentPickerSelectionFields';
+import { SessionHeaderRunningProgramsPill } from '../../../../apps/ui/sources/components/sessions/localServices/SessionHeaderRunningProgramsPill';
+import { SessionRunningProgramRow } from '../../../../apps/ui/sources/components/sessions/localServices/SessionRunningProgramsPill';
+import { renderMountedCurrentUiContext } from '../../../../apps/ui/sources/dev/testkit/harness/mountedCurrentUiContext';
+import { waitForTestEvent } from '../../../../apps/ui/sources/dev/testkit/hooks/waitForTestEvent';
 import { listAutomationDefinitionRuns } from '../../../../apps/ui/sources/sync/api/automations/apiAutomationRuns';
 import { getAutomationDefinition, getAutomationRunDetail } from '../../../../apps/ui/sources/sync/api/automations/apiAutomations';
 import { buildWorkflowDefinitionCandidate, buildWorkflowEditorDraftFromDefinition } from '../../../../apps/ui/sources/sync/domains/workflows/workflowAuthoring';
@@ -17,7 +26,10 @@ import { createWorkflowEditorDraft } from '../../../../apps/ui/sources/sync/doma
 import { createWorkflowRunListRowRoute, readWorkflowRunTarget } from '../../../../apps/ui/sources/sync/domains/workflows/workflowRunRoute';
 import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { connectStdioMcp, parseToolJson } from '../../src/testkit/externalMcp';
+import { reserveAvailablePort } from '../../src/testkit/network/reserveAvailablePort';
 import { resolveCliTestLaunchSpec } from '../../src/testkit/process/cliLaunchSpec';
+import { encryptDataKeyBase64 } from '../../src/testkit/rpcCrypto';
+import { createSessionWithCiphertexts } from '../../src/testkit/sessions';
 import { waitFor } from '../../src/testkit/timing';
 import { createRunDirs } from '../../src/testkit/runDir';
 
@@ -34,7 +46,8 @@ describe('FIN saved Workflow journeys through UI Actions and a real daemon', () 
     fixture = await startProjectDaemonFixture({ testDir: run.testDir(randomUUID()),
       dbProvider: 'sqlite', daemonAuthentication: 'existing-terminal',
       serverEnv: { ...process.env,
-        HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1', HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' } });
+        HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1', HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1',
+        HAPPIER_FEATURE_LOCAL_SERVICES_ACTIONS_TERMINATE__ENABLED: '1' } });
     account = await fixture.createAccount('FIN author');
     await fixture.claimHomeOwner(account);
     machine = await fixture.enrollDaemon(account, { env: { ...process.env,
@@ -243,6 +256,132 @@ describe('FIN saved Workflow journeys through UI Actions and a real daemon', () 
       progress: { reason: { code: 'condition_false' } },
     });
     expect(step('continued')).toMatchObject({ index: { lifecycle: 'completed' } });
+  });
+
+  it('QA-TEAM-3-1216: mounted Programs Stop terminates exactly the selected detected session listener', async () => {
+    if (!fixture || !ui) throw new Error('FIN fixture is unavailable');
+    const encryption = account.credentials.encryption;
+    if (encryption.type !== 'dataKey') throw new Error('Detected program fixture requires the Account data key');
+    const dataKey = new Uint8Array(randomBytes(32));
+    const wrapSessionDataKey = () => Buffer.from(sealEncryptedDataKeyEnvelopeV1({
+      suite: 'legacy', purpose: 'session', dataKey, recipientPublicKey: encryption.publicKey,
+      randomBytes: length => new Uint8Array(randomBytes(length)),
+    })).toString('base64');
+    const testDir = run.testDir('detected-programs');
+    const { sessionId } = await createSessionWithCiphertexts({
+      baseUrl: fixture.server.baseUrl,
+      token: account.credentials.token,
+      metadataCiphertextBase64: encryptDataKeyBase64({
+        path: testDir, machineId: machine.target.machineId, host: 'detected-programs', flavor: 'claude',
+      }, dataKey),
+      dataEncryptionKeyBase64: wrapSessionDataKey(),
+      agentStateCiphertextBase64: encryptDataKeyBase64({ requests: {}, completedRequests: {} }, dataKey),
+    });
+    const selected = { port: await reserveAvailablePort(), marker: `selected-${randomUUID()}` };
+    const sibling = { port: await reserveAvailablePort(), marker: `sibling-${randomUUID()}` };
+    const terminalIds: string[] = [];
+    const launchListener = async (listener: typeof selected) => {
+      const script = join(testDir, `detected-program-${listener.port}-${randomUUID()}.py`);
+      await writeFile(script, `from http.server import BaseHTTPRequestHandler, HTTPServer
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(${JSON.stringify(listener.marker)}.encode('utf-8'))
+
+    def log_message(self, format, *args):
+        return
+
+HTTPServer(('127.0.0.1', ${listener.port}), Handler).serve_forever()
+`);
+      const opened = DaemonTerminalEnsureResponseSchema.parse(await act('machines.terminal.open', {
+        serverId: fixture!.serverId,
+        machineId: machine.target.machineId,
+        sessionId,
+        cwd: testDir,
+        terminalKey: `detected-program-${randomUUID()}`,
+        launch: { kind: 'shell_command', command: `exec python3 -u '${script.replaceAll("'", "'\\\\''")}'` },
+      }, 'account'));
+      if (!opened.ok) throw new Error(`Detected listener terminal unavailable (${opened.errorCode})`);
+      terminalIds.push(opened.terminalId);
+    };
+    const readListener = async (port: number): Promise<
+      | Readonly<{ kind: 'open'; body: string }>
+      | Readonly<{ kind: 'http_status'; status: number }>
+      | Readonly<{ kind: 'refused'; code: 'ECONNREFUSED' }>
+      | Readonly<{ kind: 'transport_error'; code: string | null }>
+    > => {
+      try {
+        const response = await fetch(`http://127.0.0.1:${port}`);
+        return response.ok ? { kind: 'open', body: await response.text() } : { kind: 'http_status', status: response.status };
+      } catch (error) {
+        const cause = error instanceof Error && 'cause' in error ? error.cause : undefined;
+        const code = typeof cause === 'object' && cause !== null && 'code' in cause && typeof cause.code === 'string'
+          ? cause.code
+          : null;
+        return code === 'ECONNREFUSED' ? { kind: 'refused', code } : { kind: 'transport_error', code };
+      }
+    };
+
+    let screen: Awaited<ReturnType<typeof renderMountedCurrentUiContext>> | undefined;
+    let primaryFailure: unknown;
+    try {
+      await launchListener(selected);
+      await launchListener(sibling);
+      await waitFor(async () => {
+        const [selectedProbe, siblingProbe] = await Promise.all([readListener(selected.port), readListener(sibling.port)]);
+        return selectedProbe.kind === 'open' && selectedProbe.body === selected.marker
+          && siblingProbe.kind === 'open' && siblingProbe.body === sibling.marker;
+      }, { context: 'detected Python listener readiness' });
+      screen = await renderMountedCurrentUiContext(React.createElement(SessionHeaderRunningProgramsPill, {
+        sessionId,
+        paneScopeId: `detected-programs-${randomUUID()}`,
+        serverId: ui.serverId,
+        machineId: machine.target.machineId,
+        available: true,
+        open: true,
+        fromOverflow: false,
+        onOpenChange: () => undefined,
+      }));
+      const rowsForListeners = () => screen!.findAllByType(SessionRunningProgramRow).map(row => row.props.program);
+      await waitForTestEvent(screen.subscribe, rowsForListeners, rows => selected.port !== sibling.port
+        && rows.some(row => row.ports?.includes(selected.port) && row.canStop)
+        && rows.some(row => row.ports?.includes(sibling.port) && row.canStop));
+      const selectedProgram = rowsForListeners().find(row => row.ports?.includes(selected.port));
+      if (!selectedProgram) throw new Error('Mounted Programs did not render the selected listener');
+      expect(screen.findAllHostsByTestId(`session-program-row-${selectedProgram.id}`)).toHaveLength(1);
+      expect(screen.findAllHostsByTestId(`session-program-stop-${selectedProgram.id}`)).toHaveLength(1);
+
+      await screen.pressByTestIdAsync(`session-program-stop-${selectedProgram.id}`);
+      await waitFor(async () => {
+        const probe = await readListener(selected.port);
+        return probe.kind === 'refused' && probe.code === 'ECONNREFUSED';
+      }, { context: 'selected detected listener socket refusal' });
+      expect(await readListener(selected.port)).toEqual({ kind: 'refused', code: 'ECONNREFUSED' });
+      expect(await readListener(sibling.port)).toEqual({ kind: 'open', body: sibling.marker });
+      await waitForTestEvent(screen.subscribe, rowsForListeners, rows => {
+        const ports = rows.flatMap(row => row.ports ?? []);
+        return ports.length === 1 && ports[0] === sibling.port;
+      });
+    } catch (error) {
+      primaryFailure = error;
+    } finally {
+      const settled = await Promise.allSettled([
+        ...(screen ? [screen.unmount()] : []),
+        ...terminalIds.map(terminalId => act('machines.terminal.close', {
+          serverId: fixture!.serverId, machineId: machine.target.machineId, terminalId,
+        }, 'account')),
+      ]);
+      const cleanupFailures = settled.flatMap(result => result.status === 'rejected' ? [result.reason] : []);
+      if (primaryFailure) {
+        if (cleanupFailures.length) {
+          throw new AggregateError([primaryFailure, ...cleanupFailures], 'Detected Programs test and cleanup failed');
+        }
+        throw primaryFailure;
+      }
+      if (cleanupFailures.length) throw new AggregateError(cleanupFailures, 'Detected Programs cleanup failed');
+    }
   });
 
   it('FD1-1 saves the flaky-test Check first starter and opens a quiet Run without starting the Agent branch', async () => {
