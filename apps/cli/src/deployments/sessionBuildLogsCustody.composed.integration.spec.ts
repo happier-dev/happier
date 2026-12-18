@@ -1541,6 +1541,8 @@ describe('D39: a Team member’s Agent Session reads Environment telemetry from 
             // key instead of the Session's installation. Home stamps no collector source, so nothing runs.
             const deliver = relayDelivery.deliverExternalActionRequest;
             let targetSignedRelay: Readonly<{ result: unknown; delivered: number; executed: number }> | undefined;
+            // Changes Home state after approval, immediately before a new source-signed relay leaves.
+            let beforeSourceRelay: (() => Promise<void>) | undefined;
             vi.spyOn(relayDelivery, 'deliverExternalActionRequest').mockImplementation(async input => {
                 const body = input.body as { executionAuthorization?: ExternalActionExecutionAuthorizationV1 };
                 const authorization = body.executionAuthorization;
@@ -1552,6 +1554,11 @@ describe('D39: a Team member’s Agent Session reads Environment telemetry from 
                             installationId: home.installationId, method: 'POST', path: `/v1/actions/${root.actionId}`, body: input.body,
                             privateKey: encodeBase64(home.keys.secretKey, 'base64url') }) } });
                     targetSignedRelay = { result, delivered: received.length - delivered, executed: executed.length - ran };
+                }
+                if (authorization?.binding.telemetryCollectorCodec && beforeSourceRelay) {
+                    const change = beforeSourceRelay;
+                    beforeSourceRelay = undefined;
+                    await change();
                 }
                 return await deliver(input);
             });
@@ -1608,6 +1615,23 @@ describe('D39: a Team member’s Agent Session reads Environment telemetry from 
             expect(omittedSourceFromOlderHome).toBe(true);
             expect(received).toHaveLength(2);
             expect(executed).toHaveLength(1);
+
+            // Each new relay is admitted at Home: a publisher that disconnected, while its persisted
+            // source binding remains, and a revoked Account epoch both stop it before dispatch.
+            const refusedAfter = async (change: () => Promise<void>) => {
+                const pending = read(shared.id);
+                const approval = await waitForApproval(pending);
+                if (approval.kind !== 'approval') throw new Error('Missing approval for the admission control');
+                beforeSourceRelay = change;
+                await approve(approval.artifactId);
+                return { result: await pending.result, delivered: received.length, executed: executed.length };
+            };
+            const liveSession = memberSession;
+            const disconnected = await refusedAfter(async () => { memberSession = null; });
+            memberSession = liveSession;
+            expect(disconnected, JSON.stringify(disconnected)).toMatchObject({ result: { ok: false }, delivered: 2, executed: 1 });
+            const revoked = await refusedAfter(async () => { await auth.signOutEverywhere(member.account.id); });
+            expect(revoked, JSON.stringify(revoked)).toMatchObject({ result: { ok: false }, delivered: 2, executed: 1 });
         } finally {
             sessionLifetime.abort();
             try { await collector?.close(); } finally {

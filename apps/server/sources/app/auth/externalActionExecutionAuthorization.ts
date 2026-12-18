@@ -2910,7 +2910,10 @@ async function verifyCommon(
     // under the signed Environment child. All other annotations match the effect.
     const mismatchedReviewedChild = proof.reviewedChild && proof.reviewedChild.actionId !== effectActionId.data
         && !childPurpose.deploymentReferenceServices ? proof.reviewedChild : undefined;
-    const admittedFiniteOperation = readAdmittedFiniteOperationPrincipal(binding, undefined, acceptedDeployment || undefined);
+    // A Session's collector relay is new work for its requester: it takes the ordinary Session admission
+    // below (live source, current principal), never the captured finite-operation principal.
+    const admittedFiniteOperation = currentSessionSignerVerified && readForeignSessionCollectorRelaySourceV1(binding)
+        ? null : readAdmittedFiniteOperationPrincipal(binding, undefined, acceptedDeployment || undefined);
     if (acceptedDeployment) {
         if (mismatchedReviewedChild
             && actionMaterialAdmission?.admittedReviewedChildActionId !== mismatchedReviewedChild.actionId
@@ -3000,10 +3003,8 @@ async function verifyCommon(
 
     // A step of an admitted finite native operation spends its signed admission;
     // the native operation owner stops it through the executor's local signal.
-    // A Session's collector read is such a step; its verified source signer still decides the collector stamp.
     if (admittedFiniteOperation && !machineNpmProfilePurpose) return { binding, signedChildPurpose, effectActionId: effectActionId.data,
         target, principal: admittedFiniteOperation, effectiveAuthority: admittedFiniteOperation.authority, ...reviewedAdmission,
-        ...(currentSessionSignerVerified ? { currentSessionSignerVerified: true as const } : {}),
         ...(isDeploymentDomainDnsActionIdV1(binding.actionId) && acceptedPreparationRead
             ? { acceptedDeploymentReceipt: { read: acceptedPreparationRead } } : {}) };
 

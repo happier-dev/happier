@@ -423,7 +423,7 @@ resolveServerFeaturesSnapshot?: () =>
               executeAdmittedSessionCollectorRead = async () => await deliverAdmittedExternalActionRoot({
                 authorization, envelope, actionInput: input, credentials, serverHttpBaseUrl: serverUrl,
                 admittedSessionCollector: installation, isCurrent: isSessionActionCallerCurrent,
-                ...(context.signal ? { signal: context.signal } : {}),
+                ...(actionSignal ? { signal: actionSignal } : {}),
               });
             } else if (!rpcMethod || binding.telemetryCollectorCodec) {
               if (!envelope) {
