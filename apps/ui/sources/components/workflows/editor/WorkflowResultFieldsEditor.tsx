@@ -446,6 +446,7 @@ function TypeGlyph(
 export function WorkflowResultFieldsEditor(
   props: Readonly<{
     draft: WorkflowEditorDraft;
+    readDraft?: () => WorkflowEditorDraft;
     block: Extract<WorkflowBlock, { kind: 'step' | 'wait' | 'code' }>;
     onChange: (next: WorkflowEditorDraft) => void;
     editable?: boolean;
@@ -458,7 +459,7 @@ export function WorkflowResultFieldsEditor(
 
   const mode = block.decisionMode;
   const setMode = (next: WorkflowDecisionModeV1 | undefined) => onChange(
-    updateWorkflowBlock(draft, block.id, (current) => {
+    updateWorkflowBlock(props.readDraft?.() ?? draft, block.id, (current) => {
       if (current.kind !== 'step') return current;
       if (next !== undefined) return { ...current, decisionMode: next };
       const { decisionMode: _decisionMode, ...standardStep } = current;
@@ -541,13 +542,14 @@ function WorkflowStandardResultFieldsEditor(
 ): React.ReactElement {
   const { draft, block, onChange, testIDPrefix } = props;
   const editable = props.editable !== false;
+  const readDraft = props.readDraft ?? (() => draft);
   const projection = projectWorkflowResultFields(block.kind === 'code' ? block.output : block.result);
   const [expanded, setExpanded] = React.useState<ReadonlySet<string>>(
     () => new Set(),
   );
   const setResult = (result: WorkflowResultContract) =>
     onChange(
-      updateWorkflowBlock(draft, block.id, (current) =>
+      updateWorkflowBlock(readDraft(), block.id, (current) =>
         current.kind === 'code'
           ? { ...current, output: result }
           : current.kind === 'step' || current.kind === 'wait'
@@ -608,8 +610,9 @@ function WorkflowStandardResultFieldsEditor(
               toggle(name, true);
               return;
             }
+            const current = readDraft();
             const readers = fields.reduce(
-              (count, field) => count + consumersOf(field.name).length,
+              (count, field) => count + listWorkflowResultFieldConsumers(current, block.id, field.name).length,
               0,
             );
             if (
@@ -657,13 +660,14 @@ function WorkflowStandardResultFieldsEditor(
             )
           }
           onRename={async (name) => {
-            const readers = consumersOf(field.name);
+            const current = readDraft();
+            const readers = listWorkflowResultFieldConsumers(current, block.id, field.name);
             if (
               readers.length > 0 &&
               !(await Modal.confirm(
                 rf('renameTitle', { from: field.name, to: name }),
                 rf('renameBody', {
-                  names: readers.map((reader) => consumerLabel(draft, reader)).join(', '),
+                  names: readers.map((reader) => consumerLabel(current, reader)).join(', '),
                   to: name,
                 }),
                 { confirmText: rf('renameEverywhere') },
@@ -672,7 +676,7 @@ function WorkflowStandardResultFieldsEditor(
               return;
             // One draft command renames the field and repairs every reader (Action parity: rename_result_field).
             onChange(
-              renameWorkflowResultField(draft, block.id, field.name, name),
+              renameWorkflowResultField(readDraft(), block.id, field.name, name),
             );
             setExpanded(
               (current) =>
@@ -684,7 +688,7 @@ function WorkflowStandardResultFieldsEditor(
             );
           }}
           onRemove={async () => {
-            const readers = consumersOf(field.name);
+            const readers = listWorkflowResultFieldConsumers(readDraft(), block.id, field.name);
             if (
               readers.length > 0 &&
               !(await Modal.confirm(

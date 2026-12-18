@@ -883,6 +883,7 @@ function WorkflowEditorPaneScopeHost(props: Omit<React.ComponentProps<typeof App
 function WorkflowEditorFlowContent(props: Readonly<{
     draftStore: WorkflowEditorDraftStore;
     readValidation: ReadWorkflowEditorValidation;
+    presented: boolean;
     testIDPrefix: string;
     selectedBlockId: string | null;
     documentEditable: boolean;
@@ -903,7 +904,7 @@ function WorkflowEditorFlowContent(props: Readonly<{
         return { valid: validation.normalizedDefinition !== undefined,
             drawn: validation.normalizedDefinition ?? buildWorkflowDefinitionCandidate(draft),
             blockingIssueText: blockingIssue === null ? '' : formatWorkflowIssueText(blockingIssue, draft) };
-    }, sameFlowFacts);
+    }, sameFlowFacts, props.presented);
     // A mid-edit or brand-new draft (a step with no prompt yet) still draws its live candidate map, on the Canvas and on
     // a phone, rather than collapsing to one line about what it needs: the step itself asks for that.
     const editableLists = props.canvas !== undefined && props.documentEditable;
@@ -1723,10 +1724,11 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     // The Canvas reads the same triggers, Result and inspected Run as the List and the step overlay.
     const canvasResult = canvasShown ? (
         <WorkflowResultFoot draftStore={draftStore} onChange={onChange} editable={documentEditable} decides={props.resultDecides ?? null}
-            presentation="canvas" testIDPrefix={`${testIDPrefix}-canvas`} />
+            presentation="canvas" presented={!settingsPopoverShown} testIDPrefix={`${testIDPrefix}-canvas`} />
     ) : null;
     const flowContent = (
-        <WorkflowEditorFlowContent draftStore={draftStore} readValidation={readValidation} testIDPrefix={testIDPrefix}
+        <WorkflowEditorFlowContent draftStore={draftStore} readValidation={readValidation} presented={!settingsPopoverShown}
+            testIDPrefix={testIDPrefix}
             selectedBlockId={props.selectedBlockId} documentEditable={documentEditable} onSelectBlock={props.onSelectBlock}
             onChangeView={props.onChangeView} requestPromptFocus={requestPromptFocus} onOpenStep={openCanvasStep}
             revealIssues={revealIssues}

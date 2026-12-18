@@ -35,7 +35,7 @@ import {
 } from '../workflowConditionValueOptions';
 import {
   type WorkflowEditorDraftStore,
-  useWorkflowEditorSelector,
+  useWorkflowReferenceDraft,
 } from '../workflowEditorDraftStore';
 import { useWorkflowTriggerSetupNote } from '../WorkflowEventValueContext';
 import { useWorkflowInputProducerOutputs } from '../useWorkflowTestRunPresentation';
@@ -47,8 +47,6 @@ import {
 
 type InputMode = 'schema' | 'values';
 const ALL_GROUPS = 'all';
-
-const readDraft = (draft: WorkflowEditorDraft) => draft;
 
 /**
  * Resolve an input value for the inspected occurrence: explicit device pins override upstream
@@ -167,7 +165,7 @@ export function WorkflowStepIoInputPane(
   }>,
 ): React.ReactElement {
   const { testIDPrefix } = props;
-  const draft = useWorkflowEditorSelector(props.draftStore, readDraft);
+  const draft = useWorkflowReferenceDraft(props.draftStore);
   const consumerOccurrencePath = React.useMemo(
     () => props.occurrencePath ?? resolveWorkflowStepOccurrencePath(draft, props.blockId),
     [draft, props.blockId, props.occurrencePath],

@@ -5,7 +5,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowInvocationPathV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { resolveWorkflowDecisionModeResultContractV1, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
-import { findWorkflowBlock, setWorkflowFinalOutput } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { findWorkflowBlock, getWorkflowDraftBlockIndex, setWorkflowFinalOutput } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
@@ -33,20 +33,62 @@ import { useWorkflowRunStepOutput } from '../useWorkflowTestRunPresentation';
 import {
   type WorkflowEditorDraftStore,
   useWorkflowEditorSelector,
+  useWorkflowReferenceDraft,
 } from '../workflowEditorDraftStore';
 import { WorkflowFinalOutputEditor } from '../WorkflowFinalOutputEditor';
 import { WorkflowOutputPinControl } from '../WorkflowOutputPinControl';
 import { WorkflowResultFieldsEditor } from '../WorkflowResultFieldsEditor';
 import { WorkflowStepIoPaneHeading } from './WorkflowStepIoPane';
 
-const readDraft = (draft: WorkflowEditorDraft) => draft;
+type Block = WorkflowEditorDraft['blocks'][number];
 
-function readAuthoredResultContract(block: ReturnType<typeof findWorkflowBlock>) {
-  if (block?.kind === 'step' && block.decisionMode !== undefined) {
-    return resolveWorkflowDecisionModeResultContractV1(block.decisionMode, 'stored');
-  }
+function readDeclaredResult(block: Block | null) {
   if (block?.kind === 'code') return block.output;
   return block !== null && 'result' in block ? block.result : undefined;
+}
+
+const readDecision = (block: Block | null) => block?.kind === 'step' ? block.decisionMode : undefined;
+
+function readAuthoredResultContract(block: Block | null) {
+  const decision = readDecision(block);
+  return decision === undefined ? readDeclaredResult(block) : resolveWorkflowDecisionModeResultContractV1(decision, 'stored');
+}
+
+function sameOutputBlock(left: Block | null, right: Block | null): boolean {
+  return left?.kind === right?.kind && readDecision(left) === readDecision(right) &&
+    readDeclaredResult(left) === readDeclaredResult(right);
+}
+
+function WorkflowStepIoResultEditor(props: Readonly<{
+  draftStore: WorkflowEditorDraftStore;
+  blockId: string;
+  onChange: (draft: WorkflowEditorDraft) => void;
+  editable: boolean;
+  testIDPrefix: string;
+}>): React.ReactElement | null {
+  const draft = useWorkflowReferenceDraft(props.draftStore);
+  const block = getWorkflowDraftBlockIndex(draft).blocksById.get(props.blockId);
+  if (block?.kind !== 'step' && block?.kind !== 'wait' && block?.kind !== 'code') return null;
+  return (
+    <ItemGroup title={t('workflows.run.stepIo.result')}>
+      <WorkflowResultFieldsEditor draft={draft} readDraft={props.draftStore.get} block={block}
+        onChange={props.onChange} editable={props.editable} testIDPrefix={props.testIDPrefix} />
+    </ItemGroup>
+  );
+}
+
+function WorkflowStepIoReportEditor(props: Readonly<{
+  draftStore: WorkflowEditorDraftStore;
+  onChange: (draft: WorkflowEditorDraft) => void;
+  editable: boolean;
+  testIDPrefix: string;
+}>): React.ReactElement {
+  const draft = useWorkflowReferenceDraft(props.draftStore);
+  return (
+    <WorkflowFinalOutputEditor draft={draft} editable={props.editable}
+      onChange={(value) => props.onChange(setWorkflowFinalOutput(props.draftStore.get(), value))}
+      testIDPrefix={props.testIDPrefix} />
+  );
 }
 
 type OutputFormat = 'preview' | 'table' | 'json' | 'schema';
@@ -153,8 +195,9 @@ export function WorkflowStepIoOutputPane(
 ): React.ReactElement {
   const { testIDPrefix } = props;
   const writeClipboard = useClipboardWrite();
-  const draft = useWorkflowEditorSelector(props.draftStore, readDraft);
-  const block = findWorkflowBlock(draft, props.blockId);
+  const block = useWorkflowEditorSelector(props.draftStore,
+    (draft) => getWorkflowDraftBlockIndex(draft).blocksById.get(props.blockId) ?? null,
+    sameOutputBlock);
   const run = useWorkflowRunStepOutput({
     runId: props.runId,
     definition: props.runDefinition,
@@ -210,27 +253,12 @@ export function WorkflowStepIoOutputPane(
   return (
     <View style={styles.root} testID={`${testIDPrefix}-output`}>
       <WorkflowStepIoPaneHeading title={t('workflows.run.stepIo.output')} />
-      {block !== null && (block.kind === 'step' || block.kind === 'wait' || block.kind === 'code') ? (
-        <ItemGroup title={t('workflows.run.stepIo.result')}>
-          <WorkflowResultFieldsEditor
-            draft={draft}
-            block={block}
-            onChange={props.onChange}
-            editable={props.editable}
-            testIDPrefix={`${testIDPrefix}-output`}
-          />
-        </ItemGroup>
-      ) : null}
+      <WorkflowStepIoResultEditor draftStore={props.draftStore} blockId={props.blockId}
+        onChange={props.onChange} editable={props.editable} testIDPrefix={`${testIDPrefix}-output`} />
       <View style={styles.inset}>
         {reportOpen ? (
-          <WorkflowFinalOutputEditor
-            draft={draft}
-            editable={props.editable}
-            onChange={(value) =>
-              props.onChange(setWorkflowFinalOutput(props.draftStore.get(), value))
-            }
-            testIDPrefix={`${testIDPrefix}-output`}
-          />
+          <WorkflowStepIoReportEditor draftStore={props.draftStore} onChange={props.onChange}
+            editable={props.editable} testIDPrefix={`${testIDPrefix}-output`} />
         ) : props.editable ? (
           <TextLinkButton
             label={t('workflows.run.stepIo.useAsReport')}

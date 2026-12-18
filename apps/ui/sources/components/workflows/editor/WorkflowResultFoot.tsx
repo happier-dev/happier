@@ -81,12 +81,13 @@ export function WorkflowResultFoot(
     decides?: string | null;
     /** `canvas`: the Canvas's end card, at the foot of its spine; `document` (default): the List's foot. */
     presentation?: 'document' | 'canvas';
+    presented?: boolean;
     testIDPrefix: string;
   }>,
 ): React.ReactElement {
   const { theme } = useUnistyles();
   const grid = useWorkflowDocumentGridStyles();
-  const draft = useWorkflowEditorSelector(props.draftStore, readWholeDraft);
+  const draft = useWorkflowEditorSelector(props.draftStore, readWholeDraft, Object.is, props.presented);
   const id = `${props.testIDPrefix}-result`;
   const editor = (
     <WorkflowFinalOutputEditor

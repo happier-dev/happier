@@ -4812,6 +4812,120 @@ describe('the Sentence view (round 1116c)', () => {
 });
 
 describe('Step I/O overlay (Plan D UD4)', () => {
+    it('keeps the dimmed Canvas and Step I/O side panes still while typing a prompt', async () => {
+        const harness = await loadHarness();
+        const { buildWorkflowResultFieldsContract } = await import('@happier-dev/protocol/workflows/workflowResultFieldsV1');
+        const flow = await import('../flow/workflowFlowProjection');
+        const values = await import('../editor/workflowConditionValueOptions');
+        const result = (name: string) => buildWorkflowResultFieldsContract([{ name, type: 'text', required: true }]);
+        const prompt = 'Analyze the repository.\nFocus on the build';
+        const draft = buildDraft(harness, { text: prompt });
+        const store = harness.createWorkflowEditorReadable<WorkflowEditorDraft>({
+            ...draft,
+            blocks: [
+                ...Array.from({ length: 3 }, (_, index) => ({
+                    kind: 'step' as const, id: `collect-${index}`, name: `Collect report ${index + 1}`,
+                    document: { text: 'Collect the latest report', references: [], attachments: [] },
+                    input: [], result: result(`report${index + 1}`),
+                })),
+                ...draft.blocks,
+                ...Array.from({ length: 4 }, (_, index) => ({
+                    kind: 'wait' as const, id: `review-${index}`,
+                    document: { text: 'Review the analysis before publishing', references: [], attachments: [] },
+                })),
+            ],
+        });
+        const onValidationChange = vi.fn<NonNullable<React.ComponentProps<typeof harness.StoreWorkflowEditorBody>['onValidationChange']>>();
+        function Editor() {
+            const [selected, select] = React.useState<string | null>(null);
+            return <harness.StoreWorkflowEditorBody draftStore={store} onChange={store.set} machineName="Mac Studio"
+                composerScope={MACHINE_COMPOSER_SCOPE} selectedBlockId={selected} onSelectBlock={select}
+                onCustomizeBlock={select} view="flow" onChangeView={() => {}} onRunNow={() => {}}
+                onValidationChange={onValidationChange} />;
+        }
+
+        // Count real projection work alongside commits recorded at the native View boundary.
+        const canvasProjection = vi.spyOn(flow, 'projectWorkflowFlow');
+        const inputProjection = vi.spyOn(values, 'listWorkflowConditionValueOptions');
+        try {
+            editorCosts.views.clear();
+            const screen = await renderScreen(<Editor />);
+            const canvasCard = 'workflow-editor-flow-node-analyze';
+            const zoom = () => screen.findByTestId('workflow-editor-flow-zoom')?.props.children;
+            const initialZoom = zoom();
+            await screen.pressByTestIdAsync('workflow-editor-flow-zoom-in');
+            const zoomed = zoom();
+            expect(zoomed).not.toEqual(initialZoom);
+            await screen.pressByTestIdAsync(canvasCard);
+            await flushHookEffects();
+            const inputPane = 'workflow-editor-step-io-input';
+            const outputPane = 'workflow-editor-step-io-output';
+            const canvas = editorCosts.views.get('workflow-editor-flow-canvas-surface');
+            const input = editorCosts.views.get(inputPane);
+            const output = editorCosts.views.get(outputPane);
+            if (!canvas || !input || !output) throw new Error('Expected the dimmed Canvas and both Step I/O side panes');
+            const option = (field: string) => screen.findAll(node => typeof node.props.testID === 'string'
+                && node.props.testID.startsWith(`${inputPane}-option-`) && node.props.testID.includes(`"${field}"`)).length > 0;
+            const countInputProjections = () => inputProjection.mock.calls.filter(([, consumer, , presentation]) =>
+                consumer === 'analyze' && presentation?.includeUnavailable !== true).length;
+            expect(option('report1')).toBe(true);
+            expect(canvasProjection.mock.calls.length).toBeGreaterThan(0);
+            expect(countInputProjections()).toBeGreaterThan(0);
+            for (const counter of [canvas, input, output]) counter.reset();
+            canvasProjection.mockClear();
+            inputProjection.mockClear();
+
+            const stepPrompt = () => screen.findHostByTestId('workflow-editor-step-io-step-prompt')!.findAll(node =>
+                node.props.testID === 'new-session-composer-input' && typeof node.props.onComposerChange === 'function').at(-1)!;
+            const typed = ' and tests';
+            for (let index = 1; index <= typed.length; index += 1) {
+                const text = prompt + typed.slice(0, index);
+                await act(async () => stepPrompt().props.onComposerChange({ nativeEvent: {
+                    text, selection: { start: text.length, end: text.length }, eventCount: index, references: [],
+                } }));
+                expect(harness.findWorkflowBlock(store.get(), 'analyze')).toMatchObject({ document: { text } });
+            }
+            await flushHookEffects();
+            const typingCosts = {
+                canvasProjections: canvasProjection.mock.calls.length, canvasCommits: canvas.read().commits,
+                inputProjections: countInputProjections(), inputCommits: input.read().commits, outputCommits: output.read().commits,
+            };
+            const readValidation = onValidationChange.mock.lastCall?.[1];
+            expect(readValidation?.().normalizedDefinition?.blocks.find(block => block.id === 'analyze'))
+                .toMatchObject({ document: { text: prompt + typed } });
+
+            // An action in the retained Output editor must keep the latest native prompt edit.
+            if (screen.findByTestId(`${outputPane}-format:result`) !== null) {
+                await screen.pressByTestIdAsync(`${outputPane}-format:result`);
+            }
+            await screen.pressByTestIdAsync(`${outputPane}-result-kind:fields`);
+            expect(harness.findWorkflowBlock(store.get(), 'analyze')).toMatchObject({
+                document: { text: prompt + typed },
+                result: result('field'),
+            });
+
+            // Genuine draft changes still reach the panes and the Canvas on return.
+            await act(async () => {
+                const upstream = harness.updateWorkflowBlock(store.get(), 'collect-0', block =>
+                    block.kind === 'step' ? { ...block, result: result('publishedReport') } : block);
+                store.set(harness.updateWorkflowBlock(upstream, 'analyze', block =>
+                    block.kind === 'step' ? { ...block, name: 'Check the release', result: result('verdict') } : block));
+            });
+            expect(option('report1')).toBe(false);
+            expect(option('publishedReport')).toBe(true);
+            expect(screen.findByTestId(`${outputPane}-result-field-verdict-header`)).not.toBeNull();
+            await screen.pressByTestIdAsync('workflow-editor-step-io-close');
+            expect(screen.findHostByTestId(canvasCard)?.props.accessibilityLabel).toContain('Check the release');
+            expect(zoom()).toEqual(zoomed);
+            await screen.unmount();
+
+            expect(typingCosts).toEqual({ canvasProjections: 0, canvasCommits: 0, inputProjections: 0, inputCommits: 0, outputCommits: 0 });
+        } finally {
+            canvasProjection.mockRestore();
+            inputProjection.mockRestore();
+        }
+    });
+
     it('shows a phone one page with one level of tabs, Input | Step | Settings | Output', async () => {
         viewport.window = { width: 390, height: 844 };
         paneState.detailsAvailable = false;
