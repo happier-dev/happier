@@ -35,6 +35,83 @@ describe('apps/browser-extension manifests & zero-host-permission contract', () 
 });
 
 describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup & alarms', () => {
+  it('releases the native connection when the last passive popup closes', async () => {
+    const mock = createMockChrome();
+    const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+    const controller = createExtensionController(mock.chrome);
+    await controller.init();
+
+    const closeFirst = mock.openPopup(() => {});
+    const closeSecond = mock.openPopup(() => {});
+    expect(mock.chrome.runtime.connectNative).toHaveBeenCalledTimes(1);
+    closeFirst();
+    expect(mock.nativePort.disconnect).toHaveBeenCalledTimes(0);
+    closeSecond();
+    expect(mock.nativePort.disconnect).toHaveBeenCalledTimes(1);
+    expect(mock.alarms.size).toBe(0);
+  });
+
+  it('completes element delivery after the passive popup closes and then disconnects', async () => {
+    const mock = createMockChrome();
+    mock.tabs.set(77, { id: 77, url: 'https://example.test', title: 'Example', groupId: -1, windowId: 1 });
+    const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+    const controller = createExtensionController({
+      ...mock.chrome,
+      tabs: { ...mock.chrome.tabs, sendMessage: async () => {} },
+    });
+    let finishPicker!: (payload: Array<{ result: { ok: boolean } }>) => void;
+    mock.chrome.scripting.executeScript.mockImplementationOnce(() => new Promise(resolve => { finishPicker = resolve; }));
+    await controller.init();
+
+    const closePopup = mock.openPopup(() => {});
+    const outcome = mock.sendPopupMessage({ kind: 'popup_capture', mode: 'element' });
+    await vi.waitFor(() => expect(mock.chrome.scripting.executeScript).toHaveBeenCalledTimes(1));
+    closePopup();
+    expect(mock.nativePort.disconnect).toHaveBeenCalledTimes(0);
+    finishPicker([{ result: { ok: true } }]);
+    await expect(outcome).resolves.toMatchObject({ ok: true });
+    expect(mock.nativePort.disconnect).toHaveBeenCalledTimes(1);
+  });
+
+  it('pushes popup status only when its debugger error count changes', async () => {
+    const mock = createMockChrome();
+    const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+    const controller = createExtensionController(mock.chrome);
+    await controller.init();
+    await controller.handleNativeMessage({
+      kind: 'open_tab', requestId: 'popup-event-tab', url: 'https://example.test', sessionLabel: 'Browser',
+    });
+    const tabId = [...mock.tabs.keys()][0]!;
+    const push = vi.fn();
+    const closePopup = mock.openPopup(push);
+    await vi.waitFor(() => expect(push).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'popup_status_changed', status: expect.objectContaining({ consoleErrorCount: 0 }) }),
+    ));
+    push.mockClear();
+
+    for (let i = 0; i < 10; i += 1) mock.emitDebuggerEvent(tabId, 'Page.lifecycleEvent', { name: 'networkIdle' });
+    expect(push).toHaveBeenCalledTimes(0);
+    expect(mock.postedNativeMessages.filter(message =>
+      (message as { kind?: string; method?: string }).kind === 'cdp_event'
+      && (message as { method?: string }).method === 'Page.lifecycleEvent',
+    )).toHaveLength(10);
+
+    mock.emitDebuggerEvent(tabId, 'Runtime.consoleAPICalled', { type: 'error', args: [{ value: 'Fixture error' }] });
+    expect(push).toHaveBeenCalledTimes(1);
+    expect(push).toHaveBeenLastCalledWith(
+      expect.objectContaining({ status: expect.objectContaining({ consoleErrorCount: 1 }) }),
+    );
+
+    mock.emitTabUpdated(tabId, { status: 'loading' });
+    mock.emitDebuggerEvent(tabId, 'Page.frameNavigated', { frame: { id: 'main-frame' } });
+    expect(push).toHaveBeenCalledTimes(2);
+    expect(push).toHaveBeenLastCalledWith(
+      expect.objectContaining({ status: expect.objectContaining({ consoleErrorCount: 0 }) }),
+    );
+    closePopup();
+    controller.disconnect();
+  });
+
   it('reports the live tab group to Browser status and restores it on native reconnect', async () => {
     const accountId = 'browser-owner';
     const sessionId = 'design-session';

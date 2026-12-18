@@ -127,10 +127,16 @@ export function createExtensionController(chromeApi) {
       list = [];
       tabConsoleErrors.set(tabId, list);
     }
+    const previousCount = list.length;
     list.push(entry);
     if (list.length > MAX_CONSOLE_ERRORS_PER_TAB) {
       list.splice(0, list.length - MAX_CONSOLE_ERRORS_PER_TAB);
     }
+    if (tabId === popupTabId && list.length !== previousCount) publishPopupStatus();
+  }
+
+  function clearNavigationConsoleErrors(tabId) {
+    if (tabConsoleErrors.delete(tabId) && tabId === popupTabId) publishPopupStatus();
   }
 
   let nativePort = null;
@@ -138,6 +144,7 @@ export function createExtensionController(chromeApi) {
   let connectionErrorCode;
   let machineLabel;
   let explicitlyConnected = false;
+  let popupOperations = 0;
   let initialized = false;
   let agentPointerVisible = true;
   /** The tab the open popup belongs to: its console errors are the ones the popup can send. */
@@ -380,8 +387,20 @@ export function createExtensionController(chromeApi) {
   }
 
   function releaseIdleNativeConnection() {
-    if (explicitlyConnected || attachedTabs.size > 0 || pausedTabs.size > 0 || popupPorts.size > 0 || !nativePort) return;
+    if (explicitlyConnected || attachedTabs.size > 0 || pausedTabs.size > 0
+      || popupPorts.size > 0 || popupOperations > 0 || !nativePort) return;
     disconnectNativePort();
+  }
+
+  async function runPopupOperation(operation) {
+    // The element picker intentionally closes the popup before the native delivery starts.
+    popupOperations += 1;
+    try {
+      return await operation();
+    } finally {
+      popupOperations -= 1;
+      releaseIdleNativeConnection();
+    }
   }
 
   function ensureNativeConnection() {
@@ -419,13 +438,15 @@ export function createExtensionController(chromeApi) {
     return port;
   }
 
-  function connectFromPopup() {
+  function connectFromPopup({ explicit = false } = {}) {
+    let port;
     try {
-      explicitlyConnected = Boolean(ensureNativeConnection());
+      port = ensureNativeConnection();
+      if (port && explicit) explicitlyConnected = true;
     } catch {
       disconnectNativePort('daemon_unavailable');
     }
-    return explicitlyConnected
+    return port
       ? { ok: true }
       : { ok: false, errorCode: 'daemon_unavailable', error: 'Happier daemon is unavailable.' };
   }
@@ -923,7 +944,11 @@ export function createExtensionController(chromeApi) {
     }
   }
 
-  async function triggerActiveTabCapture({ mode, destination, sessionId, newSideChat }) {
+  function triggerActiveTabCapture(options) {
+    return runPopupOperation(() => captureActiveTab(options));
+  }
+
+  async function captureActiveTab({ mode, destination, sessionId, newSideChat }) {
     ensureNativeConnection();
     const tabs = await chromeApi.tabs.query({ active: true, currentWindow: true });
     const activeTab = tabs[0];
@@ -1010,9 +1035,7 @@ export function createExtensionController(chromeApi) {
       pendingPopupAcks.delete(requestId);
       return unavailable;
     }
-    const ack = await ackPromise;
-    releaseIdleNativeConnection();
-    return ack;
+    return ackPromise;
   }
 
   async function handOffActiveTab(sessionId) {
@@ -1156,9 +1179,8 @@ export function createExtensionController(chromeApi) {
             timestamp: typeof params?.timestamp === 'number' ? params.timestamp : Date.now(),
           });
         } else if (method === 'Page.frameNavigated' && !params?.frame?.parentId) {
-          tabConsoleErrors.delete(source.tabId);
+          clearNavigationConsoleErrors(source.tabId);
         }
-        if (source.tabId === popupTabId) publishPopupStatus();
 
         postToNativeHost({
           kind: 'cdp_event',
@@ -1173,7 +1195,7 @@ export function createExtensionController(chromeApi) {
       chromeApi.tabs.onUpdated.addListener(onceRestored((tabId, changeInfo, tab) => {
         if (changeInfo.status === 'loading' || 'url' in changeInfo) {
           pointer.forget(tabId);
-          tabConsoleErrors.delete(tabId);
+          clearNavigationConsoleErrors(tabId);
         }
         const wasSkipped = ('url' in changeInfo || 'groupId' in changeInfo) && unskipTab(tabId);
         if (wasSkipped) publishTabGroups();
@@ -1312,7 +1334,7 @@ export function createExtensionController(chromeApi) {
           return false;
         }
         if (msg.kind === 'popup_connect') {
-          sendResponse(connectFromPopup());
+          sendResponse(connectFromPopup({ explicit: true }));
           return false;
         }
         if (msg.kind === 'popup_handback') {
@@ -1343,7 +1365,7 @@ export function createExtensionController(chromeApi) {
           return true;
         }
         if (msg.kind === 'popup_new_group') {
-          void handOffActiveTab(msg.sessionId).then(sendResponse, () =>
+          void runPopupOperation(() => handOffActiveTab(msg.sessionId)).then(sendResponse, () =>
             sendResponse({ ok: false, errorCode: 'no_active_tab', error: 'Could not read the active tab.' }));
           return true;
         }
