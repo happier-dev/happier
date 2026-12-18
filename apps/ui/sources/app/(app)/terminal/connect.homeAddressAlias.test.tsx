@@ -14,6 +14,10 @@ import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fi
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { initializeAuthRouteRuntimeForTests } from '@/dev/testkit/harness/authRouteRuntimeHarness';
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { publishAppliedActiveServerRuntimeAvailability } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
+import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
+import { readPresentationNotice, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
+import { t } from '@/text';
 import { readStorageScopeFromEnv, scopedStorageId } from '@/utils/system/storageScope';
 
 installTokenStorageWebPlatformMocks();
@@ -72,7 +76,10 @@ let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefi
 let restoreBrowser: (() => void)[] = [];
 
 /** The two addresses answer like one Home server process would; `identities` is what each claims on `/v1/features`. */
-async function startApp(identities: Readonly<Record<string, string>>) {
+async function startApp(
+    identities: Readonly<Record<string, string>>,
+    approveResponse = () => Response.json({ success: true }),
+) {
     connection = await restoreServerAccountForTest({
         serverUrl: TRUSTED,
         credentials,
@@ -88,7 +95,7 @@ async function startApp(identities: Readonly<Record<string, string>>) {
             }));
             if (url.pathname === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
             if (url.pathname === '/v1/auth/request/status') return Response.json({ status: 'pending', supportsV2: true });
-            if (url.pathname === '/v1/auth/response') return Response.json({ success: true });
+            if (url.pathname === '/v1/auth/response') return approveResponse();
             return null;
         },
     });
@@ -165,6 +172,7 @@ describe('a computer link that carries another address', () => {
     afterEach(async () => {
         await standardCleanup();
         clearPendingTerminalConnect();
+        retirePresentationNotice('terminal-connect-team-access');
         await connection?.dispose();
         connection = undefined;
         for (const restore of restoreBrowser) restore();
@@ -187,6 +195,53 @@ describe('a computer link that carries another address', () => {
         await approveWhileOffered(screen);
         expect(approvals(), JSON.stringify(state(screen))).toEqual([expect.objectContaining({ origin: TRUSTED })]);
         expect(confirmSpy).not.toHaveBeenCalled();
+        await screen.unmount();
+    });
+
+    it('publishes the restricted Team approval notice when the Machine wait scope is unavailable', async () => {
+        await startApp({ [TRUSTED]: OWN, [LINK]: OWN }, () => Response.json({
+            success: true,
+            unattendedTeamAccess: 'authentication_evidence_unavailable',
+            machineId: 'approved-b',
+        }));
+        const screen = await openApp(printedLink(TRUSTED, OWN));
+        await vi.waitFor(() => {
+            const approve = screen.findByTestId('terminal-connect-approve');
+            expect(approve).not.toBeNull();
+            expect(approve?.props.disabled).toBeFalsy();
+        });
+        await act(async () => { publishAppliedActiveServerRuntimeAvailability(false); });
+        expect(getActiveServerAccountScope()).toBeNull();
+
+        await screen.pressByTestIdAsync('terminal-connect-approve');
+
+        await vi.waitFor(() => expect(screen.findByTestId('home')).not.toBeNull());
+        expect(approvals()).toEqual([expect.objectContaining({ origin: TRUSTED })]);
+        expect(readPresentationNotice()).toMatchObject({
+            key: 'terminal-connect-team-access',
+            severity: 'warning',
+            message: t('terminal.connectedStep.restrictedTeamAccessUnavailable'),
+        });
+        await screen.unmount();
+    });
+
+    it('shows the present-person refusal after Ready without offering a fresh scan or transport retry', async () => {
+        await startApp({ [TRUSTED]: OWN, [LINK]: OWN }, () => Response.json(
+            { error: 'present_user_required' }, { status: 403 },
+        ));
+        const screen = await openApp(printedLink(TRUSTED, OWN));
+        await vi.waitFor(() => {
+            const approve = screen.findByTestId('terminal-connect-approve');
+            expect(approve).not.toBeNull();
+            expect(approve?.props.disabled).toBeFalsy();
+        });
+
+        await screen.pressByTestIdAsync('terminal-connect-approve');
+
+        await vi.waitFor(() => expect(screen.findByTestId('terminal-connect-go-home')).not.toBeNull());
+        expect(screen.getTextContent()).toContain(t('connect.approveFromDeviceTitle'));
+        expect(approvals()).toHaveLength(1);
+        expect(screen.findByTestId('terminal-connect-next')).toBeNull();
         await screen.unmount();
     });
 

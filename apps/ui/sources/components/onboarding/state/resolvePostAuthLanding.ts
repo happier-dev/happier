@@ -55,15 +55,15 @@ export function resolvePostAuthLanding(input: Readonly<{
     }
     revealFirstArrivalHome('workflow', () => {
         const approval = input.terminalApproval;
-        if (approval?.scope?.isCurrent()) {
-            if (approval.result.machineId) beginHomeMachineArrival({ machineId: approval.result.machineId, scope: approval.scope });
-            if (approval.result.status === 'approved_without_team_access') {
-                publishPresentationNotice({
-                    key: 'terminal-connect-team-access',
-                    severity: 'warning',
-                    message: t('terminal.connectedStep.restrictedTeamAccessUnavailable'),
-                });
-            }
+        if (approval?.result.machineId && approval.scope?.isCurrent()) {
+            beginHomeMachineArrival({ machineId: approval.result.machineId, scope: approval.scope });
+        }
+        if (approval?.result.status === 'approved_without_team_access') {
+            publishPresentationNotice({
+                key: 'terminal-connect-team-access',
+                severity: 'warning',
+                message: t('terminal.connectedStep.restrictedTeamAccessUnavailable'),
+            });
         }
         (input.revealHome ?? input.replace)('/');
     });

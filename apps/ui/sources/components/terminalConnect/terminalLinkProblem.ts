@@ -21,6 +21,21 @@ export function terminalLinkProblemMessage(params: Readonly<{
     onScan?: () => void;
     onHome: () => void;
 }>): TerminalConnectSurfaceState {
+    const goHome = {
+        testID: 'terminal-connect-go-home',
+        label: t('terminal.goToHome'),
+        onPress: params.onHome,
+    };
+    if (params.linkState === 'refused' && params.code === 'present_user_required') {
+        return {
+            kind: 'message',
+            title: t('connect.approveFromDeviceTitle'),
+            description: t('approvals.decisionAuthorityError'),
+            tone: 'critical',
+            action: goHome,
+        };
+    }
+
     const linkState = params.linkState === 'refused' && params.code === 'iroh_transport_unavailable'
         ? 'unavailable' : params.linkState;
     const retry = linkState === 'unavailable' ? params.onRetry : undefined;
@@ -73,10 +88,6 @@ export function terminalLinkProblemMessage(params: Readonly<{
             onPress: retry ?? (openMachines ? () => params.navigate(MACHINES_RAIL_ROOT) : undefined) ?? params.onScan
                 ?? (() => params.navigate(params.signedIn ? SCAN_TERMINAL_HREF : RESTORE_LINK_ENTRY_HREF)),
         },
-        secondaryAction: {
-            testID: 'terminal-connect-go-home',
-            label: t('terminal.goToHome'),
-            onPress: params.onHome,
-        },
+        secondaryAction: goHome,
     };
 }
