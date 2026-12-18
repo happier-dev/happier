@@ -199,7 +199,13 @@ export type DesignCanvasEditorProps = Readonly<{
     /** The agent's last edit here, for the Undo its Side Chat offers. */
     agentEdit?: PluginUiContextEnrichmentV1['agentEdit'];
   }>;
-  onEditWithAgent?: () => void;
+  onEditWithAgent?: (context: Readonly<{
+    frameId: string | null;
+    expectedFrameRevision?: number;
+    viewportId: string | null;
+    modeId: string | null;
+    selection: readonly string[];
+  }>) => void;
   people?: readonly DesignEditorPerson[];
   agent?: DesignEditorAgent | null;
   /** Device-local preferences (rail widths, pin state, focus); absent in tests and previews. */
@@ -661,10 +667,15 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const agentEdit = currentUiContext?.agentEdit;
   const frameRevision = navFrameId ? work.frames[navFrameId]?.frameRevision : undefined;
   const contextViewport = selectedViewport?.id ?? (navFrameId ? work.frames[navFrameId]?.viewportId : null) ?? null;
+  const contextDetail = useMemo(() => ({
+    pageId, frameId: navFrameId, viewportId: contextViewport, modeId, tool, selection: [...selection],
+    ...(frameRevision === undefined ? {} : { expectedFrameRevision: frameRevision }),
+    ...(contextProjectKey ? { projectKey: contextProjectKey } : {}),
+  }), [contextProjectKey, contextViewport, frameRevision, modeId, navFrameId, pageId, selection, tool]);
   const enrichment = useMemo(() => contextRecordId && contextWorkRef ? {
     recordRef: { kind: 'design-work', id: contextRecordId },
     entity: { kind: 'design-work', label: props.title.trim() || 'Design', reference: contextWorkRef },
-    detail: { pageId, frameId: navFrameId, viewportId: contextViewport, modeId, tool, selection: [...selection], ...(contextProjectKey ? { projectKey: contextProjectKey } : {}) },
+    detail: contextDetail,
     ...(editBasis && navFrameId && frameRevision !== undefined ? { commands: [{
       title: 'Edit frame layers',
       description: 'Apply Design layer operations to this frame. Provide operations and a mutationId.',
@@ -673,8 +684,9 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
         input: { ...editBasis, frameId: navFrameId, expectedFrameRevision: frameRevision } },
     }] } : {}),
     ...(agentEdit ? { agentEdit } : {}),
-  } : null, [agentEdit, contextRecordId, contextWorkRef, contextProjectKey, contextViewport, editBasis, frameRevision, modeId, navFrameId, pageId, props.title, selection, tool]);
+  } : null, [agentEdit, contextRecordId, contextWorkRef, contextDetail, editBasis, frameRevision, navFrameId, props.title]);
   usePublishCurrentUiContext(currentUiContext?.hostApi, enrichment);
+  const editWithAgent = props.onEditWithAgent ? () => props.onEditWithAgent?.(contextDetail) : undefined;
   const nav = useMemo(() => (props.showLevels && navFrameId ? designLevelNav(work, navFrameId) : null), [props.showLevels, navFrameId, work]);
   const showAll = Boolean(nav && nodeId !== null && nodeId !== nav.variantId && work.nodes[nodeId]?.kind !== 'variant' && nav.variants.length > 1);
   const viewFrame = useCallback((frameId: string | null, all: boolean) => {
@@ -1654,7 +1666,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           />
         )}
         {sheet === 'more' ? <DesignSheet label="More" detent="fit" onClose={() => setSheet(null)}>
-          {props.onEditWithAgent ? <button type="button" className="dce-btn ghost" onClick={() => { setSheet(null); props.onEditWithAgent?.(); }}>Edit with an agent</button> : null}
+          {editWithAgent ? <button type="button" className="dce-btn ghost" onClick={() => { setSheet(null); editWithAgent(); }}>Edit with an agent</button> : null}
           {duplicateButton('dce-btn ghost', () => setSheet(null))}
           {canExport ? <button type="button" className="dce-btn ghost" onClick={() => setSheet('export')}>Export / Code</button> : null}
           {props.onCommitCheckout ? <button type="button" className="dce-btn ghost" onClick={() => { setSheet(null); props.onCommitCheckout?.(); }}>Commit…</button> : null}
@@ -1729,7 +1741,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
             <DesignPresenceStack viewers={props.presence ?? []} agentName={agent?.name ?? null} />
           ) : null}
           {props.library ? <DesignLibraryUpdates library={props.library} work={work} /> : null}
-          {props.onEditWithAgent ? <button type="button" className="dce-btn ghost" title="Edit with an agent" onClick={props.onEditWithAgent}><DesignIcon name="sparkle" />Edit with an agent</button> : null}
+          {editWithAgent ? <button type="button" className="dce-btn ghost" title="Edit with an agent" onClick={editWithAgent}><DesignIcon name="sparkle" />Edit with an agent</button> : null}
           {props.history ? <button type="button" className="dce-btn ghost dce-band-secondary" onClick={() => setHistoryOpen(open => !open)}>History</button> : null}
           {share && share.length > 1 ? (
             <DesignMenu

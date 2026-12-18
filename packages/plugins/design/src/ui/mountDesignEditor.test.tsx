@@ -18,6 +18,7 @@ import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resource
 import { createPluginTestkit, createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { DESIGN_ACTION_IDS } from '../actions/designActionIds.js';
+import { DESIGN_MIX_ATTACHMENT } from '../actions/designMixActions.js';
 import { DESIGN_BLOCK_ACTION_IDS, designBlockActions } from '../actions/designBlockActions.js';
 import { runDesignRenderAction, type DesignRenderEffects } from '../actions/designRenderActions.js';
 import { designActions } from '../actions/designActions.js';
@@ -28,6 +29,8 @@ import { connectMountedDesignRender } from '../render/mountedDesignRender.js';
 import { insertChoice, openInsertPanel } from '../testkit/insertPanel.js';
 import { createPricingWork, layerIdByName } from '../testkit/pricingWork.js';
 import { mountDesignEditor, type DesignArtifactEditorOpened } from './mountDesignEditor.js';
+import type { OpenSideChatRequest } from '@happier-dev/plugin-sdk/ui';
+import { createDesignMixFixture } from '../../testkit/designMixFixture.js';
 
 const emptyDiscussions = { v: 1, serverId: 'home', nextCursor: null, incomplete: false, discussions: [] };
 
@@ -603,7 +606,7 @@ describe('hosted Design editor mounted observation', () => {
         expect(lintScales).toEqual(hasHeadline ? [1, 2, 1] : [1]);
     });
 
-    it.each(['agent layer edit', 'preflight alt text edit'])('adopts and undoes the %s through the editor', async (flow) => {
+    it.each(['agent layer edit', 'agent layers and tokens edit', 'preflight alt text edit'])('adopts and undoes the %s through the editor', async (flow) => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');
         document.body.append(host);
@@ -618,7 +621,9 @@ describe('hosted Design editor mounted observation', () => {
             work.frames[frameId]!.layerTree.nodes[imageId] = { kind: 'element', namespace: 'html', tag: 'img', children: [],
                 attributes: { 'data-name': 'Cover image' }, styles: { width: '120px', height: '80px' } };
         }
-        const operations = [{ op: 'duplicate', nodeId: layerId, parentId: null }];
+        const combined = flow === 'agent layers and tokens edit';
+        const operations = [{ op: 'duplicate', nodeId: layerId, parentId: null },
+            ...(combined ? [{ op: 'make_token', nodeId: layerId, modeId: 'light', token: '--sc-agent-button-height', value: '56px' }] : [])];
         const revision = { headerVersion: 1, bodyVersion: work.frames[frameId]!.frameRevision };
         let persisted = work;
         let currentRevision = revision;
@@ -666,12 +671,13 @@ describe('hosted Design editor mounted observation', () => {
             host.remove();
             vi.unstubAllGlobals();
         });
-        await act(async () => { detach = mountDesignEditor({ element: host, executeAction, signal: lifetime.signal,
+        const mount = () => mountDesignEditor({ element: host, executeAction, signal: lifetime.signal,
             serverId: 'home', chrome: 'studio', canEdit: true, hostApi,
-            opened: { artifactId: 'work', revision, title: 'Pricing', work },
+            opened: { artifactId: 'work', revision: currentRevision, title: 'Pricing', work: persisted },
             reopen: async () => ({ artifactId: 'work', revision: currentRevision, title: 'Pricing', work: persisted }),
             editorOptions: { initialSelection: { frameId, layerId } }, onStatus() {},
-        }); });
+        });
+        await act(async () => { detach = mount(); });
         const command = publishCurrentUiContext.mock.lastCall?.[0]?.commands?.[0];
         expect(command?.command).toMatchObject({ kind: 'executeAction',
             input: { ref: { serverId: 'home', artifactId: 'work' }, frameId, expectedFrameRevision: revision.bodyVersion } });
@@ -707,6 +713,7 @@ describe('hosted Design editor mounted observation', () => {
                 receive?.(event);
                 receive?.(event);
             });
+            if (!combined) {
             // The Side Chat's Undo and Redo are this editor's own Action calls, run by the host as the person.
             const offer = () => publishCurrentUiContext.mock.lastCall?.[0]?.agentEdit;
             const edited = persisted.frames[frameId]!.layerTree;
@@ -726,6 +733,14 @@ describe('hosted Design editor mounted observation', () => {
             await runOffer();
             expect(persisted.frames[frameId]!.layerTree).toEqual(edited);
             expect(offer()).toMatchObject({ state: 'applied' });
+            }
+            if (combined) {
+                expect(persisted.themeModes.find(mode => mode.id === 'light')?.tokens['--sc-agent-button-height']).toBe('56px');
+                const tokens = [...host.querySelectorAll('button')].find(item => item.textContent?.trim() === 'Tokens');
+                expect(tokens).toBeDefined();
+                await act(async () => tokens!.click());
+                expect(host.textContent).toContain('--agent-button-height');
+            }
             const duplicateId = persisted.frames[frameId]!.layerTree.roots.at(-1);
             expect(duplicateId).toBeTruthy();
             expect([...host.querySelectorAll('[data-dce-placement]')].some(placement =>
@@ -742,9 +757,10 @@ describe('hosted Design editor mounted observation', () => {
             await act(async () => undo!.click());
         }
         expect(persisted.frames[frameId]!.layerTree).toEqual(work.frames[frameId]!.layerTree);
+        expect(persisted.themeModes).toEqual(work.themeModes);
         expect(undo!.disabled).toBe(true);
         expect(executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.edit)).toHaveLength(2);
-        if (!fixesAlt) {
+        if (!fixesAlt && !combined) {
             // The canvas Undo turned the same offer into Redo. A newer edit to the frame makes that call stale, and the
             // Action refuses it without touching the newer edit.
             const stale = publishCurrentUiContext.mock.lastCall?.[0]?.agentEdit;
@@ -753,6 +769,14 @@ describe('hosted Design editor mounted observation', () => {
             const newer = persisted;
             await expect(designActions[DESIGN_ACTION_IDS.edit].run(stale.input, actionContext)).rejects.toMatchObject({ code: 'version_mismatch' });
             expect(persisted).toBe(newer);
+        }
+        if (combined) {
+            await act(async () => { detach?.(); detach = mount(); });
+            expect(persisted.frames[frameId]!.layerTree).toEqual(work.frames[frameId]!.layerTree);
+            expect(persisted.themeModes).toEqual(work.themeModes);
+            expect([...host.querySelectorAll('[data-dce-placement]')].some(placement =>
+                placement.shadowRoot?.querySelector(`[data-sc-layer="${layerId}"]`))).toBe(true);
+            expect(host.querySelector<HTMLButtonElement>('button[aria-label="Undo"]')?.disabled).toBe(true);
         }
     });
     it('replays an observed repo replacement when reopening only brings back bound media', async () => {
@@ -2285,7 +2309,7 @@ describe('Studio tools on a brand-new Work', () => {
         return { host, calls, executeAction, settle, button, pressCanvas, tool, head: () => head };
     }
 
-    it('omits empty Side Chat context detail for an unlinked Work', async () => {
+    it('seeds the observed Work revision without inventing a Project for an unlinked Work', async () => {
         const openSideChat = vi.fn(async (_input: unknown) => {});
         const studio = await mountBlank({ hostApi: { openSideChat, publishCurrentUiContext() {} } });
         await act(async () => studio.button('Edit with an agent').click());
@@ -2293,8 +2317,139 @@ describe('Studio tools on a brand-new Work', () => {
         expect(openSideChat.mock.calls[0]?.[0]).toMatchObject({ kind: 'seed', seed: {
             currentUiContext: { entity: { kind: 'design-work' } },
         } });
-        expect(openSideChat.mock.calls[0]?.[0]).not.toHaveProperty('seed.currentUiContext.detail');
+        expect(openSideChat.mock.calls[0]?.[0]).toHaveProperty('seed.currentUiContext.detail.expectedRevision', studio.head().revision);
+        expect(openSideChat.mock.calls[0]?.[0]).not.toHaveProperty('seed.currentUiContext.detail.projectKey');
     });
+
+    it.each(['artifact', 'repo'] as const)('seeds an exact %s selection attachment when Studio reopens Side Chat', async kind => {
+        const work = createPricingWork();
+        const frameId = 'pricing-page';
+        const layerId = layerIdByName(work, frameId, 'Start a Team');
+        const revision = { headerVersion: 3, bodyVersion: 7 };
+        const ref = { kind: 'repo', machineId: 'desk', workspaceId: 'website', path: '.happier/designs/pricing/work.json' } as const;
+        const repoSaveBasis = { manifestHash: 'a'.repeat(64), files: { 'frames/pricing.html': 'b'.repeat(64) } };
+        const openSideChat = vi.fn(async (_input: OpenSideChatRequest) => {});
+        const studio = await mountBlank({
+            opened: kind === 'repo'
+                ? { ref, repoSaveBasis, title: 'Pricing', work, canEdit: true, diagnostics: [],
+                    breakpointProjection: { breakpoints: [1440, 390], personalBreakpoints: [] } }
+                : { artifactId: 'selected-work', revision, title: 'Pricing', work, canEdit: true },
+            editorOptions: { initialSelection: { frameId, layerId } },
+            hostApi: { openSideChat, publishCurrentUiContext() {} },
+        });
+        const fixture = await createDesignMixFixture();
+        onTestFinished(() => fixture.dispose());
+        async function selectionFromOpen(index: number, selected: string) {
+            const opened = openSideChat.mock.calls[index]?.[0];
+            if (opened?.kind !== 'seed') throw new Error('Studio must seed the ordinary Side Chat composer.');
+            const seed = opened.seed;
+            const expectedBasis = kind === 'repo' ? { ref, repoSaveBasis }
+                : { ref: { serverId: 'home', artifactId: 'selected-work' }, expectedRevision: revision };
+            expect(seed.currentUiContext?.detail).toMatchObject(expectedBasis);
+            expect(seed.currentUiContext?.navigation.title).toContain(kind === 'repo' ? repoSaveBasis.manifestHash : 'revision 7');
+            expect(seed.currentUiContext?.detail).not.toHaveProperty('selection');
+            const attachment = seed.attachments?.[0];
+            expect(attachment).toMatchObject({ attachmentLocalId: 'mix-selection', value: { value: {
+                ...expectedBasis, frameId, expectedFrameRevision: work.frames[frameId]!.frameRevision, nodeIds: [selected],
+            } } });
+            if (!attachment) throw new Error('The selected layers need a removable attachment.');
+            expect(DESIGN_MIX_ATTACHMENT.value.parse(attachment.value.value)).toEqual(attachment.value.value);
+            const delivered = await fixture.resolveAttachment(attachment);
+            const outcome = delivered.attachments[0];
+            if (outcome?.status !== 'ready') throw new Error('The selected layers must reach Agent dispatch.');
+            expect(JSON.parse(outcome.context!)).toMatchObject({ ...expectedBasis, frameId, nodeIds: [selected] });
+        }
+        await act(async () => studio.button('Edit with an agent').click());
+        await selectionFromOpen(0, layerId);
+        const nextId = layerIdByName(work, frameId, 'Nav');
+        const row = [...studio.host.querySelectorAll<HTMLElement>('[role="treeitem"]')].find(item => item.textContent?.includes('Nav'));
+        expect(row).toBeDefined();
+        await act(async () => row!.click());
+        await act(async () => studio.button('Edit with an agent').click());
+        await selectionFromOpen(1, nextId);
+    });
+
+    it.each(['artifact', 'repo'] as const)('settles the %s save before seeding the acknowledged selection', async kind => {
+        await savedSelectionHandoff(kind, 'saved');
+    });
+
+    it.each(['artifact', 'repo'] as const)('does not seed a refused %s save', async kind => {
+        await savedSelectionHandoff(kind, 'refused');
+    });
+
+    it.each(['artifact', 'repo'] as const)('does not seed a retired %s editor after its held save settles', async kind => {
+        await savedSelectionHandoff(kind, 'retired');
+    });
+
+    async function savedSelectionHandoff(kind: 'artifact' | 'repo', outcome: 'saved' | 'refused' | 'retired') {
+        const work = createPricingWork();
+        const frameId = 'pricing-page';
+        const layerId = layerIdByName(work, frameId, 'Start a Team');
+        const revision = { headerVersion: 3, bodyVersion: 7 };
+        const nextRevision = { ...revision, bodyVersion: 8 };
+        const ref = { kind: 'repo', machineId: 'desk', workspaceId: 'website', path: '.happier/designs/pricing/work.json' } as const;
+        const repoSaveBasis = { manifestHash: 'a'.repeat(64), files: { 'frames/pricing.html': 'b'.repeat(64) } };
+        const nextBasis = { manifestHash: 'c'.repeat(64), files: { 'frames/pricing.html': 'd'.repeat(64) } };
+        const opened = { artifactId: 'selected-work', revision, title: 'Pricing', work, canEdit: true };
+        let head = opened;
+        let release!: () => void;
+        const held = new Promise<void>(resolve => { release = resolve; });
+        onTestFinished(() => release());
+        const refusal = new PluginError({ code: 'version_mismatch', message: 'The saved Work changed.' });
+        const openSideChat = vi.fn(async (_input: OpenSideChatRequest) => {});
+        const presentFailure = vi.fn(async () => undefined);
+        const onStatus = vi.fn();
+        const lifetime = new AbortController();
+        const executeAction = vi.fn(async (id: string, value: JsonValue) => {
+            if (id === 'discussion.list') return emptyDiscussions;
+            if (id !== DESIGN_ACTION_IDS.edit) throw new Error(id);
+            if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Expected the edit Action input.');
+            const operations = DesignLayerEditBatchV1Schema.parse(value.operations);
+            expect(value).toMatchObject({ frameId, expectedFrameRevision: work.frames[frameId]!.frameRevision });
+            // Action transport boundary: hold the response while the real editor renders its optimistic edit.
+            await held;
+            if (outcome === 'refused') throw refusal;
+            const applied = editDesignWorkLayers(work, frameId, operations,
+                kind === 'artifact' ? nextRevision.bodyVersion : work.frames[frameId]!.frameRevision + 1);
+            head = { ...opened, revision: nextRevision, work: applied.work };
+            return { revision: nextRevision, rebased: false, frameRevision: applied.work.frames[frameId]!.frameRevision,
+                ...(kind === 'repo' ? { repoSaveBasis: nextBasis } : {}), result: { inverse: applied.inverse } };
+        });
+        const studio = await mountBlank({
+            signal: lifetime.signal,
+            opened: kind === 'repo' ? { ref, repoSaveBasis, title: 'Pricing', work, canEdit: true, diagnostics: [],
+                breakpointProjection: { breakpoints: [1440, 390], personalBreakpoints: [] } } : opened,
+            reopen: async () => head, executeAction, presentFailure, onStatus,
+            editorOptions: { initialSelection: { frameId, layerId } },
+            hostApi: { openSideChat, publishCurrentUiContext() {} },
+        });
+        await act(async () => { studio.host.querySelector('.dce')!.dispatchEvent(
+            new KeyboardEvent('keydown', { key: 'h', ctrlKey: true, shiftKey: true, bubbles: true, composed: true, cancelable: true })); });
+        expect(executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.edit)).toHaveLength(1);
+        await act(async () => studio.button('Edit with an agent').click());
+        expect.soft(openSideChat, 'An unacknowledged frame must never leave the editor as an agent seed.').not.toHaveBeenCalled();
+        if (outcome === 'retired') await act(async () => lifetime.abort());
+        await act(async () => release());
+        if (outcome !== 'saved') {
+            expect(openSideChat).not.toHaveBeenCalled();
+            if (outcome === 'refused') {
+                expect(onStatus).toHaveBeenCalledWith(refusal.message);
+                if (kind === 'repo') expect(presentFailure).toHaveBeenCalledWith(refusal, lifetime.signal);
+            }
+            return;
+        }
+        expect(openSideChat).toHaveBeenCalledOnce();
+        const request = openSideChat.mock.calls[0]![0];
+        if (request.kind !== 'seed') throw new Error('Expected the ordinary Side Chat seed.');
+        const basis = kind === 'repo' ? { ref, repoSaveBasis: nextBasis }
+            : { ref: { serverId: 'home', artifactId: 'selected-work' }, expectedRevision: nextRevision };
+        const selection = { frameId, expectedFrameRevision: head.work.frames[frameId]!.frameRevision };
+        expect(request.seed.currentUiContext?.detail).toMatchObject({ ...basis, ...selection });
+        expect(request.seed.attachments?.[0]).toMatchObject({ attachmentLocalId: 'mix-selection', value: { value: {
+            ...basis, ...selection, nodeIds: [layerId],
+        } } });
+        expect(DESIGN_MIX_ATTACHMENT.value.parse(request.seed.attachments![0]!.value.value)).toMatchObject(basis);
+    }
 
     it('the Work menu duplicates the Work once and opens the copy', async () => {
         const openWork = vi.fn(async () => undefined);

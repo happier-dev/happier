@@ -18,8 +18,11 @@ import { buildDesignHandoffBundle } from '../artifacts/designExport.js';
 import { collectDesignLayerSubtree, copyDesignLayerParameters, editDesignWorkLayers, remapDesignLayerCopy, type DesignLayerEditV1, type DesignFrameV1 } from '../artifacts/designWorkV1.js';
 import { designPanelVariantRevisionKey } from '../workflows/designPanelResults.js';
 import { DESIGN_ACTION_IDS as ids } from './designActionIds.js';
-import { completed, conflict, defineDesignAccountAction, designActionJsonSchema, openDesignWorkRevision, save } from './designActions.js';
+import { completed, conflict, defineDesignAccountAction, designActionJsonSchema, designArtifactRef, designArtifactRevision,
+    designRepoWorkRef, designRepoSaveBasis, designWorkMutation, openDesignWorkRevision, save } from './designActions.js';
 import { proposeCanvasEdit } from './designProposalActions.js';
+import { DESIGN_MIX_ATTACHMENT_ID } from './designAttachmentIds.js';
+export { DESIGN_MIX_ATTACHMENT_ID } from './designAttachmentIds.js';
 
 const pinnedFrame = z.strictObject({
     ref: CanvasArtifactRefV1Schema,
@@ -51,6 +54,19 @@ const mixAttachmentValue = mixReference.extend({
     bundle: z.json().optional(),
     bundleStatus: z.literal('attachment_limit').optional(),
 });
+const selectedLayers = {
+    frameId: designId,
+    expectedFrameRevision: z.number().int().positive(),
+    nodeIds: z.array(designId).min(1),
+    viewportId: z.optional(designId),
+    modeId: z.optional(designId),
+};
+const selectionAttachmentValue = z.union([
+    mixAttachmentValue,
+    z.strictObject({ ...selectedLayers, ref: designArtifactRef, expectedRevision: designArtifactRevision }),
+    z.strictObject({ ...selectedLayers, ref: designRepoWorkRef, repoSaveBasis: designRepoSaveBasis,
+        confirmUnsupportedMarkup: designWorkMutation.confirmUnsupportedMarkup }),
+]);
 const mixShape = { ...mixReference.shape, variants: authoredVariants, instruction };
 const applyInput = z.strictObject({
     ...mixShape,
@@ -67,15 +83,14 @@ const handoffInput = z.strictObject({
     idempotencyKey: PluginSessionInputIdempotencyKeyV1Schema,
 });
 
-export const DESIGN_MIX_ATTACHMENT_ID = 'mix-selection';
 export const DESIGN_MIX_ATTACHMENT = defineComposerAttachment({
     title: 'Design selection',
     icon: 'preview',
     cardinality: 'one',
     display: { kind: 'badge' },
     value: {
-        parse: value => mixAttachmentValue.parse(value), safeParse: value => mixAttachmentValue.safeParse(value),
-        jsonSchema: designActionJsonSchema(mixAttachmentValue),
+        parse: value => selectionAttachmentValue.parse(value), safeParse: value => selectionAttachmentValue.safeParse(value),
+        jsonSchema: designActionJsonSchema(selectionAttachmentValue),
     },
     runtime: {
         async resolveForDispatch({ attachments }) {

@@ -9,7 +9,7 @@ import type { PluginUiOpenResourceAnchorV1 } from '@happier-dev/plugin-sdk/proto
 import { createRoot, type Root } from 'react-dom/client';
 
 import { decodeBase64, encodeBase64, pluginJsonValuesEqual, projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
-import { computeSha256HexDigest, isPluginError, isRecord, type JsonValue } from '@happier-dev/plugin-sdk';
+import { computeCanonicalDomainSeparatedDigest, computeSha256HexDigest, isPluginError, isRecord, type JsonValue } from '@happier-dev/plugin-sdk';
 import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import type { HostedWebArtifactBinaryClient } from '@happier-dev/plugin-sdk/ui';
@@ -25,6 +25,7 @@ import { DiscussionMessageRefV1Schema } from '@happier-dev/plugin-sdk/actions';
 import type { DesignHistoryActions } from './editor/DesignWorkHistory.js';
 import { listDesignProjects, type DesignProjectChoice } from './designProjects.js';
 import { DESIGN_ACTION_IDS, DESIGN_BLOCK_ACTION_IDS } from '../actions/designActionIds.js';
+import { DESIGN_MIX_ATTACHMENT_ID } from '../actions/designAttachmentIds.js';
 import { DesignPreviewListResultSchema } from '../actions/designPreviewContracts.js';
 import { listDesignArtifacts, readDesignSystemDocument, type DesignStoreCopy } from './designArtifactReads.js';
 import { designLibraryPreviews } from './editor/designLibraryPreviews.js';
@@ -959,14 +960,32 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       await presentActionFailure(error, 'The comment was not posted.');
     }
   }
-  function openAgent(prompt: string, detail?: Readonly<Record<string, JsonValue>>) {
-    const contextDetail = { ...(projectKey ? { projectKey } : {}), ...detail };
+  async function openAgent(prompt: string, detail?: Readonly<Record<string, JsonValue>>, selection?: Readonly<Record<string, JsonValue>>) {
+    const saved = await savedWork().catch((error: unknown) => {
+      if (error instanceof Error && isPluginError(error.cause)) throw error.cause;
+      throw error;
+    });
+    if (!saved) return;
+    const basis = saved.basis;
+    const frameId = selection?.frameId;
+    const frame = typeof frameId === 'string' ? saved.work.frames[frameId] : undefined;
+    if (selection && !frame) throw new Error('The selected frame is no longer in the Work.');
+    const selected = selection && frame ? { ...basis, ...selection, expectedFrameRevision: frame.frameRevision } : undefined;
+    const contextDetail = { ...basis, ...(projectKey ? { projectKey } : {}), ...detail,
+      ...(typeof frameId === 'string' && frame ? { frameId, expectedFrameRevision: frame.frameRevision } : {}),
+    };
+    const revisionLabel = artifact ? `revision ${artifact.revision.bodyVersion}` : repo ? `checkout ${repo.basis.manifestHash}` : '';
     return input.hostApi?.openSideChat({ kind: 'seed', seed: {
       prompt,
+      ...(selected ? { attachments: [{ attachmentLocalId: DESIGN_MIX_ATTACHMENT_ID, value: {
+        value: selected,
+        key: computeCanonicalDomainSeparatedDigest('design.selection.attachment.v1', [JSON.stringify(selected)]),
+        presentation: { label: 'Design selection', icon: 'preview' },
+      } }] } : {}),
       currentUiContext: {
-        navigation: { area: 'design', screen: 'work', presentation: 'screen' },
+        navigation: { area: 'design', screen: 'work', title: `${title.trim() || 'Design'} · ${revisionLabel}`, presentation: 'screen' },
         entity: { kind: 'design-work', label: title.trim() || 'Design', reference: workRef },
-        ...(Object.keys(contextDetail).length ? { detail: contextDetail } : {}),
+        detail: contextDetail,
         commands: [],
       },
     } });
@@ -1706,12 +1725,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       } } : {}),
       canCreatePerRow: !repo,
       ...(input.hostApi ? { onAskAgent: (frameId: string) => {
-        void reportOperation(async () => {
-          await openAgent('Help me fill rows for this Design template. Ask for the brief if needed, then return a JSON array with one object per row using the template parameter keys. I can paste it into Bulk.', {
-            format: work.nodes[frameId]?.title ?? frameId,
-            parameters: (work.parameters ?? []) as JsonValue,
-          });
-        }, 'Could not open Side Chat.')();
+        void openAgent('Help me fill rows for this Design template. Ask for the brief if needed, then return a JSON array with one object per row using the template parameter keys. I can paste it into Bulk.', {
+          format: work.nodes[frameId]?.title ?? frameId,
+          parameters: (work.parameters ?? []) as JsonValue,
+        }).catch(error => presentActionFailure(error, 'Could not open Side Chat.'));
       } } : {}),
     } };
     return fill.controls;
@@ -1982,9 +1999,14 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
                 ...(actionResults && editable() && canWrite() ? { editBasis: mutationBasis(),
                   ...(agentEdit ? { agentEdit: agentEdit.published } : {}) } : {}),
               },
-              ...(editable() && canWrite() ? { onEditWithAgent: reportOperation(
-                async () => { await openAgent('Help me edit this Design work.'); }, 'Could not open Side Chat.',
-              ) } : {}),
+              ...(editable() && canWrite() ? { onEditWithAgent: context => {
+                const selection = context.frameId && context.expectedFrameRevision !== undefined && context.selection.length ? {
+                  frameId: context.frameId, expectedFrameRevision: context.expectedFrameRevision, nodeIds: [...context.selection],
+                  ...(context.viewportId ? { viewportId: context.viewportId } : {}), ...(context.modeId ? { modeId: context.modeId } : {}),
+                } : undefined;
+                void openAgent('Help me edit this Design work.', undefined, selection)
+                  .catch(error => presentActionFailure(error, 'Could not open Side Chat.'));
+              } } : {}),
             } : {})}
             preferences={safeLocalStorage()}
             resolveAsset={resolveAsset}
@@ -2293,19 +2315,19 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     if (!root || input.signal.aborted) return undefined;
     if (refusal) throw new Error(errorMessage(refusal.cause, 'The edit was not saved.'), { cause: refusal.cause });
     if (!committed) throw new Error('This design could not be reloaded. Open it again, then try once more.');
-    return { ...artifactBasis(), work: committed };
+    return { basis: mutationBasis(), artifact: artifact ? artifactBasis() : undefined, work: committed };
   }
 
   async function implementFrame(frameId: string) {
     const saved = await savedWork();
-    if (saved) await input.onImplement!({ artifactId: saved.ref.artifactId, revision: saved.revision, work: saved.work }, frameId);
+    if (saved?.artifact) await input.onImplement!({ artifactId: saved.artifact.ref.artifactId, revision: saved.artifact.revision, work: saved.work }, frameId);
   }
 
   /** Start a Design panel: one `panel/start` for the frame at the revision this Work has once its edits are saved. */
   async function startPanel(request: Readonly<{ brief: string; frameId: string; engines: readonly string[]; judge?: string }>) {
     const saved = await savedWork();
-    if (!saved) return;
-    const { ref, revision } = saved;
+    if (!saved?.artifact) return;
+    const { ref, revision } = saved.artifact;
     const frame = saved.work.frames[request.frameId];
     if (!frame || !input.sessionId) throw new Error('This frame is no longer in the Work.');
     const result = await input.executeAction(DESIGN_ACTION_IDS.panelStart, designPanelStartInput({
