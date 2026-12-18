@@ -57,6 +57,7 @@ export async function deriveMountedPluginInvocationCaller(input: Readonly<{
     | Readonly<{
         status: 'available';
         caller: Extract<PluginInvocationCaller, Readonly<{ kind: 'plugin' }>>;
+        executionServerIdentityId: string;
         /** Check local execution liveness immediately before target effect. */
         isMountedCallerCurrent: () => Promise<boolean>;
         /** Account callers carry the admitted source across Inbox decisions. */
@@ -124,6 +125,7 @@ export async function deriveMountedPluginInvocationCaller(input: Readonly<{
             }
             return Object.freeze({
                 status: 'available' as const,
+                executionServerIdentityId: machineContext.serverIdentityId,
                 approvalInputCustody: 'live_only' as const,
                 caller: Object.freeze({
                     kind: 'plugin' as const, pluginId: binding.pluginId,
@@ -273,6 +275,7 @@ export async function deriveMountedPluginInvocationCaller(input: Readonly<{
 
     return Object.freeze({
         status: 'available' as const,
+        executionServerIdentityId: machineContext.serverIdentityId,
         caller: Object.freeze({
             kind: 'plugin' as const,
             pluginId,

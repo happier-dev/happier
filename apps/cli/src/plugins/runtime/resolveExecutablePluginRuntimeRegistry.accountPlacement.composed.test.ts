@@ -1,7 +1,7 @@
 import fastify from 'fastify';
 import { resolve } from 'node:path';
 import { expect, it, vi } from 'vitest';
-import { definePlugin } from '@happier-dev/plugin-sdk';
+import { definePlugin, PluginError } from '@happier-dev/plugin-sdk';
 import { defineProtocolArray, defineProtocolObject, defineProtocolString } from '@happier-dev/plugin-sdk/protocol';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { ChangesResponseSchema } from '@happier-dev/protocol/changes';
@@ -28,6 +28,98 @@ import { manifest } from '@/session/actions/accountSessionMachineSource.testkit'
 import * as persistence from '@/persistence';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import type { RpcHandler, RpcHandlerContext } from '@/api/rpc/types';
+import { registerDaemonContributionRegistryProjectionHandler } from '@/rpc/handlers/daemonContributionRegistryProjection';
+import { readCurrentAccountPluginExecutionSelection } from './accountPluginActivationSource';
+import { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
+import * as machineRpc from '@/session/transport/rpc/machineRpc';
+
+it('reads Growth placement through a mounted Account Action on its history Machine', async () => {
+    const accountId = 'history-owner';
+    const serverIdentityId = 'growth-history-home';
+    const machineId = 'history-machine';
+    const origin = 'http://growth-history.test';
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+    const credentials = { token, encryption: null, credentialProvenance: 'stored_session' as const };
+    const app = fastify();
+    const placementReads: Array<string | undefined> = [];
+    const features = registerAccountHomeHttp(app, { accountId, serverId: serverIdentityId });
+    const authored = await registerAuthoredAccountActionRelease(app, accountId, { primary: {
+        manifest, projectRoot: resolve(import.meta.dirname, '../../..'),
+        entryPath: resolve(import.meta.dirname, '../../session/actions/accountSessionMachineSource.testkit.ts'),
+    } });
+    app.get('/v1/growth/sites/site-one/placement', async request => {
+        placementReads.push(request.headers.authorization);
+        return { placement: { revision: 1, placement: { kind: 'machine', machineId } } };
+    });
+    await app.ready();
+    const restore = installAxiosFastifyAdapter({ app, origin });
+    const readCredentials = vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async url => {
+        const path = new URL(String(url)).pathname;
+        if (path === '/v1/account/encryption/currentness') return Response.json(createAccountEncryptionCurrentnessFixture({ mode: 'plain' }));
+        if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(features);
+        throw new Error(`Unexpected fixture fetch: ${path}`);
+    });
+    let runtime: Awaited<ReturnType<typeof createAuthoredAdmittedPluginRuntimeFixture>> | undefined;
+    try {
+        await runWithServerHttpBaseUrl(origin, () => authored.publishArtifacts(credentials));
+        const machinePlugin = definePlugin({ id: authored.pluginId, version: authored.manifest.version, entrypoints: { daemon: './daemon.mjs' }, actions: {
+            'read-entry': { title: 'Read Machine history', surfaces: ['plugin'], dangerLevel: 'safe', readOnly: true,
+                inputSchema: defineProtocolObject({ key: defineProtocolString() }, { policy: 'closed' }),
+                async run(_input, context) {
+                    if (!context.services.growthPlacement) throw new PluginError({ code: 'growth_placement_unavailable' });
+                    const record = await context.services.growthPlacement.read('site-one');
+                    return { value: record?.placement.kind === 'machine' ? record.placement.machineId : 'missing' };
+                } },
+        } });
+        runtime = await runWithServerHttpBaseUrl(origin, () => createAuthoredAdmittedPluginRuntimeFixture({
+            runtimeOptions: { scopedActionRuntime: { credentials, actionsSettingsProvider: createActionSettingsProvider() },
+                externalActionHomeBinding: { serverId: serverIdentityId, serverIdentityId },
+                resolveCurrentMachineId: () => machineId,
+                resolveCurrentMachineExecutionOriginContext: async () => ({ machineId, serverIdentityId }) },
+            plugins: [{ manifest: machinePlugin.manifest, files: { 'daemon.mjs': 'export function activate() {}' },
+                instantiateCommittedModule: () => ({ activate: machinePlugin.activate }) }],
+        }));
+        const fixture = runtime;
+        const handlers = new Map<string, RpcHandler>();
+        registerDaemonContributionRegistryProjectionHandler({ registerHandler: (method, handler) => { handlers.set(method, handler); } }, {
+            resolveRuntimeRegistry: async () => fixture.registry, resolveInstalledPackages: async () => [],
+            resolvePluginProjectionExecutionOriginContext: () => ({ machineId, serverIdentityId }),
+            resolveAccountPluginExecutionSelection: pluginId => readCurrentAccountPluginExecutionSelection({ pluginId, credentials, serverUrl: origin }),
+        });
+        let admission: NonNullable<RpcHandlerContext['machineAdmission']> = {
+            actorAccountId: accountId, custodianAccountId: accountId, machineId, installationId: 'history-installation',
+            role: 'manage', encryptionMode: 'plain',
+        };
+        // Only the socket is looped into the receiving host. The Account
+        // Action selects and invokes its real mounted Machine child.
+        const transport = vi.spyOn(machineRpc, 'callExactMachineRpc').mockImplementation(async params => {
+            const handler = handlers.get(params.method);
+            if (!handler) throw new Error(`Unexpected Machine RPC ${params.method}`);
+            return runWithServerHttpBaseUrl(origin, () => Promise.resolve(handler(params.request, {
+                signal: params.signal ?? new AbortController().signal,
+                machineAdmission: admission, verifyMachineAdmissionCurrent: async () => true,
+            })));
+        });
+        try {
+            const executor = createCliActionExecutor({ token, credentials,
+                happyHomeDir: fixture.happyHomeDir, sessionId: 'cli-global', mode: 'plain', ctx: null,
+                serverId: serverIdentityId, serverHttpBaseUrl: origin });
+            const invoke = () => executor.execute('action.invoke', {
+                action: { pluginId: authored.pluginId, localId: 'exact-entry' }, input: { key: 'issue56', machineId },
+            }, { surface: 'cli' });
+            expect(await invoke()).toEqual({ ok: true, result: { value: machineId } });
+
+            admission = { ...admission, actorAccountId: 'other-account' };
+            expect(await invoke()).toMatchObject({ ok: false, errorCode: 'growth_placement_unavailable' });
+            expect(placementReads).toEqual([`Bearer ${token}`]);
+        } finally { transport.mockRestore(); }
+    } finally {
+        fetch.mockRestore(); readCredentials.mockRestore(); restore(); await runtime?.dispose(); await app.close();
+        resetActiveAccountSettingsSnapshotForTests();
+    }
+});
 
 it('reads Growth placement on the Machine for its admitted Account and refuses missing guest custody', async () => {
     const accountId = 'growth-machine-owner';

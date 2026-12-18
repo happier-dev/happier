@@ -3529,6 +3529,13 @@ export function registerDaemonContributionRegistryProjectionHandler(
                 ...automationContext,
                 ...context?.localActionContext,
                 ...rpcApprovalContext,
+                // A regular Account child has a Home-admitted Machine receipt
+                // but no separate signed Action envelope. Its mounted caller
+                // already resolved the Home of this exact installed Machine.
+                ...(accountClientAction && rpcApprovalContext.machineAdmission
+                    && !rpcApprovalContext.callerInputAuthorization && !rpcApprovalContext.serverIdentityId
+                    && !context?.localActionContext?.serverId
+                    ? { serverIdentityId: mountedCaller.executionServerIdentityId } : {}),
                 ...(relayedUiPress && rpcApprovalContext.surface === 'rpc' ? { surface: 'ui' as const } : {}),
                 ...(delegatedClientAction ? { surface: invocationSurface, authority: 'account_automation' as const } : {}),
                 ...(context?.machineAdmission ? { runtimeAccountId: context.machineAdmission.actorAccountId } : {}),
