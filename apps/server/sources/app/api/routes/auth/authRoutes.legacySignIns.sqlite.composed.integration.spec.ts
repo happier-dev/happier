@@ -153,17 +153,21 @@ it("ends a carried-over pairing and its upgraded sign-in when its Machine is rem
     } finally { await app.close(); }
 });
 
-it.each(["manual", "automatic"])("keeps a carried-over pairing only for an automatic replacement (%s)", async source => {
+it.each([
+    { source: "manual", revoked: false },
+    { source: "automatic", revoked: false },
+    { source: "automatic", revoked: true },
+])("keeps a carried-over pairing only for a live automatic replacement ($source, revoked: $revoked)", async ({ source, revoked }) => {
     const account = await db.account.create({ data: { encryptionMode: "plain" } });
-    const replacement = await db.machine.create({ data: { id: `machine-replacement-${source}`, accountId: account.id, metadata: "{}" } });
-    const old = await db.machine.create({ data: { id: `machine-old-${source}`, accountId: account.id, metadata: "{}", replacedByMachineId: replacement.id, replacementSource: source } });
+    const replacement = await db.machine.create({ data: { id: `machine-replacement-${source}-${revoked}`, accountId: account.id, metadata: "{}", revokedAt: revoked ? new Date() : null } });
+    const old = await db.machine.create({ data: { id: `machine-old-${source}-${revoked}`, accountId: account.id, metadata: "{}", replacedByMachineId: replacement.id, replacementSource: source } });
     await db.$executeRawUnsafe('CREATE TABLE IF NOT EXISTS "TerminalSignInMachine" ("accountId" TEXT NOT NULL, "terminalSignInId" TEXT NOT NULL, "machineId" TEXT NOT NULL, "endedAt" DATETIME, "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY ("accountId", "terminalSignInId", "machineId"))');
     for (const id of [old.id, replacement.id]) await db.$executeRawUnsafe('INSERT INTO "TerminalSignInMachine" ("accountId", "terminalSignInId", "machineId") VALUES (?, ?, ?)', account.id, "replacement-pairing", id);
     const generator = await createPersistentTokenGenerator({ service: "handy", seed: process.env.HANDY_MASTER_SECRET! });
     const token = await generator.new({ user: account.id, extras: { session: "replacement-pairing" } });
     expect(await auth.verifyTokenForRoute(token)).not.toBeNull();
     await inTx(tx => revokeMachineInTx(tx, { accountId: account.id, machineId: old.id }));
-    if (source === "automatic") expect(await auth.verifyTokenForRoute(token)).not.toBeNull();
+    if (source === "automatic" && !revoked) expect(await auth.verifyTokenForRoute(token)).not.toBeNull();
     else expect(await auth.verifyTokenForRoute(token)).toBeNull();
 });
 

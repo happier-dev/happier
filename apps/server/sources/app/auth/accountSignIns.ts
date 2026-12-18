@@ -252,12 +252,19 @@ export async function revokeLegacyMachinePairingsInTx(tx: Tx, accountId: string,
     const links = await tx.terminalSignInMachine.findMany({ where: { accountId, machineId: machine.id }, select: { terminalSignInId: true } });
     const ids = links.map(link => link.terminalSignInId).filter(id => id.length > 0);
     if (ids.length === 0) return;
-    const replacement = machine.replacementSource === "automatic" && machine.replacedByMachineId
-        ? await tx.machine.findFirst({ where: { accountId, id: machine.replacedByMachineId, revokedAt: null }, select: { id: true } }) : null;
+    const automaticReplacementId = machine.replacementSource === "automatic" ? machine.replacedByMachineId : null;
+    const replacement = automaticReplacementId
+        ? await tx.machine.findFirst({ where: { accountId, id: automaticReplacementId, revokedAt: null }, select: { id: true } }) : null;
     const retained = replacement ? await tx.terminalSignInMachine.findMany({
         where: { accountId, machineId: replacement.id, terminalSignInId: { in: ids }, endedAt: null }, select: { terminalSignInId: true },
     }) : [];
-    const kept = new Set(retained.map(link => link.terminalSignInId));
+    // Bootstrap copies legacy links to the recorded sign-in. Automatic replacement
+    // transfers its unique Machine binding, including through later replacements,
+    // without creating legacy links on the new Machine.
+    const bound = automaticReplacementId ? await tx.machine.findMany({
+        where: { accountId, signInId: { in: ids }, revokedAt: null, replacedByMachineId: null }, select: { signInId: true },
+    }) : [];
+    const kept = new Set([...retained.map(link => link.terminalSignInId), ...bound.map(machine => machine.signInId)]);
     const ending = ids.filter(id => !kept.has(id));
     if (ending.length === 0) return;
     await tx.terminalSignInMachine.updateMany({ where: { accountId, machineId: machine.id, terminalSignInId: { in: ending }, endedAt: null }, data: { endedAt: new Date() } });

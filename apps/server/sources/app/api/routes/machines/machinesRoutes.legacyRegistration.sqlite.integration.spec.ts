@@ -34,6 +34,8 @@ import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationH
 import { observePrismaRequests } from "@/testkit/observeSqliteRequests";
 import { createAuthenticatedTestApp } from "../../testkit/sqliteFastify";
 import { registerAccountSignInRoutes } from "../auth/registerAccountSignInRoutes";
+import { registerRefreshCredentialRoute } from "../auth/registerRefreshCredentialRoute";
+import { AccountRefreshCredentialResponseV1Schema } from "@happier-dev/protocol/auth/refreshCredential";
 import { machinesRoutes } from "./machinesRoutes";
 
 
@@ -46,11 +48,13 @@ describe("Machine installation registration at the 0.3 cutover", () => {
         harness = await createDatabaseIntegrationHarness({
             tempDirPrefix: "happier-machine-cutover-",
             initAuth: true,
+            initEncrypt: true,
             env: { HANDY_MASTER_SECRET: seed, AUTH_REQUIRED_LOGIN_PROVIDERS: "" },
         });
         app = createAuthenticatedTestApp({ authentication: "real" });
         machinesRoutes(app);
         registerAccountSignInRoutes(app);
+        registerRefreshCredentialRoute(app);
         await app.ready();
     }, 120_000);
     afterAll(async () => {
@@ -110,6 +114,61 @@ describe("Machine installation registration at the 0.3 cutover", () => {
         expect(removed.statusCode, removed.body).toBe(200);
         expect(await auth.verifyTokenForRoute(f.legacyBearer)).toBeNull();
         expect(await auth.verifyTokenForRoute(person)).not.toBeNull();
+    });
+
+    it.each([1, 2])("keeps an upgraded sign-in after %i automatic replacements and old Machine removals", async replacementCount => {
+        const f = await fixture();
+        await f.storePredecessor(f.installation.publicKey);
+        const predecessor = await f.register(f.legacyBearer, f.proposal());
+        expect(predecessor.statusCode, predecessor.body).toBe(200);
+        const upgraded = await app.inject({
+            method: "POST", url: "/v1/auth/refresh/bootstrap",
+            headers: { authorization: `Bearer ${f.legacyBearer}` },
+        });
+        expect(upgraded.statusCode, upgraded.body).toBe(200);
+        const { token } = AccountRefreshCredentialResponseV1Schema.parse(upgraded.json());
+        const signInId = (await auth.verifyTokenForRoute(token))?.signIn?.id;
+        if (!signInId) throw new Error("Expected upgraded recorded sign-in");
+        expect(await db.terminalSignInMachine.findFirst({
+            where: { accountId: f.account.id, machineId: f.id, terminalSignInId: signInId, endedAt: null },
+        })).not.toBeNull();
+        const bound = await f.register(token, f.proposal());
+        expect(bound.statusCode, bound.body).toBe(200);
+        let replacementId = f.id;
+        let intermediateId: string | undefined;
+        for (let index = 0; index < replacementCount; index++) {
+            const previousId = replacementId;
+            replacementId = randomUUID();
+            const replaced = await f.register(token, f.proposal(tweetnacl.sign.keyPair(), replacementId, randomUUID(), previousId));
+            expect(replaced.statusCode, replaced.body).toBe(200);
+            expect(replaced.json()).toMatchObject({ machineReplacement: { status: "applied" } });
+            expect(await db.machine.findUniqueOrThrow({ where: { id: previousId }, select: { signInId: true } }))
+                .toEqual({ signInId: null });
+            expect(await db.machine.findUniqueOrThrow({ where: { id: replacementId }, select: { signInId: true } }))
+                .toEqual({ signInId });
+            expect(await db.terminalSignInMachine.findMany({ where: { accountId: f.account.id, machineId: replacementId } }))
+                .toEqual([]);
+            if (previousId !== f.id) intermediateId = previousId;
+        }
+        const holder = await auth.createToken(f.account.id, undefined, { signIn: "new", kind: "account", authority: "present_user" });
+        const remove = (machineId: string) => app.inject({
+            method: "POST", url: `/v1/machines/${machineId}/revoke`, headers: { authorization: `Bearer ${holder}` },
+        });
+        if (intermediateId) {
+            const removedIntermediate = await remove(intermediateId);
+            expect(removedIntermediate.statusCode, removedIntermediate.body).toBe(200);
+            expect(await auth.verifyTokenForRoute(token)).not.toBeNull();
+        }
+        const removed = await remove(f.id);
+        expect(removed.statusCode, removed.body).toBe(200);
+        expect(await auth.verifyTokenForRoute(f.legacyBearer)).toBeNull();
+        expect(await auth.verifyTokenForRoute(token)).not.toBeNull();
+        const reconnect = await f.register(token, { id: replacementId, metadata: "replacement-reconnect" });
+        expect(reconnect.statusCode, reconnect.body).toBe(200);
+        const removedReplacement = await remove(replacementId);
+        expect(removedReplacement.statusCode, removedReplacement.body).toBe(200);
+        expect(await auth.verifyTokenForRoute(token)).toBeNull();
+        expect(await auth.verifyTokenForRoute(holder)).not.toBeNull();
     });
 
     it("projects the persisted Access class through opted-in Machine readers", async () => {
