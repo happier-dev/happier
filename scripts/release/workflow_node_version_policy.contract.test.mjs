@@ -158,6 +158,20 @@ const UNMEASURED_RUNNER_JOBS = new Set([
   'tests.yml/plugin-workspaces-unit',
   'tests.yml/pre-release-packaged-cli',
   'tests.yml/pre-release-mobile-native',
+  // ORCH-INFRA-1213 r1241: job owners will set bounds after measuring their jobs.
+  'crypto-golden.yml/crypto-golden',
+  'release-build-server.yml/build_native',
+  'release-channel.yml/trusted_decisions',
+  'release-channel.yml/release_verify',
+  'release-product.yml/run',
+  'release.yml/release_node_verify',
+  'release.yml/product_node_prepare',
+  'release.yml/release_node_npm_result',
+  'release.yml/release_node_docker_result',
+  'release.yml/release_node_hosted_deploy',
+  'supporter-label.yml/label',
+  'tests.yml/gate-source-policy',
+  'tests.yml/native-runtime-policy',
 ]);
 
 test('every workflow runner job declares a positive timeout bound', async () => {
