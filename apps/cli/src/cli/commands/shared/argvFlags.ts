@@ -148,8 +148,9 @@ export type CommandArgumentPolicy = Readonly<{
   maxPositionals?: number;
 }>;
 
-export function invalidCommandArguments(usage: string, reason: string): Error & { code: 'invalid_arguments' } {
-  return Object.assign(new Error(`${reason}\n${usage}`), { code: 'invalid_arguments' as const });
+export function invalidCommandArguments(usage: string, reason?: string): Error & { code: 'invalid_arguments' } {
+  const message = reason === undefined ? usage : `${reason}\n${usage}`;
+  return Object.assign(new Error(message), { code: 'invalid_arguments' as const });
 }
 
 export function assertCommandArguments(argv: readonly string[], policy: CommandArgumentPolicy): void {

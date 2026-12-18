@@ -1,7 +1,7 @@
 import { stripVTControlCharacters } from 'node:util';
 import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/protocol';
 import { AccountRecipientEnvelopeUnavailableReasonSchema } from '@happier-dev/protocol/account/encryptionMode';
-import { ActionFailureCauseV1Schema, parseActionExecuteFailure, projectActionFailureForAgentV1, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionFailureCauseV1Schema, parseActionExecuteFailure, projectActionFailureForAgentV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/normalizeActionExecutorThrownError';
 import { projectSessionHandoffFailureDetails } from '@happier-dev/protocol/actions/specs/session/lifecycle';
 import { SessionGoalControlFailureV1Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
@@ -129,29 +129,25 @@ export function normalizeCliActionThrownError(error: unknown): Readonly<{ failur
   }
   const failure = normalizeActionExecutorThrownError(error);
   let hasTypedFailure = parseActionExecuteFailure(error) !== null;
-  let cause: unknown;
   if (!hasTypedFailure && error instanceof Error) {
     try {
-      cause = error.cause;
-      hasTypedFailure = parseActionExecuteFailure(cause) !== null;
+      hasTypedFailure = parseActionExecuteFailure(error.cause) !== null;
     } catch { /* A private cause accessor cannot replace the original failure. */ }
   }
-  // A raw code can suppress text inference even when the closed Protocol
-  // projection withholds it. Only typed CLI refusals or CLI parser syntax can
-  // refine a failure that Protocol could not classify.
-  if (!hasTypedFailure && failure.errorCode === 'action_failed' && failure.failureCause.errorCode === null) {
-    const mapped = mapUnknownErrorToControlError(error, readActionErrorCodeV1(cause) !== null ? 'none' : 'cli_arguments');
+  const unclassified = !hasTypedFailure && failure.errorCode === 'action_failed' && failure.failureCause.errorCode === null;
+  if (unclassified) {
+    const mapped = mapUnknownErrorToControlError(error, 'none');
     if (!mapped.unexpected) {
       return { failure: { errorCode: mapped.code, errorMessage: failure.error }, unexpected: false };
     }
   }
   return { failure: { errorCode: failure.errorCode,
-    errorMessage: resolveActionFailureMessage(failure.error, failure.failureCause, failure.errorCode, failure.details),
+    errorMessage: resolveActionFailureMessage(unclassified ? undefined : failure.error, failure.failureCause, failure.errorCode, failure.details),
     failureCause: failure.failureCause,
     ...(failure.requestId === undefined ? {} : { requestId: failure.requestId }),
     ...(failure.details === undefined ? {} : { details: failure.details }),
     ...(failure.effectAttempted === undefined ? {} : { effectAttempted: failure.effectAttempted }) },
-    unexpected: !hasTypedFailure && failure.errorCode === 'action_failed' && failure.failureCause.errorCode === null };
+    unexpected: unclassified };
 }
 
 export function unwrapCliActionSuccessPayload(data: unknown): unknown {

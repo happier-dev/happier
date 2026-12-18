@@ -5,6 +5,7 @@ import { assertProfileCompatibleWithBackendTarget, resolveAccountProfileForSessi
 import { DEFAULT_AGENT_ID } from '@happier-dev/agents';
 import { SessionSpawnNewActionInputV2Schema, type SessionSpawnNewActionAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { findSpawnConfigOptionAliasConflicts, mergeSpawnConfigOptionAliases } from '@happier-dev/protocol/actions/sessionSpawnConfigOptions';
 import { BackendTargetKeyV2InputSchema, parseBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { listAgentExecutionTargetsV1 } from '@happier-dev/protocol/agents/executionTargetV1';
@@ -73,7 +74,12 @@ function invalidSessionCreateArgument(
   message: string,
   details?: SessionCreateArgumentDetails,
 ): never {
-  throw Object.assign(new Error(`Invalid session create argument: ${message}`), details ? { details } : {});
+  throw createActionExecuteFailureError({
+    ok: false,
+    errorCode: 'invalid_arguments',
+    error: `Invalid session create argument: ${message}`,
+    ...(details === undefined ? {} : { details }),
+  });
 }
 
 function defaultNormalizerDeps(): SessionCreateSpawnRequestNormalizerDeps {

@@ -7,7 +7,7 @@ export type ControlCliMappedError = Readonly<{ code: string; unexpected: boolean
 
 export function mapUnknownErrorToControlError(
   error: unknown,
-  messageFallback: 'legacy' | 'cli_arguments' | 'none' = 'legacy',
+  messageFallback: 'legacy' | 'none' = 'legacy',
 ): ControlCliMappedError {
   if (error instanceof TailscaleCommandError && error.failure) {
     return { code: error.failure.code, unexpected: false, message: error.failure.remediation };
@@ -77,20 +77,14 @@ export function mapUnknownErrorToControlError(
     return { code: 'server_unreachable', unexpected: false, ...(error instanceof Error && error.message ? { message: error.message } : {}) };
   }
 
+  if (messageFallback === 'none') return { code: 'unknown_error', unexpected: true };
+
   const message = error instanceof Error ? error.message : String(error ?? '');
   const lower = message.toLowerCase();
 
   const unexpected = { code: 'unknown_error', unexpected: true, ...(message ? { message } : {}) };
   const actionCode = readActionErrorCodeV1(error);
   if (actionCode !== null) return { code: actionCode, unexpected: false, ...(message ? { message } : {}) };
-  if (messageFallback === 'none') return unexpected;
-
-  // Action execution can surface codeless provider prose. Only CLI syntax
-  // emitted by legacy argument parsers is meaningful at that boundary.
-  if (messageFallback === 'cli_arguments') {
-    return /^(?:usage: happier |invalid (?:--|session create argument:|backend target )|unknown (?:session |or disabled action:))/u.test(lower)
-      ? { code: 'invalid_arguments', unexpected: false, message } : unexpected;
-  }
 
   if (
     lower.startsWith('usage:') ||

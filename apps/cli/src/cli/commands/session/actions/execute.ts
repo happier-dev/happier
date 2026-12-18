@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import type { StoredCredentials } from '@/persistence';
 import type { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { wantsJson, printJsonEnvelope, writeJsonStdout } from '@/cli/output/jsonEnvelope';
-import { hasFlag, readCommandPositionals, readFlagValue, readRawFlagValue } from '@/cli/commands/shared/argvFlags';
+import { invalidCommandArguments, hasFlag, readCommandPositionals, readFlagValue, readRawFlagValue } from '@/cli/commands/shared/argvFlags';
 import { SESSION_HELP_LINES } from '@/cli/commands/session/shared/sessionCommandUsage';
 import { assertSessionCommandArguments } from '@/cli/commands/session/shared/assertSessionCommandArguments';
 import { ExternalActionRequestIdV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
@@ -81,15 +81,15 @@ export async function cmdSessionActionsExecute(
   });
   const actionRequestId = readRawFlagValue(argv, '--action-request-id') ?? '';
   if (actionRequestId && !ExternalActionRequestIdV1Schema.safeParse(actionRequestId).success) {
-    throw new Error('Invalid --action-request-id.');
+    throw invalidCommandArguments('Invalid --action-request-id.');
   }
   const effectiveActionRequestId = actionRequestId || randomUUID();
   const resumeActionRequest = hasFlag(argv, '--resume-action-request');
   if (resumeActionRequest && !actionRequestId) {
-    throw new Error('Invalid --resume-action-request without --action-request-id.');
+    throw invalidCommandArguments('Invalid --resume-action-request without --action-request-id.');
   }
   if (!idOrPrefix || !actionId) {
-    throw new Error(`Usage: ${SESSION_HELP_LINES.actionsExecute}`);
+    throw invalidCommandArguments(`Usage: ${SESSION_HELP_LINES.actionsExecute}`);
   }
 
   const credentials = await deps.readCredentialsFn();

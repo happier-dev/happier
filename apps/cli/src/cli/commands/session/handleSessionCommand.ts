@@ -2,7 +2,7 @@ import { normalizeHelpSubcommand, isHelpToken, buildSessionTopLevelHelpLines, re
 import { inferSessionKind, emitSessionHelp } from './shared/sessionHelpOutput';
 export { inferSessionKind, emitSessionHelp } from './shared/sessionHelpOutput';
 import type { StoredCredentials } from '@/persistence';
-import { hasFlag, readCommandPositionals } from '@/cli/commands/shared/argvFlags';
+import { invalidCommandArguments, hasFlag, readCommandPositionals } from '@/cli/commands/shared/argvFlags';
 import { resolveAdmittedActionCliCommand } from '@/cli/commandRegistry';
 
 import { wantsJson, printJsonEnvelope } from '@/cli/output/jsonEnvelope';
@@ -127,58 +127,58 @@ export async function handleSessionCommand(
       }
       case 'run': {
         const runSub = String(argv[1] ?? '').trim();
-        if (!runSub) throw new Error('Usage: happier session run <subcommand> ...');
+        if (!runSub) throw invalidCommandArguments('Usage: happier session run <subcommand> ...');
         if (runSub === 'action') {
           const { cmdSessionRunAction } = await import('./run/action');
           await cmdSessionRunAction(argv, { readCredentialsFn });
           return;
         }
-        throw new Error(`Unknown session run subcommand: ${runSub}`);
+        throw invalidCommandArguments(`Unknown session run subcommand: ${runSub}`);
       }
       case 'review': {
         const reviewSub = String(argv[1] ?? '').trim();
-        if (!reviewSub) throw new Error('Usage: happier session review <subcommand> ...');
+        if (!reviewSub) throw invalidCommandArguments('Usage: happier session review <subcommand> ...');
         if (reviewSub === 'start') {
           const { cmdSessionReviewStart } = await import('./review/start');
           await cmdSessionReviewStart(argv, { readCredentialsFn });
           return;
         }
-        throw new Error(`Unknown session review subcommand: ${reviewSub}`);
+        throw invalidCommandArguments(`Unknown session review subcommand: ${reviewSub}`);
       }
       case 'plan': {
         const planSub = String(argv[1] ?? '').trim();
-        if (!planSub) throw new Error('Usage: happier session plan <subcommand> ...');
+        if (!planSub) throw invalidCommandArguments('Usage: happier session plan <subcommand> ...');
         if (planSub === 'start') {
           const { cmdSessionPlanStart } = await import('./plan/start');
           await cmdSessionPlanStart(argv, { readCredentialsFn });
           return;
         }
-        throw new Error(`Unknown session plan subcommand: ${planSub}`);
+        throw invalidCommandArguments(`Unknown session plan subcommand: ${planSub}`);
       }
       case 'delegate': {
         const delSub = String(argv[1] ?? '').trim();
-        if (!delSub) throw new Error('Usage: happier session delegate <subcommand> ...');
+        if (!delSub) throw invalidCommandArguments('Usage: happier session delegate <subcommand> ...');
         if (delSub === 'start') {
           const { cmdSessionDelegateStart } = await import('./delegate/start');
           await cmdSessionDelegateStart(argv, { readCredentialsFn });
           return;
         }
-        throw new Error(`Unknown session delegate subcommand: ${delSub}`);
+        throw invalidCommandArguments(`Unknown session delegate subcommand: ${delSub}`);
       }
       case 'voice-agent':
       case 'voice_agent': {
         const voiceSub = String(argv[1] ?? '').trim();
-        if (!voiceSub) throw new Error('Usage: happier session voice-agent <subcommand> ...');
+        if (!voiceSub) throw invalidCommandArguments('Usage: happier session voice-agent <subcommand> ...');
         if (voiceSub === 'start') {
           const { cmdSessionVoiceAgentStart } = await import('./voiceAgent/start');
           await cmdSessionVoiceAgentStart(argv, { readCredentialsFn });
           return;
         }
-        throw new Error(`Unknown session voice-agent subcommand: ${voiceSub}`);
+        throw invalidCommandArguments(`Unknown session voice-agent subcommand: ${voiceSub}`);
       }
       case 'actions': {
         const actionSub = String(argv[1] ?? '').trim();
-        if (!actionSub) throw new Error('Usage: happier session actions <subcommand> ...');
+        if (!actionSub) throw invalidCommandArguments('Usage: happier session actions <subcommand> ...');
         if (actionSub === 'list') {
           const { cmdSessionActionsList } = await import('./actions/list');
           await cmdSessionActionsList(argv, { readCredentialsFn });
@@ -194,10 +194,10 @@ export async function handleSessionCommand(
           await cmdSessionActionsExecute(argv, { readCredentialsFn });
           return;
         }
-        throw new Error(`Unknown session actions subcommand: ${actionSub}`);
+        throw invalidCommandArguments(`Unknown session actions subcommand: ${actionSub}`);
       }
       default:
-        throw new Error(`Unknown session subcommand: ${subcommand}`);
+        throw invalidCommandArguments(`Unknown session subcommand: ${subcommand}`);
     }
   } catch (error) {
     if (!structuredOutput) throw error;

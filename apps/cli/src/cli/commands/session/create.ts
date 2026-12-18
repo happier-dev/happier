@@ -5,7 +5,7 @@ import {
   type SessionSpawnNewInitialInputDispositionV1,
   SessionSpawnNewActionResultV1Schema,
 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
-import { hasFlag } from '@/cli/commands/shared/argvFlags';
+import { invalidCommandArguments, hasFlag } from '@/cli/commands/shared/argvFlags';
 import { printJsonEnvelope, writeJsonStdout } from '@/cli/output/jsonEnvelope';
 import type { StoredCredentials } from '@/persistence';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
@@ -79,7 +79,7 @@ export async function cmdSessionCreate(
   deps: Readonly<{ readCredentialsFn: () => Promise<StoredCredentials | null>; signal?: AbortSignal }>,
 ): Promise<void> {
   if (hasFlag(argv, '--help') || hasFlag(argv, '-h')) {
-    throw new Error(SESSION_CREATE_USAGE);
+    throw invalidCommandArguments(SESSION_CREATE_USAGE);
   }
   const waitAfterCreation = hasFlag(argv, '--wait');
   const followAfterCreation = hasFlag(argv, '--follow');
@@ -122,7 +122,7 @@ export async function cmdSessionCreate(
   }
 
   if (backendRaw && !backendTargetKey) {
-    throw new Error(SESSION_CREATE_USAGE);
+    throw invalidCommandArguments(SESSION_CREATE_USAGE);
   }
 
   const spawnRequest = { ...parsedOptions.spawnRequest };

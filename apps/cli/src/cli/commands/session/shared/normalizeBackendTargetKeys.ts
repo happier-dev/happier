@@ -1,4 +1,5 @@
 import { BackendTargetKeySchema, buildBackendTargetKey } from '@happier-dev/protocol/backends/targets/backendTargetRef';
+import { invalidCommandArguments } from '@/cli/commands/shared/argvFlags';
 import { BackendTargetKeyV2Schema } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { parseBackendTargetKey } from '@happier-dev/protocol/backends/targets/backendTargetRef';
 import { parseBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
@@ -90,13 +91,13 @@ function resolveBackendTargetEntry(params: Readonly<{
     ));
 
   if (matches.length === 0) {
-    throw new Error(`Invalid backend target "${params.entry}": no matching target.`);
+    throw invalidCommandArguments(`Invalid backend target "${params.entry}": no matching target.`);
   }
   if (matches.length > 1) {
-    throw new Error(`Invalid backend target "${params.entry}": ambiguous.`);
+    throw invalidCommandArguments(`Invalid backend target "${params.entry}": ambiguous.`);
   }
   if (matches[0].disabled) {
-    throw new Error(`Invalid backend target "${params.entry}": disabled.`);
+    throw invalidCommandArguments(`Invalid backend target "${params.entry}": disabled.`);
   }
   return matches[0].value;
 }

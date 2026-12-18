@@ -4,7 +4,7 @@ import type { StoredCredentials } from '@/persistence';
 import { ExecutionRunActionRequestSchema } from '@happier-dev/protocol/execution/runs/index';
 
 import { wantsJson, printJsonEnvelope, writeJsonStdout } from '@/cli/output/jsonEnvelope';
-import { readCommandPositionals, readFlagValue } from '@/cli/commands/shared/argvFlags';
+import { invalidCommandArguments, readCommandPositionals, readFlagValue } from '@/cli/commands/shared/argvFlags';
 import { SESSION_HELP_LINES } from '@/cli/commands/session/shared/sessionCommandUsage';
 import { assertSessionCommandArguments } from '@/cli/commands/session/shared/assertSessionCommandArguments';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
@@ -39,7 +39,7 @@ export async function cmdSessionRunAction(
   let input: unknown = undefined;
 
   if (!idOrPrefix || !runId || !actionId) {
-    throw new Error(`Usage: ${SESSION_HELP_LINES.runAction}`);
+    throw invalidCommandArguments(`Usage: ${SESSION_HELP_LINES.runAction}`);
   }
   if (rawInput !== null) {
     try {
@@ -49,7 +49,7 @@ export async function cmdSessionRunAction(
         await printJsonEnvelope({ ok: false, kind: 'session_run_action', error: { code: 'execution_run_invalid_action_input' } });
         return;
       }
-      throw new Error('Invalid --input-json');
+      throw invalidCommandArguments('Invalid --input-json');
     }
   }
   if (rawInput === null && argv.includes('--input-json')) {
@@ -57,7 +57,7 @@ export async function cmdSessionRunAction(
       await printJsonEnvelope({ ok: false, kind: 'session_run_action', error: { code: 'execution_run_invalid_action_input' } });
       return;
     }
-    throw new Error('Invalid --input-json');
+    throw invalidCommandArguments('Invalid --input-json');
   }
 
   // The fixed outer Action's own schema decides the request before any
@@ -68,7 +68,7 @@ export async function cmdSessionRunAction(
       await printJsonEnvelope({ ok: false, kind: 'session_run_action', error: { code: 'execution_run_invalid_action_input' } });
       return;
     }
-    throw new Error(`Usage: ${SESSION_HELP_LINES.runAction}`);
+    throw invalidCommandArguments(`Usage: ${SESSION_HELP_LINES.runAction}`);
   }
   const request = parsedRequest.data;
 

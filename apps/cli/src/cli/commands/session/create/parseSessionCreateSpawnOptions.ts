@@ -6,7 +6,7 @@ import { SessionMcpSelectionAuthoringV1Schema } from '@happier-dev/protocol/mcp/
 import { SessionSpawnNewInputV2BaseSchema, type SessionSpawnNewInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import type { AcpConfigOptionOverridesV1, ConnectedServiceBindingsV2, SpawnConfigOptionValue } from '@happier-dev/protocol';
 
-import { readCommandPositionals, readFlagValue, readRawFlagValue, hasFlag } from '@/cli/commands/shared/argvFlags';
+import { invalidCommandArguments, readCommandPositionals, readFlagValue, readRawFlagValue, hasFlag } from '@/cli/commands/shared/argvFlags';
 import { resolveRequestedSessionDirectory } from '@/agent/runtime/resolveRequestedSessionDirectory';
 import {
   parseConnectedServicesLaunchAuth,
@@ -85,11 +85,11 @@ function parseConfigOptionValue(raw: string): SpawnConfigOptionValue {
 function parseConfigOptionFlag(raw: string): Readonly<{ id: string; value: SpawnConfigOptionValue }> {
   const separatorIndex = raw.indexOf('=');
   if (separatorIndex <= 0) {
-    throw new Error('Invalid --config-option. Expected <id=value>.');
+    throw invalidCommandArguments('Invalid --config-option. Expected <id=value>.');
   }
   const id = raw.slice(0, separatorIndex).trim();
   if (!id) {
-    throw new Error('Invalid --config-option. Expected <id=value>.');
+    throw invalidCommandArguments('Invalid --config-option. Expected <id=value>.');
   }
   return { id, value: parseConfigOptionValue(raw.slice(separatorIndex + 1)) };
 }
@@ -113,14 +113,14 @@ function parseJsonFlagValue(raw: string, flag: string): unknown {
   try {
     return JSON.parse(raw);
   } catch {
-    throw new Error(`${flag} must be valid JSON`);
+    throw invalidCommandArguments(`${flag} must be valid JSON`);
   }
 }
 
 function parseObjectJsonFlagValue(raw: string, flag: string): Record<string, unknown> {
   const parsed = parseJsonFlagValue(raw, flag);
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new Error(`${flag} must be a JSON object`);
+    throw invalidCommandArguments(`${flag} must be a JSON object`);
   }
   return parsed as Record<string, unknown>;
 }
@@ -136,7 +136,7 @@ function readParsedJsonFlag<T>(
   try {
     return parse(parsed);
   } catch {
-    throw new Error(`Invalid ${flag}.`);
+    throw invalidCommandArguments(`Invalid ${flag}.`);
   }
 }
 
@@ -147,11 +147,11 @@ function parseEnvironmentVariables(argv: readonly string[]): Record<string, stri
   for (const raw of values) {
     const separatorIndex = raw.indexOf('=');
     if (separatorIndex <= 0) {
-      throw new Error('Invalid --env. Expected <KEY=VALUE>.');
+      throw invalidCommandArguments('Invalid --env. Expected <KEY=VALUE>.');
     }
     const key = raw.slice(0, separatorIndex).trim();
     if (!key) {
-      throw new Error('Invalid --env. Expected <KEY=VALUE>.');
+      throw invalidCommandArguments('Invalid --env. Expected <KEY=VALUE>.');
     }
     environmentVariables[key] = raw.slice(separatorIndex + 1);
   }
@@ -160,19 +160,19 @@ function parseEnvironmentVariables(argv: readonly string[]): Record<string, stri
 
 function parseTranscriptStorage(raw: string): 'persisted' | 'direct' {
   if (raw === 'persisted' || raw === 'direct') return raw;
-  throw new Error('Invalid --transcript-storage.');
+  throw invalidCommandArguments('Invalid --transcript-storage.');
 }
 
 function rejectRetiredSessionCreateFlags(argv: readonly string[]): void {
   for (const raw of argv) {
     if (raw === '--') return;
     if (raw === '--host' || raw.startsWith('--host=')) {
-      throw new Error(
+      throw invalidCommandArguments(
         'Invalid session create argument: --host is no longer accepted; select the configured root server and use --machine-id.',
       );
     }
     if (raw === '--tag' || raw.startsWith('--tag=')) {
-      throw new Error(
+      throw invalidCommandArguments(
         'Invalid session create argument: --tag is no longer accepted; use --title and the returned Session id instead.',
       );
     }
@@ -182,7 +182,7 @@ function rejectRetiredSessionCreateFlags(argv: readonly string[]): void {
       || raw === '--agent-runtime-descriptor-json'
       || raw.startsWith('--agent-runtime-descriptor-json=')
     ) {
-      throw new Error(
+      throw invalidCommandArguments(
         'Invalid session create argument: runtime descriptors are no longer accepted; use --agent, --model, and --mode.',
       );
     }
@@ -235,7 +235,7 @@ export function parseSessionCreateSpawnOptions(argv: readonly string[]): ParsedS
   const title = (readFlagValue(argv, '--title') ?? '').trim();
   const flagInitialPrompt = (readFlagValue(argv, '--message') ?? readFlagValue(argv, '--prompt') ?? '').trim();
   if (flagInitialPrompt && positionalInitialPrompt) {
-    throw new Error('Choose only one of a positional prompt, --message, or --prompt.');
+    throw invalidCommandArguments('Choose only one of a positional prompt, --message, or --prompt.');
   }
   const initialPrompt = flagInitialPrompt || positionalInitialPrompt;
   const agentSessionStartupInstructionsV1 = readParsedJsonFlag(argv, '--startup-instructions-json',
@@ -245,14 +245,14 @@ export function parseSessionCreateSpawnOptions(argv: readonly string[]): ParsedS
   const modelId = readRawFlagValue(argv, '--model');
   const providerConnectionId = readProviderConnectionFlag(argv);
   if (providerConnectionId !== undefined && !modelId?.trim()) {
-    throw new Error('--provider-connection requires --model.');
+    throw invalidCommandArguments('--provider-connection requires --model.');
   }
   const permissionMode = (readFlagValue(argv, '--permission-mode') ?? '').trim();
   const agentModeId = (readFlagValue(argv, '--mode') ?? '').trim();
   const launchProfileId = readFlagValue(argv, '--launch-profile');
   const legacyProfileId = readFlagValue(argv, '--profile');
   if (launchProfileId !== null && legacyProfileId !== null) {
-    throw new Error('Choose only one of --launch-profile or --profile.');
+    throw invalidCommandArguments('Choose only one of --launch-profile or --profile.');
   }
   const profileId = (launchProfileId ?? legacyProfileId ?? '').trim();
   const serverId = (readFlagValue(argv, '--server-id') ?? '').trim();
@@ -261,11 +261,11 @@ export function parseSessionCreateSpawnOptions(argv: readonly string[]): ParsedS
   // trim or character whitelist beyond the shared argv boundary.
   const spawnAttemptId = readRawFlagValue(argv, '--spawn-attempt-id');
   if (spawnAttemptId !== null && !ExternalActionRequestIdV1Schema.safeParse(spawnAttemptId).success) {
-    throw new Error('Invalid --spawn-attempt-id.');
+    throw invalidCommandArguments('Invalid --spawn-attempt-id.');
   }
   const resumeSpawnAttempt = hasFlag(argv, '--resume-spawn-attempt');
   if (resumeSpawnAttempt && !spawnAttemptId) {
-    throw new Error('Invalid --resume-spawn-attempt without --spawn-attempt-id.');
+    throw invalidCommandArguments('Invalid --resume-spawn-attempt without --spawn-attempt-id.');
   }
   const transcriptStorageRaw = (readFlagValue(argv, '--transcript-storage') ?? '').trim();
   const configOptions = parseConfigOptions(argv);
@@ -280,12 +280,12 @@ export function parseSessionCreateSpawnOptions(argv: readonly string[]): ParsedS
   const authJsonRaw = readFlagValue(argv, '--auth-json');
   const connectedServicesJsonRaw = readFlagValue(argv, '--connected-services-json');
   if ((authRaw && connectedServicesAliasRaw) || (authJsonRaw && connectedServicesJsonRaw)) {
-    throw new Error('Choose only one connected-services auth option.');
+    throw invalidCommandArguments('Choose only one connected-services auth option.');
   }
   const connectedServicesAuthRaw = authRaw ?? connectedServicesAliasRaw;
   const connectedServicesRaw = authJsonRaw ?? connectedServicesJsonRaw;
   if (connectedServicesAuthRaw && connectedServicesRaw) {
-    throw new Error('Choose only one connected-services auth option.');
+    throw invalidCommandArguments('Choose only one connected-services auth option.');
   }
   const connectedServices = connectedServicesRaw ? (() => {
     const flag = authJsonRaw ? '--auth-json' : '--connected-services-json';
@@ -293,7 +293,7 @@ export function parseSessionCreateSpawnOptions(argv: readonly string[]): ParsedS
     try {
       return ConnectedServiceBindingsV2IngressSchema.parse(parsed);
     } catch {
-      throw new Error(`Invalid ${flag}.`);
+      throw invalidCommandArguments(`Invalid ${flag}.`);
     }
   })() : null;
   const connectedServicesAuthIntent = connectedServicesAuthRaw

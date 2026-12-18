@@ -79,9 +79,12 @@ describe('CLI Action failure presentation', () => {
     expect(failure.failureCause?.errorCode ?? null).toBeNull();
   });
 
-  it('classifies a codeless CLI usage error as an argument refusal', () => {
-    expect(normalizeCliActionThrownError(new Error('Usage: happier session run <subcommand>')))
-      .toMatchObject({ unexpected: false, failure: { errorCode: 'invalid_arguments' } });
+  it('keeps parser-like runtime prose out of structured Action failures', () => {
+    const { failure, unexpected } = normalizeCliActionThrownError(new Error('Invalid --vendor-input: PRIVATE'));
+    const projected = projectCliActionFailure(failure);
+    expect(unexpected).toBe(true);
+    expect(projected).toMatchObject({ code: 'action_failed', failureCause: { errorCode: null } });
+    expect(projected.message).toBeUndefined();
   });
 
   it('keeps a Protocol-approved provider code', () => {
@@ -98,8 +101,9 @@ describe('CLI Action failure presentation', () => {
     new Error('Invalid vendor payload'),
   ])('keeps vendor prose out of CLI control refusals (%#)', error => {
     const { failure } = normalizeCliActionThrownError(error);
-    expect(projectCliActionFailure(failure)).toMatchObject({ code: 'action_failed',
-      failureCause: { errorCode: null } });
+    const projected = projectCliActionFailure(failure);
+    expect(projected).toMatchObject({ code: 'action_failed', failureCause: { errorCode: null } });
+    expect(projected.message).toBeUndefined();
   });
 
   it.each(['direct', 'cause'] as const)('keeps the typed public failure authoritative over CLI-like diagnostics (%s)', kind => {

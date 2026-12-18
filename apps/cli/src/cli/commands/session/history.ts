@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { cmd, fail, ok } from '@happier-dev/cli-common/output';
 
 import type { StoredCredentials } from '@/persistence';
-import { readIntFlagValue, readFlagValue, hasFlag, hasFlagValue, readCommandPositionals } from '@/cli/commands/shared/argvFlags';
+import { invalidCommandArguments, readIntFlagValue, readFlagValue, hasFlag, hasFlagValue, readCommandPositionals } from '@/cli/commands/shared/argvFlags';
 import { wantsJson, printJsonEnvelope, writeJsonStdout } from '@/cli/output/jsonEnvelope';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { normalizeTranscriptHistoryResult } from '@/session/services/transcript/transcriptHistoryRows';
@@ -207,7 +207,7 @@ export async function cmdSessionHistory(
 
   const [idOrPrefix = ''] = readCommandPositionals(argv, { startIndex: 1, valueFlags: ['--tail', '--limit', '--format', '--machine-id'] });
   if (!idOrPrefix) {
-    throw new Error(SESSION_HISTORY_USAGE);
+    throw invalidCommandArguments(SESSION_HISTORY_USAGE);
   }
 
   if (hasFlagValue(argv, '--tail') && hasFlagValue(argv, '--limit')) {
@@ -225,7 +225,7 @@ export async function cmdSessionHistory(
   const limit = typeof limitRaw === 'number' && Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(limitRaw, 250) : 50;
   const formatFlag = (readFlagValue(argv, '--format') ?? 'compact').trim();
   if (formatFlag !== 'compact' && formatFlag !== 'raw') {
-    throw new Error(`Invalid --format value "${formatFlag}". Expected one of: compact, raw.`);
+    throw invalidCommandArguments(`Invalid --format value "${formatFlag}". Expected one of: compact, raw.`);
   }
   const format = hasFlag(argv, '--raw') ? 'raw' : formatFlag;
   const includeMeta = hasFlag(argv, '--include-meta');
@@ -241,7 +241,7 @@ export async function cmdSessionHistory(
     return;
   }
   if (jsonl && !follow) {
-    throw new Error('Usage: happier session history <session-id-or-prefix> --follow --jsonl');
+    throw invalidCommandArguments('Usage: happier session history <session-id-or-prefix> --follow --jsonl');
   }
 
   const credentials = await deps.readCredentialsFn();
