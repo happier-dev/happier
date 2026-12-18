@@ -6,7 +6,7 @@ import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protoco
 import { DeploymentEnvironmentUpdateInputV1Schema, DeploymentEnvironmentUpdateResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
-import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, isActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { AccountStoredContentUpgradeRequiredV1Schema } from '@happier-dev/protocol/clientCompatibility/upgradeRequiredV1';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { artifactReadResponse } from '@/testkit/http/artifactHome';
@@ -1245,7 +1245,7 @@ describe('executeExternalAction', () => {
       ...host, runtime: createOwnServerDeploymentRuntimeForHost(host),
     });
     const registeredPluginHost = createCliActionDeps({ credentials, token, serverHttpBaseUrl, serverId,
-      sessionId: 'cli-global' }).deploymentAction!;
+      sessionId: 'cli-global', mode: 'e2ee', ctx: null }).deploymentAction!;
     const childInput = { serverId, environmentId: environment.id, expectedRevision: environment.revision, ...reference,
       patch: { telemetryFunnel: { expectedRevision: 0, steps } } };
     const executor: ExternalActionExecutor = { execute: async (id, value, context) => {
@@ -1254,14 +1254,14 @@ describe('executeExternalAction', () => {
         const result = await registeredPluginHost('deployments.environments.update', childInput, {
           ...context, surface: 'plugin', actionCaller: { kind: 'plugin', pluginId: action.pluginId, contributionLocalId: action.localId },
         });
-        if ('errorCode' in result) return result;
+        if (isActionExecuteFailure(result)) return result;
         const updated = DeploymentEnvironmentUpdateResultV1Schema.parse(result);
         return updated.ok ? { ok: true, result: { ok: true } }
           : { ok: false, errorCode: updated.error, error: updated.error };
       }
       if (id !== 'deployments.environments.update') throw new Error(`Unexpected native action ${id}`);
       const result = await deployOnReceiver(id, DeploymentEnvironmentUpdateInputV1Schema.parse(value), context);
-      return 'errorCode' in result ? result : { ok: true, result };
+      return isActionExecuteFailure(result) ? result : { ok: true, result };
     } };
     const features = { features: {}, capabilities: { serverIdentity: { serverIdentityId: serverId } } };
     const sealCurrentness = await createAccountSealCurrentnessFixture(credentials, serverId);
@@ -1294,7 +1294,7 @@ describe('executeExternalAction', () => {
       const path = new URL(String(url)).pathname;
       if (path === '/v1/artifacts/read') return artifactReadResponse(raw, id => documents.get(id) ?? null);
       if (path === '/v1/artifacts' && raw && typeof raw === 'object' && 'id' in raw && typeof raw.id === 'string') {
-        documents.set(raw.id, { ...raw, ownerAccountId: accountId, access: 'owner', publicAudience: 'none',
+        documents.set(raw.id, { ...raw, id: raw.id, ownerAccountId: accountId, access: 'owner', publicAudience: 'none',
           encryptionMode: 'e2ee', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
         return { status: 200, data: { id: raw.id, headerVersion: 1, bodyVersion: 1 } };
       }
