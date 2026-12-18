@@ -758,6 +758,7 @@ describe('explicit provider model loading', () => {
     const test = harness({
       isEnabled: () => enabled,
       post: ({ machineId, connectionId, body, signal }) => new Promise((resolve, reject) => {
+        if (body.instance_id !== undefined) throw new Error('Expected a model load in the cancellation fixture');
         const key = exactKey({ machineId, connectionId, modelId: body.model });
         finishPosts.set(key, () => resolve({ ok: true as const, statusCode: 200 }));
         signal.addEventListener('abort', () => {

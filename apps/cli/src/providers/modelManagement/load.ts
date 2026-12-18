@@ -15,6 +15,7 @@ import {
   ProviderProbeCredentialResolutionError,
   ProviderProbeDestinationAuthorizationError,
 } from '../probe/authorization';
+import type { ProviderCatalogRefreshResult } from '../probe/catalog';
 import { ProviderProbeRpcResolutionError } from '../probe/rpc';
 import {
   createProviderOperationLifetime,
@@ -106,6 +107,10 @@ export type ProviderCurrentModelObservation =
   | Readonly<{ status: 'not_found' }>
   | Readonly<{ status: 'error'; error: ProviderErrorV1 }>;
 
+type ProviderModelLoadCatalogRefreshResult =
+  | Pick<Extract<ProviderCatalogRefreshResult, { status: 'success' }>, 'status' | 'loadedInstanceIds'>
+  | Exclude<ProviderCatalogRefreshResult, { status: 'success' }>;
+
 export type ProviderModelLoadCatalogPort<TTicket> = Readonly<{
   /** Reads only the exact current, non-stale catalog generation. */
   readCurrentModel(input: Readonly<{
@@ -115,18 +120,14 @@ export type ProviderModelLoadCatalogPort<TTicket> = Readonly<{
     ticket: TTicket;
     scope: ProviderModelLoadOperationScope;
   }>): Promise<ProviderCurrentModelObservation>;
-  /** Reads a fresh catalog after this load, not an older in-flight read. */
+  /** Reads a fresh catalog for this operation. */
   refresh(input: Readonly<{
     connectionId: string;
     machineId: string;
     ticket: TTicket;
     signal: AbortSignal;
     scope: ProviderModelLoadOperationScope;
-  }>): Promise<
-    | Readonly<{ status: 'success' }>
-    | Readonly<{ status: 'not_supported' }>
-    | Readonly<{ status: 'error'; error: ProviderErrorV1 }>
-  >;
+  }>): Promise<ProviderModelLoadCatalogRefreshResult>;
 }>;
 
 export type ProviderModelLoadHttpPort = Readonly<{
