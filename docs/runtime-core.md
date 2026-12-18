@@ -1003,6 +1003,11 @@ receipt before publishing the turn-end cutoff in child lineage.
 An ACP Agent can project its live assistant message ID into that checkpoint.
 Droid CLI 1.33.0 or newer consumes the checkpoint as target metadata on its
 standard ACP fork and opens the child on the same connection.
+Kilo CLI 7.8.40 or newer uses its managed HTTP process only for selected forks.
+The ACP composer loads the returned child over ACP. It passes only the
+declared store selectors from the finalized direct launch to the managed process.
+A RunAs wrapper that owns the native environment inside its launch frame does
+not advertise this selected operation. Latest uses standard ACP fork.
 When the caller selects a later committed user message, the shared Fork Action
 cuts history immediately before that message and stores its text and source
 message ID as an unsent draft in the child's owner metadata. Replay stores the

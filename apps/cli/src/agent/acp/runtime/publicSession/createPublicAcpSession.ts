@@ -679,6 +679,8 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     }
   };
   let describeExternalTranscriptSource: ReturnType<NonNullable<AgentAcpRuntimeOptions['prepareExternalTranscriptSource']>>;
+  const historyFork = options.definition?.history?.fork;
+  let selectedForkEnvironment: Readonly<Record<string, string>> | undefined;
   let launch: PublicAcpResolvedTransport & Readonly<{ cwd?: string; launcherCwd?: string; hostFinalizedLaunch?: true;
     windowsVerbatimArguments?: boolean; stdinPreamble?: HostAuthorizedPluginExecLaunch['stdinPreamble'] }> = resolvedLaunch;
   try {
@@ -762,13 +764,23 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         windowsVerbatimArguments: finalized.windowsVerbatimArguments,
       });
     }
-    if (launch.kind === 'stdio' && options.prepareExternalTranscriptSource) {
-      describeExternalTranscriptSource = options.prepareExternalTranscriptSource({
-        cwd: launch.cwd ?? request.cwd,
-        environment: launch.hostFinalizedLaunch ? launch.env : buildScopedProcessEnv({
-          baseEnv: processEnv, explicitEnv: launch.env, unsetEnvKeys: launch.unsetEnv,
-        }),
+    const selectedForkKeys = historyFork?.kind === 'selectedOperation' && launch.kind === 'stdio' && !launch.stdinPreamble
+      ? historyFork.launchEnvironmentKeys
+      : undefined;
+    if (launch.kind === 'stdio' && (options.prepareExternalTranscriptSource || selectedForkKeys)) {
+      const environment = launch.hostFinalizedLaunch ? launch.env : buildScopedProcessEnv({
+        baseEnv: processEnv, explicitEnv: launch.env, unsetEnvKeys: launch.unsetEnv,
       });
+      describeExternalTranscriptSource = options.prepareExternalTranscriptSource?.({ cwd: launch.cwd ?? request.cwd, environment });
+      if (selectedForkKeys) {
+        const permittedKeys = new Set(selectedForkKeys);
+        const selected: Record<string, string> = {};
+        for (const [key, value] of Object.entries(environment)) {
+          const name = process.platform === 'win32' ? key.toUpperCase() : key;
+          if (permittedKeys.has(name)) selected[name] = value;
+        }
+        selectedForkEnvironment = Object.freeze(selected);
+      }
     }
     const skillsFlag = options.skillsPluginDirectoryFlag;
     const pluginRoot = request.skills?.pluginRoot;
@@ -898,27 +910,30 @@ async function createPublicAcpConversationFromAwaitableAdapter(
   const steering = options.definition?.delivery;
   const providerSteer = steering?.steer;
   let inFlightSteerSupported = false;
-  const historyFork = options.definition?.history?.fork;
   const forkCommand = options.definition?.history?.forkCommand;
-  const isHistoryForkSupported = (hasTarget = false) => {
+  type SelectedForkTarget = NonNullable<Extract<AgentSessionOpenRequest, { kind: 'fork' }>['source']['target']>;
+  const prepareHistoryFork = (target?: SelectedForkTarget | true) => {
     const capabilities = backend.getNegotiatedSessionCapabilities();
     if (forkCommand) {
       const canAdopt = forkCommand.childSessionMethod === 'resume' ? capabilities.resumeSession : capabilities.loadSession;
-      return !hasTarget && transport.kind === 'stdio' && dependencies.exec !== undefined && canAdopt;
+      return !target && transport.kind === 'stdio' && dependencies.exec !== undefined && canAdopt;
     }
-    if (historyFork?.kind === 'standardMetadata') {
-      const version = backend.getNegotiatedAgentVersion();
-      return capabilities.forkSession && (!hasTarget || (
-        capabilities.loadSession
-        && semver.satisfies(version ?? '', `>=${historyFork.minimumAgentVersion}`)
-      ));
+    if (historyFork?.kind) {
+      if (!capabilities.forkSession) return false;
+      if (!target) return true;
+      if (!capabilities.loadSession || !semver.satisfies(backend.getNegotiatedAgentVersion() ?? '', `>=${historyFork.minimumAgentVersion}`)) {
+        return false;
+      }
+      if (historyFork.kind === 'standardMetadata') return true;
+      if (selectedForkEnvironment === undefined) return false;
+      return target === true ? true : { operation: historyFork, target, environment: selectedForkEnvironment };
     }
-    if (!historyFork || (hasTarget && historyFork.fromMessage === false)) return false;
+    if (!historyFork || (target && historyFork.fromMessage === false)) return false;
     if (historyFork.resumeSource && !capabilities.resumeSession) return false;
     const supportsTarget = historyFork.supportsNegotiatedTarget;
     if (!supportsTarget) return true;
     return capabilities.forkSession && capabilities.loadSession
-      && (!hasTarget || supportsTarget(backend.getAgentCapabilities()));
+      && (!target || supportsTarget(backend.getAgentCapabilities()));
   };
   let publishTail: Promise<void> = Promise.resolve();
   let disposePromise: Promise<void> | null = null;
@@ -2685,7 +2700,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     } : {}),
     get runtimeCapabilities() {
       const capabilities = backend.getNegotiatedSessionCapabilities();
-      const historyForkSupported = isHistoryForkSupported();
+      const historyForkSupported = prepareHistoryFork();
       return {
         localControl: null,
         rollbackModes: conversationRollback?.supportedModes ?? [],
@@ -2697,7 +2712,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
             conversation: (historyFork || forkCommand ? historyForkSupported : capabilities.forkSession)
               ? 'supported'
               : 'unsupported',
-            fromMessage: isHistoryForkSupported(true) ? 'supported' : 'unsupported',
+            fromMessage: prepareHistoryFork(true) ? 'supported' : 'unsupported',
             protocol: 'acp',
           },
           sessionRollback: {
@@ -3228,17 +3243,39 @@ async function createPublicAcpConversationFromAwaitableAdapter(
           cwd: request.cwd,
         });
       }
-      if (forkCommand || fork?.kind === 'standardMetadata' || fork?.supportsNegotiatedTarget || fork?.resumeSource) {
+      if (forkCommand || fork?.kind || fork?.supportsNegotiatedTarget || fork?.resumeSource) {
         await backend.initializeForSessionOperation();
         assertComposerCurrent(dependencies);
       }
-      if (!isHistoryForkSupported(request.source.target !== undefined)) {
+      const preparedFork = prepareHistoryFork(request.source.target);
+      if (!preparedFork) {
         throw new PluginError({
           code: 'agent_session_fork_unavailable',
           message: 'The ACP peer did not negotiate support for the requested native fork.',
           retryable: false,
           effectAttempted: false,
         });
+      }
+      if (preparedFork !== true) {
+        const childSessionId = await preparedFork.operation.requestSelected({
+          sourceProviderSessionId: request.source.providerSessionId,
+          sourceCwd: request.source.cwd,
+          newCwd: request.cwd,
+          providerCheckpoint: preparedFork.target.providerCheckpoint,
+          environment: preparedFork.environment,
+          signal: dependencies.signal,
+          nativeLaunch: dependencies.nativeLaunch,
+        });
+        assertComposerCurrent(dependencies);
+        return await backend.loadExtensionForkSession({
+          sourceSessionId: request.source.providerSessionId,
+          childSessionId,
+          forkResponse: null,
+          childSessionMethod: 'load',
+        });
+      }
+      if (fork?.kind === 'selectedOperation') {
+        return await backend.forkSession({ sessionId: request.source.providerSessionId, cwd: request.cwd });
       }
       if (fork?.kind === 'standardMetadata') {
         const target = request.source.target;

@@ -6,6 +6,7 @@ import type { PluginAgentAcpTransport, PluginAgentAcpSkillsSessionDeliveryV2 } f
 import type { SessionTaskSnapshotEntry } from '../sessions/taskSnapshotPublisher.js';
 import type { PluginDiagnosticData } from '../diagnostics.js';
 import type { JsonValue, PluginContributionRef, PluginJsonValueV2 } from '../identity.js';
+import type { AgentNativeLaunchQualifier } from '../exec.js';
 import type {
   AgentAcpMcpInputPolicy,
   AgentAcpStderrRules,
@@ -484,6 +485,21 @@ export type AgentAcpRuntimeDefinition = Readonly<{
       minimumAgentVersion: string;
       buildTargetMetadata(checkpoint: AgentSessionProviderCheckpoint): Readonly<Record<string, JsonValue>> | null;
       readRejection?(error: Readonly<{ code: number; data: unknown }>): 'source_unavailable' | 'target_unavailable' | null;
+    } | {
+      /** A vendor operation returns a child ID for the composer to load over ACP. Latest uses ordinary ACP fork. */
+      kind: 'selectedOperation';
+      minimumAgentVersion: string;
+      /** Native store selectors copied from the finalized ACP launch for this operation. */
+      launchEnvironmentKeys: readonly string[];
+      requestSelected(input: Readonly<{
+        sourceProviderSessionId: string;
+        sourceCwd: string;
+        newCwd: string;
+        providerCheckpoint: AgentSessionProviderCheckpoint;
+        environment: Readonly<Record<string, string>>;
+        signal: AbortSignal;
+        nativeLaunch?: AgentNativeLaunchQualifier;
+      }>): Promise<string>;
     }>;
     /** Fork latest through a vendor process, then open the returned child over ACP. */
     forkCommand?: Readonly<{
