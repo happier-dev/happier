@@ -474,7 +474,7 @@ export function machineUpdateHandler(
                     ? readVerifiedBindingDriveCaller(verifiedInvocation.binding) ?? null
                     : { callerMachineId: sourceMachineId };
                 const result = await enqueuePendingMessageByAuthenticatedMachine({
-                    ...(verifiedInvocation?.effectiveAuthority === 'present_user'
+                    ...(verifiedInvocation
                         && (verifiedInvocation.verifiedPresentSessionSpawnFirstInput === true
                             || verifiedInvocation.binding.verifiedPresentSessionInput === true)
                         ? { verifiedSignedSenderAccountId: verifiedInvocation.principal.accountId } : {}),

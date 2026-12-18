@@ -1219,6 +1219,44 @@ describe('session.spawn_new canonical execution', () => {
     expect(args.every((args) => args.context?.authority === 'account_automation')).toBe(true);
   });
 
+  it('creates the exact Session named by a verified first input from the person’s CLI', async () => {
+    const sessionSpawnNew = vi.fn<ActionExecutorDeps['sessionSpawnNew']>(async () => ({
+      type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted',
+    }));
+    const executor = createActionExecutor({ sessionSpawnNew });
+    const target = { kind: 'machine' as const, machineId: canonicalInput.executionTarget.machineId };
+    const context = {
+      surface: 'cli' as const, authority: 'account_automation' as const,
+      serverId: 'server-1', runtimeAccountId: 'account-1', actionRequestId: 'signed-cli-start',
+      externalActionTarget: target,
+    };
+    const input = { ...canonicalInput, permissionMode: 'default', initialInput: { text: 'Start a review' } };
+    const signedCreationTag = deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey: input.creationKey });
+    const binding = {
+      serverIdentityId: 'server-1', accountId: 'account-1', custodianAccountId: 'account-1',
+      authentication: { kind: 'terminal' as const, tokenEpoch: 1 }, accountEncryptionMode: 'e2ee' as const,
+      machineId: target.machineId, installationId: 'installation-1', actionId: 'session.spawn_new' as const,
+      requestId: context.actionRequestId, requestEnvelopeDigest: 'a'.repeat(43), target,
+    };
+    const cliCreationTag = deriveSessionCreationTagV1({
+      callerCreationNamespace: JSON.stringify(['cli', 'server-1', 'account-1']), creationKey: input.creationKey,
+    });
+    const proof = { verifiedPresentSessionSpawnCreationTag: signedCreationTag };
+    for (const [actionRequestId, signedProof, expectedTag] of [
+      [context.actionRequestId, {}, cliCreationTag],
+      ['derived-child-request', proof, cliCreationTag],
+      [context.actionRequestId, proof, signedCreationTag],
+    ] as const) {
+      const result = await executor.execute('session.spawn_new', input, {
+        ...context, actionRequestId,
+        externalActionExecutionAuthorization: { v: 1, token: 'home-signed-start', binding: { ...binding, ...signedProof } },
+      });
+      expect(result).toMatchObject({ ok: true });
+      expect(sessionSpawnNew).toHaveBeenLastCalledWith(expect.objectContaining({ sessionCreationTag: expectedTag,
+        context: expect.objectContaining({ authority: 'account_automation' }) }));
+    }
+  });
+
   it.each((['voice', 'cli'] as const).flatMap((surface) => [
     { surface, serverId: 'server-1' },
     { surface, runtimeAccountId: 'account-1' },

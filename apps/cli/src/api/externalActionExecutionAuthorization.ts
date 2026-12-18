@@ -1609,10 +1609,10 @@ async function prepareOriginalAccountAction(
     || !((kind === 'account' && provenance?.provenance.authority === 'present_user')
       || (kind === 'terminal' && provenance?.provenance.authority === 'account_automation'))) return fail('admission_unavailable', 'dispatch.requester_authentication');
   const invocationAuthority = resolveInvocationAuthority({ credential: kind, surface: 'rpc' });
+  const automationCeiling = invocationAuthority === 'account_automation' || input.authority === 'account_automation'
+    || input.invocation?.authority === 'account_automation';
   const headers = { Authorization: `Bearer ${input.credentials.token}`, 'Content-Type': 'application/json',
-    ...(invocationAuthority === 'account_automation' || input.authority === 'account_automation'
-      || input.invocation?.authority === 'account_automation'
-      ? { [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' } : {}) };
+    ...(automationCeiling ? { [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' } : {}) };
   let workflowPlacement: Awaited<ReturnType<typeof prepareOriginalAccountWorkflowPlacement>> = null;
   let workflowMode: Awaited<ReturnType<typeof readAccountEncryptionModeOnce>> | undefined;
   const readAccountMode = async () => {
@@ -1851,8 +1851,7 @@ async function prepareOriginalAccountAction(
         ...(restrictedStart.secretReferenceOverlay ? { secretReferenceOverlay: restrictedStart.secretReferenceOverlay } : {}) })
       : requestedInput;
     const sessionSpawnFirstInputCreationTag = actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
-      && authentication.data.kind === 'account' && !workflow && !pendingSessionResume && !sessionPresetAcquisition
-      && input.authority !== 'account_automation' && input.invocation?.authority !== 'account_automation'
+      && !workflow && !pendingSessionResume && !sessionPresetAcquisition && !automationCeiling
       ? projectPresentSessionSpawnFirstInputCreationTagV1(envelopeInput, requestId) : undefined;
     originalEnvelope = binding && actionCrypto
       ? sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
@@ -1873,12 +1872,16 @@ async function prepareOriginalAccountAction(
   }
   const envelope = telemetryRead && originalEnvelope.v === 2
     ? { ...originalEnvelope, telemetryCollectorCodec: true as const } : originalEnvelope;
+  // Home decides whether to attest the original Start/Send as present.
+  const originalSessionInput = !workflow && !pendingSessionResume && !sessionPresetAcquisition
+    && !input.managedContinuation && !spawnChild
+    && (actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 || actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1);
+  const originalInputMintCeiling = automationCeiling ? 'account_automation' : originalSessionInput ? null : undefined;
   if (input.executeOnRequester) {
     const minted = await phase('mint_authorization', () => mintExternalActionExecutionAuthorization({
       actionId, envelope, machineId: input.target.machineId,
       pat: input.credentials.token, serverHttpBaseUrl: homeUrl,
-      ...(input.authority === 'account_automation' || input.invocation?.authority === 'account_automation'
-        ? { authorityCeiling: 'account_automation' as const } : {}),
+      ...(originalInputMintCeiling === undefined ? {} : { authorityCeiling: originalInputMintCeiling }),
       ...(input.signal ? { signal: input.signal } : {}),
     }));
     if (!minted.ok) return { ...fail(minted.code),
@@ -1998,8 +2001,7 @@ async function prepareOriginalAccountAction(
       ...(nativeCredentialSpawnChild ? { nativeCredentialSpawnChild } : {}),
       ...(restrictedSpawnBeforeActionSelection !== undefined ? { restrictedSpawnBeforeActionSelection } : {}),
       ...(input.managedContinuation ? { managedContinuation: input.managedContinuation } : {}),
-      ...(input.authority === 'account_automation' || input.invocation?.authority === 'account_automation'
-        ? { authorityCeiling: 'account_automation' as const } : {}),
+      ...(originalInputMintCeiling === undefined ? {} : { authorityCeiling: originalInputMintCeiling }),
       ...(input.signal ? { signal: input.signal } : {}) }));
     if (!minted.ok) return { ...fail(minted.code),
       ...(minted.details === undefined ? minted.diagnostic ? { details: minted.diagnostic } : {} : { details: minted.details }),

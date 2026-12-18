@@ -8042,8 +8042,8 @@ export async function verifyExternalActionMachineRpcExecution(
         // A Start without the person's Account on the Machine is born under this signed request's own tag.
         const committedTag = binding.restrictedTarget === true && binding.accountId !== binding.custodianAccountId
             ? deriveRestrictedSpawnSessionCreationTagV1(binding) : spawnInputPurpose.creationTag;
-        if (principal.authority !== 'present_user' || session?.accountId !== binding.accountId
-            || session.tag !== committedTag) return refuse('resolved_target');
+        // The signed creation tag proves presence for this exact input.
+        if (session?.accountId !== binding.accountId || session.tag !== committedTag) return refuse('resolved_target');
     }
     const readinessAdmission = readinessPurpose ? await resolveMachineAdmissionInTx(db, {
         actorAccountId: binding.accountId, machineId: binding.machineId, rpcMethod: request.method.slice(separator + 1),

@@ -59,7 +59,7 @@ const KILO_TEST_ENVIRONMENT = { repository: { repo: 'test/fixture', branch: 'mai
 type StartHomeSession = NonNullable<NonNullable<Parameters<typeof home.createSession>[1]>['start']>;
 
 function startCloudSession(permissionMode: 'default' | 'yolo', text: string,
-    caseName?: 'retry before input' | 'wrong Pending target',
+    caseName?: 'retry before input' | 'wrong Pending target' | 'own CLI',
 ): StartHomeSession {
     return async ({ accountId, machineId, serverIdentityId, serverHttpBaseUrl, otherMachineId, credentials, machineCredentials,
         bindMachineSocket, registerStartedPublisher, invokeSignedStart }) => {
@@ -67,12 +67,19 @@ function startCloudSession(permissionMode: 'default' | 'yolo', text: string,
             env: { HAPPIER_SERVER_URL: serverHttpBaseUrl, PATH: process.env.PATH } }, async ({ homeDir }) => {
             // The readiness probe reaches the native executable boundary. Vendor input
             // and output are supplied separately by the hosted process fixture below.
+            const cloudStartHelp = '--repo --branch --prompt-stdin --stream';
             writeExecutableShimSync({
                 dir: homeDir,
                 fileName: process.platform === 'win32' ? 'kilo.cmd' : 'kilo',
                 contents: process.platform === 'win32'
-                    ? '@echo off\r\nif "%1"=="--version" (echo 7.8.40 & exit /b 0)\r\nexit /b 1\r\n'
-                    : '#!/bin/sh\nif [ "$1" = "--version" ]; then echo 7.8.40; exit 0; fi\nexit 1\n',
+                    ? ['@echo off', 'if "%*"=="--version" (echo 7.8.40 & exit /b 0)',
+                        'if "%*"=="--pure profile --json" (echo {"organizationId":null} & exit /b 0)',
+                        `if "%*"=="--pure cloud start --help" (echo ${cloudStartHelp} & exit /b 0)`,
+                        'exit /b 1', ''].join('\r\n')
+                    : ['#!/bin/sh', 'case "$*" in', '  --version) echo 7.8.40 ;;',
+                        `  '--pure profile --json') echo '{"organizationId":null}' ;;`,
+                        `  '--pure cloud start --help') echo '${cloudStartHelp}' ;;`,
+                        '  *) exit 1 ;;', 'esac', ''].join('\n'),
             });
             process.env.PATH = [homeDir, process.env.PATH].join(delimiter);
             const runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController, happyHomeDir: homeDir,
@@ -181,7 +188,9 @@ function startCloudSession(permissionMode: 'default' | 'yolo', text: string,
                 });
                 const executor = createActionExecutor(createCliActionDeps(depsParams));
                 const authoring = projectSessionSpawnNewActionAuthoringInputV2(input);
+                let terminalFirstInputTag: string | undefined;
                 const invoke = () => invokeSignedStart(authoring, (request, relay) => {
+                    if (caseName === 'own CLI') terminalFirstInputTag = request.executionAuthorization?.binding.verifiedPresentSessionSpawnCreationTag;
                     expect(request.executionAuthorization?.binding).toMatchObject({ accountId, machineId,
                         installationId: installation.installationId, target: { kind: 'machine', machineId },
                         ...(caseName === 'wrong Pending target' ? { verifiedPresentSessionSpawnCreationTag: firstInputCreationTag } : {}) });
@@ -209,6 +218,9 @@ function startCloudSession(permissionMode: 'default' | 'yolo', text: string,
                     });
                 });
                 const attempt = await invoke();
+                if (caseName === 'own CLI') {
+                    expect(terminalFirstInputTag, 'Home-verified terminal Start purpose').toBe(firstInputCreationTag);
+                }
                 let execution = attempt;
                 if (caseName === 'retry before input') {
                     const initialSessionId = birth.response?.id;
@@ -254,6 +266,7 @@ it.each([
     { permissionMode: 'default', sender: 'owner' },
     { permissionMode: 'default', sender: 'owner with sealed Start' },
     { permissionMode: 'default', sender: 'owner with sealed Start retry' },
+    { permissionMode: 'default', sender: 'owner with sealed Start from CLI' },
     { permissionMode: 'default', sender: 'owner with sealed Start target controls' },
     { permissionMode: 'default', sender: 'owner with publisher restart' },
     { permissionMode: 'default', sender: 'owner with lost claim acknowledgement' },
@@ -267,11 +280,12 @@ it.each([
 ] as const)('dispatches Cloud input for $sender with $permissionMode Session permission', async ({ permissionMode, sender }) => {
     const text = 'Reply with a short acknowledgement.';
     const usesComposedStart = permissionMode !== 'read-only' && sender !== 'owner without persisted Start choice';
-    const sealed = sender.startsWith('owner with sealed Start');
+    const sealedStart = sender === 'owner with sealed Start from CLI' ? 'terminal' : sender.startsWith('owner with sealed Start');
     const startCase = sender === 'owner with sealed Start retry' ? 'retry before input'
-        : sender === 'owner with sealed Start target controls' ? 'wrong Pending target' : undefined;
+        : sender === 'owner with sealed Start target controls' ? 'wrong Pending target'
+        : sender === 'owner with sealed Start from CLI' ? 'own CLI' : undefined;
     const fixture = await home.createSession(text, {
-        ...(sealed ? { sealedStart: true } as const : {}),
+        ...(sealedStart ? { sealedStart } : {}),
         ...(usesComposedStart ? { start: startCloudSession(permissionMode, text, startCase) } : { metadata: { permissionMode } }),
         enqueueViaAccountHttp: true, pairedTerminal: true,
         enqueueImmediately: sender.startsWith('owner') && sender !== 'owner automation' });
@@ -557,7 +571,7 @@ it.each([
         return;
     }
 
-    if (sealed) {
+    if (sealedStart) {
         expect(await runAdmittedInput(fixture.localId)).toBeUndefined();
         expect(fixture.packets).toContainEqual(expect.objectContaining({ response: expect.objectContaining({
             message: expect.objectContaining({ localId: fixture.localId, inputAdmissionReceipt: expect.objectContaining({

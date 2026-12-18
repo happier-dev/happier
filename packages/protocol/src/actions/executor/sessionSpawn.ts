@@ -174,10 +174,14 @@ export function buildSessionSpawnNewArgs(
     : null;
   const workflowCreationTag = !discussionParticipant && ctx.actionCaller?.kind === 'workflowRun' && normalizeId(ctx.serverId)
     ? deriveWorkflowSessionCreationTag(normalizeId(ctx.serverId), ctx.actionCaller.runId, creationKey) : null;
-  const prepareIdentity = ctx.externalActionExecutionAuthorization
-    ? deriveDeploymentPrepareSessionCreationIdentityV1(ctx.externalActionExecutionAuthorization.binding) : null;
-  const sessionCreationTag = ctx.managedContinuationSessionCreationTag ?? prepareIdentity?.sessionCreationTag ?? workflowCreationTag ?? (callerCreationNamespace
-    ? deriveSessionCreationTagV1({ callerCreationNamespace, creationKey }) : null);
+  const binding = ctx.externalActionExecutionAuthorization?.binding;
+  const prepareIdentity = binding ? deriveDeploymentPrepareSessionCreationIdentityV1(binding) : null;
+  // The receiving host verified the signed Start against the opened input. Its
+  // first Pending message and Session birth share the identity Home admitted.
+  const verifiedStartTag = binding && binding.requestId === ctx.actionRequestId
+    ? binding.verifiedPresentSessionSpawnCreationTag : undefined;
+  const sessionCreationTag = ctx.managedContinuationSessionCreationTag ?? prepareIdentity?.sessionCreationTag ?? workflowCreationTag
+    ?? verifiedStartTag ?? (callerCreationNamespace ? deriveSessionCreationTagV1({ callerCreationNamespace, creationKey }) : null);
   if (!sessionCreationTag) return null;
   const selectsNewProject = selectsNewSessionProject(data);
   const birthDefault = ctx.actionCaller?.kind === 'workflowRun'

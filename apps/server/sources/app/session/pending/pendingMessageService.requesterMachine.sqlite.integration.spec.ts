@@ -9,7 +9,13 @@ import { deriveSessionCreationTagV1, PRESENT_USER_SESSION_CREATION_NAMESPACE } f
 import { registerSessionCreateOrLoadRoute } from '@/app/api/routes/session/registerSessionCreateOrLoadRoute';
 import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerExternalActionRoutes';
 import { accessKeysRoutes } from '@/app/api/routes/accessKeys/accessKeysRoutes';
+import { createSignedDiscussionHttpFixture } from '@/app/api/routes/actions/discussionExecutionAuthorization.testkit';
 import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
+import { readExternalActionBindingAuthority } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
+import { SESSION_CREATION_AUTHORIZATION_HEADER_V1 } from '@happier-dev/protocol/auth/accountApiTokens';
+import { buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
+import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { projectExternalActionRequesterHttpAuthorization } from '../../../../../cli/src/api/externalActionExecutionAuthorization';
 import { commitRestrictedDaemonSessionBirth, readRestrictedSessionHttpAuthority } from '../../../../../cli/src/daemon/spawn/commitRestrictedDaemonSessionBirth';
 import { buildSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/spawnedFirstTurn';
@@ -1062,6 +1068,95 @@ describe('requester Session input through the custodian Machine socket', () => {
         const stranger = await db.account.create({ data: { publicKey: `stranger-${randomUUID()}`, encryptionMode: 'plain' } });
         expect(await enqueue('stranger-input', stranger.id).catch(() => ({ status: 'rejected' }))).toMatchObject({ status: 'rejected' });
         expect(await db.sessionPendingMessage.count({ where: { sessionId: session.id } })).toBe(1);
+    });
+
+    it.each(['Start', 'Send'] as const)('records the Session owner as the present sender for a signed terminal %s', async action => {
+        const f = await createSignedDiscussionHttpFixture();
+        try {
+            const terminalToken = await auth.createToken(f.account.id, undefined,
+                { signIn: 'new', kind: 'terminal', authority: 'account_automation' });
+            const signInId = (await auth.verifyToken(terminalToken))?.signIn?.id;
+            const installationId = f.machine.installationId;
+            if (!signInId || !installationId) throw new Error('Expected the signed terminal installation');
+            await db.machine.update({ where: { id: f.machine.id }, data: {
+                signInId, active: true, operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1] } },
+                operationProtocolCapabilitiesRevision: 1,
+            } });
+
+            const socket = Object.assign(createAuthenticatedFakeSocket({ nsp: { server: createSocketRoomDiscoveryHarness(async () => []) },
+                data: { clientType: 'machine-scoped', machineId: f.machine.id,
+                    [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: installationId } }), { handshake: { auth: { token: terminalToken } } });
+            machineUpdateHandler(f.account.id, socket as unknown as Socket, { operationSocketBatchLimits: {
+                ok: true, limits: { maxItems: 200, maxSerializedBytes: 524_288 },
+            }, resolveCurrentSessionMachine: async () => f.machine.id });
+            const machineTarget = { kind: 'machine' as const, machineId: f.machine.id };
+            const mint = async (actionId: 'session.spawn_new' | 'session.message.send', target: { kind: 'session'; sessionId: string } | typeof machineTarget,
+                token: string, input: unknown, automated = false) => {
+                const response = await f.app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+                    headers: { authorization: `Bearer ${token}`, ...(automated ? { [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' } : {}) },
+                    payload: { v: 1, machineId: f.machine.id, envelope: { v: 1, requestId: randomUUID(), target, input } } });
+                expect(response.statusCode).toBe(200);
+                return ExternalActionExecutionAuthorizationV1Schema.parse(response.json());
+            };
+            // Use the ordinary Home route to mint and create each Session. The
+            // Account login first establishes the same wire and storage control.
+            for (const [credential, token] of [['Account', f.presentUserToken], ['terminal', terminalToken]] as const) {
+                const creationKey = randomUUID();
+                const spawnInput = { creationKey, initialInput: { text: 'Start here' },
+                    directory: { kind: 'path', path: '/workspace' },
+                    agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } };
+                const start = await mint('session.spawn_new', machineTarget, token, spawnInput);
+                const creationTag = deriveSessionCreationTagV1({ callerCreationNamespace: PRESENT_USER_SESSION_CREATION_NAMESPACE, creationKey });
+                expect(start.binding.verifiedPresentSessionSpawnCreationTag).toBe(creationTag);
+                const birth = await f.app.inject({ method: 'POST', url: '/v1/sessions',
+                    headers: { authorization: `Bearer ${terminalToken}`, [SESSION_CREATION_AUTHORIZATION_HEADER_V1]: start.token,
+                        ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION) },
+                    payload: { tag: creationTag, metadataLayoutVersion: 1, sharedMetadata: { ciphertext: '{"v":1}' },
+                        ownerMetadata: { t: 'plain', v: { v: 1 } }, encryptionMode: 'plain' } });
+                expect(birth.statusCode, birth.body).toBe(200);
+                const born = V2SessionByIdResponseSchema.parse(birth.json());
+                expect(born).toMatchObject({ created: true, machineAccessBindingCommittedFor: f.machine.id });
+                const sessionId = born.session.id;
+                const sessionTarget = { kind: 'session' as const, sessionId };
+                const sendInput = { sessionId, message: 'Send again' };
+                const authorization = action === 'Start' ? start : await mint('session.message.send', sessionTarget, token, sendInput);
+                const enqueue = async (root: typeof authorization, localId: string) => {
+                    const text = action === 'Start' ? spawnInput.initialInput.text : sendInput.message;
+                    const request = SessionPendingEnqueueByMachineRequestV1Schema.parse({ v: 1, sessionId,
+                        targetMachineId: f.machine.id, localId, requestedAction: { v: 1, kind: 'send_now' },
+                        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text } } } });
+                    const effect = { effectActionId: 'session.message.send' as const, installationId, target: sessionTarget };
+                    const externalAction = { v: 1 as const, authorization: root, ...effect, machineSignature: signExternalActionMachineRpcRequestV1({
+                        ...effect, authorizationToken: root.token, requestId: root.binding.requestId, event: SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1,
+                        method: SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1, params: request, privateKey: f.keyPair.secretKey }) };
+                    let response: unknown;
+                    await getSocketHandler(socket, SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1)({ ...request, externalAction },
+                        (value: unknown) => { response = value; });
+                    return SessionPendingEnqueueByMachineResponseV1Schema.parse(response).result;
+                };
+                const readReceipt = (localId: string) => db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId, localId } },
+                    select: { inputAdmissionReceipt: true } }).then(row => row.inputAdmissionReceipt);
+                const localId = action === 'Start' ? buildSessionSpawnInitialInputLocalIdV1({ sessionCreationTag: creationTag }) : randomUUID();
+
+                if (credential === 'terminal') {
+                    expect(readExternalActionBindingAuthority(authorization.binding)).toBe('account_automation');
+                    const automated = action === 'Start' ? await mint('session.spawn_new', machineTarget, token, spawnInput, true)
+                        : await mint('session.message.send', sessionTarget, token, sendInput, true);
+                    if (action === 'Start') {
+                        expect(await enqueue(automated, localId)).toMatchObject({ status: 'rejected', code: 'session_input_unauthorized' });
+                    } else {
+                        const automatedLocalId = randomUUID();
+                        expect(await enqueue(automated, automatedLocalId)).toEqual({ status: 'accepted', localId: automatedLocalId });
+                        expect(await readReceipt(automatedLocalId)).not.toHaveProperty('verifiedPresentUser');
+                    }
+                }
+                if (action === 'Send') expect(authorization.binding.verifiedPresentSessionInput).toBe(true);
+                expect(await enqueue(authorization, localId), credential).toEqual({ status: 'accepted', localId });
+                expect(await readReceipt(localId), credential).toMatchObject({
+                    verifiedPresentUser: true, actorAccountId: f.account.id, sessionRelationship: 'owner',
+                });
+            }
+        } finally { await f.app.close(); }
     });
 
     it('names the guest as owner of the first input in the Session their signed Start created on a Restricted Machine', async () => {
