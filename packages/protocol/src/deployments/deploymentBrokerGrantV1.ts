@@ -55,8 +55,9 @@ const signedMutation = lazyZodSchema(() => z.discriminatedUnion('operation', [
 export const SignedDeploymentBrokerGrantMutationV1Schema = lazyZodSchema(() => z.strictObject({
     request: signedMutation, signature: z.string().check(base64url),
 }));
+/** Home or any signed-in device of the Account closes a grant by its reference; the Broker matches its stored scope. */
 export const DeploymentBrokerGrantCloseV1Schema = lazyZodSchema(() => z.strictObject({
-    ...bindingFields(), ...address, operation: z.literal('grant.close'),
+    homeId: id, accountId: id, resourceId: grantResourceId, ...address, operation: z.literal('grant.close'),
 }));
 export type DeploymentBrokerGrantMutationV1 = z.output<typeof SignedDeploymentBrokerGrantMutationV1Schema>;
 export type DeploymentBrokerGrantCloseV1 = z.output<typeof DeploymentBrokerGrantCloseV1Schema>;

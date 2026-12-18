@@ -121,6 +121,16 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
                 AND envelope IS NOT DISTINCT FROM $6::jsonb AND withdrawn = $7`, args);
             return replay.rowCount === 1;
         },
+        /** Closing only lowers authority: drop the sealed credential at the next revision, or report the already-closed one. */
+        async closeGrant(resourceId: string, scope: GrantBinding['scope']): Promise<number | undefined> {
+            const closed = await pool.query<{ revision: string }>(`UPDATE broker_credential_binding
+                SET revision = revision + 1, envelope = NULL, withdrawn = true
+                WHERE resource_id = $1 AND scope = $2 AND NOT withdrawn AND target->>'kind' = 'deploymentGrant'
+                RETURNING revision`, [resourceId, scope]);
+            const settled = closed.rows[0] ?? (await pool.query<{ revision: string }>(`SELECT revision FROM broker_credential_binding
+                WHERE resource_id = $1 AND scope = $2 AND withdrawn AND target->>'kind' = 'deploymentGrant'`, [resourceId, scope])).rows[0];
+            return settled ? Number(settled.revision) : undefined;
+        },
         async writeStandingDataView(request: StandingMutation, digest: string): Promise<boolean> {
             const address = [request.homeId, request.accountId, request.triggerId, request.automationId, request.triggerRevision, digest];
             if (request.operation === 'dataView.disarm') {

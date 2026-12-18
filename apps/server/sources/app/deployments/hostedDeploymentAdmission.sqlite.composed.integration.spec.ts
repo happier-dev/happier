@@ -1194,8 +1194,8 @@ describe('hosted deployment admission', () => {
             const grant = { projectSourceId: source.source.id, environmentId: env.environmentId,
                 targetLinkId, targetKey, providerIdentity: reviewedProvider.providerIdentity,
                 providerEnvironment: reviewedProvider.providerEnvironment, repository: reviewedProvider.repositoryAccess.repository,
-                gitSource: reviewedProvider.preparedNative?.gitSource, branch, operations: ['deploy'] };
-            // RED wire fixture. The installed enrollment producer will supply these signed bytes in the completed journey.
+                gitSource: reviewedProvider.preparedNative?.gitSource, branch, operations: ['deploy' as const] };
+            const { sealDeploymentBrokerGrantMutationV1 } = await import('@happier-dev/protocol/deployments/deploymentBrokerGrantV1');
             const seed = randomBytes(32);
             const signingPublicKey = encodeBase64(await deriveAccountMlDsa65PublicKey(seed), 'base64url');
             const encoder = new TextEncoder();
@@ -1215,12 +1215,23 @@ describe('hosted deployment admission', () => {
                     kem, randomBytes,
                 }), 'base64url') };
             }
-            const request = { operation: 'grant.enroll', ...binding, grant, signingPublicKey, envelope: seal(1) };
+            const enrollment = await sealDeploymentBrokerGrantMutationV1({
+                operation: 'grant.enroll', binding, grant, key, credential: providerToken, signingSeed: seed, randomBytes,
+            });
+            const request = enrollment.request;
+            if (request.operation !== 'grant.enroll') throw new Error('Expected the enrollment producer to create an enrollment');
             const submissionToken = randomBytes(32).toString('base64url');
             const privateOrigin = 'https://private-broker.invalid';
             vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', privateOrigin);
             vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN', submissionToken);
             const storage = await createBrokerTestDatabase();
+            const readGrantStorage = async () => {
+                const { rows } = await storage.database.query<{ withdrawn: boolean; has_envelope: boolean }>(
+                    'SELECT withdrawn, envelope IS NOT NULL AS has_envelope FROM broker_credential_binding WHERE resource_id = $1',
+                    [binding.resourceId],
+                );
+                return rows[0];
+            };
             try {
                 const broker = await createPrivateDeploymentBroker({ databaseUrl: storage.url, brokerId: binding.brokerId,
                     submissionTokens: [{ homeId: binding.homeId, token: submissionToken }], key, fetchProvider: provider });
@@ -1242,10 +1253,10 @@ describe('hosted deployment admission', () => {
                             headers: Object.fromEntries(new Headers(init.headers)), payload: String(init.body) });
                         return new Response(response.body, { status: response.statusCode });
                     });
-                    const enrollment = await sign(request);
                     const enrolled = await post(DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1, enrollment);
                     expect(enrolled.statusCode, enrolled.body).toBe(200);
                     expect(branch).toBe(selectedBranch);
+                    await expect(readGrantStorage()).resolves.toEqual({ withdrawn: false, has_envelope: true });
                     expect(DeploymentBrokerCredentialResultV1Schema.parse(enrolled.json())).toEqual({ ok: true, resourceRevision: 1 });
                     expect((await post(DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1, enrollment, other)).statusCode).toBe(403);
                     const intent = { serverId, environmentId: env.environmentId, targetLinkId, hostedCredential, requestKey: randomUUID() };
@@ -1307,6 +1318,7 @@ describe('hosted deployment admission', () => {
                             expectedTargetLinkRevision: currentLink.revision, requestKey: randomUUID(), detachKeepRunning: true,
                         });
                         expect(unlinked.statusCode, unlinked.body).toBe(200);
+                        await expect(readGrantStorage()).resolves.toEqual({ withdrawn: true, has_envelope: false });
                         const nextLink = await post(`${path}/targets`, {
                             serverId, environmentId: env.environmentId, expectedRevision: unlinked.json<{ revision: number }>().revision,
                             requestKey: randomUUID(), role: 'runtime', targetId: 'runtime', targetKind: 'vercel', machines: [],
@@ -1317,11 +1329,6 @@ describe('hosted deployment admission', () => {
                         });
                         expect(nextLink.statusCode, nextLink.body).toBe(200);
                         expect(nextLink.json<{ targetLinkId: string }>().targetLinkId).not.toBe(targetLinkId);
-                        const closed = await post(DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1, {
-                            ...binding, projectSourceId: source.source.id, environmentId: env.environmentId, targetLinkId,
-                            operation: 'grant.close', resourceRevision: 2,
-                        });
-                        expect(closed.statusCode, closed.body).toBe(200);
                         expect((await brokerEffect(admittedBrokerEffect)).statusCode).toBe(409);
                         expect((await brokerEffect(JSON.stringify({ ...JSON.parse(admittedBrokerEffect), operationId: randomUUID() }))).statusCode).toBe(409);
                         expect(provider.mock.calls).toHaveLength(reads);
@@ -1347,18 +1354,17 @@ describe('hosted deployment admission', () => {
                             await sign({ ...rotation, signingPublicKey: substitutedKey }, substitutedSeed))).statusCode).toBe(403);
                         expect((await post(DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1,
                             await sign({ ...rotation, envelope: request.envelope }))).statusCode).toBe(409);
-                        const rotated = await post(DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1, await sign(rotation));
+                        const rotated = await post(DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1, await sealDeploymentBrokerGrantMutationV1({
+                            operation: 'grant.rotate', binding: { ...binding, resourceRevision: 2 }, grant, key,
+                            credential: providerToken, signingSeed: seed, randomBytes,
+                        }));
                         expect(rotated.statusCode, rotated.body).toBe(200);
                         expect((await brokerEffect(admittedBrokerEffect)).statusCode).toBe(409);
                         const currentEnvironment = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: env.environmentId } });
                         const removed = await post(`${path}/delete`, { serverId, environmentId: env.environmentId,
                             expectedRevision: currentEnvironment.revision, requestKey: randomUUID(), detachKeepRunning: true });
                         expect(removed.statusCode, removed.body).toBe(200);
-                        const withdrawn = await post(DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1, await sign({
-                            ...binding, projectSourceId: source.source.id, environmentId: env.environmentId, targetLinkId,
-                            operation: 'grant.withdraw', resourceRevision: 3,
-                        }));
-                        expect(withdrawn.statusCode, withdrawn.body).toBe(200);
+                        await expect(readGrantStorage()).resolves.toEqual({ withdrawn: true, has_envelope: false });
                         expect((await brokerEffect(JSON.stringify({ ...requests, operationId: randomUUID(), resourceRevision: 2 }))).statusCode).toBe(409);
                         expect(provider.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(before);
                         return;

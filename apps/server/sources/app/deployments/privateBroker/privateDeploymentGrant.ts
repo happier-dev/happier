@@ -37,8 +37,16 @@ export function createPrivateDeploymentGrant(store: Awaited<ReturnType<typeof co
     const targetKey = readPlatformDeploymentTargetKey(PRIVATE_VERCEL_BROKER_PLUGIN_ID, 'vercel');
     return {
         async mutate(input: DeploymentBrokerGrantMutationV1 | DeploymentBrokerGrantCloseV1, authenticatedHome: string | undefined) {
-            const signed = 'request' in input ? input : null;
-            const request = 'request' in input ? input.request : input;
+            if (!('request' in input)) {
+                const stored = await store.readGrant(input.resourceId);
+                if (input.homeId !== authenticatedHome || !stored || stored.scope.homeId !== input.homeId
+                    || stored.scope.accountId !== input.accountId || stored.scope.brokerId !== settings.brokerId
+                    || !isSameDeploymentBrokerGrantAddressV1(stored.target.grant, input)) return brokerUnavailable();
+                const resourceRevision = await store.closeGrant(input.resourceId, stored.scope);
+                return resourceRevision === undefined ? brokerUnavailable() : { ok: true as const, resourceRevision };
+            }
+            const signed = input;
+            const request = input.request;
             const binding = readDeploymentBrokerGrantBindingV1(request);
             const { resourceRevision, ...scope } = binding;
             if (scope.homeId !== authenticatedHome || scope.brokerId !== settings.brokerId) return brokerUnavailable();
@@ -52,7 +60,7 @@ export function createPrivateDeploymentGrant(store: Awaited<ReturnType<typeof co
                     || !grant.operations.every(operation => operation === 'deploy')) return brokerUnavailable();
                 if (existing && (existing.signing_public_key !== signingPublicKey
                     || !isSameDeploymentBrokerGrantAddressV1(existing.target.grant, grant))) return brokerFailure('broker_signer_unavailable');
-                if (!signed || !await verifyDeploymentBrokerGrantMutationV1(signed, existing?.signing_public_key ?? signingPublicKey)) {
+                if (!await verifyDeploymentBrokerGrantMutationV1(signed, existing?.signing_public_key ?? signingPublicKey)) {
                     return brokerFailure('broker_signer_unavailable');
                 }
                 if (!await openDeploymentBrokerGrantCredentialV1(settings.key, binding, grant, signingPublicKey, envelope)) return brokerUnavailable();
@@ -61,7 +69,7 @@ export function createPrivateDeploymentGrant(store: Awaited<ReturnType<typeof co
             }
 
             if (!existing || !isSameDeploymentBrokerGrantAddressV1(existing.target.grant, request)) return brokerUnavailable();
-            if (request.operation !== 'grant.close' && (!signed || !await verifyDeploymentBrokerGrantMutationV1(signed, existing.signing_public_key))) {
+            if (!await verifyDeploymentBrokerGrantMutationV1(signed, existing.signing_public_key)) {
                 return brokerFailure('broker_signer_unavailable');
             }
             const written = await store.writeGrant(binding, existing.target, existing.signing_public_key, null, false);

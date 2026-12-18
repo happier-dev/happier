@@ -31,6 +31,8 @@ import { publishSavedSecretUsageChangesInTx } from '@/app/account/savedSecrets/s
 import { prepareDeploymentAppMachineRevocationInTx } from './deploymentAppRevocation';
 import { deleteProjectSourceInTx, resolveProjectSourceAudienceInTx } from '@/app/projects/sources/projectSourceService';
 import { recordHostedAnalyticsEnvironmentErasureInTx } from './hostedAnalyticsService';
+import { readDeploymentBrokerGrantCloseInTx } from './privateBroker/deploymentBrokerGrantClose';
+import type { DeploymentBrokerGrantCloseV1 } from '@happier-dev/protocol/deployments/deploymentBrokerGrantV1';
 
 type DispositionInput = Pick<DeploymentEnvironmentDeleteInputV1,
     'serverId' | 'environmentId' | 'expectedRevision' | 'requestKey' | 'detachKeepRunning'>;
@@ -266,10 +268,14 @@ async function dispositionDependenciesInTx(tx: Tx, input: DispositionInput,
     return pending.pendingDeploy ? deploymentFailure('deployment_conflict') : null;
 }
 
-/** Dispose only the association; native resources belong to the teardown owner. */
+/**
+ * Dispose only the association; native resources belong to the teardown owner. A Broker grant the
+ * Link names is added to `grantCloses` for the caller to close after commit.
+ */
 export async function unlinkDeploymentTargetInTx(tx: Tx, actorAccountId: string,
     input: DeploymentTargetUnlinkInputV1,
     authentication: DeploymentAuthentication = {},
+    grantCloses?: DeploymentBrokerGrantCloseV1[],
 ): Promise<DeploymentTargetUnlinkResultV1> {
     const loaded = await admitDispositionInTx(tx, actorAccountId, input, authentication);
     if (!loaded.ok) return loaded;
@@ -300,6 +306,9 @@ export async function unlinkDeploymentTargetInTx(tx: Tx, actorAccountId: string,
         : inventory.domains.some(domain => domain.targetLinkId === link.id) ? null
             : await readDeploymentTargetRemovalInTx(tx, link, input.teardownDeploymentId ? [input.teardownDeploymentId] : [], loaded.row.runtimeTargetLinkId, knownLinks);
     if (!disposition) return teardownRequired();
+    const grantClose = grantCloses && await readDeploymentBrokerGrantCloseInTx(tx, actorAccountId, {
+        homeId: input.serverId, owner: loaded.admission.owner, projectSourceId: loaded.admission.source.id,
+        environmentId: loaded.row.id }, link);
     const selected = loaded.row.runtimeTargetLinkId === link.id;
     // P42 grants serve only the selected runtime and builder. Data/retiring
     // associations cannot retain delivery authority after runtime removal.
@@ -335,15 +344,20 @@ export async function unlinkDeploymentTargetInTx(tx: Tx, actorAccountId: string,
         await publishDeploymentTelemetryMachinesInTx(tx, [loaded.row.telemetryMachineId], telemetryAudiences);
     }
     await publishDeploymentChangesInTx(tx, loaded.admission, loaded.row.id, revision, undefined, false, sourceAudience);
+    if (grantClose) grantCloses.push(grantClose);
     return { ok: true as const, environmentId: loaded.row.id, revision, targetLinkId: link.id,
         targetLinkRevision, detached: input.detachKeepRunning === true };
 }
 
-/** Tombstone an Environment only after every dependent association is admitted. */
+/**
+ * Tombstone an Environment only after every dependent association is admitted. Broker grants its
+ * Links name are added to `grantCloses` for the caller to close after commit.
+ */
 export async function deleteDeploymentEnvironmentInTx(tx: Tx, actorAccountId: string,
     input: DeploymentEnvironmentDeleteInputV1,
     authentication: DeploymentAuthentication = {},
     forwardManagedWebhook?: ForwardManagedPluginWebhookOperation,
+    grantCloses?: DeploymentBrokerGrantCloseV1[],
 ): Promise<DeploymentEnvironmentDeleteResultV1> {
     const loaded = await admitDispositionInTx(tx, actorAccountId, input, authentication);
     if (!loaded.ok) return loaded;
@@ -377,9 +391,18 @@ export async function deleteDeploymentEnvironmentInTx(tx: Tx, actorAccountId: st
         if (!removed) return teardownRequired();
         transferredLinkIds = removed.transferredLinkIds;
     }
+    const closes: DeploymentBrokerGrantCloseV1[] = [];
+    if (grantCloses) {
+        for (const link of activeLinks) {
+            const close = await readDeploymentBrokerGrantCloseInTx(tx, actorAccountId, { homeId: input.serverId,
+                owner: loaded.admission.owner, projectSourceId: loaded.admission.source.id, environmentId: loaded.row.id }, link);
+            if (close) closes.push(close);
+        }
+    }
     const revision = await removeAdmittedDeploymentEnvironmentInTx(tx, { environment: loaded.row,
         source: loaded.admission.source, now, detachKeepRunning: input.detachKeepRunning, transferredLinkIds, forwardManagedWebhook });
     if (typeof revision !== 'number') return revision;
+    grantCloses?.push(...closes);
     if (input.removeEmptyProject) {
         // Server authority: remove the Project only when this Environment's own create atomically minted it and no other active
         // Environment remains, through the canonical Project Source delete owner so cross-person and Team authority stay identical.

@@ -112,6 +112,7 @@ import { DeploymentPreviewPullRequestIdV1Schema as deploymentPreviewPullRequestI
 import { DeploymentTargetCredentialPrincipalV1Schema, DeploymentTargetLinkProviderContentV1Schema, DeploymentTargetCreateInputV1Schema, DeploymentTargetProductionBranchOutcomeV1Schema, DeploymentTargetProviderIdentityV1Schema } from '../plugins/contributions/deploymentTargetRolesV1.js';
 import { PrivateBrokerCredentialBindingV1Schema, PrivateBrokerTargetPinV1Schema } from './deploymentBrokerScopeV1.js';
 import { SignedPrivateBrokerEffectV1Schema } from './deploymentBrokerEffectV1.js';
+import { DeploymentBrokerGrantCloseV1Schema } from './deploymentBrokerGrantV1.js';
 
 export { PrivateBrokerCredentialBindingV1Schema, PrivateBrokerTargetPinV1Schema } from './deploymentBrokerScopeV1.js';
 import { DeploymentBindingSavedSecretRevisionsV1Schema, DeploymentEnvironmentSecretScopeV1Schema } from './deploymentBindingPatchV1.js';
@@ -524,12 +525,16 @@ export const DeploymentDomainListResultV1Schema = lazyZodSchema(() => z.union([
   DeploymentActionFailureV1Schema,
 ]));
 export type DeploymentDomainMutationResultV1 = z.infer<typeof DeploymentDomainMutationResultV1Schema>;
+// Broker grant closes Home could not get acknowledged; the requesting client retries them through the credential route.
+const pendingBrokerGrantCloses = () => ({
+  pendingBrokerGrantCloses: z.optional(z.array(DeploymentBrokerGrantCloseV1Schema).check(z.minLength(1))),
+});
 export const DeploymentTargetUnlinkResultV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ ...result, targetLinkId: DeploymentIdentifierV1Schema,
-    targetLinkRevision: DeploymentRevisionV1Schema, detached: z.boolean() }), DeploymentActionFailureV1Schema,
+    targetLinkRevision: DeploymentRevisionV1Schema, detached: z.boolean(), ...pendingBrokerGrantCloses() }), DeploymentActionFailureV1Schema,
 ]));
 export const DeploymentEnvironmentDeleteResultV1Schema = lazyZodSchema(() => z.union([
-  z.strictObject({ ...result, detached: z.boolean() }), DeploymentActionFailureV1Schema,
+  z.strictObject({ ...result, detached: z.boolean(), ...pendingBrokerGrantCloses() }), DeploymentActionFailureV1Schema,
 ]));
 export type DeploymentTargetUnlinkResultV1 = z.infer<typeof DeploymentTargetUnlinkResultV1Schema>;
 export type DeploymentEnvironmentDeleteResultV1 = z.infer<typeof DeploymentEnvironmentDeleteResultV1Schema>;
@@ -762,7 +767,7 @@ export const DeploymentCancelResultV1Schema = lazyZodSchema(() => z.union([
 ]));
 export const DeploymentTeardownResultV1Schema = lazyZodSchema(() => z.union([
   DeploymentTeardownPreviewV1Schema,
-  z.strictObject({ ...result, nothingDeployed: z.literal(true), environmentRemoved: z.literal(true) }),
+  z.strictObject({ ...result, nothingDeployed: z.literal(true), environmentRemoved: z.literal(true), ...pendingBrokerGrantCloses() }),
   DeploymentReceiptResultV1Schema, DeploymentTargetUnlinkResultV1Schema,
 ]));
 const deploymentEnvironmentReadAddress = {
