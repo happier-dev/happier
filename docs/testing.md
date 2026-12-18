@@ -1336,8 +1336,9 @@ class. The public build and its lifecycle hooks still run unchanged.
 
 The same publisher's `.happier-build-inputs.json` record can retain worker-local
 output verification alongside its content digests: size, device, inode, and
-nanosecond modification/change times. Matching file identity reuses the recorded
-digest; changed identity verifies content again. Membership checks remain active,
+nanosecond modification/change times. Matching every field reuses the recorded
+digest. When only timestamps change, a matching content digest lets the reader
+reuse the output without publisher admission. Membership checks remain active,
 including retained live outputs. Old or copied records verify once before the
 publisher persists proof under its publication lease. Proof is captured from final
 published paths and written atomically last; it does not change semantic output

@@ -733,7 +733,8 @@ export function readWorkspaceBuildFileDigest(path, { followSymlinks = false } = 
   return readWorkspaceBuildFileDigestAtStat(path, stat);
 }
 
-const OUTPUT_VERIFICATION_FIELDS = ['size', 'dev', 'ino', 'mtimeNs', 'ctimeNs'];
+const OUTPUT_FILE_IDENTITY_FIELDS = ['size', 'dev', 'ino'];
+const OUTPUT_VERIFICATION_FIELDS = [...OUTPUT_FILE_IDENTITY_FIELDS, 'mtimeNs', 'ctimeNs'];
 
 function outputVerification(stat) {
   return Object.fromEntries(OUTPUT_VERIFICATION_FIELDS.map(key => [key, String(stat[key])]));
@@ -742,6 +743,13 @@ function outputVerification(stat) {
 function outputVerificationMatches(verification, stat) {
   return verification && OUTPUT_VERIFICATION_FIELDS.every(key =>
     typeof verification[key] === 'string' && verification[key] === String(stat[key]));
+}
+
+function outputVerificationNeedsPublication(previous, current) {
+  // The digest has already been checked. A timestamp change on the same
+  // file invalidates the fast digest proof, but does not require a publisher.
+  return typeof previous?.mtimeNs !== 'string' || typeof previous.ctimeNs !== 'string'
+    || OUTPUT_FILE_IDENTITY_FIELDS.some(key => previous[key] !== current[key]);
 }
 
 function readWorkspaceBuildFileDigestAtStat(path, stat, recordedOutput) {
@@ -1000,8 +1008,9 @@ function readVerifiedOutputRecord(distDir, inputFingerprint, { requirePruned = f
       if (!outputPath.startsWith(`${resolve(distDir)}${sep}`)) return false;
       const stat = lstatSync(outputPath, { bigint: true });
       if (readWorkspaceBuildFileDigestAtStat(outputPath, stat, output) !== digest) return false;
-      if (!outputVerificationMatches(output.verification, stat)) verificationNeeded = true;
-      return { ...output, verification: outputVerification(stat) };
+      const verification = outputVerification(stat);
+      if (outputVerificationNeedsPublication(output.verification, verification)) verificationNeeded = true;
+      return { ...output, verification };
     });
     if (outputs.some(output => output === false)) return false;
     // Live publication retains older files for already-loaded readers. They
@@ -1010,16 +1019,22 @@ function readVerifiedOutputRecord(distDir, inputFingerprint, { requirePruned = f
     const recordedPaths = new Set(outputs.map(output => output.path));
     const retained = collectPackageOwnedDistFiles(distDir, record.files).filter(path => !recordedPaths.has(path));
     if (retained.some(isCompilerDeclarationOutput)) return false;
-    const previousVerification = new Map((Array.isArray(record.outputVerification) ? record.outputVerification : [])
+    const previousRetained = record.outputVerification ?? [];
+    const previousVerification = new Map((Array.isArray(previousRetained) ? previousRetained : [])
       .map(output => [output.path, output]));
     const verification = retained.flatMap(path => {
       const outputPath = join(distDir, path);
       const stat = lstatSync(outputPath, { bigint: true });
       if (!stat.isFile()) return [];
-      return [{ path, digest: readWorkspaceBuildFileDigestAtStat(outputPath, stat, previousVerification.get(path)),
-        verification: outputVerification(stat) }];
+      const previous = previousVerification.get(path);
+      const digest = readWorkspaceBuildFileDigestAtStat(outputPath, stat, previous);
+      const proof = outputVerification(stat);
+      if (previous?.digest !== digest || outputVerificationNeedsPublication(previous.verification, proof)) {
+        verificationNeeded = true;
+      }
+      return [{ path, digest, verification: proof }];
     });
-    if (JSON.stringify(record.outputVerification ?? []) !== JSON.stringify(verification)) verificationNeeded = true;
+    if (!Array.isArray(previousRetained) || previousRetained.length !== verification.length) verificationNeeded = true;
     return { record: { ...record, outputs, outputVerification: verification }, verificationNeeded };
   } catch {
     return false;

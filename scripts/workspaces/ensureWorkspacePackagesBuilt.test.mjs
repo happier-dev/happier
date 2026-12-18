@@ -7,6 +7,7 @@ import {
   chmodSync,
   cpSync,
   existsSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -425,8 +426,9 @@ mkdirSync(output,{recursive:true});writeFileSync(join(output,'index.js'),'export
   chmodSync(launcher, 0o755);
   const env = { ...native.env, npm_execpath: pnpm, CI: '', HAPPIER_DEV_TARGET_EXECUTION: '1',
     HAPPIER_HSTACK_EXECUTION: '', PATH: `${join(repoRoot, 'node_modules/.bin')}:${process.env.PATH}` };
-  const build = () => ensureWorkspacePackagesBuiltByName(repoRoot, ['@happier-dev/plugin-sdk', '@happier-dev/transfers'], {
+  const build = (options = {}) => ensureWorkspacePackagesBuiltByName(repoRoot, ['@happier-dev/plugin-sdk', '@happier-dev/transfers'], {
     env, quiet: true, workspaceBuildBoundary: { ...defaultWorkspaceBuildBoundary, workerLauncherPath: launcher },
+    ...options,
   });
   const admissionCount = () => (existsSync(admissions) ? readFileSync(admissions, 'utf8').trim().split('\n').filter(Boolean).length : 0);
   const cold = await build();
@@ -460,8 +462,50 @@ mkdirSync(output,{recursive:true});writeFileSync(join(output,'index.js'),'export
     compilerSocket?.end('release');
     await rebuilding;
     await new Promise(resolve => server.close(resolve));
+    delete env.BATCH_LOCK_TEST_PORT;
   }
   assert.equal(admissionCount(), 2, 'the partially stale closure still takes exactly one admission');
+
+  const output = join(repoRoot, 'packages/plugin-sdk/dist/index.js');
+  const record = join(dirname(output), '.happier-build-inputs.json');
+  const published = readFileSync(record);
+  const before = statSync(output, { bigint: true });
+  const hardlink = join(root, 'sdk-hardlink.js');
+  linkSync(output, hardlink);
+  const linked = statSync(output, { bigint: true });
+  assert.equal(linked.nlink, before.nlink + 1n);
+  assert.notEqual(linked.ctimeNs, before.ctimeNs);
+  for (const field of ['size', 'dev', 'ino', 'mtimeNs']) assert.equal(linked[field], before[field], field);
+
+  await native.setMemoryObservation({ availableMemoryKiB: 1, totalMemoryKiB: 73400320 });
+  const outputReads = [];
+  const originalRead = fs.readFileSync;
+  const readMock = t.mock.method(fs, 'readFileSync', (path, ...args) => {
+    if (typeof path === 'string' && path.startsWith(`${repoRoot}/packages/`) && path.endsWith('/dist/index.js')) {
+      outputReads.push(path);
+    }
+    return originalRead(path, ...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.deepEqual((await build({ waitForAdmission: false })).built, []);
+    assert.deepEqual(outputReads, [output], 'only the output with changed file identity evidence is hashed');
+    outputReads.length = 0;
+    assert.deepEqual((await build()).built, []);
+    assert.deepEqual(outputReads, [], 'the next read in the same process reuses the verified digest');
+    assert.equal(admissionCount(), 2, 'verified link-only drift takes no compiler admission');
+    assert.deepEqual(readFileSync(record), published, 'readers leave the publisher record intact');
+  } finally {
+    readMock.mock.restore();
+    syncBuiltinESMExports();
+  }
+
+  const sameSizeChange = 'export const ready = null;\n';
+  assert.equal(BigInt(Buffer.byteLength(sameSizeChange)), linked.size);
+  writeFileSync(hardlink, sameSizeChange);
+  await assert.rejects(build({ waitForAdmission: false }), { code: 'HSTACK_MEMORY_BUSY', exitCode: 75 });
+  assert.equal(admissionCount(), 3, 'same-size changed output bytes ask for admission');
+  assert.deepEqual(readFileSync(record), published, 'refusal leaves the publisher record intact');
   const idle = await native.brokerStatus();
   assert.equal(idle.activeCount, 0);
   assert.equal(idle.waitingCount, 0);
@@ -3051,9 +3095,9 @@ const workspaceBuildBoundary = {
 try {
   const result = await ensureWorkspacePackagesBuiltByName(root, ['@fixture/consumer', '@fixture/unrelated'], {
     workspaceBuildBoundary, buildMode:'strict', env:{...process.env, HAPPIER_STACK_REPO_DIR:root,
-      HAPPIER_STACK_RUNTIME_IDENTITY_REPO_DIR:''}
+      HAPPIER_STACK_CANONICAL_HOME_DIR:join(root, 'stack-home'), HAPPIER_STACK_RUNTIME_IDENTITY_REPO_DIR:''}
   });
-  console.log(JSON.stringify({built:result.built, builds, outputBodyBytes, outputBodyReads, outputStats}));
+  console.log(JSON.stringify({built:result.built, refreshed:result.refreshed, builds, outputBodyBytes, outputBodyReads, outputStats}));
 } catch (error) { console.log(JSON.stringify({error:error.message, builds, outputBodyBytes, outputBodyReads, outputStats})); }
 `;
   const runFresh = async (failure = '') => {
@@ -3079,20 +3123,34 @@ try {
     assert.deepEqual(output.verification, Object.fromEntries(
       ['size', 'dev', 'ino', 'mtimeNs', 'ctimeNs'].map(key => [key, String(stat[key])])));
   }
+  const hardlink = join(root, 'producer-hardlink.js');
+  linkSync(outputPath, hardlink);
+  const linked = await runFresh();
+  assert.deepEqual(linked.built, []);
+  assert.equal(linked.outputBodyReads, 1, 'a fresh reader verifies only the output with changed stat evidence');
+  assert.deepEqual(JSON.parse(readFileSync(recordPath)), record, 'timestamp-only drift does not publish new proof');
+  rmSync(hardlink);
   writeFileSync(recordPath, JSON.stringify({ ...record,
     outputs: record.outputs.map(({ verification, ...output }) => output) }));
   const migrated = await runFresh();
   assert.deepEqual(migrated.built, []);
   assert.ok(migrated.outputBodyBytes > 0, 'older records verify content before gaining worker-local proof');
   assert.equal((await runFresh()).outputBodyBytes, 0, 'older record migration is persisted under the existing lease');
-  const retainedDeclaration = join(producerDir, 'dist/retained.d.ts');
-  writeFileSync(retainedDeclaration, 'export declare const retained: number;\n');
-  assert.deepEqual((await runFresh()).built, ['@fixture/consumer'], 'retained declaration additions remain visible to consumers');
+  const retainedOutput = join(producerDir, 'dist/retained.js');
+  writeFileSync(retainedOutput, 'export const retained = 1;\n');
+  assert.deepEqual((await runFresh()).refreshed, ['@fixture/consumer'], 'retained runtime outputs refresh consumers');
   assert.equal((await runFresh()).outputBodyBytes, 0, 'retained live outputs also gain worker-local proof');
-  writeFileSync(retainedDeclaration, 'export declare const retained: string;\n');
-  assert.deepEqual((await runFresh()).built, ['@fixture/consumer'], 'retained declaration edits still invalidate consumers');
-  rmSync(retainedDeclaration);
-  assert.deepEqual((await runFresh()).built, ['@fixture/consumer'], 'retained declaration removal remains semantic change');
+  const retainedProof = readFileSync(recordPath);
+  linkSync(retainedOutput, join(root, 'retained-hardlink.js'));
+  const linkedRetained = await runFresh();
+  assert.deepEqual(linkedRetained.built, []);
+  assert.equal(linkedRetained.refreshed, undefined);
+  assert.equal(linkedRetained.outputBodyReads, 1, 'a fresh reader verifies only the retained output with changed stat evidence');
+  assert.deepEqual(readFileSync(recordPath), retainedProof, 'a retained hardlink also leaves the publisher record intact');
+  writeFileSync(retainedOutput, 'export const retained = 2;\n');
+  assert.deepEqual((await runFresh()).refreshed, ['@fixture/consumer'], 'retained runtime edits refresh consumers');
+  rmSync(retainedOutput);
+  assert.deepEqual((await runFresh()).refreshed, ['@fixture/consumer'], 'retained runtime removals refresh consumers');
   assert.equal((await runFresh()).outputBodyBytes, 0);
   writeFileSync(join(producerDir, 'src/index.ts'), 'export const value = 2;\n');
   assert.deepEqual((await runFresh()).built, ['@fixture/producer'], 'equal declarations do not re-emit dependents');
@@ -3101,15 +3159,24 @@ try {
 
   const beforeRewrite = statSync(outputPath);
   const originalOutput = readFileSync(outputPath, 'utf8');
-  writeFileSync(outputPath, originalOutput.replace('changed', 'damaged'));
+  const damagedOutput = originalOutput.replace('changed', 'damaged');
+  assert.notEqual(damagedOutput, originalOutput);
+  assert.equal(Buffer.byteLength(damagedOutput), beforeRewrite.size);
+  writeFileSync(outputPath, damagedOutput);
   utimesSync(outputPath, beforeRewrite.atime, beforeRewrite.mtime);
-  assert.deepEqual((await runFresh()).built, ['@fixture/producer'], 'ctime detects same-size restored-mtime corruption');
+  // The publisher can repair invalid outputs from its content-verified cache.
+  assert.equal((await runFresh()).error, undefined);
+  assert.equal(readFileSync(outputPath, 'utf8'), originalOutput, 'ctime detects same-size restored-mtime corruption');
   const replacement = join(producerDir, 'replacement.js');
-  writeFileSync(replacement, readFileSync(outputPath, 'utf8').replace('changed', 'invalid'));
+  writeFileSync(replacement, originalOutput.replace('changed', 'invalid'));
   renameSync(replacement, outputPath);
-  assert.deepEqual((await runFresh()).built, ['@fixture/producer'], 'inode replacement cannot reuse the old proof');
-  rmSync(join(producerDir, 'dist/index.d.ts'));
-  assert.deepEqual((await runFresh()).built, ['@fixture/producer'], 'missing output is repaired');
+  assert.equal((await runFresh()).error, undefined);
+  assert.equal(readFileSync(outputPath, 'utf8'), originalOutput, 'inode replacement cannot reuse the old proof');
+  const declarationPath = join(producerDir, 'dist/index.d.ts');
+  const originalDeclaration = readFileSync(declarationPath, 'utf8');
+  rmSync(declarationPath);
+  assert.equal((await runFresh()).error, undefined);
+  assert.equal(readFileSync(declarationPath, 'utf8'), originalDeclaration, 'missing output is repaired');
   const distDir = join(producerDir, 'dist');
   const copiedDir = join(producerDir, 'copied-dist');
   cpSync(distDir, copiedDir, { recursive: true, preserveTimestamps: true });
@@ -3119,9 +3186,11 @@ try {
   assert.deepEqual(copied.built, []);
   assert.ok(copied.outputBodyBytes > 0, 'copied files require content verification before proof reuse');
   assert.equal((await runFresh()).outputBodyBytes, 0, 'copied files are verified once under the publication lease');
-  // A changed declaration inventory must affect the consuming fingerprint.
-  writeFileSync(join(distDir, 'added.d.ts'), 'export declare const added: boolean;\n');
-  assert.deepEqual((await runFresh()).built, ['@fixture/consumer']);
+  // An unrecorded declaration is a stale compiler output and is pruned.
+  const staleDeclaration = join(distDir, 'added.d.ts');
+  writeFileSync(staleDeclaration, 'export declare const added: boolean;\n');
+  assert.equal((await runFresh()).error, undefined);
+  assert.equal(existsSync(staleDeclaration), false);
   const priorRecord = readFileSync(recordPath, 'utf8');
   const priorOutput = readFileSync(outputPath, 'utf8');
   writeFileSync(join(producerDir, 'src/index.ts'), 'export const value = "failure";\n');
