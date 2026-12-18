@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -16,6 +16,7 @@ const GEMINI_SOURCE_FILE_SELECTORS = [
   (paths: ReturnType<typeof resolveGeminiConfigPaths>) => paths.userAuthPath,
   (paths: ReturnType<typeof resolveGeminiConfigPaths>) => paths.xdgAuthPath,
   (paths: ReturnType<typeof resolveGeminiConfigPaths>) => paths.userSettingsPath,
+  (paths: ReturnType<typeof resolveGeminiConfigPaths>) => paths.userMcpOauthTokensPath,
 ] as const;
 
 function ensureParentDir(path: string): void {
@@ -137,6 +138,41 @@ function scrubCopiedGeminiSettingsMcpServers(targetEnv: EnvLike): void {
   writeFileSync(targetPaths.userSettingsPath, JSON.stringify(nextSettings, null, 2), 'utf8');
 }
 
+function syncBackGeminiCliState(params: {
+  sourceEnv: EnvLike;
+  targetEnv: EnvLike;
+}): void {
+  const sourcePaths = resolveGeminiConfigPaths(params.sourceEnv);
+  const targetPaths = resolveGeminiConfigPaths(params.targetEnv);
+
+  // MCP OAuth tokens can rotate while the session runs; persist the fresh copy back
+  // so the next session does not start from a stale grant.
+  if (existsSync(targetPaths.userMcpOauthTokensPath)) {
+    ensureParentDir(sourcePaths.userMcpOauthTokensPath);
+    copyFileSync(targetPaths.userMcpOauthTokensPath, sourcePaths.userMcpOauthTokensPath);
+  }
+
+  // Chat transcripts live under the temporary home (tmp/<project>/chats/*.jsonl).
+  // Without syncing them back, cleanup would delete them and session resume
+  // (session/load by id) would fail with "Invalid session identifier".
+  const targetTmpDir = join(targetPaths.geminiDir, 'tmp');
+  if (!existsSync(targetTmpDir)) return;
+  const walk = (dir: string): void => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const fullPath = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(fullPath);
+      } else if (entry.isFile() && entry.name.endsWith('.jsonl')) {
+        const relative = fullPath.slice(targetTmpDir.length + 1);
+        const destPath = join(sourcePaths.geminiDir, 'tmp', relative);
+        ensureParentDir(destPath);
+        copyFileSync(fullPath, destPath);
+      }
+    }
+  };
+  walk(targetTmpDir);
+}
+
 export function createGeminiMcpCliEnvironment(params: {
   cwd: string;
   processEnv?: EnvLike;
@@ -166,6 +202,14 @@ export function createGeminiMcpCliEnvironment(params: {
     cliHomeDir,
     env,
     cleanup: () => {
+      try {
+        syncBackGeminiCliState({
+          sourceEnv: params.processEnv ?? process.env,
+          targetEnv: baseEnv,
+        });
+      } catch (error) {
+        logger.debug('[Gemini] Failed to sync back Gemini CLI state from temporary home', error);
+      }
       rmSync(cliHomeDir, { recursive: true, force: true });
     },
   };

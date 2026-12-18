@@ -13,6 +13,7 @@ describe('createGeminiMcpCliEnvironment', () => {
       const geminiDir = join(sourceHome, '.gemini');
       mkdirSync(geminiDir, { recursive: true });
       writeFileSync(join(geminiDir, 'oauth_creds.json'), JSON.stringify({ access_token: 'oauth-token' }), 'utf8');
+      writeFileSync(join(geminiDir, 'mcp-oauth-tokens.json'), JSON.stringify([{ serverName: 'knowledge', token: { accessToken: 'mcp-token' } }]), 'utf8');
       writeFileSync(join(geminiDir, 'settings.json'), JSON.stringify({
         theme: 'dark',
         mcpServers: {
@@ -30,6 +31,7 @@ describe('createGeminiMcpCliEnvironment', () => {
         expect(prepared.env.HOME).toBe(prepared.cliHomeDir);
         expect(prepared.env.XDG_CONFIG_HOME).toBe(join(prepared.cliHomeDir, '.config'));
         expect(readFileSync(join(prepared.cliHomeDir, '.gemini', 'oauth_creds.json'), 'utf8')).toContain('oauth-token');
+        expect(readFileSync(join(prepared.cliHomeDir, '.gemini', 'mcp-oauth-tokens.json'), 'utf8')).toContain('mcp-token');
         expect(prepared.env.HAPPIER_GEMINI_MCP_ENV_QA_STDIO_QA_TOKEN).toBeUndefined();
 
         const settings = JSON.parse(readFileSync(join(prepared.cliHomeDir, '.gemini', 'settings.json'), 'utf8')) as {
@@ -41,8 +43,17 @@ describe('createGeminiMcpCliEnvironment', () => {
         expect(JSON.stringify(settings)).not.toContain('secret');
         expect(JSON.stringify(settings)).not.toContain('user-secret');
 
+        // Simulate a session: rotated MCP tokens and a chat transcript written into the temp home.
+        writeFileSync(join(prepared.cliHomeDir, '.gemini', 'mcp-oauth-tokens.json'), JSON.stringify([{ serverName: 'knowledge', token: { accessToken: 'rotated-mcp-token' } }]), 'utf8');
+        const chatDir = join(prepared.cliHomeDir, '.gemini', 'tmp', 'my-project', 'chats');
+        mkdirSync(chatDir, { recursive: true });
+        writeFileSync(join(chatDir, 'session-2026-01-01-abc.jsonl'), '{"sessionId":"abc"}\n', 'utf8');
+
         prepared.cleanup();
         expect(() => readFileSync(join(prepared.cliHomeDir, '.gemini', 'settings.json'), 'utf8')).toThrow();
+        // Rotated tokens and chat transcripts must be synced back to the real home.
+        expect(readFileSync(join(geminiDir, 'mcp-oauth-tokens.json'), 'utf8')).toContain('rotated-mcp-token');
+        expect(readFileSync(join(geminiDir, 'tmp', 'my-project', 'chats', 'session-2026-01-01-abc.jsonl'), 'utf8')).toContain('"abc"');
       } finally {
         prepared.cleanup();
       }
