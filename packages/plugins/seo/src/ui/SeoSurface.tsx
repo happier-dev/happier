@@ -514,7 +514,7 @@ export function SeoSiteSurface(
         { id: 'sources', label: 'Search sources' },
         { id: 'move', label: 'Move site' },
         ...(connectedAccount && site.gscProperty ? [{ id: 'sync', label: 'Sync Search Console now', disabled: offline || sync.execution.status === 'pending' }] : []),
-        { id: 'remove', label: 'Remove site', destructive: true, disabled: offline || remove.execution.status === 'pending' },
+        { id: 'remove', label: 'Remove site', destructive: true, disabled: remove.execution.status === 'pending' },
       ]}
       onMenuSelect={onSiteAction}
       crawling={crawl.execution.status === 'pending'}

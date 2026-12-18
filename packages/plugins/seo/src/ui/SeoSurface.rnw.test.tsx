@@ -787,9 +787,18 @@ describe('the site surface', () => {
   });
 
   it('says the history Machine is offline instead of drawing an empty chart', async () => {
+    const boundary = handlers(true, []);
+    const removeRequests: unknown[] = [];
+    const executeAction = async (call: { action: unknown; input?: unknown }) => {
+      if ((call.action as { localId?: string }).localId === SEO_ACTION_IDS.siteRemove) {
+        removeRequests.push(call.input);
+        return json({ removed: true });
+      }
+      return boundary.executeAction(call);
+    };
     mounted = await mountSeo(
       () => <SeoSiteSurface siteId="site-fathom" now={NOW} />,
-      handlers(true, []) as never,
+      { ...boundary, executeAction } as never,
     );
     await settle(mounted, 'currently offline');
     const text = mounted.text();
@@ -800,6 +809,12 @@ describe('the site surface', () => {
     expect(
       await mounted.queryByRole('button', { name: 'Crawl now' }),
     ).toBeUndefined();
+
+    await mounted.pressByName('More site actions');
+    const removeAction = await mounted.getByRole('menuitem', { name: 'Remove site' });
+    expect(removeAction.state?.disabled).not.toBe(true);
+    await act(async () => mounted!.kit.press(removeAction));
+    expect(removeRequests).toEqual([{ siteId: 'site-fathom' }]);
   });
 
   it('shows the placed Cloud GSC report when the history Machine is offline', async () => {
