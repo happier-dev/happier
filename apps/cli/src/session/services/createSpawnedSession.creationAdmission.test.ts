@@ -1579,7 +1579,7 @@ describe('canonical Session creation admission', () => {
     expect(open.mock.calls.filter(([, nonce]) => ownerNonce.equals(nonce))).toHaveLength(1);
   });
 
-  it('refuses a metadata-only E2EE token starting with authored input before Session birth', async () => {
+  it.each(['fresh', 'authored input', 'rejoin'] as const)('settles metadata-only E2EE Start without opening owner content (%s)', async scenario => {
     const secret = new Uint8Array(32).fill(13);
     const installedCredentials = { token: params.credentials.token, encryption: { type: 'legacy' as const, secret } };
     const requesterAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed-spawn', binding: {
@@ -1605,21 +1605,36 @@ describe('canonical Session creation admission', () => {
     }));
     vi.stubGlobal('fetch', vi.fn(async () => Response.json(FeaturesResponseSchema.parse({ features: {},
       capabilities: { encryption: { storagePolicy: 'optional', allowAccountOptOut: true, defaultAccountMode: 'e2ee' } } }))));
-    const machineAdmissionTransport = vi.fn(async () => ({ status: 'accepted' as const, localId: 'unexpected-input' }));
-    const refusal = await createSpawnedSession({
-      ...params, credentials, accountEncryptionCurrentness,
-      initialInput: { text: 'Start the first turn' },
-      buildInitialInputHandoff: localId => buildSessionSpawnInitialInputAdmissionForLocalIdV1({
-        actionCaller: { kind: 'host' }, callerSurface: 'api', callerAuthority: 'account_automation', localId,
-      }),
-      machineAdmissionTransport,
-    }).then(() => null, (error: unknown) => error);
-
-    expect({ refusal, spawnCalls: spawn.mock.calls.length }).toMatchObject({
-      refusal: { ok: false, code: 'client_required', errorCode: 'client_required', effectAttempted: false,
-        details: { requiredFact: 'api_token_encryption_access' } },
-      spawnCalls: 0,
+    if (scenario === 'rejoin') spawn.mockResolvedValue({
+      success: true, sessionId: 'session-created',
+      sessionCreationOutcome: { disposition: 'rejoined', organizationPlacement: { folderId: null, tagIds: [] } },
     });
+    const machineAdmissionTransport = vi.fn(async () => ({ status: 'accepted' as const, localId: 'unexpected-input' }));
+    const settlement = await createSpawnedSession({
+      ...params, credentials, accountEncryptionCurrentness,
+      ...(scenario === 'authored input' ? {
+        initialInput: { text: 'Start the first turn' },
+        buildInitialInputHandoff: (localId: string) => buildSessionSpawnInitialInputAdmissionForLocalIdV1({
+          actionCaller: { kind: 'host' }, callerSurface: 'api', callerAuthority: 'account_automation', localId,
+        }),
+      } : {}),
+      machineAdmissionTransport,
+    }).then(result => ({ ok: true, result }), (error: unknown) => ({ ok: false, error }));
+
+    if (scenario === 'authored input') {
+      expect(settlement).toMatchObject({ ok: false,
+        error: { code: 'client_required', errorCode: 'client_required', effectAttempted: false,
+          details: { requiredFact: 'api_token_encryption_access' } },
+      });
+      expect(spawn).not.toHaveBeenCalled();
+    } else if (scenario === 'rejoin') {
+      expect(settlement).toMatchObject({ ok: false, error: { code: 'creation_conflict' } });
+    } else {
+      expect(spawn).toHaveBeenCalledTimes(1);
+      expect(settlement, settlement.ok ? undefined : String(settlement.error)).toMatchObject({ ok: true,
+        result: { sessionId: 'session-created', disposition: 'created', initialInput: { status: 'notRequested' } },
+      });
+    }
     expect(machineAdmissionTransport).not.toHaveBeenCalled();
   });
 

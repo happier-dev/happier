@@ -1925,10 +1925,11 @@ async function createSpawnedSessionInTransportScope(
   const attestedContext = SessionAttestedContextV1Schema.safeParse(ownerMetadata?.attestedContext);
   const candidateValidation = validateExistingSessionCreationCandidate({
     ownerMetadata,
-    // An authenticated fresh-create result already proves the committed Session.
-    // Missing optional currentness is not contradictory recipe evidence; rejoin
-    // and source-recipe cases were rejected above before reaching this branch.
-    correspondence: accountEncryptionCurrentness ? params.sessionCreationCorrespondence : undefined,
+    // The Machine's authenticated fresh creation settles metadata-only requests.
+    // A rejoin must still authenticate its retained recipe with requester custody.
+    correspondence: accountEncryptionCurrentness
+      && (sessionCreationOutcome.disposition === 'rejoined' || !params.credentials.encryptionUnavailable)
+      ? params.sessionCreationCorrespondence : undefined,
     sourceRecipe: params.sourceContext,
     validateSourceRecipe: Boolean(params.sourceContext),
   });
