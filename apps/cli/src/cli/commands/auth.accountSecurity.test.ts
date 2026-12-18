@@ -9,8 +9,10 @@ import {
   type E2eeAccountPasswordCredentialV1,
   type PlainAccountPasswordCredentialV1,
 } from '@happier-dev/protocol';
+import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 
 import { reloadConfiguration } from '@/configuration';
+import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
@@ -792,6 +794,23 @@ describe('trusted interactive CLI Account Security vertical', () => {
 
   it('does not let direct CLI confirmation waive an explicitly required Action approval', async () => {
     const app = fastify();
+    const sockets = await createRequesterCurrentnessSocketHarness();
+    const accountId = 'account-password-approval';
+    const terminalSignIn = `fixture.${Buffer.from(JSON.stringify({
+      sub: accountId, sid: 'terminal-password-approval', tokenEpoch: 1,
+      provenance: {
+        v: 2, kind: 'terminal', authority: 'account_automation',
+        evidence: [{ kind: 'home_method', methodId: 'email_password' }],
+      },
+    })).toString('base64url')}.signature`;
+    let approvalRegistrationAttempted = false;
+    sockets.server.on('connection', socket => {
+      if (socket.handshake.auth.token !== terminalSignIn) return;
+      socket.once(SOCKET_RPC_EVENTS.REGISTER, () => {
+        approvalRegistrationAttempted = true;
+        socket.disconnect(true);
+      });
+    });
     let mutations = 0;
     app.get('/v1/account/security', async () => ({
       v: 1,
@@ -804,9 +823,9 @@ describe('trusted interactive CLI Account Security vertical', () => {
       return { v: 1, status: 'updated' };
     });
     const restore = installAxiosFastifyAdapter({ app, origin: 'http://account.test' });
+    const restoreIdentity = publishServerHttpRuntimeOrigin('http://account.test', 'https', undefined, undefined, 'srv_password_approval');
     const output = captureConsoleText();
     try {
-      const interactiveToken = 'interactive';
       settingsSnapshot.setActiveAccountSettingsSnapshot({
         source: 'network',
         settings: AccountSettingsSchema.parse({
@@ -818,25 +837,26 @@ describe('trusted interactive CLI Account Security vertical', () => {
         settingsVersion: 1,
         loadedAtMs: Date.now(),
         settingsSecretsReadKeys: [],
-        scopeKey: resolveAccountSettingsScopeKeyForToken(interactiveToken),
+        scopeKey: resolveAccountSettingsScopeKeyForToken(terminalSignIn),
       });
-      await writeCredentialsTokenOnly({ token: interactiveToken });
+      await writeCredentialsTokenOnly({ token: terminalSignIn });
       await handleAuthCommand([
         'password', 'change', '--current-password', 'current password long',
         '--new-password', 'replacement password long', '--yes', '--json',
-      ], AbortSignal.timeout(5_000));
-      // The Action approval gate stays required and fails closed before any
-      // mutation; the signal is only a hang guard, not the expected outcome.
+      ], new AbortController().signal);
       const refusal = JSON.parse(output.text());
       expect(refusal).toMatchObject({ ok: false, error: { code: 'approval_origin_unavailable' } });
       // The person gets a way to recover, not the code again.
       expect(refusal.error.message).not.toBe(refusal.error.code);
+      expect(approvalRegistrationAttempted).toBe(true);
       expect(mutations).toBe(0);
     } finally {
       settingsSnapshot.resetActiveAccountSettingsSnapshotForTests();
       output.restore();
+      restoreIdentity();
       restore();
       await app.close();
+      await sockets.close();
     }
   });
 

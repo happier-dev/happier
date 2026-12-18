@@ -2,9 +2,10 @@ import { randomBytes } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fastify from 'fastify';
 import tweetnacl from 'tweetnacl';
-import { API_TOKEN_FULL_GRANT_V1, computeAccountEncryptionMigrateKeyFingerprintV1, deriveAccountMachineKeyFromRecoverySecret, formatAccountApiTokenCredentialV1, openApiTokenEncryptionAccessV1, parseAccountApiTokenCredentialV1 } from '@happier-dev/protocol';
+import { AccountSettingsSchema, API_TOKEN_FULL_GRANT_V1, computeAccountEncryptionMigrateKeyFingerprintV1, deriveAccountMachineKeyFromRecoverySecret, formatAccountApiTokenCredentialV1, openApiTokenEncryptionAccessV1, parseAccountApiTokenCredentialV1 } from '@happier-dev/protocol';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigningInput, type AccountPqEnrollmentBindingV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import type { AccountPqCurrentBindingProof } from '@happier-dev/protocol/crypto/accountPqCurrentBinding';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { openApiTokenEncryptionAccessV2 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -14,7 +15,12 @@ import { ACCOUNT_RECOVERY_HISTORY_PATH_V1, computeAccountRecoveryHistoryDigestV1
 import { sealAccountRecoveryHistoryV1 } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 
+import { ACCOUNT_API_TOKENS_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+
 import { reloadConfiguration } from '@/configuration';
+import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { readAccountSettingsReadCustodyIdentity } from '@/settings/secrets/settingsSecretsKey';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
@@ -44,6 +50,34 @@ const TOKEN_SCOPE_FIELDS = {
   embedConfig: null,
 };
 
+async function saveCliApprovalWaiver(actionId: string): Promise<void> {
+  const credentials = await persistence.readStoredCredentials();
+  if (!credentials) throw new Error('Expected the stored sign-in for the approval settings fixture');
+  setActiveAccountSettingsSnapshot({
+    source: 'network',
+    scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+    loadedAtMs: Date.now(),
+    settingsVersion: 1,
+    // Bootstrap reuses this saved preference only under the same Settings custody.
+    ...readAccountSettingsReadCustodyIdentity(credentials),
+    settings: AccountSettingsSchema.parse({ actionsSettingsV1: {
+      v: 1, actions: {}, approvalWaivedSurfaces: { [actionId]: ['cli'] },
+    } }),
+  });
+}
+
+function offerFeatureDescriptor(homeId: string): void {
+  const nativeFetch = globalThis.fetch;
+  vi.stubGlobal('fetch', async (...args: Parameters<typeof nativeFetch>) => {
+    const [input] = args;
+    const url = input instanceof Request ? input.url : String(input);
+    if (url.endsWith('/v1/features') || url.endsWith('/v1/features/authenticated')) {
+      return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: homeId } } });
+    }
+    return await nativeFetch(...args);
+  });
+}
+
 describe('trusted auth api-tokens commands', () => {
   const env = createEnvKeyScope([
     'HAPPIER_HOME_DIR',
@@ -72,6 +106,7 @@ describe('trusted auth api-tokens commands', () => {
     vi.spyOn(process, 'exit').mockImplementation(() => { throw new Error('unexpected process exit'); });
   });
   afterEach(async () => {
+    resetActiveAccountSettingsSnapshotForTests();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     env.restore();
@@ -157,10 +192,10 @@ describe('trusted auth api-tokens commands', () => {
     const output = captureConsoleText();
     try {
       await writeCredentialsTokenOnly({ token: 'interactive' });
+      await saveCliApprovalWaiver(ACCOUNT_API_TOKENS_CREATE_ACTION_ID_V1);
       await handleAuthCommand([
         'api-tokens', 'create', '--label', 'build',
         ...(authorizeUnattendedTeamAccess ? ['--authorize-unattended-team-access'] : []),
-        '--yes',
         ...(json ? ['--json'] : []),
       ]);
       expect(capturedRequest).not.toBeNull();
@@ -247,7 +282,14 @@ describe('trusted auth api-tokens commands', () => {
   it('does not invent token recovery when settings admission fails before the create request', async () => {
     env.patch({ HAPPIER_ACCOUNT_SETTINGS_MODE: 'blocking' });
     const app = fastify();
-    const key = tweetnacl.box.keyPair();
+    const homeId = 'srv_cli_token_home';
+    const recoverySecret = new Uint8Array(32).fill(5);
+    const contentRoot = deriveAccountContentRootV2(recoverySecret);
+    const key = tweetnacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(recoverySecret));
+    const signedXWingRecipient = await createFirstAccountPqEnrollmentFromRecoverySecretV1({
+      homeId, accountId: 'account-one', recoverySecret, randomBytes,
+    });
+    offerFeatureDescriptor(homeId);
     const requests: string[] = [];
     app.addHook('onRequest', async (request) => { requests.push(request.url); });
     app.get('/v1/account/profile', async () => ({ id: 'account-one' }));
@@ -273,13 +315,15 @@ describe('trusted auth api-tokens commands', () => {
           contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(key.publicKey),
         },
         envelopeStatus: 'missing',
+        signedXWingRecipient,
+        recipientEd25519Pk: signedXWingRecipient.binding.ed25519Pk,
       }],
     }));
     const restore = installAxiosFastifyAdapter({ app, origin: 'http://account.test' });
     const output = captureConsoleText();
     try {
-      await writeCredentialsDataKey({ token: 'interactive', machineKey: key.secretKey, publicKey: key.publicKey });
-      await handleAuthCommand(['api-tokens', 'create', '--label', 'build', '--yes', '--json']);
+      await writeCredentialsDataKey({ token: 'interactive', machineKey: key.secretKey, publicKey: key.publicKey, contentRoot });
+      await handleAuthCommand(['api-tokens', 'create', '--label', 'build', '--json']);
 
       expect(requests).toContain('/v2/account/settings');
       expect(requests).not.toContain('/v1/auth/api-tokens/create');
@@ -389,7 +433,8 @@ describe('trusted auth api-tokens commands', () => {
     const output = captureConsoleText();
     try {
       await writeCredentialsTokenOnly({ token: 'interactive' });
-      for (const command of [['list'], ['revoke', tokenId, '--yes'], ['revoke-all', '--yes']]) {
+      await saveCliApprovalWaiver('account.apiTokens.revoke');
+      for (const command of [['list'], ['revoke', tokenId], ['revoke-all', '--yes']]) {
         output.lines.length = 0;
         await handleAuthCommand(['api-tokens', ...command, '--json']);
         const result = JSON.parse(output.text());
@@ -438,6 +483,7 @@ describe('trusted auth api-tokens commands', () => {
     const currentSecret = new Uint8Array(32).fill(13);
     const currentRoot = deriveAccountContentRootV2(currentSecret);
     let rotatedContentKeyFingerprint: string | undefined;
+    let signedRotationRecipient: AccountPqCurrentBindingProof | undefined;
     let historyReads = 0;
     if (rotated) {
       const { publicKey: recipient } = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(currentRoot));
@@ -460,6 +506,7 @@ describe('trusted auth api-tokens commands', () => {
       const possessionSignature = encodeBase64(await signAccountMlDsa65(
         createAccountRecoveryRotationPossessionSigningInputV1(binding), seed, tweetnacl.randomBytes,
       ), 'base64url');
+      signedRotationRecipient = { binding, possessionSignature };
       rotatedContentKeyFingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(
         kind === 'reissueStaleRotation' ? new Uint8Array(recipient.length).fill(17) : recipient,
       );
@@ -470,31 +517,18 @@ describe('trusted auth api-tokens commands', () => {
         return { binding, possessionSignature, historyCapsule: encodeBase64(history, 'base64url') };
       });
     }
-    async function signEnrollment() {
-      const accountSigningSeed = deriveAccountSigningSeedV2(secret);
-      const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(contentRoot));
-      const binding: AccountPqEnrollmentBindingV1 = {
-        v: 1,
-        homeId: kind === 'reissueWrongHome' ? 'srv_cli_different_home' : serverIdentityId,
-        accountId: 'account-one',
-        ed25519Pk: encodeBase64(incumbent.publicKey, 'base64url'),
-        predecessorInstallations: [],
-        mlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(accountSigningSeed), 'base64url'),
-        xWingDraft11Pk: encodeBase64(recipient.publicKey, 'base64url'),
-      };
-      return {
-        binding,
-        incumbentSignature: encodeBase64(tweetnacl.sign.detached(createAccountPqEnrollmentSigningInput(binding), incumbent.secretKey), 'base64url'),
-        possessionSignature: encodeBase64(await signAccountMlDsa65(createAccountPqPossessionSigningInput(binding), accountSigningSeed, randomBytes), 'base64url'),
-      };
-    }
+    const signEnrollment = (homeId: string) => createFirstAccountPqEnrollmentFromRecoverySecretV1({
+      homeId, accountId: 'account-one', recoverySecret: secret, randomBytes,
+    });
     let enrollmentReads = 0;
     app.patch('/v1/account/encryption', async (request, reply) => {
       enrollmentReads++;
       expect(request.body).toEqual({ operation: 'prepare_pq_enrollment' });
       if (rotated) return reply.code(409).send({ error: 'account_pq_enrollment_conflict' });
       if (kind === 'reissueRequiresPresentAccount') return reply.code(403).send({ error: 'present_user_required' });
-      return { status: 'enrolled', enrollment: await signEnrollment() };
+      return { status: 'enrolled', enrollment: await signEnrollment(
+        kind === 'reissueWrongHome' ? 'srv_cli_different_home' : serverIdentityId,
+      ) };
     });
     let captured: { tokenId: string; encryptionAccess: unknown } | undefined;
     const controller = new AbortController();
@@ -565,7 +599,8 @@ describe('trusted auth api-tokens commands', () => {
         },
       };
     });
-    const signedXWingRecipient = kind === 'reissueRequiresPresentAccount' ? await signEnrollment() : undefined;
+    const signedXWingRecipient = kind === 'plain' || kind === 'censusModeMismatch' ? undefined
+      : signedRotationRecipient ?? await signEnrollment(serverIdentityId);
     app.post('/v1/account/private-labels/recipient-census', async () => ({
       contentEncryptionMode: kind === 'plain' || kind === 'censusModeMismatch' ? 'plain' : 'e2ee',
       recipients: kind === 'plain' || kind === 'censusModeMismatch' ? [] : [{
@@ -579,17 +614,7 @@ describe('trusted auth api-tokens commands', () => {
         ...(signedXWingRecipient ? { signedXWingRecipient, recipientEd25519Pk: signedXWingRecipient.binding.ed25519Pk } : {}),
       }],
     }));
-    // Features fetch is a network boundary; retain its actual response parser
-    // without intercepting unrelated runtime fetches such as Yoga's WASM load.
-    const nativeFetch = globalThis.fetch;
-    vi.stubGlobal('fetch', async (...args: Parameters<typeof nativeFetch>) => {
-      const [input] = args;
-      const url = input instanceof Request ? input.url : String(input);
-      if (url.endsWith('/v1/features') || (signedXWingRecipient && url.endsWith('/v1/features/authenticated'))) {
-        return new Response(JSON.stringify({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_cli_token_home' } } }), { status: 200 });
-      }
-      return await nativeFetch(...args);
-    });
+    offerFeatureDescriptor(serverIdentityId);
     let restore = () => {};
     if (kind === 'lostAfterCommit') {
       await app.listen({ host: '127.0.0.1', port: 0 });
@@ -616,17 +641,11 @@ describe('trusted auth api-tokens commands', () => {
       else if (kind === 'legacy') await persistence.writeCredentialsLegacy({ token: 'interactive', secret });
       else await persistence.writeCredentialsDataKey({
         token: 'interactive', machineKey, publicKey: kind === 'wrongPair' ? new Uint8Array(32).fill(9) : publicKey,
-        ...(reissuing ? { contentRoot } : {}),
+        contentRoot,
       });
-      if (kind === 'reissue') {
-        await handleAuthCommand(['api-tokens', 'create', '--label', 'build', '--encryption', '--json']);
-        expect(JSON.parse(output.text())).toMatchObject({ ok: false, error: { code: 'confirmation_declined' } });
-        expect(enrollmentReads).toBe(0);
-        expect(createCount).toBe(0);
-        output.lines.length = 0;
-      }
+      await saveCliApprovalWaiver(ACCOUNT_API_TOKENS_CREATE_ACTION_ID_V1);
       if (kind === 'cancelled') controller.abort();
-      await handleAuthCommand(['api-tokens', 'create', '--label', 'build', '--encryption', '--yes', '--json'], controller.signal);
+      await handleAuthCommand(['api-tokens', 'create', '--label', 'build', '--encryption', '--json'], controller.signal);
       const result = JSON.parse(output.text());
       if (kind === 'censusModeMismatch') {
         expect(result).toMatchObject({ ok: false, error: { code: 'private_label_unavailable' } });
@@ -712,21 +731,15 @@ describe('trusted auth api-tokens commands', () => {
     }
   });
 
-  it.each([
-    ['create', '--label', 'build'],
-    ['revoke', '12345678-1234-4234-8234-123456789abc'],
-    ['revoke-all'],
-  ])('refuses %s without a completed direct CLI confirmation before dispatch', async (...command) => {
+  it('refuses revoke-all without a completed direct CLI confirmation before dispatch', async () => {
     const app = fastify();
     let requests = 0;
-    app.post('/v1/auth/api-tokens/create', async () => { requests += 1; return {}; });
-    app.post('/v1/auth/api-tokens/revoke', async () => { requests += 1; return {}; });
     app.post('/v1/auth/api-tokens/revoke-all', async () => { requests += 1; return {}; });
     const restore = installAxiosFastifyAdapter({ app, origin: 'http://account.test' });
     const output = captureConsoleText();
     try {
       await writeCredentialsTokenOnly({ token: 'interactive' });
-      await handleAuthCommand(['api-tokens', ...command, '--json']);
+      await handleAuthCommand(['api-tokens', 'revoke-all', '--json']);
 
       expect(JSON.parse(output.text())).toMatchObject({
         ok: false,

@@ -26,7 +26,6 @@ import { EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, ExternalActionResponseEnvelopeV1Sc
 import { type UsageModelPriceReadInput, type UsageModelPriceReadResult } from '@happier-dev/protocol/usage/usageModelPriceDelivery';
 import { readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import { ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, AccountApiTokensServerErrorV1Schema, ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_ALL_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, AccountApiTokensCreateActionInputV1Schema, AccountApiTokensCreateActionOutputV1Schema, AccountApiTokensListActionInputV1Schema, AccountApiTokensListActionOutputV1Schema, AccountApiTokensRevokeActionInputV1Schema, AccountApiTokensRevokeActionOutputV1Schema, AccountApiTokensRevokeAllActionInputV1Schema, AccountApiTokensRevokeAllActionOutputV1Schema, AccountApiTokensUpdateActionInputV1Schema, AccountApiTokensUpdateActionOutputV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
-import { AccountApiTokensCreateHttpInputV1Schema, type AccountApiTokenEncryptionAccessV2, type AccountApiTokensCreateHttpInputV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { ProjectWorkerActionInputSchemasV1 } from '@happier-dev/protocol/actions/specs/projectWorkers';
 import type { ActionExecuteFailure, ActionExecutorDeps, ActionExecutorContext, ArtifactPublicLinkIssuedV1 } from '@happier-dev/protocol';
 import { createAccountServerWorkspaceWorkerPreferenceClient } from '@/api/workspaces/workspaceWorkerPreferences';
@@ -158,9 +157,6 @@ type AccountServerActionFixedHome =
   | Readonly<{ serverId?: undefined; serverHttpBaseUrl?: undefined }>
   | Readonly<{ serverId: string; serverHttpBaseUrl: string }>;
 
-type DirectAccountApiTokenReissue = Omit<AccountApiTokensCreateHttpInputV1, 'encryption'> & Readonly<{
-  encryption: Readonly<{ access: AccountApiTokenEncryptionAccessV2 }>;
-}>;
 
 type AccountServerActionParams<TInputSchema extends z.ZodMiniType, TOutputSchema extends z.ZodMiniType> = Readonly<{
   headers: Readonly<Record<string, string>>;
@@ -290,12 +286,7 @@ export function createAccountServerActionDeps(input: Readonly<{
   usageHistoryPort?: ReturnType<typeof import('@/usage/readCliUsageHistory').createCliUsageHistoryPort>;
   openTeamCredentialQuotaTunnel?: import('@/providers/broker/teamCredentialQuotaClient').TeamCredentialQuotaTunnelOpen;
   /** Optional process-lifetime endpoint binding for long-lived executors such as MCP. */
-}> & AccountServerActionFixedHome): AccountServerActionDeps & Readonly<{
-  reissueDirectAccountApiToken: (
-    body: DirectAccountApiTokenReissue,
-    signal?: AbortSignal,
-  ) => Promise<z.output<typeof AccountApiTokensCreateActionOutputV1Schema> | ActionExecuteFailure>;
-}> {
+}> & AccountServerActionFixedHome): AccountServerActionDeps {
   if (
     (input.serverId === undefined) !== (input.serverHttpBaseUrl === undefined)
     || (input.serverId !== undefined && input.serverId.trim().length === 0)
@@ -2550,11 +2541,6 @@ export function createAccountServerActionDeps(input: Readonly<{
   };
   return {
     ...deps,
-    reissueDirectAccountApiToken: (body, signal) => dispatchAccountApiTokenCreate(
-      AccountApiTokensCreateHttpInputV1Schema.parse(body),
-      { Authorization: `Bearer ${input.token}` },
-      signal,
-    ),
     publicProfileActions: bindPublicProfileActionPorts({
       homeDomainAction: deps.homeDomainAction!, usage: deps.usageActions, buildSnapshot: buildPublicProfileSnapshot,
       assertCurrent: async context => {

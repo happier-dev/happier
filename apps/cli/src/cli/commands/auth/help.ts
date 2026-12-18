@@ -47,9 +47,9 @@ ${chalk.bold('Usage:')}
   happier auth logout [--all]     Log out (selected Home by default)
   happier auth devices list [--json]   List devices signed in to the selected Home
   happier auth devices sign-out <id> [--yes] [--json]   Sign out one device
-  happier auth api-tokens create --label <label> [--expires-at <ISO date>] [--encryption] [--authorize-unattended-team-access] [--yes] [--json]
+  happier auth api-tokens create --label <label> [--expires-at <ISO date>] [--encryption] [--authorize-unattended-team-access] [--json]
   happier auth api-tokens list [--json]
-  happier auth api-tokens revoke <tokenId> [--yes] [--json]
+  happier auth api-tokens revoke <tokenId> [--json]
   happier auth api-tokens revoke-all [--yes] [--json]
   happier auth security get [--json]   View Account security (sign-in email, password state)
   happier auth password change [--current-password <password>] --new-password <password> [--revision <n>] [--recover] [--yes] [--json]
@@ -84,7 +84,7 @@ ${chalk.bold('Options:')}
   --recover-account-material  Recheck the selected Home mode and recover missing E2EE material (normally used by setup)
   --print-configure-links  Print advanced URL compatibility links for tooling (rare)
   --all      When used with logout, remove local data for all Homes
-  --yes      Confirm a device sign-out, Account security or API-token change without an interactive prompt
+  --yes      Confirm a device sign-out, an Account security change or revoke-all without an interactive prompt
   --revision  Expected password credential revision for change/remove (defaults to 1; use "security get" to read the current revision)
   --recover   Replace an E2EE password using the Account recovery key
   --invitation-token  Preserve a bounded Team invitation reference through native login/provision; membership stays with the invitation owner
@@ -112,6 +112,7 @@ ${chalk.bold('Options:')}
   --no-persist  Use --server-url for this invocation only (default)
 
 ${chalk.gray('Account security changes require the selected Home\u2019s stored interactive login (present_user); API tokens cannot change passwords or email.')}
+${chalk.gray('Approve API-token creation and single revocation in the app Inbox when your Action settings require it. The invoking CLI shows the new token once.')}
 ${chalk.gray('Password and recovery-key operations never leave this host: they are unavailable to agents, MCP, generic API, and the public plugin SDK.')}
 ${chalk.gray('E2EE password and recovery-key login derive and open Account material locally; passwords, wrapping keys, and recovery keys never reach the Home.')}
 ${chalk.gray('E2EE Account Security changes reuse the current recovery secret and never rotate Account signing or content keys.')}

@@ -121,6 +121,12 @@ Revoke or edit the token when its saved access should change.
 
 ## Use a token from the CLI
 
+With a personal sign-in for the selected Home, use
+`hdev auth api-tokens create --label "Build automation"` to create a token or
+`hdev auth api-tokens revoke <token-id>` to revoke one. If your Action approval
+settings require approval, decide the request in the Happier app's Inbox.
+The original CLI command shows the new token once after creation.
+
 Pass a token for one command with the global, prefix-only `--api-token` flag:
 
 ```bash

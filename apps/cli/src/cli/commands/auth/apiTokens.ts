@@ -52,10 +52,11 @@ async function unwrap(result: ActionExecuteResult): Promise<unknown> {
       'unsupported', 'unsupported_action', 'not_authenticated', 'action_disabled',
       'invalid_arguments', 'invalid_parameters', 'present_user_required',
       'approval_rejected', 'approval_canceled', 'cancelled', 'rate_limited',
+      'approval_origin_unavailable', 'approval_context_unavailable', 'approval_stale',
       'server_target_mismatch', 'server_unreachable', 'outcome_unknown',
     ].includes(result.errorCode ?? '')
       ? result.errorCode! : 'api_token_operation_failed';
-    throw new ApiTokenCommandError(code);
+    throw new ApiTokenCommandError(code, code === 'approval_origin_unavailable' ? result.error : undefined);
   }
   return result.result;
 }
@@ -362,14 +363,7 @@ export async function handleAuthApiTokens(args: string[], signal?: AbortSignal):
       || credentials.token.startsWith('hapc_') || parseAccountApiTokenBearerV1(credentials.token)) {
       throw new ApiTokenCommandError('present_user_required', 'Use the selected Home’s stored interactive login to manage API tokens.');
     }
-    if (command === 'create') {
-      const prompt = args.includes('--encryption')
-        ? 'Create a new API token with access to encrypted Account content on the selected Home?'
-        : 'Create an API token for the selected Home?';
-      await confirmDangerousApiTokenAction(prompt, args);
-    } else if (command === 'revoke') {
-      await confirmDangerousApiTokenAction('Revoke this API token on the selected Home?', args);
-    } else if (command === 'revoke-all') {
+    if (command === 'revoke-all') {
       await confirmDangerousApiTokenAction('Revoke every API token on the selected Home?', args);
     }
     if (signal?.aborted) throw new ApiTokenCommandError('cancelled');
@@ -377,31 +371,41 @@ export async function handleAuthApiTokens(args: string[], signal?: AbortSignal):
       { configuration },
       { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl },
       { createCliActionExecutorFromCredentials },
+      { ACCOUNT_API_TOKENS_CREATE_ACTION_ID_V1 },
     ] = await Promise.all([
       import('@/configuration'),
       import('@/api/client/serverHttpBaseUrl'),
       import('@/session/actions/createCliActionExecutorFromCredentials'),
+      import('@happier-dev/protocol/actions/actionIds'),
     ]);
     const serverId = configuration.activeServerId;
     const serverUrl = resolveServerHttpBaseUrl();
+    const approvalActionId = command === 'create' ? ACCOUNT_API_TOKENS_CREATE_ACTION_ID_V1
+      : command === 'revoke' ? 'account.apiTokens.revoke' : null;
+    const liveApproval = approvalActionId ? {
+      actionId: approvalActionId, surface: 'cli' as const, signal: signal ?? new AbortController().signal,
+    } : null;
+    const requestSignal = liveApproval?.signal ?? signal;
     const executor = createCliActionExecutorFromCredentials({
       credentials,
       serverId,
       serverApiUrl: serverUrl,
       onAccountServerRequestIssued: () => { createRequestStarted = true; },
+      ...(liveApproval ? {
+        // The original command keeps the Account effect and its result while the Inbox settles the Ask.
+        pluginActionExecutionOwner: 'current_process' as const,
+        hostActionApprovalLifetime: liveApproval,
+        onApprovalRequested: (await import('@/cli/actions/createCliActionApprovalPresenter')).createCliActionApprovalPresenter({
+          actionId: liveApproval.actionId, json: wantsJson(args), envelopeKind: kind, appOnly: true,
+        }),
+      } : {}),
     });
     const context = {
       surface: 'cli' as const,
       actionCaller: { kind: 'host' as const },
       serverId,
-      ...(command === 'create'
-        ? { presentUserConfirmation: { actionId: 'account.apiTokens.create' as const } }
-        : command === 'revoke'
-          ? { presentUserConfirmation: { actionId: 'account.apiTokens.revoke' as const } }
-          : command === 'revoke-all'
-            ? { presentUserConfirmation: { actionId: 'account.apiTokens.revokeAll' as const } }
-            : {}),
-      ...(signal ? { signal } : {}),
+      ...(command === 'revoke-all' ? { presentUserConfirmation: { actionId: 'account.apiTokens.revokeAll' as const } } : {}),
+      ...(requestSignal ? { signal: requestSignal } : {}),
     };
     let data: unknown;
     let openedListedTokens: readonly OpenedAccountApiTokenSummaryV1[] | null = null;
@@ -469,22 +473,11 @@ export async function handleAuthApiTokens(args: string[], signal?: AbortSignal):
         : null;
       try {
         if (signal?.aborted) throw new ApiTokenCommandError('cancelled');
-        const result = prepared?.encryptionAccess.v === 2
-          ? await (await import('@/api/accountServerActionDeps')).createAccountServerActionDeps({
-            token: credentials.token,
-            serverId,
-            serverHttpBaseUrl: serverUrl,
-            onRequestIssued: () => { createRequestStarted = true; },
-          }).reissueDirectAccountApiToken({
-            ...parsed.data,
-            label: author.label,
-            encryption: { access: prepared.encryptionAccess },
-          }, signal)
-          : await executor.execute('account.apiTokens.create', {
-            ...parsed.data,
-            ...(prepared ? { encryption: { access: prepared.encryptionAccess } } : {}),
-          }, context);
-        const created = AccountApiTokensCreateActionOutputV1Schema.parse('ok' in result ? await unwrap(result) : result);
+        const result = await executor.execute(ACCOUNT_API_TOKENS_CREATE_ACTION_ID_V1, {
+          ...parsed.data,
+          ...(prepared ? { encryption: { access: prepared.encryptionAccess } } : {}),
+        }, context);
+        const created = AccountApiTokensCreateActionOutputV1Schema.parse(await unwrap(result));
         if (
           created.apiToken.tokenId !== tokenId
           || parseAccountApiTokenBearerV1(created.token)?.tokenId !== tokenId

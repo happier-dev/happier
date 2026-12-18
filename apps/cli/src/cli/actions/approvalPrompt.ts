@@ -119,7 +119,7 @@ export async function presentCliActionApproval(
       console.error(`${terminalText(name)} will be deleted. ${memberCount} other ${memberCount === 1 ? 'member will' : 'members will'} lose access.`);
     }
   }
-  if (await needsMachineAccessOwnerApproval(options)) return;
+  if (options.appOnly || await needsMachineAccessOwnerApproval(options)) return;
   let approve = options.approve === true;
   if (!approve) {
     // Only a person at this terminal decides here. Without one, or when the
