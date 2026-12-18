@@ -62,7 +62,7 @@ it.each([390, 1440])(
               <AccountSignInSecuritySection
                 homeName="Studio"
                 security={{ kind: 'unavailable' }}
-                profile={{ ...profileDefaults, id: 'prof_1' }}
+                profile={profileDefaults}
                 credentials={null}
                 applyProfile={() => {}}
               />

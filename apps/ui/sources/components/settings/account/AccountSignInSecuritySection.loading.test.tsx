@@ -18,7 +18,7 @@ describe('AccountSignInSecuritySection while the Account Security facts load', (
             <AccountSignInSecuritySection
                 homeName="Studio"
                 security={{ kind: 'loading' }}
-                profile={{ ...profileDefaults, id: 'prof_1' }}
+                profile={profileDefaults}
                 credentials={null}
                 applyProfile={() => {}}
             />,
