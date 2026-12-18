@@ -78,7 +78,7 @@ const COMPILER_INPUT = /\.(?:[cm]?[jt]sx?|json)$/u;
 export const ROLLING_APP_SCOPES = Object.freeze(['apps/server', 'apps/cli', 'apps/ui']);
 const BROAD_SCOPE = 'broad';
 const RUNTIME_ENTRY_LANE = 'entryloads';
-const LINUX_GIT_WORKERS = ['nl1', 'windows2-linux', 'mac3-linux', 'nl3', 'linux1'];
+const LINUX_GIT_WORKERS = ['nl1', 'windows2-linux', 'mac3-linux', 'nl3', 'nl4', 'linux1'];
 const LINUX_EXACT_GIT_WORKERS = [...LINUX_GIT_WORKERS, 'windows1-linux'];
 const CHANGED_TESTS_LANE = 'changed-tests';
 // These suites exercise flock directly or through a cold Git worker. Their

@@ -69,7 +69,7 @@ case "$1" in
         exit 64 ;;
       configuration) exit 1 ;;
     esac
-    printf '%s\\000' nl3 fixture-other /dev/null /tmp /usr/bin 0 0 /other/runner nl1 fixture-scoped /dev/null /tmp /usr/bin 0 '' /deployed/runner ;;
+    printf '%s\\000' nl3 fixture-other /dev/null /tmp /usr/bin 0 0 /other/runner nl4 fixture-scoped /dev/null /tmp /usr/bin 0 '' /deployed/runner ;;
   --select-git-worker)
     case "$*" in
       *'--class=compilation-cli --identity-cwd=. --projects=apps/cli --identity-arg=node --identity-arg=scripts/workspaces/checkCommitTypeCoherence.mjs '*|*'--class=compilation-server --identity-cwd=. --projects=apps/server --identity-arg=node --identity-arg=scripts/workspaces/checkCommitTypeCoherence.mjs '*)
@@ -107,7 +107,7 @@ esac
     repo: linked, toolingTree: tree,
     request: { component: '.', resourceClass: 'focused-validation', command: ['node', '--test'], tests: [], green: tree },
   };
-  const submissionEnv = { ...process.env, HAPPIER_COMMIT_TYPECHECK_WORKERS: 'nl1',
+  const submissionEnv = { ...process.env, HAPPIER_COMMIT_TYPECHECK_WORKERS: 'nl4',
     HAPPIER_GATE_TEST_PRIMARY: repo };
   const exactSubmission = failure => prepareExactTreeSubmission({
     ...input, env: { ...submissionEnv, HAPPIER_GATE_TEST_ENDPOINT_FAILURE: failure },
@@ -136,7 +136,7 @@ esac
       console.log(JSON.stringify(submission.selection));
     `, JSON.stringify(input)], { cwd: linked, encoding: 'utf8', env: { ...submissionEnv, NODE_OPTIONS: '' } });
     assert.deepEqual(JSON.parse(output), { repo, workers: [{
-      name: 'nl1', connection: {
+      name: 'nl4', connection: {
         alias: 'fixture-scoped', config: '/dev/null', cliHomeDir: '/tmp', remotePath: ['/usr/bin'],
         hostMemoryFloorKiB: 0, executorRepoDir: '/deployed/runner',
       },
@@ -439,8 +439,8 @@ test('coherence queue priority reaches the worker that prepares the exact tree',
   const verdict = { base: tree, tree, fresh: [], resolved: [], unowned: [], changed: 0, roots: 0, ms: 0 };
   const priorities = [];
   const compare = workerCommitTypeCoherence({
-    repo, state: join(repo, '.gate-state'), workers: ['nl3'], log: () => {},
-    env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_WORKERS: 'nl3' },
+    repo, state: join(repo, '.gate-state'), workers: ['nl4'], log: () => {},
+    env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_WORKERS: 'nl4' },
     transport: {
       ssh: worker => ({ alias: worker, config: '/dev/null' }),
       listRefs: () => '',
