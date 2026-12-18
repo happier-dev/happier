@@ -102,9 +102,10 @@ export async function openPluginContributedAction(params: Readonly<{
     action: PluginContributedActionDescriptor;
     signal?: AbortSignal;
     anchor?: PopoverAnchor;
+    dismiss?: () => void;
 }>): Promise<PluginContributedActionOpenOutcome> {
     return await presentPluginContributedActionOpen(
-        () => params.controller.open(params.action, params.anchor),
+        () => params.controller.open(params.action, params.anchor, params.dismiss),
         params.signal,
         true,
         params.anchor,

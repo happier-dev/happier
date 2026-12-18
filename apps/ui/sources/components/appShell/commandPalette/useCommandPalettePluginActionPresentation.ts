@@ -253,8 +253,8 @@ export function useCommandPalettePluginActionPresentation(activeSessionId: strin
         pluginUiProjection,
         serverId,
     ]);
-    // Choosing a row dismisses the palette, which drops this demand before the Action is opened. The snapshot the
-    // row was chosen from stays current until the Action it opened, or that Action's form, ends.
+    // The chosen Action retains its presentation through Search's dismissal. The Account,
+    // target and exact execution origin still own currentness until the Action or form ends.
     const renderedSnapshotRef = React.useRef<PluginContributedActionCurrentSnapshot | null>(null);
     const openActionsRef = React.useRef(0);
     renderedSnapshotRef.current = snapshot;
@@ -273,17 +273,25 @@ export function useCommandPalettePluginActionPresentation(activeSessionId: strin
         });
         return {
             ...base,
-            async open(action, anchor) {
+            async open(action, anchor, dismiss) {
                 openActionsRef.current += 1;
+                const current = snapshotRef.current;
+                const projected = current?.resolveContributedAction?.(action.identity);
+                // Closing Search releases the list's origin demand. Keep only the selected
+                // Machine origin alive for this invocation or form.
+                const releaseOrigin = dismiss && projected && !current?.host.sessionId && !readPluginUiAccountExecutableOrigin(projected)
+                    ? subscribeCommittedAppShellPluginUiExecutionOriginCandidates(action.identity.pluginId, () => {})
+                    : undefined;
                 let ended = false;
                 const end = () => {
                     if (ended) return;
                     ended = true;
                     openActionsRef.current -= 1;
                     if (openActionsRef.current === 0) snapshotRef.current = renderedSnapshotRef.current;
+                    releaseOrigin?.();
                 };
                 try {
-                    const outcome = await base.open(action, anchor);
+                    const outcome = await base.open(action, anchor, dismiss);
                     if (outcome.kind !== 'form') {
                         end();
                         return outcome;

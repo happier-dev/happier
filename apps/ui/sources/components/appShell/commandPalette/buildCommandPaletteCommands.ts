@@ -530,6 +530,14 @@ export function buildCommandPaletteCommands(
     })) {
       // The plugin's own description; never its qualified id.
       const subtitle = typeof action.description === 'string' ? action.description.trim() : '';
+      const open = async (dismiss?: () => void) => {
+        await openPluginContributedAction({
+          controller: pluginActionPresentation.controller,
+          action,
+          signal: pluginActionPresentation.signal,
+          dismiss,
+        });
+      };
       cmds.push({
         id: `plugin-action:${action.qualifiedActionId}`,
         actionSpecId: action.qualifiedActionId,
@@ -539,13 +547,8 @@ export function buildCommandPaletteCommands(
         icon: resolvePluginContributedActionIconName(action.icon),
         // Grouped under the plugin's display name; its id is never a heading.
         category: action.pluginTitle ?? t('commandPalette.commands.actionsCategory'),
-        action: async () => {
-          await openPluginContributedAction({
-            controller: pluginActionPresentation.controller,
-            action,
-            ...(pluginActionPresentation.signal ? { signal: pluginActionPresentation.signal } : {}),
-          });
-        },
+        action: () => open(),
+        openWithDismissal: open,
       });
     }
   }

@@ -1467,6 +1467,8 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
                     : command !== null,
             // Shortcut capture keeps this mounted writer's Account context until the person finishes.
             dismiss: commandIntent === 'assign' ? () => {} : props.onRequestClose,
+            openWithDismissal: commandIntent === 'assign' || (commandIntent === 'ask' && command?.chooseTarget)
+                ? undefined : command?.openWithDismissal,
             activate: async () => {
                 if (result) {
                     const outcome = await activateUniversalSearchResult(result.target, {

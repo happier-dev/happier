@@ -39,5 +39,7 @@ export interface Command {
     chooseTarget?: () => void | Promise<void>;
     /** Canonical keyboard command identity for the shared shortcut editor. */
     shortcutCommandId?: KeyboardCommandId;
+    /** The contributed Action retains its selected presentation before Search dismisses it. */
+    openWithDismissal?: (dismiss: () => void) => Promise<void>;
     action: (invocation?: KeyboardActionInvocation) => void | Promise<void>;
 }

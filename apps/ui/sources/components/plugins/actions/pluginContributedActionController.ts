@@ -465,7 +465,7 @@ export type PluginContributedActionController = Readonly<{
     }>): readonly PluginContributedActionDescriptor[];
     /** Current session-scoped slash Actions for the incumbent composer picker. */
     listSlashCommands(): readonly PluginContributedActionDescriptor[];
-    open(action: PluginContributedActionDescriptor, anchor?: PopoverAnchor): Promise<PluginContributedActionOpenOutcome>;
+    open(action: PluginContributedActionDescriptor, anchor?: PopoverAnchor, dismiss?: () => void): Promise<PluginContributedActionOpenOutcome>;
     /**
      * Checks a live capability reference embedded in an immutable host
      * presentation. It deliberately does not reinterpret any historical
@@ -2128,7 +2128,8 @@ export function createPluginContributedActionController(params: Readonly<{
             }
             return actions.sort(comparePluginContributedActionDescriptors);
         },
-        async open(requested, anchor) {
+        async open(requested, anchor, dismiss) {
+            dismiss?.();
             const current = resolveAction(requested);
             if (current.kind !== 'resolved') return current;
             if (isResolvedFormAction(current.value)) {

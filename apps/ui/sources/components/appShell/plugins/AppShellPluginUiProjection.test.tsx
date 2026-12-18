@@ -461,6 +461,8 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', a
                 ? readArtifactTransfer(params)
                 : params.method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ
                     ? uiResourceRead(params)
+                : params.method === RPC_METHODS.DAEMON_PLUGIN_ACTION_SCHEMAS_READ
+                    ? { ok: true, inputSchema: { type: 'object', additionalProperties: false } }
                 : params.method === RPC_METHODS.DAEMON_PLUGIN_UI_TARGETED_CONTRIBUTIONS_READ
                     ? targetedProjectionRead(params)
                     : deferredProjectionDescribe.getMockImplementation()
@@ -2433,6 +2435,95 @@ describe('AppShellPluginUiProjectionProvider', () => {
         await act(async () => projectionRefreshState.publish());
         await flushHookEffects();
         expect(replies).toHaveLength(count);
+    });
+
+    it('keeps the selected cold client Action current through closing Search, then releases its origin', async () => {
+        const { buildCommandPaletteCommands } = await import('@/components/appShell/commandPalette/buildCommandPaletteCommands');
+        const { AppShellPluginUiProjectionProvider } = await import('./AppShellPluginUiProjection');
+        const { useCommandPalettePluginActionPresentation } =
+            await import('@/components/appShell/commandPalette/useCommandPalettePluginActionPresentation');
+        const { runUniversalSearchActivation } = await import('@/components/appShell/search/runUniversalSearchActivation');
+        const { Modal } = await import('@/modal');
+        const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+        onTestFinished(() => alert.mockRestore());
+        storageState.machines = [createLiveMachine('machine-1')];
+        const fixture = await createAppShellClientActionFixture({
+            pluginId: 'acme.compact-search-open', machineId: 'machine-1',
+        });
+        const key = `${fixture.pluginId}/${fixture.actionId}`;
+        const action = fixture.appProjection.actionsById[key]!;
+        const authorization = action.authorization!;
+        const bundleKey = `reactNativeBundle:${fixture.pluginId}:${fixture.actionId}`;
+        const projection = PluginProjectionV2Schema.parse({ ...fixture.appProjection,
+            actionsById: { [key]: {
+                ...action, scopes: ['global'], placementBindings: ['commandPalette'],
+                // The daemon declares this occurrence. Only the exact installed client registration applies it.
+                authorization: { ...authorization, generation: {
+                    targetGeneration: action.occurrenceId, desiredGeneration: action.occurrenceId,
+                    appliedGeneration: null, targetGenerationMode: 'current',
+                } },
+            } },
+            familiesById: { pluginUi: { family: 'pluginUi',
+                entriesById: { [bundleKey]: fixture.appProjection.familiesById.pluginUi?.entriesById[bundleKey] },
+            } },
+        });
+        projectionDescribeSpy.mockResolvedValue({ supported: true, projection });
+        const bundle = createDeferred<(api: PluginClientApi) => void>();
+        const open = vi.fn(async () => 'opened');
+        const loadInstalledBundle = vi.fn(() => bundle.promise);
+        appShellClientExecutableRuntimeState.loaderBackend = { backendId: 'commonJs', available: true, loadInstalledBundle };
+        pluginExecutableHostState.override = getInstalledPluginUiExecutableModuleHost();
+        let presentation: ReturnType<typeof useCommandPalettePluginActionPresentation>;
+        let dismissSearch!: () => void;
+        function Search() {
+            const [shown, setShown] = React.useState(true);
+            dismissSearch = () => setShown(false);
+            presentation = useCommandPalettePluginActionPresentation(null, shown, shown);
+            return shown ? <PresentedFixturePluginOrigin pluginId={fixture.pluginId} /> : null;
+        }
+        const screen = await renderScreen(<AppShellPluginUiProjectionProvider>
+            <PresentedFixtureMachineTargets /><Search />
+        </AppShellPluginUiProjectionProvider>);
+        const getCommand = () => buildCommandPaletteCommands({
+            sessionsById: {}, isDev: false, activeSessionId: null,
+            features: { executionRunsEnabled: false, voiceEnabled: false },
+            nav: { push() {}, openNewSession() {}, navigateToSession() {} },
+            actions: { async execute() {} }, alert() {},
+            ...(presentation ? { pluginActionPresentation: presentation } : {}),
+        }).find(command => command.id === `plugin-action:${key}`);
+        try {
+            await vi.waitFor(() => expect(getCommand()).toBeDefined());
+            const command = getCommand()! as NonNullable<ReturnType<typeof getCommand>> & {
+                openWithDismissal?: (dismiss: () => void) => Promise<void>;
+            };
+            expect(loadInstalledBundle).not.toHaveBeenCalled();
+            const failure = vi.fn();
+            let completion!: Promise<void>;
+            await act(async () => {
+                const activation = {
+                    dismiss: dismissSearch,
+                    activate: async () => { await command.action(); return true; },
+                    openWithDismissal: command.openWithDismissal,
+                    presentFailure: failure,
+                };
+                completion = runUniversalSearchActivation(activation);
+            });
+            expect(presentation).toBeUndefined();
+            await act(async () => {
+                bundle.resolve(api => { api.actions.register(fixture.actionId, open); });
+                await completion;
+            });
+            expect(failure).not.toHaveBeenCalled();
+            // Extract the same typed Details the person sees, without a modal portal.
+            const refusal = alert.mock.calls.at(0);
+            refusal?.[2]?.find(button => button.quiet)?.onPress?.();
+            const details = alert.mock.calls.at(-1)?.[1];
+            expect(open.mock.calls.length, String(details ?? 'No error dialog')).toBe(1);
+            await vi.waitFor(() => {
+                const origin = readCurrentAppShellPluginUiProjection()?.actionsById[key];
+                expect(readPluginUiContributionOrigin(origin)?.interactionEnabled).not.toBe(true);
+            });
+        } finally { await screen.unmount(); }
     });
 
     it.each(['Account switch', 'unmount/remount'] as const)(
