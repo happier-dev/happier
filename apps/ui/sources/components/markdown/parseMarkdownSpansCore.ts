@@ -1,4 +1,4 @@
-import type { MarkdownSpan } from './parseMarkdown';
+import type { MarkdownSpan } from './markdownTypes';
 import {
     normalizeMarkdownLinkUrl,
     portableMarkdownLinkPolicy,

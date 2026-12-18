@@ -1,4 +1,4 @@
-import type { MarkdownBlock, MarkdownSpan } from './parseMarkdown';
+import type { MarkdownBlock, MarkdownSpan } from './markdownTypes';
 import { parseMarkdownBlock } from './parseMarkdownBlockCore';
 
 const ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };

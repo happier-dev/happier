@@ -1,4 +1,4 @@
-import type { MarkdownBlock, MarkdownTableAlignment } from "./parseMarkdown";
+import type { MarkdownBlock, MarkdownTableAlignment } from "./markdownTypes";
 import { parseMarkdownSpans } from "./parseMarkdownSpansCore";
 import { portableMarkdownLinkPolicy, type MarkdownLinkPolicy } from './markdownLinkPolicyCore';
 
