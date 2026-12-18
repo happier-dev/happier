@@ -52,7 +52,7 @@ describe('Account Provider catalog encryption conversion', () => {
       content })).toEqual({ status: 'opened', catalog });
     const providerConnections = await fetchAccountEncryptionProviderConnectionsMigrationCandidate({ storage: mode === 'plain' ? PLAIN_ACCOUNT_SCOPED_STORAGE_FIXTURE : createE2eeAccountScopedStorageFixture(credentials),
       request: census({ status: 'present', revision: 7, content }) });
-    const request = mode === 'plain' ? await buildAccountEncryptionMigrateToE2eeRequest({ ...common, targetWritePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), accountId: 'owner', credentials, providerConnections,
+    const request = mode === 'plain' ? await buildAccountEncryptionMigrateToE2eeRequest({ ...common, targetWritePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), accountId: 'owner', targetMaterial: resolveAccountScopedCryptoMaterialFromCredentials(credentials, true), providerConnections,
       keyProof: { v: 1, publicKey: Buffer.from(new Uint8Array(32).fill(1)).toString('base64'),
         contentPublicKey: Buffer.from(new Uint8Array(32).fill(2)).toString('base64'), contentPublicKeySig: 'signature', sign: () => 'signature' },
       fetchConnectedServiceCredentialPlain: async () => { throw new Error('unexpected credential read'); },
@@ -92,7 +92,7 @@ describe('Account Provider catalog encryption conversion', () => {
     const convert = async () => {
       const providerConnections = await fetchAccountEncryptionProviderConnectionsMigrationCandidate({ storage: mode === 'plain' ? PLAIN_ACCOUNT_SCOPED_STORAGE_FIXTURE : createE2eeAccountScopedStorageFixture(credentials),
         request: census({ status: 'present', revision: 7, content }) });
-      return mode === 'plain' ? buildAccountEncryptionMigrateToE2eeRequest({ ...common, targetWritePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), accountId: 'owner', credentials, providerConnections,
+      return mode === 'plain' ? buildAccountEncryptionMigrateToE2eeRequest({ ...common, targetWritePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), accountId: 'owner', targetMaterial: resolveAccountScopedCryptoMaterialFromCredentials(credentials, true), providerConnections,
         keyProof: { v: 1, publicKey: Buffer.from(new Uint8Array(32).fill(1)).toString('base64'),
           contentPublicKey: Buffer.from(new Uint8Array(32).fill(2)).toString('base64'), contentPublicKeySig: 'signature', sign: () => 'signature' },
         fetchConnectedServiceCredentialPlain: async () => { throw new Error('unexpected credential read'); },
@@ -108,7 +108,7 @@ describe('Account Provider catalog encryption conversion', () => {
     const sourceContent: ProviderConnectionsContentV1 = { t: 'plain', v: catalog };
     const providerConnections = await fetchAccountEncryptionProviderConnectionsMigrationCandidate({ storage: PLAIN_ACCOUNT_SCOPED_STORAGE_FIXTURE, request: census({ status: 'present', revision: 7, content: sourceContent }) });
     expect(providerConnections).toMatchObject({ revision: 7, catalog, migrationSource: { content: sourceContent, payload: catalog } });
-    const encryptedRequest = await buildAccountEncryptionMigrateToE2eeRequest({ ...common, targetWritePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), accountId: 'owner', credentials, providerConnections,
+    const encryptedRequest = await buildAccountEncryptionMigrateToE2eeRequest({ ...common, targetWritePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), accountId: 'owner', targetMaterial: resolveAccountScopedCryptoMaterialFromCredentials(credentials, true), providerConnections,
       keyProof: { v: 1, publicKey: Buffer.from(new Uint8Array(32).fill(1)).toString('base64'),
         contentPublicKey: Buffer.from(new Uint8Array(32).fill(2)).toString('base64'), contentPublicKeySig: 'signature', sign: () => 'signature' },
       fetchConnectedServiceCredentialPlain: async () => { throw new Error('unexpected credential read'); },

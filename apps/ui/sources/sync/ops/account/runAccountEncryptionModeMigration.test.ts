@@ -92,7 +92,7 @@ describe('runAccountEncryptionModeMigration', () => {
       expectedSettingsVersion: 1, settings: settingsParse({}), rawSettings: {}, connectedServiceProfiles: [], automations: [],
       storageDirectives: { machines: request.machines, todos: request.todos, artifacts: request.artifacts,
         sessions: request.sessions, reviewComments: request.reviewComments, sessionOrganization: request.sessionOrganization, pets: request.pets } };
-    const encryptedRequest = await buildAccountEncryptionMigrateToE2eeRequest({ ...common, targetWritePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), accountId: 'owner', credentials, sessionFollowRules: census,
+    const encryptedRequest = await buildAccountEncryptionMigrateToE2eeRequest({ ...common, targetWritePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), accountId: 'owner', targetMaterial: resolveAccountScopedCryptoMaterialFromCredentials(credentials, true), sessionFollowRules: census,
       keyProof: { v: 1, publicKey: Buffer.from(new Uint8Array(32).fill(1)).toString('base64'),
         contentPublicKey: Buffer.from(new Uint8Array(32).fill(2)).toString('base64'), contentPublicKeySig: 'content-signature', sign: () => 'request-signature' },
       fetchConnectedServiceCredentialPlain: async () => { throw new Error('unexpected credential read'); } });
@@ -294,7 +294,7 @@ describe('runAccountEncryptionModeMigration', () => {
       expectedSettingsVersion: 1, settings: settingsParse({}), rawSettings: {}, connectedServiceProfiles: [], automations: [], storageDirectives };
     const encryptedRequest = await buildAccountEncryptionMigrateToE2eeRequest({
       targetWritePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
-      ...common, accountId: 'owner', credentials, workspaceExecutionConfig: candidates,
+      ...common, accountId: 'owner', targetMaterial: resolveAccountScopedCryptoMaterialFromCredentials(credentials, true), workspaceExecutionConfig: candidates,
       keyProof: { v: 1, publicKey: Buffer.from(new Uint8Array(32).fill(1)).toString('base64'),
         contentPublicKey: Buffer.from(new Uint8Array(32).fill(2)).toString('base64'),
         contentPublicKeySig: 'content-signature', sign: () => 'request-signature' },

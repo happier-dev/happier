@@ -77,7 +77,7 @@ describe('UI to v7 Server conversion preserves absent Settings', () => {
             return current.encryptionMode === 'e2ee' ? buildAccountEncryptionMigrateToPlainRequest({ ...common,
                 fetchConnectedServiceCredentialSealed: async () => { throw new Error('No Connected Accounts in this fixture'); },
                 decryptAutomationTemplateRaw: async () => { throw new Error('No Automations in this fixture'); } })
-                : buildAccountEncryptionMigrateToE2eeRequest({ ...common, accountId: account.id, keyProof,
+                : buildAccountEncryptionMigrateToE2eeRequest({ ...common, accountId: account.id, keyProof, targetMaterial: { type: 'legacy', secret: seed },
                     fetchConnectedServiceCredentialPlain: async () => { throw new Error('No Connected Accounts in this fixture'); } });
         };
         const app = Fastify({ logger: false });

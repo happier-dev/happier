@@ -10,7 +10,7 @@ import { getRandomBytes } from '@/platform/cryptoRandom';
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { AccountRecipientKeyUnavailableError, projectVerifiedOtherResourceRecipientV1, summarizeResourceRecipientReadinessV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
-import { AccountScopedContentRootRequiredError, admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { AccountScopedContentRootRequiredError, admitAccountWritePolicy, type AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { ConnectedServiceIdSchema } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { z } from 'zod/mini';
 import { Modal } from '@/modal';
@@ -119,6 +119,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
     const { credentials, profile, settingsScope, accountEncryptionMode } = params;
     const nextMode = params.toMode;
     let temporaryRecoverySecret: Uint8Array | undefined;
+    let targetMaterial: AccountScopedCryptoMaterial | undefined;
     let capturedRequest: Awaited<ReturnType<typeof captureAccountSettingsRequest>> = null;
     const stagedArtifactUploads: string[] = [];
     const stagedDiscussionUploads: string[] = [];
@@ -314,6 +315,9 @@ export async function convertAccountEncryptionMode(params: Readonly<{
             ? resolveHomeKeyChallengeExpectedAudience({ kind: 'saved_profile', profileRef: target.serverId })
             : null;
         if (preparedE2eeKey && !expectedAudience) throw new AccountRecipientKeyUnavailableError('update_required');
+        if (preparedE2eeKey) {
+            targetMaterial = resolveAccountScopedCryptoMaterialFromCredentials(preparedE2eeKey.credentials, true);
+        }
         if (preparedE2eeKey?.requiresExternalAuthProof && expectedAudience) {
             const enrollment = await createFirstAccountPqEnrollmentFromRecoverySecretV1({
                 homeId: expectedAudience.serverIdentityId, accountId,
@@ -330,18 +334,11 @@ export async function convertAccountEncryptionMode(params: Readonly<{
             const ed25519Pk = encodeBase64(decodeBase64(preparedE2eeKey.keyProof.publicKey), 'base64url');
             const admitted = await verifyAccountPqEnrollmentV1(response.enrollment, { homeId: expectedAudience.serverIdentityId, accountId, ed25519Pk });
             if (!admitted) throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
-            const material = resolveAccountScopedCryptoMaterialFromCredentials(credentials, true);
-            try {
-                if (!material.contentRoot) throw new AccountRecipientKeyUnavailableError('update_required');
-                const recipientPublicKey = encodeBase64(await deriveAccountXWingDraft11PublicKey(material.contentRoot), 'base64url');
-                requireCurrentScope();
-                if (recipientPublicKey !== admitted.binding.xWingDraft11Pk) {
-                    throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
-                }
-            } finally {
-                material.contentRoot?.fill(0);
-                if (material.type === 'legacy') material.secret.fill(0);
-                if (material.type === 'dataKey') material.machineKey.fill(0);
+            if (!targetMaterial?.contentRoot) throw new AccountRecipientKeyUnavailableError('update_required');
+            const recipientPublicKey = encodeBase64(await deriveAccountXWingDraft11PublicKey(targetMaterial.contentRoot), 'base64url');
+            requireCurrentScope();
+            if (recipientPublicKey !== admitted.binding.xWingDraft11Pk) {
+                throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
             }
             recipientProof = {
                 targetAccountRecipient: admitted,
@@ -621,9 +618,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
             })
             : await buildAccountEncryptionMigrateToE2eeRequest({
                 targetWritePolicy,
-                credentials:
-                    preparedE2eeKey!
-                        .credentials,
+                targetMaterial: targetMaterial!,
                 accountId,
                 expectedAccountVersion,
                 expectedSigningKeyFingerprint:
@@ -837,6 +832,9 @@ export async function convertAccountEncryptionMode(params: Readonly<{
         throw error;
     } finally {
         temporaryRecoverySecret?.fill(0);
+        targetMaterial?.contentRoot?.fill(0);
+        if (targetMaterial?.type === 'legacy') targetMaterial.secret.fill(0);
+        if (targetMaterial?.type === 'dataKey') targetMaterial.machineKey.fill(0);
         capturedRequest?.dispose();
     }
 }

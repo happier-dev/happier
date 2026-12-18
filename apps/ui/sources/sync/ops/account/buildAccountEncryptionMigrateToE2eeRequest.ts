@@ -1,6 +1,4 @@
 import type { AccountPqCurrentBindingProof } from '@happier-dev/protocol/crypto/accountPqCurrentBinding';
-import type { AuthCredentials } from '@/auth/storage/tokenStorage';
-import { isLegacyAuthCredentials } from '@/auth/storage/tokenStorage';
 import { stripLocalOnlyAccountSettings } from '@/sync/domains/settings/localOnlyAccountSettings';
 import type { Settings } from '@/sync/domains/settings/settings';
 import { normalizeVoiceSettingsServerDelta } from '@/sync/domains/settings/voiceSettingsPersistence';
@@ -17,14 +15,13 @@ import {
 } from '@happier-dev/protocol/account/encryptionMigrate';
 import type { KeyChallengeContinuationV1 } from '@happier-dev/protocol/auth/keyChallenge';
 import { assertConnectedServiceCredentialRecordBinding } from '@happier-dev/protocol/connect/connectedServiceCredentialBinding';
-import type { AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import type { AccountScopedCryptoMaterial, AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { sealConnectedServiceCredentialCiphertext } from '@happier-dev/protocol/connect/connectedServiceCipher';
 import type { ConnectedServiceId } from '@happier-dev/protocol/connect/connected-service-bindings';
 import type { QualifiedConnectedAccountConfigurationSnapshotV4, QualifiedConnectedAccountCredentialSnapshotV4, QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 
 import { getRandomBytes } from '@/platform/cryptoRandom';
-import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { convertAccountEncryptionMigrationTemplate } from './buildAccountEncryptionMigrationAutomations';
 import { buildAccountEncryptionSettingsHistoryDirective, sealSettingsForConversion, type AccountEncryptionSettingsHistoryMigrationCandidate } from './buildAccountEncryptionSettingsHistoryDirective';
 
@@ -74,7 +71,7 @@ type ConnectedServiceCredentialMetadataInput = Readonly<{
 }>;
 
 export async function buildAccountEncryptionMigrateToE2eeRequest(params: Readonly<{
-  credentials: AuthCredentials;
+  targetMaterial: AccountScopedCryptoMaterial;
   accountId: string;
   expectedAccountVersion: number;
   expectedSigningKeyFingerprint: string | null;
@@ -119,14 +116,7 @@ export async function buildAccountEncryptionMigrateToE2eeRequest(params: Readonl
     ref: QualifiedConnectedAccountRef,
   ) => Promise<QualifiedConnectedAccountConfigurationSnapshotV4>;
 }> & AccountEncryptionEntityCatalogMigrationCandidates & AccountEncryptionConnectedAccountCatalogMigrationCandidates): Promise<AccountEncryptionMigrateRequest> {
-  if (!isLegacyAuthCredentials(params.credentials)) {
-    throw new Error('Legacy credentials are required to migrate to e2ee');
-  }
-
-  const material = resolveAccountScopedCryptoMaterialFromCredentials(params.credentials, true);
-  if (material.type !== 'legacy') {
-    throw new Error('Legacy crypto material is required to migrate to e2ee');
-  }
+  const material = params.targetMaterial;
 
   const target = { mode: 'e2ee' as const, material, writePolicy: params.targetWritePolicy, randomBytes: getRandomBytes };
   const rawSettings = params.rawSettings ?? {};

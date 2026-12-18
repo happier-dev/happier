@@ -125,7 +125,7 @@ describe('buildAccountEncryptionMigrateToE2eeRequest', () => {
       return { proofSuite: 'ml-dsa-65' as const, challengeId: challenge.challengeId,
         signature: Buffer.from(signature).toString('base64') };
     };
-    const input = { ...CURRENTNESS, targetWritePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials: createLegacyCredentials(), recipientProof: { targetAccountRecipient, signContinuation },
+    const input = { ...CURRENTNESS, targetWritePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), targetMaterial: resolveAccountScopedCryptoMaterialFromCredentials(createLegacyCredentials(), true), recipientProof: { targetAccountRecipient, signContinuation },
       storageDirectives: EMPTY_STORAGE_DIRECTIVES,
       keyProof: { ...CONTENT_KEY_PROOF, publicKey: Buffer.from(locator).toString('base64') },
       expectedSettingsVersion: 7, settings: settingsParse({}), rawSettings: null, connectedServiceProfiles: [], automations: [],
@@ -173,7 +173,7 @@ describe('buildAccountEncryptionMigrateToE2eeRequest', () => {
     }));
     const result = await buildAccountEncryptionMigrateToE2eeRequest({
       targetWritePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
-      credentials, storageDirectives: EMPTY_STORAGE_DIRECTIVES, ...CURRENTNESS, keyProof: CONTENT_KEY_PROOF,
+      targetMaterial: resolveAccountScopedCryptoMaterialFromCredentials(credentials, true), storageDirectives: EMPTY_STORAGE_DIRECTIVES, ...CURRENTNESS, keyProof: CONTENT_KEY_PROOF,
       expectedSettingsVersion: 7, settings: settingsParse({}), rawSettings: {}, connectedServiceProfiles: [], automations: [],
       ...candidates,
       fetchConnectedServiceCredentialPlain: async () => { throw new Error('unexpected credential read'); },
@@ -205,7 +205,7 @@ describe('buildAccountEncryptionMigrateToE2eeRequest', () => {
     const parsedSettings = settingsParse(rawSettings);
     const request = await buildAccountEncryptionMigrateToE2eeRequest({
       targetWritePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
-      credentials, storageDirectives: EMPTY_STORAGE_DIRECTIVES, ...CURRENTNESS, keyProof: CONTENT_KEY_PROOF,
+      targetMaterial: resolveAccountScopedCryptoMaterialFromCredentials(credentials, true), storageDirectives: EMPTY_STORAGE_DIRECTIVES, ...CURRENTNESS, keyProof: CONTENT_KEY_PROOF,
       expectedSettingsVersion: 11, settings: parsedSettings, rawSettings,
       connectedServiceProfiles: [], automations: [],
       fetchConnectedServiceCredentialPlain: async () => { throw new Error('unexpected credential read'); },
@@ -232,7 +232,7 @@ describe('buildAccountEncryptionMigrateToE2eeRequest', () => {
     const credentials = createLegacyCredentials();
     const request = await buildAccountEncryptionMigrateToE2eeRequest({
       targetWritePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
-      credentials, storageDirectives: EMPTY_STORAGE_DIRECTIVES, ...CURRENTNESS, keyProof: CONTENT_KEY_PROOF,
+      targetMaterial: resolveAccountScopedCryptoMaterialFromCredentials(credentials, true), storageDirectives: EMPTY_STORAGE_DIRECTIVES, ...CURRENTNESS, keyProof: CONTENT_KEY_PROOF,
       expectedSettingsVersion: 7, settings: settingsParse({}), rawSettings: {}, connectedServiceProfiles: [], automations: [],
       ...Object.fromEntries(D10_CATALOGS.map(({ field, record, open }) => [field,
         { revision: 7, opened: state === 'deleted' ? null : open({ content: { t: 'plain', v: record }, mode: 'plain', material: null }) }])),
@@ -260,7 +260,7 @@ describe('buildAccountEncryptionMigrateToE2eeRequest', () => {
     expect(opened.status).toBe('partial');
     await expect(buildAccountEncryptionMigrateToE2eeRequest({
       targetWritePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
-      credentials: createLegacyCredentials(), storageDirectives: EMPTY_STORAGE_DIRECTIVES, ...CURRENTNESS, keyProof: CONTENT_KEY_PROOF,
+      targetMaterial: resolveAccountScopedCryptoMaterialFromCredentials(createLegacyCredentials(), true), storageDirectives: EMPTY_STORAGE_DIRECTIVES, ...CURRENTNESS, keyProof: CONTENT_KEY_PROOF,
       expectedSettingsVersion: 7, settings: settingsParse({}), rawSettings: {}, connectedServiceProfiles: [], automations: [],
       ...{ [field]: { revision: 7, opened } },
       fetchConnectedServiceCredentialPlain: async () => { throw new Error('unexpected credential read'); },
@@ -283,7 +283,7 @@ describe('buildAccountEncryptionMigrateToE2eeRequest', () => {
     };
     const request = await buildAccountEncryptionMigrateToE2eeRequest({
       targetWritePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
-      credentials, storageDirectives: EMPTY_STORAGE_DIRECTIVES, ...CURRENTNESS, keyProof: CONTENT_KEY_PROOF,
+      targetMaterial: resolveAccountScopedCryptoMaterialFromCredentials(credentials, true), storageDirectives: EMPTY_STORAGE_DIRECTIVES, ...CURRENTNESS, keyProof: CONTENT_KEY_PROOF,
       expectedSettingsVersion: 7, settings: settingsParse({}), rawSettings: {}, connectedServiceProfiles: [], automations: [],
       profileRows: { status: 'ready', authority: 'inactive', control: { record: control, revision: 6 }, controlRevision: 6,
         records, diagnostics: [], referenceGuardRevision: 519 },
@@ -352,7 +352,7 @@ describe('buildAccountEncryptionMigrateToE2eeRequest', () => {
       targetWritePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       storageDirectives: EMPTY_STORAGE_DIRECTIVES,
       ...CURRENTNESS,
-      credentials,
+      targetMaterial: resolveAccountScopedCryptoMaterialFromCredentials(credentials, true),
       keyProof: { ...CONTENT_KEY_PROOF, sign },
       expectedSettingsVersion: 1,
       settings: { schemaVersion: 2, backendEnabledById: {} } as any,
@@ -405,7 +405,7 @@ describe('buildAccountEncryptionMigrateToE2eeRequest', () => {
       targetWritePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       storageDirectives: EMPTY_STORAGE_DIRECTIVES,
       ...CURRENTNESS,
-      credentials,
+      targetMaterial: resolveAccountScopedCryptoMaterialFromCredentials(credentials, true),
       keyProof: {
         ...CONTENT_KEY_PROOF,
         sign,
@@ -460,7 +460,7 @@ describe('buildAccountEncryptionMigrateToE2eeRequest', () => {
       targetWritePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       storageDirectives: EMPTY_STORAGE_DIRECTIVES,
       ...CURRENTNESS,
-      credentials,
+      targetMaterial: resolveAccountScopedCryptoMaterialFromCredentials(credentials, true),
       keyProof: CONTENT_KEY_PROOF,
       expectedSettingsVersion: 1,
       settings: settingsParse({
@@ -559,7 +559,7 @@ describe('buildAccountEncryptionMigrateToE2eeRequest', () => {
       targetWritePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At }),
       storageDirectives: EMPTY_STORAGE_DIRECTIVES,
       ...CURRENTNESS,
-      credentials,
+      targetMaterial: resolveAccountScopedCryptoMaterialFromCredentials(credentials, true),
       keyProof: CONTENT_KEY_PROOF,
       expectedSettingsVersion: 1,
       settings: { schemaVersion: 2, backendEnabledById: {}, pushEnabled: true } as any,
@@ -626,7 +626,7 @@ describe('buildAccountEncryptionMigrateToE2eeRequest', () => {
       targetWritePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       storageDirectives: EMPTY_STORAGE_DIRECTIVES,
       ...CURRENTNESS,
-      credentials,
+      targetMaterial: resolveAccountScopedCryptoMaterialFromCredentials(credentials, true),
       keyProof: CONTENT_KEY_PROOF,
       expectedSettingsVersion: 1,
       settings: { schemaVersion: 2, backendEnabledById: {} } as any,

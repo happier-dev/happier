@@ -48,7 +48,7 @@ describe('MCP Account conversion census', () => {
     const binding = signAccountContentKeyBindingV1({ accountSigningSecretKey: signing.secretKey, contentPublicKey: recipient });
     const encryptedRequest = await buildAccountEncryptionMigrateToE2eeRequest({
       targetWritePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
-      ...common, accountId: 'owner', credentials, mcpServerCatalog: candidate,
+      ...common, accountId: 'owner', targetMaterial: resolveAccountScopedCryptoMaterialFromCredentials(credentials, true), mcpServerCatalog: candidate,
       keyProof: { v: 1, publicKey: encodeBase64(signing.publicKey), contentPublicKey: encodeBase64(recipient),
         contentPublicKeySig: encodeBase64(binding), sign: input => encodeBase64(tweetnacl.sign.detached(input, signing.secretKey)) },
       fetchConnectedServiceCredentialPlain: async () => { throw new Error('unexpected credential read'); },

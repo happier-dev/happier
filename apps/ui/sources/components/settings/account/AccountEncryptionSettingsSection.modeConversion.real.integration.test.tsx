@@ -66,7 +66,7 @@ const { installRealActionExecutorModuleLoader } = await import('@/dev/testkit/ha
 const { authGetTokenAtEndpoint } = await import('@/auth/flows/getToken');
 const { enrollCreatedAccountPq } = await import('@/auth/flows/enrollCreatedAccountPq');
 const { AuthProvider, getCurrentAuth, setCurrentAuth } = await import('@/auth/context/AuthContext');
-const { deriveRecoveryContentKey, isLegacyAuthCredentials, readAccountE2eeCustody, TokenStorage, withAccountE2eeCustody } = await import('@/auth/storage/tokenStorage');
+const { deriveRecoveryContentKey, isDataKeyAuthCredentials, isLegacyAuthCredentials, readAccountE2eeCustody, TokenStorage, withAccountE2eeCustody } = await import('@/auth/storage/tokenStorage');
 const { refreshStoredCredentialsForServer } = await import('@/auth/storage/refreshStoredCredentials');
 const {
     ACCOUNT_REFRESH_BOOTSTRAP_HTTP_PATH_V1, ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1,
@@ -320,7 +320,7 @@ it.each([false, true])('converts an enrolled Account with a purposes row present
 type CurrentAccount = Parameters<Parameters<typeof withCurrentAccount>[0]>[0];
 
 async function withEncryptionSettings({ scope, credentials }: CurrentAccount,
-    run: (toggle: (enable: boolean, options?: Readonly<{ approve?: boolean; inspectReview?: (summary: string | undefined) => void; closeRecovery?: () => void }>) => Promise<void>,
+    run: (toggle: (enable: boolean, options?: Readonly<{ approve?: boolean; inspectReview?: (summary: string | undefined) => void; closeRecovery?: () => void; enterRecovery?: Uint8Array }>) => Promise<void>,
         alert: MockInstance<typeof Modal.alertAsync>) => Promise<void>) {
     storage.getState().applySettingsLocal({ experiments: true, featureToggles: { 'encryption.accountOptOut': true },
         clientEncryptionRequirementV1: 'follow_account', clientEncryptionRequirementLocalV1: 'follow_account' });
@@ -335,6 +335,18 @@ async function withEncryptionSettings({ scope, credentials }: CurrentAccount,
             await vi.waitFor(() => expect(switchControl()?.props).toMatchObject({ disabled: false, value: !enable }), { timeout: 5000 });
             const approval = holdNativeConfirmation();
             const show = vi.mocked(Modal.show);
+            if (options?.enterRecovery) {
+                const present = show.getMockImplementation();
+                show.mockImplementation(config => {
+                    const props = config.props;
+                    if (props && typeof props === 'object' && 'onEntered' in props && typeof props.onEntered === 'function') {
+                        const entered = props.onEntered;
+                        queueMicrotask(() => entered({ secret: options.enterRecovery?.slice() }));
+                        return 'recovery-entered';
+                    }
+                    return present?.(config) ?? 'confirmation';
+                });
+            }
             if (options?.closeRecovery) {
                 const present = show.getMockImplementation();
                 show.mockImplementation(config => {
@@ -643,6 +655,42 @@ it('preserves all six current catalogs and Settings secrets through a Settings r
             expect(migrationRootExposure).toEqual([false, false]);
         });
     });
+});
+
+it('re-enables E2EE after recovery entry on a QR-linked data-key device', async () => {
+    const secret = nacl.randomBytes(32);
+    await withCurrentAccount(async fixture => {
+        const linkedCredentials = fixture.credentials;
+        if (!isDataKeyAuthCredentials(linkedCredentials)) throw new Error('Expected linked-device credentials');
+        const expectDeviceCustody = async (custody: 'historical' | 'active') => {
+            const credentials = await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: fixture.scope.serverId });
+            if (!credentials || !isDataKeyAuthCredentials(credentials) || isLegacyAuthCredentials(credentials)) {
+                throw new Error('Expected retained device data-key custody');
+            }
+            expect(readAccountE2eeCustody(credentials)).toBe(custody);
+            expect(credentials.encryption.publicKey === linkedCredentials.encryption.publicKey
+                && credentials.encryption.machineKey === linkedCredentials.encryption.machineKey
+                && credentials.encryption.contentRoot === linkedCredentials.encryption.contentRoot).toBe(true);
+        };
+        await withEncryptionSettings(fixture, async (toggle, alert) => {
+            await toggle(false);
+            expect(migrations, JSON.stringify(alert.mock.calls)).toEqual([200]);
+            await expectDeviceCustody('historical');
+
+            const beforeRecovery = homeRequests.length;
+            await toggle(true, { enterRecovery: secret });
+            expect(migrations, JSON.stringify({ alerts: alert.mock.calls, requests: homeRequests.slice(beforeRecovery) })).toEqual([200, 200]);
+            await expectDeviceCustody('active');
+
+            const response = await fixture.request('/v2/account/settings');
+            expect(response.status).toBe(200);
+            const { content } = await response.json();
+            expect(content).toMatchObject({ t: 'encrypted' });
+            const material = { type: 'legacy' as const, secret, contentRoot: deriveAccountContentRootV2(secret) };
+            const opened = openAccountScopedBlobCiphertext({ kind: 'account_settings', material, ciphertext: content.c });
+            expect(opened?.value).toMatchObject({ secrets: [{ id: 'fixture-secret' }] });
+        });
+    }, 'linked-device', undefined, secret);
 });
 
 async function createLayoutOneSession({ credentials, request }: CurrentAccount, name: string) {
