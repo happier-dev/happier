@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync, type Dirent } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -268,7 +268,7 @@ function syncBackGeminiCliState(params: {
   // whose only copy is about to be deleted with the temp home.
   const targetTmpDir = join(targetPaths.geminiDir, 'tmp');
   if (existsSync(targetTmpDir)) {
-    let projectEntries;
+    let projectEntries: Dirent[];
     try {
       projectEntries = readdirSync(targetTmpDir, { withFileTypes: true });
     } catch (error) {
@@ -279,7 +279,7 @@ function syncBackGeminiCliState(params: {
       if (!projectEntry.isDirectory()) continue;
       const chatsDir = join(targetTmpDir, projectEntry.name, 'chats');
       if (!existsSync(chatsDir)) continue;
-      let entries;
+      let entries: Dirent[];
       try {
         entries = readdirSync(chatsDir, { withFileTypes: true });
       } catch (error) {
