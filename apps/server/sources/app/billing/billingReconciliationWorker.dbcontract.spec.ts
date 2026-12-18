@@ -88,6 +88,12 @@ it("restores the verified paid floor at a non-midnight grant expiry without prov
     }
 });
 
+function deferredSignal() {
+    let resolve!: () => void;
+    const promise = new Promise<void>(complete => { resolve = complete; });
+    return { promise, resolve };
+}
+
 it("keeps the newer Team billing state when an older Polar response finishes last", async ({ onTestFinished }) => {
     const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
     const team = await db.team.create({ data: { name: "Team with reordered billing reads", paidSeats: 1 } });
@@ -103,8 +109,8 @@ it("keeps the newer Team billing state when an older Polar response finishes las
         current_period_end: periodEnd.toISOString(), units: 1, metadata: { team_id: team.id },
         product: { metadata: { happier_kind: "team" } },
     });
-    const entered = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
+    const entered = deferredSignal();
+    const release = deferredSignal();
     let reads = 0;
     const polar = createPolarClient({ accessToken: "fixture", baseUrl: "https://api.polar.sh", webhookSecret: null }, async url => {
         const path = new URL(String(url)).pathname;
