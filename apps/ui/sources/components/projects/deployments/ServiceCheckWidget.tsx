@@ -32,7 +32,6 @@ import {
   serviceCheckStatusWord,
   serviceCheckUptimeText,
 } from './serviceCheckPresentation';
-import { useEnvironmentName } from './useEnvironmentName';
 
 const m = 'projects.deployments.monitoring' as const;
 const NO_MARK_TITLE = null;
@@ -49,8 +48,7 @@ export function ServiceCheckWidgetBody(props: Readonly<{ input: Readonly<Record<
   const checks = useAccountConfiguredChecks(scope, presented && address !== null, address ?? undefined);
   const row = checks.rows[0];
   const head = row ? serviceCheckShownDefinition(row.definitionFacts, null) : null;
-  const environmentId = presented && head?.kind === 'available' ? head.definition.keyFlow?.environmentId ?? null : null;
-  const environment = useEnvironmentName(row?.scope.serverId ?? null, environmentId).name;
+  const environment = presented && head?.kind === 'available' ? head.definition.keyFlowEnvironmentName ?? null : null;
   if (!address) return <ServiceCheckWidgetState text={t(`${m}.widgetChooseCheck`)} testID={`${props.testID}.choose`} />;
   if (row) return <ServiceCheckWidgetView row={row} environmentName={environment} testID={props.testID} />;
   return checks.coverage === 'loading' ? <ServiceCheckWidgetLoading testID={`${props.testID}.loading`} />

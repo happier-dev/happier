@@ -14,6 +14,7 @@ import { HEALTH_CHECK_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/he
 import { ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { PluginUiJsonValueV1Schema, type PluginUiSurfaceContextV1 } from '@happier-dev/protocol/plugins/ui';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
+import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
 import { TriageDetailSurfaceInputV1Schema } from '@happier-dev/triage-protocol/v1';
 import { PluginUiHostPresentationScope } from '@happier-dev/plugin-ui/advanced';
@@ -43,6 +44,8 @@ const { ItemList } = await import('@/components/ui/lists/ItemList');
 const { AccountNoticeInvestigationBoundary } = await import('@/hooks/inbox/AccountNoticeInvestigationProvider');
 const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
 const { ServiceCheckDetail } = await import('./ServiceCheckDetail');
+const { ServiceCheckWidgetBody } = await import('./ServiceCheckWidget');
+const { WidgetFrameBodyCaptionContext } = await import('@/components/widgets/frame/widgetFrameBodyCaption');
 const { ServiceCheckList } = await import('./ServiceCheckList');
 const { ServiceCheckResponseTrend } = await import('./ServiceCheckResponseTrend');
 const { StackedSeriesChart } = await import('@happier-dev/plugin-ui/presentation');
@@ -179,7 +182,7 @@ it('opens a Key flow check and reads its trend and routes from its collector onc
   expect(screen.findHostByTestId('services.check.response')).toBeFalsy();
 });
 
-it('opens a Team Environment Key flow on its foreign collector without Machine access and preserves the Home refusal', async () => {
+it.each(['detail', 'widget'] as const)('opens a Team Environment Key flow (%s)', async (surface) => {
   const serverIdentityId = 'srv_check_team_collector';
   const accountId = 'team-reader';
   const collectorId = 'foreign-collector';
@@ -213,14 +216,36 @@ it('opens a Team Environment Key flow on its foreign collector without Machine a
     telemetryMachineId: collectorId, owner: { kind: 'team', teamId: 'services-team' },
     capabilities: { role: 'reader', read: true, deploy: false, editData: false, manage: false,
       manageBindings: false, manageTargets: false, delete: false } });
+  const collectionPath = '/v1/deployments/environments';
+  const detailPath = `${collectionPath}/${keyFlow.environmentId}`;
+  const content = { ...createDeploymentEnvironmentDetailV1().content, name: 'Checkout production' };
   const captured = await captureLazyActionAccountContext(scope.serverId);
   try {
     await captured.createArtifactDocument({ artifactId: environment.contentArtifactId,
-      header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Checkout production' }, body: '{}' });
+      header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: content.name }, body: JSON.stringify(content) });
   } finally { captured.dispose(); }
-  account.home.answer(scope.serverId, 'GET /v1/deployments/environments', {
+  account.home.answer(scope.serverId, `GET ${collectionPath}`, {
     body: { ok: true, items: [environment], nextCursor: null, coverage: 'complete' },
   });
+  if (surface === 'widget') {
+    account.home.answer(scope.serverId, `GET ${detailPath}`, { body: { ok: true, environment, targetLinks: [] } });
+    const readCount = (path: string) => account.home.requests.filter(request => request.path.split('?')[0] === path).length;
+    let caption: string | null = null;
+    const screen = await renderScreen(<AccountNoticeInvestigationBoundary>
+      <PluginSurfaceFocusEligibilityProvider active>
+        <WidgetFrameBodyCaptionContext.Provider value={value => { caption = value; }}>
+          <ServiceCheckWidgetBody input={{ check: { serverId: scope.serverId, automationId, triggerId } }}
+            serverId={scope.serverId} testID="check-widget" />
+        </WidgetFrameBodyCaptionContext.Provider>
+      </PluginSurfaceFocusEligibilityProvider>
+    </AccountNoticeInvestigationBoundary>);
+    try {
+      expect(readCount(collectionPath)).toBe(1);
+      expect(readCount(detailPath), 'Selected Key flow does not reopen its Environment').toBe(0);
+      expect(caption).toContain(content.name);
+    } finally { await screen.unmount(); }
+    return;
+  }
   const collector = createTelemetryCollectorActionBoundary({ accountId, custodianAccountId: 'collector-owner', serverIdentityId,
     machineId: collectorId, readMetrics: () => read });
   const mint = '/v1/actions/action.invoke/execution-authorization';

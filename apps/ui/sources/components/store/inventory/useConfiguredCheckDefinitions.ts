@@ -25,7 +25,7 @@ import { resolveAccountScopedStorageContext } from '@/sync/encryption/accountSto
 export type ConfiguredCheckDefinitionFacts =
     | Readonly<{ kind: 'loading' | 'unavailable' }>
     | Readonly<{ kind: 'available'; checks: readonly (Pick<ServiceCheckDefinitionFacts, 'checkId' | 'customName' | 'name' | 'targetLabel' | 'titleTarget' | 'periodMs' | 'domainId' | 'keyFlow'>
-        & Readonly<{ collectorMachineId?: string }>)[];
+        & Readonly<{ collectorMachineId?: string; keyFlowEnvironmentName?: string }>)[];
         environmentNames?: ReadonlyMap<string, string>;
         /** The Machine assigned to run the source's checks; null until assigned, or when results arrive by webhook. */
         observerMachineId: string | null }>;
@@ -252,7 +252,7 @@ export function useConfiguredCheckDefinitions(lifetime: ServerAccountScopeLifeti
     const environments = environmentPage.snapshot.value?.items;
     const environmentLookup = React.useMemo(() => environments ? {
         names: new Map(environments.map(row => [row.environment.id, row.title])),
-        collectors: new Map(environments.map(row => [row.environment.id, row.environment.telemetryMachineId])),
+        byId: new Map(environments.map(row => [row.environment.id, row])),
     } : undefined, [environments]);
     const domainPage = useDeploymentDomainPage(controller, domainDemand, needsDomains ? { domainIds } : {});
     const domains = domainPage.snapshot.value?.items ?? NO_DOMAINS;
@@ -302,9 +302,12 @@ export function useConfiguredCheckDefinitions(lifetime: ServerAccountScopeLifeti
                 return declaration ? resolvePluginLocalizedText({ projection, pluginId: kind.pluginId, value: declaration.title }) : null;
             } });
             return [entry.key, checks ? { kind: 'available', checks: checks.map(({ checkId, customName, name, targetLabel, titleTarget, periodMs, domainId, keyFlow }) => {
-                const collectorMachineId = keyFlow ? environmentLookup?.collectors.get(keyFlow.environmentId) : undefined;
+                const environment = keyFlow ? environmentLookup?.byId.get(keyFlow.environmentId) : undefined;
+                const collectorMachineId = environment?.environment.telemetryMachineId;
                 return { checkId, customName, name, targetLabel, titleTarget, periodMs, domainId, keyFlow,
-                    ...(collectorMachineId ? { collectorMachineId } : {}) };
+                    ...(collectorMachineId ? { collectorMachineId } : {}),
+                    ...(environment && environment.environment.contentRedacted !== true
+                        ? { keyFlowEnvironmentName: environment.title } : {}) };
             }), environmentNames: environmentLookup?.names,
                 observerMachineId: entry.observation?.kind === 'durablePush' ? null : entry.observation?.watcher?.machineId ?? null } : UNAVAILABLE];
         }));
