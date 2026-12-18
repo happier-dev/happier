@@ -14,6 +14,7 @@ import { randomUUID } from '@/platform/randomUUID';
 import { PluginUiWatchPresenceRequestV1Schema } from '@happier-dev/protocol/plugins/ui';
 import { watchArtifactHumanPresence } from '@/sync/domains/session/humanPresence/sessionHumanPresenceRuntime';
 import { t } from '@/text';
+import { MACHINES_ADD_ROUTE } from '@/components/settings/machines/collection/machineCollectionModel';
 import { createPluginWidgetAreaHostHandler } from './pluginWidgetAreaHost';
 import { createPluginOpenAutomationEventHostApiHandler } from './pluginOpenAutomationEventHostApi';
 import { createPluginWorkspaceFilePicker } from './pluginWorkspaceFilePicker';
@@ -1829,7 +1830,8 @@ export function createBoundPluginSurfaceController(input: Readonly<{
         ...(interactionRequester ? { interactionRequester } : {}),
         isMethodAvailable,
         resolveUnavailableError: (error, request) => {
-            const sentence = describeMachineUnavailable(error.diagnostics, request);
+            const notice = describeMachineNotice(error.diagnostics, request);
+            const sentence = notice?.sentence;
             if (sentence && !machineNoticeLent) {
                 machineNoticeLent = true;
                 input.facts.onMachineUnavailable?.(() => describeMachineNotice(error.diagnostics, request));
@@ -1842,6 +1844,9 @@ export function createBoundPluginSurfaceController(input: Readonly<{
                 ...(failure.phase === undefined ? {} : { phase: failure.phase }),
                 ...(failure.retryable === undefined ? {} : { retryable: failure.retryable }),
                 ...(sentence ? { message: sentence } : {}) };
+            if (request.method === 'executeAction' && notice?.addMachine && error.remediation === undefined) {
+                return { ...error, message: error.message ?? notice.sentence, remediation: { kind: 'openSettings', path: MACHINES_ADD_ROUTE } };
+            }
             return error.message || !sentence ? undefined : { ...error, message: sentence };
         },
         isConnectionPending: (error, request, options) => isConnectionPending(error.diagnostics, request, options),

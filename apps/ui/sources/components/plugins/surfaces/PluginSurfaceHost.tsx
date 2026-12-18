@@ -53,6 +53,7 @@ import type { PluginDeclarativePreparedTargetedSurfaceInventoryEntryV1 } from '@
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import { arePluginMachineExecutionOriginsEqual, getPluginMachineExecutionOriginRef, getPluginMachineExecutionRouting, type PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import { PluginMachineExecutionOriginSelectorView, usePluginMachineExecutionOriginPagePicker, usePluginMachineExecutionOriginPickerOpener } from '@/components/settings/machines/PluginMachineExecutionOriginSelector';
+import { MACHINES_ADD_ROUTE } from '@/components/settings/machines/collection/machineCollectionModel';
 import { useAddMachineAction } from '@/components/settings/machines/collection/useAddMachineAction';
 import { readPluginSurfaceMachineDemand, usePluginSurfaceExecutionOrigin } from './pluginSurfaceExecutionOrigin';
 import { useWidgetFrameHeaderBinding, WidgetFrameHeaderAction } from '@/components/widgets/frame/widgetFrameHeaderBinding';
@@ -1343,6 +1344,8 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
     // A widget card never owns its page's primary: its plugin states offer their way forward quiet, like the host's.
     const hostQuietStateActions = useSurfaceStateQuietActions();
     const { readMachineResourceRecovery } = props;
+    const addMachineAction = useAddMachineAction(useRouter());
+    const isAppPage = canonicalIdentity.mount.kind === 'destination' && canonicalIdentity.mount.container === 'appPage';
     const destinationRowRenderer = usePluginDestinationRowRenderer();
     const findRegistrationHost = useFindSurfaceRegistrationHost();
     const mediaStage = usePluginUiMediaStage();
@@ -1415,6 +1418,15 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
                 ...(hostStateSize === undefined ? {} : { stateSize: hostStateSize }),
                 ...(hostQuietStateActions ? { stateActions: 'quiet' as const } : {}),
                 readMachineResourceRecovery,
+                ...(isAppPage ? {
+                    renderActionFailureRecovery: failure => {
+                        const remediation = failure.remediation;
+                        if (remediation?.kind !== 'openSettings' || remediation.path !== MACHINES_ADD_ROUTE) return undefined;
+                        return <SurfaceStateCard kind="unavailable" size="line"
+                            title={failure.message ?? failure.error ?? failure.errorCode}
+                            testID="plugin-surface-machine-required" action={addMachineAction} />;
+                    },
+                } : {}),
                 ...(detailsPaneBinding === null ? {} : { detailsPane: detailsPaneBinding }),
                 ...(paneHeaderBinding === null ? {} : { paneHeader: paneHeaderBinding }),
             },
@@ -1429,6 +1441,8 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
             props.entityDragBinding,
             hostStateSize,
             hostQuietStateActions,
+            isAppPage,
+            addMachineAction,
             readMachineResourceRecovery,
             detailsPaneBinding,
             paneHeaderBinding,

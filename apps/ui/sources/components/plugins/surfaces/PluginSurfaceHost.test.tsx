@@ -4284,6 +4284,79 @@ describe('PluginSurfacePlacementHost', () => {
         }
     });
 
+    it('lets a page Action failure claim the host Add a machine recovery', async () => {
+        const { Action, LoadingState } = await import('@happier-dev/plugin-ui');
+        const { projectPluginActionRejectionV1 } = await import('@happier-dev/plugin-ui/hostApi');
+        const { PluginSurfacePlacementHost } = await import('./PluginSurfaceHost');
+        const { router } = await import('expo-router');
+        const { storage } = await import('@/sync/domains/state/storage');
+        const pluginId = 'acme.browser';
+        const retry = vi.fn();
+        const retryArchive = vi.fn();
+        const push = vi.spyOn(router, 'push');
+        onTestFinished(() => push.mockRestore());
+        reactNativeSurfaceRuntime.enabled = true;
+        reactNativeSurfaceRuntime.module = {
+            renderSurface: defineUiSurface(function Page(context: RenderContext) {
+                const translate = usePluginTranslation();
+                const [execution, setExecution] = React.useState<ReturnType<typeof projectPluginActionRejectionV1> | null>(null);
+                const read = () => context.hostApi.executeAction('read-index', {}).catch(error => {
+                    setExecution(projectPluginActionRejectionV1(error, translate));
+                });
+                return <>
+                    <LoadingState testID="pending-rows" title="Reading saved items" rows={2} />
+                    <Action.Failure execution={{ status: 'error', code: 'unavailable', message: 'Archive unavailable',
+                        authoredMessage: 'Archive unavailable', retryable: true }} onRetry={retryArchive} retryLabel="Retry archive" />
+                    <Button testID="read-index" title="Read index" onPress={read} />
+                    {execution ? <Action.Failure execution={execution} onRetry={retry} retryLabel="Try again" /> : null}
+                </>;
+            }),
+        };
+        await pluginSurfaceAccountLifetime.setScope({ serverId: 'server-a', accountId: 'account-a' },
+            path => path === '/v1/machines' ? Response.json([]) : undefined);
+        const lifetime = pluginSurfaceAccountLifetime.value!;
+        act(() => storage.getState().applyMachines([], true, { sourceServerId: lifetime.scope.serverId }));
+        replacePluginAccountAvailabilityProjection({ scope: lifetime.scope, snapshot: {
+            availabilityCursor: 1, materializations: [], snapshots: [], intentReads: [], inventoryComplete: true,
+        } });
+        const { occurrenceId: _occurrence, ...declaration } = surfacePlacementFixture({
+            binding: { pluginId, destinationId: 'page', rendererId: 'native-panel', container: 'appPage', target: { kind: 'app' } },
+            renderer: { kind: 'reactNative', contributionId: 'native-panel', requiredHostMethods: ['executeAction'] },
+        });
+        const placement = { ...declaration, hostSupplies: [], hostCompatibility: 'compatible' as const };
+        const projection = { ...generatedReactNativeProjection, generation: 1,
+            installedPackagesById: { [pluginId]: { id: pluginId, displayName: 'Index plugin', version: '1.0.0',
+                enabled: true, source: { kind: 'bundled' as const, locator: pluginId },
+                declaredExecution: { daemonActions: true, contributionPoints: false } } },
+            surfacePlacementsById: { [placement.id]: placement },
+            actionsById: { [`${pluginId}/read-index`]: projectedDaemonUiAction({
+                pluginId, localId: 'read-index', machineId: 'machine_1', materializationId: 'index-installation',
+            }) },
+        } satisfies PluginUiProjectionModel;
+        const screen = await renderScreen(<AppShellPluginUiProjectionValueProvider value={{
+            pluginUiProjection: projection, pluginBrowserProjection: null, phase: 'current', interactionEnabled: true,
+            machineId: null, serverId: lifetime.scope.serverId, platform: 'web', accountLifetime: lifetime,
+            reloadConnectedAccountProjection: () => {}, clientExecutableActivation: { status: 'ready' }, reloadClientExecutables: () => {},
+        }}><PluginSurfacePlacementHost placement={placement} pluginUiProjection={projection} platform="web"
+            reactNativeLoaderBackend={{ backendId: 'commonJs', available: true }} />
+        </AppShellPluginUiProjectionValueProvider>);
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('read-index'), surfaceFixtureDiagnostics(screen, pluginId)).not.toBeNull());
+            expect(screen.findByTestId('pending-rows:skeleton-row')).not.toBeNull();
+            expect(screen.findByTestId('plugin-surface-machine-required-action')).toBeNull();
+            await act(async () => { await screen.findByTestId('read-index')!.props.onPress(); });
+            expect(screen.findByTestId('pending-rows:skeleton-row')).not.toBeNull();
+            expect(screen.getTextContent()).toContain('Retry archive');
+            expect(screen.getTextContent()).not.toContain('Try again');
+            expect(screen.getTextContent()).toContain(t('settingsPlugins.targetSelection.noMachine'));
+            const action = screen.findByTestId('plugin-surface-machine-required-action');
+            expect(action).not.toBeNull();
+            await act(async () => { action!.props.onPress(); });
+            expect(push).toHaveBeenCalledWith('/settings/machines/add');
+            expect(retry).not.toHaveBeenCalled();
+        } finally { await screen.unmount(); }
+    });
+
     it.each(['activation_refused', 'no_materialization'] as const)(
         'lends the Administration %s notice through the real Host after a daemon Action is refused',
         async reason => {

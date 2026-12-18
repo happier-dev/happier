@@ -317,6 +317,7 @@ export type PluginUiAutomationPresentationScope = Readonly<{
 export type PluginUiPrivatePresentationHostOptions = Readonly<{
     supporterRingsEnabled?: boolean;
     readMachineResourceRecovery?: PluginUiPresentationHost['readMachineResourceRecovery'];
+    renderActionFailureRecovery?: PluginUiPresentationHost['renderActionFailureRecovery'];
     /** Borrow the physical mount's identity; an empty selection cannot capture the focused Account. */
     automations?: PluginUiAutomationPresentationScope;
     typography?: ReturnType<typeof readPluginUiHostTypography>;
@@ -788,6 +789,7 @@ export type PluginUiPrivatePresentationHost = Readonly<
     typeof PLUGIN_UI_PRIVATE_PRESENTATION_RENDERERS & {
         supporterRingsEnabled: boolean;
         readMachineResourceRecovery?: PluginUiPresentationHost['readMachineResourceRecovery'];
+        renderActionFailureRecovery?: PluginUiPresentationHost['renderActionFailureRecovery'];
         subscribeProjectRepositoryCatalog?: PluginUiPresentationHost['subscribeProjectRepositoryCatalog'];
         renderActionPropertyList?: PluginUiPresentationHost['renderActionPropertyList'];
         renderActionIconButton?: PluginUiPresentationHost['renderActionIconButton'];
@@ -970,6 +972,7 @@ export function createPluginUiPrivatePresentationHost(
         ...presentationRenderers,
         supporterRingsEnabled: options?.supporterRingsEnabled === true,
         ...(options?.readMachineResourceRecovery ? { readMachineResourceRecovery: options.readMachineResourceRecovery } : {}),
+        ...(options?.renderActionFailureRecovery ? { renderActionFailureRecovery: options.renderActionFailureRecovery } : {}),
         ...(automations && checkout && lifetime && areServerProfileIdentifiersEquivalent(checkout.serverId, lifetime.scope.serverId) ? {
             subscribeProjectRepositoryCatalog({ directory, manifest }, onChange) {
                 const isCurrent = () => lifetime.isCurrent() && automations.isCurrent();

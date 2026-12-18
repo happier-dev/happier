@@ -12,7 +12,7 @@ import { createContext, createElement, useContext, type ComponentType, type Reac
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { ReviewFinding } from '@happier-dev/plugin-sdk/reviews';
 import type { ScmFileViewedRequest, ScmFileViewedSource } from '@happier-dev/plugin-sdk/scm';
-import type { PluginUiActionControl, PluginUiActionControlPresentation, PluginUiHostApi, PluginUiTargetedContributionSurfaceV1 } from '@happier-dev/plugin-sdk/ui';
+import type { PluginUiActionControl, PluginUiActionControlPresentation, PluginUiActionFailureV1, PluginUiHostApi, PluginUiTargetedContributionSurfaceV1 } from '@happier-dev/plugin-sdk/ui';
 import type { NavigationListDestination } from '../components/NavigationList.js';
 import type { ItemProps } from '../components/List.js';
 import type { HappierUiPalette, HappierUiTypography } from '../environment/types.js';
@@ -262,6 +262,8 @@ export type PluginUiPresentationHost = Readonly<{
     description: string;
     action?: Readonly<{ label: string; onPress(): void; testID?: string }>;
   }> | undefined;
+  /** A host recovery for this settled Action's typed refusal. */
+  renderActionFailureRecovery?(failure: PluginUiActionFailureV1): ReactElement | undefined;
   /** The same selected-subject controller core resource pages use; no plugin-only attachment owner. */
   renderAutomationsSection?(props: AutomationsSectionProps): ReactNode;
   /** The selected subject uses the same mounted Run window owner as core Workflows. */

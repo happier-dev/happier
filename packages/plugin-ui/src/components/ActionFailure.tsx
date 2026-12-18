@@ -1,8 +1,10 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useContext, useEffect, useMemo, useState } from 'react';
 import { presentActionFailure, type PluginUiActionFailurePresentationV1, type PluginUiActionFailureV1 } from '@happier-dev/plugin-sdk/ui';
 
 import { usePluginHostApi } from '../hostApi/context.js';
 import type { PluginActionExecution } from '../hostApi/executeAction.js';
+import { useOptionalPluginUiPresentationHost } from '../presentationHost/context.js';
+import { PluginUiSurfaceNoticeContext } from '../presentationHost/surfaceNotice.js';
 import { ErrorState, type ErrorStateProps } from './State.js';
 
 type Failure = Extract<PluginActionExecution, { status: 'error' | 'outcomeUnknown' }>;
@@ -39,6 +41,10 @@ export function ActionFailureState({ failure, kind, onRetry, retryLabel, layout 
   failure: PluginUiActionFailureV1;
 }> & Pick<ErrorStateProps, 'kind' | 'onRetry' | 'retryLabel' | 'layout' | 'testID'>) {
   const host = usePluginHostApi();
+  const surfaceNotice = useContext(PluginUiSurfaceNoticeContext);
+  const presentationHost = useOptionalPluginUiPresentationHost();
+  const recovery = surfaceNotice === null ? presentationHost?.renderActionFailureRecovery?.(failure) : undefined;
+  const hasRecovery = recovery !== undefined;
   const [presented, setPresented] = useState<Readonly<{
     failure: PluginUiActionFailureV1;
     host: typeof host;
@@ -46,6 +52,7 @@ export function ActionFailureState({ failure, kind, onRetry, retryLabel, layout 
   }> | null>(null);
 
   useEffect(() => {
+    if (hasRecovery) return;
     const controller = new AbortController();
     void presentActionFailure(host, failure, { signal: controller.signal }).then(presentation => {
       if (!controller.signal.aborted) setPresented({ failure, host, presentation });
@@ -53,7 +60,9 @@ export function ActionFailureState({ failure, kind, onRetry, retryLabel, layout 
       // The synchronous reason and code remain available if presentation is withdrawn.
     });
     return () => controller.abort();
-  }, [failure, host]);
+  }, [failure, hasRecovery, host]);
+
+  if (recovery) return recovery;
 
   const presentation = presented?.failure === failure && presented.host === host ? presented.presentation : null;
   // `denied` draws a refusal by policy (editing turned off) without the failed colour; the caller reads the typed code.
