@@ -13,6 +13,7 @@ import { primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { updateEffectiveHomeViewState } from '@/sync/domains/server/selection/homeViewSelectionState';
 import { storage } from '@/sync/domains/state/storageStore';
+import * as usageCache from '@/sync/domains/connectedServices/accountUsage/providerAccountUsageCache';
 import { getProviderAccountUsageCacheState, subscribeProviderAccountUsageCache, updateProviderAccountUsageCacheEntries } from '@/sync/domains/connectedServices/accountUsage/providerAccountUsageCache';
 import { buildProviderAccountUsageScopeKey } from '@/sync/domains/connectedServices/accountUsage/providerAccountUsageLoadRoute';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
@@ -479,6 +480,45 @@ describe('useProviderAccountUsageSnapshots', () => {
         expect(current.snapshotsByRecordId[snapshot.recordId]).toEqual(fresh);
         expect(boundary.usageRead).toHaveBeenCalledTimes(2);
         await screen.unmount();
+    });
+
+    it('does no cache selection without a raw quota record and follows an admitted record when reopened', async () => {
+        const snapshot = makeUsageSnapshot('gauge-resolved');
+        const scope = buildProviderAccountUsageScopeKey({ ...getActiveServerSnapshot(),
+            credentialScope: resolveAuthCredentialsScopeKey(boundary.account.credentials) });
+        const publish = async (used: number) => {
+            const value = { ...snapshot, meters: [{ ...snapshot.meters[0]!, used }] };
+            await act(async () => updateProviderAccountUsageCacheEntries(scope, entries => ({ ...entries,
+                [snapshot.recordId]: { snapshot: value, loading: false, hadError: false, nextFetchAtMs: Number.POSITIVE_INFINITY },
+            })));
+            return value;
+        };
+        // Count cache reads without substituting the owner or its publications.
+        const reads = vi.spyOn(usageCache, 'getProviderAccountUsageCacheState');
+        const hook = await renderHook(({ recordIds }: { recordIds: string[] }) =>
+            useProviderAccountUsageSnapshots(recordIds, { fetchPolicy: 'cache_only' }),
+        { initialProps: { recordIds: [] }, wrapper: Wrapper });
+        try {
+            await flushHookEffects();
+            reads.mockClear();
+            const cached = await publish(11);
+            expect.soft(reads, 'a visible gauge without a raw record does no work on a cache publication')
+                .not.toHaveBeenCalled();
+            await hook.rerender({ recordIds: [snapshot.recordId] });
+            expect(hook.getCurrent().snapshotsByRecordId[snapshot.recordId]).toEqual(cached);
+            const current = await publish(22);
+            expect(hook.getCurrent().snapshotsByRecordId[snapshot.recordId]).toEqual(current);
+            await hook.rerender({ recordIds: [] });
+            reads.mockClear();
+            const latest = await publish(33);
+            expect.soft(reads, 'withdrawing the raw record also withdraws observation').not.toHaveBeenCalled();
+            await hook.rerender({ recordIds: [snapshot.recordId] });
+            expect(hook.getCurrent().snapshotsByRecordId[snapshot.recordId]).toEqual(latest);
+            expect(boundary.usageRead).not.toHaveBeenCalled();
+        } finally {
+            await hook.unmount();
+            reads.mockRestore();
+        }
     });
 
     it('subscribes only to requested records while still delivering changes to those records', async () => {

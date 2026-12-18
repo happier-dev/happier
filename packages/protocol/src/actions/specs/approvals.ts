@@ -115,6 +115,7 @@ function createApprovalRequestActionSpecs(): readonly [
   } satisfies PreNormalizedActionSpec,
   {
     id: 'approval.request.get', returnsContent: 'none', executionPlacement: 'account', approvalPolicy: { control: true }, approval: {result: 'required'},
+    requesterAccountContentDemandForInput: () => true,
     prompting: { voiceHotPath: true },
     title: 'Get approval request',
     description: 'Fetch one approval request by approval artifact id.',

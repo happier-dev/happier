@@ -301,8 +301,9 @@ function resolveHappierSeriesScale(
   }
   // The picture may use rescaled coordinates; exact alternatives always use untouched raw values.
   const coordinateUnit = options.variant !== 'line' && !options.normalized && overflowingStack ? largest : 1;
-  let min = 0;
-  let max = options.normalized ? 1 : 0;
+  const fitLine = options.variant === 'line' && options.fitLine;
+  let min = fitLine ? Infinity : 0;
+  let max = fitLine ? -Infinity : options.normalized ? 1 : 0;
   const valuesByBucket = points.map((point) => {
     const raw = lookup.map((entry) => { const y = entry.get(point.id)?.y; return typeof y === 'number' && Number.isFinite(y) ? y : null; });
     const normalizationUnit = options.normalized ? raw.reduce<number>((maxValue, value, index) =>
@@ -317,16 +318,20 @@ function resolveHappierSeriesScale(
       const lower = options.variant === 'line' || entry.overlay ? 0 : scaled < 0 ? negative : positive;
       const upper = lower + scaled;
       if (!entry.overlay) { if (scaled < 0) negative = upper; else positive = upper; }
-      min = Math.min(min, upper); max = Math.max(max, upper);
+      const domainValue = fitLine ? value : upper;
+      if (domainValue !== null) {
+        min = Math.min(min, domainValue);
+        max = Math.max(max, domainValue);
+      }
       const ink = lookup[index]!.get(point.id);
       return { seriesId: entry.id, label: entry.label, value, lower, upper,
         ...(ink?.color ? { color: ink.color } : {}), ...(ink?.opacity === undefined ? {} : { opacity: ink.opacity }) };
     });
     return values;
   });
-  if (options.variant === 'line' && options.fitLine) {
-    const values = valuesByBucket.flatMap((values) => values.flatMap((entry) => entry.value === null ? [] : [entry.value]));
-    if (values.length) { min = Math.min(...values); max = Math.max(...values); }
+  if (min === Infinity) {
+    min = 0;
+    max = options.normalized ? 1 : 0;
   }
   if (!options.normalized && options.minimumMaximum !== undefined && Number.isFinite(options.minimumMaximum)) {
     max = Math.max(max, options.minimumMaximum / coordinateUnit);
@@ -364,10 +369,18 @@ export function resolveHappierSeriesGeometry(series: readonly HappierSeries[], o
   }));
   const { min, max } = left;
   const yAt = (value: number, axis: HappierSeriesAxis = 'left') => (axis === 'right' && right ? right : left).yAt(value);
-  const numericX = buckets.flatMap((bucket) => typeof bucket.x === 'number' && Number.isFinite(bucket.x) ? [bucket.x] : []);
-  const allNumeric = options.variant !== 'bar' && numericX.length === buckets.length;
-  const minX = allNumeric ? Math.min(...numericX) : 0;
-  const maxX = allNumeric ? Math.max(...numericX) : 0;
+  const numericX: number[] = [];
+  let minX = Infinity;
+  let maxX = -Infinity;
+  if (options.variant !== 'bar') {
+    for (const { x } of buckets) {
+      if (typeof x !== 'number' || !Number.isFinite(x)) break;
+      numericX.push(x);
+      minX = Math.min(minX, x);
+      maxX = Math.max(maxX, x);
+    }
+  }
+  const allNumeric = numericX.length > 0 && numericX.length === buckets.length;
   const xAt = (index: number) => buckets.length === 1 ? options.width / 2
     : allNumeric && minX !== maxX ? options.width * (resolveHappierDataDomainFraction(numericX[index]!, minX, maxX) ?? 0.5)
     : index * options.width / Math.max(1, buckets.length - 1);

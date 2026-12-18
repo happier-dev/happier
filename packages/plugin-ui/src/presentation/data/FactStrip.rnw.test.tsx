@@ -49,6 +49,16 @@ it('wraps a column fact\'s quiet line onto a second line instead of cutting it, 
   expect(lines(true)).toBe('1');
 });
 
+// FO-DESIGN-GOV U-2: a model id in the numeral role read as a broken figure ("muse - spark - 1.3").
+it('reads a name as text beside headline figures', () => {
+  const mount = mountThroughReactNativeWeb(<HappierFactStrip Text={RoleText} ruleColor="#ccc" layout="columns" scale="headline"
+    facts={[{ key: 'tokens', label: 'Tokens', value: '8M' }, { key: 'model', label: 'Go-to model', value: 'muse-spark-1.3', name: true }]} />);
+  try {
+    const roleOf = (value: string) => [...mount.container.querySelectorAll('[data-role]')].find(node => node.textContent === value)?.getAttribute('data-role');
+    expect([roleOf('8M'), roleOf('muse-spark-1.3')]).toEqual(['headline', 'value']);
+  } finally { mount.unmount(); }
+});
+
 // 77B Recap fact row: an abbreviated figure ("8M") keeps its exact reading, opened from the value where the host can.
 it('opens a fact\'s exact reading from its value', () => {
   const mount = mountThroughReactNativeWeb(<ChartInteractionProvider renderDatum={(datum, visual, testID) =>

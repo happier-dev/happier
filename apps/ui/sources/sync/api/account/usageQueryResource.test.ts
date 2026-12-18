@@ -7,11 +7,13 @@ import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usage
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { createCanonicalJsonSigningInput } from '@happier-dev/plugin-sdk';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createServedHomeAccountToken, serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { createServedHomeAccountToken, serveAccountHomes, type ServedHomeRequest } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createCompactSessionListRowFixture, createSessionReadBatchHttpBoundary, createUsageSessionEvidenceHttpBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { SessionReadBatchRequestV1Schema } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { createAccountKvHttpFixture } from '@/dev/testkit/fixtures/accountKvHttpFixture';
+import { applyProjectAccountRowsFixture, createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
+import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, buildProjectAccountRowPhysicalKeyV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { getUsageQueryKey, normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
@@ -395,6 +397,126 @@ describe('usage query captured Resource adapter', () => {
       const declined = entry.getSnapshot();
       expect(declined.value ? decodeUsageQueryResource(declined.value).results[0]?.accounting : undefined).toBeUndefined();
     } finally { release(); }
+  });
+
+  it('expands one opened Project census per Accounting demand and reads moved members on the next demand', async () => {
+    const admitted: Array<ReturnType<typeof UsageAnalyticsQueryRequestSchema.parse>> = [];
+    const captured = await context(request => {
+      if (request.path === '/v2/usage/query') {
+        admitted.push(UsageAnalyticsQueryRequestSchema.parse(request.body));
+        return Response.json(value);
+      }
+      if (request.path !== '/v2/usage/query-batch') return undefined;
+      const { queries } = UsageAnalyticsQueryBatchRequestSchema.parse(request.body);
+      admitted.push(...queries);
+      return Response.json({ v: 1, results: queries.map(query => ({ query, value })) });
+    });
+    let anchorReads = 0;
+    const homeId = captured.accountLifetime.scope.serverId;
+    const ref = (id: string, anchor: string, serverId = homeId) => ({
+      id, serverId, machineId: 'runner', rootPath: `/${id}`, createdAtMs: 1,
+      get projectKey() { anchorReads++; return anchor; },
+    });
+    const publish = (alphaMemberAnchor: string) => {
+      applyProjectAccountRowsFixture(storage, { workspaceRefs: [
+        ref('retained-z', alphaMemberAnchor), ref('retained-a', 'alpha'), ref('beta-member', 'beta'),
+        ref('unselected', 'other'), ref('foreign-member', 'alpha', 'different-home'),
+      ] });
+      anchorReads = 0;
+      admitted.length = 0;
+    };
+    const firstQuery = normalizeUsageQuery({ period: { startMs: 10_000, endMs: 11_000 },
+      projects: ['alpha'], includeComparison: true, includeQuota: false,
+      includeSessionEvidence: false, includeTranscriptEvidence: false, includeWorkEvidence: false });
+    const queries = [firstQuery, normalizeUsageQuery({ ...firstQuery, projects: ['beta', 'empty'], includeComparison: false })];
+    const requestedScopes = () => Object.fromEntries(admitted.map(request => {
+      const keys = request.filters?.projectKeys ?? [];
+      return [`${request.dateRange?.startMs}:${keys[0]}`, [...keys].sort()];
+    }));
+    publish('alpha');
+    const first = await readUiUsageQueryBatch(captured, { queries });
+    expect(first.results.every(result => result.accounting?.totals.eventCount === value.totals.eventCount)).toBe(true);
+    expect(admitted).toHaveLength(3);
+    expect(requestedScopes()).toEqual({
+      '9000:alpha': ['alpha', 'retained-a', 'retained-z'],
+      '10000:alpha': ['alpha', 'retained-a', 'retained-z'],
+      '10000:beta': ['beta', 'beta-member', 'empty'],
+    });
+    expect.soft(anchorReads, 'four qualified WorkspaceRefs visit the scope owner once for three reads').toBe(4);
+
+    publish('beta');
+    const next = await readUiUsageQueryBatch(captured, { queries });
+    expect(next.results.every(result => result.accounting?.totals.eventCount === value.totals.eventCount)).toBe(true);
+    expect(admitted).toHaveLength(3);
+    expect(requestedScopes()).toEqual({
+      '9000:alpha': ['alpha', 'retained-a'],
+      '10000:alpha': ['alpha', 'retained-a'],
+      '10000:beta': ['beta', 'beta-member', 'empty', 'retained-z'],
+    });
+    expect.soft(anchorReads, 'moving a checkout affects the very next batch').toBe(4);
+  });
+
+  it('reads the same Project through a Home switch and a newer Project row revision', async () => {
+    const homeA = { key: 'a', serverUrl: 'https://usage-project-a.test', serverIdentityId: 'srv_usage_project_a',
+      accountId: 'usage-project-a', currentAccount: true };
+    const homeB = { key: 'b', serverUrl: 'https://usage-project-b.test', serverIdentityId: 'srv_usage_project_b',
+      accountId: 'usage-project-b', currentAccount: true };
+    const requests: { home: string; accountId: string | null; keys: readonly string[] }[] = [];
+    let revisionB = 1;
+    const projectRows = (serverId: string, member: string, revision: number) => {
+      const workspace = (id: string, projectKey: string) => ({ id, serverId, projectKey, machineId: 'runner',
+        rootPath: `/${id}`, createdAtMs: 1 });
+      const census = createPlainProjectAccountRowListFixture({ workspaceRefs: [workspace('shared', 'shared'),
+        workspace(member, revision === 1 ? 'shared' : 'different'), workspace('next-b', revision === 1 ? 'different' : 'shared')] });
+      return { ...census, rows: census.rows.map(row => row.key.kind === 'workspace-ref' && row.key.id !== 'shared'
+        ? { ...row, revision } : row) };
+    };
+    const answerUsage = (request: ServedHomeRequest,
+      query: ReturnType<typeof UsageAnalyticsQueryRequestSchema.parse>) => {
+      requests.push({ home: request.home, accountId: request.accountId, keys: [...(query.filters?.projectKeys ?? [])].sort() });
+      return value;
+    };
+    home = await serveAccountHomes({ homes: [homeB, homeA], route: request => {
+      if (request.path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) return Response.json(request.home === 'a'
+        ? projectRows(homeA.serverIdentityId, 'member-a', 1) : projectRows(homeB.serverIdentityId, 'member-b', revisionB));
+      if (request.path === '/v2/usage/query') return Response.json(answerUsage(request, UsageAnalyticsQueryRequestSchema.parse(request.body)));
+      if (request.path === '/v2/usage/query-batch') {
+        const { queries } = UsageAnalyticsQueryBatchRequestSchema.parse(request.body);
+        return Response.json({ v: 1, results: queries.map(query => ({ query, value: answerUsage(request, query) })) });
+      }
+      if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse());
+      return createEmptyAccountBootstrapHttpResponse(request.path, { method: request.method, headers: request.headers }) ?? undefined;
+    } });
+    const [{ TokenStorage }, { setActiveServer }, { switchConnectionToActiveServer }, { sync }] = await Promise.all([
+      import('@/auth/storage/tokenStorage'), import('@/sync/domains/server/serverRuntime'),
+      import('@/sync/runtime/orchestration/connectionManager'), import('@/sync/sync'),
+    ]);
+    const query = normalizeUsageQuery({ period: { startMs: 10_000, endMs: 11_000 }, projects: ['shared'],
+      includeComparison: false, includeQuota: false, includeSessionEvidence: false, includeTranscriptEvidence: false, includeWorkEvidence: false });
+    async function readProject(spec: typeof homeA, expectedMember: string, revision: number) {
+      await sync.awaitBootstrapForegroundAcquisition();
+      await sync.refreshProfile();
+      expect(await sync.refreshProjectAccountRows(undefined, { fresh: true })).toEqual({ status: 'ready' });
+      const snapshot = storage.getState().projectAccountRows;
+      expect(snapshot?.scope).toEqual({ serverId: spec.serverIdentityId, accountId: spec.accountId });
+      expect(snapshot?.revisionsByPhysicalKey[buildProjectAccountRowPhysicalKeyV1({
+        kind: 'workspace-ref', serverId: spec.serverIdentityId, id: expectedMember,
+      })]).toBe(revision);
+      const credentials = await TokenStorage.getCredentialsForServerUrl(spec.serverUrl);
+      const captured = credentials && captureUiUsageQueryAccountContext(credentials);
+      if (!captured) throw new Error('Expected the active Home Account for Usage');
+      const result = await readUiUsageQueryBatch(captured, { queries: [query] });
+      expect(result.results[0]?.accounting?.totals.eventCount).toBe(value.totals.eventCount);
+      expect(requests.splice(0)).toEqual([{ home: spec.key, accountId: spec.accountId, keys: [expectedMember, 'shared'] }]);
+      return captured;
+    }
+    const before = await readProject(homeA, 'member-a', 1);
+    await setActiveServer({ serverId: home.homes.b!.profileId });
+    await switchConnectionToActiveServer();
+    await readProject(homeB, 'member-b', 1);
+    expect(before.accountLifetime.isCurrent()).toBe(false);
+    revisionB++;
+    await readProject(homeB, 'next-b', 2);
   });
 
   it('retains distinct quota history keys for different periods with optional bounds', () => {

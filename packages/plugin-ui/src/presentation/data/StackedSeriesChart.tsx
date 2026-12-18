@@ -744,7 +744,6 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
       else run.push(index);
     });
     if (run.length) runs.push(run);
-    if (stackedArea) runs.splice(0, runs.length, ...runs.filter(indexes => indexes.some(index => geometry.buckets[index]!.values[seriesIndex]!.value !== null)));
     // A gap is a plain break: nothing is drawn across it and nothing marks it, so the line and its wash simply stop
     // where the samples stop and resume where they resume.
     const variant = entry.overlay ? 'line' : props.variant;
@@ -752,13 +751,20 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
     // A point that carries its own colour inks its stretch of the line (a pressure episode in a memory
     // history); stretches share their joining point, so the line stays continuous across the change.
     const inkAt = (bucketIndex: number) => geometry.buckets[bucketIndex]!.values[seriesIndex]!.color ?? color(seriesIndex);
-    const pieces = runs.flatMap((indexes) => indexes.reduce<{ indexes: number[]; ink: string; runLength: number }[]>((out, bucketIndex, position) => {
-      const ink = inkAt(bucketIndex);
-      const current = out[out.length - 1];
-      if (current && current.ink === ink) current.indexes.push(bucketIndex);
-      else out.push({ indexes: current ? [indexes[position - 1]!, bucketIndex] : [bucketIndex], ink, runLength: indexes.length });
-      return out;
-    }, []));
+    const pieces: { indexes: number[]; ink: string; runLength: number }[] = [];
+    for (const indexes of runs) {
+      if (stackedArea && !indexes.some(index => geometry.buckets[index]!.values[seriesIndex]!.value !== null)) continue;
+      let current: (typeof pieces)[number] | undefined;
+      for (const [position, bucketIndex] of indexes.entries()) {
+        const ink = inkAt(bucketIndex);
+        if (current?.ink === ink) {
+          current.indexes.push(bucketIndex);
+        } else {
+          current = { indexes: current ? [indexes[position - 1]!, bucketIndex] : [bucketIndex], ink, runLength: indexes.length };
+          pieces.push(current);
+        }
+      }
+    }
     const showThreshold = threshold && entry.axis !== 'right';
     const washed = variant === 'area' && entry.fillOpacity !== undefined;
     return pieces.map(({ indexes, ink, runLength }, index) => {
@@ -782,9 +788,18 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
       const bunched = runLength === indexes.length
         && Math.abs(geometry.xAt(indexes[indexes.length - 1]!) - geometry.xAt(indexes[0]!)) < r * 2;
       if (bunched && (variant === 'area' || lineDot) && !stacked && entry.fillPattern !== 'hatch') {
-        const xs = indexes.map((bucketIndex) => geometry.xAt(bucketIndex));
-        const ys = indexes.map((bucketIndex) => plotTop + geometry.yAt(geometry.buckets[bucketIndex]!.values[seriesIndex]!.upper, props.series[seriesIndex]?.axis));
-        const [left, right, top, bottom] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+        let left = Infinity;
+        let right = -Infinity;
+        let top = Infinity;
+        let bottom = -Infinity;
+        for (const bucketIndex of indexes) {
+          const x = geometry.xAt(bucketIndex);
+          const y = plotTop + geometry.yAt(geometry.buckets[bucketIndex]!.values[seriesIndex]!.upper, entry.axis);
+          left = Math.min(left, x);
+          right = Math.max(right, x);
+          top = Math.min(top, y);
+          bottom = Math.max(bottom, y);
+        }
         if (indexes.length === 1 || (right - left < r * 2 && bottom - top < r * 2)) {
           // A sample at the plot's maximum or at either end of the x-domain stands whole inside the plot, its centre
           // moved in by at most its radius, rather than clipped to a sliver by the plot's edge.

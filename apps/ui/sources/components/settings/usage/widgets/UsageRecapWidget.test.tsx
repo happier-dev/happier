@@ -8,7 +8,7 @@ import * as Clipboard from 'expo-clipboard';
 import { act } from 'react-test-renderer';
 import { normalizeUsageQuery, getUsageQueryKey, usageQueryToAnalyticsRequest } from '@happier-dev/protocol/inputs/usageQuery';
 import { buildUsageFileResult, type UsageExportInput } from '@happier-dev/protocol/usage/usageExport';
-import { USAGE_EXPORT_ACTION_ID_V1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
+import { USAGE_EXPORT_ACTION_ID_V1, USAGE_PRIVATE_RECAP_ACTION_IDS } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { executeUsageAction } from '@happier-dev/protocol/actions/executor/usageActions';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { resolveUsagePageAggregation, type UsageQueryResultSlice } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
@@ -188,6 +188,30 @@ it('plays measured agent mix, linked Work, and recorded night activity from the 
     expect(Boolean(screen.findByTestId('usage-recap-story-slide-coach'))).toBe(false);
   });
   expect(home!.requests.filter(request => request.path === '/v2/usage/query')).toEqual([]);
+});
+
+it('plays a compact aggregate Recap from the shown slice without a Usage read', async () => {
+  const query = normalizeUsageQuery({ ...shownQuery, session: null, includeCoach: true, includeSessionEvidence: true,
+    includeWorkEvidence: false, deferUnconvertedTranscripts: true });
+  const slice = resolveUsagePageAggregation({ queries: [query],
+    accounting: [{ query, value: accounting, status: 'available' }],
+  }, bundledUsageModelPriceCatalog).results[0]!;
+  const screen = await mount(false, undefined, true, query, 'available', accounting, slice);
+  await screen.pressByTestIdAsync('recap.play');
+  expect(screen.findByTestId('usage-recap-story-slide-usage')).toBeTruthy();
+  expect(home!.requests.filter(request => request.path.startsWith('/v2/usage/'))).toEqual([]);
+});
+
+it('lets explicit private Recap fields request exact detail from a compact report', async () => {
+  const query = normalizeUsageQuery({ ...shownQuery, session: null, deferUnconvertedTranscripts: true });
+  const result = await executeUsageAction(USAGE_PRIVATE_RECAP_ACTION_IDS.compose,
+    { query, selectedFields: ['night'] }, { query: async ({ queries }) => {
+      expect(queries[0]).toMatchObject({ includeTranscriptEvidence: true });
+      expect(queries[0]?.deferUnconvertedTranscripts, 'the report must not suppress a selected private field').toBeUndefined();
+      return resolveUsagePageAggregation({ queries,
+        accounting: queries.map(query => ({ query, value: accounting, status: 'available' })) }, bundledUsageModelPriceCatalog);
+    } }, { surface: 'ui' });
+  expect(result).toMatchObject({ ok: true, result: { kind: 'composed' } });
 });
 
 // Lab urecap-M/Mp (USAGE-LAB-FIDELITY-1202 "urecap monthly" MISSING): the recap reads as the period's report. It leads with

@@ -26,7 +26,7 @@ import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema, createActionExecutor, E
   EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol';
 import { UsageAnalyticsQueryBatchRequestSchema, UsageAnalyticsQueryRequestSchema, UsageAnalyticsQueryResponseSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
-import { enforceExternalActionResponseEnvelopeLimitV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { enforceExternalActionResponseEnvelopeLimitV1, ExternalActionHttpErrorSchema, EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { projectUsageAccountingSessionIds, projectUsageAccountingSessionMembership } from '@happier-dev/protocol/usage/usageAccountingMembership';
 import { getUsageQueryKey, normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { usageAppCallsSourceId } from '@happier-dev/plugin-sdk/usage';
@@ -959,6 +959,7 @@ describe('CLI and MCP personal usage Account transport', () => {
     const app = fastify();
     const refuse = async (_request: FastifyRequest, reply: FastifyReply) => reply.code(status).send(body);
     app.get('/v1/account/usage/prices', refuse);
+    app.post(`${EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1}${USAGE_PRICE_ACTION_IDS.get}`, refuse);
     app.post('/v1/account/usage/prices/refresh', refuse);
     app.get('/v1/account/public-profile/view', refuse);
     app.post('/v2/usage/query', refuse);
@@ -973,7 +974,7 @@ describe('CLI and MCP personal usage Account transport', () => {
     const metadata = 'details' in body ? { details: body.details } : {};
     try {
       for (const actionId of Object.values(USAGE_PRICE_ACTION_IDS)) {
-        expect.soft(await executor.execute(actionId, {}, caller)).toMatchObject({ ok: false, errorCode: expected, ...metadata });
+        expect.soft(await executor.execute(actionId, {}, caller), actionId).toMatchObject({ ok: false, errorCode: expected, ...metadata });
       }
       expect.soft(await executor.execute(USAGE_PUBLIC_RECAP_ACTION_IDS.compose, { source: { kind: 'public_profile' } }, caller))
         .toMatchObject({ ok: false, errorCode: expected, ...metadata });
@@ -994,6 +995,76 @@ describe('CLI and MCP personal usage Account transport', () => {
             expect(slice.accounting).toBeUndefined();
           }
         }
+      }
+    } finally { await app.close(); }
+  });
+
+  it('carries a typed Home Accounting refusal through signed private Recap Compose, Export and approved Deliver', async () => {
+    const refusal = ExternalActionHttpErrorSchema.parse({ error: 'credential_scope_denied',
+      details: { reason: 'environment_not_granted' }, failureCause: {
+        phase: USAGE_QUERY_ACTION_ID_V1, errorClass: 'HttpStatusError', errorCode: 'credential_scope_denied', httpStatus: 403,
+      },
+    });
+    const app = fastify();
+    const origin = 'http://usage-recap-refusal.test';
+    const keys = tweetnacl.sign.keyPair();
+    const installationId = 'installation';
+    const target = { kind: 'machine', machineId: 'machine' } as const;
+    const externalActionCredential = { accountId: 'account', principalId: 'principal', credentialId: 'credential',
+      grant: API_TOKEN_FULL_GRANT_V1 };
+    const invocations = Object.values(USAGE_PRIVATE_RECAP_ACTION_IDS).map(actionId => ({
+      actionId,
+      authorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: `home-minted-${actionId}`, binding: {
+        ...externalActionCredential, serverIdentityId: 'home', custodianAccountId: 'account', installationId,
+        machineId: target.machineId, actionId, requestId: actionId, requestEnvelopeDigest: 'A'.repeat(43), target,
+      } }),
+    }));
+    const signedAccounting = new Set<string>();
+    registerAccountingRoutes(app, async (_request, reply) => reply.code(403).send(refusal));
+    app.addHook('preValidation', async (request, reply) => {
+      if (request.routeOptions.url !== '/v2/usage/query' && request.routeOptions.url !== '/v2/usage/query-batch') return;
+      const framed = decodeExternalActionHttpBodyV1(request.body);
+      const invocation = invocations.find(({ authorization }) =>
+        authorization.token === framed?.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]);
+      const signature = framed?.headers[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER];
+      if (request.headers.authorization || !framed || !invocation || !signature
+        || framed.headers[EXTERNAL_ACTION_EFFECT_ACTION_HEADER] !== USAGE_QUERY_ACTION_ID_V1
+        || !verifyExternalActionMachineRequestV1({ authorizationToken: invocation.authorization.token,
+          effectActionId: USAGE_QUERY_ACTION_ID_V1, requestId: invocation.authorization.binding.requestId, target, installationId,
+          method: request.method, path: request.url, body: framed.body, signature, publicKey: keys.publicKey })) {
+        return reply.code(401).send({ error: 'invalid_token' });
+      }
+      request.body = framed.body;
+      signedAccounting.add(invocation.actionId);
+    });
+    cleanup = installAxiosFastifyAdapter({ app, origin });
+    const executor = createActionExecutor({
+      ...createUnavailableActionTransportDeps(),
+      ...createAccountServerActionDeps({
+        token: 'daemon-token', serverId: 'home', serverIdentityId: 'home', serverHttpBaseUrl: origin,
+        externalActionMachineRequestPrivateKey: keys.secretKey, externalActionMachineInstallationId: installationId,
+      }),
+      actionAutomations: createEmptyActionAutomationPort(externalActionCredential.accountId),
+    });
+    const baseInput = { query: { period: { startMs: 100, endMs: 200 } }, selectedFields: ['tokens'] };
+    const approvals = normalizeActionsSettingsV1({ v: 1,
+      approvalWaivedSurfaces: { [USAGE_PRIVATE_RECAP_ACTION_IDS.deliver]: ['cli'] },
+    });
+    try {
+      for (const { actionId, authorization } of invocations) {
+        const { requestId } = authorization.binding;
+        const context = { surface: 'cli', serverId: 'home', externalActionTarget: target, externalActionCredential,
+          externalActionExecutionAuthorization: authorization, actionRequestId: requestId } as const;
+        const deliver = actionId === USAGE_PRIVATE_RECAP_ACTION_IDS.deliver;
+        const input = deliver ? { ...baseInput, intent: 'save' } : baseInput;
+        if (deliver) {
+          expect(await executor.execute(actionId, input, context)).toMatchObject({ ok: false, errorCode: 'approvals_not_supported' });
+          expect(signedAccounting.has(actionId)).toBe(false);
+        }
+        const result = await executor.execute(actionId, input, { ...context, actionsSettings: approvals });
+        expect.soft(signedAccounting.has(actionId), `${actionId} reached signed Accounting`).toBe(true);
+        expect.soft(result, actionId).toMatchObject({ ok: false, errorCode: refusal.error,
+          details: refusal.details, failureCause: refusal.failureCause });
       }
     } finally { await app.close(); }
   });
@@ -2415,15 +2486,21 @@ describe('CLI and MCP personal usage Account transport', () => {
   });
   it('asks for every key a grouped Project\'s usage may carry, from one census read (owner 11-08)', async () => {
     const app = fastify();
-    const admitted: unknown[] = [];
+    const admitted: Array<ReturnType<typeof UsageAnalyticsQueryRequestSchema.parse>> = [];
+    let censusReads = 0;
+    let memberAnchor = 'project';
     // "member" joined "project" after its usage was stamped with its own id.
-    const ref = (id: string) => ({ id, serverId: 'home', machineId: `machine-${id}`, rootPath: '/repo', projectKey: 'project', createdAtMs: 1 });
+    const ref = (id: string, projectKey: string) => ({ id, serverId: 'home', machineId: `machine-${id}`, rootPath: '/repo', projectKey, createdAtMs: 1 });
     const row = (value: ReturnType<typeof ref>) => {
       const key = { kind: 'workspace-ref', serverId: 'home', id: value.id };
       return { key, revision: 1, content: { t: 'plain', v: { key, value } } };
     };
     app.get('/v1/account/encryption', async () => ({ mode: 'plain', updatedAt: 0 }));
-    app.post('/v1/account/project-rows/list', async () => ({ status: 'listed', coverage: 'complete', rows: [row(ref('project')), row(ref('member'))] }));
+    app.post('/v1/account/project-rows/list', async () => {
+      censusReads++;
+      return { status: 'listed', coverage: 'complete',
+        rows: [row(ref('project', 'project')), row(ref('member', memberAnchor))] };
+    });
     registerAccountingRoutes(app, async request => {
       admitted.push(UsageAnalyticsQueryRequestSchema.parse(request.body));
       return response;
@@ -2431,10 +2508,17 @@ describe('CLI and MCP personal usage Account transport', () => {
     cleanup = installAxiosFastifyAdapter({ app, origin: 'http://usage-project-scope.test' });
     const deps = createAccountServerActionDeps({ token: 'owner-token', serverId: 'home', serverHttpBaseUrl: 'http://usage-project-scope.test' });
     const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...deps });
-    const query = normalizeUsageQuery({ projects: ['project'] });
-    expect((await executor.execute('usage.query', { queries: [query] }, { surface: 'mcp', serverId: 'home' })).ok).toBe(true);
-    expect(admitted.map(request => [...((request as { filters?: { projectKeys?: string[] } }).filters?.projectKeys ?? [])].sort()))
-      .toEqual([['member', 'project']]);
+    const query = normalizeUsageQuery({ projects: ['project'], includeComparison: false });
+    const second = normalizeUsageQuery({ ...query, agents: ['codex'] });
+    const execute = () => executor.execute('usage.query', { queries: [query, second] }, { surface: 'mcp', serverId: 'home' });
+    const keys = () => admitted.splice(0).map(request => [...(request.filters?.projectKeys ?? [])].sort());
+    expect((await execute()).ok).toBe(true);
+    expect(censusReads).toBe(1);
+    expect(keys()).toEqual([['member', 'project'], ['member', 'project']]);
+    memberAnchor = 'other';
+    expect((await execute()).ok).toBe(true);
+    expect(censusReads).toBe(2);
+    expect(keys()).toEqual([['project'], ['project']]);
     await app.close();
   });
 

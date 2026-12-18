@@ -35,7 +35,7 @@ function FactStripText(props: HappierFactStripTextProps): ReactElement {
       aria-hidden={props['aria-hidden']}
       accessibilityElementsHidden={props.accessibilityElementsHidden}
       importantForAccessibility={props.importantForAccessibility}
-      tabularNumbers={props.role === 'value' || props.role === 'headline'}
+      tabularNumbers={!props.name && (props.role === 'value' || props.role === 'headline')}
       style={[resolveHappierTypeRoleStyle(role, theme, typography), { color }]}
       {...(props.numberOfLines === undefined ? {} : { numberOfLines: props.numberOfLines })}
     >

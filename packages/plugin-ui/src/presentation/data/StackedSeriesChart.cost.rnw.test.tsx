@@ -51,3 +51,29 @@ it('draws every recorded gap in an area chart with a shared SVG and hatch', () =
     expect([...plots][0]?.querySelectorAll('pattern')).toHaveLength(1);
   } finally { mount.unmount(); }
 });
+
+it('renders a dense run at one X coordinate as a dot', () => {
+  const points = Array.from({ length: 150_000 }, (_, i) => ({ id: `dense-${i}`, x: 1, y: 10 }));
+  const mount = mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="Orders" testID="dense"
+    width={320} viewportHeight={100} variant="line" size="inline" reducedMotion
+    series={[
+      { id: 'extent', label: 'Bounds', points: [{ id: 'first', x: 0, y: 0 }, { id: 'last', x: 2, y: 20 }] },
+      { id: 'orders', label: 'Orders', points },
+    ]} />);
+  try {
+    expect(mount.container.querySelector('[data-testid="dense-lone-1-0"]')).toBeTruthy();
+    expect(mount.container.querySelector('[data-testid="dense-lone-1-1"]')).toBeNull();
+  } finally { mount.unmount(); }
+});
+
+it('renders separate stacked runs across a large number of gaps', () => {
+  const points = Array.from({ length: 300_001 }, (_, i) => ({ id: String(i), x: i, y: i % 2 === 0 ? 1 : null }));
+  const mount = mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="Orders" testID="stack"
+    width={320} viewportHeight={100} variant="area" size="inline" reducedMotion gapBucketIds={[]}
+    series={[{ id: 'orders', label: 'Orders', points }, { id: 'returns', label: 'Returns', points: [] }]} />);
+  try {
+    expect(mount.container.querySelector('[data-testid="stack-lone-0-0"]')).toBeTruthy();
+    expect(mount.container.querySelector('[data-testid="stack-lone-0-150000"]')).toBeTruthy();
+    expect(mount.container.querySelector('[data-testid="stack-lone-1-0"]')).toBeNull();
+  } finally { mount.unmount(); }
+});

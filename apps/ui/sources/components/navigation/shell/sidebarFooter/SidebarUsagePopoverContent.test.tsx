@@ -126,7 +126,7 @@ describe('SidebarUsagePopoverContent', () => {
         const { buildSummaryMeters } = await import('@/sync/domains/connectedServices/connectedServiceQuotaBadges');
         state.summaries = [{ ...reading, fetchedAt: now, staleAfterMs: 60_000,
             meters: buildSummaryMeters(meters, [], 'primary', now),
-            paceReading: { recordId: 'paug_v1_abcdefgh', observedAtMs: now, staleAfterMs: 60_000,
+            paceReading: { recordId: 'paug_v1_abcdefgh', fetchedAtMs: now, observedAtMs: now, staleAfterMs: 60_000,
                 state: 'loaded_data', confidence: 'confirmed', meters },
         }];
         const screen = await renderContent();

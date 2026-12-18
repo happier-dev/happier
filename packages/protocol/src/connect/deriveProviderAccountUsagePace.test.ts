@@ -39,6 +39,24 @@ describe('accepted provider usage pace', () => {
     expect(deriveProviderAccountUsageEarlierWindowCurves({ current: nextWindow, meterId: 'weekly', history: [high, low, current] }))
       .toMatchObject({ status: 'available', curves: [{ points: [{ usedFraction: .5 }, { usedFraction: .8 }] }], excluded: [] });
   });
+  it('uses retained readings at the current provider clock to detect a drop from an earlier reading', () => {
+    const reading = (at: number, used: number, fetchedAtMs = at) => {
+      const value = snapshot(at);
+      value.fetchedAtMs = fetchedAtMs;
+      value.meters[0] = { ...value.meters[0]!, used, utilizationPct: used };
+      return value;
+    };
+    const earlier = reading(200, 60);
+    const down = reading(300, 50, 301);
+    const current = reading(300, 80, 302);
+    const input = { snapshot: current, meterId: 'weekly', nowMs: 302 };
+    expect(deriveProviderAccountUsagePace({ ...input, history: [earlier, down] }))
+      .toEqual({ status: 'unavailable', reason: 'counter_reset' });
+    expect(deriveProviderAccountUsagePace({ ...input, history: [down, current] }))
+      .toMatchObject({ status: 'available', observedCurve: [{ observedAtMs: 300, usedFraction: .8 }] });
+    expect(deriveProviderAccountUsagePace({ ...input, history: [earlier, { ...down, fetchedAtMs: 303 }] }))
+      .toMatchObject({ status: 'available' });
+  });
   it('preserves a historical reset conflict hidden by a later backward provider clock', () => {
     const day = 86_400_000;
     const current = snapshot(20 * day + 9500);
@@ -76,8 +94,10 @@ describe('accepted provider usage pace', () => {
       ranges: [{ startAtMs: 14 * day, endAtMs: current.fetchedAtMs + 1 }] });
     const skewed = [6, 7].map(index => buildProviderAccountUsageDaySummaryV1({ recordId: current.recordId, dayStartAtMs: index * day,
       snapshots: [{ ...old, fetchedAtMs: index * day + 100, observedAtMs: current.observedAtMs - 100 }] }));
-    expect(resolveProviderAccountUsageRecentHistoryRangesV1({ ...input, daySummaries: [summary, ...skewed] }))
-      .toEqual({ status: 'available', ranges: [{ startAtMs: 6 * day, endAtMs: 8 * day },
+    const sameClock = buildProviderAccountUsageDaySummaryV1({ recordId: current.recordId, dayStartAtMs: 8 * day,
+      snapshots: [{ ...old, fetchedAtMs: 8 * day + 100, observedAtMs: current.observedAtMs }] });
+    expect(resolveProviderAccountUsageRecentHistoryRangesV1({ ...input, daySummaries: [summary, ...skewed, sameClock] }))
+      .toEqual({ status: 'available', ranges: [{ startAtMs: 6 * day, endAtMs: 9 * day },
         { startAtMs: 14 * day, endAtMs: current.fetchedAtMs + 1 }] });
     const { observedAtRange: _bounds, ...legacy } = summary;
     expect(resolveProviderAccountUsageRecentHistoryRangesV1({ ...input, daySummaries: [legacy] }))

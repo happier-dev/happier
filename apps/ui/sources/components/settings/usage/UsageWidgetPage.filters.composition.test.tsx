@@ -128,8 +128,11 @@ vi.mock('expo-router', async () => {
 vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 
+const fixtureTokens = {
+    input: 10, output: 5, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 15,
+} satisfies UsageAnalyticsQueryResponse['totals']['tokens'];
 const totals: UsageAnalyticsQueryResponse['totals'] = { eventCount: 1,
-    tokens: { input: 10, output: 5, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 15 },
+    tokens: fixtureTokens,
     cost: { reportedUsd: 1, estimatedUsd: 0, currency: 'USD' } };
 const accounting: UsageAnalyticsQueryResponse = { v: 1, totals, breakdowns: {
     machine: ['machine-a', 'machine-b', 'machine-c', ...Array.from({ length: 24 }, (_, index) => `machine-${index}`)].map(key => ({ key, ...totals })),
@@ -1355,9 +1358,9 @@ describe('mounted Usage page scope commands', () => {
     }
 
     it('refreshes the mounted stock Usage widget through the answering client and retains its layout', async () => {
-        let inputTokens = totals.tokens.input;
+        let inputTokens = fixtureTokens.input;
         const { screen, artifact } = await mountMetricLayout(false, { busyRhythm: true, readAccounting: () => ({
-            ...accounting, totals: { ...totals, tokens: { ...totals.tokens, input: inputTokens, total: inputTokens + totals.tokens.output } },
+            ...accounting, totals: { ...totals, tokens: { ...totals.tokens, input: inputTokens, total: inputTokens + fixtureTokens.output } },
         }) });
         const summary = () => screen.findAllByType(UsagePeriodSummaryBody)[0]?.props.hero?.value;
         await waitForHomeGovernance(() => expect(summary()).toBe(15));
@@ -1384,7 +1387,7 @@ describe('mounted Usage page scope commands', () => {
             const paths = home!.httpRequests.slice(firstRead).map(({ path }) => path);
             expect(result, `Refresh requests: ${paths.join(', ')}`).toEqual({ ok: true, result: { status: 'refreshed', ref } });
             expect(paths).toContain('/v2/usage/query-batch');
-            await waitForHomeGovernance(() => expect(summary()).toBe(later + totals.tokens.output));
+            await waitForHomeGovernance(() => expect(summary()).toBe(later + fixtureTokens.output));
             expect(sibling()).toEqual(admittedSibling);
             expect(artifact?.layout()).toEqual(saved);
         }

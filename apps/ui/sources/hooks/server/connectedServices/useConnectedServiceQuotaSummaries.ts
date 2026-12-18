@@ -443,7 +443,7 @@ export function useConnectedServiceQuotaSummaries(options?: Readonly<{
             const observedAtMs = snapshot.evidence?.observedAtMs;
             const paceReading: ProviderAccountUsagePaceReading | undefined = recordId && observedAtMs !== undefined
                 && snapshot.state === 'loaded_data' && !errorsByKey[entry.key] ? {
-                    recordId, observedAtMs, state: snapshot.state, staleAfterMs: snapshot.staleAfterMs,
+                    recordId, fetchedAtMs: snapshot.fetchedAt, observedAtMs, state: snapshot.state, staleAfterMs: snapshot.staleAfterMs,
                     confidence: snapshot.confidence === 'exact' ? 'confirmed' : 'estimated',
                     meters: snapshot.meters, planLabel: snapshot.planLabel, subscription: snapshot.subscription,
                 } : undefined;

@@ -20,7 +20,7 @@ function FactStripText(props: HappierFactStripTextProps) {
       importantForAccessibility={props.importantForAccessibility}
       variant={props.role === 'headline' ? 'title' : props.role === 'value' ? 'label' : 'meta'}
       style={[
-        props.role === 'label' ? styles.label : props.role === 'detail' ? styles.detail : styles.value,
+        props.role === 'label' ? styles.label : props.role === 'detail' ? styles.detail : props.name ? styles.name : styles.value,
         props.tone === 'danger' ? styles.danger : props.tone === 'attention' ? styles.attention : null,
       ]}
       {...(props.numberOfLines === undefined ? {} : { numberOfLines: props.numberOfLines })}
@@ -44,6 +44,7 @@ export const FactStrip = React.memo(function FactStrip(
 const styles = StyleSheet.create((theme) => ({
   detail: { color: theme.colors.text.secondary },
   label: { color: theme.colors.text.tertiary },
+  name: { color: theme.colors.text.primary },
   value: { color: theme.colors.text.primary, fontVariant: ['tabular-nums'] },
   danger: { color: theme.colors.state.danger.textForeground },
   attention: { color: theme.colors.state.attention.textForeground },

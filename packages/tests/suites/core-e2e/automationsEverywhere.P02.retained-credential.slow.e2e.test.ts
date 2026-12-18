@@ -1,8 +1,18 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdtemp, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import tweetnacl from 'tweetnacl';
+
+import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, AccountApiTokensCreateActionOutputV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
+import { formatAccountApiTokenCredentialV1 } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
+import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
+import { wrapApiTokenEncryptionAccessV2 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
+import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ApprovalRequestGetResultV1Schema } from '@happier-dev/protocol/approvals/approvalRequestPublicRead';
@@ -10,7 +20,12 @@ import { WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workfl
 import { readActionAutomationIndexUpdateV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { buildTestAccountCliAuthCredentials } from '../../src/testkit/cliAuth';
-import { createTestTerminalAuth } from '../../src/testkit/auth';
+import { createTestAccountRecoveryAuth, createTestTerminalAuth } from '../../src/testkit/auth';
+import { fetchJson } from '../../src/testkit/http';
+import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databaseWorkbenchPostgres';
+import { prepareCliPrivateLabel } from '../../../../apps/cli/src/api/privateLabels';
+import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
+import { connect, HappierActionError, HappierTransportError } from '../../../../packages/sdk/src/index.public';
 import { createUserScopedSocketCollector } from '../../src/testkit/socketClient';
 import { waitFor } from '../../src/testkit/timing';
 import { createCliActionExecutorFromCredentials } from '../../../../apps/cli/src/session/actions/createCliActionExecutorFromCredentials';
@@ -110,3 +125,117 @@ describe('AE.P02 retained CLI credential', () => {
   }, 0);
 
 });
+
+it('returns the original signed API requester’s encrypted terminal approval receipt only with approval and content access', async () => {
+  const postgres = await startDatabaseWorkbenchPostgres({ preloadStatistics: false });
+  try {
+    const home = await startProjectDaemonFixture({
+      testDir: await mkdtemp(join(tmpdir(), 'approval-receipt-')),
+      daemonAuthentication: 'existing-terminal', personActionSurface: 'coreAction',
+      observeActionRequests: true, advertiseRequestObservationEndpoint: true,
+      serverEnv: { DATABASE_URL: postgres.homeDatabaseUrl },
+    });
+    try {
+      const account = await home.createAccount('receipt-owner');
+      const machine = await home.enrollDaemon(account);
+      const target = { kind: 'machine', machineId: machine.target.machineId } as const;
+      const endpoint = home.actionServerApiUrl;
+      const clients: ReturnType<typeof connect>[] = [];
+      const connectRequester = async (
+        requester: typeof account,
+        { approve, canOpenContent }: { approve: boolean; canOpenContent: boolean },
+      ) => {
+        const present = await createTestAccountRecoveryAuth(endpoint, requester.auth, 'ml-dsa-65');
+        const accountId = readAccountIdFromToken(present.token);
+        if (!accountId) throw new Error('Approval fixture requires an enrolled Account');
+        const contentRoot = deriveAccountContentRootV2(requester.auth.accountSigningSeed);
+        const contentPrivateKey = deriveAccountMachineKeyFromRecoverySecret(requester.auth.accountSigningSeed);
+        const tokenId = randomUUID();
+        const wrappingSecret = randomBytes(32);
+        try {
+          const accountXWingPublicKey = await deriveAccountXWingDraft11PublicKey(contentRoot);
+          const pins = { accountId, serverIdentityId: home.serverId,
+            contentPublicKey: Buffer.from(tweetnacl.box.keyPair.fromSecretKey(contentPrivateKey).publicKey).toString('base64'),
+            accountXWingPublicKey: Buffer.from(accountXWingPublicKey).toString('base64url') };
+          const label = await prepareCliPrivateLabel({ endpoint, token: present.token, accountId, accountMode: 'e2ee',
+            homeId: home.serverId, readXWingPublicKey: async () => accountXWingPublicKey,
+            recipientCensusPath: PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH,
+            binding: { entity: 'account_api_token', field: 'label', id: tokenId }, value: 'Approval receipt regression' });
+          const access = canOpenContent ? await wrapApiTokenEncryptionAccessV2({
+            context: { ...pins, tokenId }, wrappingSecret, contentPrivateKey, contentRoot, randomBytes,
+          }) : undefined;
+          const response = await fetchJson<unknown>(new URL(ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, endpoint).href, {
+            method: 'POST', headers: { Authorization: `Bearer ${present.token}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ tokenId, label, grant: { ...API_TOKEN_FULL_GRANT_V1, approve },
+              ...(access ? { encryption: { access } } : {}) }),
+          });
+          expect(response.status).toBe(200);
+          const created = AccountApiTokensCreateActionOutputV1Schema.parse(response.data);
+          expect(created.apiToken).toMatchObject({ grant: { approve }, hasEncryptionAccess: canOpenContent });
+          const token = canOpenContent ? formatAccountApiTokenCredentialV1({
+            ...pins, bearer: created.token, wrappingSecret: wrappingSecret.toString('base64url'),
+          }) : created.token;
+          const client = connect({ endpoint, token });
+          clients.push(client);
+          return client;
+        } finally {
+          wrappingSecret.fill(0);
+          contentPrivateKey.fill(0);
+          contentRoot.fill(0);
+        }
+      };
+      try {
+        const original = await connectRequester(account, { approve: true, canOpenContent: true });
+        const keyless = await connectRequester(account, { approve: true, canOpenContent: false });
+        const ungranted = await connectRequester(account, { approve: false, canOpenContent: true });
+        const name = 'Approved by the person';
+        const pending = ActionApprovalRequestCreatedResultSchema.parse(
+          await original.actions.execute('account.name.set', { name }, { target }));
+        const input = { artifactId: pending.artifactId };
+        expect(await account.executeAsPerson('approval.request.decide', { ...input, decision: 'approve' })).toMatchObject({ ok: true });
+        await waitFor(async () => {
+          const ownerRead = await account.execute('approval.request.get', input);
+          if (!ownerRead.ok) throw new Error(ownerRead.errorCode);
+          return ApprovalRequestGetResultV1Schema.parse(ownerRead.result).request.status === 'executed';
+        }, { failFast: true, context: 'the person sees the terminal approval receipt' });
+        expect(await account.execute('account.profile.get', {})).toMatchObject({ ok: true, result: { name } });
+        await expect(keyless.actions.execute('approval.request.get', input, { target })).rejects.toMatchObject({ code: 'client_required' });
+        await expect(ungranted.actions.execute('approval.request.get', input, { target })).rejects.toMatchObject({ code: 'credential_scope_denied' });
+
+        const otherAccount = await home.createAccount('unrelated-receipt-reader');
+        const otherMachine = await home.enrollDaemon(otherAccount);
+        const otherRequester = await connectRequester(otherAccount, { approve: true, canOpenContent: true });
+        const otherTarget = { kind: 'machine', machineId: otherMachine.target.machineId } as const;
+        home.takeRequestObservations();
+        await expect(otherRequester.actions.execute('approval.request.get', input, { target: otherTarget }))
+          .rejects.toMatchObject({ code: 'approval_not_found' });
+        // The unrelated caller targets its own Machine, so the exact Artifact
+        // access check must refuse before returning encrypted receipt content.
+        const artifactPath = `/v1/artifacts/${encodeURIComponent(input.artifactId)}`;
+        const foreignReadStatuses = home.takeRequestObservations()
+          .filter(({ method, path }) => method === 'GET' && path === artifactPath)
+          .map(({ statusCode }) => statusCode);
+        expect(foreignReadStatuses).toContain(404);
+        expect(foreignReadStatuses.every(status => status === 404)).toBe(true);
+
+        const read = await original.actions.execute('approval.request.get', input, { target }).then(
+          result => ({ receipt: ApprovalRequestGetResultV1Schema.parse(result) }),
+          (error: unknown) => {
+            if (!(error instanceof HappierActionError || error instanceof HappierTransportError)) throw error;
+            return { errorCode: error.code };
+          },
+        );
+        expect(read, 'the original signed API requester receives its retained approval outcome').toMatchObject({
+          receipt: { artifactId: pending.artifactId, request: {
+            actionId: 'account.name.set', status: 'executed', execution: { ok: true },
+          } },
+        });
+        expect(home.requestProxy?.entries()).toEqual(expect.arrayContaining([
+          expect.objectContaining({ method: 'POST', path: '/v1/actions/approval.request.get', statusCode: 200 }),
+        ]));
+      } finally {
+        await Promise.all(clients.map(client => client.close()));
+      }
+    } finally { await home.stop(); }
+  } finally { await postgres.stop(); }
+}, 0);

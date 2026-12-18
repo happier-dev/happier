@@ -32,6 +32,20 @@ describe('neutral stacked series geometry', () => {
       expect(geometry.yAt(values[1]!.upper)).toBe(0);
     }
   });
+  it.each(['line', 'area'] as const)('scales and selects every point in a large numeric %s series', (variant) => {
+    const sampleCount = 150_000;
+    const points = Array.from({ length: sampleCount }, (_, index) => ({ id: String(index), x: index * 2, y: index + 10 }));
+    const geometry = model.resolveHappierSeriesGeometry(
+      [{ id: 'samples', label: 'Samples', points }],
+      { width: sampleCount, height: 100, variant, fitLine: variant === 'line' },
+    );
+    expect(geometry.min).toBe(variant === 'line' ? points[0]!.y : 0);
+    expect(geometry.max).toBe(points.at(-1)!.y);
+    expect(geometry.xAt(0)).toBe(0);
+    expect(geometry.xAt(sampleCount - 1)).toBe(sampleCount);
+    const picked = geometry.indexAt(geometry.xAt(72_000));
+    expect(geometry.buckets[picked!]!.values[0]!.value).toBe(points[72_000]!.y);
+  });
   it('places unequal observed intervals at their real numeric x position', () => {
     const geometry = model.resolveHappierSeriesGeometry([{ id: 'reservoir', label: 'Water', points: [
       { id: 'start', x: 0, y: 2 }, { id: 'sample', x: 2, y: 4 }, { id: 'end', x: 10, y: 6 },

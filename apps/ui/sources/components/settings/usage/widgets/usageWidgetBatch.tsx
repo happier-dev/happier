@@ -447,7 +447,9 @@ export function resolveUsageWidgetQuery(
       ...(widgetId === 'usage_recap' ? style === 'personalRecords'
         ? { includeInsights: false, includeLeaders: false, includeCoach: false, workProjection: 'summary' }
         // The report draws the period by Agent second (the stock Usage flow body, acceptance 78 N4): it reads the series.
-        : { breakdown: ['agent'], includeSeries: true, includeEngineTimeline: true } : {}),
+        : { breakdown: ['agent'], includeSeries: true, includeEngineTimeline: true,
+          // Aggregate reports and local Story playback use retained facts.
+          ...(!autopsy ? { deferUnconvertedTranscripts: true as const } : {}) } : {}),
       ...(widgetId === 'usage_run_length' && style === 'galaxy' ? { includeActivity: true } : {}),
       ...(autopsy ? { includeWorkEvidence: true, includeSessionEvidence: true, includeTranscriptEvidence: true } : {}),
     };

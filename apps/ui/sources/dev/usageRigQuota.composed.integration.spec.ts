@@ -1034,6 +1034,66 @@ describe('Usage RIG: mixed Provider quota at retained-history scale', () => {
         expect(failures, 'Every quota cell was attempted').toEqual([]);
     }, RIG_TIMEOUT_MS);
 
+    it('reopens the boundary-day reset witness and excludes later fetches from its pace', async () => {
+        const { getProviderAccountUsageQuota } = await import('../sync/api/account/apiProviderAccountUsage');
+        const { runWithServerHttpBaseUrl } = await import('../../../cli/src/api/client/serverHttpBaseUrl');
+        const { createProviderAccountUsageDaySummaryAdmission, persistProviderAccountUsageWithDaySummaries } =
+            await import('../../../cli/src/daemon/connectedServices/accountUsage/persistence');
+        const { deriveProviderAccountUsagePace } = await import('@happier-dev/protocol/connect/deriveProviderAccountUsagePace');
+        const { maintain: daySummaryMaintenance } = createProviderAccountUsageDaySummaryAdmission();
+        const account = await db.account.create({ data: { encryptionMode: 'plain' }, select: { id: true } });
+        const token = await createAccountTokenForTests(account.id, { kind: 'account', authority: 'present_user' });
+        const { send } = makeRigHttp(origin, token);
+        const today = Math.floor(Date.now() / DAY) * DAY;
+        const boundary = today - DAY;
+        const providerClock = today + 2_000;
+        const nowMs = providerClock + 3_000;
+        const setup = async (provider: ProviderIdentity) => {
+            const source = makeSource(provider);
+            const { credentialRevision } = await send<{ credentialRevision: string }>('/v4/connect/qualified/credential', 'POST', {
+                ref: source.ref, authenticationModeId: 'api-key', expectedCredentialRevision: null,
+                content: { t: 'plain', v: { token: 'test' } }, metadata: { scopes: [], providerIdentity: { accountId: provider.accountId } },
+            });
+            const persist = async (fetchedAtMs: number, observedAtMs: number, used: number) => {
+                const snapshot = { ...quotaSnapshot(provider, observedAtMs, today + WEEK, used), fetchedAtMs };
+                const result = await runWithServerHttpBaseUrl(origin, () => persistProviderAccountUsageWithDaySummaries({
+                    token, nowMs: fetchedAtMs, daySummaryMaintenance,
+                    write: { source, expectedCredentialRevision: credentialRevision, expectedConfigurationRevision: null,
+                        recordId: snapshot.recordId, recordKey: snapshot.recordKey, payloadMode: 'plain_json_v1', status: 'ok',
+                        snapshot, fetchedAt: fetchedAtMs, staleAfterMs: snapshot.staleAfterMs },
+                }));
+                expect(result.dailySummary?.status).toBe('written');
+            };
+            const range = { startAtMs: boundary - 1_000, endAtMs: nowMs };
+            const options = { accountMode: 'plain' as const, nowMs, includePendingWork: false,
+                request: (path: string, init?: RequestInit) => fetch(origin + path, init) };
+            const reopen = () => getProviderAccountUsageQuota({ token }, { source, projection: { range, resolution: 'accepted_observations' } },
+                { ...options, historyView: 'daily', projectionDocuments: new Map() });
+            const history = () => getProviderAccountUsageQuota({ token }, { source, history: { range, pageSize: 10 } }, options);
+            return { persist, reopen, history };
+        };
+
+        const retained = await setup({ id: 'muse', accountId: 'pace-boundary' });
+        await retained.persist(boundary - 1, providerClock - 1_000, 60);
+        await retained.persist(boundary, providerClock, 50);
+        await retained.persist(providerClock + 1, providerClock, 80);
+        const reopened = await retained.reopen();
+        expect(reopened.current?.meters[0]?.used).toBe(80);
+        expect(reopened.pageFacts?.historyStatus).toBe('complete');
+        expect(reopened.pace).toContainEqual({ meterId: 'weekly', value: { status: 'unavailable', reason: 'counter_reset' } });
+
+        const control = await setup({ id: 'muse', accountId: 'pace-future-fetch' });
+        await control.persist(boundary - 1, providerClock - 1_000, 60);
+        await control.persist(providerClock + 1, providerClock, 80);
+        const admitted = (await control.reopen()).current;
+        expect(admitted?.meters[0]?.used).toBe(80);
+        await control.persist(providerClock + 2, providerClock, 50);
+        const reopenedHistory = (await control.history()).history?.entries.map(entry => entry.snapshot);
+        expect(reopenedHistory?.map(snapshot => snapshot.meters[0]?.used)).toEqual([60, 80, 50]);
+        expect(deriveProviderAccountUsagePace({ snapshot: admitted!, meterId: 'weekly', nowMs, history: reopenedHistory }))
+            .toMatchObject({ status: 'available' });
+    }, 60_000);
+
     it('retains a settled recent body on fresh demand and rereads a rewritten day through HTTP', async () => {
         const { getProviderAccountUsageQuota } = await import('../sync/api/account/apiProviderAccountUsage');
         const { runWithServerHttpBaseUrl } = await import('../../../cli/src/api/client/serverHttpBaseUrl');

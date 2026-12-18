@@ -309,9 +309,14 @@ describe('SessionListFilterV1', () => {
         const project = { serverId: 'home-a', projectKey: 'anchor' };
         const ref = (id: string, projectKey?: string) => ({ id, serverId: 'home-a', ...(projectKey ? { projectKey } : {}),
             machineId: 'machine', rootPath: `/${id}`, createdAtMs: 1 });
-        const refs = [ref('anchor', 'anchor'), ref('joined', 'anchor'), ref('standalone')];
+        let displayReads = 0;
+        const refs = [ref('anchor', 'anchor'), ref('joined', 'anchor'), ref('standalone')].map(value => ({
+            ...value,
+            get rootPath() { displayReads++; return value.rootPath; },
+        }));
         const scope = resolveSessionProjectScopeV1(project, refs);
-        expect([...scope.projectKeys].sort()).toEqual(['anchor', 'joined']);
+        expect([...scope.projectKeys]).toEqual(['anchor', 'joined']);
+        expect(displayReads, 'scope construction does not read any checkout display path').toBe(0);
         // A Session stamped before its checkout joined carries the checkout's own key.
         expect(matchSessionProjectScopeV1(null, 'home-a', scope, undefined, { projectKey: 'joined' })).toBe('match');
         expect(matchSessionProjectScopeV1(null, 'home-a', scope, undefined, { projectKey: 'anchor' })).toBe('match');

@@ -26,6 +26,8 @@ export type HappierFactStripFact = Readonly<{
   wide?: boolean;
   /** Render the value in monospace (e.g. a commit SHA / Version in a deploy receipt). */
   mono?: boolean;
+  /** The value is a name (a model, a person), not a figure: it reads as text, without the figures' size or digit widths. */
+  name?: boolean;
   /** The exact reading behind an abbreviated value ("8M" → 7,962,999 tokens), opened from the value where the host can. */
   datum?: HappierChartDatum;
   testID?: string;
@@ -39,6 +41,7 @@ export type HappierFactStripTextProps = Readonly<Pick<TextProps,
   role: 'label' | 'value' | 'headline' | 'detail';
   tone?: 'attention' | 'danger';
   mono?: boolean;
+  name?: boolean;
   numberOfLines?: number;
   children: ReactNode;
 }>;
@@ -176,9 +179,10 @@ export const HappierFactStrip = memo(function HappierFactStrip(
           {fact.lead === undefined || fact.lead === null ? (
             withDatum(fact, <Text
               {...factInk}
-              role={headline ? 'headline' : 'value'}
+              role={headline && !fact.name ? 'headline' : 'value'}
               {...(fact.tone === undefined ? {} : { tone: fact.tone })}
               {...(fact.mono ? { mono: true } : {})}
+              {...(fact.name ? { name: true } : {})}
             >
               {fact.value}
             </Text>)
@@ -187,9 +191,10 @@ export const HappierFactStrip = memo(function HappierFactStrip(
               <View {...factInk}>{fact.lead}</View>
               {withDatum(fact, <Text
                 {...factInk}
-                role={headline ? 'headline' : 'value'}
+                role={headline && !fact.name ? 'headline' : 'value'}
                 {...(fact.tone === undefined ? {} : { tone: fact.tone })}
                 {...(fact.mono ? { mono: true } : {})}
+                {...(fact.name ? { name: true } : {})}
               >
                 {fact.value}
               </Text>)}

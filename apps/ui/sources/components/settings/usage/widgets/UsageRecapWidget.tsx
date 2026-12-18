@@ -272,7 +272,7 @@ function UsageRecapWidgetOriginal(props: UsageBodyProps): React.ReactElement {
       // The streak's card line repeats the period the sentence above already names ("30 active days · Last 30 days"
       // under "Last 30 days: …", 82F carried polish); in this strip the streak stands alone.
       key: highlight.id, testID: highlight.testID, value: highlight.value, ...(highlight.id === 'streak' ? {} : { detail: highlight.detail }),
-      ...(highlight.id === 'model' ? { wide: true } : {}),
+      ...(highlight.id === 'model' ? { wide: true, name: true } : {}),
       ...((highlight.id === 'usage' ? usageQualifier : highlight.id === 'streak' ? streakQualifier : undefined)
         ? { lead: <Text variant="label" style={{ color: appTheme.colors.text.secondary }}>
           {highlight.id === 'usage' ? usageQualifier : streakQualifier}</Text> } : {}),

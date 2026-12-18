@@ -7,7 +7,7 @@ import { SessionAwarenessPresentationStateV1Schema, SESSION_WORK_STATUS_FILTERS_
     listSessionPresentationStatesForWorkStatusFilterV1, readWorkStatusFilterV1,
     type readSessionAwarenessWorkStatusV1 } from '../awareness/presentationV1.js';
 import { resolveSessionProjectKeyV1, type WorkspaceRefResolutionContextV1 } from '../../workspaces/workspaceRefResolutionV1.js';
-import { projectProjectListV1, projectScopeKeysV1 } from '../../projects/projectListProjectionV1.js';
+import { createProjectScopeKeyLookupV1 } from '../../projects/projectListProjectionV1.js';
 import type { SessionAwarenessOriginV1 } from '../awareness/projectionV1.js';
 import { defineStoredReadProjection } from '../../json/storedReadSchema.js';
 import { compileEntityListFilterV1, matchEntityFilterKnownV1 as known, matchEntityFilterSetV1,
@@ -346,10 +346,8 @@ export function resolveSessionProjectScopeV1(
     workspaceRefs: readonly WorkspaceRefV1[] | undefined,
     normalizeServerId?: (id: string) => string,
 ): SessionProjectScopeV1 {
-    const projection = projectProjectListV1({ serverId: project.serverId, workspaceRefs: workspaceRefs ?? [], normalizeServerId });
-    const group = [...projection.projectGroups, ...projection.hiddenProjectGroups]
-        .find(candidate => candidate.projectKey.projectKey === project.projectKey);
-    return { serverId: project.serverId, projectKeys: group ? projectScopeKeysV1(group) : new Set([project.projectKey]) };
+    const scopes = createProjectScopeKeyLookupV1(project.serverId, [project.projectKey], workspaceRefs, normalizeServerId);
+    return { serverId: project.serverId, projectKeys: scopes(project.projectKey) };
 }
 
 export function matchSessionProjectScopeV1(

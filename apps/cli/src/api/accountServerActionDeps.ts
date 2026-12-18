@@ -102,7 +102,7 @@ import {
   type ExternalActionMachineRequestSigningKey,
 } from '@/api/externalActionExecutionAuthorization';
 import { captureSessionOrganizationDisplayHost } from '@/api/sessionOrganizationDisplayHost';
-import { resolveSessionProjectScopeV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
+import { createProjectScopeKeyLookupV1 } from '@happier-dev/protocol/projects/projectListProjectionV1';
 import { classifyUsageHomeHttpFailure } from '@happier-dev/protocol/usage/usageHomeHttpFailure';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import type { resolveUsagePageAggregation, UsageAccountingSourceSnapshot, UsagePoolSourceSnapshot, UsageQueryPoolSnapshot, UsageQuerySourceState } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
@@ -924,15 +924,15 @@ export function createAccountServerActionDeps(input: Readonly<{
           const snapshotsRead = (async () => {
             // A selected Project asks for every key its usage may carry (owner 11-08), from one census read. Without the
             // census (an external read principal, or the read failing) the Project's anchor alone.
-            let projectScopeKeys: ((projectKey: string) => Iterable<string>) | undefined;
-            if (accountingReads.some(({ query }) => query.projects.length > 0)
+            const selectedProjects = accountingReads.flatMap(({ query }) => query.projects);
+            let projectScopeKeys: ReturnType<typeof createProjectScopeKeyLookupV1> | undefined;
+            if (selectedProjects.length > 0
               && !context?.externalActionCredential && !context?.externalActionExecutionAuthorization) {
               const homeId = serverIdentityId ?? serverId;
               try {
                 const observation = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readProjectAccountRowsObservation({
                   credentials, serverId: homeId, signal: context?.signal, selection: { kinds: ['workspace-ref'] } }));
-                const refs = observation.snapshot.workspaceRefs;
-                projectScopeKeys = projectKey => resolveSessionProjectScopeV1({ serverId: homeId, projectKey }, refs).projectKeys;
+                projectScopeKeys = createProjectScopeKeyLookupV1(homeId, selectedProjects, observation.snapshot.workspaceRefs);
               } catch {
                 context?.signal?.throwIfAborted();
               }

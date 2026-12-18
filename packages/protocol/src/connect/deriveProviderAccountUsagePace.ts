@@ -21,7 +21,7 @@ export const ProviderAccountUsagePaceV1Schema = lazyZodSchema(() => z.discrimina
 export type ProviderAccountUsagePaceV1 = z.infer<typeof ProviderAccountUsagePaceV1Schema>;
 /** Observations and entitlement facts required by the pace owner. */
 export type ProviderAccountUsagePaceReading = Pick<ProviderAccountUsageSnapshotV1,
-  'recordId' | 'observedAtMs' | 'staleAfterMs' | 'state' | 'confidence' | 'planLabel' | 'subscription' | 'meters'>;
+  'recordId' | 'fetchedAtMs' | 'observedAtMs' | 'staleAfterMs' | 'state' | 'confidence' | 'planLabel' | 'subscription' | 'meters'>;
 export const ProviderAccountUsageUnusedCapacityV1Schema = lazyZodSchema(() => z.strictObject({
   historyStatus: z.enum(['not_loaded', 'unavailable', 'partial', 'returned_page']),
   windows: z.array(z.strictObject({ window: ProviderAccountUsagePaceWindowV1Schema, value: z.discriminatedUnion('status', [
@@ -171,7 +171,7 @@ export function resolveProviderAccountUsageRecentHistoryRangesV1(input: Readonly
   ranges.push({ startAtMs: current.fetchedAtMs, endAtMs: current.fetchedAtMs + 1 });
   for (const day of input.daySummaries) {
     const observed = day.observedAtRange!;
-    if (windows.some(window => observed.endAtMs > window.windowStartAtMs && observed.startAtMs < current.observedAtMs)) {
+    if (windows.some(window => observed.endAtMs > window.windowStartAtMs && observed.startAtMs <= current.observedAtMs)) {
       ranges.push({ startAtMs: day.dayStartAtMs, endAtMs: day.dayStartAtMs + PROVIDER_ACCOUNT_USAGE_DAY_MS });
     }
   }
@@ -406,7 +406,9 @@ function deriveWitnessedPace(input: Readonly<{ snapshot: ProviderAccountUsagePac
   let firstFetchedAtMs = Infinity;
   const windows: ProviderAccountUsagePaceWindowV1[] = [];
   for (const previous of input.history ?? []) {
-    if (previous.recordId !== snapshot.recordId || previous.observedAtMs >= snapshot.observedAtMs || previous.observedAtMs < window.windowStartAtMs) continue;
+    if (previous.recordId !== snapshot.recordId || previous.observedAtMs > snapshot.observedAtMs || previous.observedAtMs < window.windowStartAtMs) continue;
+    // Equal provider clocks share one curve point. Only readings already fetched can qualify it.
+    if (previous.observedAtMs === snapshot.observedAtMs && previous.fetchedAtMs > snapshot.fetchedAtMs) continue;
     const previousMeter = previous.meters.find(value => value.meterId === meterId);
     if (!previousMeter) continue;
     const previousWindow = resolveProviderAccountUsagePaceWindow(previous, meterId, operands);

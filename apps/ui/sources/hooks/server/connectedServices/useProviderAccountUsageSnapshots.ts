@@ -214,12 +214,16 @@ export function useProviderAccountUsageSnapshots(
         return selected;
     });
     const readSelectedEntries = () => selectEntries(getProviderAccountUsageCacheState());
-    const subscribeWhilePresented = React.useCallback((listener: () => void) => followSignal(presentation, (presented) => {
-        if (!presented) return;
-        // Catch up with what changed while hidden, then follow the cache.
-        listener();
-        return subscribeProviderAccountUsageCache(listener);
-    }), [presentation]);
+    const hasRecords = normalizedRecordIds.length > 0;
+    const subscribeWhilePresented = React.useCallback((listener: () => void) => {
+        if (!hasRecords) return () => {};
+        return followSignal(presentation, (presented) => {
+            if (!presented) return;
+            // Catch up with what changed while hidden, then follow the cache.
+            listener();
+            return subscribeProviderAccountUsageCache(listener);
+        });
+    }, [presentation, hasRecords]);
     const cacheByRecordId = React.useSyncExternalStore(
         subscribeWhilePresented,
         readSelectedEntries,

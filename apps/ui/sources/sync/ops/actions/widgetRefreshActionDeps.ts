@@ -97,8 +97,9 @@ export function createWidgetRefreshActionDepsV1(account: LazyActionAccountContex
                 throw error;
             });
             account.assertCurrent();
-            if (refreshed?.ok === false) return refreshed;
-            return refreshed && sameStrictJsonValue(refreshed.result, { status: 'refreshed' }) && isAreaCurrent() && usage.isCurrent()
+            if (!refreshed) return unavailable();
+            if (!refreshed.ok) return refreshed;
+            return sameStrictJsonValue(refreshed.result, { status: 'refreshed' }) && isAreaCurrent() && usage.isCurrent()
                 ? { ok: true, result: { ref, status: 'refreshed' } } : unavailable();
         }
         if (definition.kind !== 'installed' && !authored) return unavailable();

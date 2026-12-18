@@ -42,7 +42,7 @@ import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/ac
 import { captureServerCredentialAccountScopeLifetime, readBoundServerCredentials, resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { getServerProfileById, areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
-import { resolveSessionProjectScopeV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
+import { createProjectScopeKeyLookupV1 } from '@happier-dev/protocol/projects/projectListProjectionV1';
 import { readProjectAccountWorkspaceRefs } from '@/sync/domains/workspaces/projectAccountRows';
 import { getStorage } from '@/sync/domains/state/storage';
 import { createServerFetchAtEndpoint, type ServerFetch } from '@/sync/http/client';
@@ -1889,27 +1889,24 @@ function createUsageQueryAccountContext(credentials: AuthCredentials, accountLif
         readTransport: createCapturedServerReadTransport({ serverId: accountLifetime.scope.serverId, profile, credentials }) };
 }
 
-/** One Action port batches resolved A requests; B/backfill never delays available A. */
-/**
- * A selected Project asks for every key its usage may carry (owner 11-08): the census's scope for each Project, read
- * when the request is built. The request sent and the changed-request key both come from here.
- */
-function usageProjectScopeKeys(serverId: string): (projectKey: string) => Iterable<string> {
+/** Capture Project membership from the current opened census for this accounting demand. */
+function usageProjectScopeKeys(serverId: string, projectKeys: readonly string[]) {
+    if (projectKeys.length === 0) return undefined;
     const refs = readProjectAccountWorkspaceRefs(getStorage().getState());
-    return projectKey => resolveSessionProjectScopeV1({ serverId, projectKey }, refs, resolveServerProfileScopeIdForIdentifier).projectKeys;
+    return createProjectScopeKeyLookupV1(serverId, projectKeys, refs, resolveServerProfileScopeIdForIdentifier);
 }
 
-function resolveUsageAccountingDemand(context: UsageQueryAccountContext, query: UsageQuery,
-    period: ReturnType<typeof resolveUsageQueryPeriod>) {
+function resolveUsageAccountingDemand(query: UsageQuery, period: ReturnType<typeof resolveUsageQueryPeriod>,
+    projectScopeKeys: ReturnType<typeof usageProjectScopeKeys>) {
     const includeContributions = usageQueryNeedsContributionRows(query);
     const includeSessionIds = !includeContributions && (query.includeSessionEvidence || query.includeWorkEvidence);
     const projection: UsageContributionProjection | undefined = includeContributions && !query.includeContributions
         ? usageQueryNeedsCoachAccounting(query) ? 'evidence' : 'work' : undefined;
-    const request = usageQueryToAnalyticsRequest({ ...query, period }, undefined,
-        usageProjectScopeKeys(context.accountLifetime.scope.serverId));
+    const request = usageQueryToAnalyticsRequest({ ...query, period }, undefined, projectScopeKeys);
     return { request, includeContributions, includeSessionIds, projection };
 }
 
+/** One Action port batches resolved A requests; B/backfill never delays available A. */
 export async function readUiUsageQueryBatch(
     context: UsageQueryAccountContext,
     input: UsageQueryBatchInput,
@@ -2276,11 +2273,12 @@ export async function readUiUsageQueryBatch(
             requireCurrent(context, signal);
         }
         const accountingAdmissions: Promise<void>[] = [];
-        for (const query of requests) {
+        const pending = requests.filter(query => !skippedAccounting.has(getUsageQueryKey(query)));
+        const projectScopeKeys = usageProjectScopeKeys(context.accountLifetime.scope.serverId, pending.flatMap(query => query.projects));
+        for (const query of pending) {
             const key = getUsageQueryKey(query);
-            if (skippedAccounting.has(key)) continue;
             const { request, includeContributions: needsRows, includeSessionIds: needsMembership, projection }
-                = resolveUsageAccountingDemand(context, query, periods.get(key)!);
+                = resolveUsageAccountingDemand(query, periods.get(key)!, projectScopeKeys);
             let issued!: () => void;
             const admission = new Promise<void>(resolve => { issued = resolve; });
             const read = accountOwner.readAccounting(request, query, signal, needsRows, needsMembership, projection, issued);
@@ -4351,12 +4349,16 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
             // before physical issuance. Cold/superset accounting still waits for
             // its own admission; readiness never skips the replacement read.
             let ready = initial.value !== undefined || reusable || queries.every(query => !query.includeAccounting);
-            if (!ready && sharedContext.readTransport && admittedAccounting?.answers.size) ready = queries.every(query => resolveUsagePageAccountingReads([query],
-                accountingInputs.get(accountingInputKey(query))?.nowMs ?? Date.now()).every(read => {
-                const demand = resolveUsageAccountingDemand(sharedContext, read.query, read.period);
-                return admittedAccounting?.answers.has(getUsageAccountingReadKey(
-                    demand.request, demand.includeContributions, demand.includeSessionIds, demand.projection)) === true;
-            }));
+            if (!ready && sharedContext.readTransport && admittedAccounting?.answers.size) {
+                const projectScopeKeys = usageProjectScopeKeys(lifetime.scope.serverId,
+                    queries.flatMap(query => query.includeAccounting ? query.projects : []));
+                ready = queries.every(query => resolveUsagePageAccountingReads([query],
+                    accountingInputs.get(accountingInputKey(query))?.nowMs ?? Date.now()).every(read => {
+                    const demand = resolveUsageAccountingDemand(read.query, read.period, projectScopeKeys);
+                    return admittedAccounting?.answers.has(getUsageAccountingReadKey(
+                        demand.request, demand.includeContributions, demand.includeSessionIds, demand.projection)) === true;
+                }));
+            }
             // A warm facade needs only the settled readiness fact. Returning a
             // shared probe releases its initial content and decoded admission.
             if (ready) return usagePresentationReady;
@@ -4398,15 +4400,17 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
                     // closed references and slices entering a different batch.
                     const changedRequests = new Set<string>();
                     const nowMs = Date.now();
-                    for (const [key, input] of accountingInputs) {
-                        if (input.nowMs === undefined || !usageAccountingChangeAffectsQueries([input.query], change)) continue;
-                        for (const read of resolveUsagePageAccountingReads([input.query], input.nowMs)) {
+                    const changed = [...accountingInputs].flatMap(([key, { query, nowMs: readAt }]) =>
+                        readAt !== undefined && usageAccountingChangeAffectsQueries([query], change) ? [{ key, query, readAt }] : []);
+                    const projectScopeKeys = usageProjectScopeKeys(lifetime.scope.serverId, changed.flatMap(input => input.query.projects));
+                    for (const { key, query, readAt } of changed) {
+                        for (const read of resolveUsagePageAccountingReads([query], readAt)) {
                             changedRequests.add(getUsageAnalyticsQueryRequestKey(usageQueryToAnalyticsRequest({ ...read.query, period: read.period },
-                                undefined, usageProjectScopeKeys(lifetime.scope.serverId))));
+                                undefined, projectScopeKeys)));
                         }
                         // Relative windows advance only for affected queries;
                         // unrelated close/reopen/rebatch keeps its admitted clock.
-                        accountingInputs.set(key, { query: input.query, identity: {}, nowMs });
+                        accountingInputs.set(key, { query, identity: {}, nowMs });
                     }
                     const affected = (request: UsageAnalyticsQueryRequest) => changedRequests.has(getUsageAnalyticsQueryRequestKey(request))
                         || usageAccountingChangeAffectsQueries([usageAnalyticsRequestToQuery(request)], change);

@@ -23,7 +23,7 @@ import type { UsageModelPriceCatalog } from '../../usage/usageModelPriceSchemas.
 import { projectUsageModelPriceDelivery, UsageModelPriceReadInputSchema, type UsageModelPriceReadInput, type UsageModelPriceReadResult } from '../../usage/usageModelPriceDelivery.js';
 import type { PublicProfileReadResultV1 } from '../../account/publicProfilePublication.js';
 import { composePublicUsageRecap } from '../../usage/composePublicUsageRecap.js';
-import { projectUsageQueryDelivery } from '../../usage/projectUsageQueryDelivery.js';
+import { projectUsageQueryDelivery, type UsageQuerySourceState } from '../../usage/projectUsageQueryDelivery.js';
 import { readUsageAppCallsEnvironmentIds } from '../../usage/usageVocabularyV1.js';
 import { isUsageAppCallsReadParentActionIdV1 } from '../../usage/usageActionIdsV1.js';
 import { hasUsageEngineTimelineDemand, projectUsageQueryResultIssues } from '../../usage/usageAnalyticsContracts.js';
@@ -64,6 +64,13 @@ function bindUsageReadChild(readChild: UsageActionReadChild, environmentIds: rea
 
 const failure = (errorCode: string, details?: ActionExecuteFailure['details']): ActionExecuteFailure =>
   ({ ok: false, errorCode, error: errorCode, ...(details === undefined ? {} : { details }) });
+
+function projectAccountingFailure(accounting: UsageQuerySourceState | undefined, errorCode: string): ActionExecuteFailure {
+  return {
+    ...failure(errorCode, accounting?.details),
+    ...(accounting?.failureCause === undefined ? {} : { failureCause: accounting.failureCause }),
+  };
+}
 
 export function executeUsageAction(actionId: typeof USAGE_QUERY_ACTION_ID_V1, value: unknown, ports: UsageActionPorts | undefined, context: ActionExecutorContext, readChild?: UsageActionReadChild): Promise<ActionExecuteFailure | Readonly<{ ok: true; result: UsageQueryBatchResult }>>;
 export function executeUsageAction(actionId: UsageActionId, value: unknown, ports: UsageActionPorts | undefined, context: ActionExecutorContext, readChild?: UsageActionReadChild): Promise<ActionExecuteResult>;
@@ -147,6 +154,7 @@ export async function executeUsageAction(actionId: UsageActionId, value: unknown
         includeActivity: selected.has('rhythm') || selected.has('night'), activityResolution: 'both',
         includeSeries: selected.has('highlights'), includeLeaders: false, includeModelTimeline: false, includeEngineTimeline: undefined, includeMessageStats: false,
         includeSessionEvidence: privateDetail, includeTranscriptEvidence: privateDetail, includeCoach: selected.has('coach'),
+        deferUnconvertedTranscripts: undefined,
         includeWorkEvidence: selected.has('work') || selected.has('highlights'), workProjection: 'detail',
         breakdown: [
           ...(selected.has('agentMix') ? ['agent' as const] : []),
@@ -157,6 +165,10 @@ export async function executeUsageAction(actionId: UsageActionId, value: unknown
       if ('ok' in queried) return queried;
       const snapshot = queried.results[0];
       if (!snapshot) return failure('usage_query_result_invalid');
+      if (!snapshot.accounting) {
+        const accounting = snapshot.sources.find(source => source.source === 'accounting');
+        if (accounting?.errorCode) return projectAccountingFailure(accounting, accounting.errorCode);
+      }
       return composeUsageRecap({ input: { ...request, query }, snapshot });
     })();
     if ('ok' in compose) return compose;
@@ -225,10 +237,7 @@ export async function executeUsageAction(actionId: UsageActionId, value: unknown
   const slice = queried.results[0];
   const accounting = slice?.sources.find(source => source.source === 'accounting');
   if (!slice?.accounting) {
-    return {
-      ...failure(accounting?.errorCode ?? 'usage_accounting_unavailable', accounting?.details),
-      ...(accounting?.failureCause === undefined ? {} : { failureCause: accounting.failureCause }),
-    };
+    return projectAccountingFailure(accounting, accounting?.errorCode ?? 'usage_accounting_unavailable');
   }
   const asOfMs = accounting?.asOfMs ?? null;
   const selectedRequest = { ...request, query: { ...request.query, sources: slice.shownQuery.sources } };

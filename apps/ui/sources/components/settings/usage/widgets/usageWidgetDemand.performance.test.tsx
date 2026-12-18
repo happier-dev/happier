@@ -55,6 +55,8 @@ afterEach(async () => {
 
 it.each([
   { widgetId: 'usage_period_summary', session: null },
+  { widgetId: 'usage_recap', session: null },
+  { widgetId: 'usage_recap', session: ['session-0'] },
   { widgetId: 'usage_session_value', session: null },
   { widgetId: 'usage_parallel', session: null },
   { widgetId: 'usage_session_value', session: ['session-0'] },
@@ -107,10 +109,17 @@ it.each([
     const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}><Probe /></InjectedAuthProvider>);
     try {
       await expect.poll(async () => { await flushHookEffects({ cycles: 2 }); return latest?.slice ? latest.pending : undefined; }, { timeout: 120_000 }).toBe(false);
-      const expectedTranscriptReads = widgetId === 'usage_period_summary' || session === null && widgetId === 'usage_session_value'
+      const expectedTranscriptReads = widgetId === 'usage_period_summary'
+        || session === null && (widgetId === 'usage_session_value' || widgetId === 'usage_recap')
         ? 0 : session === null ? sessionCount : 1;
-      await expect.poll(() => sessionBatch.componentRequests.filter(request => request.path.endsWith('/messages')).length,
-        { timeout: 120_000 }).toBe(expectedTranscriptReads);
+      if (widgetId === 'usage_recap' && session === null) {
+        // The compact numbers publish before the scheduled exact evidence read
+        // on RED. Wait for the owner's full acquisition, not the first paint.
+        await act(async () => { await latest!.refresh(); });
+      } else {
+        await expect.poll(() => sessionBatch.componentRequests.filter(request => request.path.endsWith('/messages')).length,
+          { timeout: 120_000 }).toBe(expectedTranscriptReads);
+      }
       const after = process.memoryUsage();
       const sessionIds = new Set(ids);
       const evidenceRequests = [...home.requests, ...sessionBatch.componentRequests];
@@ -127,7 +136,12 @@ it.each([
       expect(latest?.slice?.accounting?.totals.tokens.total).toBe(sessionCount);
       if (widgetId !== 'usage_session_value' || session !== null)
         expect(latest?.slice?.howYouWork?.intervals?.agentTimeMs).toBe((session === null ? sessionCount : 1) * 300);
-      expect(transcriptReads).toBe(expectedTranscriptReads);
+      expect(transcriptReads, 'transcript pages must match the demand of the mounted widget').toBe(expectedTranscriptReads);
+      if (widgetId === 'usage_recap' && session === null) {
+        expect(usageEvidenceRequests.some(request => UsageSessionEvidenceRequestSchema.parse(request.body)
+          .requests.some(demand => demand.query.includeTranscriptEvidence))).toBe(false);
+        expect(evidenceRequests.filter(request => request.path === '/v2/sessions/system-records' && request.method === 'PUT')).toHaveLength(0);
+      }
       // The HTTP boundary projects these source Sessions onto the canonical
       // evidence endpoint; only the demanded Session population may be read.
       expect([...new Set(sessionRequests.map(request => request.path.split('/').at(-1)))].sort()).toEqual(session !== null ? [...session]

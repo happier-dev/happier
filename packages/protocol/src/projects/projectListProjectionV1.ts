@@ -57,7 +57,34 @@ export type ProjectListGroupV1 = Readonly<{
  * checkout keeps the key it was stamped with when it joins or leaves a Project; the set, not a rewrite, follows it.
  */
 export function projectScopeKeysV1(group: Pick<ProjectListGroupV1, 'projectKey' | 'items'>): ReadonlySet<string> {
-  return new Set([group.projectKey.projectKey, ...group.items.map(ref => ref.id)]);
+  return scopeKeysForProject(group.projectKey.projectKey, group.items.map(ref => ref.id));
+}
+
+function scopeKeysForProject(anchor: string, memberIds: readonly string[]): ReadonlySet<string> {
+  return new Set([anchor, ...memberIds]);
+}
+
+/** Expand only the selected anchors from one already admitted Home census. */
+export function createProjectScopeKeyLookupV1(
+  serverId: string,
+  projectKeys: Iterable<string>,
+  workspaceRefs: readonly WorkspaceRefV1[] | undefined,
+  normalizeServerId = (id: string) => id.trim(),
+): (projectKey: string) => ReadonlySet<string> {
+  const membersByAnchor = new Map<string, string[]>();
+  for (const key of new Set(projectKeys)) membersByAnchor.set(key, []);
+  if (membersByAnchor.size > 0 && workspaceRefs?.length) {
+    const home = normalizeServerId(serverId);
+    for (const ref of workspaceRefs) {
+      if (normalizeServerId(ref.serverId) !== home) continue;
+      const anchor = projectWorkspaceRefV1(ref).projectKey;
+      membersByAnchor.get(anchor)?.push(ref.id);
+    }
+  }
+  // Request identity must survive a different census delivery order.
+  const scopes = new Map([...membersByAnchor].map(([anchor, members]) =>
+    [anchor, scopeKeysForProject(anchor, members.sort())] as const));
+  return key => scopes.get(key) ?? scopeKeysForProject(key, []);
 }
 
 /** Stable across hydration order; comparing paths does not change their stored spelling. */
