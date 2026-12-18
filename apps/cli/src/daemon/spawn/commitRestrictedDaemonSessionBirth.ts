@@ -6,7 +6,7 @@ import { projectSessionSharedMetadataV1, SESSION_METADATA_LAYOUT_VERSION_V1 } fr
 
 import { decodeBase64, encodeBase64, encrypt } from '@/api/encryption';
 import type { Metadata } from '@/api/types';
-import { readRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
+import { readRestrictedSessionBirthCarrier, retainRestrictedSessionBirthRequest } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import { buildSessionMetadataEnvelopeCreateFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { postSessionCreationRequest } from '@/session/transport/http/sessionCreation';
 
@@ -66,10 +66,17 @@ export async function commitRestrictedDaemonSessionBirth(input: Readonly<{
   } else {
     return null;
   }
+  // Keep the original randomized ciphertext together with the opened key wrap.
+  // Retrying this admitted frame must not manufacture a new opaque birth body.
+  const preparedBody = { ...fields, encryptionMode: mode, originKind: 'none', workDepth: 0 };
+  const body = mode === 'e2ee'
+    ? retainRestrictedSessionBirthRequest(authorization, () => preparedBody)
+    : preparedBody;
+  if (!body) return null;
   const response = await postSessionCreationRequest<unknown>({
     serverUrl: authority.projection.serverHttpBaseUrl, token, restrictedSpawn: binding,
     launchMachineId: binding.machineId, launchInstallationId: binding.installationId,
-    body: { ...fields, encryptionMode: mode, originKind: 'none', workDepth: 0 },
+    body,
     authorizeRequest: request => authority.authorizeRequest(request, signal), signal,
     validateStatus: () => true,
   });

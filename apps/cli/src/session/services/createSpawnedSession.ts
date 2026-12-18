@@ -1202,7 +1202,8 @@ async function createSpawnedSessionInTransportScope(
   }
   params.signal?.throwIfAborted();
   const rejoinExistingCreation = async (afterSpawnFailure = false, observeBirthOnly = false): Promise<Awaited<ReturnType<typeof createSpawnedSession>> | null> => {
-    if (!params.sessionCreationTag || !params.sessionCreationCorrespondence) return null;
+    // Restricted birth/rejoin is authenticated by the admitted daemon launch owner.
+    if (params.accountEncryptionCurrentness === null || !params.sessionCreationTag || !params.sessionCreationCorrespondence) return null;
     // Passive birth observation outlives the execution whose cancellation it reconciles.
     const signal = observeBirthOnly ? undefined : params.signal;
     const lookup = await lookupSessionsByTags({
@@ -1848,6 +1849,14 @@ async function createSpawnedSessionInTransportScope(
     ...(params.authorizeRequest ? { authorizeRequest: params.authorizeRequest } : {}),
     ...(params.signal ? { signal: params.signal } : {}),
   });
+  // Another person's Restricted start has already settled through the daemon's
+  // signed birth and attach path. Consume that result without reading their Account
+  // or re-authenticating its creation recipe with the installed custodian's keys.
+  if (params.accountEncryptionCurrentness === null) {
+    return { disposition: sessionCreationOutcome.disposition, sessionId,
+      organizationPlacement: sessionCreationOutcome.organizationPlacement,
+      initialInput: await submitInitialInput() };
+  }
   const fetchTimeoutMs = resolvePositiveIntFromEnv('HAPPIER_SESSION_SPAWN_FETCH_TIMEOUT_MS', DEFAULT_SPAWNED_SESSION_FETCH_TIMEOUT_MS);
   const [visibility, accountEncryptionCurrentness] = await Promise.all([
     waitForSpawnedSessionVisibility({

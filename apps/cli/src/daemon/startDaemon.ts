@@ -5007,7 +5007,7 @@ export async function startDaemon(
                 const workflowServerIdentityId = resolveWorkflowHomeServerIdentityId();
                 return runtime.createCoordinatorForMachine({ ...input, managedMachineAction: managedMachinePolicyAdapter, openManagedProjectWorkspace,
                   postWorkflowMessage,
-                  sessionStartup: async request => {
+                  sessionStartup: input.sessionStartup ?? (async request => {
                     const client = apiMachineForSessions;
                     const stamp = input.requesterWorkAttributionV1;
                     const current = async () => Boolean(client && client === apiMachineForSessions
@@ -5057,7 +5057,7 @@ export async function startDaemon(
                         ACTION_OPERATION_RPC_METHODS_V1.cancel, { operationId: operation.operationId }),
                       cleanupOnFailure: async () => { await prepared?.cleanupOnFailure(); },
                     });
-                  },
+                  }),
                   ...(installation ? { installationIdentity: installation } : {}),
                   ...(workflowServerIdentityId ? { serverIdentityId: workflowServerIdentityId } : {}),
                   sessionActionRpcTransport: async request => {

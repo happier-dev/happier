@@ -1,3 +1,24 @@
+import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
+import { randomBytes } from 'node:crypto';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { sealMachineInstallationDataKeyEnvelopeV1 } from '@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1';
+import { signMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { sealManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { SessionSpawnNewInputV2Schema, projectSessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { SessionCreationTargetPreparationRequestV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationTargetPreparationV1';
+import { prepareSessionCreationTarget } from '@/session/creation/prepareSessionCreationTarget';
+import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
+import { withRestrictedMachineStartupClient } from '@/daemon/testkit/restrictedMachineStartup.testkit';
+import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
+import { commitDaemonLaunchSession } from '../spawn/commitDaemonLaunchSession';
+import type { WorkflowSessionStartup } from '../workflows/sessionStepExecutor';
+import { logger } from '@/ui/logger';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createServer } from 'node:http';
@@ -65,7 +86,8 @@ import { createServerFeaturesSnapshotStore } from '@/features/serverFeaturesSnap
 import { isWorkflowRuntimeEnabled } from '../automation/workflowFeatureGate';
 import type { WorkflowCoordinatorResult } from '../workflows/coordinator';
 
-import { createDaemonMachineBootstrapRuntime, createProjectFiniteSourceManifestInspector } from './createDaemonMachineBootstrapRuntime';
+import { createDaemonMachineBootstrapRuntime, createProjectFiniteSourceManifestInspector,
+  createTrustedWorkflowSessionStartup, reportRestrictedWorkflowFirstStartResult } from './createDaemonMachineBootstrapRuntime';
 import { createBeforeShutdownDrain } from '../lifecycle/createBeforeShutdownDrain';
 import { createDaemonAdmissionDrain } from '../lifecycle/admissionDrain';
 import { bootstrapMachineSyncRuntime, retireMachineSyncRuntimeAttempt } from '../machine/bootstrapMachineSyncRuntime';
@@ -216,6 +238,356 @@ function createBaseRuntimeParams(overrides: Partial<Parameters<typeof createDaem
 }
 
 describe('createDaemonMachineBootstrapRuntime', () => {
+  describe('trusted first-start Session custody', () => {
+    async function admittedStartup(mode: 'plain' | 'e2ee', slot?: { runId: string; invocationId: string; contentRoot: Uint8Array }) {
+      const installation = await readOrCreateInstallationIdentity();
+      const serverId = configuration.activeServerId;
+      const homeId = 'srv_cliFixture';
+      const machineId = 'installed-machine';
+      const accountId = 'requester-account';
+      const custodianAccountId = 'installed-account';
+      const scope = { v: 1 as const, homeId, machineId, installationId: installation.installationId };
+      const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: custodianAccountId, sid: 'installed-sign-in',
+        restrictedMachine: { ...scope,
+          ...(slot ? { managedEnrollment: { managedId: 'due-managed-machine', requestId: slot.runId } } : {}) }, provenance: { v: 1, kind: 'restricted_machine', authority: 'account_automation' },
+      })).toString('base64url')}.signature`, encryption: null };
+      const input = SessionSpawnNewInputV2Schema.parse({ creationKey: slot ? `workflow:${slot.runId}:${slot.invocationId}` : 'workflow:run:step',
+        executionTarget: { serverId, machineId }, directory: { kind: 'path', path: process.cwd() },
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+        memoryEnabled: false });
+      if (!input.creationKey) throw new Error('Missing fixture creation key');
+      const binding = { serverIdentityId: homeId, accountId, authentication: { kind: 'account' as const, tokenEpoch: 1 },
+        actionId: 'session.spawn_new' as const, requestId: input.creationKey,
+        target: { kind: 'machine' as const, machineId } };
+      const material = { type: 'dataKey' as const, machineKey: new Uint8Array(randomBytes(32)) };
+      const envelope = mode === 'plain'
+        ? ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: input.creationKey, target: binding.target, input })
+        : sealExternalActionRequestV2({ binding, material, writePolicy: 'invocation', input,
+          projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, randomBytes });
+      const contentRoot = slot?.contentRoot ?? new Uint8Array(randomBytes(32));
+      const key = await createResourceDataKey({ credentials: { encryption: { type: 'rotatedContent', contentRoot, recoveryLocator: new Uint8Array(32) } }, mode: 'e2ee', suite: 'self', purpose: 'session' });
+      if (key.mode !== 'e2ee') throw new Error('Expected Session key');
+      const dataKey = key.dataKey;
+      const birth = { sessionDataKey: encodeBase64(dataKey),
+        dataEncryptionKey: key.dataEncryptionKey,
+        ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'contentRoot', contentRoot },
+          writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+          ownerMetadata: { v: 1, workspace: { path: process.cwd(), host: 'requester' } }, randomBytes }) };
+      const admittedAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed-spawn', binding: {
+          ...binding, custodianAccountId, admittedMachineRole: 'use', accountEncryptionMode: mode, machineId,
+          installationId: installation.installationId, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+          ...(mode === 'e2ee' ? { restrictedSessionSpawnCodec: true, restrictedSpawnBeforeActionSelection: [] } : {}),
+        } });
+      const authorization = mode === 'plain' ? admittedAuthorization : sealManagedControllerActionCodecV1({
+        authorization: admittedAuthorization, material, invocation: { surface: 'ui', authority: 'present_user', caller: { kind: 'host' } },
+        restrictedSessionBirth: birth,
+        installationPublicKey: Buffer.from(installation.publicKey, 'base64url'),
+        installationXWing: { publicKey: Buffer.from(await readInstallationXWingPublicKey(installation), 'base64url'),
+          kem: await loadXWingDraft11() }, randomBytes,
+      });
+      let admitted: Parameters<WorkflowSessionStartup>[0]['actionAdmission'];
+      // Home admission and delivery are boundaries. The codec opener and carrier
+      // retention in executeExternalAction are the real producer, not fixture writes.
+      const response = await executeExternalAction({ actionId: 'session.spawn_new', envelope,
+        principal: { accountId, authority: 'present_user', authentication: binding.authentication },
+        currentMachineId: machineId, currentServerId: serverId, currentServerHttpBaseUrl: 'http://home.test',
+        currentInstallationId: installation.installationId, externalActionMachineRequestPrivateKey: installation.privateKey,
+        machineAdmission: { machineId, installationId: installation.installationId,
+          actorAccountId: accountId, custodianAccountId, role: 'use', encryptionMode: mode },
+        executionAuthorization: authorization, verifyExecutionAuthorization: async () => true,
+        resolveTarget: async () => binding.target,
+        executor: { execute: async (_actionId, decoded, context) => {
+          if (!context) throw new Error('Missing admitted requester');
+          admitted = { input: projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse(decoded)), context };
+          return { ok: false, errorCode: 'cancelled', error: 'Fixture captures admission before launch' };
+        } },
+      });
+      expect(response.kind).toBe('response');
+      if (!admitted) throw new Error('The custodian producer did not admit the start');
+      return { credentials, installation, scope, serverId, machineId, homeId, accountId, custodianAccountId,
+        birth, dataKey, admitted };
+    }
+
+    it.each(['plain', 'e2ee'] as const)('observes requester-distinct %s birth through the canonical launch owner', async mode => {
+      await withRestrictedMachineStartupClient(async installed => {
+        onTestFinished(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+        const f = await admittedStartup(mode);
+        const recoverySecret = new Uint8Array(randomBytes(32));
+        const accountMlDsa65PublicKey = await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret));
+        const accountMlDsa65Pk = Buffer.from(accountMlDsa65PublicKey).toString('base64url');
+        const recipient = { ...f.scope, accountId: f.custodianAccountId,
+          installationEd25519Pk: installed.installationEd25519Pk, installationXWingPk: installed.installationXWingPk };
+        const paired = await signMachineInstallationBindingV1({ payload: recipient, recoverySecret, accountMlDsa65Pk, randomBytes });
+        if (!paired) throw new Error('Missing installation pairing');
+        await installed.install({ binding: paired, token: f.credentials.token, accountMlDsa65PublicKey });
+        const sessionId = 'requester-session';
+        const sealed = mode === 'e2ee' ? await sealMachineInstallationDataKeyEnvelopeV1({ dataKey: f.dataKey,
+          binding: paired, expected: recipient, accountMlDsa65Pk, scope: { purpose: 'session', sessionId }, randomBytes }) : null;
+        if (mode === 'e2ee' && !sealed) throw new Error('Missing Session recipient envelope');
+        let bornSession: ReturnType<typeof createSessionRecordFixture> | undefined;
+        const order: string[] = [];
+        const features = FeaturesResponseSchema.parse({ features: {}, capabilities: { serverIdentity: { serverIdentityId: f.homeId } } });
+        vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(features), {
+          status: 200, headers: { 'content-type': 'application/json' } })));
+        vi.spyOn(axios, 'post').mockImplementation(async (url, postedBody) => {
+          // HTTP fixture: return the real birth producer's posted fields as the Home row.
+          const body = postedBody as Parameters<typeof createSessionRecordFixture>[0] & { sharedMetadata: { ciphertext: string } };
+          const path = new URL(String(url)).pathname;
+          if (path === '/v1/sessions') {
+            order.push('birth');
+            expect(body).toMatchObject({ encryptionMode: mode,
+              ...(mode === 'e2ee' ? { ownerMetadata: f.birth.ownerMetadata, dataEncryptionKey: f.birth.dataEncryptionKey }
+                : { dataEncryptionKey: null }) });
+            bornSession = createSessionRecordFixture({ id: sessionId, encryptionMode: mode, metadataLayoutVersion: 1,
+              metadata: body.sharedMetadata.ciphertext, ownerMetadata: body.ownerMetadata, agentState: body.agentState,
+              dataEncryptionKey: body.dataEncryptionKey, share: null });
+            return { status: 200, data: { created: true, session: { id: sessionId, encryptionMode: mode } } };
+          }
+          if (path === `/v1/sessions/${sessionId}/machine-secret-grants`) {
+            order.push('readiness');
+            return { status: 200, data: { ok: true, grants: [] } };
+          }
+          if (path === '/v2/sessions/lookup-by-tags') return { status: 200, data: { sessions: [] } };
+          throw new Error(`Unexpected Home mutation: ${path}`);
+        });
+        vi.spyOn(axios, 'get').mockImplementation(async url => {
+          const path = new URL(String(url)).pathname;
+          if (path === `/v2/sessions/${sessionId}`) {
+            order.push('attach');
+            return { status: 200, data: { session: { ...bornSession, dataEncryptionKey: null },
+              accessKey: { machineEnvelope: sealed ? encodeBase64(sealed) : null }, restrictedRuntimeAdmission: { v: 1 } } };
+          }
+          throw new Error(`Unexpected Account read: ${path}`);
+        });
+        const scope = { accountId: f.accountId, machineId: f.machineId };
+        const operations = createHostActionOperationRuntime({ serverId: f.serverId, machineId: f.machineId,
+          resolveAccountId: async () => f.accountId, generateOperationId: () => 'workflow-birth-operation' });
+        const observations: string[] = [];
+        const startup = createTrustedWorkflowSessionStartup(() => ({ serverId: f.serverId, machineId: f.machineId,
+          rpcContext: {}, observeExecution: operations.observeExecution,
+          readMachineMetadataSnapshot: () => ({ status: 'ready', metadataVersion: 1, metadata: {} }),
+          sessionCreationInstallation: f.installation,
+          machineActionDirectTargetTransport: { machineId: f.machineId, invoke: async (method, request) => {
+            if (method === RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT)
+              return await prepareSessionCreationTarget({ request: SessionCreationTargetPreparationRequestV1Schema.parse(request) });
+            if (method === RPC_METHODS.CAPABILITIES_DETECT) return { protocolVersion: 1, results: { 'cli.claude': {
+              ok: true, checkedAt: 1, data: { installed: true, version: null, latestVersion: null,
+                update: { supported: false, command: null }, signIn: { status: 'signedIn', loginSupport: 'unsupported' },
+                platform: { supported: true }, install: { available: false, mode: 'none', sizeBytes: null, guideUrl: null }, dependencies: [] } } } };
+            if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) return {
+              protocolVersion: 1, projection: { v: 2, generation: 1, familiesById: {}, agentsById: { claude: { id: 'claude', title: 'Claude',
+                capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } } } } };
+            throw new Error(`Unexpected Machine boundary: ${method}`);
+          } },
+          transport: operation => ({
+            // The native runner is the boundary here. Its Session commit/receipt,
+            // readiness and attach preparation use the real production owner.
+            spawn: async (request, options) => {
+              const committed = await commitDaemonLaunchSession({
+                api: { getOrCreateSession: async () => { throw new Error('Installed Account creation is forbidden'); } },
+                credentials: f.credentials, directory: request.directory, options: { ...request,
+                  spawnActionContext: options?.localActionContext, projectSetupOperation: operation },
+                onCommitted: () => { order.push('receipt'); },
+              });
+              if (!committed.ok) return committed.result;
+              expect(committed.session.attachPayload.restrictedSessionRuntime).toMatchObject({
+                sessionId, accountId: f.accountId, machineBearer: f.credentials.token,
+                proof: expect.any(Object), detailProof: expect.any(Object),
+              });
+              expect(committed.session.options.existingSessionId).toBe(sessionId);
+              order.push('launch');
+              return { type: 'success', sessionId, sessionCreationOutcome: committed.session.sessionCreationOutcome };
+            },
+            resolveSpawnSessionByNonce: async () => { throw new Error('No nonce fallback expected'); },
+          }),
+          observeOperation: (operation, options) => operations.handlers.getV2({ operationId: operation.operationId,
+            ...(options.waitForTerminal ? { waitForTerminal: true } : {}),
+            ...(options.includeSetupReview ? { includeSetupReview: true } : {}) }, options.signal ? { signal: options.signal } : undefined),
+          cancelOperation: async operation => operations.runner.cancel(scope, operation.operationId), cleanupOnFailure: async () => {},
+        }));
+        await expect(runWithServerHttpBaseUrl('http://home.test', () => startup({ creationKey: 'workflow:run:step',
+          request: { credentials: f.credentials, directory: process.cwd(),
+            machineId: f.machineId, accountEncryptionCurrentness: null,
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+          actionAdmission: f.admitted, onObservation: async operation => { observations.push(operation.state); },
+        }))).resolves.toEqual({ sessionId });
+        expect(observations).toContain('running');
+        expect(order).toEqual(['birth', 'receipt', 'readiness', 'attach', 'launch']);
+      });
+    });
+
+    it('O-MACH admitted-slot retry retains wrapped bytes and separates two Session keys', async () => {
+      const mode = 'e2ee' as const;
+      const runId = 'due-run';
+      const contentRoot = new Uint8Array(randomBytes(32));
+      const keys: string[] = [];
+      const bodies: string[] = [];
+      const recoverySecret = new Uint8Array(randomBytes(32));
+      onTestFinished(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+      await withRestrictedMachineStartupClient(async installed => {
+        for (const invocationId of ['due-slot-a', 'due-slot-b']) {
+          const f = await admittedStartup(mode, { runId, invocationId, contentRoot });
+          keys.push(f.birth.sessionDataKey);
+          const posted: string[] = [];
+          const postedWraps: string[] = [];
+          const accountMlDsa65PublicKey = await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret));
+          const accountMlDsa65Pk = Buffer.from(accountMlDsa65PublicKey).toString('base64url');
+          const recipient = { ...f.scope, accountId: f.custodianAccountId,
+            installationEd25519Pk: installed.installationEd25519Pk, installationXWingPk: installed.installationXWingPk };
+          const paired = await signMachineInstallationBindingV1({ payload: recipient, recoverySecret, accountMlDsa65Pk, randomBytes });
+          if (!paired) throw new Error('Missing installation pairing');
+          await installed.install({ binding: paired, token: f.credentials.token, accountMlDsa65PublicKey });
+          const sessionId = `session-${invocationId}`;
+          const sealed = mode === 'e2ee' ? await sealMachineInstallationDataKeyEnvelopeV1({ dataKey: f.dataKey,
+            binding: paired, expected: recipient, accountMlDsa65Pk, scope: { purpose: 'session', sessionId }, randomBytes }) : null;
+          if (mode === 'e2ee' && !sealed) throw new Error('Missing Session recipient envelope');
+          let bornSession: ReturnType<typeof createSessionRecordFixture> | undefined;
+          const order: string[] = [];
+          const features = FeaturesResponseSchema.parse({ features: {}, capabilities: { serverIdentity: { serverIdentityId: f.homeId } } });
+          vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(features), {
+            status: 200, headers: { 'content-type': 'application/json' } })));
+          vi.spyOn(axios, 'post').mockImplementation(async (url, postedBody) => {
+          // HTTP fixture: return the real birth producer's posted fields as the Home row.
+          const body = postedBody as Parameters<typeof createSessionRecordFixture>[0] & { sharedMetadata: { ciphertext: string } };
+            const path = new URL(String(url)).pathname;
+            if (path === '/v1/sessions') {
+              order.push('birth');
+              expect(body).toMatchObject({ encryptionMode: 'e2ee', ownerMetadata: f.birth.ownerMetadata,
+                dataEncryptionKey: f.birth.dataEncryptionKey });
+              posted.push(JSON.stringify(body));
+              if (typeof body.dataEncryptionKey !== 'string') throw new Error('Missing E2EE birth wrap');
+              postedWraps.push(body.dataEncryptionKey);
+              // Home committed, but the first acknowledgement was lost. Retry is
+              // deliberate and in-frame; no new Action admission or key preparation.
+              bornSession = createSessionRecordFixture({ id: sessionId, encryptionMode: mode, metadataLayoutVersion: 1,
+                metadata: body.sharedMetadata.ciphertext, ownerMetadata: body.ownerMetadata, agentState: body.agentState,
+                dataEncryptionKey: body.dataEncryptionKey, share: null });
+              if (posted.length === 1) throw Object.assign(new Error('Lost birth acknowledgement'), { code: 'ECONNRESET' });
+              return { status: 200, data: { created: false, session: { id: sessionId, encryptionMode: mode } } };
+            }
+            if (path === `/v1/sessions/${sessionId}/machine-secret-grants`) {
+              order.push('readiness');
+              return { status: 200, data: { ok: true, grants: [] } };
+            }
+            if (path === '/v2/sessions/lookup-by-tags') return { status: 200, data: { sessions: [] } };
+            throw new Error(`Unexpected Home mutation: ${path}`);
+          });
+          vi.spyOn(axios, 'get').mockImplementation(async url => {
+            const path = new URL(String(url)).pathname;
+            if (path === `/v2/sessions/${sessionId}`) {
+              order.push('attach');
+              return { status: 200, data: { session: { ...bornSession, dataEncryptionKey: null },
+                accessKey: { machineEnvelope: sealed ? encodeBase64(sealed) : null }, restrictedRuntimeAdmission: { v: 1 } } };
+            }
+            throw new Error(`Unexpected Account read: ${path}`);
+          });
+          const scope = { accountId: f.accountId, machineId: f.machineId };
+          const operations = createHostActionOperationRuntime({ serverId: f.serverId, machineId: f.machineId,
+            resolveAccountId: async () => f.accountId, generateOperationId: () => 'workflow-birth-operation' });
+          const observations: string[] = [];
+          const startup = createTrustedWorkflowSessionStartup(() => ({ serverId: f.serverId, machineId: f.machineId,
+            rpcContext: {}, observeExecution: operations.observeExecution,
+            readMachineMetadataSnapshot: () => ({ status: 'ready', metadataVersion: 1, metadata: {} }),
+            sessionCreationInstallation: f.installation,
+            machineActionDirectTargetTransport: { machineId: f.machineId, invoke: async (method, request) => {
+              if (method === RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT)
+                return await prepareSessionCreationTarget({ request: SessionCreationTargetPreparationRequestV1Schema.parse(request) });
+              if (method === RPC_METHODS.CAPABILITIES_DETECT) return { protocolVersion: 1, results: { 'cli.claude': {
+                ok: true, checkedAt: 1, data: { installed: true, version: null, latestVersion: null,
+                  update: { supported: false, command: null }, signIn: { status: 'signedIn', loginSupport: 'unsupported' },
+                  platform: { supported: true }, install: { available: false, mode: 'none', sizeBytes: null, guideUrl: null }, dependencies: [] } } } };
+              if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) return {
+                protocolVersion: 1, projection: { v: 2, generation: 1, familiesById: {}, agentsById: { claude: { id: 'claude', title: 'Claude',
+                  capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } } } } };
+              throw new Error(`Unexpected Machine boundary: ${method}`);
+            } },
+            transport: operation => ({
+              // The native runner is the boundary here. Its Session commit/receipt,
+              // readiness and attach preparation use the real production owner.
+              spawn: async (request, options) => {
+                const launch = () => commitDaemonLaunchSession({
+                  api: { getOrCreateSession: async () => { throw new Error('Installed Account creation is forbidden'); } },
+                  credentials: f.credentials, directory: request.directory, options: { ...request,
+                    spawnActionContext: options?.localActionContext, projectSetupOperation: operation },
+                  onCommitted: () => { order.push('receipt'); },
+                });
+                await expect(launch()).rejects.toMatchObject({ code: 'outcome_unknown' });
+                const committed = await launch();
+                if (!committed.ok) return committed.result;
+                expect(committed.session.attachPayload.restrictedSessionRuntime).toMatchObject({
+                  sessionId, accountId: f.accountId, machineBearer: f.credentials.token,
+                  proof: expect.any(Object), detailProof: expect.any(Object),
+                });
+                expect(committed.session.options.existingSessionId).toBe(sessionId);
+                order.push('launch');
+                return { type: 'success', sessionId, sessionCreationOutcome: committed.session.sessionCreationOutcome };
+              },
+              resolveSpawnSessionByNonce: async () => { throw new Error('No nonce fallback expected'); },
+            }),
+            observeOperation: (operation, options) => operations.handlers.getV2({ operationId: operation.operationId,
+              ...(options.waitForTerminal ? { waitForTerminal: true } : {}),
+              ...(options.includeSetupReview ? { includeSetupReview: true } : {}) }, options.signal ? { signal: options.signal } : undefined),
+            cancelOperation: async operation => operations.runner.cancel(scope, operation.operationId), cleanupOnFailure: async () => {},
+          }));
+          await expect(runWithServerHttpBaseUrl('http://home.test', () => startup({ creationKey: `workflow:${runId}:${invocationId}`,
+            request: { credentials: f.credentials, directory: process.cwd(),
+              machineId: f.machineId, accountEncryptionCurrentness: null,
+              agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+            actionAdmission: f.admitted, onObservation: async operation => { observations.push(operation.state); },
+          }))).resolves.toEqual({ sessionId });
+          expect(observations).toContain('running');
+          expect(order).toEqual(['birth', 'birth', 'receipt', 'readiness', 'attach', 'launch']);
+          expect(posted).toHaveLength(2);
+          expect(posted[1]).toBe(posted[0]);
+          expect(postedWraps[1]).toBe(postedWraps[0]);
+          bodies.push(posted[0]!);
+        }
+      });
+      expect(keys[0]).not.toBe(keys[1]);
+      expect(bodies[0]).not.toBe(bodies[1]);
+    });
+
+    it('returns typed no_trusted_machine_online for E2EE without sealed birth', async () => {
+      await withRestrictedMachineStartupClient(async () => {
+        onTestFinished(() => { vi.restoreAllMocks(); });
+        const f = await admittedStartup('plain');
+        const authorization = f.admitted.context.externalActionExecutionAuthorization;
+        if (!authorization) throw new Error('Missing producer authorization');
+        // Missing trusted E2EE birth: preserve the produced requester admission,
+        // but supply no codec or carrier. Installed Account keys cannot repair it.
+        const missingBirthAdmission = { ...f.admitted, context: { ...f.admitted.context,
+          externalActionExecutionAuthorization: { ...authorization, binding: { ...authorization.binding,
+            accountEncryptionMode: 'e2ee' as const } },
+        } };
+        const operations = createHostActionOperationRuntime({ machineId: f.machineId, resolveAccountId: async () => f.accountId });
+        const startup = createTrustedWorkflowSessionStartup(() => ({ serverId: f.serverId, machineId: f.machineId,
+          rpcContext: {}, observeExecution: operations.observeExecution,
+          transport: () => { throw new Error('Missing birth must not launch'); },
+          observeOperation: async () => { throw new Error('Missing birth must not observe'); },
+          cancelOperation: async () => {}, cleanupOnFailure: async () => {},
+        }));
+        await expect(startup({ creationKey: 'workflow:run:step', actionAdmission: missingBirthAdmission,
+          request: { credentials: createBaseRuntimeParams().credentials, directory: process.cwd(), machineId: f.machineId },
+        })).rejects.toMatchObject({ code: 'no_trusted_machine_online' });
+      });
+    });
+
+    it.each(['waiting_for_review', 'completed', 'parked', 'interrupted', 'restricted_started',
+      'succeeded', 'paused', 'cancelled', 'skipped'])('accepts normal first-start outcome %s', state => {
+      const warn = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
+      onTestFinished(() => { warn.mockRestore(); });
+      reportRestrictedWorkflowFirstStartResult({ state }, 'run_1');
+      expect(warn).not.toHaveBeenCalled();
+    });
+
+    it.each(['failed', 'outcome_uncertain'])('reports first-start failure %s', state => {
+      const warn = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
+      onTestFinished(() => { warn.mockRestore(); });
+      reportRestrictedWorkflowFirstStartResult({ state }, 'run_1');
+      expect(warn).toHaveBeenCalledWith(expect.any(String), { runId: 'run_1', state });
+    });
+  });
+
   it('reads recovered Team source eligibility after the serving daemon restarts', async () => {
     const credentials = { token: 'source-custodian', encryption: null };
     const home = vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { id: 'source-custodian' } });

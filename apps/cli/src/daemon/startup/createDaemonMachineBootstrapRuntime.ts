@@ -63,6 +63,38 @@ import { projectDaemonRequesterWorkAttribution, type RequesterWorkAttributionV1 
 import { createWorkflowRunMachineTransport } from '../workflows/workflowMachineTransport';
 import { retainWorkflowRequesterCredentials, retireWorkflowRequesterCredentials } from '../workflows/requesterCustody';
 import { runTracedExternalActionStage } from '@/daemon/externalActions/externalActionPhase';
+import type { WorkflowSessionStartup } from '../workflows/sessionStepExecutor';
+import { WorkflowSessionCompositionError } from '../workflows/workflowConversation';
+import { runObservedWorkflowSessionStartup, type WorkflowSessionStartupHost } from '../workflows/workflowSessionStartup';
+import { readRestrictedSessionBirthCarrier } from '../sessionEncryption/restrictedSessionBirthCarrier';
+import { createRequesterAccountOperationContext } from '../externalActions/executionAdmission';
+import { normalizeSpawnSessionNonceResolution } from '@happier-dev/protocol/sessions/spawnSessionNonce';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { ACTION_OPERATION_RPC_METHODS_V1, ACTION_OPERATION_RPC_METHODS_V2 } from '@happier-dev/protocol/actions/operations/v1';
+
+/** Retain the admitted birth and the original observed launch, including receipt binding. */
+export function createTrustedWorkflowSessionStartup(
+  createHost: (input: Parameters<WorkflowSessionStartup>[0]) => WorkflowSessionStartupHost,
+): WorkflowSessionStartup {
+  return async input => {
+    input.request.signal?.throwIfAborted();
+    const authorization = input.actionAdmission?.context.externalActionExecutionAuthorization;
+    if (!authorization || (authorization.binding.accountEncryptionMode === 'e2ee'
+      && !readRestrictedSessionBirthCarrier(authorization)?.birth)) {
+      throw new WorkflowSessionCompositionError('no_trusted_machine_online');
+    }
+    // The host's daemon spawn owner reaches commitDaemonLaunchSession: it alone
+    // commits birth, binds the receipt, awaits readiness and supplies attach proof.
+    return await runObservedWorkflowSessionStartup(input, createHost(input));
+  };
+}
+
+/** Review, parking and successful coordination are normal first-start outcomes. */
+export function reportRestrictedWorkflowFirstStartResult(result: Readonly<{ state: string }>, runId?: string): void {
+  if (result.state === 'failed' || result.state === 'outcome_uncertain') {
+    logger.warnLocalFile('[Workflow] Restricted first Run did not initialize', { runId, state: result.state });
+  }
+}
 
 /** The installed host's passive source Action composition; it never reads a remote OS path. */
 export function createProjectFiniteSourceManifestInspector(params: Readonly<{
@@ -312,6 +344,7 @@ export function createDaemonMachineBootstrapRuntime(
       machineId: string;
       teamArmedFirstStart?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['teamArmedFirstStart'];
       onCommittedTransition?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['onCommittedTransition'];
+      sessionStartup?: WorkflowSessionStartup;
       requesterCredentials?: StoredCredentials;
       requesterWorkAttributionV1?: RequesterWorkAttributionV1;
       savedSecretOperationContext?: import('@/settings/secrets/savedSecretOperationContext').SavedSecretOperationContextV1;
@@ -737,6 +770,40 @@ export function createDaemonMachineBootstrapRuntime(
     startAutomationWorkerForMachine: async (runtimeMachineId) => {
       if (params.isShuttingDown()) return null;
       const automationApiMachine = connectedApiMachine;
+      const trustedSessionStartup = (machine: ApiMachineClient): WorkflowSessionStartup => createTrustedWorkflowSessionStartup(input => {
+        const installation = readInstallationIdentityIfExistsSync();
+        const authorization = input.actionAdmission!.context.externalActionExecutionAuthorization!;
+        const projection = authorization.requesterHttpProjection;
+        if (!projection) throw new WorkflowSessionCompositionError('credential_scope_denied');
+        const rpcContext = createRequesterAccountOperationContext({ machineId: runtimeMachineId,
+          custodianAccountId: automationAccountId, installationIdentity: installation })(machine, {
+            authorization, isCurrent: projection.isCurrent,
+          });
+        const invoke: NonNullable<WorkflowSessionStartupHost['machineActionDirectTargetTransport']>['invoke'] =
+          (method, request, options) => machine.invokeLocalMachineAction(method, request, { ...options, rpcContext });
+        return {
+          serverId: automationHomeId, machineId: runtimeMachineId, rpcContext,
+          readMachineMetadataSnapshot: () => machine.getMachineMetadataSnapshot(),
+          ...(installation ? { sessionCreationInstallation: installation } : {}),
+          machineActionDirectTargetTransport: { machineId: runtimeMachineId, invoke },
+          observeExecution: observed => machine.observeActionExecution(observed),
+          transport: operation => ({
+            // The Action owner already normalized this private request. Enter the
+            // daemon spawn owner directly with its admitted requester custody.
+            spawn: (request, options) => params.spawnSession({ ...request, ...options,
+              spawnActionContext: options?.localActionContext, projectSetupOperation: operation }),
+            resolveSpawnSessionByNonce: async (spawnNonce, options) => normalizeSpawnSessionNonceResolution(
+              await invoke(RPC_METHODS.DAEMON_SPAWN_SESSION_RESOLVE_BY_NONCE,
+                { spawnNonce }, options?.signal ? { signal: options.signal } : undefined)),
+          }),
+          observeOperation: (operation, options) => invoke(ACTION_OPERATION_RPC_METHODS_V2.get,
+            { operationId: operation.operationId, ...(options.waitForTerminal ? { waitForTerminal: true } : {}),
+              ...(options.includeSetupReview ? { includeSetupReview: true } : {}) },
+            options.signal ? { signal: options.signal } : undefined),
+          cancelOperation: operation => invoke(ACTION_OPERATION_RPC_METHODS_V1.cancel, { operationId: operation.operationId }),
+          cleanupOnFailure: async () => {},
+        };
+      });
       if (restrictedMachineScope !== undefined) {
         const scope = restrictedMachineScope;
         const createCoordinator = params.createWorkflowRunCoordinatorForMachine;
@@ -785,6 +852,7 @@ export function createDaemonMachineBootstrapRuntime(
             if (!await canStart()) throw new Error('restricted_run_placement_unavailable');
             const coordinate = await createCoordinator({
               machineId: runtimeMachineId,
+              sessionStartup: trustedSessionStartup(automationApiMachine),
               machineAdmissionTransport: async () => { throw new Error('restricted_run_session_admission_unavailable'); },
               machineActionDirectTargetTransport: {
                 machineId: runtimeMachineId,
@@ -793,11 +861,7 @@ export function createDaemonMachineBootstrapRuntime(
             });
             return await coordinate(claim);
           },
-          reportResult: result => {
-            if (result.state !== 'restricted_started') logger.warnLocalFile('[Workflow] Restricted first Run did not initialize', {
-              runId: scope.managedEnrollment?.requestId, state: result.state,
-            });
-          },
+          reportResult: result => reportRestrictedWorkflowFirstStartResult(result, scope.managedEnrollment?.requestId),
           reportError: () => logger.warnLocalFile('[Workflow] Restricted first Run transport failed', {
             runId: scope.managedEnrollment?.requestId,
           }),
@@ -919,6 +983,7 @@ export function createDaemonMachineBootstrapRuntime(
                   };
                   const coordinate = await createCoordinator({
                     machineId: runtimeMachineId, teamArmedFirstStart: { runId, accountId: firstStart.accountId },
+                    sessionStartup: trustedSessionStartup(automationApiMachine),
                     machineAdmissionTransport: async () => { throw new Error('restricted_run_session_admission_unavailable'); },
                     machineActionDirectTargetTransport: {
                       machineId: runtimeMachineId,
