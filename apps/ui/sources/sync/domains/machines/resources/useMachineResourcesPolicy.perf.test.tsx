@@ -60,7 +60,10 @@ describe('Machine resources policy heartbeat cost', () => {
         const renders = { policy: 0, mode: 0, target: 0, demand: 0 };
         const policyHook = await renderHook(() => { renders.policy++; return useMachineResourcesPolicy(key); });
         const modeHook = await renderHook(() => { renders.mode++; return useMachineMonitoringMode(key); });
-        const targetHook = await renderHook(() => { renders.target++; return useMachineDaemonReadTarget(key); });
+        const targetHook = await renderHook(() => {
+            renders.target++;
+            return useMachineDaemonReadTarget({ ...key, observeDaemonStateVersion: true });
+        });
         const keys = [key];
         await renderHook(() => { renders.demand++; useMachineResourceLiveDemand(keys, { detail: 'summary', enabled: false }); });
         expect(policyHook.getCurrent().status).toBe('ready');
@@ -98,5 +101,32 @@ describe('Machine resources policy heartbeat cost', () => {
 
         const idle = { policy: 0, mode: 0, target: 0, demand: 0, policyParse: 0, summaryParse: 0, stringify: 0, parse: 0 };
         expect({ unrelated, sameMachine }).toEqual({ unrelated: idle, sameMachine: idle });
+    });
+
+    it('updates revision consumers without rendering a target that only needs its binding', async () => {
+        const initial = machine({ daemonStateVersion: 7 });
+        const key = { serverId: HOME, machineId: initial.id };
+        const publish = (selected: Machine) => storage.setState({
+            machines: { [selected.id]: selected },
+            machineListByServerId: { [HOME]: [selected] },
+            machineListStatusByServerId: { [HOME]: 'idle' },
+        });
+        publish(initial);
+        let bindingRenders = 0;
+        const bindingReader = await renderHook(() => {
+            bindingRenders++;
+            return useMachineDaemonReadTarget(key);
+        });
+        const versionReader = await renderHook(() => useMachineDaemonReadTarget({ ...key, observeDaemonStateVersion: true }));
+        expect(versionReader.getCurrent().daemonStateVersion).toBe(7);
+        const previousBinding = bindingReader.getCurrent().accountBinding;
+        expect(previousBinding).not.toBeNull();
+        const previousRenders = bindingRenders;
+
+        await act(async () => publish({ ...initial, daemonStateVersion: 8 }));
+
+        expect(versionReader.getCurrent().daemonStateVersion).toBe(8);
+        expect(bindingReader.getCurrent().accountBinding).toBe(previousBinding);
+        expect(bindingRenders - previousRenders).toBe(0);
     });
 });

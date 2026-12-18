@@ -13,7 +13,7 @@ import { useMachineResourceRefreshing } from './useMachineResourceSummary';
  * Longer ranges and today's totals refresh from the daemon on observed watch minute frontiers.
  */
 export function useMachineVitalsOverview(input: MachineResourceKey & Readonly<{ range: MachineVitalsRange; enabled?: boolean }>) {
-    const target = useMachineDaemonReadTarget(input);
+    const target = useMachineDaemonReadTarget({ ...input, observeDaemonStateVersion: true });
     const focused = useDestinationFocus();
     // Visible workspace split panes share presentation, even when only one has keyboard focus.
     const hosted = useDestinationInstanceKey() !== null;

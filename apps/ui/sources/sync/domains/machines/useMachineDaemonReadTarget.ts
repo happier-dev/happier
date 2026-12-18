@@ -15,7 +15,7 @@ export type MachineDaemonReadTargetInput = Readonly<{
     serverId?: string | null;
     expectedAccountId?: string | null;
     daemonStateVersion?: number | null;
-    /** Readers driven by their own watch do not need daemon publication invalidations. */
+    /** Opt in when the caller uses daemon publications to invalidate its reads. */
     observeDaemonStateVersion?: boolean;
     enabled?: boolean;
     online?: boolean | null;
@@ -172,7 +172,7 @@ export function useMachineDaemonReadTarget(input: MachineDaemonReadTargetInput):
     const { key, accountBinding: binding } = identity;
     const serverId = key.serverId;
     const presence = useMachinePresenceSummary(serverId, input.machineId);
-    const observeDaemonStateVersion = input.observeDaemonStateVersion !== false;
+    const observeDaemonStateVersion = input.observeDaemonStateVersion === true;
     const subscribeVersion = React.useCallback((listener: () => void) => (
         observeDaemonStateVersion
             ? subscribeServerScopedMachineTargets(storage.getState, [{ serverId, machineId: input.machineId }], listener)
