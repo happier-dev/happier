@@ -83,10 +83,17 @@ export function createStorageScanRunner(deps: Readonly<{ index: StorageScanIndex
                         if (!await deps.readEnabled()) throw Object.assign(new Error('Whole-disk scan disabled'), { code: 'disabled' });
                         await options.beforeEffect?.();
                         throwIfCancelled();
+                        let batchChanged = false;
                         run.native = startNativeDiskScan({ ...scanHints, root, relistOnly: options.relistOnly, drawableNodes: STORAGE_CHART_MAX_DRAWABLE_NODES, keepMinBytes: 0, lowPower, usedBytes,
                             ...(prior ? { previousIndexPath: prior.path } : {}), ...(resume ? { resumeFrom: [], skippedPaths: [...run.skipped] } : {}) },
-                            { onRecord: record => { deps.index.ingest(volume.id, record); deps.onChange?.(); },
-                                onRecordBatch: consume => deps.index.withIngestBatch(volume.id, consume) });
+                            { onRecord: record => {
+                                deps.index.ingest(volume.id, record);
+                                batchChanged = true;
+                            }, onRecordBatch: consume => {
+                                batchChanged = false;
+                                deps.index.withIngestBatch(volume.id, consume);
+                                if (batchChanged) deps.onChange?.();
+                            } });
                         const summary = await run.native.done;
                         deps.index.finish(volume.id, summary);
                         if (summary.termination !== 'interrupted' || run.cancelled || !run.skipped.size || !deps.index.hasRunnableFrontier(volume.id)) break;

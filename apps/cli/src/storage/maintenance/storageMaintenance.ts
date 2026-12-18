@@ -119,7 +119,6 @@ export function createStorageMaintenance(deps: StorageMaintenanceDeps) {
         freedBytes += result.freedBytes;
         for (const outcome of result.outcomes) if (outcome.status === 'failed') deps.onError(Object.assign(new Error('Trash maintenance failed'), { outcome }));
       }
-      entries = await store.list();
     } catch { deps.onError(new Error('Trash maintenance failed')); }
     if (!running) { await recordHousekeeping(); return; }
     try {

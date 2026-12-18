@@ -82,6 +82,39 @@ describe('native disk measurement process boundary', () => {
             expect(result.nodes).toEqual([]);
         } finally { await runner.dispose(); }
     });
+    it('publishes scan progress once per committed helper batch', async () => {
+        const index = createStorageScanIndex({ activeServerDir: scratch });
+        const observations: number[] = [];
+        const runner = createStorageScanRunner({ index,
+            readEnabled: () => true, readVolumes: () => [{ id: 'volume', mountPath: scratch, usedBytes: 0 }],
+            fullDiskAccess: () => ({ state: 'not_applicable', binary: { name: 'fixture', path: process.execPath } }),
+            onChange: () => observations.push(index.state()?.progress.items ?? 0),
+        });
+        try {
+            await runner.initialize();
+            const state = await runner.start({ target: { volumeId: 'volume' } });
+            await vi.waitFor(() => expect(processBoundary.spawn).toHaveBeenCalledOnce());
+            observations.length = 0;
+            const writeProgressBatch = (first: number, last: number) => {
+                const records = Array.from({ length: last - first + 1 }, (_, offset) => {
+                    const items = first + offset;
+                    return JSON.stringify({ v: 1, type: 'progress', items, sizedBytes: items * 4096 });
+                });
+                helper.stdout.write(records.join('\n') + '\n');
+            };
+            writeProgressBatch(1, 200);
+            writeProgressBatch(201, 500);
+            const published = [...observations];
+            helper.stdout.write(JSON.stringify({ v: 1, type: 'summary', termination: 'completed', unreadable: [],
+                unreadableCounts: { permission: 0, os_private: 0, timeout: 0, io: 0 }, skipped: [],
+                backendByDirCounts: {}, allocatedBytes: 500 * 4096, items: 500 }) + '\n');
+            helper.close();
+            await runner.wait(state.scanId);
+            expect(index.state(state.scanId)?.status).toBe('complete');
+            expect(published).toHaveLength(2);
+            expect(published).toEqual([200, 500]);
+        } finally { await runner.dispose(); }
+    });
     it.each([undefined, 0, 3])('persists observed APFS local snapshot count %s through the production runner and strict reader', async count => {
         const index = createStorageScanIndex({ activeServerDir: scratch });
         const runner = createStorageScanRunner({ index,

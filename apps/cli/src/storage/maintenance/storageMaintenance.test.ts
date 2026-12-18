@@ -112,6 +112,25 @@ describe('one due-time storage maintenance owner with real retained files', () =
   afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
   afterAll(async () => { await disposeNative?.(); await fs.rm(scratch, { recursive: true, force: true }); });
 
+  it('walks the Trash once for each maintenance phase on a pass with no due entries', async () => {
+    const f = await fixture();
+    const path = join(f.home, 'retained');
+    await fs.writeFile(path, 'retain this');
+    const retained = await (await f.store.prepare({ path, title: 'Retained', batchId: 'maintenance', size,
+      movedBy: { accountId: 'custodian', kind: 'person' } })).commit();
+    const root = join(f.home, 'trash');
+    const trashWalks = () => vi.mocked(fs.readdir).mock.calls.filter(([path]) => path === root).length;
+    try {
+      const before = trashWalks();
+      await f.maintenance.start();
+      const walks = trashWalks() - before;
+      expect(f.errors).toEqual([]);
+      expect((await f.store.list()).map(entry => entry.entryId)).toEqual([retained.entryId]);
+      // Reconcile, refresh retention, select due entries and schedule from the final contents.
+      expect(walks).toBe(4);
+    } finally { await f.maintenance.stop(); }
+  });
+
   it('preserves all native logs at startup even with a previously enabled cleanup policy', async () => {
     const f = await fixture();
     const old = new Date(Date.now() - 40 * day);
