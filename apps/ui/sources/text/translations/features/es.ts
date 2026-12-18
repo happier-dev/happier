@@ -4107,8 +4107,11 @@ const artifactsBrowserTranslations = { es: {
             description: 'Lo que tu cuenta guarda en este servidor y lo que puedes liberar.',
             settingsSubtitle: 'Lo que tu cuenta guarda en este servidor',
             searchKeywords: 'almacenamiento, espacio, tamaño, límite, cuota, archivos, adjuntos, versiones antiguas',
+            footprint: {
+                size: ({ size }) => `${size} almacenados`,
+                overhead: 'Codificación incluida.',
+            },
             say: {
-                stored: ({ size }) => `${size} almacenados.`,
                 storedAtLeast: ({ size }) => `Al menos ${size} almacenados.`,
                 mostly: ({ kind }) => `La mayor parte son ${kind}.`,
                 largest: ({ kind }) => `Los ${kind} ocupan más espacio.`,

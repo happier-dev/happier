@@ -4170,8 +4170,11 @@ const artifactsBrowserTranslations = { ja: {
             description: 'このサーバーにアカウントが保存しているものと、整理できるもの。',
             settingsSubtitle: 'このサーバーにアカウントが保存しているもの',
             searchKeywords: 'ストレージ, 容量, サイズ, 上限, クォータ, ファイル, 添付, 古いバージョン',
+            footprint: {
+                size: ({ size }) => `保存サイズ ${size}`,
+                overhead: 'エンコード分を含む。',
+            },
             say: {
-                stored: ({ size }) => `${size} を保存中。`,
                 storedAtLeast: ({ size }) => `少なくとも ${size} を保存中。`,
                 mostly: ({ kind }) => `大半は${kind}です。`,
                 largest: ({ kind }) => `${kind}が最も容量を使っています。`,

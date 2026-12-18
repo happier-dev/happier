@@ -1,11 +1,11 @@
 import * as React from 'react';
 import { useUnistyles } from 'react-native-unistyles';
-import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
 import type { StorageInventoryInputV1, StorageInventoryItemV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 
 import { useLocalSearchParams, useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
 import { useStorageInventoryRead, type ArtifactActionFailure, type StorageInventoryRead } from '@/components/artifacts/artifactActionsClient';
 import { buildDiscussionRouteHref, buildDiscussionsRouteHref } from '@/components/discussions/discussionRoutes';
+import { presentStorageFootprint } from '@/components/storage/storageFootprint';
 import { useRemoveDiscussionFile } from '@/components/storage/useRemoveDiscussionFile';
 import { Icon } from '@/components/ui/icons/Icon';
 import { NavigationBackChromeProvider, useNavigationBackControl } from '@/components/ui/layout/NavigationBackChrome';
@@ -42,8 +42,6 @@ export type DiscussionStorageSource = Readonly<{
     messages: readonly DiscussionStorageMessage[] | null;
     authorLabel: (message: DiscussionStorageMessage) => string;
 }>;
-
-const formatBytes = (bytes: number) => formatHappierDataBytes(bytes, { kind: 'storage' });
 
 /** The Discussion's scoped storage read (`storage.inventory.read`, scope `discussion`): one Action read per page. */
 export function useDiscussionStorageRead(
@@ -93,7 +91,7 @@ export function DiscussionStorageRow(props: Readonly<{ read: StorageInventoryRea
         <ItemGroup>
             <Item testID="discussion-details-storage"
                 title={total === undefined ? t('artifacts.browser.storageView.title')
-                    : t('artifacts.browser.storageView.discussion.row', { size: formatBytes(total) })}
+                    : t('artifacts.browser.storageView.discussion.row', { size: presentStorageFootprint(total).label })}
                 icon={<Icon name="hard-drives" color={theme.colors.text.secondary} />}
                 onPress={props.onPress} />
         </ItemGroup>

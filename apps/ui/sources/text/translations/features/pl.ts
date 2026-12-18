@@ -4224,8 +4224,11 @@ const artifactsBrowserTranslations = { pl: {
             description: 'Co twoje konto przechowuje na tym serwerze i co możesz zwolnić.',
             settingsSubtitle: 'Co twoje konto przechowuje na tym serwerze',
             searchKeywords: 'miejsce, przestrzeń, rozmiar, limit, przydział, pliki, załączniki, stare wersje',
+            footprint: {
+                size: ({ size }) => `Zapisano ${size}`,
+                overhead: 'Z kodowaniem.',
+            },
             say: {
-                stored: ({ size }) => `Zapisano ${size}.`,
                 storedAtLeast: ({ size }) => `Zapisano co najmniej ${size}.`,
                 mostly: ({ kind }) => `Większość to ${kind}.`,
                 largest: ({ kind }) => `${kind} zajmują najwięcej miejsca.`,

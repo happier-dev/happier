@@ -20,6 +20,7 @@ import { ItemList } from '@/components/ui/lists/ItemList';
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
+import { presentStorageFootprint } from '@/components/storage/storageFootprint';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { useDeviceType } from '@/utils/platform/responsive';
 
@@ -133,7 +134,11 @@ export function DiscussionStorageView(props: Readonly<{
     }), [theme.colors.text.secondary]);
     const commands = React.useMemo((): FileCommands => ({ show: props.onShowInMessage ?? null, download: props.onDownload ?? null,
         remove: props.onRemove, busy: props.busy === true }), [props.busy, props.onDownload, props.onRemove, props.onShowInMessage]);
-    const size = props.totalBytes === null ? null : formatBytes(props.totalBytes);
+    const footprint = props.totalBytes === null ? null : presentStorageFootprint(props.totalBytes);
+    const description = props.participant === false ? t('artifacts.browser.storageView.discussion.sayBody')
+        : props.participant === true && props.discussionTitle
+            ? t('artifacts.browser.storageView.discussion.sayVisible', { title: props.discussionTitle })
+            : t('artifacts.browser.storageView.discussion.sayVisibleUnnamed');
     return (
         // A phone's pushed page names itself with its large title under the bar's Back, as its other pages do.
         <NavigationLargeTitleProvider largeTitle={phone && props.presentation === 'page'}>
@@ -151,17 +156,15 @@ export function DiscussionStorageView(props: Readonly<{
             ) : (
                 // The count is the scope's own (every page); a Home that does not count says the size alone.
                 <StorageSaySection testID="storage:discussion:say"
-                    lead={size === null ? null : props.fileCount === null || props.fileCount === undefined
-                        ? t('artifacts.browser.storageView.say.stored', { size })
-                        : t('artifacts.browser.storageView.discussion.say', { size, count: String(props.fileCount) })}
-                    text={props.participant === false ? t('artifacts.browser.storageView.discussion.sayBody')
-                        : props.participant === true && props.discussionTitle ? t('artifacts.browser.storageView.discussion.sayVisible', { title: props.discussionTitle })
-                            : t('artifacts.browser.storageView.discussion.sayVisibleUnnamed')} />
+                    lead={footprint === null ? null : props.fileCount === null || props.fileCount === undefined
+                        ? footprint.label
+                        : t('artifacts.browser.storageView.discussion.say', { size: footprint.label, count: String(props.fileCount) })}
+                    text={footprint ? `${description} ${footprint.overhead}` : description} />
             )}
             {props.presentation === 'pane' && props.accountTotalBytes !== null ? (
                 <ItemGroup>
                     <StorageCapacityRow testID="storage:discussion:share" title={t('artifacts.browser.storageView.discussion.ofAccount')}
-                        figure={{ strong: size ?? '',
+                        figure={{ strong: footprint?.label ?? '',
                             rest: t('artifacts.browser.storageView.discussion.ofAccountFigure', { total: formatBytes(props.accountTotalBytes) }) }}
                         label={t('artifacts.browser.storageView.account.barLabel', { size: formatBytes(props.accountTotalBytes) })}
                         total={Math.max(1, props.accountTotalBytes)} barSegments={share} legendSegments={NO_SEGMENTS} formatValue={formatBytes} />

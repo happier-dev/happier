@@ -4212,8 +4212,11 @@ const artifactsBrowserTranslations = { ca: {
             description: 'El que el teu compte guarda en aquest servidor i el que pots alliberar.',
             settingsSubtitle: 'El que el teu compte guarda en aquest servidor',
             searchKeywords: 'emmagatzematge, espai, mida, límit, quota, fitxers, adjunts, versions antigues',
+            footprint: {
+                size: ({ size }) => `${size} emmagatzemats`,
+                overhead: 'Codificació inclosa.',
+            },
             say: {
-                stored: ({ size }) => `${size} emmagatzemats.`,
                 storedAtLeast: ({ size }) => `Com a mínim ${size} emmagatzemats.`,
                 mostly: ({ kind }) => `La major part són ${kind}.`,
                 largest: ({ kind }) => `Els ${kind} ocupen més espai.`,

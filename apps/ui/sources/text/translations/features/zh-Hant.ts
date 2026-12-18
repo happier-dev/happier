@@ -4136,8 +4136,11 @@ const artifactsBrowserTranslations = { 'zh-Hant': {
             description: '你的帳戶在此伺服器上保存的內容，以及可以清理的內容。',
             settingsSubtitle: '你的帳戶在此伺服器上保存的內容',
             searchKeywords: '儲存空間, 空間, 大小, 上限, 配額, 檔案, 附件, 舊版本',
+            footprint: {
+                size: ({ size }) => `已儲存 ${size}`,
+                overhead: '含編碼額外用量。',
+            },
             say: {
-                stored: ({ size }) => `已儲存 ${size}。`,
                 storedAtLeast: ({ size }) => `至少已儲存 ${size}。`,
                 mostly: ({ kind }) => `其中大部分是${kind}。`,
                 largest: ({ kind }) => `${kind}佔用的空間最多。`,

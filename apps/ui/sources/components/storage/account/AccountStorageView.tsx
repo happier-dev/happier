@@ -85,6 +85,7 @@ import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import { usePromptLibraryCatalogSelection } from '@/sync/store/usePromptLibraryCatalog';
 import type { PromptLibraryCatalogValueSnapshot } from '@/sync/store/settings/promptLibraryCatalogSnapshot';
 import { t } from '@/text';
+import { presentStorageFootprint } from '@/components/storage/storageFootprint';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -644,12 +645,18 @@ function AccountStorageKindRow(
   }>,
 ) {
   const { kind, onOpen } = props;
-  const unmeasured = !props.pending && !props.unread && kind.bytes === null;
+  const measured = !props.pending && !props.unread;
+  const unmeasured = measured && kind.bytes === null;
+  const footprint = measured && kind.id === 'discussionAttachments' && kind.bytes !== null
+    ? presentStorageFootprint(kind.bytes)
+    : null;
   const trailing = unmeasured ? (
     <StorageBreakdownTrailingText
       text={t('artifacts.browser.storageView.kinds.sizeNotRecorded')}
     />
-  ) : kind.id === 'accountPets' && !props.pending && !props.unread ? (
+  ) : footprint ? (
+    <StorageBreakdownTrailingText text={footprint.overhead} />
+  ) : kind.id === 'accountPets' && measured ? (
     <StorageBreakdownTrailingText
       text={t('artifacts.browser.storageView.kinds.petsLimit', {
         limit: formatBytes(PET_PACKAGE_LIMITS_V1.maxImportedPetBytesPerAccount),
@@ -672,7 +679,7 @@ function AccountStorageKindRow(
           ? null
           : kind.bytes === null
             ? '—'
-            : formatBytes(kind.bytes)
+            : footprint?.size ?? formatBytes(kind.bytes)
       }
       trailing={trailing}
       compact={props.compact}

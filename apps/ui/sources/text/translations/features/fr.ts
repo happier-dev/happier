@@ -4249,8 +4249,11 @@ const artifactsBrowserTranslations = { fr: {
             description: 'Ce que ton compte garde sur ce serveur, et ce que tu peux libérer.',
             settingsSubtitle: 'Ce que ton compte garde sur ce serveur',
             searchKeywords: 'stockage, espace, taille, limite, quota, fichiers, pièces jointes, anciennes versions',
+            footprint: {
+                size: ({ size }) => `${size} stockés`,
+                overhead: 'Encodage compris.',
+            },
             say: {
-                stored: ({ size }) => `${size} stockés.`,
                 storedAtLeast: ({ size }) => `Au moins ${size} stockés.`,
                 mostly: ({ kind }) => `L’essentiel, ce sont les ${kind}.`,
                 largest: ({ kind }) => `Les ${kind} prennent le plus de place.`,

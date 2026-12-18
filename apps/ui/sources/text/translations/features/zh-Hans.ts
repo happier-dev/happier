@@ -4115,8 +4115,11 @@ const artifactsBrowserTranslations = { 'zh-Hans': {
             description: '你的账户在此服务器上保存的内容，以及可以清理的内容。',
             settingsSubtitle: '你的账户在此服务器上保存的内容',
             searchKeywords: '存储, 空间, 大小, 上限, 配额, 文件, 附件, 旧版本',
+            footprint: {
+                size: ({ size }) => `已存储 ${size}`,
+                overhead: '含编码开销。',
+            },
             say: {
-                stored: ({ size }) => `已存储 ${size}。`,
                 storedAtLeast: ({ size }) => `至少已存储 ${size}。`,
                 mostly: ({ kind }) => `其中大部分是${kind}。`,
                 largest: ({ kind }) => `${kind}占用的空间最多。`,

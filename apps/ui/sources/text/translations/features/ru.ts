@@ -4223,8 +4223,11 @@ const artifactsBrowserTranslations = { ru: {
             description: 'Что ваш аккаунт хранит на этом сервере и что можно освободить.',
             settingsSubtitle: 'Что ваш аккаунт хранит на этом сервере',
             searchKeywords: 'хранилище, место, размер, лимит, квота, файлы, вложения, старые версии',
+            footprint: {
+                size: ({ size }) => `Хранится ${size}`,
+                overhead: 'С учётом кодирования.',
+            },
             say: {
-                stored: ({ size }) => `Хранится ${size}.`,
                 storedAtLeast: ({ size }) => `Хранится не меньше ${size}.`,
                 mostly: ({ kind }) => `Большая часть — ${kind}.`,
                 largest: ({ kind }) => `Больше всего места занимают ${kind}.`,

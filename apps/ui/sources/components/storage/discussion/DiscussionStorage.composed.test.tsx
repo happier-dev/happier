@@ -95,6 +95,7 @@ const MB = 1_000_000;
 const TRACE_FILE_BYTES = 7.3 * MB;
 const storage = (bytes: number) =>
   formatHappierDataBytes(bytes, { kind: 'storage' });
+const footprint = (bytes: number) => `artifacts.browser.storageView.footprint.size(size=${storage(bytes)})`;
 
 /** The Discussion's files as the storage read owner reports them, with its own admission per row. */
 const PAGE_1: StorageInventoryItemV1[] = [
@@ -273,7 +274,13 @@ async function serve(options: Readonly<{
             return Response.json({ error: 'storage_size_out_of_range' }, { status: 503 });
           }
           const items = options.accountFileRows && request.url.searchParams.get('kinds') !== '' ? [...PAGE_1, ...PAGE_2] : [];
-          return Response.json({ ...summary((afterRemoval ? 1_830.2 : 1_840) * MB), page: { items } });
+          const account = summary((afterRemoval ? 1_830.2 : 1_840) * MB);
+          return Response.json({ ...account, page: { items },
+            ...(options.accountFileRows ? {
+              byKind: { ...account.byKind, artifacts: (1_840 - 77.6) * MB, discussionAttachments: 77.6 * MB },
+              kinds: { discussionAttachments: { storedSizeBytes: 77.6 * MB, itemCount: 3 } },
+            } : {}),
+          });
         }
         scopedReads.push(request.url);
         scopedAccepts.push(request.headers.get('accept'));
@@ -472,7 +479,9 @@ describe('Storage from a Discussion’s Details (storage-view lab scene 5 A)', (
         const row = `storage:discussion:file:${TRACE}`;
         await vi.waitFor(() => expect(textOf(discussion.findHostByTestId(row))).toContain('network-trace.har'));
         discussionSize = textOf(discussion.findHostByTestId(`${row}:size`));
-        expect(textOf(discussion.findHostByTestId('storage:discussion:say'))).toContain(storage(77.6 * MB));
+        const summaryText = textOf(discussion.findHostByTestId('storage:discussion:say'));
+        expect.soft(summaryText).toContain(footprint(77.6 * MB));
+        expect.soft(summaryText).toContain('artifacts.browser.storageView.footprint.overhead');
       } finally {
         await discussion.unmount();
       }
@@ -493,6 +502,9 @@ describe('Storage from a Discussion’s Details (storage-view lab scene 5 A)', (
         const unreadableSize = account.findHostByTestId(`storage:item:discussionAttachments-${ORPHAN}:size`);
         expect(unreadableSize?.props.accessibilityLabel).toBe('artifacts.browser.storage.sizeUnknown');
         expect(textOf(account.findHostByTestId('storage:account-figure'))).toContain(storage(1_840 * MB));
+        const category = textOf(account.findHostByTestId('storage:kind:discussionAttachments'));
+        expect(category).toContain(storage(77.6 * MB));
+        expect.soft(category).toContain('artifacts.browser.storageView.footprint.overhead');
       } finally {
         await account.unmount();
       }
@@ -623,10 +635,9 @@ describe('Storage from a Discussion’s Details (storage-view lab scene 5 A)', (
         await vi.waitFor(() =>
           expect(
             textOf(screen.findHostByTestId('discussion-details-storage')),
-          ).toContain(
-            `artifacts.browser.storageView.discussion.row(size=${storage(77.6 * MB)})`,
-          ),
+          ).toContain(storage(77.6 * MB)),
         );
+        expect.soft(textOf(screen.findHostByTestId('discussion-details-storage'))).toContain(footprint(77.6 * MB));
         expect(scopedReads).toHaveLength(1);
         expect(accountReads).toHaveLength(0);
 
@@ -650,6 +661,7 @@ describe('Storage from a Discussion’s Details (storage-view lab scene 5 A)', (
         );
         expect(scopedReads).toHaveLength(1);
         expect(accountReads.map(url => url.searchParams.get('kinds'))).toEqual(['']);
+        expect.soft(textOf(screen.findHostByTestId('storage:discussion:share-figure'))).toContain(footprint(77.6 * MB));
         await layOut(screen);
         // Names come from the loaded messages by the item's triple.
         await vi.waitFor(() =>
@@ -662,7 +674,7 @@ describe('Storage from a Discussion’s Details (storage-view lab scene 5 A)', (
         ).toContain('network-trace.har');
         // The sentence counts the scope's files from the read's own count (3), not the page's rows (2).
         expect(textOf(screen.findHostByTestId('storage:discussion:say'))).toContain(
-          `artifacts.browser.storageView.discussion.say(size=${storage(77.6 * MB)},count=3)`,
+          `artifacts.browser.storageView.discussion.say(size=${footprint(77.6 * MB)},count=3)`,
         );
         // The owner's share row says whose total it is; the sentence keeps its ordinary body.
         expect(textOf(screen.findHostByTestId('storage:discussion:say'))).not.toContain(

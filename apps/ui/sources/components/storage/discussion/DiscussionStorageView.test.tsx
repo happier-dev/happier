@@ -99,7 +99,7 @@ describe('Storage scoped to one Discussion (storage-view lab scene 5 A, scene 3)
       expect(
         textOf(screen.findHostByTestId('storage:discussion:say')),
       ).toContain(
-        `artifacts.browser.storageView.discussion.say(size=${storage(86_400_000)},count=2)`,
+        `artifacts.browser.storageView.discussion.say(size=artifacts.browser.storageView.footprint.size(size=${storage(86_400_000)}),count=2)`,
       );
       expect(
         textOf(screen.findHostByTestId('storage:discussion:share-figure')),

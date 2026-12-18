@@ -160,8 +160,11 @@ export type ArtifactsBrowserTranslations = Readonly<{
         description: string;
         settingsSubtitle: string;
         searchKeywords: string;
+        footprint: Readonly<{
+            size: (params: Readonly<{ size: string }>) => string;
+            overhead: string;
+        }>;
         say: Readonly<{
-            stored: (params: Readonly<{ size: string }>) => string;
             storedAtLeast: (params: Readonly<{ size: string }>) => string;
             mostly: (params: Readonly<{ kind: string }>) => string;
             largest: (params: Readonly<{ kind: string }>) => string;
@@ -575,8 +578,11 @@ export const artifactsBrowserTranslationsEnglish = { en: {
             description: 'What your Account keeps on this server, and what you can clear.',
             settingsSubtitle: 'What your Account keeps on this server',
             searchKeywords: 'storage, space, size, limit, quota, files, attachments, old versions',
+            footprint: {
+                size: ({ size }) => `${size} stored`,
+                overhead: 'Encoding included.',
+            },
             say: {
-                stored: ({ size }) => `${size} stored.`,
                 storedAtLeast: ({ size }) => `At least ${size} stored.`,
                 mostly: ({ kind }) => `Most of it is ${kind}.`,
                 largest: ({ kind }) => `${kind} take the most space.`,
