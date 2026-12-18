@@ -415,6 +415,7 @@ export function createOpenCodeServerRuntime(params: {
   const turnUserMessageIds = new Set<string>();
   const turnPendingSteeredPromptTexts = new Set<string>();
   let turnTerminalAssistantIdsBeforeLatestSteer = new Set<string>();
+  let turnPreSteerUserMessageIds = new Set<string>();
   let turnSteerAwaitingResponse = false;
   let latestSteeredUserMessageId: string | null = null;
   const turnAssistantMessageIds = new Set<string>();
@@ -601,6 +602,15 @@ export function createOpenCodeServerRuntime(params: {
     turnAssistantTranscriptActivitySeen = true;
     markTurnActivity();
 
+    const parentId = readNonBlankOpaqueIdentifier(info.parentID);
+    const isStalePreSteerAssistant = turnSteerAwaitingResponse && (
+      turnTerminalAssistantIdsBeforeLatestSteer.has(messageID)
+      || (parentId !== null && parentId !== latestSteeredUserMessageId && turnPreSteerUserMessageIds.has(parentId))
+    );
+    if (isStalePreSteerAssistant) {
+      return false;
+    }
+
     if (completion.kind === 'continuation') {
       turnRequiresPostToolAssistantCompletion = true;
       turnTerminalAssistantEvidenceSeen = false;
@@ -614,6 +624,7 @@ export function createOpenCodeServerRuntime(params: {
       turnSteerAwaitingResponse = false;
       latestSteeredUserMessageId = null;
       turnTerminalAssistantIdsBeforeLatestSteer.clear();
+      turnPreSteerUserMessageIds.clear();
       clearIdleWithoutTerminalAssistantTimer();
       return true;
     }
@@ -1318,7 +1329,7 @@ export function createOpenCodeServerRuntime(params: {
       logPrefix: '[OpenCodeServer]',
       reason: 'active-turn',
     }).catch((error) => {
-      logger.debug('[OpenCodeServer] Active-turn pending pump stopped after non-fatal error', error);
+      logger.warnFile('[OpenCodeServer] Active-turn pending pump stopped after non-fatal error', error);
     }).finally(() => {
       if (activeTurnPendingPumpController === controller) {
         activeTurnPendingPumpController = null;
@@ -1450,6 +1461,7 @@ export function createOpenCodeServerRuntime(params: {
     turnUserMessageIds.clear();
     turnPendingSteeredPromptTexts.clear();
     turnTerminalAssistantIdsBeforeLatestSteer.clear();
+    turnPreSteerUserMessageIds.clear();
     turnSteerAwaitingResponse = false;
     latestSteeredUserMessageId = null;
     turnAssistantMessageIds.clear();
@@ -4739,11 +4751,45 @@ export function createOpenCodeServerRuntime(params: {
       }
       const hadObservedMessageId = messageId ? observedRemoteTextMessageIds.has(messageId) : false;
       const hadTurnUserMessageId = messageId ? turnUserMessageIds.has(messageId) : false;
+      const normalizedSteerText = !nativeCommand && typeof prompt === 'string' ? prompt.trim() : '';
+      const previousSteerSnapshot = turnDeferred === activeTurn && turnPromptActive
+        ? {
+            turnPendingSteeredPromptText: !messageId && normalizedSteerText && !turnPendingSteeredPromptTexts.has(normalizedSteerText)
+              ? normalizedSteerText
+              : null,
+            latestSteeredUserMessageId,
+            turnTerminalAssistantIdsBeforeLatestSteer: new Set(turnTerminalAssistantIdsBeforeLatestSteer),
+            turnPreSteerUserMessageIds: new Set(turnPreSteerUserMessageIds),
+            turnSteerAwaitingResponse,
+            idleSignalSeen,
+            idleSignalSeenViaControlPlane,
+            turnTerminalAssistantEvidenceSeen,
+            turnRequiresPostToolAssistantCompletion,
+          }
+        : null;
+      if (previousSteerSnapshot) {
+        const preSteerUsers = new Set<string>(turnUserMessageIds);
+        if (turnUserMessageId) preSteerUsers.add(turnUserMessageId);
+        if (messageId) preSteerUsers.delete(messageId);
+        if (previousSteerSnapshot.turnPendingSteeredPromptText) {
+          turnPendingSteeredPromptTexts.add(previousSteerSnapshot.turnPendingSteeredPromptText);
+        }
+        latestSteeredUserMessageId = messageId ?? null;
+        turnTerminalAssistantIdsBeforeLatestSteer = new Set(turnAssistantMessageIds);
+        turnPreSteerUserMessageIds = preSteerUsers;
+        turnSteerAwaitingResponse = true;
+        idleSignalSeen = false;
+        idleSignalSeenViaControlPlane = false;
+        clearIdleWithoutTerminalAssistantTimer();
+        turnTerminalAssistantEvidenceSeen = false;
+        turnRequiresPostToolAssistantCompletion = false;
+        markTurnActivity();
+        syncInFlightSteerState();
+      }
       if (messageId) {
         observedRemoteTextMessageIds.add(messageId);
         if (turnPromptActive) turnUserMessageIds.add(messageId);
       }
-      const normalizedSteerText = !nativeCommand && typeof prompt === 'string' ? prompt.trim() : '';
       try {
         if (nativeCommand) {
           await c.sessionCommand({ sessionId: promptSessionId, ...nativeCommand, parts: [...parts], delivery: 'steer' });
@@ -4761,24 +4807,26 @@ export function createOpenCodeServerRuntime(params: {
             if (!hadObservedMessageId) observedRemoteTextMessageIds.delete(messageId);
             if (!hadTurnUserMessageId) turnUserMessageIds.delete(messageId);
           }
+          if (previousSteerSnapshot && turnDeferred === activeTurn && turnPromptActive) {
+            if (previousSteerSnapshot.turnPendingSteeredPromptText) {
+              turnPendingSteeredPromptTexts.delete(previousSteerSnapshot.turnPendingSteeredPromptText);
+            }
+            latestSteeredUserMessageId = previousSteerSnapshot.latestSteeredUserMessageId;
+            turnTerminalAssistantIdsBeforeLatestSteer = previousSteerSnapshot.turnTerminalAssistantIdsBeforeLatestSteer;
+            turnPreSteerUserMessageIds = previousSteerSnapshot.turnPreSteerUserMessageIds;
+            turnSteerAwaitingResponse = previousSteerSnapshot.turnSteerAwaitingResponse;
+            idleSignalSeen = previousSteerSnapshot.idleSignalSeen;
+            idleSignalSeenViaControlPlane = previousSteerSnapshot.idleSignalSeenViaControlPlane;
+            turnTerminalAssistantEvidenceSeen = previousSteerSnapshot.turnTerminalAssistantEvidenceSeen;
+            turnRequiresPostToolAssistantCompletion = previousSteerSnapshot.turnRequiresPostToolAssistantCompletion;
+            syncInFlightSteerState();
+            if (idleSignalSeen) {
+              void maybeResolveTurnOnIdleSignal();
+            }
+          }
           identity?.onProviderPromptRejected?.();
         }
         throw error;
-      }
-      if (turnDeferred === activeTurn && turnPromptActive) {
-        if (!messageId && normalizedSteerText) {
-          turnPendingSteeredPromptTexts.add(normalizedSteerText);
-        }
-        latestSteeredUserMessageId = messageId ?? null;
-        turnTerminalAssistantIdsBeforeLatestSteer = new Set(turnAssistantMessageIds);
-        turnSteerAwaitingResponse = true;
-        idleSignalSeen = false;
-        idleSignalSeenViaControlPlane = false;
-        clearIdleWithoutTerminalAssistantTimer();
-        turnTerminalAssistantEvidenceSeen = false;
-        turnRequiresPostToolAssistantCompletion = false;
-        markTurnActivity();
-        syncInFlightSteerState();
       }
       identity?.onProviderPromptAccepted?.();
     },
@@ -4814,6 +4862,7 @@ export function createOpenCodeServerRuntime(params: {
       turnUserMessageIds.clear();
       turnPendingSteeredPromptTexts.clear();
       turnTerminalAssistantIdsBeforeLatestSteer.clear();
+      turnPreSteerUserMessageIds.clear();
       turnSteerAwaitingResponse = false;
       latestSteeredUserMessageId = null;
       turnPromptLocalId = readNonBlankOpaqueIdentifier(paramsWithMeta.localId);
