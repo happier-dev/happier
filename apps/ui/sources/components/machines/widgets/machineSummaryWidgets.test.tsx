@@ -2,6 +2,7 @@ import React from 'react';
 import 'fake-indexeddb/auto';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { WidgetPresentationProvider } from '@happier-dev/plugin-ui';
 import type { WidgetFrameBodyIdentity } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import {
@@ -17,8 +18,8 @@ import {
 import { createDeferred, findTestInstanceByTypeContainingText, flushHookEffects, invokeTestInstanceHandler, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { flattenTestStyle } from '@/dev/testkit/harness/popoverHarness';
-import type { SurfaceStateContentReport } from '@/components/ui/surfaces/SurfaceStateCard';
 import { publishMachineActivity } from '@/sync/domains/machines/machineActivity';
+import type { SurfaceStateContentReport } from '@/components/ui/surfaces/SurfaceStateCard';
 import { resolveMachineFleetPresence } from '@/sync/domains/machines/reachability/machineReachability';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import {
@@ -26,6 +27,7 @@ import {
   installHomeGovernanceBoundaries,
 } from '@/dev/testkit/harness/homeGovernanceHarness';
 import {
+  configureConnectedServerSocketBoundary,
   installDisconnectedServerSocketBoundary,
   restoreServerAccountForTest,
 } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -65,6 +67,10 @@ vi.mock(
     return createServerScopedMachineRpcBoundaryMock((input) => {
       // Invocation is dispatch at this network boundary; parked replies settle later.
       input.onDispatched?.();
+      // These RPC fixtures model daemons using the supported watch fallback.
+      if (input.method === RPC_METHODS.DAEMON_MACHINE_LIVE_STREAM_SOURCE_ADMIT) {
+        return Promise.resolve({ protocolVersion: 1, result: { ok: false, reasonCode: 'stream_unsupported' } });
+      }
       return boundary.rpc(input);
     });
   },
@@ -75,7 +81,10 @@ vi.mock(
     (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module,
 );
 
-installDisconnectedServerSocketBoundary();
+installDisconnectedServerSocketBoundary(socket => {
+  socket.id = 'machine-summary-widgets-viewer';
+  configureConnectedServerSocketBoundary(socket);
+});
 const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
 await loadSyncSingletonForTests();
@@ -117,7 +126,9 @@ let accountConnection: Awaited<
   ReturnType<typeof restoreServerAccountForTest>
 > | null = null;
 let machineCensus = createDeferred<void>();
+let vitalsRelay: Awaited<ReturnType<typeof installVitalsRelayBoundary>>;
 beforeEach(async () => {
+  vitalsRelay = await installVitalsRelayBoundary();
   const serverId = await home.addHome({
     name: 'Widget Home',
     serverUrl: 'https://machine-summary-widgets.test',
@@ -169,6 +180,7 @@ afterEach(async () => {
     machineListStatusByServerId: {},
   });
   standardCleanup();
+  vitalsRelay.mockRestore();
   await accountConnection?.dispose();
   accountConnection = null;
   machineCensus.resolve();
@@ -205,13 +217,10 @@ async function installFleetWatchBoundary(sampledAt: number) {
   return { restarts, watches, restore: () => connection.mockRestore() };
 }
 
-function seed(machine: ReturnType<typeof createMachineFixture>) {
+async function seed(machine: ReturnType<typeof createMachineFixture>) {
   const previous = storage.getState().machineListByServerId[HOME]?.find(row => row.id === machine.id);
-  publishMachineActivity(machine, { active: machine.active, activeAt: machine.activeAt }, previous ? [previous] : []);
-  storage.setState({
-    machineListByServerId: { [HOME]: [machine] },
-    machineListStatusByServerId: { [HOME]: 'idle' },
-  });
+  publishMachineActivity(machine, machine, previous ? [previous] : []);
+  await publishMachineInventoryForTest({ serverId: HOME, accountId: 'owner' }, [machine]);
 }
 
 function seedWarmFleetRows(serverId: string, rows: ReturnType<typeof createMachineFixture>[]) {
@@ -267,12 +276,12 @@ describe('Vitals widget (lab rw V, VS)', () => {
     const { MachineListRowSummary } = await import('@/components/machines/summary/MachineListRowSummary');
     const sampledAt = Date.now();
     const machine = createMachineFixture({ id: 'm1', active: true, activeAt: sampledAt, daemonState: { resources } });
-    seed(machine);
+    await seed(machine);
     boundary.rpc.mockResolvedValue({ state: 'reporting', sample: sample(sampledAt),
       series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] } });
     const key = { serverId: HOME, expectedAccountId: 'owner', machineId: 'm1', view: 'summary' as const };
     await machineResourceStore.read(key);
-    seed({ ...machine, metadata: { ...machine.metadata!,
+    await seed({ ...machine, metadata: { ...machine.metadata!,
       resourcesPolicyV1: MachineResourcesPolicyV1Schema.parse({ v: 1, monitoring: { mode: 'off' } }) } });
     const originalLocalSettings = storage.getState().localSettings;
     storage.setState({ localSettings: { ...originalLocalSettings, uiMachineSummaryMetrics: ['cpu'] } });
@@ -303,7 +312,7 @@ describe('Vitals widget (lab rw V, VS)', () => {
     const translate = vi.spyOn(await import('@/text'), 't').mockImplementation(key => String(key).startsWith('machineVitals.range.')
       ? `${getPreferredLanguage()}:${String(key)}` : String(key));
     const at = Date.now();
-    seed(createMachineFixture({ id: 'm1', active: true, activeAt: at, daemonStateVersion: 1, daemonState: { resources } }));
+    await seed(createMachineFixture({ id: 'm1', active: true, activeAt: at, daemonStateVersion: 1, daemonState: { resources } }));
     const bucketMs = range === '7d' ? 1_800_000 : 300_000;
     let history = MachineVitalsHistoryV1Schema.parse({ range, bucketMs,
       points: Array.from({ length: range === '7d' ? 336 : 288 }, (_, index) => ({
@@ -324,6 +333,7 @@ describe('Vitals widget (lab rw V, VS)', () => {
     const hook = await renderHook(() => useMachineWidgetVitalsView({ target, facts: useMachineWidgetMachine(target), range }));
     try {
       await flushHookEffects();
+      await vi.waitFor(() => expect(hook.getCurrent().view.kind).toBe('ready'));
       const original = hook.getCurrent();
       expect(original.timeline?.points).toHaveLength(history.points.length);
       let publications = 0;
@@ -336,7 +346,7 @@ describe('Vitals widget (lab rw V, VS)', () => {
       expect(publications).toBe(0);
       // Live figures still advance; only the daemon-owned long-range chart stays unchanged.
       const currentView = hook.getCurrent().view;
-      expect(currentView.kind === 'ready' && currentView.sample.sampledAt).toBe(observedAt);
+      expect(currentView).toMatchObject({ kind: 'ready', sample: { sampledAt: observedAt } });
       const previous = hook.getCurrent().timeline;
       history = { ...history, points: [...history.points.slice(0, -1), { ...history.points.at(-1)!, cpu: 80, cpuMax: 90 }] };
       await act(async () => { await machineResourceStore.readHistory({ ...target, expectedAccountId: 'owner', range }); });
@@ -365,7 +375,7 @@ describe('Vitals widget (lab rw V, VS)', () => {
       },
       daemonState: { resources },
     });
-    seed(fixture);
+    await seed(fixture);
     const key = {
       serverId: HOME,
       expectedAccountId: 'owner',
@@ -414,7 +424,7 @@ describe('Vitals widget (lab rw V, VS)', () => {
   });
   it('is demand on the summary transport while mounted and draws the strip’s three rings', async () => {
     const sampledAt = Date.now();
-    seed(
+    await seed(
       createMachineFixture({
         id: 'm1',
         active: true,
@@ -438,20 +448,20 @@ describe('Vitals widget (lab rw V, VS)', () => {
     await act(async () => {
       for (let turn = 0; turn < 8; turn++) await Promise.resolve();
     });
-    expect(
+    await vi.waitFor(() => expect(
       boundary.rpc.mock.calls.some(
         ([call]) =>
           call.method.startsWith('machines.vitals') ||
           call.method.startsWith('daemon.vitals'),
       ),
-    ).toBe(true);
+    ).toBe(true));
     expect(screen.findByTestId('vitals.strip')).toBeTruthy();
     expect(screen.findByTestId('vitals.strip')?.props.accessibilityLabel).toContain('machineVitals.memory.source.estimated');
     expect(screen.findByTestId('vitals.offline')).toBeNull();
   });
 
   it('says an offline machine with nothing read is offline, and asks it nothing', async () => {
-    seed(
+    await seed(
       createMachineFixture({
         id: 'm1',
         active: false,
@@ -468,7 +478,7 @@ describe('Vitals widget (lab rw V, VS)', () => {
   });
 
   it('lends its offline state to a group header that says it once, and then leaves its own Offline and last seen out (O2)', async () => {
-    seed(createMachineFixture({ id: 'm1', active: false, activeAt: Date.now() - 86_400_000, daemonState: { resources } }));
+    await seed(createMachineFixture({ id: 'm1', active: false, activeAt: Date.now() - 86_400_000, daemonState: { resources } }));
     const lent: ({ text: string; compactText?: string } | null)[] = [];
     const lend = (state: { text: string; compactText?: string } | null) => { lent.push(state); };
     const settle = async () => { await act(async () => { for (let turn = 0; turn < 4; turn++) await Promise.resolve(); }); };
@@ -504,7 +514,7 @@ describe('Vitals widget (lab rw V, VS)', () => {
   it('keeps an unanswered Vitals read loading, then shows unsupported only after the owner answers', async () => {
     const answer = createDeferred<unknown>();
     boundary.rpc.mockReturnValue(answer.promise);
-    seed(
+    await seed(
       createMachineFixture({
         id: 'm1',
         active: true,
@@ -518,7 +528,7 @@ describe('Vitals widget (lab rw V, VS)', () => {
     expect(screen.findByTestId('vitals.loading')).toBeTruthy();
     expect(screen.findByTestId('vitals.notReported')).toBeNull();
     await act(async () => {
-      seed(
+      await seed(
         createMachineFixture({
           id: 'm1',
           active: true,
@@ -527,6 +537,7 @@ describe('Vitals widget (lab rw V, VS)', () => {
           daemonState: {},
         }),
       );
+      await vi.waitFor(() => expect(boundary.rpc).toHaveBeenCalled());
       answer.reject(
         createRpcCallError({
           error: RPC_ERROR_MESSAGES.METHOD_NOT_FOUND,
@@ -542,7 +553,7 @@ describe('Vitals widget (lab rw V, VS)', () => {
 
   it('shows a failed Vitals read as retryable, not unsupported or still loading', async () => {
     boundary.rpc.mockRejectedValue(new Error('network failed'));
-    seed(
+    await seed(
       createMachineFixture({
         id: 'm1',
         active: true,
@@ -600,7 +611,7 @@ describe('Vitals widget (lab rw V, VS)', () => {
 
   it('shows the rail freshness recovery for the same Account-qualified retained summary', async () => {
     const sampledAt = Date.now();
-    seed(
+    await seed(
       createMachineFixture({
         id: 'm1',
         active: true,
@@ -645,7 +656,7 @@ describe('Vitals widget (lab rw V, VS)', () => {
 
   it('gives a page header "Live" while the summaries answer and "As of … · Retry" once they stop', async () => {
     const sampledAt = Date.now();
-    seed(
+    await seed(
       createMachineFixture({
         id: 'm1',
         active: true,
@@ -723,7 +734,7 @@ describe('Vitals widget (lab rw V, VS)', () => {
   it('says a machine is slow to answer after one failed watch and stopped answering once it errors, keeping its values', async () => {
     const relay = await installVitalsRelayBoundary();
     const sampledAt = Date.now();
-    seed(
+    await seed(
       createMachineFixture({
         id: 'm1',
         active: true,
@@ -801,7 +812,7 @@ describe('Vitals widget (lab rw V, VS)', () => {
         errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND,
       }),
     );
-    seed(
+    await seed(
       createMachineFixture({
         id: 'm1',
         active: true,
@@ -822,7 +833,7 @@ describe('Vitals widget (lab rw V, VS)', () => {
     'demands overview detail initially for %s size so machines.vitals.get is called once without summary->overview reconfigure',
     async (size) => {
       const sampledAt = Date.now();
-      seed(
+      await seed(
         createMachineFixture({
           id: 'm1',
           active: true,
@@ -862,7 +873,7 @@ describe('Vitals widget (lab rw V, VS)', () => {
 
 describe('Machine widget names', () => {
   it('uses the existing generic machine subject while identity is hydrating, never a Loading sentence subject', async () => {
-    seed(
+    await seed(
       createMachineFixture({
         id: 'm1',
         metadata: null,
@@ -887,7 +898,7 @@ describe('Machine widget names', () => {
     if (!readableMetadata)
       throw new Error('Fixture must have readable metadata');
     await act(async () =>
-      seed({
+      await seed({
         ...readable,
         metadata: { ...readableMetadata, host: 'Readable box' },
       }),
@@ -946,7 +957,7 @@ describe('Vitals on an offline machine', () => {
           },
         },
       });
-    seed(machine(true));
+    await seed(machine(true));
     boundary.rpc.mockResolvedValue({
       state: 'reporting',
       sample: sample(sampledAt),
@@ -962,7 +973,7 @@ describe('Vitals on an offline machine', () => {
     expect(screen.findByTestId('vitals.asOf')).toBeNull();
     // The machine drops offline while this app still holds its last reading.
     await act(async () => {
-      seed(machine(false));
+      await seed(machine(false));
     });
     await act(async () => {
       for (let turn = 0; turn < 8; turn++) await Promise.resolve();
@@ -996,7 +1007,7 @@ describe('Vitals attention block', () => {
   };
   async function mountWithAttention(statedAbove: boolean) {
     const sampledAt = Date.now();
-    seed(
+    await seed(
       createMachineFixture({
         id: 'm1',
         active: true,
@@ -2693,7 +2704,7 @@ describe('Metric widget configuration', () => {
   it('gives the chart the room at Wide and Medium and keeps per-core and the minute maximum for the sizes that have space', async () => {
     const { MachineVitalsHistoryV1Schema } = await import('@happier-dev/protocol/machines/vitals/machineVitalsHistoryV1');
     const sampledAt = Date.now();
-    seed(createMachineFixture({ id: 'm1', active: true, activeAt: sampledAt, daemonState: { resources } }));
+    await seed(createMachineFixture({ id: 'm1', active: true, activeAt: sampledAt, daemonState: { resources } }));
     const minute = Math.floor(sampledAt / 60_000) * 60_000;
     const history = MachineVitalsHistoryV1Schema.parse({
       range: '1h', bucketMs: 60_000,
@@ -2743,7 +2754,7 @@ describe('Metric widget configuration', () => {
 
   it('names its frame by the metric it shows, with that metric\'s mark, and draws no second label (lab rw M)', async () => {
     const sampledAt = Date.now();
-    seed(createMachineFixture({ id: 'm1', activeAt: sampledAt, daemonState: { resources } }));
+    await seed(createMachineFixture({ id: 'm1', activeAt: sampledAt, daemonState: { resources } }));
     boundary.rpc.mockImplementation(async ({ method }) => {
       if (method === 'daemon.vitals.watch') return new Promise(() => {});
       return { state: 'reporting', sample: sample(sampledAt), series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] },
@@ -2771,7 +2782,7 @@ describe('Metric widget configuration', () => {
 
   it('keeps a selected disk and custom warning across Small and Medium, and never substitutes another disk when it disappears', async () => {
     const sampledAt = Date.now();
-    seed(
+    await seed(
       createMachineFixture({
         id: 'm1',
         activeAt: sampledAt,
