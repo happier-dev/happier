@@ -6,6 +6,10 @@ const restartBillingSetting = {
 } as const;
 
 export const BILLING_SERVER_CONFIG = defineServerConfigRegistry({
+    HAPPIER_SUPPORTER_PAYMENT_PROMPT_ENABLED: {
+        ...restartBillingSetting, editable: 'internal', type: 'boolean', sensitivity: 'plain', default: false,
+        description: 'Release activation for the follow-up Supporter payment prompt after the Star ask. Off at launch.',
+    },
     HAPPIER_PLANS__PROVIDER_PRODUCTS: {
         ...restartBillingSetting, editable: 'internal', type: 'string', sensitivity: 'plain',
         description: 'Deployment-only provider product and offering IDs for the canonical Cloud plans catalog.',

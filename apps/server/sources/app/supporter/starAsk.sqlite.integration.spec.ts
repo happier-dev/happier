@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
+import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { SupporterAskDueV1Schema } from '@happier-dev/protocol/plans/supporterV1';
 import { SessionTurnMutationReceiptV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 
 import { registerSessionTurnMutationRoute } from "@/app/api/routes/session/registerSessionTurnMutationRoute";
@@ -32,7 +34,7 @@ describe("account asks on SQLite", () => {
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
 
-    it("shows the star ask after the fifth Session turn is completed and keeps each ask closed for the Account", async () => {
+    it("keeps the follow-up payment prompt out of launch and preserves the Account close across releases", async () => {
         const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
         const session = await db.session.create({ data: {
             accountId: account.id, tag: randomUUID(), encryptionMode: "plain", metadata: JSON.stringify({ t: "plain", v: {} }),
@@ -48,18 +50,21 @@ describe("account asks on SQLite", () => {
         await addTurn("failed");
         await addTurn("completed", "workflow");
 
+        const launchEnv = { HAPPIER_FEATURE_SUPPORTER__ENABLED: "true", HAPPIER_PLANS__CONFIG: plansConfig };
+        const headers = { "x-test-user-id": account.id };
+        const askRequests = (app: FastifyInstance) => ({
+            expectDue: async (due: "star" | "supporter_prompt" | null) => {
+                const response = await app.inject({ url: "/v1/account/asks", headers });
+                expect(response.statusCode, response.body).toBe(200);
+                expect(SupporterAskDueV1Schema.parse(response.json())).toEqual({ due });
+            },
+            close: (ask: string) => app.inject({ method: "POST", url: "/v1/account/asks/close", headers, payload: { ask } }),
+        });
         await withAuthenticatedTestApp(app => {
-            billingRoutes(app);
+            billingRoutes(app, { env: launchEnv });
             registerSessionTurnMutationRoute(app);
         }, async (app) => {
-            const headers = { "x-test-user-id": account.id };
-            const expectDue = async (due: "star" | "supporter_prompt" | null) => {
-                const response = await app.inject({ url: "/v1/account/asks", headers });
-                expect(response.statusCode).toBe(200);
-                expect(response.json()).toEqual({ due });
-            };
-            const close = (ask: string) => app.inject({ method: "POST", url: "/v1/account/asks/close", headers, payload: { ask } });
-
+            const { expectDue, close } = askRequests(app);
             await expectDue(null);
             const turnId = randomUUID();
             const observedAt = Date.now();
@@ -84,6 +89,12 @@ describe("account asks on SQLite", () => {
             expect(starClose.json()).toEqual({ ok: true });
             await expectDue(null);
             await db.account.update({ where: { id: account.id }, data: { createdAt: new Date(Date.now() - 11 * dayMs) } });
+            await expectDue(null);
+        });
+
+        const nextReleaseEnv = { ...launchEnv, HAPPIER_SUPPORTER_PAYMENT_PROMPT_ENABLED: "true" };
+        await withAuthenticatedTestApp(app => billingRoutes(app, { env: nextReleaseEnv }), async (app) => {
+            const { expectDue, close } = askRequests(app);
             await expectDue("supporter_prompt");
             const record = await db.supporterRecord.create({
                 data: { accountId: account.id, code: "a".repeat(32), number: 1, kind: "supporter_once" },
@@ -107,6 +118,10 @@ describe("account asks on SQLite", () => {
             expect((await close("supporter_prompt")).statusCode).toBe(200);
             await expectDue(null);
         });
+        await withAuthenticatedTestApp(app => billingRoutes(app, { env: nextReleaseEnv }), async (app) => {
+            await askRequests(app).expectDue(null);
+        });
+
         const rows = await db.userKVStore.findMany({ where: { accountId: account.id } });
         expect(rows).toHaveLength(1);
         expect(rows[0].key).toBe("@happier/account/supporter/asks/v1");

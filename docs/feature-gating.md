@@ -276,6 +276,14 @@ Home settings. `homeConsoleDestinations.ts` owns that rule; the rail, the phone 
 People and the two pages consume it. The bit decides what the console offers. Each
 billing and economics request is still authorized by the Home.
 
+### Supporter payment prompt release timing (0.3 development)
+
+The Home reads `HAPPIER_SUPPORTER_PAYMENT_PROMPT_ENABLED` at deployment to admit
+the follow-up payment prompt after Star closes. Leave it unset for launch and
+set it to `true` for the launch + 1 release. Manual Supporter offers, the Star ask,
+and existing signed Account closes continue under their current feature policy.
+The Home returns no payment prompt when the setting is unset, false, or invalid.
+
 ### Public Account profiles feature id
 
 `account.publicProfiles` is server-represented, fail-closed and independent of

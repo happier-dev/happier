@@ -1,10 +1,12 @@
 import { z } from "zod/mini";
+import { readServerConfig } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 import {
     SUPPORTER_ASKS_PATH_V1, SUPPORTER_ASK_CLOSE_PATH_V1, SupporterAskCloseInputV1Schema,
     SupporterAskCloseResultV1Schema, SupporterAskDueV1Schema, SupporterAskKindV1Schema,
 } from '@happier-dev/protocol/plans/supporterV1';
 
 import type { Fastify } from "@/app/api/types";
+import { BILLING_SERVER_CONFIG } from "@/app/billing/billingServerConfig";
 import { createServerFeatureGatedRouteApp, readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
 import { decodeAccountScopedKvJson, encodeAccountScopedKvJson } from "@/app/kv/accountScopedKv";
 import { applyUserKvMutationsInTx, UserKvMutationConflictError } from "@/app/kv/kvMutate";
@@ -44,7 +46,10 @@ async function readDueAsk(accountId: string, now: Date, readEnv: () => Promise<N
         return completed === requiredCompletedTurns ? "star" : null;
     }
 
-    const table = resolveLimitTable(await readEnv());
+    const env = await readEnv();
+    if (readServerConfig(env, BILLING_SERVER_CONFIG.HAPPIER_SUPPORTER_PAYMENT_PROMPT_ENABLED) !== true) return null;
+
+    const table = resolveLimitTable(env);
     if (!table.ok) return null;
     const account = await db.account.findFirst({
         where: {
