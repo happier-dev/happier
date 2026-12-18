@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import * as privacyKit from 'privacy-kit';
-import type { ResourceAccessLevelV1, ResourceCallerAccessV1, ResourceRecipientKeyEnvelopeInputV1,
-    ResourceRecipientCensusRowV1, ResourceRecipientKeyEnvelopeCommitResponseV1, ResourceRecipientReadinessSummaryV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
+import { hasResourceAccessLevelV1, type ResourceContributedAccessLevelV1, type ResourceCallerAccessV1, type ResourceRecipientKeyEnvelopeInputV1,
+    type ResourceRecipientCensusRowV1, type ResourceRecipientKeyEnvelopeCommitResponseV1, type ResourceRecipientReadinessSummaryV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG,
     readEncryptedDataKeyEnvelopeV1Base64Tag, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { summarizeResourceRecipientReadinessV1, type VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
@@ -28,18 +28,18 @@ type Member = Readonly<{ accountId: string; status: TeamMembershipStatus; accoun
 export interface ResourceGrantAccessFacts {
     ownerAccountId: string;
     encryptionMode: 'plain' | 'e2ee' | null;
-    accountGrants: readonly Readonly<{ accountId: string; accessLevel: ResourceAccessLevelV1; account: Readonly<{ status: AccountStatus }> }>[];
-    teamGrants: readonly Readonly<{ teamId?: string; accessLevel: ResourceAccessLevelV1; team: Readonly<{ archivedAt: Date | null; memberships: readonly (Member & { role: TeamRoleV1 })[] }> }>[];
-    groupGrants: readonly Readonly<{ teamGroupId?: string; accessLevel: ResourceAccessLevelV1; teamGroup: Readonly<{
+    accountGrants: readonly Readonly<{ accountId: string; accessLevel: ResourceContributedAccessLevelV1; account: Readonly<{ status: AccountStatus }> }>[];
+    teamGrants: readonly Readonly<{ teamId?: string; accessLevel: ResourceContributedAccessLevelV1; team: Readonly<{ archivedAt: Date | null; memberships: readonly (Member & { role: TeamRoleV1 })[] }> }>[];
+    groupGrants: readonly Readonly<{ teamGroupId?: string; accessLevel: ResourceContributedAccessLevelV1; teamGroup: Readonly<{
         archivedAt: Date | null; team: Readonly<{ archivedAt: Date | null }>;
         memberships: readonly Readonly<{ teamMembership: Member }>[];
     }> }>[];
 }
 
 export type ResourceGrantContribution =
-    | Readonly<{ kind: 'account'; accountId: string; accessLevel: ResourceAccessLevelV1 }>
-    | Readonly<{ kind: 'team'; teamId?: string; accessLevel: ResourceAccessLevelV1 }>
-    | Readonly<{ kind: 'group'; teamGroupId?: string; accessLevel: ResourceAccessLevelV1 }>;
+    | Readonly<{ kind: 'account'; accountId: string; accessLevel: ResourceContributedAccessLevelV1 }>
+    | Readonly<{ kind: 'team'; teamId?: string; accessLevel: ResourceContributedAccessLevelV1 }>
+    | Readonly<{ kind: 'group'; teamGroupId?: string; accessLevel: ResourceContributedAccessLevelV1 }>;
 
 export interface ResourceGrantAccess {
     ownerAccountId: string;
@@ -142,11 +142,9 @@ export function resolveTeamResourceGrantMatchedContributionsFromFacts<T>(input: 
     return resolveResourceGrantMatchedContributionsFromFacts(grants, membership.accountId);
 }
 
-const accessRank = { view: 1, edit: 2, admin: 3, owner: 4 } as const;
-
 /** New grants and stronger access admit a larger audience capability; tightening does not. */
 export function isResourceAccessLevelIncrease(previous: ResourceCallerAccessV1 | null, next: ResourceCallerAccessV1): boolean {
-    return previous === null || accessRank[next] > accessRank[previous];
+    return !hasResourceAccessLevelV1(previous, next);
 }
 
 function hasEffectiveTeamGrant(grant: ResourceGrantAccessFacts['teamGrants'][number], actorAccountId: string): boolean {
@@ -340,7 +338,7 @@ export function resolveResourceGrantAccessFromFacts(row: ResourceGrantAccessFact
     const access = { ownerAccountId: row.ownerAccountId, encryptionMode: row.encryptionMode };
     if (row.ownerAccountId === actorAccountId) return { ...access, level: 'owner', matchedGrants: [] };
     let level: ResourceCallerAccessV1 | null = null;
-    const include = (candidate: ResourceAccessLevelV1) => {
+    const include = (candidate: ResourceContributedAccessLevelV1) => {
         if (isResourceAccessLevelIncrease(level, candidate)) level = candidate;
     };
     const matchedGrants = resolveResourceGrantMatchedContributionsFromFacts(resourceGrantPrincipalContributionsFromFacts(row), actorAccountId);
@@ -486,7 +484,7 @@ export async function readResourceGrantPrincipalAudienceInTx(tx: Tx, input: Read
 }
 
 /** Admins manage ordinary grants; assigning admin remains an owner operation. */
-export function mayManageResourceGrants(access: ResourceGrantAccess, nextLevel?: ResourceAccessLevelV1): boolean {
+export function mayManageResourceGrants(access: ResourceGrantAccess, nextLevel?: ResourceContributedAccessLevelV1): boolean {
     return access.level === 'owner' || (access.level === 'admin' && nextLevel !== 'admin');
 }
 
