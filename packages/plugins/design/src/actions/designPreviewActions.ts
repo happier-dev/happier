@@ -89,13 +89,13 @@ export const designPreviewActions = {
             const { items } = completed(await context.services.actions.execute('artifact.list', {
                 artifactIds: [...matching.keys()],
             }, { signal }));
-            const homePreviews: { artifactId: string }[] = [];
-            const cloudPreviews: { artifactId: string; cloudDestination: CloudDesignPreviewDestinationV1 }[] = [];
-            for (const { artifactId, header } of [...items].sort((left, right) => right.updatedAt - left.updatedAt)) {
+            const homePreviews: DesignPreviewListResult['previews'][number][] = [];
+            const cloudPreviews: NonNullable<DesignPreviewListResult['cloudPreviews']>[number][] = [];
+            for (const { artifactId, header, updatedAt } of [...items].sort((left, right) => right.updatedAt - left.updatedAt)) {
                 if (header.kind !== DESIGN_PREVIEW_ARTIFACT_KIND_V1) continue;
                 const destination = matching.get(artifactId);
                 if (destination) cloudPreviews.push({ artifactId, cloudDestination: destination });
-                else homePreviews.push({ artifactId });
+                else homePreviews.push({ artifactId, frozenAt: updatedAt });
             }
             return { previews: homePreviews, ...(cloudPreviews.length ? { cloudPreviews } : {}) };
         }),
@@ -133,7 +133,11 @@ export const designPreviewActions = {
             if ('artifact' in basis && basis.artifact.access !== 'owner') throw new PluginError({ code: 'forbidden', message: 'Only the Design Work owner can publish a frozen public preview.' });
             const sourceHeader = 'artifact' in basis ? basis.artifact.header : basis.header;
             const title = typeof sourceHeader.title === 'string' ? sourceHeader.title : 'Design preview';
-            const header = { kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1, title, unsplashPhotoDelivery };
+            // The Work version this freezes, so the owner can tell how far the Work has moved on since.
+            const sourceVersion = 'artifact' in basis ? basis.artifact.revision.bodyVersion : undefined;
+            const facts = { kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1, title, unsplashPhotoDelivery, ...(sourceVersion === undefined ? {} : { sourceVersion }) };
+            // The copy carries when it was frozen, so a destination serving an older copy reports that copy's facts.
+            const header = { ...facts, frozenAt: Date.now() };
             const viewports = await readWorkBreakpoints(context, serverId, basis, preferences);
             const effectiveWork = designWorkWithEffectiveTokens(
                 designWorkWithEffectiveViewports(work, viewports),
@@ -150,7 +154,9 @@ export const designPreviewActions = {
                 const sameContent = bytes === undefined ? current.body === snapshot
                     : preview.bytes?.length === bytes.length && preview.bytes.every((byte, index) => byte === bytes[index]);
                 const opened = { ...current, header };
-                const saved = sameContent && pluginJsonValuesEqual(current.header, header) ? current
+                // An identical refresh keeps the copy and its stamp; a copy frozen before stamps existed gains one.
+                const { frozenAt: stamp, ...currentFacts } = current.header;
+                const saved = sameContent && typeof stamp === 'number' && pluginJsonValuesEqual(currentFacts, facts) ? current
                     : bytes ? await saveDesignPackageContent(context, opened, bytes)
                         : await saveDesignSnapshotContent(context, opened, snapshot);
                 return { ref: { serverId, artifactId: current.artifactId }, revision: saved.revision };

@@ -1449,7 +1449,7 @@ describe('hosted Design editor mounted observation', () => {
         const mutateDiscussionReaction = vi.fn(async () => ({ ok: true as const, reactions: [] }));
         const executeAction = vi.fn(async (id: string, input: unknown) => {
             if (id === 'discussion.list') return emptyDiscussions;
-            if (id === DESIGN_ACTION_IDS.previewList) return { previews: [{ artifactId: 'preview-1' }, { artifactId: 'older-preview' }] };
+            if (id === DESIGN_ACTION_IDS.previewList) return { previews: [{ artifactId: 'preview-1', frozenAt: 2 }, { artifactId: 'older-preview', frozenAt: 1 }] };
             if (id === 'artifact.public_link.list') return {
                 publicShares: (input as { artifactId: string }).artifactId === 'preview-1' ? [share] : [],
                 unsplashPhotoDelivery: 'embedded',
@@ -1631,14 +1631,14 @@ describe('hosted Design editor mounted observation', () => {
         const notices: string[] = [];
         const executeAction = vi.fn(async (id: string, value: JsonValue) => {
             if (id === 'discussion.list') return emptyDiscussions;
-            if (id === DESIGN_ACTION_IDS.previewList) return { previews: [{ artifactId: 'home-preview' }], cloudPreviews: [cloudPreview] };
+            if (id === DESIGN_ACTION_IDS.previewList) return { previews: [{ artifactId: 'home-preview', frozenAt: 1 }], cloudPreviews: [cloudPreview] };
             if (id === 'account.profile.get') return { id: 'mika', name: 'Mika' };
             const cloud = (value as { cloudDestination?: unknown }).cloudDestination !== undefined;
             const artifactId = (value as { artifactId: string }).artifactId;
             const content = (name: string, text: string) => ({ v: 1, parts: [{ t: 'text', text }], publicReview: { name } });
             if (id === 'artifact.public_link.list') {
                 if (artifactId === cloudPreview.artifactId) {
-                    expect(value).toEqual(cloudPreview);
+                    expect(value).toEqual({ artifactId: cloudPreview.artifactId, cloudDestination });
                     if (!cloudSignedIn) throw scopeChanged;
                 }
                 return { publicShares: [{ id: cloud ? 'cloud-link' : 'home-link', subject: { kind: 'artifact', id: artifactId },

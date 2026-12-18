@@ -623,7 +623,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     const { previews, cloudPreviews = [] } = DesignPreviewListResultSchema.parse(
       await input.executeAction(DESIGN_ACTION_IDS.previewList, { ref }, { signal }),
     );
-    const publications: Omit<DesignLinkReviewLink, 'shareId'>[] = [...previews, ...cloudPreviews];
+    const publications: Omit<DesignLinkReviewLink, 'shareId'>[] = [...previews, ...cloudPreviews]
+      .map(({ artifactId, ...preview }) => ({ artifactId, ...('cloudDestination' in preview ? { cloudDestination: preview.cloudDestination } : {}) }));
     const previewArtifactIds = previews.map(({ artifactId }) => artifactId);
     const reviews: LinkReview[] = [];
     const activeDiscussions = new Map<string, DesignLinkReviewLink>();

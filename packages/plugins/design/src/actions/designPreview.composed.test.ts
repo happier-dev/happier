@@ -266,7 +266,7 @@ it('publishes the admitted checkout into the requester’s Preview and keeps its
         const [[previewId, opened]] = [...created.entries()];
         expect(result).toMatchObject({ ref: { serverId: accountScope.serverId, artifactId: previewId } });
         expect(associations.get(previewId)).toEqual({ id: previewId, repo: repoRef });
-        expect(opened.header).toEqual({ kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1, title: 'Review', unsplashPhotoDelivery: 'embedded' });
+        expect(opened.header).toEqual({ kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1, title: 'Review', unsplashPhotoDelivery: 'embedded', frozenAt: expect.any(Number) });
         for (const value of [repoRef.path, repoRef.workspaceId, repoRef.machineId]) {
             expect(JSON.stringify(opened)).not.toContain(value);
         }
@@ -495,7 +495,8 @@ it.each([false, true])('publishes the selected Work as a distinct Preview with p
         const [[previewId, opened]] = [...created.entries()];
         expect(previewId).not.toBe(ref.artifactId);
         expect(result).toMatchObject({ ref: { artifactId: previewId } });
-        expect(opened.header).toEqual({ kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1, title: sourceHeader.title, unsplashPhotoDelivery: 'embedded' });
+        expect(opened.header).toEqual({ kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1, title: sourceHeader.title, unsplashPhotoDelivery: 'embedded',
+            sourceVersion: expectedRevision.bodyVersion, frozenAt: expect.any(Number) });
         const bundle = opened.body instanceof Uint8Array ? decodeDesignPackageV1(opened.body) : undefined;
         const frozen = JSON.parse(typeof opened.body === 'string' ? opened.body : bundle!.snapshot);
         expect(frozen).not.toHaveProperty('designSystem');
@@ -523,7 +524,9 @@ it.each([false, true])('republishes the associated Work into the same Preview wi
         });
         expect(created.size).toBe(1);
         const updated = created.get(existingPreviewRef.artifactId)!;
-        expect(updated.header).toEqual(originalHeader);
+        // The refresh freezes the Work's latest version; nothing else in the header moves.
+        expect(updated.header).toEqual({ ...originalHeader, sourceVersion: (originalHeader as { sourceVersion: number }).sourceVersion + 1,
+            frozenAt: expect.any(Number) });
         expect(JSON.parse(typeof updated.body === 'string' ? updated.body : decodeDesignPackageV1(updated.body).snapshot))
             .toMatchObject({ nodes: { frame: { title: 'Latest review' } } });
         await expect(invoke({ existingPreviewRef: { ...ref, artifactId: 'unassociated' } }))
@@ -569,8 +572,44 @@ it('lists the frozen previews published from this Work, newest first', async () 
         associations.set('other-preview', { id: 'other-preview', workArtifactId: 'another-work' });
         const second = await kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, { ref, expectedRevision }, caller) as { ref: { artifactId: string } };
         await expect(kit.invokeAction(DESIGN_ACTION_IDS.previewList, { ref }, caller)).resolves.toEqual({
-            previews: [{ artifactId: second.ref.artifactId }, { artifactId: first.ref.artifactId }],
+            previews: [{ artifactId: second.ref.artifactId, frozenAt: 3 }, { artifactId: first.ref.artifactId, frozenAt: 1 }],
         });
+    } finally { await kit.dispose(); }
+});
+
+it('stamps the copy with the Work version it froze until a refresh moves it to the latest', async () => {
+    const { kit, created, nextVersion } = await setup();
+    const caller = { accountScope, surface: 'ui' } as const;
+    try {
+        const published = await kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, { ref, expectedRevision }, caller) as { ref: typeof ref };
+        const copy = () => created.get(published.ref.artifactId)!.header as Record<string, unknown>;
+        expect(copy()).toMatchObject({ sourceVersion: expectedRevision.bodyVersion, frozenAt: expect.any(Number) });
+
+        // The Work moves on; the copy keeps what it froze.
+        nextVersion();
+        await kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, { existingPreviewRef: published.ref }, caller);
+        expect(created.size).toBe(1);
+        expect(copy()).toMatchObject({ sourceVersion: expectedRevision.bodyVersion + 1, frozenAt: expect.any(Number) });
+    } finally { await kit.dispose(); }
+});
+
+it('stamps a copy frozen before copies carried their facts, then keeps that stamp on identical refreshes', async () => {
+    const { kit, created } = await setup();
+    const caller = { accountScope, surface: 'ui' } as const;
+    try {
+        const published = await kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, { ref, expectedRevision }, caller) as { ref: typeof ref };
+        const id = published.ref.artifactId;
+        // The copy as an earlier publish wrote it: no stamp.
+        const { frozenAt: _stamp, sourceVersion: _version, ...unstamped } = created.get(id)!.header as Record<string, unknown>;
+        created.set(id, { ...created.get(id)!, header: unstamped });
+
+        const stamped = await kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, { existingPreviewRef: published.ref }, caller);
+        const stamp = (created.get(id)!.header as Record<string, unknown>).frozenAt;
+        expect(stamp).toEqual(expect.any(Number));
+        expect(created.get(id)!.header).toMatchObject({ sourceVersion: expectedRevision.bodyVersion });
+
+        await expect(kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, { existingPreviewRef: published.ref }, caller)).resolves.toEqual(stamped);
+        expect((created.get(id)!.header as Record<string, unknown>).frozenAt).toBe(stamp);
     } finally { await kit.dispose(); }
 });
 
@@ -580,7 +619,7 @@ it('reads only the selected Work’s Preview headers even when the Account inven
     try {
         const first = await kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, { ref, expectedRevision }, caller) as { ref: { artifactId: string } };
         await expect(kit.invokeAction(DESIGN_ACTION_IDS.previewList, { ref }, caller)).resolves.toEqual({
-            previews: [{ artifactId: first.ref.artifactId }],
+            previews: [{ artifactId: first.ref.artifactId, frozenAt: 1 }],
         });
         expect(counts().artifactHeadersRead).toBe(1);
 
@@ -595,7 +634,7 @@ it('reads only the selected Work’s Preview headers even when the Account inven
         const second = await kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, { ref, expectedRevision }, caller) as { ref: { artifactId: string } };
         resetCounts();
         await expect(kit.invokeAction(DESIGN_ACTION_IDS.previewList, { ref }, caller)).resolves.toEqual({
-            previews: [{ artifactId: second.ref.artifactId }, { artifactId: first.ref.artifactId }],
+            previews: [{ artifactId: second.ref.artifactId, frozenAt: 2051 }, { artifactId: first.ref.artifactId, frozenAt: 1 }],
         });
         expect(counts().artifactHeadersRead).toBe(3);
         expect(counts().artifactListCalls).toBe(1);
@@ -619,7 +658,7 @@ it('keeps readable Previews when another selected Artifact header has no kind', 
         associations.set('legacy-artifact', { id: 'legacy-artifact', workArtifactId: ref.artifactId });
 
         await expect(kit.invokeAction(DESIGN_ACTION_IDS.previewList, { ref }, caller)).resolves.toEqual({
-            previews: [{ artifactId: preview.ref.artifactId }],
+            previews: [{ artifactId: preview.ref.artifactId, frozenAt: 1 }],
         });
     } finally { await kit.dispose(); }
 });
@@ -652,7 +691,7 @@ it('keeps a Cloud publication bound to its destination Account alongside existin
             .toMatchObject({ nodes: { frame: { title: 'Latest review' } } });
         expect(created.get(home.ref.artifactId)).toEqual(beforeHome);
         await expect(kit.invokeAction(DESIGN_ACTION_IDS.previewList, { ref }, caller)).resolves.toEqual({
-            previews: [{ artifactId: home.ref.artifactId }],
+            previews: [{ artifactId: home.ref.artifactId, frozenAt: 1 }],
             cloudPreviews: [{ artifactId: cloud.ref.artifactId, cloudDestination }],
         });
     } finally { await kit.dispose(); }
@@ -668,10 +707,10 @@ it('lists a checkout Work’s frozen previews by exact Machine, checkout and man
         associations.set('other-preview', { id: 'other-preview', repo: other });
 
         await expect(kit.invokeAction(DESIGN_ACTION_IDS.previewList, { ref: repoRef }, caller)).resolves.toEqual({
-            previews: [{ artifactId: published.ref.artifactId }],
+            previews: [{ artifactId: published.ref.artifactId, frozenAt: 1 }],
         });
         await expect(kit.invokeAction(DESIGN_ACTION_IDS.previewList, { ref: other }, caller)).resolves.toEqual({
-            previews: [{ artifactId: 'other-preview' }],
+            previews: [{ artifactId: 'other-preview', frozenAt: 2 }],
         });
     } finally { await kit.dispose(); }
 });

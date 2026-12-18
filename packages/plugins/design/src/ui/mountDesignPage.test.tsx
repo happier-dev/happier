@@ -810,7 +810,7 @@ it('wires fetchPublicReviewDiscussions through owner-admitted discussion.list so
         if (id === 'artifact.get') return { artifact };
         if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
         if (id === 'discussion.list' && 'anchorCanvasArtifactId' in input) return discussions;
-        if (id === DESIGN_ACTION_IDS.previewList) return { previews: [{ artifactId: 'preview-1' }] };
+        if (id === DESIGN_ACTION_IDS.previewList) return { previews: [{ artifactId: 'preview-1', frozenAt: 1 }] };
         if (id === 'artifact.public_link.list') return { publicShares: [] };
         if (id === 'discussion.list') {
             return {
@@ -944,7 +944,7 @@ it('scopes fetchPublicReviewDiscussions strictly to the requested preview artifa
         if (id === 'artifact.get') return { artifact };
         if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
         if (id === 'discussion.list' && 'anchorCanvasArtifactId' in input) return discussions;
-        if (id === DESIGN_ACTION_IDS.previewList) return { previews: [{ artifactId: 'preview-work-a' }] };
+        if (id === DESIGN_ACTION_IDS.previewList) return { previews: [{ artifactId: 'preview-work-a', frozenAt: 1 }] };
         if (id === 'artifact.public_link.list') return { publicShares: [] };
         if (id === 'discussion.list') {
             const scoped = input.publicReviewArtifactId === 'preview-work-a'

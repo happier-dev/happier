@@ -87,6 +87,7 @@ function icon(document: Document, name: keyof typeof ICONS): SVGSVGElement {
 }
 
 const designPreviewBrowser: ArtifactReadOnlyViewerV1 = {
+    label: 'Design preview',
     mount(root, input) {
         if (input.signal.aborted || !input.body) return null;
         const { body, header } = input;
