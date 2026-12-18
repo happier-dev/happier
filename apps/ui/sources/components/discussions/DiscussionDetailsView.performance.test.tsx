@@ -8,6 +8,11 @@ import { act, createDeferred, createSessionFixture, flushHookEffects, renderHook
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { buildApprovalExecutionOriginV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { ASSET_PACK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { createDiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
+import { RegistryAssetPackPayloadV1Schema } from '@happier-dev/protocol/registries';
+import { encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { createArtifactListHttpResponse, createArtifactReadBatchHttpResponse, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { ArtifactReadBatchHttpInputV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
@@ -17,7 +22,7 @@ import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
-import { answerDiscussionThreadForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { answerDiscussionThreadForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
@@ -1446,6 +1451,112 @@ it.each([
     await vi.waitFor(() => expect(Object.values(repository.getSnapshot().mutations).filter(mutation => mutation.kind === 'post')).toEqual([]));
     expect(screen.root.findByType(DiscussionComposer).props.value.text).toBe(kept);
     await screen.unmount();
+});
+
+it('posts a clicked inline pack sticker through Discussion and reopens its pinned first revision after the pack changes', async () => {
+    const { serverId, fixture, repository, accountLifetime } = await prepareLongDiscussion();
+    const artifactId = '742f9f16-9385-4207-b913-b6ebf7e25ff3';
+    const originalImageBase64 = 'iVBORw0KGgoAAAANSUhEUgAAABQAAAAUCAYAAACNiR0NAAAAT0lEQVR4nGNgGDKgMPTyf0rw4DQQBKhmIAxQxUBkQLGB2AwjaCC6YkKGEWUguiZ8hhFtIEwzIcOICkNsgOJ0SKxhJMUyMYZRLaeMGjhEAAD2CcYDwIRsBgAAAABJRU5ErkJggg==';
+    const v1 = RegistryAssetPackPayloadV1Schema.parse({
+        kind: 'asset', version: '1', itemType: 'sticker', items: [{
+            id: 'item-1', label: 'Violet Discussion QA 1218', mediaType: 'image/png', contentBase64: originalImageBase64,
+        }],
+    });
+    const v2 = RegistryAssetPackPayloadV1Schema.parse({
+        kind: 'asset', version: '2', itemType: 'sticker', items: [{
+            id: 'item-1', label: 'Green Discussion QA 1218', mediaType: 'image/png', contentBase64: 'AA==',
+        }],
+    });
+    const v1Body = JSON.stringify(v1);
+    const v2Body = JSON.stringify(v2);
+    const revisionPath = `/v1/artifacts/${artifactId}/revisions/1`;
+    // The base artifact HTTP fixture predates retained revision responses. Keep
+    // the actual captured v1 wire envelope at the real Home HTTP boundary.
+    const v1Stored = encodePlainArtifactStoredContent({ body: v1Body });
+    homes.answer(serverId, revisionPath, { body: {
+        bodyVersion: 1, body: v1Stored, createdAt: 1,
+        sizeBytes: new TextEncoder().encode(v1Stored).byteLength, provenance: null,
+    } });
+    const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+    const executor = createDefaultActionExecutor();
+    const context = { surface: 'ui' as const, serverId };
+    const artifacts = homes.artifacts(serverId);
+    const created = await executor.execute('artifact.create', {
+        artifactId, header: { kind: ASSET_PACK_ARTIFACT_KIND_V1, title: 'QA Team 4 Discussion Violet Pack 1218' }, body: v1Body,
+    }, context);
+    if (!created.ok) throw new Error(`Expected private inline pack creation: ${created.errorCode}`);
+    expect(ArtifactActionOutputSchemasV1['artifact.create'].parse(created.result)).toMatchObject({
+        artifactId, revision: { headerVersion: 1, bodyVersion: 1 },
+    });
+    expect(artifacts.read(artifactId)).toMatchObject({ headerVersion: 1, bodyVersion: 1 });
+    expect(artifacts.readPlainBody(artifactId)).toBe(v1Body);
+    const read = await executor.execute('artifact.get', { artifactId }, context);
+    if (!read.ok) throw new Error(`Expected private inline pack read: ${read.errorCode}`);
+    expect(ArtifactActionOutputSchemasV1['artifact.get'].parse(read.result)).toMatchObject({
+        artifact: { artifactId, body: v1Body, revision: { headerVersion: 1, bodyVersion: 1 } },
+    });
+
+    const messagesBefore = fixture.messages.length;
+    const producerScreen = await renderScreen(<AppPaneProvider><DiscussionDetailsView
+        target={{ kind: 'discussion', address: { serverId }, discussionId: 'committed-thread' }} active />
+    </AppPaneProvider>);
+    let producerMounted = true;
+    let consumerScreen: Awaited<ReturnType<typeof renderScreen>> | null = null;
+    try {
+        await waitForHomeGovernance(() => expect(producerScreen.root.findAllByType(DiscussionComposer)).toHaveLength(1));
+        await producerScreen.pressByTestIdAsync('agent-input-expression');
+        await producerScreen.pressByTestIdAsync('expression-picker-tab:stickers');
+        await waitForHomeGovernance(() => expect(producerScreen.findByTestId('expression-sticker-item-1')).not.toBeNull());
+        const discussionPostPath = '/v1/discussions/committed-thread/messages';
+        const postsBefore = homes.requestsFor(discussionPostPath).filter(request => request.method === 'POST').length;
+        await producerScreen.pressByTestIdAsync('expression-sticker-item-1');
+        await waitForHomeGovernance(() => expect(
+            homes.requestsFor(discussionPostPath).filter(request => request.method === 'POST'),
+        ).toHaveLength(postsBefore + 1));
+        expect(fixture.messages).toHaveLength(messagesBefore + 1);
+        const posted = fixture.messages.at(-1);
+        if (!posted) throw new Error('Expected the real Discussion post to persist a message');
+        expect(posted.content).toMatchObject({ t: 'plain', v: { parts: [{ t: 'expression', attachment: {
+            value: { kind: 'pack_asset', packId: artifactId, assetId: 'item-1', version: '1', label: 'Violet Discussion QA 1218' },
+        } }] } });
+
+        await producerScreen.unmount();
+        producerMounted = false;
+        const updated = await executor.execute('artifact.update', {
+            artifactId, expectedRevision: { headerVersion: 1, bodyVersion: 1 },
+            header: { kind: ASSET_PACK_ARTIFACT_KIND_V1, title: 'QA Team 4 Discussion Green Pack 1218' }, body: v2Body,
+        }, context);
+        if (!updated.ok) throw new Error(`Expected inline pack v2 update: ${updated.errorCode}`);
+        expect(ArtifactActionOutputSchemasV1['artifact.update'].parse(updated.result)).toEqual({
+            artifactId, revision: { headerVersion: 2, bodyVersion: 2 },
+        });
+        expect(artifacts.read(artifactId)).toMatchObject({ headerVersion: 2, bodyVersion: 2 });
+        expect(artifacts.readPlainBody(artifactId)).toBe(v2Body);
+
+        const reopened = await repository.openMessage(createDiscussionMessageRefV1({ serverId, discussionId: 'committed-thread' }, posted));
+        if (!reopened) throw new Error('Expected the persisted Discussion message to reopen');
+        expect(homes.requests.some(request => request.path === `/v1/discussions/committed-thread/messages?messageId=${encodeURIComponent(posted.id)}`)).toBe(true);
+        const { DiscussionMessageContent } = await import('./DiscussionMessageContent');
+        const { PostedExpressionList } = await import('@/components/expressions/PostedExpressionList');
+        const { MediaPicture } = await import('@/components/ui/media/MediaPicture');
+        const retainedReadsBefore = homes.requestsFor(revisionPath).length;
+        const screen = consumerScreen = await renderScreen(<DiscussionMessageContent message={reopened} serverId={serverId}
+            accountLifetime={accountLifetime} profile="transcript" />);
+        await waitForHomeGovernance(() => expect(homes.requestsFor(revisionPath)).toHaveLength(retainedReadsBefore + 1));
+        await waitForHomeGovernance(() => {
+            expect(screen.root.findAllByType(PostedExpressionList)).toHaveLength(1);
+            const pictures = screen.root.findAllByType(MediaPicture);
+            expect(pictures).toHaveLength(1);
+            expect(pictures[0]!.props).toMatchObject({
+                uri: `data:image/png;base64,${originalImageBase64}`,
+                accessibilityLabel: 'Violet Discussion QA 1218',
+            });
+        });
+        expect(homes.requestsFor(revisionPath)).toHaveLength(retainedReadsBefore + 1);
+    } finally {
+        await consumerScreen?.unmount();
+        if (producerMounted) await producerScreen.unmount();
+    }
 });
 
 it('keeps the transcript and its page out of a redraw while the person types a message', async () => {
