@@ -366,6 +366,10 @@ export type HomeGovernanceActionResultById = {
             endsAt: null | number;
         };
         providerPlanAfterGrantEnds?: string | undefined;
+        polarCancellationPlans?: undefined | {
+            now: null | string;
+            periodEnd?: null | string | undefined;
+        };
     };
     readonly "home.economics.overview.read": {
         revenue: ActionDtoShape_c33d625251202152[];
