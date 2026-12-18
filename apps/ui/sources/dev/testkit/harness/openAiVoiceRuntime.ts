@@ -686,7 +686,11 @@ export async function createOpenAiVoiceRuntimeEnvironment(options: Readonly<{
     return selected.connectedPurposes;
   };
   const installOpenAiConnectedAccountSettings = async () => {
-    await publishAccountSettings(buildOpenAiConnectedAccountSettings());
+    // Changing the credential source keeps the Account's hosted-processing
+    // acknowledgement, as the real Voice settings writer does.
+    const next = buildOpenAiConnectedAccountSettings();
+    const voice = { ...voiceSettingsParse(next.voiceSettingsV1), privacy: storage.getState().settings.voice.privacy };
+    await publishAccountSettings(applySettings(next, normalizeVoiceSettingsLocalDelta({ voice }, next)));
   };
   return {
     subscribeNetwork(notify) {
