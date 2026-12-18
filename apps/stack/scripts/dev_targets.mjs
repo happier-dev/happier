@@ -358,8 +358,8 @@ async function main() {
         '  hstack dev-targets browser start SESSION --stack=QA_STACK [--url=QA_UI_URL] [--target=NAME] [--gpu] [--forward-url=LOOPBACK_URL] [--worker-loopback-url=HTTP_LOOPBACK_URL] [--trust-cert=PEM_PATH] [--fake-audio[=WAV_PATH]]',
         '    Defaults to the current Stack-info UI endpoint and canonical Home URL; --url selects an explicit diagnostic URL.',
         '    Keeps the lane browser and CDP forward alive; Ctrl+C closes only this session.',
-        '  hstack dev-targets browser signin SESSION --stack=QA_STACK --cdp=CDP_HTTP_URL [--confirm-home-alias=PREVIOUS_HOME_URL]',
-        '    Read the Account secret key from stdin; SESSION is an attached agent-browser session.',
+        '  hstack dev-targets browser signin SESSION --stack=QA_STACK --cdp=CDP_HTTP_URL [--target-id=PAGE_ID] [--url=UI_URL] [--home=HOME_URL] [--confirm-home-alias=PREVIOUS_HOME_URL]',
+        '    Read the Account secret key from stdin; SESSION labels the operation. Select a recorded target on shared browsers; a sole page is selected automatically.',
         '    --confirm-home-alias explicitly accepts that saved address changing to this Stack Home through the normal confirmation UI.',
         '    Use it only for an intentional Home address change; it cannot override a stale descriptor revision or a profile origin mismatch.',
         '    Sign-in succeeds only when the loaded Account profile comes from this Stack canonical Home origin.',
@@ -408,7 +408,7 @@ async function main() {
   if (command === 'browser' && positionals[1] === 'signin') {
     const { runQaBrowserSignin } = await import('./utils/dev_targets/qa_browser.mjs');
     const result = await runQaBrowserSignin({ sessionName: positionals[2], stackName,
-      rootDir: executorRepoRoot, cdpHttpUrl: kv.get('--cdp'), confirmHomeAliasUrl: kv.get('--confirm-home-alias') });
+      rootDir: executorRepoRoot, uiUrl: kv.get('--url'), homeUrl: kv.get('--home'), cdpHttpUrl: kv.get('--cdp'), targetId: kv.get('--target-id'), confirmHomeAliasUrl: kv.get('--confirm-home-alias') });
     process.stdout.write(`${JSON.stringify(result)}\n`);
     if (!result.ok) process.exitCode = 1;
     return;

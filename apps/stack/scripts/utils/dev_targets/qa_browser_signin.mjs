@@ -3,7 +3,7 @@ import { formatDevAuthKeyBackup, normalizeDevAuthKeyInputToBytes } from '../auth
 import { requireSessionName } from './qa_browser_retirement.mjs';
 
 /** Normalize stdin once; Stack-info owns endpoint discovery, the page driver owns CDP. */
-export async function runQaBrowserSignin({ sessionName, stackName, rootDir, cdpHttpUrl, confirmHomeAliasUrl, input = process.stdin }, boundaries = {}) {
+export async function runQaBrowserSignin({ sessionName, stackName, rootDir, uiUrl, homeUrl, cdpHttpUrl, targetId, confirmHomeAliasUrl, input = process.stdin }, boundaries = {}) {
   const controller = new AbortController();
   const signalSource = boundaries.signalSource ?? process;
   const cancel = () => { controller.abort(); input.destroy(); };
@@ -22,7 +22,7 @@ export async function runQaBrowserSignin({ sessionName, stackName, rootDir, cdpH
     if (!cdpHttpUrl) return { ok: false, reason: 'cdp_required' };
     const { readStackInfoSnapshot } = await import('../../stack/stack_info_snapshot.mjs');
     const info = await readStackInfoSnapshot({ rootDir, stackName });
-    const pending = runQaBrowserSigninPage({ urls: info.urls, cdpHttpUrl, key, confirmHomeAliasUrl, signal: controller.signal }, boundaries);
+    const pending = runQaBrowserSigninPage({ urls: info.urls, uiUrl, homeUrl, cdpHttpUrl, targetId, key, confirmHomeAliasUrl, signal: controller.signal }, boundaries);
     key = '';
     return await pending;
   } catch {

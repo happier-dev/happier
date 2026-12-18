@@ -230,7 +230,7 @@ test('projects both descriptor revisions without returning feature payloads or U
 
 // CDP is an external transport. Account readiness comes from the actual page
 // driver; the loaded profile is a response produced by that navigation.
-async function profileSignin({ profile = { id: 'account-owner-id' }, profileOrigin = canonicalServerUrl, internalServerUrl, status = 200, failed = false, cancelledFirst = false, bodyUnavailable = false, malformed = false, accountReady = true, homeReady = accountReady, accountPending = false, accountRedirectedHome = false, transientHomeUnavailable = false, restoreOutcome = 'home', foreignInCurrentDocument = false, browserDefaultOrigin, interruptedPath, navigationBeforeReply = false, childNavigation = false, cdpPath = '', profileAbsent = false, cancelWhileWaiting = false, replaceAfterLoad = false, restored = false, cancelDuringBody = false, signinResponses = [], background = false } = {}) {
+async function profileSignin({ profile = { id: 'account-owner-id' }, profileOrigin = canonicalServerUrl, internalServerUrl, status = 200, failed = false, cancelledFirst = false, bodyUnavailable = false, malformed = false, accountReady = true, homeReady = accountReady, accountPending = false, accountRedirectedHome = false, transientHomeUnavailable = false, restoreOutcome = 'home', foreignInCurrentDocument = false, browserDefaultOrigin, interruptedPath, navigationBeforeReply = false, childNavigation = false, cdpPath = '', profileAbsent = false, cancelWhileWaiting = false, replaceAfterLoad = false, restored = false, cancelDuringBody = false, missingUiMetadata = false, explicitUiUrl, homeUrl, targetId, pages, onConnect, signinResponses = [], background = false } = {}) {
   const controller = new AbortController();
   const uiUrl = 'http://qa-ui.localhost:19364';
   class BrowserSocket extends EventTarget {
@@ -238,7 +238,7 @@ async function profileSignin({ profile = { id: 'account-owner-id' }, profileOrig
     homeOrigin = canonicalServerUrl;
     profileFinished = false;
     foreground = !background;
-    constructor() { super(); queueMicrotask(() => this.dispatchEvent(new Event('open'))); }
+    constructor(endpoint) { super(); onConnect?.(endpoint); queueMicrotask(() => this.dispatchEvent(new Event('open'))); }
     message(value) { this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(value) })); }
     send(raw) {
       const { id, method, params } = JSON.parse(raw);
@@ -246,6 +246,7 @@ async function profileSignin({ profile = { id: 'account-owner-id' }, profileOrig
         const loaderId = `document-${this.navigations + 1}`;
         if (method === 'Page.bringToFront') this.foreground = true;
         if (method === 'Page.navigate') {
+          if (explicitUiUrl) assert.equal(new URL(params.url).searchParams.get('happier_hmr'), '0');
           this.homeOrigin = browserDefaultOrigin
             ? new URL(params.url).searchParams.get('server') ?? browserDefaultOrigin
             : profileOrigin;
@@ -297,7 +298,7 @@ async function profileSignin({ profile = { id: 'account-owner-id' }, profileOrig
           : method === 'Runtime.callFunctionOn'
             ? { result: { value: params.arguments[0].value === 'restore' ? restoreOutcome
                 : params.arguments[0].value === 'home-revisions' ? { expectedRevision: 27, actualRevision: 62 }
-                  : homeReady && this.homeOrigin === canonicalServerUrl ? 'home' : 'home_unavailable' } }
+                  : homeReady && this.homeOrigin === (homeUrl ?? canonicalServerUrl) ? 'home' : 'home_unavailable' } }
             : method === 'Network.getResponseBody'
               ? { body: malformed ? '{' : JSON.stringify(params.requestId === 'profile' ? profile : { id: 'wrong-account' }) } : {} });
         if (method !== 'Page.navigate') return;
@@ -360,12 +361,13 @@ async function profileSignin({ profile = { id: 'account-owner-id' }, profileOrig
     }
     close() {}
   }
-  return await runQaBrowserSigninPage({ urls: { uiUrl, canonicalServerUrl, internalServerUrl },
+  return await runQaBrowserSigninPage({ urls: { uiUrl: missingUiMetadata ? null : uiUrl, canonicalServerUrl, internalServerUrl },
+    uiUrl: explicitUiUrl, homeUrl, targetId,
     signal: controller.signal, cdpHttpUrl: `http://127.0.0.1:9999${cdpPath}`, key: randomBytes(32).toString('base64url'), confirmHomeAliasUrl: aliasUrl,
   }, { WebSocketImpl: BrowserSocket,
     // A pooled browser is addressed below its gateway path; the root list is refused.
     fetchImpl: async (url) => !new URL(url).pathname.startsWith(`${cdpPath}/`) ? { ok: false, status: 409, json: async () => ({}) }
-      : ({ ok: true, json: async () => [{ type: 'page', url: 'about:blank',
+      : ({ ok: true, json: async () => pages ?? [{ type: 'page', url: 'about:blank',
         webSocketDebuggerUrl: 'ws://127.0.0.1:9999/devtools/page/test' }] }),
   });
 }
@@ -412,6 +414,45 @@ test('adds no Home detail when the sign-in requests succeeded or belong elsewher
 
 test('signs in through a pooled browser addressed below its gateway path', async () => {
   assert.deepEqual(await profileSignin({ cdpPath: '/browser/412ca381-13b2-431a-ad73-f71190c1c5ea' }), { ok: true, accountIdPrefix: 'account-', homeOrigin: canonicalServerUrl });
+});
+
+test('signs in only on the recorded target while another same-Home page precedes it', async () => {
+  const attached = [];
+  const result = await profileSignin({ targetId: 'owned', onConnect: endpoint => attached.push(endpoint), pages: [
+    { id: 'foreign', type: 'page', url: 'http://qa-ui.localhost:19364/', webSocketDebuggerUrl: 'ws://127.0.0.1:9999/devtools/page/foreign' },
+    { id: 'owned', type: 'page', url: 'about:blank', webSocketDebuggerUrl: 'ws://127.0.0.1:9999/devtools/page/owned' },
+  ] });
+  assert.deepEqual(result, { ok: true, accountIdPrefix: 'account-', homeOrigin: canonicalServerUrl });
+  assert.deepEqual(attached, ['ws://127.0.0.1:9999/devtools/page/owned']);
+});
+
+test('refuses an ambiguous browser without attaching to any page', async () => {
+  const result = await profileSignin({ onConnect: () => assert.fail('no page was selected'), pages: [
+    { id: 'foreign', type: 'page', url: 'http://qa-ui.localhost:19364/', webSocketDebuggerUrl: 'ws://127.0.0.1:9999/devtools/page/foreign' },
+    { id: 'owned', type: 'page', url: 'about:blank', webSocketDebuggerUrl: 'ws://127.0.0.1:9999/devtools/page/owned' },
+  ] });
+  assert.deepEqual(result, { ok: false, reason: 'target_id_required' });
+});
+
+for (const targetId of ['missing', '']) {
+  test(`refuses the unavailable explicit target ${JSON.stringify(targetId)} without a fallback`, async () => {
+    const result = await profileSignin({ targetId, onConnect: () => assert.fail('must not fall back to the sole page'), pages: [
+      { id: 'foreign', type: 'page', url: 'http://qa-ui.localhost:19364/', webSocketDebuggerUrl: 'ws://127.0.0.1:9999/devtools/page/foreign' },
+    ] });
+    assert.deepEqual(result, { ok: false, reason: 'session_unavailable' });
+  });
+}
+
+test('uses the explicit browser URL when guest metadata has no UI while retaining the canonical Home and HMR choice', async () => {
+  assert.deepEqual(await profileSignin({ missingUiMetadata: true,
+    explicitUiUrl: 'http://qa-ui.localhost:19364/?happier_hmr=0', browserDefaultOrigin: aliasUrl,
+  }), { ok: true, accountIdPrefix: 'account-', homeOrigin: canonicalServerUrl });
+});
+
+test('signs in to the explicitly named Home an exact-revision App seat reaches instead of the canonical address', async () => {
+  const homeUrl = 'https://qa-seat-home.invalid:9479';
+  assert.deepEqual(await profileSignin({ explicitUiUrl: 'https://qa-seat.invalid:9496/?happier_hmr=0', homeUrl,
+    browserDefaultOrigin: aliasUrl }), { ok: true, accountIdPrefix: 'account-', homeOrigin: homeUrl });
 });
 
 test('keeps the signed-in Home through Account verification and final Home navigation despite a different browser default', async () => {
