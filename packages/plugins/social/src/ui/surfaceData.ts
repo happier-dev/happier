@@ -181,12 +181,16 @@ async function readOptionalPlugins(host: PluginUiHostApi, signal: AbortSignal) {
   return Object.fromEntries(names.map((name, index) => [name, found[index]!])) as Record<OptionalPluginName, SocialOptionalPlugin>;
 }
 
-export function useSocialRead<T>(host: PluginUiHostApi, read: ((host: PluginUiHostApi, signal: AbortSignal) => Promise<T>) | null) {
+export function useSocialRead<T>(
+  host: PluginUiHostApi,
+  read: ((host: PluginUiHostApi, signal: AbortSignal) => Promise<T>) | null,
+  enabled = true,
+) {
   const [revision, setRevision] = useState(0);
   const [readResult, setReadResult] = useState<{ host: PluginUiHostApi; read: typeof read; result: PromiseSettledResult<T> }>();
   const reload = useCallback(() => setRevision(value => value + 1), []);
   useEffect(() => {
-    if (!read) return;
+    if (!enabled || !read) return;
     const controller = new AbortController();
     const { signal } = controller;
     void read(host, signal).then(
@@ -194,7 +198,7 @@ export function useSocialRead<T>(host: PluginUiHostApi, read: ((host: PluginUiHo
       reason => { if (!signal.aborted) setReadResult({ host, read, result: { status: 'rejected', reason } }); },
     );
     return () => controller.abort();
-  }, [host, read, revision]);
+  }, [enabled, host, read, revision]);
   return [readResult?.host === host && readResult.read === read ? readResult.result : undefined, reload] as const;
 }
 
@@ -229,23 +233,23 @@ export function useComposeHandoff(host: PluginUiHostApi, launchInput: unknown) {
 
 /** Undefined while discovery runs; the page treats that as not installed so nothing offers what may be absent. */
 export function useOptionalPlugins(host: PluginUiHostApi, enabled: boolean) {
-  const [read] = useSocialRead(host, enabled ? readOptionalPlugins : null);
+  const [read] = useSocialRead(host, readOptionalPlugins, enabled);
   return read?.status === 'fulfilled' ? read.value : undefined;
 }
 
-export function useSocialData(host: PluginUiHostApi, withPostingFacts = false) {
-  const [accountsRead, reloadAccounts] = useSocialRead(host, readAccounts);
+export function useSocialData(host: PluginUiHostApi, enabled: boolean) {
+  const [accountsRead, reloadAccounts] = useSocialRead(host, readAccounts, enabled);
   const qualifiedAccounts = accountsRead?.status === 'fulfilled' ? accountsRead.value : null;
   const hasAccounts = qualifiedAccounts !== null && qualifiedAccounts.length > 0;
   const readProfiles = useMemo(() => {
-    if (!withPostingFacts || !qualifiedAccounts?.length) return null;
+    if (!qualifiedAccounts?.length) return null;
     return async (host: PluginUiHostApi, signal: AbortSignal) => ({
       accounts: qualifiedAccounts,
       profiles: await readPostingAccounts(host, signal, qualifiedAccounts),
     });
-  }, [qualifiedAccounts, withPostingFacts]);
-  const [profilesRead] = useSocialRead(host, readProfiles);
-  const [historyRead, reloadHistory] = useSocialRead(host, hasAccounts ? readHistory : null);
+  }, [qualifiedAccounts]);
+  const [profilesRead] = useSocialRead(host, readProfiles, enabled);
+  const [historyRead, reloadHistory] = useSocialRead(host, hasAccounts ? readHistory : null, enabled);
   const retryFailedReads = useCallback(() => {
     if (historyRead?.status === 'rejected') reloadHistory();
     if (accountsRead?.status === 'rejected') reloadAccounts();

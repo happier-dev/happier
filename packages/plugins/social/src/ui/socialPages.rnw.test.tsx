@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { act, type ReactNode } from 'react';
+import { act, useState, type ReactNode } from 'react';
 import { Text } from 'react-native';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
@@ -13,7 +13,7 @@ import { getActionSpec, SOCIAL_SCHEDULED_POST_ACTION_V1 } from '@happier-dev/plu
 import { createInMemoryAccountCollection } from '@happier-dev/plugin-sdk/collections';
 import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
-import { SOCIAL_ACTIONS } from '../actionIds.js';
+import { SOCIAL_ACTIONS, socialActionId } from '../actionIds.js';
 import * as social from '../manifest.js';
 import { scheduledPosts } from '../postRecords.js';
 import { activateAccount as activateSeoAccount } from '../../../seo/src/accountRuntime.js';
@@ -149,7 +149,7 @@ async function mountNative(
     fixture = await createPluginUiTestkit({
       identity: { instanceId: 'social-native', mountNonce: 'mount-1' },
       authorPlugin: { id: 'happier.social', version: '0.0.0' },
-      surface,
+      surface: context => surface({ ...context, activity: { active: true } }),
       ...(launchInput === undefined ? {} : { launchInput }),
       surfaceContext: createSurfaceContextFixture({ locale: 'en-US', platform: 'web' }),
       adapter: createPluginUiRnwSemanticSurfaceAdapter(adapterOptions),
@@ -173,6 +173,40 @@ async function enterText(label: string, value: string) {
 }
 
 describe('Social native surfaces', () => {
+  it('keeps Social Accounts and scheduled history idle until the retained Posts surface is presented', async () => {
+    const { default: surface } = await import('./SocialPostsSurface.js');
+    const accounts = vi.fn(() => nativeAccounts);
+    const history = vi.fn(() => ({ items: [{ id: 'draft', account: nativeAccount, scheduledAt: NOW,
+      parts: [{ text: 'Retained draft' }], automation: { enabled: true }, outcome: null }], nextCursor: null }));
+    const profiles = vi.fn(() => null);
+    const handlers: PluginUiTestkitHostHandlers = {
+      executeAction: ({ action }) => {
+        if (action === 'connectedServices.accounts.list') return accounts();
+        if (typeof action === 'object' && action.localId === SOCIAL_ACTIONS.accountInfoList) return profiles();
+        if (typeof action === 'object' && action.localId === SOCIAL_ACTIONS.scheduledList) return history();
+        return null;
+      },
+    };
+    let setPresented: ((active: boolean) => void) | undefined;
+    const retained = defineUiSurface(context => {
+      const [active, setActive] = useState(false);
+      setPresented = setActive;
+      return surface({ ...context, activity: { active } });
+    });
+    await mountNative(retained, handlers);
+    expect([accounts.mock.calls.length, profiles.mock.calls.length, history.mock.calls.length]).toEqual([0, 0, 0]);
+
+    expect(setPresented).toBeDefined();
+    await act(async () => { setPresented?.(true); });
+    await vi.waitFor(() => {
+      expect([accounts.mock.calls.length, profiles.mock.calls.length, history.mock.calls.length]).toEqual([1, 1, 1]);
+      expect(document.body.textContent).toContain('Retained draft');
+    });
+    await act(async () => { setPresented?.(false); });
+    expect(document.body.textContent).toContain('Retained draft');
+    expect([accounts.mock.calls.length, profiles.mock.calls.length, history.mock.calls.length]).toEqual([1, 1, 1]);
+  });
+
   it('lets a new Account open connection settings when post history is unavailable', async () => {
     const { default: surface } = await import('./SocialPostsSurface.js');
     const opened: unknown[] = [];
@@ -334,16 +368,26 @@ describe('Social native surfaces', () => {
     expect(providerReads).toBe(1);
   });
 
-  it('updates the selected post and relinks its attachment through the same Action', async () => {
+  it.each([
+    { approvalPending: false, extraReads: 1 },
+    { approvalPending: true, extraReads: 0 },
+  ])('relinks through the selected post Action with approval pending: $approvalPending', async ({ approvalPending, extraReads }) => {
     const { default: surface } = await import('./SocialPostsSurface.js');
     const calls: Called = [];
+    let historyReads = 0;
     const sha256 = 'a'.repeat(64);
     const page = await mountNative(surface, {
       executeAction: ({ action, input }) => {
         const id = typeof action === 'string' ? action : action.localId;
         if (id === 'connectedServices.accounts.list') return nativeAccounts;
         if (id === 'account-info/list') return null;
-        if (id === 'scheduled-update') { calls.push([id, input]); return { scheduledPostId: 'draft' }; }
+        if (id === SOCIAL_ACTIONS.scheduledUpdate) {
+          calls.push([id, input]);
+          if (approvalPending) return { kind: 'approval_request_created', artifactId: 'relink-approval',
+            actionId: socialActionId(SOCIAL_ACTIONS.scheduledUpdate) };
+          return { scheduledPostId: 'draft' };
+        }
+        if (id === SOCIAL_ACTIONS.scheduledList) historyReads += 1;
         return { items: [{ id: 'draft', account: nativeAccount, scheduledAt: NOW,
           parts: [{ text: 'Original draft', media: [{ path: 'old.mp4', sha256 }] }], automation: { enabled: true },
           outcome: { status: 'failed', code: 'media_file_missing', mediaPath: 'old.mp4' } }], nextCursor: null };
@@ -355,16 +399,22 @@ describe('Social native surfaces', () => {
     await page.press(await page.getByRole('button', { name: 'Relink file…' }));
     await enterText('Text for part 1', 'Updated draft');
     await enterText('Attachment 1 workspace path', 'new.mp4');
+    const beforeSave = historyReads;
     await page.press(await page.getByRole('button', { name: 'Save changes' }));
     expect(calls).toEqual([['scheduled-update', { scheduledPostId: 'draft', account: nativeAccount,
       parts: [{ text: 'Updated draft', media: [{ path: 'new.mp4', sha256 }] }] }]]);
+    expect(historyReads - beforeSave, 'Only an applied edit can invalidate history').toBe(extraReads);
   });
 
-  it('binds only copy input on the open post and offers Undo after its mounted edit is acknowledged', async () => {
+  it.each([
+    { approvalPending: false, extraReads: 1 },
+    { approvalPending: true, extraReads: 0 },
+  ])('binds only copy input and preserves Undo while approval is pending: $approvalPending', async ({ approvalPending, extraReads }) => {
     const { default: surface } = await import('./SocialPostsSurface.js');
     type Watch = NonNullable<PluginUiHostApi['watchCurrentUiAction']>;
     let receive: Parameters<Watch>[0] | undefined;
     let enrichment: unknown;
+    let historyReads = 0;
     let revision = 1;
     let text = 'Original copy';
     const calls: unknown[] = [];
@@ -381,10 +431,13 @@ describe('Social native surfaces', () => {
         if (id === 'account-info/list') return null;
         if (id === SOCIAL_ACTIONS.scheduledUpdate) {
           calls.push(input);
+          if (approvalPending) return { kind: 'approval_request_created', artifactId: 'undo-approval',
+            actionId: socialActionId(SOCIAL_ACTIONS.scheduledUpdate) };
           revision++;
           text = 'Original copy';
           return { scheduledPostId: 'draft', revision, inverseParts: [{ text: 'Agent copy' }] };
         }
+        if (id === SOCIAL_ACTIONS.scheduledList) historyReads += 1;
         return { items: [{ id: 'draft', account: nativeAccount, revision, scheduledAt: NOW,
           parts: [{ text }], automation: { enabled: true }, outcome: null }], nextCursor: null };
       },
@@ -405,9 +458,11 @@ describe('Social native surfaces', () => {
     text = 'Agent copy';
     await act(async () => receive?.({ action, input: { scheduledPostId: 'draft', account: nativeAccount, expectedRevision: 1, parts: [{ text }] },
       result: { scheduledPostId: 'draft', scheduledAt: NOW, contentHash: null, revision, inverseParts: [{ text: 'Original copy' }] } }));
+    const beforeUndo = historyReads;
     await page.press(await page.getByRole('button', { name: 'Undo agent edit' }));
     expect(calls).toEqual([{ scheduledPostId: 'draft', account: nativeAccount, expectedRevision: 2, parts: [{ text: 'Original copy' }] }]);
-    expect(byTestId('social.detail.undoAgentEdit')).toBeNull();
+    expect(historyReads - beforeUndo, 'Only an applied Undo can invalidate history').toBe(extraReads);
+    expect(byTestId('social.detail.undoAgentEdit') !== null).toBe(approvalPending);
   });
 
   it('refreshes accounts after managing a connection without reading post history again', async () => {

@@ -3,7 +3,7 @@ import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/ac
 import type { PluginUiContextEnrichmentV1, PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import {
   Button, defineUiSurface, ErrorState, LoadingState, Text,
-  projectPluginActionRejectionV1, useExecutePluginAction, usePluginTranslation, usePublishCurrentUiContext, useSurfaceContext,
+  projectPluginActionRejectionV1, useExecutePluginAction, usePluginSurfaceActivity, usePluginTranslation, usePublishCurrentUiContext, useSurfaceContext,
 } from '@happier-dev/plugin-ui';
 import { SOCIAL_ACTIONS, SOCIAL_SETTINGS_PAGE } from '../actionIds.js';
 import { draftInput, findUnboundMedia, resolveDraft } from '../postDraft.js';
@@ -99,13 +99,14 @@ function launchTab(launchInput: unknown): SocialPostsTab | undefined {
 export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface(function SocialPostsSurface({ hostApi, launchInput }) {
   const t = usePluginTranslation();
   const { locale, accountScope } = useSurfaceContext();
+  const { active } = usePluginSurfaceActivity();
   const initialTab = launchTab(launchInput);
   const [activeTab, setActiveTab] = useState(initialTab);
   const { accounts, rows, queue, now, timeZone, accountsRead, historyRead, retryFailedReads, reloadAccounts, reloadHistory } =
-    useSocialData(hostApi, true);
+    useSocialData(hostApi, active);
   // Happier Design's Send to Social: the Composer opens with the handed-over images.
   const handoff = useComposeHandoff(hostApi, launchInput);
-  const plugins = useOptionalPlugins(hostApi, accounts.length > 0 || handoff !== null);
+  const plugins = useOptionalPlugins(hostApi, active && (accounts.length > 0 || handoff !== null));
   const resolvedHandoff = handoff === 'preparing' ? null : handoff;
   const analytics = plugins?.analytics ?? 'unavailable';
   const hasPublished = rows.some(row => row.outcome && 'posts' in row.outcome && row.outcome.posts?.length);
@@ -144,9 +145,9 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
   useEffect(() => () => { inboxControllerRef.current?.abort(); }, []);
 
   useEffect(() => {
-    if (!repliesOpened || !hasPublished || inbox.loaded || inbox.loading || inbox.error !== null) return;
+    if (!active || !repliesOpened || !hasPublished || inbox.loaded || inbox.loading || inbox.error !== null) return;
     loadInboxPage(null, false);
-  }, [hasPublished, inbox.error, inbox.loaded, inbox.loading, loadInboxPage, repliesOpened]);
+  }, [active, hasPublished, inbox.error, inbox.loaded, inbox.loading, loadInboxPage, repliesOpened]);
 
   const loadMoreInbox = useCallback(() => {
     if (!inbox.nextCursor || inbox.loading) return;
@@ -163,11 +164,11 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
   const metricsNeedSites = plugins?.seo === 'available' && analytics === 'available' && hasPublished
     && (activeTab === 'published' || activeTab === 'calendar' || activeTab === 'replies');
   const needSites = plugins?.seo === 'available' && (metricsNeedSites || scheduleSitesRequested);
-  const [sitesRead] = useSocialRead(hostApi, needSites ? readSeoSites : null);
+  const [sitesRead] = useSocialRead(hostApi, needSites ? readSeoSites : null, active);
   const sites = sitesRead?.status === 'fulfilled' ? sitesRead.value : [];
   const [cloudCredentialsRequested, setCloudCredentialsRequested] = useState(false);
   const credentialReader = useCallback((host: typeof hostApi, signal: AbortSignal) => readHostedCredentials(host, signal, accounts), [accounts]);
-  const [credentialsRead] = useSocialRead(hostApi, cloudCredentialsRequested ? credentialReader : NO_CREDENTIALS);
+  const [credentialsRead] = useSocialRead(hostApi, cloudCredentialsRequested ? credentialReader : NO_CREDENTIALS, active);
   const replies = inbox.loaded ? inbox.items : undefined;
   const published = useMemo(() => projectSocialPublished({
     posts: activeTab === 'calendar' ? rows.filter(row => recordedPublicationTime(row.outcome) !== undefined) : rows,
@@ -357,9 +358,9 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
             ...providerOperand(row.account), scheduledPostId: row.id,
             expectedRevision: receipt.revision, parts: receipt.inverseParts,
           });
-          if (result.status !== 'success') return false;
+          if (result.status !== 'success' || isPluginActionApprovalRequestCreated(result.result)) return false;
           reloadHistory();
-          return !isPluginActionApprovalRequestCreated(result.result);
+          return true;
         }} />;
     }}
     onComposerClose={() => setScheduleSitesRequested(false)}
@@ -432,8 +433,9 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
           ...(patch.parts === undefined ? {} : { parts: draftInput(patch.parts) }),
           ...(patch.scheduledAt === undefined ? {} : { scheduledAt: patch.scheduledAt }),
         });
-        if (result.status === 'success') reloadHistory();
-        return result.status === 'success';
+        if (result.status !== 'success') return false;
+        if (!isPluginActionApprovalRequestCreated(result.result)) reloadHistory();
+        return true;
       },
       reconcile: async (post, resolution) => {
         const row = rowsById.get(post.id);
