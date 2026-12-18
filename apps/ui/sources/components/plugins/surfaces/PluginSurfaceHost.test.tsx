@@ -10073,7 +10073,16 @@ describe('PluginSurfacePlacementHost', () => {
     });
 
     it.each(['web', 'desktop'] as const)('mounts generated RNW with the canonical SDK render context and no invented Re.Pack identity on %s', async (hostPlatform) => {
-        await pluginSurfaceAccountLifetime.setScope({ serverId: 'server_1', accountId: 'account-a' }, { serverIdentityId: 'srv_server_1' });
+        const supporterEnabled = hostPlatform === 'web';
+        await pluginSurfaceAccountLifetime.setScope({ serverId: 'server_1', accountId: 'account-a' }, path => {
+            if (path !== '/v1/features' && path !== '/v1/features/authenticated') return undefined;
+            return Response.json(createRootLayoutFeaturesResponse({ features: {
+                supporter: { enabled: supporterEnabled },
+                plugins: { enabled: true, ui: { enabled: true, hostedWeb: { enabled: true }, reactNativeBundles: { enabled: true } } },
+            } }));
+        }, { serverIdentityId: 'srv_server_1' });
+        const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        await getServerFeaturesSnapshot({ serverId: 'server_1' });
         reactNativeSurfaceProps.length = 0;
         surfaceEnvironment.dark = true;
         surfaceEnvironment.rtl = true;
@@ -10350,7 +10359,30 @@ describe('PluginSurfacePlacementHost', () => {
         expect(props.load).toEqual(expect.any(Function));
         await expect(props.load?.()).resolves.toEqual({ renderSurface });
         expect(loadInstalledBundle).toHaveBeenCalledTimes(1);
-        const renderDestinationRow = props.privateHostBindings?.presentationHost?.renderDestinationRow;
+        const bylinePresentationHost = props.privateHostBindings?.presentationHost;
+        if (!bylinePresentationHost) throw new Error('Expected the mounted private presentation host');
+        const { PluginUiProvider } = await import('@happier-dev/plugin-ui/advanced');
+        const { AccountByline } = await import('@happier-dev/plugin-ui/components');
+        const { classifyAccountActorLabelV1 } = await import('@happier-dev/protocol/account/accountDisplayProfileV1');
+        const { createHostApiStub, createSurfaceContext } = await import('../../../../../../packages/plugin-ui/src/surfaceFixture.testSupport');
+        const { PluginUiPresentationHostProviderInternal } = await import('../../../../../../packages/plugin-ui/src/presentationHost/context');
+        const context = createSurfaceContext();
+        const actor = classifyAccountActorLabelV1({
+            accessibility: 'current', profile: { name: 'Mara Chen', supporter: true },
+        }, false);
+        const byline = await renderScreen(
+            <PluginUiProvider hostApi={createHostApiStub(context)} context={context}>
+                <PluginUiPresentationHostProviderInternal host={bylinePresentationHost}>
+                    <AccountByline actor={actor} testID="generated-rnw-supporter-byline" />
+                </PluginUiPresentationHostProviderInternal>
+            </PluginUiProvider>,
+        );
+        try {
+            expect(Boolean(byline.findHostByTestId('account-avatar-supporter-ring'))).toBe(supporterEnabled);
+        } finally {
+            await byline.unmount();
+        }
+        const renderDestinationRow = bylinePresentationHost.renderDestinationRow;
         if (!renderDestinationRow) throw new Error('Expected the mounted destination row adapter');
         const rowChild = React.createElement('DestinationRowContent');
         const localRow = renderDestinationRow({ destination: 'notes', subPath: 'issue/2', children: rowChild });

@@ -190,6 +190,7 @@ export function resolvePluginUiFrameworkTranslations(): Readonly<Record<string, 
         'happier.plugin-ui.accountActor.former': t('message.accountActorFormerMember'),
         'happier.plugin-ui.accountActor.unnamed': t('message.accountActorUnnamedMember'),
         // A template: the byline puts the localized name into `{name}`.
+        'happier.plugin-ui.accountActor.supporterRing': t('planSurface.ringTitle'),
         'happier.plugin-ui.accountActor.sentBy': t('message.accountActorSentBy', { name: '{name}' }),
         // The public `FollowPolicyEditor`: presets, what each means, and every Follow event's name, in the app's words.
         ...resolveFollowPolicyEditorTranslations(),

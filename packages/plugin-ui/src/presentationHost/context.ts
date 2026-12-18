@@ -722,7 +722,9 @@ export type PluginUiPresentationHost = Readonly<{
    * Render one person's mark through the host's avatar owner (the same generated mark and monogram
    * Happier draws for people), sized in points. Absent, the public `Avatar` draws a plain monogram.
    */
-  renderAvatar?(input: Readonly<{ name: string; size: number; testID?: string }>): ReactNode;
+  renderAvatar?(input: Readonly<{ name: string; size: number; supporter?: boolean; testID?: string }>): ReactNode;
+  /** Whether the mounted Account's Home presents Supporter rings. */
+  supporterRingsEnabled?: boolean;
 }>;
 
 const PluginUiPresentationHostContext = createContext<PluginUiPresentationHost | null>(null);

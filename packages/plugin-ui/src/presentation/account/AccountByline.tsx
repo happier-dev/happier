@@ -1,3 +1,5 @@
+import type { AccountActorLabelClassificationV1 } from '@happier-dev/protocol/account/accountDisplayProfileV1';
+
 import type { ComponentType, ReactElement, ReactNode } from 'react';
 import { View } from 'react-native';
 
@@ -14,10 +16,8 @@ import { HAPPIER_SPACE_STEPS } from '../../environment/spacing.js';
  * presentation input, never an identity or an access decision.
  */
 export type HappierAccountActorLabel =
-  | Readonly<{ kind: 'self' }>
-  | Readonly<{ kind: 'former' }>
-  | Readonly<{ kind: 'profile'; label: string }>
-  | Readonly<{ kind: 'unnamed' }>;
+  | Exclude<AccountActorLabelClassificationV1, { kind: 'profile' }>
+  | Omit<Extract<AccountActorLabelClassificationV1, { kind: 'profile' }>, 'source'>;
 
 export type HappierAccountBylineTextProps = Readonly<{
   testID?: string;

@@ -6,6 +6,7 @@ import {
   type HappierAccountActorLabel,
   type HappierAccountBylineTextProps,
 } from '../presentation/account/AccountByline.js';
+import { useOptionalPluginUiPresentationHost } from '../presentationHost/context.js';
 import { HappierText } from '../presentation/text/Text.js';
 import { resolveHappierTypeRoleStyle } from '../presentation/text/typeRole.js';
 import { Avatar } from './Avatar.js';
@@ -49,17 +50,17 @@ export function AccountByline(props: AccountBylineProps): ReactElement {
   const theme = usePluginTheme();
   const translate = usePluginTranslation();
   const name = useAccountActorName(props.actor);
+  const host = useOptionalPluginUiPresentationHost();
+  const supporter = host?.supporterRingsEnabled === true && props.actor.kind !== 'former' && props.actor.supporter === true;
+  const label = translate(SENT_BY[0], SENT_BY[1]).replace('{name}', name);
   return (
     <HappierAccountByline
       testID={props.testID}
       nameTestID={props.testID ? `${props.testID}.name` : undefined}
       faceTestID={props.testID ? `${props.testID}.face` : undefined}
       name={name}
-      accessibilityLabel={translate(SENT_BY[0], SENT_BY[1]).replace(
-        '{name}',
-        name,
-      )}
-      face={<Avatar name={name} size="medium" />}
+      accessibilityLabel={supporter ? `${label}, ${translate('happier.plugin-ui.accountActor.supporterRing', 'Supporter ring')}` : label}
+      face={<Avatar name={name} size="medium" supporter={supporter} />}
       Text={BylineText}
       color={theme.colors.secondaryText}
     />

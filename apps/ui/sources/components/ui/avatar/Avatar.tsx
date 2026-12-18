@@ -37,6 +37,8 @@ interface AvatarProps {
     thumbhash?: string | null;
     hasUnreadMessages?: boolean;
     unreadBadgeTestID?: string;
+    /** The caller already qualified the Account profile and Home for the ring. */
+    supporter?: boolean;
 }
 
 const styles = StyleSheet.create((theme) => ({
@@ -80,7 +82,7 @@ const styles = StyleSheet.create((theme) => ({
 const SQUARE_MARK_CONTROL_SIZE = 28;
 
 export const Avatar = React.memo((props: AvatarProps) => {
-    const { flavor, size = 48, imageUrl, thumbhash, hasUnreadMessages, unreadBadgeTestID, testID, accessibilityLabel, monogram, ...avatarProps } = props;
+    const { flavor, size = 48, imageUrl, thumbhash, hasUnreadMessages, unreadBadgeTestID, testID, accessibilityLabel, monogram, supporter, ...avatarProps } = props;
     const { theme } = useUnistyles();
     const imageLabel = accessibilityLabel || (props.title ? props.id : undefined);
     const imageAccessibility = { accessible: Boolean(imageLabel), accessibilityRole: imageLabel ? 'image' as const : undefined, accessibilityLabel: imageLabel };
@@ -105,6 +107,21 @@ export const Avatar = React.memo((props: AvatarProps) => {
         />
     ) : null;
 
+    const supporterRing = supporter ? (
+        <View
+            testID="account-avatar-supporter-ring"
+            pointerEvents="none"
+            accessible={false}
+            style={{
+                position: 'absolute',
+                inset: 0,
+                borderRadius: avatarProps.square ? squareRadius : size / 2,
+                borderWidth: 2,
+                borderColor: theme.colors.supporter.accent,
+            }}
+        />
+    ) : null;
+
     // Render custom image if provided
     if (imageUrl) {
         const imageElement = (
@@ -120,12 +137,13 @@ export const Avatar = React.memo((props: AvatarProps) => {
             />
         );
 
-        if (overlayAgentId || hasUnreadMessages) {
+        if (overlayAgentId || hasUnreadMessages || supporterRing) {
             const { circleSize, iconSize } = getAgentAvatarOverlaySizes(overlayAgentId ?? '', size);
 
             return (
                 <View testID={testID} {...imageAccessibility} style={[styles.container, { width: size, height: size }]}>
                     {imageElement}
+                    {supporterRing}
                     {overlayAgentId && (
                         <View style={[styles.flavorIcon, {
                             width: circleSize,
@@ -163,10 +181,11 @@ export const Avatar = React.memo((props: AvatarProps) => {
 
     const { circleSize, iconSize } = getAgentAvatarOverlaySizes(overlayAgentId ?? '', size);
 
-    if (overlayAgentId || hasUnreadMessages || firstGrapheme || testID || accessibilityLabel) {
+    if (overlayAgentId || hasUnreadMessages || firstGrapheme || testID || accessibilityLabel || supporterRing) {
         return (
             <View testID={testID} {...imageAccessibility} style={[styles.container, { width: size, height: size }]}>
                 {artwork}
+                {supporterRing}
                 {firstGrapheme ? <View style={styles.monogram} pointerEvents="none" accessible={false}>
                     <Text testID="avatar-monogram" style={[styles.monogramText, { fontSize: size * 0.45, lineHeight: size * 0.6 }]}>{firstGrapheme}</Text>
                 </View> : null}

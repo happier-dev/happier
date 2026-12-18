@@ -7,26 +7,27 @@ export function resolveAccountDisplayLabelV1(profile: Readonly<{ name?: string |
 }
 
 export type AccountActorLabelClassificationV1 =
-  | Readonly<{ kind: 'self' }>
+  | Readonly<{ kind: 'self'; supporter?: true }>
   | Readonly<{ kind: 'former' }>
-  | Readonly<{ kind: 'profile'; label: string; source: 'name' | 'username' }>
-  | Readonly<{ kind: 'unnamed' }>;
+  | Readonly<{ kind: 'profile'; label: string; source: 'name' | 'username'; supporter?: true }>
+  | Readonly<{ kind: 'unnamed'; supporter?: true }>;
 
 /** Pure relationship/profile classification; each host localizes only the resulting label kind. */
 export function classifyAccountActorLabelV1(
   actor: Readonly<{ accessibility?: 'current' | 'former'; profile: Readonly<{
-    name?: string | null; firstName?: string | null; lastName?: string | null; username?: string | null;
+    name?: string | null; firstName?: string | null; lastName?: string | null; username?: string | null; supporter?: true;
   }> | null }>,
   isSelf: boolean,
 ): AccountActorLabelClassificationV1 {
   if (actor.accessibility === 'former' || (actor.accessibility === undefined && actor.profile === null)) return { kind: 'former' };
-  if (isSelf) return { kind: 'self' };
+  const supporter = actor.profile?.supporter === true ? { supporter: true as const } : {};
+  if (isSelf) return { kind: 'self', ...supporter };
   const name = actor.profile?.name?.trim()
     || [actor.profile?.firstName?.trim(), actor.profile?.lastName?.trim()].filter(Boolean).join(' ')
     || null;
-  if (name) return { kind: 'profile', label: name, source: 'name' };
+  if (name) return { kind: 'profile', label: name, source: 'name', ...supporter };
   const username = actor.profile?.username?.trim();
-  return username ? { kind: 'profile', label: username, source: 'username' } : { kind: 'unnamed' };
+  return username ? { kind: 'profile', label: username, source: 'username', ...supporter } : { kind: 'unnamed', ...supporter };
 }
 
 /** Decode released first/last presentation only when the canonical field is absent. */

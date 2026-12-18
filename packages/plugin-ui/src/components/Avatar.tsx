@@ -10,6 +10,8 @@ export type AvatarProps = Readonly<{
   name: string;
   /** `small` (16) beside a verb in a sentence, `medium` (20) at the end of a row. */
   size?: 'small' | 'medium';
+  /** The signed Account presentation carries consent to display the ring. */
+  supporter?: boolean;
   testID?: string;
 }>;
 
@@ -30,7 +32,7 @@ export function Avatar(props: AvatarProps): ReactElement {
   const theme = usePluginTheme();
   const size = AVATAR_SIZE_PX[props.size ?? 'medium'];
   if (host?.renderAvatar) {
-    return <>{host.renderAvatar({ name: props.name, size, ...(props.testID === undefined ? {} : { testID: props.testID }) })}</>;
+    return <>{host.renderAvatar({ name: props.name, size, supporter: props.supporter, testID: props.testID })}</>;
   }
   return (
     <View

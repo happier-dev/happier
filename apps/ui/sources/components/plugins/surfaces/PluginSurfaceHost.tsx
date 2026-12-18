@@ -7,6 +7,7 @@ import { PluginSideColumnPluginContext, pluginSurfacePageOwnsMachineChip } from 
 import { readCurrentPluginUiRendererProjection, resolveBundledPluginUiRendererArtifact } from '@/sync/domains/plugins/availability/bundledPluginUiRendererArtifact';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { useProjectContext } from '@/components/projects/useProjectContext';
+import { useSupporterRingsForHome } from '@/components/account/useSupporterRingsForHome';
 import { useProjectAccountWorkspaceRef } from '@/sync/domains/workspaces/projectAccountRows';
 import type { ProjectWidgetAreaContextV1 } from '@/sync/domains/widgets/projectWidgetAreaContext';
 import type { PluginPageLaunchOpen } from '@/components/plugins/pages/pluginPageNavigation';
@@ -1349,11 +1350,13 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
         ...input,
         destination: qualifyPluginContributionReferenceV1(input.destination, canonicalRenderIdentity.pluginId),
     }), [canonicalRenderIdentity.pluginId, destinationRowRenderer]);
+    const supporterRingsEnabled = useSupporterRingsForHome(canonicalAccountLifetime?.scope.serverId);
     const canonicalPrivatePresentationHost = React.useMemo(
         () => createPluginUiPrivatePresentationHost(
             canonicalRenderIdentity.brand,
             {
                 pluginId: canonicalRenderIdentity.pluginId,
+                supporterRingsEnabled,
                 openableSqliteTarget: props.openableSqliteTarget,
                 automations: {
                     accountLifetime: canonicalAccountLifetime,
@@ -1442,6 +1445,7 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
             canonicalRenderIdentity.pluginId,
             props.openableSqliteTarget,
             canonicalRenderIdentity.target,
+            supporterRingsEnabled,
             brandTargetPresentation?.fallbackBrandDisplayName,
             brandTargetPresentation?.machineId,
             brandTargetPresentation?.resolveBrandTarget,

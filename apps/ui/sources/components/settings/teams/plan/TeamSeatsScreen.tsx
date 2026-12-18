@@ -10,6 +10,7 @@ import type {
 import { formatMinorAmount } from '@/components/plans/planSurfaceCopy';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { Avatar } from '@/components/ui/avatar/Avatar';
+import { useSupporterRingsForHome } from '@/components/account/useSupporterRingsForHome';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -50,6 +51,7 @@ function TeamSeatsBody(props: Readonly<{ context: TeamSectionContext; renderHead
   const { destinations, plansState, paidPlansState } = useTeamOverviewDestinations(context.address.serverId, context.team);
   const billingAvailable = destinations.includes('seats');
   const seats = useTeamPlanRead(context, readTeamSeats, billingAvailable);
+  const supporterRings = useSupporterRingsForHome(context.address.serverId);
   const roster = useTeamMembersRoster({
     scope: context.scope,
     address: context.address,
@@ -156,6 +158,7 @@ function TeamSeatsBody(props: Readonly<{ context: TeamSectionContext; renderHead
                       subject.kind === 'request' ? subject.avatarUrl : null
                     }
                     monogram={subject.name}
+                    supporter={supporterRings && request.profile?.supporter === true}
                   />
                 }
                 title={subject.name}
@@ -224,6 +227,7 @@ function TeamSeatsBody(props: Readonly<{ context: TeamSectionContext; renderHead
                   size={PAGE_LIST_METRICS.rowIdentityMarkPx}
                   imageUrl={membership.account.avatarUrl}
                   monogram={who.named ? who.name : null}
+                  supporter={supporterRings && membership.account.supporter === true}
                 />
               }
               title={who.name}
@@ -297,6 +301,7 @@ function TeamSeatsBody(props: Readonly<{ context: TeamSectionContext; renderHead
                       size={PAGE_LIST_METRICS.rowIdentityMarkPx}
                       imageUrl={membership.account.avatarUrl}
                       monogram={who.named ? who.name : null}
+                      supporter={supporterRings && membership.account.supporter === true}
                     />
                   }
                   title={who.name}

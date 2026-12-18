@@ -315,6 +315,7 @@ export type PluginUiAutomationPresentationScope = Readonly<{
 }>;
 
 export type PluginUiPrivatePresentationHostOptions = Readonly<{
+    supporterRingsEnabled?: boolean;
     readMachineResourceRecovery?: PluginUiPresentationHost['readMachineResourceRecovery'];
     /** Borrow the physical mount's identity; an empty selection cannot capture the focused Account. */
     automations?: PluginUiAutomationPresentationScope;
@@ -765,8 +766,8 @@ function createPluginUiPrivatePresentationRenderers(direction?: PluginUiIconDire
         return <PluginUiPrivateQRCode data={input.data} size={input.size} testID={input.testID} />;
     },
     /** A person's mark through the one avatar owner: the generated mark with its monogram, by name. */
-    renderAvatar(input: Readonly<{ name: string; size: number; testID?: string }>) {
-        return <Avatar id={input.name} title size={input.size} accessibilityLabel={input.name} testID={input.testID} />;
+    renderAvatar(input: Readonly<{ name: string; size: number; supporter?: boolean; testID?: string }>) {
+        return <Avatar id={input.name} title size={input.size} accessibilityLabel={input.name} supporter={input.supporter} testID={input.testID} />;
     },
     });
 }
@@ -785,6 +786,7 @@ const PLUGIN_UI_PANE_HEADER_SCROLL = Object.freeze({
 
 export type PluginUiPrivatePresentationHost = Readonly<
     typeof PLUGIN_UI_PRIVATE_PRESENTATION_RENDERERS & {
+        supporterRingsEnabled: boolean;
         readMachineResourceRecovery?: PluginUiPresentationHost['readMachineResourceRecovery'];
         subscribeProjectRepositoryCatalog?: PluginUiPresentationHost['subscribeProjectRepositoryCatalog'];
         renderActionPropertyList?: PluginUiPresentationHost['renderActionPropertyList'];
@@ -966,6 +968,7 @@ export function createPluginUiPrivatePresentationHost(
     const openableSqliteTarget = options?.openableSqliteTarget;
     return Object.freeze({
         ...presentationRenderers,
+        supporterRingsEnabled: options?.supporterRingsEnabled === true,
         ...(options?.readMachineResourceRecovery ? { readMachineResourceRecovery: options.readMachineResourceRecovery } : {}),
         ...(automations && checkout && lifetime && areServerProfileIdentifiersEquivalent(checkout.serverId, lifetime.scope.serverId) ? {
             subscribeProjectRepositoryCatalog({ directory, manifest }, onChange) {

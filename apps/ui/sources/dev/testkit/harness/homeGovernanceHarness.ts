@@ -274,6 +274,7 @@ export type AddHomeOptions = Readonly<{
     plansEnabled?: boolean;
     /** Seeds the canonical `plans.paid` decision (a Home that sells a paid plan or Team seats) for that Home. */
     paidPlansEnabled?: boolean;
+    supporterEnabled?: boolean;
     /** Seeds the canonical `localServices` decision for that Home (the fixture default is off). */
     localServicesEnabled?: boolean;
     /** Seeds the canonical `sessions.following` decision for that Home (new Follow work needs it; the fixture default is off). */
@@ -503,13 +504,16 @@ export function createHomeGovernanceHarness(): HomeGovernanceHarness {
                 record.answers.set(`POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: createPlainProjectAccountRowListFixture() });
             }
 
-            const features = createRootLayoutFeaturesResponse({ capabilities: {
-                serverIdentity: { serverIdentityId: options.serverIdentityId ?? null },
-                // Real Homes always advertise their guest artifact family. The
-                // general harness models a release Home; source-payload and
-                // missing-identity cases replace this HTTP response explicitly.
-                guestCli: { source: 'public-release', line: '0.3', channel: 'stable' },
-            } });
+            const features = createRootLayoutFeaturesResponse({
+                ...(options.supporterEnabled === undefined ? {} : { features: { supporter: { enabled: options.supporterEnabled } } }),
+                capabilities: {
+                    serverIdentity: { serverIdentityId: options.serverIdentityId ?? null },
+                    // Real Homes always advertise their guest artifact family. The
+                    // general harness models a release Home; source-payload and
+                    // missing-identity cases replace this HTTP response explicitly.
+                    guestCli: { source: 'public-release', line: '0.3', channel: 'stable' },
+                },
+            });
             if (options.hostedVoiceEnabled !== undefined
                 || options.teamsEnabled !== undefined
                 || options.credentialResourcesEnabled !== undefined

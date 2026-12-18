@@ -76,9 +76,9 @@ function seats(overrides: Record<string, unknown> = {}) {
   };
 }
 
-async function home(capabilities: Parameters<typeof teamCapabilitiesFixture>[0], paidPlansEnabled = true, plansEnabled = true) {
+async function home(capabilities: Parameters<typeof teamCapabilitiesFixture>[0], paidPlansEnabled = true, plansEnabled = true, supporterEnabled?: boolean) {
   const serverId = await harness.addHome({
-    name: 'Happier Cloud', serverUrl: 'https://cloud.example', accountId: 'account-nora', teamsEnabled: true, plansEnabled, paidPlansEnabled,
+    name: 'Happier Cloud', serverUrl: 'https://cloud.example', accountId: 'account-nora', teamsEnabled: true, plansEnabled, paidPlansEnabled, supporterEnabled,
   });
   await harness.selectHomes([serverId]);
   harness.answer(serverId, '/v1/teams/get', { body: teamSummaryFixture({ capabilities: teamCapabilitiesFixture(capabilities) }) });
@@ -139,6 +139,32 @@ describe('Team › Seats', () => {
     expect(ids(screen)).not.toContain('team-billing-portal');
     expect(ids(screen)).not.toContain('team-billing-cancel');
     await screen.unmount();
+  });
+
+  it('renders the signed consent for the pending requester and seat holder independently of the guest', async () => {
+    const serverId = await home({ viewRoster: true, manageMembers: true, manageOwners: true }, true, true, true);
+    const data = seats();
+    harness.answer(serverId, SEATS_PATH, { body: {
+      ...data,
+      pendingRequests: data.pendingRequests.map(request => ({ ...request, profile: { ...request.profile, supporter: true } })),
+    } });
+    harness.answer(serverId, ROSTER_PATH, { body: {
+      items: [{ ...owner, account: { ...owner.account, supporter: true } }, guest], nextCursor: null,
+    } });
+    const screen = await renderScreen(<TeamSeatsScreen serverId={serverId} teamId="team-1" />);
+    try {
+      await vi.waitFor(() => expect(ids(screen)).toEqual(expect.arrayContaining([
+        'team-seats-request:seat-1', 'team-seats-person:account-nora', 'team-seats-guest:account-eva',
+      ])));
+      const rings = (id: string) => screen.root.findAll(node => node.props.testID === id)
+        .flatMap(row => row.findAll(node => node.props.testID === 'account-avatar-supporter-ring' && typeof node.type === 'string'));
+      expect(rings('team-seats-request:seat-1').length).toBeGreaterThan(0);
+      expect(rings('team-seats-person:account-nora').length).toBeGreaterThan(0);
+      expect(rings('team-seats-guest:account-eva')).toHaveLength(0);
+      expect(harness.requestsFor(ROSTER_PATH)).toHaveLength(1);
+    } finally {
+      await screen.unmount();
+    }
   });
 
   it.each(['ios', 'android'] as const)('shows Seats as read-only on %s', async (platform) => {
