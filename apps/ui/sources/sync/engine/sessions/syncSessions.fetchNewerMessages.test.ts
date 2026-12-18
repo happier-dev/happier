@@ -61,7 +61,7 @@ describe('fetchAndApplyNewerMessages', () => {
     return vi.fn((id: string, messages: NormalizedMessage[]) => storage.getState().applyMessages(id, messages));
   }
 
-  it('emits lifecycle events from ACP messages even when they do not normalize into visible transcript rows', async () => {
+  it('emits a live ACP turn abort and retains its sequence without a visible transcript row', async () => {
         const applyMessages = observeAppliedMessages();
         const onTaskLifecycleEvent = vi.fn();
         const request = vi.fn(async () => new Response(
@@ -87,12 +87,15 @@ describe('fetchAndApplyNewerMessages', () => {
             log: { log: () => {} },
         });
 
+        expect(onTaskLifecycleEvent).toHaveBeenCalledTimes(1);
         expect(onTaskLifecycleEvent).toHaveBeenCalledWith({
             type: 'turn_aborted',
             id: 'task-1',
             createdAt: 1_002,
         });
-        expect(applyMessages).toHaveBeenCalledWith('s1', []);
+        const transcript = storage.getState().sessionMessages['s1'];
+        expect(transcript?.latestNonRenderableMessageSeq).toBe(2);
+        expect(transcript?.messageIdsOldestFirst).toEqual([]);
   });
 
   it('applies plaintext newer pages without touching the encryption registry', async () => {

@@ -1005,7 +1005,7 @@ describe('runSessionMessagesPagePipeline', () => {
         });
     });
 
-    it('uses an explicit target-window purpose and lifecycle policy instead of treating newer-side target pages as live-tail newer pages', async () => {
+    it('retains the terminal sequence in a newer-side target window without emitting a live lifecycle event', async () => {
         syncPerformanceTelemetry.configure({
             enabled: true,
             slowThresholdMs: 1_000_000,
@@ -1048,10 +1048,14 @@ describe('runSessionMessagesPagePipeline', () => {
         });
 
         expect(onTaskLifecycleEvent).not.toHaveBeenCalled();
-        expect(applyMessages).toHaveBeenCalledWith('s1', []);
+        expect(applyMessages).toHaveBeenCalledWith('s1', [expect.objectContaining({
+            id: 'm101', seq: 101, role: 'event',
+            content: { type: 'task-lifecycle', event: 'turn_aborted', id: 'task-101' },
+        })]);
         expect(result).toMatchObject({
-            applied: 0,
-            appliedMessageIds: [],
+            applied: 1,
+            appliedMessageIds: ['m101'],
+            appliedSeqs: [101],
             rawSeqs: [101],
         });
 
@@ -1115,17 +1119,19 @@ describe('runSessionMessagesPagePipeline', () => {
             log: { log: () => {} },
         });
 
-        expect(applyMessages.mock.calls[0]?.[1]?.[0]).toMatchObject({
-            id: 'history-text',
-            seq: 102,
-            createdAt: 1_102,
-            sourceCreatedAt: 300,
-            sourceUpdatedAt: 400,
-            transcriptObservationProvenance: {
-                kind: 'non_dependent',
-                source: 'history',
-            },
-        });
+        expect(applyMessages).toHaveBeenCalledWith('s1', [
+            expect.objectContaining({
+                id: 'history-lifecycle', seq: 101, role: 'event',
+                content: { type: 'task-lifecycle', event: 'turn_aborted', id: 'task-101' },
+                createdAt: 1_101, sourceCreatedAt: 100, sourceUpdatedAt: 200,
+                transcriptObservationProvenance: { kind: 'non_dependent', source: 'history' },
+            }),
+            expect.objectContaining({
+                id: 'history-text', seq: 102, role: 'user',
+                createdAt: 1_102, sourceCreatedAt: 300, sourceUpdatedAt: 400,
+                transcriptObservationProvenance: { kind: 'non_dependent', source: 'history' },
+            }),
+        ]);
         expect(onTaskLifecycleEvent).not.toHaveBeenCalled();
     });
 
