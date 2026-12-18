@@ -10,7 +10,8 @@ export const parseOpenRouterPresetCatalog: ProviderCatalogFormatParser = input =
     if (providerCatalogFields.requiredString(row, 'status') !== 'active') return [];
     const slug = providerCatalogFields.requiredString(row, 'slug');
     const name = providerCatalogFields.requiredString(row, 'name');
-    return [{ id: `@preset/${slug}`, name }];
+    const description = providerCatalogFields.optionalData(row, 'description');
+    return [{ id: `@preset/${slug}`, name, ...(typeof description === 'string' ? { description } : {}) }];
   });
   return { models, pagination: { mode: 'offset', requestParameter: 'offset', itemsOnPage: rows.length, totalItems } };
 };

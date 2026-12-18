@@ -176,12 +176,35 @@ describe('externally contributed Provider catalog format', () => {
           return response({ data: [{ id: 'model-a' }] });
         }
         expect(url.pathname).toBe('/api/v1/presets');
-        if (mode === 'denied') return response({ error: { code: 403 } }, 403);
-        if (mode === 'empty') return response({ data: [], total_count: 0 });
-        if (url.searchParams.get('offset') === '1') {
-          return response({ data: [{ slug: 'fixture', name: 'Fixture preset', status: 'active' }], total_count: 2 });
+        if (mode === 'denied') {
+          return response({ error: { code: 403, message: 'A management key is required to list presets' } }, 403);
         }
-        return response({ data: [{ slug: 'old-fixture', name: 'Archived preset', status: 'archived' }], total_count: 2 });
+        if (mode === 'empty') return response({ data: [], total_count: 0 });
+        const presetFields = {
+          creator_user_id: 'user_preset_catalog_fixture',
+          workspace_id: '650e8400-e29b-41d4-a716-446655440000',
+          designated_version_id: null,
+          created_at: '2026-04-04T10:00:00Z',
+          updated_at: '2026-04-05T10:00:00Z',
+          status_updated_at: null,
+        };
+        if (url.searchParams.get('offset') === '1') {
+          return response({ data: [
+            {
+              ...presetFields, id: '36ed43eb-914c-4378-9bf9-a576e55683d1',
+              slug: 'fixture', name: 'Fixture preset', status: 'active', description: 'Reviews pull requests',
+            },
+            {
+              ...presetFields, id: '36ed43eb-914c-4378-9bf9-a576e55683d2',
+              slug: 'no-description', name: 'No description', status: 'active', description: null,
+            },
+          ], total_count: 3 });
+        }
+        return response({ data: [{
+          ...presetFields, id: '36ed43eb-914c-4378-9bf9-a576e55683d3',
+          slug: 'old-fixture', name: 'Archived preset', status: 'archived', description: 'Archived code review preset',
+          updated_at: '2026-04-06T10:00:00Z', status_updated_at: '2026-04-06T10:00:00Z',
+        }], total_count: 3 });
       } });
       const plugin = await createPluginTestkit({ manifest: openrouterManifest, module: { activate: activateOpenRouter } });
       try {
@@ -194,7 +217,10 @@ describe('externally contributed Provider catalog format', () => {
         });
         expect(await service.probe({ connectionId, machineId }, 'manual_refresh')).toMatchObject({
           status: 'success',
-          models: [{ id: 'model-a' }, ...(mode === 'populated' ? [{ id: '@preset/fixture', name: 'Fixture preset' }] : [])],
+          models: [{ id: 'model-a' }, ...(mode === 'populated' ? [
+            { id: '@preset/fixture', name: 'Fixture preset', description: 'Reviews pull requests' },
+            { id: '@preset/no-description', name: 'No description' },
+          ] : [])],
         });
         expect(calls).toEqual([
           '/api/v1/models/user', '/api/v1/presets', ...(mode === 'populated' ? ['/api/v1/presets?offset=1'] : []),
