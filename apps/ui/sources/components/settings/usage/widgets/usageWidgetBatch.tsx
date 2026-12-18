@@ -62,7 +62,9 @@ type BoundRegistration = Registration & Readonly<{ clauses: UsageWidgetBatchClau
 // remain undemanded; style-specific consumers refine this at resolveQuery.
 const USAGE_WIDGET_DEMAND = {
   usage_daily: { includeSeries: true, includeEngineTimeline: true, includeSessionEvidence: false, includeWorkEvidence: false },
-  usage_period_summary: { includeInsights: true, includeMessageStats: true, includeComparison: true, includeSessionEvidence: true, includeWorkEvidence: true, workProjection: 'summary', deferUnconvertedTranscripts: true },
+  // The Session count is a message statistic. The active-days column is
+  // replaced by agent time when the widget admits private Session evidence.
+  usage_period_summary: { includeMessageStats: true, includeComparison: true, includeSessionEvidence: true, includeWorkEvidence: true, workProjection: 'summary', deferUnconvertedTranscripts: true },
   usage_cost_facts: { includeSessionEvidence: false, includeWorkEvidence: false },
   usage_flow: { includeSeries: true, includeSessionEvidence: false, includeWorkEvidence: false },
   usage_efficiency: { includeInsights: true, includeComparison: true, includeSessionEvidence: false, includeWorkEvidence: false },
@@ -110,8 +112,8 @@ export type UsageWidgetBodyBatch = Readonly<{
   clauses: UsageWidgetBatchClauses;
   hasPrivatePriceOverrides: boolean;
   register(id: string, registration: BoundRegistration): () => void;
-  resource: UsageWidgetBodyResource;
 }>;
+const UsageWidgetBodyResourceContext = React.createContext<UsageWidgetBodyResource | null>(null);
 const UsageWidgetBodyPresentationReadyContext = React.createContext(true);
 const NO_WIDGET_QUERIES: readonly Registration[] = Object.freeze([]);
 
@@ -132,7 +134,9 @@ const UsageWidgetBatchContext = React.createContext<UsageWidgetBatch | null>(
 export function UsageWidgetBatchBoundary(props: Readonly<{ children: React.ReactNode }>) {
   return <UsageWidgetBatchContext.Provider value={null}>
     <UsageWidgetBodyBatchContext.Provider value={null}>
-      <UsageWidgetQueryDemandHostContext.Provider value={null}>{props.children}</UsageWidgetQueryDemandHostContext.Provider>
+      <UsageWidgetBodyResourceContext.Provider value={null}>
+        <UsageWidgetQueryDemandHostContext.Provider value={null}>{props.children}</UsageWidgetQueryDemandHostContext.Provider>
+      </UsageWidgetBodyResourceContext.Provider>
     </UsageWidgetBodyBatchContext.Provider>
   </UsageWidgetBatchContext.Provider>;
 }
@@ -274,9 +278,10 @@ export function UsageWidgetBatchProvider(
     [resource, accountContext, inventoryQuery, inventoryCollecting, planRows, retainedWidgetIds],
   );
   const { entry, lifetime } = resource;
-  // Bodies already own their registration. Only batch admission changes their shared Resource.
-  const bodyBatch = React.useMemo(() => ({ clauses: props.clauses, hasPrivatePriceOverrides, register, resource: { entry, lifetime } }),
-    [props.clauses, hasPrivatePriceOverrides, register, entry, lifetime]);
+  // Read admission changes the model Resource independently of what the frames register.
+  const bodyBatch = React.useMemo(() => ({ clauses: props.clauses, hasPrivatePriceOverrides, register }),
+    [props.clauses, hasPrivatePriceOverrides, register]);
+  const bodyResource = React.useMemo(() => ({ entry, lifetime }), [entry, lifetime]);
   const subscribe = useUsageWidgetResourceSubscription(entry);
   const readPresentationReady = React.useCallback(
     () => !inventoryCollecting && entry?.isPresentationReady() !== false, [entry, inventoryCollecting],
@@ -288,7 +293,9 @@ export function UsageWidgetBatchProvider(
         <WidgetFrameDemandContext.Provider value={demand}>
           <UsageWidgetQueryDemandHostContext.Provider value={UsageWidgetPageDemandHost}>
             <UsageWidgetBodyPresentationReadyContext.Provider value={presentationReady}>
-              {props.children}
+              <UsageWidgetBodyResourceContext.Provider value={bodyResource}>
+                {props.children}
+              </UsageWidgetBodyResourceContext.Provider>
             </UsageWidgetBodyPresentationReadyContext.Provider>
           </UsageWidgetQueryDemandHostContext.Provider>
         </WidgetFrameDemandContext.Provider>
@@ -508,9 +515,9 @@ const UsageWidgetPageDemandHost = React.memo(function UsageWidgetPageDemandHost(
 });
 
 export function useUsageWidgetDemandModel(demand: UsageWidgetDemand): UsageWidgetBodyModel {
-  const batch = React.useContext(UsageWidgetBodyBatchContext);
+  const batchResource = React.useContext(UsageWidgetBodyResourceContext);
   const auth = useAuth();
-  const standalone = batch === null;
+  const standalone = batchResource === null;
   const viewer = useActiveServerAccountScope(undefined, standalone);
   const { id, registration } = demand;
   const scope = React.useMemo(
@@ -532,7 +539,7 @@ export function useUsageWidgetDemandModel(demand: UsageWidgetDemand): UsageWidge
     plan: ownPlan,
   });
   const rows = React.useMemo(() => registration ? [registration] : NO_WIDGET_QUERIES, [registration]);
-  return useUsageWidgetQueryModel(batch?.resource ?? own, id, rows, undefined, registration?.projectSlice);
+  return useUsageWidgetQueryModel(batchResource ?? own, id, rows, undefined, registration?.projectSlice);
 }
 
 /** Standalone or synchronously rendered bodies use the same registration and Resource. */

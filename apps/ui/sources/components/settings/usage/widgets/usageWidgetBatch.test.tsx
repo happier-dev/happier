@@ -4,7 +4,8 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
-import { UsageAnalyticsQueryRequestSchema, type UsageAnalyticsQueryResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import usageOverviewAccountingCapture from '@/dev/testkit/fixtures/usageOverviewAccountingCapture.json';
+import { UsageAnalyticsQueryRequestSchema, UsageAnalyticsQueryResponseSchema, type UsageAnalyticsQueryResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { UsageAnalyticsQueryBatchRequestSchema, type UsageAnalyticsQueryBatchResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { collectUsageAnalyticsBatchDelivery, projectUsageAnalyticsBatchDelivery, repriceUsageAnalyticsResponse } from '@happier-dev/protocol/usage/usageCost';
 import type { UsageBuiltinWidgetIdV1 } from '@happier-dev/protocol/widgets';
@@ -1600,7 +1601,7 @@ describe('Usage page batch', () => {
     type Output = typeof outputs[number];
     const defaults = {
       usage_daily: ['includeSeries', 'includeEngineTimeline'],
-      usage_period_summary: ['includeInsights', 'includeMessageStats', 'includeComparison'],
+      usage_period_summary: ['includeMessageStats', 'includeComparison'],
       usage_cost_facts: [],
       usage_flow: ['includeSeries', 'includeEngineTimeline'],
       usage_efficiency: ['includeInsights', 'includeComparison'],
@@ -1651,14 +1652,41 @@ describe('Usage page batch', () => {
       { id: 'usage_recap', style: 'personalRecords', session: 'selected-session', reads: ['includeActivity'] },
       { id: 'usage_run_length', style: 'galaxy', reads: ['includeActivity'] },
     ];
+    const period = { startMs: 1_000, endMs: 2_000 };
+    const targets = createWorkTargetHttpFixture(['selected-session', 'first-session', 'second-session'], 'machine');
+    // These scalar responses were captured from Home's Accounting projection using the fixture
+    // Sessions. The remaining matrix entries exercise demand registration with unavailable Accounting.
     home = await serveAccountHomes({ homes: [{ key: 'a', serverUrl: 'https://usage-rendered-output.test', accountId: 'account-a' }],
-      route: request => request.path === '/v2/usage/query' ? Response.json(accounting)
-        : createEmptyAccountBootstrapHttpResponse(request.path, { method: request.method }) ?? undefined });
+      route: async request => {
+        if (request.path !== '/v2/usage/query') return await targets.handle(request)
+          ?? createEmptyAccountBootstrapHttpResponse(request.path, { method: request.method }) ?? undefined;
+        const query = UsageAnalyticsQueryRequestSchema.parse(request.body);
+        const sessions = query.filters?.sessionIds ?? [];
+        if (sessions.some(id => !targets.sessions.some(session => session.id === id))) {
+          return Response.json({ error: 'Session not found' }, { status: 404 });
+        }
+        let capture: keyof typeof usageOverviewAccountingCapture | undefined;
+        if (query.includeSeries && query.includeEngineTimeline && query.dateRange?.startMs === period.startMs) {
+          if (query.includeLeaders && query.includeActivity) capture = sessions.length === 2 ? 'recapPair' : sessions.length === 1 ? 'recapSingle' : 'recap';
+          else if (!query.includeActivity && !query.breakdowns?.length) capture = 'daily';
+        } else if (query.includeMessageStats && !query.includeSeries && query.dateRange?.startMs === period.startMs) {
+          capture = 'summary';
+        } else if (!query.includeMessageStats && !query.includeSeries && !query.includeInsights && !query.includeActivity
+          && query.dateRange?.startMs === 0 && query.dateRange.endMs === period.startMs) {
+          capture = 'previous';
+        } else if (query.includeActivity && !query.includeSeries && !query.includeInsights
+          && !query.breakdowns?.length && query.activityResolution === 'both' && query.dateRange?.startMs === period.startMs) {
+          capture = sessions.length === 1 ? 'recordsSingle' : 'records';
+        }
+        if (!capture) return Response.json({ error: 'Failed to query usage analytics' }, { status: 500 });
+        return Response.json(UsageAnalyticsQueryResponseSchema.parse(usageOverviewAccountingCapture[capture]));
+      } });
     const serverId = home.homes.a!.id;
     publishAppliedActiveServerSnapshot({ serverId, serverUrl: home.homes.a!.serverUrl, generation: 0 });
     const { TokenStorage } = await import('@/auth/storage/tokenStorage');
     const credentials = (await TokenStorage.getCredentialsForServerUrl(home.homes.a!.serverUrl))!;
     storage.setState({ profileScope: { serverId, accountId: 'account-a' }, profile: AccountProfileSchema.parse({ id: 'account-a' }) });
+    storage.getState().applySessions(targets.sessions.map(session => ({ ...session, serverId })));
     const { AppShellPluginUiProjectionValueProvider } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
     const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
     const runtime = { pluginUiProjection: null, pluginBrowserProjection: null, phase: 'current' as const, interactionEnabled: true,
@@ -1673,7 +1701,7 @@ describe('Usage page batch', () => {
     const view = (entry?: typeof cases[number]) => <InjectedAuthProvider credentials={credentials}><AppShellPluginUiProjectionValueProvider value={runtime}><CoreCollectionScope>
       <UsageWidgetBatchProvider clauses={readUsageWidgetQueryOverrides(pageQuery)} inventoryQuery={entry ? undefined : inventoryQuery} inventoryOnly={!entry}>
         <DemandProbe /><WidgetPresentationProvider value={entry?.size ? { size: entry.size,
-          footprint: { columns: 2, columnSpan: 1, rowSpan: 2, height: 'regular', width: 'half' }, geometry: { width: 500, height: 400 } } : undefined}>{entry ? <UsageWidgetBody id={entry.id} input={{ ...scope, period: { startMs: 0, endMs: 1000 }, metric: 'tokens',
+          footprint: { columns: 2, columnSpan: 1, rowSpan: 2, height: 'regular', width: 'half' }, geometry: { width: 500, height: 400 } } : undefined}>{entry ? <UsageWidgetBody id={entry.id} input={{ ...scope, period, metric: 'tokens',
           ...(entry.style ? { style: entry.style } : {}), ...(entry.breakdown ? { breakdown: entry.breakdown } : {}), ...(entry.session ? { session: entry.session } : {}) }} serverId={serverId} testID="output-demand" /> : null}</WidgetPresentationProvider>
       </UsageWidgetBatchProvider></CoreCollectionScope></AppShellPluginUiProjectionValueProvider></InjectedAuthProvider>;
     const screen = await renderScreen(view(cases[0]!));
@@ -1696,9 +1724,16 @@ describe('Usage page batch', () => {
           .toMatchObject({ includeSessionEvidence: true, includeTranscriptEvidence: false, deferUnconvertedTranscripts: true });
         if (entry.id === 'usage_constellation') expect(slices[0]?.requestedQuery)
           .toMatchObject({ includeSessionEvidence: true, includeTranscriptEvidence: true });
-        if (entry.id === 'usage_period_summary') expect(slices[0]?.requestedQuery).toMatchObject({
-          workProjection: 'summary', includeWorkEvidence: true, includeSessionEvidence: true, includeTranscriptEvidence: false,
-        });
+        if (entry.id === 'usage_period_summary') {
+          expect(slices[0]?.requestedQuery).toMatchObject({
+            workProjection: 'summary', includeWorkEvidence: true, includeSessionEvidence: true, includeTranscriptEvidence: false,
+          });
+          await expect.poll(() => [slices[0]?.accounting, slices[0]?.comparison?.accounting].map(value => [
+            value?.totals.tokens.total, value?.messageStats?.messageCount,
+          ])).toEqual([[45, 3], [15, undefined]]);
+          await expect.poll(() => screen.findAllByType(HappierDataMetric)
+            .find(node => node.props.testID === 'output-demand.hero')?.props.value).toBe(45);
+        }
         if (entry.id === 'usage_recap') {
           const records = entry.style === 'personalRecords';
           const autopsy = !records && (typeof entry.session === 'string' || entry.session?.length === 1);

@@ -2,8 +2,8 @@ import * as React from 'react';
 import type { UsageWidgetBodyBatch } from './usageWidgetBatch';
 
 /**
- * The Usage page's body batch, provided by `UsageWidgetBatchProvider`. It lives apart from the batch's Resource so a
- * generic widget host (the code-loading room) can tell it stands on the page without importing that Resource.
+ * The Usage page's registration context, provided by `UsageWidgetBatchProvider`. Widget hosts can
+ * register demand and detect the surrounding page independently of the current read.
  */
 export const UsageWidgetBodyBatchContext =
   React.createContext<UsageWidgetBodyBatch | null>(null);

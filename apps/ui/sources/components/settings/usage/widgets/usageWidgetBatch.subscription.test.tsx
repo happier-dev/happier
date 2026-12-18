@@ -1,7 +1,8 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
-import { UsageAnalyticsQueryRequestSchema, type UsageAnalyticsQueryResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import usageOverviewAccountingCapture from '@/dev/testkit/fixtures/usageOverviewAccountingCapture.json';
+import { UsageAnalyticsQueryRequestSchema, UsageAnalyticsQueryResponseSchema, type UsageAnalyticsQueryResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
@@ -16,7 +17,7 @@ import { invalidateUsageQueryResources } from '@/sync/api/account/usageQueryReso
 import { storage } from '@/sync/domains/state/storage';
 import type { UsageWidgetBodyModel } from '../useUsageWidgetResource';
 import { readUsageWidgetQueryOverrides } from '../usageWidgetPageContext';
-import { UsageWidgetBatchProvider, useUsageWidgetBatchCostBasis, type UsageWidgetCostBasis, useUsageWidgetBatchInventorySlice, useUsageWidgetModel } from './usageWidgetBatch';
+import { UsageWidgetBatchProvider, useUsageWidgetBatchCostBasis, type UsageWidgetCostBasis, useUsageWidgetBatchInventorySlice, useUsageWidgetDemand, useUsageWidgetModel } from './usageWidgetBatch';
 import * as usageWidgetBatch from './usageWidgetBatch';
 import { UsageWidgetBody } from './UsageWidgetBody';
 import { WidgetFrameDemandContext, WidgetFrameInstanceIdContext } from '@/components/widgets/frame/widgetFrameDemand';
@@ -253,6 +254,65 @@ it('does not render a mounted body for each sibling arriving during cohort colle
   expect(renders.size).toBe(7);
   expect(renders.get('0')).toBe(first);
   await screen.unmount();
+});
+
+it('keeps already registered demand quiet when a sibling adds a new accounting read', async () => {
+  vi.spyOn(Date, 'now').mockReturnValue(2_000);
+  const clauses = readUsageWidgetQueryOverrides(normalizeUsageQuery({ granularity: 'day', timeZoneOffsetMinutes: 0 }));
+  const period = { startMs: 1_000, endMs: 2_000 };
+  const siblingRead = createDeferred<void>();
+  const requestedAgents = new Set<string>();
+  home = await serveAccountHomes({ homes: [{ key: 'a', serverUrl: 'https://usage-demand-subscription.test', accountId: 'account-a' }],
+    route: async request => {
+      if (request.path !== '/v2/usage/query') return createEmptyAccountBootstrapHttpResponse(request.path, { method: request.method }) ?? undefined;
+      const query = UsageAnalyticsQueryRequestSchema.parse(request.body);
+      const agent = query.filters?.agentIds?.[0];
+      expect(query).toMatchObject({ dateRange: period, includeSeries: true, includeEngineTimeline: true });
+      expect(query.filters?.agentIds).toHaveLength(1);
+      if (agent !== 'claude' && agent !== 'codex') throw new Error('Unexpected Daily Agent');
+      requestedAgents.add(agent);
+      if (agent === 'codex') await siblingRead.promise;
+      return Response.json(UsageAnalyticsQueryResponseSchema.parse(usageOverviewAccountingCapture[agent]));
+    } });
+  const server = home.homes.a!;
+  publishAppliedActiveServerSnapshot({ serverId: server.id, serverUrl: server.serverUrl, generation: 0 });
+  storage.setState({ profileScope: { serverId: server.id, accountId: 'account-a' },
+    profile: AccountProfileSchema.parse({ id: 'account-a' }) });
+  const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+  const credentials = await TokenStorage.getCredentialsForServerUrl(server.serverUrl);
+  let demandRenders = 0;
+  const eventCounts = new Map<string, number>();
+  function RegistrationOnly() {
+    demandRenders++;
+    useUsageWidgetDemand({ period }, 'usage_capacity');
+    return null;
+  }
+  function Widget({ agent }: Readonly<{ agent: string }>) {
+    const { model } = useUsageWidgetModel({ period, agents: [agent], metric: 'tokens', breakdown: [] }, 'usage_daily');
+    const eventCount = model.slice?.accounting?.totals.eventCount;
+    if (eventCount !== undefined) eventCounts.set(agent, eventCount);
+    return null;
+  }
+  const registration = <RegistrationOnly key="capacity" />;
+  const first = <Widget key="claude" agent="claude" />;
+  const second = <Widget key="codex" agent="codex" />;
+  const tree = (withSibling: boolean) => <InjectedAuthProvider credentials={credentials}>
+    <UsageWidgetBatchProvider clauses={clauses}>{[registration, first, ...(withSibling ? [second] : [])]}</UsageWidgetBatchProvider>
+  </InjectedAuthProvider>;
+  const screen = await renderScreen(tree(false));
+  try {
+    await expect.poll(() => eventCounts.get('claude')).toBe(1);
+    expect([...requestedAgents]).toEqual(['claude']);
+    await flushHookEffects({ cycles: 20 });
+    const before = demandRenders;
+    await screen.update(tree(true));
+    await expect.poll(() => requestedAgents.has('codex')).toBe(true);
+    expect(eventCounts.has('codex')).toBe(false);
+    await act(async () => { siblingRead.resolve(); });
+    await expect.poll(() => eventCounts.get('codex')).toBe(2);
+    await flushHookEffects({ cycles: 20 });
+    expect(demandRenders - before, 'a new Resource entry and its first answer render zero existing registration readers').toBe(0);
+  } finally { siblingRead.resolve(); await screen.unmount(); }
 });
 
 it('updates filter inventory without rendering an unchanged visible widget', async () => {
