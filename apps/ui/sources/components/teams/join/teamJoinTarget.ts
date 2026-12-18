@@ -266,6 +266,9 @@ export async function acquirePortableHomeLinkTarget(
                 descriptor: request.descriptor,
                 source: 'url',
                 descriptorAuthority: 'advisory',
+                ...(transport.authenticatedCredentialDestination?.kind === 'https' ? {
+                    initialObservedConnectionUrl: transport.authenticatedCredentialDestination.applicationUrl,
+                } : {}),
             });
             return {
                 kind: 'acquired',

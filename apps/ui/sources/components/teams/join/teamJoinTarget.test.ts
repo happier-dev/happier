@@ -12,11 +12,14 @@ const hostInvoke = vi.fn(async (command: string, args?: Record<string, unknown>)
 });
 
 import { standardCleanup } from '@/dev/testkit';
+import { resolveHomeAuthenticationTarget } from '@/auth/flows/resolveHomeAuthenticationTarget';
 import { disposeIrohHomeTunnelRuntime } from '@/sync/runtime/nativeIrohTunnels/runtime';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
 import {
+    buildHomeConnectionDescriptorForProfile,
+    getServerProfileById,
     listServerProfiles,
     resolveServerProfileForPortableIdentity,
     setServerProfileIdentityForUrl,
@@ -232,6 +235,40 @@ describe('acquirePortableHomeLinkTarget', () => {
             expect(new URL(String(call[0])).pathname).toBe('/v1/features');
             expect(new Headers(call[1]?.headers).has('Authorization')).toBe(false);
         }
+    });
+
+    it('keeps the verified HTTPS fallback for a fresh invitation without changing its canonical audience', async () => {
+        const homeServerIdentityId = 'srv_fresh_dual_transport';
+        const canonicalServerUrl = 'http://dual-home.localhost:3019';
+        const publicUrl = 'https://dual-home.example';
+        const descriptor = {
+            v: 1,
+            homeServerIdentityId,
+            canonicalServerUrl,
+            revision: 1,
+            endpoints: [
+                { kind: 'https', url: publicUrl },
+                { kind: 'iroh', endpointId: 'b'.repeat(64) },
+            ],
+        };
+        const carrier = JSON.stringify({ kind: 'descriptor', authority: 'trusted_enrollment', descriptor });
+        const request = resolvePortableHomeLinkTarget(carrier);
+        if (request.kind !== 'acquisition_required') throw new Error(`unexpected ${request.kind}`);
+        ensureHomeTunnel.mockRejectedValue(new Error('Iroh unavailable'));
+        answerFeatureProbeAs(homeServerIdentityId);
+
+        const outcome = await acquirePortableHomeLinkTarget(request);
+        if (outcome.kind !== 'acquired') throw new Error(`unexpected ${JSON.stringify(outcome)}`);
+        expect(homeFetch).toHaveBeenCalledWith(`${publicUrl}/v1/features`, expect.anything());
+        const reopened = resolvePortableHomeLinkTarget(carrier);
+        if (reopened.kind !== 'resolved') throw new Error(`unexpected ${reopened.kind}`);
+        expect(resolveHomeAuthenticationTarget(reopened.target)).toMatchObject({
+            endpointUrl: publicUrl,
+            canonicalServerUrl,
+            addressAnchorUrl: canonicalServerUrl,
+            serverIdentityId: homeServerIdentityId,
+        });
+        expect(buildHomeConnectionDescriptorForProfile(getServerProfileById(outcome.serverId)!)).toBeNull();
     });
 
     it('reaches a saved HTTPS Home over its descriptor-declared application origin', async () => {

@@ -2130,6 +2130,8 @@ type HomeProfileAdoptionParams = Readonly<{
     descriptorAuthority?: HomeProfileDescriptorAuthority;
     suggestedName?: string;
     addressSelection?: HomeAddressSelection;
+    /** The HTTPS origin where this device verified the identity of a newly discovered Home. */
+    initialObservedConnectionUrl?: string;
 }>;
 
 export type HomeProfileAdoptionPreflight = Readonly<{
@@ -2453,6 +2455,12 @@ function adoptHomeProfileWithOptionsUnlocked(
         source: params.source,
         replaceEquivalentStoredUrl: true,
     });
+    const initialAddress = !existing && params.initialObservedConnectionUrl
+        ? normalizeUrl(params.initialObservedConnectionUrl)
+        : null;
+    const addressSelection = params.addressSelection ?? (initialAddress && identity && initialAddress !== url
+        ? { serverIdentityId: identity, canonicalServerUrl: url, enteredUrl: initialAddress, useCanonical: false }
+        : undefined);
     // The exact outer descriptor is the only persisted transport snapshot.
     // Endpoint selection and revision projection read it directly; manual URL
     // adoption cannot invent a partial descriptor generation.
@@ -2496,7 +2504,7 @@ function adoptHomeProfileWithOptionsUnlocked(
         && comparableUrlKey(existing.canonicalServerUrl ?? existing.serverUrl) === comparableUrlKey(url);
     const updated: ServerProfile = selectionOnly ? { ...profile, addressSelection: params.addressSelection } : {
         ...profile,
-        ...(params.addressSelection ? { addressSelection: params.addressSelection } : {}),
+        ...(addressSelection ? { addressSelection } : {}),
         // Adoption source is mutable provenance. Durable managed-Home readiness lives
         // on the identity-bound completion scalar preserved by the profile itself.
         ...(acceptsDescriptorSnapshot
