@@ -4102,6 +4102,13 @@ request's Session to that proof. Machine Use alone grants no Session access, and
 Session read proof cannot authorize a mutation. Requester-owned and read-shared
 Sessions remain eligible on shared Machines.
 
+The in-session Agent picker uses the continuation Action. The Action applies
+the Account's policy and resolves the Session's Machine before issuing the
+scoped read. The 0.3 development Action accepts `selections` in addition to the
+existing single `selection` shape. A refusal keeps its Action error code to the
+picker row. The older-daemon single-target fallback uses the same Session read
+proof.
+
 Protocol, Home, daemon/CLI and UI load this development contract together. Older
 consumers reject the unknown proof; current Home rejects unscoped callers. There
 is no permissive fallback, persistence change or new access-control owner.

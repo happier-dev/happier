@@ -218,6 +218,13 @@ describe('resolveSessionAgentContinuationEligibility', () => {
         }
     });
 
+    it('keeps the Action’s own refusal apart from a read that got no answer', () => {
+        const failure = { ok: false as const, errorCode: 'action_disabled', error: 'action_disabled' };
+        expect(resolveSessionAgentContinuationEligibility({
+            entry: builtInEntry('codex'), source: eligibleSource, inspection: { status: 'refused', failure },
+        })).toEqual({ status: 'indeterminate', kind: 'refused', failure });
+    });
+
     it('blocks a target that cannot host a Happier Session', () => {
         expect(resolveSessionAgentContinuationEligibility({
             entry: builtInEntry('codex', { capabilities: { session: { supported: false } } as ResolvedBackendCatalogEntry['capabilities'] }),

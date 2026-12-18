@@ -7,6 +7,7 @@ import type {
     SessionContinuationMachinePresenceV1,
 } from '@happier-dev/protocol/sessions/agentTransition';
 
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { inspectSessionContinuationsOnMachine } from '@/sync/ops/sessionContinuationInspection';
 
 import {
@@ -24,6 +25,7 @@ const MACHINE_UNREACHABLE: SessionAgentContinuationInspectionState = {
 
 type UseSessionContinuationInspectionsParams = Readonly<{
     sessionId: string;
+    accountScope: ServerAccountScope | null;
     machine: SessionAgentContinuationMachineTarget;
     machinePresence: SessionContinuationMachinePresenceV1;
     /** The exact targets the picker can offer, so nothing else is ever asked about. */
@@ -68,7 +70,7 @@ function selectionKey(selection: SessionAgentTransitionSelectionV1): string {
 export function useSessionContinuationInspections(
     params: UseSessionContinuationInspectionsParams,
 ): SessionContinuationInspections {
-    const { machine, machinePresence, sessionId, targetSelections } = params;
+    const { accountScope, machine, machinePresence, sessionId, targetSelections } = params;
     // Presentation suspends reads by subscription: a retained host hidden and shown again does not render.
     const presentation = useLayoutPresentationSignal();
     const hostViewed = useHostActivelyViewed();
@@ -78,7 +80,8 @@ export function useSessionContinuationInspections(
     >(() => new Map());
 
     const machineId = machine.machineId;
-    const serverId = machine.serverId;
+    const serverId = accountScope?.serverId;
+    const accountId = accountScope?.accountId;
     const offline = machinePresence === 'offline';
     // Everything an answer is only valid within. Session and machine are obvious;
     // the connection generation makes a reconnect re-ask, the daemon generation
@@ -90,7 +93,9 @@ export function useSessionContinuationInspections(
     const scopeKey = [
         sessionId,
         machineId ?? '',
+        machine.serverId ?? '',
         serverId ?? '',
+        accountId ?? '',
         machine.connectionGeneration ?? '',
         machine.daemonGeneration ?? '',
         machinePresence,
@@ -127,14 +132,14 @@ export function useSessionContinuationInspections(
         selections: readonly SessionAgentTransitionSelectionV1[], signal?: AbortSignal,
     ): Promise<readonly SessionAgentContinuationInspectionState[]> => {
         if (offline) return selections.map(() => MACHINE_UNREACHABLE);
-        if (!machineId || !presentation.get() || !hostViewed) return selections.map(() => INDETERMINATE);
+        if (!machineId || !serverId || !accountId || !presentation.get() || !hostViewed) return selections.map(() => INDETERMINATE);
         const scope = scopeRef.current;
         if (scope.key !== scopeKey) return selections.map(() => INDETERMINATE);
         const pending = selections.filter((selection) => !scope.asked.has(selectionKey(selection)));
         if (pending.length > 0) {
             const batch = inspectSessionContinuationsOnMachine({
-                machineId,
                 serverId,
+                expectedAccountId: accountId,
                 sessionId,
                 selections: pending,
                 signal,
@@ -157,7 +162,7 @@ export function useSessionContinuationInspections(
                 batch.then(results => results[index] ?? INDETERMINATE)));
         }
         return Promise.all(selections.map(selection => scope.asked.get(selectionKey(selection)) ?? INDETERMINATE));
-    }, [hostViewed, machineId, offline, presentation, scopeKey, serverId, sessionId]);
+    }, [accountId, hostViewed, machineId, offline, presentation, scopeKey, serverId, sessionId]);
 
     React.useEffect(() => {
         if (!demandedWhilePresented || offline || !machineId) return;

@@ -102,7 +102,7 @@ it('reads the CLI client’s saved Homes through actions invoke', async () => {
   });
 });
 
-it('answers each target in a Session continuation batch through the CLI Action port', async () => {
+it('answers each target in a Session continuation batch through the CLI Action executor', async () => {
   const sessionId = 'c111111111111111111111111';
   const baseUrl = 'https://continuation-home.example';
   const credentials: StoredCredentials = { token: 'continuation-fixture', encryption: null };
@@ -118,18 +118,16 @@ it('answers each target in a Session continuation batch through the CLI Action p
   });
   const deps = createCliActionDeps({ credentials, token: credentials.token, sessionId,
     mode: 'plain', ctx: null, serverId: 'continuation-home', serverHttpBaseUrl: baseUrl });
-  const { sessionContinuationInspect } = deps;
-  if (!sessionContinuationInspect) throw new Error('Missing continuation inspection port');
-
+  const executor = createActionExecutor(deps);
   const { runWithServerHttpBaseUrl } = await import('@/api/client/serverHttpBaseUrl');
-  const result = await runWithServerHttpBaseUrl(baseUrl, () => sessionContinuationInspect({
-    input: { sessionId, selections: [{ v: 1, agentId: 'claude' }, { v: 1, agentId: 'codex' }] },
-    context: { surface: 'cli' },
-  }));
-  expect(result).toEqual({ status: 'batch', inspections: Array.from({ length: 2 }, () => ({
+  const result = await runWithServerHttpBaseUrl(baseUrl, () => executor.execute('session.continuation.inspect',
+    { sessionId, selections: [{ v: 1, agentId: 'claude' }, { v: 1, agentId: 'codex' }] },
+    { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: 'continuation-home' },
+  ));
+  expect(result).toMatchObject({ ok: true, result: { status: 'batch', inspections: Array.from({ length: 2 }, () => ({
     status: 'answered',
     inspection: { type: 'unavailable', reason: 'unsupported_session' },
-  })) });
+  })) } });
   expect(get.mock.calls.filter(([url]) => url === sessionUrl)).toHaveLength(1);
 });
 

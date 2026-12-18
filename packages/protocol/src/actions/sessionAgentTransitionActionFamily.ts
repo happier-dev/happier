@@ -5,19 +5,25 @@ import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { SessionTargetV1Schema, withSessionTargetFanoutResultV1 } from './sessionTargetV1.js';
 import { SessionAgentTransitionRequestV1Schema, SessionAgentTransitionSelectionV1Schema,
-  SessionAgentTransitionResultV1Schema, SessionContinuationInspectionV1Schema } from '../sessions/agentTransition.js';
+  SessionAgentTransitionResultV1Schema, SessionContinuationInspectionBatchRequestV1Schema,
+  SessionContinuationInspectionV1Schema } from '../sessions/agentTransition.js';
 import type { PreNormalizedActionSpec } from './actionSpecs.js';
 export type SessionAgentTransitionActionId = typeof SESSION_AGENT_TRANSITION_ACTION_IDS[number];
+const inspectionQuerySchema = lazyZodSchema(() => z.discriminatedUnion('status', [
+  z.strictObject({ status: z.literal('answered'), inspection: SessionContinuationInspectionV1Schema }),
+  z.strictObject({ status: z.literal('indeterminate') }),
+]));
 export const SESSION_AGENT_TRANSITION_ACTION_INPUT_SCHEMAS = {
-  'session.continuation.inspect': lazyZodSchema(() => z.strictObject({
-    sessionId: z.string().check(z.trim(), z.minLength(1)), selection: SessionAgentTransitionSelectionV1Schema,
-  })),
+  'session.continuation.inspect': lazyZodSchema(() => z.union([
+    z.strictObject({ sessionId: z.string().check(z.trim(), z.minLength(1)), selection: SessionAgentTransitionSelectionV1Schema }),
+    z.strictObject({ sessionId: z.string().check(z.trim(), z.minLength(1)), selections: SessionContinuationInspectionBatchRequestV1Schema.shape.selections }),
+  ])),
   'session.agent.transition': lazyZodSchema(() => z.extend(z.omit(SessionAgentTransitionRequestV1Schema, { v: true }), { sessionId: SessionTargetV1Schema })),
 } as const;
 export const SESSION_AGENT_TRANSITION_ACTION_OUTPUT_SCHEMAS = {
-  'session.continuation.inspect': lazyZodSchema(() => z.discriminatedUnion('status', [
-    z.strictObject({ status: z.literal('answered'), inspection: SessionContinuationInspectionV1Schema }),
-    z.strictObject({ status: z.literal('indeterminate') }),
+  'session.continuation.inspect': lazyZodSchema(() => z.union([
+    inspectionQuerySchema,
+    z.strictObject({ status: z.literal('batch'), inspections: z.array(inspectionQuerySchema) }),
   ])),
   'session.agent.transition': lazyZodSchema(() => withSessionTargetFanoutResultV1(SessionAgentTransitionResultV1Schema)),
 } as const;
@@ -30,12 +36,13 @@ const common = {
 function createSessionAgentTransitionActionSpecs() {
   return [
   { ...common, id: 'session.continuation.inspect', title: 'Inspect Agent continuation',
-    description: 'Inspect one exact Agent selection for this Session through the hosting machine. Eligibility grants no mutation authority; switching rechecks it.',
+    description: 'Inspect one exact Agent selection or a batch for this Session through the hosting machine. Eligibility grants no mutation authority; switching rechecks it.',
     safety: 'safe', sideEffectClass: 'read', bindings: { mcpToolName: 'session_continuation_inspect' },
     inputSchema: SESSION_AGENT_TRANSITION_ACTION_INPUT_SCHEMAS['session.continuation.inspect'],
     outputSchema: SESSION_AGENT_TRANSITION_ACTION_OUTPUT_SCHEMAS['session.continuation.inspect'],
     inputHints: { fields: [{ path: 'sessionId', title: 'Session id', widget: 'text', required: true },
-      { path: 'selection', title: 'Exact target Agent selection', widget: 'json', required: true }] },
+      { path: 'selection', title: 'Exact target Agent selection', widget: 'json' },
+      { path: 'selections', title: 'Exact target Agent selections', widget: 'json' }] },
   },
   { ...common, id: 'session.agent.transition', title: 'Switch Session Agent',
     sessionTarget: { field: 'sessionId', cardinality: 'many' },

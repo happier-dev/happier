@@ -4,7 +4,6 @@ import { isMachineReachableV1 } from '@happier-dev/protocol/machines/machineReac
 import type { ResolvedSessionTransport } from '../cliActionDeps/types';
 import type { CliActionDepsParams, CurrentMachineControlIdentity } from '../cliActionDeps/types';
 import { rejectUndispatchedSessionAgentTransition } from '@happier-dev/protocol/sessions/agentTransitionEffectStage';
-import { SessionAgentTransitionSelectionV1Schema } from '@happier-dev/protocol/sessions/agentTransition';
 import type { SessionRollbackRpcParams } from '@happier-dev/protocol/sessions/rollback';
 import { SESSION_ROLLBACK_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { randomUUID } from 'node:crypto';
@@ -259,8 +258,7 @@ export function createCliSessionLifecycleActionDeps(
     },
     sessionContinuationInspect: async ({ input }) => {
       if ('selections' in input) {
-        if (!Array.isArray(input.selections)) throw new TypeError('Expected continuation inspection selections');
-        const selections = input.selections.map((selection: unknown) => SessionAgentTransitionSelectionV1Schema.parse(selection));
+        const { selections } = input;
         if (!params.credentials) return { status: 'batch', inspections: selections.map(() => ({ status: 'answered',
           inspection: { type: 'unavailable', reason: 'operation_unavailable' } })) };
         const { inspectSessionContinuations } = await import('@/session/agentTransition/sessionContinuationInspection');

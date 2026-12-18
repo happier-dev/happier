@@ -1482,11 +1482,11 @@ describe('default Action executor mode and catalog contracts', () => {
     homes.answer(serverId, '/v1/features/authenticated', { body: features });
     const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
     primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
-    const { inspectSessionContinuationOnMachine } = await import('@/sync/ops/sessionContinuationInspection');
-    const result = await inspectSessionContinuationOnMachine({ sessionId: 'inspect-session', selection,
-      machineId: 'machine-a', serverId });
+    const { SESSION_CONTINUATION_INSPECT_ACTION_ID_V1: actionId } = await import('@happier-dev/protocol/actions/sessionAgentTransitionActionIdsV1');
+    const result = await createDefaultActionExecutor().execute(actionId, { sessionId: 'inspect-session', selection },
+      { ...context(), expectedAccountId: 'alice', actionCaller: { kind: 'host' } });
     expect(result, JSON.stringify(result))
-      .toMatchObject({ status: 'answered', inspection: { type: 'available' } });
+      .toMatchObject({ ok: true, result: { status: 'answered', inspection: { type: 'available' } } });
     expect(outgoing).toEqual([{ method: `machine-a:${RPC_METHODS.SESSION_CONTINUATION_INSPECT}`,
       params: { v: 1, sourceSessionId: 'inspect-session', selection } }]);
   });
@@ -1505,17 +1505,25 @@ describe('default Action executor mode and catalog contracts', () => {
     const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
     primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
     const { inspectSessionContinuationsOnMachine } = await import('@/sync/ops/sessionContinuationInspection');
-    expect(await inspectSessionContinuationsOnMachine({ machineId: 'machine-a', serverId,
+    expect(await inspectSessionContinuationsOnMachine({ serverId, expectedAccountId: 'alice',
       sessionId: 'inspect-session', selections })).toEqual([
       { status: 'answered', inspection: { type: 'available', protocolVersion: 1, sameSessionTransition: true } },
       { status: 'answered', inspection: { type: 'unavailable', reason: 'target_unavailable' } },
     ]);
     expect(outgoing).toEqual([{ method: `machine-a:${RPC_METHODS.SESSION_CONTINUATION_INSPECT_BATCH}`,
       params: { v: 1, sourceSessionId: 'inspect-session', selections } }]);
-    installActionSettings({ 'session.continuation.inspect': { disabledSurfaces: ['ui'] } });
+    const { SESSION_CONTINUATION_INSPECT_ACTION_ID_V1: actionId } = await import('@happier-dev/protocol/actions/sessionAgentTransitionActionIdsV1');
+    installActionSettings({ [actionId]: { disabledSurfaces: ['ui'] } });
+    const { readHeldAccountSettings } = await import('@/sync/domains/settings/actionsSettings');
+    expect.soft(readHeldAccountSettings({ serverId: connection!.serverId, accountId: 'alice' })?.actionsSettingsV1.actions[actionId]?.disabledSurfaces)
+      .toEqual(['ui']);
     outgoing.length = 0;
-    expect(await inspectSessionContinuationsOnMachine({ machineId: 'machine-a', serverId,
-      sessionId: 'inspect-session', selections })).toEqual([{ status: 'indeterminate' }, { status: 'indeterminate' }]);
+    const request = { sessionId: 'inspect-session', selections };
+    const admitted = await createDefaultActionExecutor().execute(actionId, request, { ...context(), actionCaller: { kind: 'host' } });
+    const refusal = { ok: false, errorCode: 'action_disabled', details: { reason: 'disabled_by_settings' } };
+    expect.soft(admitted).toMatchObject(refusal);
+    expect.soft(await inspectSessionContinuationsOnMachine({ ...request, serverId, expectedAccountId: 'alice' }))
+      .toMatchObject(Array.from(selections, () => ({ status: 'refused', failure: refusal })));
     expect(outgoing).toEqual([]);
   });
   it('switches an ordinary layout1 Session to qualified Pi before its owner control projection is resident', async () => {

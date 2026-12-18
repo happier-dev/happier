@@ -1,131 +1,38 @@
-import {
-    SessionContinuationInspectionBatchRequestV1Schema,
-    SessionContinuationInspectionBatchResultV1Schema,
-    SessionContinuationInspectionRequestV1Schema,
-    SessionContinuationInspectionV1Schema,
-    type SessionAgentTransitionSelectionV1,
-    type SessionContinuationInspectionV1,
-} from '@happier-dev/protocol/sessions/agentTransition';
-import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { SESSION_AGENT_TRANSITION_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol/actions/sessionAgentTransitionActionFamily';
+import { SESSION_CONTINUATION_INSPECT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionAgentTransitionActionIdsV1';
+import type { SessionAgentTransitionSelectionV1 } from '@happier-dev/protocol/sessions/agentTransition';
 
-import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
-import { readRpcErrorCode } from '@/sync/runtime/rpcErrors';
+import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 
-/**
- * `session.continuation.inspect` as the UI can honestly report it.
- *
- * The daemon's own union already carries `operation_unavailable`, which the
- * transport produces both for a daemon that predates the operation and for a
- * machine it cannot reach. Online presence does not disambiguate a discovery
- * failure from an old daemon. The protocol presentation owner never infers a
- * version mismatch from this outcome. Other transport or parse failures resolve
- * to `indeterminate`; neither outcome establishes a target refusal.
- */
+import type { SessionContinuationInspectionQueryV1 as MachineInspectionQuery } from './sessionContinuationInspectionRpc';
+
 export type SessionContinuationInspectionQueryV1 =
-    /** The machine answered — including its own typed `unavailable` reasons. */
-    | Readonly<{ status: 'answered'; inspection: SessionContinuationInspectionV1 }>
-    /** The call failed for a reason that establishes nothing about the daemon. */
-    | Readonly<{ status: 'indeterminate' }>;
+    | MachineInspectionQuery
+    | Readonly<{ status: 'refused'; failure: ActionExecuteFailure }>;
 
-const OPERATION_UNAVAILABLE: SessionContinuationInspectionQueryV1 = {
-    status: 'answered',
-    inspection: { type: 'unavailable', reason: 'operation_unavailable' },
-};
-const INDETERMINATE: SessionContinuationInspectionQueryV1 = { status: 'indeterminate' };
+const execute = createFrontDoorActionExecute();
+const inspectionOutput = SESSION_AGENT_TRANSITION_ACTION_OUTPUT_SCHEMAS[SESSION_CONTINUATION_INSPECT_ACTION_ID_V1];
 
-export type InspectSessionContinuationOnMachineInput = Readonly<{
-    /** The machine hosting the Session. Inspection is only meaningful there. */
-    machineId: string;
+/** The Action admits the read and locates the Machine for this Session. */
+export async function inspectSessionContinuationsOnMachine(input: Readonly<{
     serverId: string | null;
-    sessionId: string;
-    selection: SessionAgentTransitionSelectionV1;
-    signal?: AbortSignal;
-}>;
-
-export type InspectSessionContinuationsOnMachineInput = Readonly<{
-    machineId: string;
-    serverId: string | null;
+    expectedAccountId?: string;
     sessionId: string;
     selections: readonly SessionAgentTransitionSelectionV1[];
     signal?: AbortSignal;
-}>;
-
-/**
- * Reads live continuation eligibility for one exact target on the machine that
- * hosts the Session. It grants no authority and writes nothing: the transition
- * mutation re-proves every fact, so a stale answer can only mislead a label.
- */
-export async function inspectSessionContinuationOnMachine(
-    input: InspectSessionContinuationOnMachineInput,
-): Promise<SessionContinuationInspectionQueryV1> {
-    const payload = SessionContinuationInspectionRequestV1Schema.parse({
-        v: 1,
-        sourceSessionId: input.sessionId,
-        selection: input.selection,
-    });
-    let raw: unknown;
-    try {
-        raw = await machineRpcWithServerScope<unknown, typeof payload>({
-            machineId: input.machineId,
-            serverId: input.serverId,
-            method: RPC_METHODS.SESSION_CONTINUATION_INSPECT,
-            authorization: { kind: 'session.read', sessionId: input.sessionId },
-            payload,
-            ...(input.signal ? { signal: input.signal } : {}),
-        });
-    } catch (error) {
-        return readRpcErrorCode(error) === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE
-            ? OPERATION_UNAVAILABLE
-            : { status: 'indeterminate' };
-    }
-    const parsed = SessionContinuationInspectionV1Schema.safeParse(raw);
-    // A daemon that answered with a shape this client cannot read is not an old
-    // daemon and is not offline. Say nothing rather than say the wrong thing.
-    return parsed.success ? { status: 'answered', inspection: parsed.data } : { status: 'indeterminate' };
-}
-
-
-/**
- * Resolves the whole Agent-picker projection through one source Session read.
- * Older daemons retain the published single-target operation as the narrow
- * compatibility fallback; all domain decisions still come from that owner.
- */
-export async function inspectSessionContinuationsOnMachine(
-    input: InspectSessionContinuationsOnMachineInput,
-): Promise<readonly SessionContinuationInspectionQueryV1[]> {
+}>): Promise<readonly SessionContinuationInspectionQueryV1[]> {
     if (input.selections.length === 0) return [];
-    const payload = SessionContinuationInspectionBatchRequestV1Schema.parse({
-        v: 1,
-        sourceSessionId: input.sessionId,
-        selections: input.selections,
+    const result = await execute(SESSION_CONTINUATION_INSPECT_ACTION_ID_V1, {
+        sessionId: input.sessionId, selections: input.selections,
+    }, {
+        surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+        ...(input.serverId ? { serverId: input.serverId } : {}),
+        ...(input.expectedAccountId ? { expectedAccountId: input.expectedAccountId } : {}),
+        ...(input.signal ? { signal: input.signal } : {}),
     });
-    let raw: unknown;
-    try {
-        raw = await machineRpcWithServerScope<unknown, typeof payload>({
-            machineId: input.machineId,
-            serverId: input.serverId,
-            method: RPC_METHODS.SESSION_CONTINUATION_INSPECT_BATCH,
-            authorization: { kind: 'session.read', sessionId: input.sessionId },
-            payload,
-            ...(input.signal ? { signal: input.signal } : {}),
-        });
-    } catch (error) {
-        if (readRpcErrorCode(error) === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE) {
-            return await Promise.all(input.selections.map(async (selection) => (
-                await inspectSessionContinuationOnMachine({
-                    machineId: input.machineId,
-                    serverId: input.serverId,
-                    sessionId: input.sessionId,
-                    selection,
-                    ...(input.signal ? { signal: input.signal } : {}),
-                })
-            )));
-        }
-        return input.selections.map(() => INDETERMINATE);
-    }
-    const parsed = SessionContinuationInspectionBatchResultV1Schema.safeParse(raw);
-    if (!parsed.success || parsed.data.inspections.length !== input.selections.length) {
-        return input.selections.map(() => INDETERMINATE);
-    }
-    return parsed.data.inspections.map((inspection) => ({ status: 'answered', inspection }));
+    if (!result.ok) return input.selections.map(() => ({ status: 'refused', failure: result }));
+    const parsed = inspectionOutput.safeParse(result.result);
+    if (parsed.success && parsed.data.status === 'batch') return parsed.data.inspections;
+    return input.selections.map(() => ({ status: 'indeterminate' }));
 }
