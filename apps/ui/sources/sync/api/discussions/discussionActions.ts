@@ -637,7 +637,7 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
                 if (value.firstMessage.discussionId !== value.discussion.id) throw refusal('outcome_unknown');
                 const args = DiscussionCreateInputV1Schema.parse(input);
                 if (!value.discussion.taskKey && discussionCreateHasOtherReadersV1({
-                    replyTarget: sourceRecipientKeyEnvelopes === undefined ? args.firstMessage.replyTarget : undefined,
+                    replyTarget: sourceRecipientKeyEnvelopes?.length ? undefined : args.firstMessage.replyTarget,
                     participants: args.participants })) {
                     preparingRecipients = true;
                     await prepareDiscussionRecipients(options, value.discussion, signal);

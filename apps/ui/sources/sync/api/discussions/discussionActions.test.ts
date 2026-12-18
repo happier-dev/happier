@@ -893,10 +893,11 @@ describe('Discussion UI Action adapter', () => {
         expect(transport.creates).toHaveLength(0);
     });
 
-    it.each(['closes at commit', 'stays open'] as const)('opens a signed-in Doc comment for the author when the commenter %s', async composer => {
+    it.each(['closes at commit', 'stays open', 'stays open with a hidden Artifact audience'] as const)('opens a signed-in Doc comment for the author when the commenter %s', async composer => {
         const transport = http('e2ee');
         const authorSecret = new Uint8Array(32).fill(44);
         const authorAccountId = 'doc-author';
+        const hiddenSourceAudience = composer === 'stays open with a hidden Artifact audience';
         const docKey = new Uint8Array(32).fill(51);
         const enrollDocReader = async (accountId: string, recoverySecret: Uint8Array) => {
             const { projection, verified } = await makeSignedAccountResourceRecipient({ homeId: recipientHome, accountId, recoverySecret });
@@ -908,12 +909,25 @@ describe('Discussion UI Action adapter', () => {
         const author = { ...await enrollDocReader(authorAccountId, authorSecret), recipientContentPublicKeyFingerprint: null };
         const caller = await enrollDocReader(scope.accountId, ownerSecret);
         const controller = new AbortController();
+        let discussionDelivery: string | null = null;
         const request = async (path: string, init?: RequestInit) => {
             controller.signal.throwIfAborted();
             if (path === '/v1/artifacts/doc-a/access/recipients') {
                 return json({ artifactId: 'doc-a', ownerAccountId: authorAccountId, access: 'view', encryptionMode: 'e2ee',
                     dataEncryptionKey: author.encryptedDataKey, callerDataEncryptionKey: caller.encryptedDataKey,
-                    recipients: [author, caller] });
+                    // A non-owner of a bot template receives only their own row.
+                    recipients: hiddenSourceAudience ? [caller] : [author, caller] });
+            }
+            if (hiddenSourceAudience && path === '/v1/discussions/discussion-a/data-key/recipients') {
+                const stored = transport.readStored()!;
+                return json({ discussionId: stored.discussion.id, ownerAccountId: scope.accountId, access: 'owner', encryptionMode: 'e2ee',
+                    dataEncryptionKey: stored.discussion.dataEncryptionKey, callerDataEncryptionKey: stored.discussion.dataEncryptionKey,
+                    recipients: [{ ...author, encryptedDataKey: null }] });
+            }
+            if (hiddenSourceAudience && path === '/v1/discussions/discussion-a/data-key/envelopes') {
+                const sent = DiscussionRecipientKeyEnvelopeCommitInputV1Schema.parse(JSON.parse(String(init?.body)));
+                discussionDelivery = sent.recipientKeyEnvelopes.find(row => row.recipientAccountId === authorAccountId)?.encryptedDataKey ?? null;
+                return json({ appliedRecipientAccountIds: discussionDelivery ? [authorAccountId] : [], skippedRecipientAccountIds: [] });
             }
             const response = await transport.request(path, init);
             if (composer === 'closes at commit' && path === '/v1/discussions' && init?.method === 'POST' && response.ok) controller.abort();
@@ -923,13 +937,16 @@ describe('Discussion UI Action adapter', () => {
         const result = await executeDocDiscussionWriteV1('doc.comment.reply', { target: signedDocTarget, localId: 'signed-comment', content },
             { ...context, signal: controller.signal }, commenter);
         expect(controller.signal.aborted).toBe(composer === 'closes at commit');
-        if (composer === 'stays open') expect(result).toMatchObject({ ok: true });
+        if (composer !== 'closes at commit') expect(result).toMatchObject({ ok: true });
         const committed = transport.readStored()!;
         const delivery = transport.creates[0]?.recipientKeyEnvelopes?.find(row => row.recipientAccountId === authorAccountId);
+        if (hiddenSourceAudience) expect(transport.creates[0]?.recipientKeyEnvelopes).toEqual([]);
         const coldAuthor = createDiscussionActionAdapter({ scope: { ...scope, accountId: authorAccountId },
             serverIdentityId: recipientHome, encryption: await Encryption.create(authorSecret), availability: 'available',
-            request: async () => json({ discussion: { ...committed.discussion, access: 'edit', keyReadiness: !!delivery,
-                dataEncryptionKey: delivery?.encryptedDataKey ?? null } }),
+            request: async () => {
+                const authorKey = delivery?.encryptedDataKey ?? discussionDelivery;
+                return json({ discussion: { ...committed.discussion, access: 'edit', keyReadiness: !!authorKey, dataEncryptionKey: authorKey } });
+            },
         });
         expect(await coldAuthor({ actionId: 'discussion.get', input: { discussionId: committed.discussion.id }, context }))
             .toMatchObject({ discussion: { latestMessage: { authorAccountId: scope.accountId,
