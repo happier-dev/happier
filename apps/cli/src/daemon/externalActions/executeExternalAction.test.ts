@@ -1337,6 +1337,64 @@ describe('executeExternalAction', () => {
     }
   });
 
+  it('refuses a requester context that carries no target resolver of its own, before any read', async () => {
+    const accountId = 'bob-terminal';
+    const token = `fixture.${Buffer.from(JSON.stringify({ sub: accountId, session: 'bob-terminal-session', tokenEpoch: 7,
+      provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`;
+    const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(31) };
+    const credentials = { token, encryption: { ...material, publicKey: tweetnacl.box.keyPair.fromSecretKey(material.machineKey).publicKey },
+      credentialProvenance: 'stored_session' as const };
+    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(22));
+    const target = { kind: 'machine' as const, machineId: 'alice-controller' };
+    const actionId = 'machines.managed.list';
+    const authentication = { kind: 'terminal' as const, tokenEpoch: 7 };
+    const binding = { serverIdentityId: 'srv_home', accountId, authentication, actionId,
+      requestId: 'requester-without-resolver', target };
+    const envelope = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material, input: { homeId: 'srv_home' }, randomBytes: tweetnacl.randomBytes });
+    const authorization = sealExternalActionRequesterAccountContextV1({ authorization: { v: 1, token: 'home-terminal-root', binding: {
+      ...binding, accountEncryptionMode: 'e2ee', custodianAccountId: 'alice', machineId: target.machineId,
+      installationId: 'alice-installation', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+    } }, credentials: encodeRequesterCredentials(credentials), purpose: { kind: 'external_action' },
+      installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });
+    const settings = prepareAccountSettingsV2Content({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials, raw: {}, envelopeKind: 'encrypted' });
+    const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/account/profile') return { status: 200, data: { id: accountId } };
+      if (path === '/v2/account/settings') return { status: 200, data: { content: settings, version: 1 } };
+      if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'e2ee', version: 1,
+        signingKeyFingerprint: null, contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(
+          tweetnacl.box.keyPair.fromSecretKey(material.machineKey).publicKey), updatedAt: 1 } };
+      throw new Error(`Unexpected requester GET ${path}`);
+    });
+    const post = vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { ok: true } });
+    // The installed Account's resolver must never stand in for the requester's target reads.
+    const installedResolveTarget = vi.fn(async () => target);
+    // A reached executor would list Machines; the refusal must come first.
+    const execute = vi.fn(async () => ({ ok: true as const, result: { machines: [] } }));
+    try {
+      const result = await executeExternalAction({
+        actionId, envelope, principal: { accountId, authority: 'account_automation', authentication }, surface: 'cli',
+        executionAuthorization: authorization, currentMachineId: target.machineId, currentServerId: 'profile',
+        currentAccountId: 'alice', currentInstallationId: 'alice-installation',
+        externalActionMachineRequestPrivateKey: installation.secretKey, verifyExecutionAuthorization: async () => true,
+        resolveTarget: installedResolveTarget, executor: { execute },
+        // The context is the requester's own, but its producer dropped its target resolver.
+        prepareRequesterAccountContext: async request => {
+          const prepared = await prepareRequesterAccountActionContext({ authorization: request.authorization,
+            purpose: { kind: 'external_action' }, machineId: target.machineId, installationId: 'alice-installation',
+            installationPrivateKey: installation.secretKey, serverId: 'profile', serverIdentityId: 'srv_home',
+            serverHttpBaseUrl: 'https://home.test', isCurrent: async () => true, createExecutor: () => ({ execute }) });
+          if (!prepared) return prepared;
+          const { resolveTarget: _ownResolver, ...withoutOwnResolver } = prepared;
+          return withoutOwnResolver;
+        },
+      });
+      expect(result, JSON.stringify(result)).toMatchObject({ kind: 'invalid_request', requestId: binding.requestId,
+        failureCause: { nativeErrorReason: 'requester_prepare_refused' } });
+      expect(installedResolveTarget).not.toHaveBeenCalled();
+      expect(execute).not.toHaveBeenCalled();
+    } finally { get.mockRestore(); post.mockRestore(); }
+  });
   it('materializes an approved Saved Secret binding through the E2EE private Account receiver', async () => {
     const accountId = 'account-owner', serverId = 'srv_bindings', serverHttpBaseUrl = 'https://bindings-home.test';
     serveHomeFeaturesWithoutWorkflows(serverId);

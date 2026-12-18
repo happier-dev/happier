@@ -556,6 +556,9 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   let releaseTokenAccountProjection: (() => void) | undefined;
   try {
   if (input.signal?.aborted) return cancelledBeforeOpen();
+  // A requester's target reads use its own admitted Account, never the installed one.
+  const resolveTarget = requesterContext ? requesterContext.resolveTarget : input.resolveTarget;
+  if (!resolveTarget) return refuseExternalActionEnvelope(envelope.data, 'requester_prepare_refused');
   let decodedInput: unknown;
   let decodedWorkflowPreparation: ActionExecutorContext['workflowPreparation'];
   let registryThemeContent: ActionExecutorContext['registryThemeContent'];
@@ -930,7 +933,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   let expectedSessionMachineId: string | undefined;
   trace('target_resolution.begin');
   try {
-    target = signedRestartTarget ?? await timeApprovalPhase('approval.external.target_resolution', () => (requesterContext?.resolveTarget ?? input.resolveTarget)({
+    target = signedRestartTarget ?? await timeApprovalPhase('approval.external.target_resolution', () => resolveTarget({
       actionId: actionId.data,
       actionInput: decodedInput,
       target: reconciliation.target,

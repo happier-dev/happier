@@ -62,6 +62,9 @@ import { createCliAccountScopedCryptoMaterialSnapshot, resolveCliAccountScopedCr
 import { resolveCliAccountContentStorageContext, resolveCliAccountContentStorageForIdentity } from '@/api/client/accountKvJsonTransport';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import type { PrepareExternalActionRequesterAccountContext, ResolveExternalActionEncryption } from '../externalActions/executeExternalAction';
+import { createDaemonExternalActionTargetResolver } from '../externalActions/daemonExternalActionTargetResolver';
+
+type RequesterTargetResolutionHost = Omit<Parameters<typeof createDaemonExternalActionTargetResolver>[0], 'credentials' | 'serverApiUrl'>;
 import { createRequesterSettingsUnavailableError, createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
 import { createRequesterAccountSettingsPublication } from '@/settings/accountSettings/requesterAccountSettingsPublication';
 import { projectExternalActionRequesterHttpAuthorization, readExternalActionInstalledMachine, readOwnInstalledExecutorKeyPin, requiresDeploymentChildSourceProof } from '@/api/externalActionExecutionAuthorization';
@@ -1343,6 +1346,8 @@ export async function prepareInstalledRequesterAccountActionContext(input: Reado
   /** Home-verified custodian Account of the receiving Machine for a forwarded cross-Machine child RPC. */
   receivingCustodianAccountId?: string;
   resolveCurrentMachineExecutionOriginContext(signal?: AbortSignal): Promise<CurrentMachineExecutionOriginContext | null>;
+  /** Host facts for the requester's own target resolver; never a credential. */
+  targetResolution?: RequesterTargetResolutionHost;
   createExecutor(context: RequesterAccountActionContext, installation: NonNullable<ReturnType<typeof readInstallationIdentityIfExistsSync>>):
     NonNullable<ExternalActionExecutionAuthorizationV1['requesterAccountExecutor']>;
   createApiTokenSessionExecutor?: (credentials: TokenOnlyCredentials) =>
@@ -1459,6 +1464,8 @@ type PrepareRequesterAccountActionContextInput = Readonly<{
   createExecutor(context: RequesterAccountActionContext): NonNullable<ExternalActionExecutionAuthorizationV1['requesterAccountExecutor']>;
   createApiTokenSessionExecutor?: (credentials: TokenOnlyCredentials) =>
     NonNullable<ExternalActionExecutionAuthorizationV1['requesterAccountExecutor']>;
+  /** Host facts for the requester's own target resolver; never a credential. */
+  targetResolution?: RequesterTargetResolutionHost;
   signal?: AbortSignal;
 }>;
 
@@ -1600,7 +1607,10 @@ async function prepareRequesterAccountActionContextWithCustody(
           requesterHttpProjection: projected.requesterHttpProjection, requesterAccountExecutor: executor })) {
           if (value) Object.defineProperty(authorization, key, { value, enumerable: false });
         }
-        return { authorization: rebindRequesterAccountActionContext(authorization, projected, context), executor };
+        // Target reads use the requester's own admitted Account, never the installed one.
+        const resolveTarget = createDaemonExternalActionTargetResolver({ ...input.targetResolution,
+          credentials: context.credentials, serverApiUrl: context.serverHttpBaseUrl });
+        return { authorization: rebindRequesterAccountActionContext(authorization, projected, context), executor, resolveTarget };
       };
       const retainOperation = async (source: RequesterAccountActionContext, signal?: AbortSignal):
         ReturnType<NonNullable<RequesterAccountActionContext['retainForOperation']>> => {

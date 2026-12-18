@@ -12352,8 +12352,12 @@ export async function startDaemonSessionControlRuntime(
             const isRetainedCustodyCurrent = async () => !controlRuntimeResourcesDisposed && !isRuntimePublicationQuiescing()
               && !shutdownCancellationDomains.daemonWorkSignal.aborted;
             let executeManagedFiniteWake: ((request: ManagedMachinePolicyRequest) => Promise<ActionExecuteResult>) | undefined;
-            let requesterTargetResolver: ReturnType<typeof createDaemonExternalActionTargetResolver> | undefined;
             const prepared = await prepareInstalledRequesterAccountActionContext({ authorization, purpose: privatePurpose,
+              targetResolution: {
+                ...(params.resolveServerFeaturesSnapshot ? { resolveServerFeaturesSnapshot: params.resolveServerFeaturesSnapshot } : {}),
+                ...(params.currentMachineHost ? { currentMachineHost: params.currentMachineHost } : {}),
+                ...(params.currentMachineHomeDir ? { currentMachineHomeDir: params.currentMachineHomeDir } : {}),
+              },
               ...(ownExternalSessionCloudRead ? { ownExternalSessionCloudRead } : {}),
               isRetainedCustodyCurrent,
               ...(verifyWorkspaceSyncPrepareCurrent ? { verifyWorkspaceSyncPrepareCurrent } : {}),
@@ -12398,12 +12402,6 @@ export async function startDaemonSessionControlRuntime(
                 ?? Promise.resolve(null),
               createApiTokenSessionExecutor: credentials => createExternalActionExecutor(credentials),
               createExecutor: (admitted, installation) => {
-                requesterTargetResolver = createDaemonExternalActionTargetResolver({
-                  credentials: admitted.credentials, serverApiUrl: admitted.serverHttpBaseUrl,
-                  ...(params.resolveServerFeaturesSnapshot ? { resolveServerFeaturesSnapshot: params.resolveServerFeaturesSnapshot } : {}),
-                  ...(params.currentMachineHost ? { currentMachineHost: params.currentMachineHost } : {}),
-                  ...(params.currentMachineHomeDir ? { currentMachineHomeDir: params.currentMachineHomeDir } : {}),
-                });
                 if (privatePurpose.kind === 'managed_finite_wake') {
                   const target = privatePurpose.target;
                   const native = createDaemonManagedMachineActionAdapter({ credentials: admitted.credentials,
@@ -12459,7 +12457,7 @@ export async function startDaemonSessionControlRuntime(
                     machineId: params.machineId, installation, stopSession }));
               },
               ...(signal ? { signal } : {}) });
-            return prepared ? { ...prepared, ...(requesterTargetResolver ? { resolveTarget: requesterTargetResolver } : {}),
+            return prepared ? { ...prepared,
               ...(executeManagedFiniteWake ? { executeManagedFiniteWake } : {}) } : null;
           },
           resolveEncryption: async (signal) => {

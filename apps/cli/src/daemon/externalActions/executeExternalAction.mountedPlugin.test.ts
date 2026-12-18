@@ -30,7 +30,7 @@ import { openExternalActionRequesterAccountContextV1, sealExternalActionRequeste
 import type { DaemonPluginMountedInvocationV1 } from '@happier-dev/protocol/plugins/actions/daemonInvocationV1';
 import { createAdmittedPluginRuntimeFixture, createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createAutomationConversationActionExecutor } from '@/plugins/runtime/automations/automationConversationActionExecutor';
-import { createDaemonApprovalExecutionOriginCurrentness } from './daemonExternalActionTargetResolver';
+import { createDaemonApprovalExecutionOriginCurrentness, createDaemonExternalActionTargetResolver } from './daemonExternalActionTargetResolver';
 import { registerExternalActionRpcHandler } from '@/rpc/handlers/externalAction';
 import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, parseExternalActionDaemonDispatchResultV1 } from '@happier-dev/protocol';
 import { ACTION_API_SERVER_ORIGIN } from '@happier-dev/protocol/rpc';
@@ -350,6 +350,7 @@ describe('external Action mounted plugin admission', () => {
             machineId: target.machineId, installationId: 'installation-1', serverIdentityId: 'srv_home-1',
             installationPrivateKey: key.secretKey, includeInvocation: true });
           return opened ? { authorization, invocation: opened.invocation, executor: execution,
+            resolveTarget: createDaemonExternalActionTargetResolver({ credentials, serverApiUrl: channel.serverUrl }),
             resolveEncryption: async () => null, dispose: async () => {} } : null;
         },
         acquirePluginRuntimeRegistryLease: async () => {
