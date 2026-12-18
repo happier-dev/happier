@@ -3425,6 +3425,7 @@ export type ApplySessionTurnMutationResult =
         reason?: ApplySessionTurnMutationNoOpReason;
         receipt: SessionTurnMutationReceiptV1;
         latestTurnId: string | null;
+        latestTurnAuthorityInput?: import('@happier-dev/protocol/sessions/turns/sessionTurnV1').SessionTurnAuthorityInputV1;
         latestTurnStatus: PrimaryTurnStatusV1 | null;
         latestTurnStatusObservedAt: number | null;
         lastRuntimeIssue: SessionRuntimeIssueV1 | null;
@@ -3594,15 +3595,17 @@ function sessionTurnRowRuntimeIssue(row: SessionTurnApplicationRow | null): Sess
 }
 
 function buildTranscriptAnchorsJson(mutation: SessionTurnMutationV1): string | undefined {
-    if (
-        mutation.action !== "begin"
-        && mutation.action !== "append_transcript_anchors"
-        && mutation.action !== "mark_rollback_eligible"
-        && mutation.action !== "complete"
-    ) {
-        return undefined;
-    }
-    return mutation.transcriptAnchors ? JSON.stringify(mutation.transcriptAnchors) : undefined;
+    const authorityInputId = mutation.action === "begin" || mutation.action === "touch_active"
+        ? mutation.currentAuthorityInputId : undefined;
+    const transcriptAnchors = "transcriptAnchors" in mutation ? mutation.transcriptAnchors : undefined;
+    if (!transcriptAnchors && authorityInputId === undefined) return undefined;
+    const anchors: Record<string, unknown> = { ...transcriptAnchors };
+    // Only the closed host mutation can supply the current admitted source.
+    delete anchors.admittedAuthorityInput;
+    if (authorityInputId !== undefined && "turnId" in mutation) anchors.admittedAuthorityInput = {
+        turnId: mutation.turnId, localId: authorityInputId, observedAt: mutation.observedAt,
+    };
+    return JSON.stringify(anchors);
 }
 
 function parseTranscriptAnchorsJson(value: string | null | undefined): Record<string, unknown> {
@@ -3630,17 +3633,16 @@ function mergeTranscriptAnchorsJson(
     currentJson: string | null | undefined,
     mutation: SessionTurnMutationV1,
 ): string | undefined {
-    if (
-        mutation.action !== "begin"
-        && mutation.action !== "append_transcript_anchors"
-        && mutation.action !== "mark_rollback_eligible"
-        && mutation.action !== "complete"
-    ) {
-        return undefined;
-    }
-    if (!mutation.transcriptAnchors) return undefined;
+    const authorityInputId = mutation.action === "begin" || mutation.action === "touch_active"
+        ? mutation.currentAuthorityInputId : undefined;
+    const transcriptAnchors = "transcriptAnchors" in mutation ? mutation.transcriptAnchors : undefined;
+    if (!transcriptAnchors && authorityInputId === undefined) return undefined;
     const existing = parseTranscriptAnchorsJson(currentJson);
-    const incoming = mutation.transcriptAnchors as Record<string, unknown>;
+    const incoming: Record<string, unknown> = { ...transcriptAnchors };
+    delete incoming.admittedAuthorityInput;
+    if (authorityInputId !== undefined && "turnId" in mutation) incoming.admittedAuthorityInput = {
+        turnId: mutation.turnId, localId: authorityInputId, observedAt: mutation.observedAt,
+    };
     const merged: Record<string, unknown> = { ...existing, ...incoming };
     const existingSeqs = Array.isArray(existing.userMessageSeqs) ? existing.userMessageSeqs : [];
     const incomingSeqs = Array.isArray(incoming.userMessageSeqs) ? incoming.userMessageSeqs : [];
@@ -3886,20 +3888,23 @@ function createSessionTurnAppliedResult(params: {
     mutation: SessionTurnMutationV1;
     turn: SessionTurnApplicationRow;
     receipt: SessionTurnMutationReceiptV1;
+    latestTurnStatusObservedAt: number | null;
     state?: ReturnType<typeof materializedSessionTurnState>;
     recipientCursors: SessionRecipientPublication[];
     badgeAttentionChanged: boolean;
     rollbackEligibleTurnStarts?: number[];
     recipientProjection: SessionTranscriptPublicationRecipientProjectionRow;
     deliveryAccess: SessionDeliveryAccess;
+    latestTurnAuthorityInput?: import('@happier-dev/protocol/sessions/turns/sessionTurnV1').SessionTurnAuthorityInputV1;
 }): SessionWriteInTxResult<Extract<ApplySessionTurnMutationResult, { ok: true }>> {
     const result = {
         ok: true,
         didApply: true,
         receipt: params.receipt,
         latestTurnId: params.state?.latestTurnId ?? params.turn.turnId,
+        ...(params.latestTurnAuthorityInput ? { latestTurnAuthorityInput: params.latestTurnAuthorityInput } : {}),
         latestTurnStatus: params.state?.latestTurnStatus ?? sessionTurnRowStatus(params.turn),
-        latestTurnStatusObservedAt: params.state?.latestTurnStatusObservedAt ?? params.mutation.observedAt,
+        latestTurnStatusObservedAt: params.state?.latestTurnStatusObservedAt ?? params.latestTurnStatusObservedAt,
         lastRuntimeIssue: params.state?.lastRuntimeIssue ?? sessionTurnRowRuntimeIssue(params.turn),
         recipientCursors: params.recipientCursors,
         badgeAttentionChanged: params.badgeAttentionChanged,
@@ -4419,17 +4424,20 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
         // Non-current settlements and annotations still change stored Turn facts.
         // The update returns this Session's publication fields for the recipient fanout below and its
         // recipient projection for the after-commit push (no re-read).
+        // A touch changes activity/input presentation, not the current status's clock.
+        const statusObservedAt = params.turnMutation.action === "touch_active"
+            ? session.latestTurnStatusObservedAt : observedAt;
         const publication = await tx.session.update({
             where: { id: params.turnMutation.sessionId },
             select: SESSION_TRANSCRIPT_PUBLICATION_RECIPIENT_PROJECTION_SELECT,
             data: shouldMaterialize ? {
                 latestTurnId: targetTurnId,
                 latestTurnStatus: appliedTurn.status,
-                latestTurnStatusObservedAt: observedAt,
+                latestTurnStatusObservedAt: statusObservedAt,
                 lastRuntimeIssue: appliedTurn.lastRuntimeIssueJson ?? null,
                 ...buildLegacyThinkingProjectionWriteData({
                     latestTurnStatus: appliedTurn.status,
-                    latestTurnStatusObservedAt: observedAt,
+                    latestTurnStatusObservedAt: statusObservedAt,
                 }),
             } : { updatedAt: new Date() },
         });
@@ -4460,7 +4468,7 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
                 sessionId: params.turnMutation.sessionId,
                 recipientAccountIds: access.recipientAccountIds,
                 publication,
-                hint: { latestTurnStatusObservedAt: params.turnMutation.observedAt },
+                hint: params.turnMutation.action === "touch_active" ? {} : { latestTurnStatusObservedAt: params.turnMutation.observedAt },
                 usageAccountingChanged: false,
                 // Turn rows and the latest-status projection: no transcript seq, metadata or archive change.
                 memoryInputsChanged: false,
@@ -4479,7 +4487,14 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
             mutation: params.turnMutation,
             turn: appliedTurn,
             receipt,
+            latestTurnStatusObservedAt: toObservedAtNumber(statusObservedAt),
             ...(!shouldMaterialize ? { state: materializedSessionTurnState(session) } : {}),
+            ...(shouldMaterialize && appliedTurn.status === "in_progress"
+                && (params.turnMutation.action === "begin" || params.turnMutation.action === "touch_active")
+                && params.turnMutation.currentAuthorityInputId
+                ? { latestTurnAuthorityInput: { turnId: appliedTurn.turnId, localId: params.turnMutation.currentAuthorityInputId,
+                    observedAt: params.turnMutation.observedAt } }
+                : {}),
             recipientCursors,
             badgeAttentionChanged,
             recipientProjection: publication,

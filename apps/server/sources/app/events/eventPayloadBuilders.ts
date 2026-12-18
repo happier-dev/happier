@@ -280,6 +280,7 @@ export function buildUpdateSessionUpdate(
         latestReadyEventAt?: number | null;
         latestReadyEventLocalId?: string;
         latestTurnId?: string | null;
+        latestTurnAuthorityInput?: import('@happier-dev/protocol/sessions/turns/sessionTurnV1').SessionTurnAuthorityInputV1;
         latestTurnStatus?: PrimaryTurnStatusV1 | null;
         latestTurnStatusObservedAt?: number | null;
         lifecycleStateReason?: MachineDeletedSessionLifecycleReason;
@@ -328,6 +329,7 @@ export function buildUpdateSessionUpdate(
         }
         if (projection.latestReadyEventLocalId) body.latestReadyEventLocalId = projection.latestReadyEventLocalId;
         if ('latestTurnId' in projection) body.latestTurnId = projection.latestTurnId ?? null;
+        if (projection.latestTurnAuthorityInput) body.latestTurnAuthorityInput = projection.latestTurnAuthorityInput;
         if ('latestTurnStatus' in projection) body.latestTurnStatus = projection.latestTurnStatus ?? null;
         if ('latestTurnStatusObservedAt' in projection) {
             body.latestTurnStatusObservedAt = projection.latestTurnStatusObservedAt ?? null;

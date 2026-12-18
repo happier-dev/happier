@@ -97,6 +97,7 @@ export interface Session {
     /** Viewer-private Follow census projection; absent is unknown. */
     receivedRuleCount?: number,
     latestTurnId?: string | null,
+    latestTurnAuthorityInput?: import('@happier-dev/protocol/sessions/turns/sessionTurnV1').SessionTurnAuthorityInputV1,
     latestTurnStatus?: PrimaryTurnStatusV1 | null,
     latestTurnStatusObservedAt?: number | null,
     lifecycleStateReason?: MachineDeletedSessionLifecycleReason,

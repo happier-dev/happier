@@ -676,6 +676,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       const inputId = runtimeForPromptLoop.readTurnStartingInputId?.(turnId);
       return inputId ? { turnId, inputId } : null;
     },
+    readCurrentTurnInput: () => runtimeForPromptLoop.readCurrentTurnAuthorityInput?.() ?? null,
     onTurnProgressChanged: ({ progress, observedAt }) => {
       void params.session.enqueueRegisteredSessionStateFieldMutation(createRegisteredSessionStateFieldMutation({
         sessionId: params.session.sessionId,

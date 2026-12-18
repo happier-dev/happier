@@ -604,6 +604,7 @@ export function buildUpdatedSessionProjectionFromSocketUpdate(params: {
                     ? null
                     : session.latestTurnId,
         latestTurnStatus: nextLatestTurnStatus,
+        ...(updateBody.latestTurnAuthorityInput ? { latestTurnAuthorityInput: updateBody.latestTurnAuthorityInput } : {}),
         lifecycleStateReason: projectedActive ? undefined : updateBody.lifecycleStateReason ?? session.lifecycleStateReason,
         latestTurnStatusObservedAt: readNullableTimestamp(
             updateBody.latestTurnStatusObservedAt,

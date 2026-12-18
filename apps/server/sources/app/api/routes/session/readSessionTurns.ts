@@ -3,8 +3,8 @@ import type { SessionTurnsProjectionV1Schema } from '@happier-dev/protocol/sessi
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { SESSION_ACCESS_SESSION_BATCH_SIZE, type SessionAccessOperationDecision } from '@/app/session/access/sessionAccess';
 import { readSessionTranscriptRowsInTx, type SessionTranscriptAccessWitness, type SessionTranscriptHeader } from '@/app/session/access/readSessionTranscriptRows';
-import { isExternalShareableSessionTurnVisible, isSessionTranscriptShareable, resolveSessionTranscriptNonOwnerRecencyMs } from '@/app/session/sessionTranscriptPublicationPolicy';
-import { parseStoredSessionTurns } from '@/app/session/turns/parseSessionTurnState';
+import { isExternalShareableSessionTurnVisible, isSessionTranscriptShareable, resolveSessionTranscriptNonOwnerRecencyMs, hasSessionTranscriptPublicationLiveFacts } from '@/app/session/sessionTranscriptPublicationPolicy';
+import { parseStoredSessionTurns, readStoredSessionTurnAuthorityInput } from '@/app/session/turns/parseSessionTurnState';
 import { inReadSnapshot } from '@/storage/inTx';
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
@@ -136,8 +136,16 @@ function projectTurns(sessionIds: readonly string[], access: Readonly<{
             const turns = parseStoredSessionTurns(recentCommittedTurns === undefined
                 ? rows.filter(row => isExternalShareableSessionTurnVisible({ row, publication: session })) : rows);
             const visible = new Set(turns.map(turn => turn.turnId));
+            const activeRow = recentCommittedTurns === undefined && session.latestTurnId && visible.has(session.latestTurnId)
+                && hasSessionTranscriptPublicationLiveFacts(session)
+                ? rows.find(row => row.turnId === session.latestTurnId && row.status === 'in_progress')
+                : undefined;
+            const authorityInput = activeRow ? readStoredSessionTurnAuthorityInput(activeRow.transcriptAnchorsJson) : undefined;
             results.set(sessionId, { status: 'fulfilled', value: { status: 200, body: {
                         v: 1, sessionId, ...(session.latestTurnId && visible.has(session.latestTurnId) ? { latestTurnId: session.latestTurnId } : {}),
+                        ...(authorityInput ? {
+                            latestTurnAuthorityInput: authorityInput,
+                        } : {}),
                         updatedAt: isSessionTranscriptShareable(session) ? resolveSessionTranscriptNonOwnerRecencyMs(session, session.updatedAt) : 0,
                         turns,
                     } } });

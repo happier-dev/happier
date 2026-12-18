@@ -65,6 +65,8 @@ export type SessionTranscriptSource = Readonly<{
     useEventEmphasis?(ids: readonly string[] | null, active: boolean): TranscriptEventEmphasisByMessageId | undefined;
     /** The first committed user input, once the owning transcript has covered its start. */
     useInitialUserMessage?(enabled: boolean): UserTextMessage | null;
+    /** Exact committed input referenced by the latest active Turn's Home projection. */
+    useCurrentTurnUserMessage?(enabled: boolean): UserTextMessage | null;
     useMessage(messageId: string): Message | null;
     /** `retain` keeps a held message across a change this reader does not present (see `createMessagesByRefsSelector`). */
     useMessagesByIds(ids: readonly string[], options?: MessagesByRefsSelectorOptions): readonly (Message | null)[];

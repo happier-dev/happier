@@ -594,14 +594,25 @@ function resolveOrderedSessionApply(
     }
     // Copied runtime shells do not publish turn documents. Full reads own an
     // explicit turn value; an omitted part preserves the current readable one.
-    if (source === 'projection' || !Object.hasOwn(incomingSession, 'sessionTurns')) {
-        const canRetainTurns = isSameHome && previousSession.encryptionMode === nextSession.encryptionMode
+    const preserveTurns = source === 'projection' || !Object.hasOwn(incomingSession, 'sessionTurns');
+    const authorityInput = nextSession.latestTurnAuthorityInput;
+    const previousAuthorityInput = previousSession.latestTurnAuthorityInput;
+    if (preserveTurns || authorityInput || previousAuthorityInput) {
+        const canReadTurns = isSessionContentReadable(readSessionContentAvailability(nextSession))
+            && nextSession.access !== null && nextSession.access?.capabilities.readTranscript !== false;
+        const canRetainTurns = canReadTurns && isSameHome && previousSession.encryptionMode === nextSession.encryptionMode
             && isSessionContentReadable(readSessionContentAvailability(previousSession))
-            && isSessionContentReadable(readSessionContentAvailability(nextSession))
-            && previousSession.access !== null && nextSession.access !== null
-            && previousSession.access?.capabilities.readTranscript !== false
-            && nextSession.access?.capabilities.readTranscript !== false;
-        applyPatch({ sessionTurns: canRetainTurns ? previousSession.sessionTurns : undefined });
+            && previousSession.access !== null && previousSession.access?.capabilities.readTranscript !== false;
+        if (preserveTurns) {
+            applyPatch({ sessionTurns: canRetainTurns ? previousSession.sessionTurns : undefined });
+        }
+        const activeTurnId = canReadTurns && nextSession.latestTurnStatus === 'in_progress' ? nextSession.latestTurnId : null;
+        let retainedAuthorityInput = activeTurnId && authorityInput?.turnId === activeTurnId ? authorityInput : undefined;
+        if (activeTurnId && canRetainTurns && previousAuthorityInput?.turnId === activeTurnId
+            && (!retainedAuthorityInput || previousAuthorityInput.observedAt > retainedAuthorityInput.observedAt)) {
+            retainedAuthorityInput = previousAuthorityInput;
+        }
+        if (authorityInput !== retainedAuthorityInput) applyPatch({ latestTurnAuthorityInput: retainedAuthorityInput });
     }
     // Additive-optional presentation projection: an omitted value carries no
     // information (older producer or partial writer), so it preserves the last

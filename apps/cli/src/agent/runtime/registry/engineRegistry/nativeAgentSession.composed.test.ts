@@ -11904,8 +11904,15 @@ describe('native Agent session host adapter', () => {
             session, 'continuation-session', undefined, undefined, undefined, undefined, undefined,
             undefined, undefined, [], undefined, undefined, undefined, reader => { readWitness = reader; },
         );
+        const mutations: SessionTurnMutationV1[] = [];
+        const lifecycle = createSessionTurnLifecycle({
+            session: { sessionId: 'continuation-session', enqueueSessionTurnMutation: mutation => { mutations.push(mutation); },
+            },
+            readCurrentTurnInput: () => runtime.readCurrentTurnAuthorityInput?.() ?? null,
+        });
         runtime.subscribeRuntimeEvents(event => {
             if (event.kind === 'turn-start') starts.push(parseHostEventPayloadV1('@happier/runtime/turn-start', event));
+            lifecycle.observeRuntimeEvent(event);
         });
         await runtime.sendTurnPrompt('first', {
             localId: 'input-original', turnId: 'first', userMessageSeq: 10,
@@ -11928,6 +11935,14 @@ describe('native Agent session host adapter', () => {
             inputId: 'input-original', turnId: 'continued', userMessageSeq: 10,
             causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only' },
         });
+        await lifecycle.drainAcceptedLifecycle();
+        expect(mutations.filter(mutation => mutation.action === 'begin')).toMatchObject([
+            { turnId: 'first', currentAuthorityInputId: 'input-original' },
+            { turnId: 'second', currentAuthorityInputId: 'input-newer' },
+            { turnId: 'continued', currentAuthorityInputId: 'input-original' },
+        ]);
+        expect(mutations.find(mutation => mutation.action === 'begin' && mutation.turnId === 'continued'))
+            .not.toHaveProperty('startingInputId');
         emit({ kind: 'turn-complete', turnId: 'continued' });
         expect(readWitness()).toBeNull();
         emit({ kind: 'turn-start', turnId: 'reused', startedBy: 'provider', causedByTurnId: 'first', continuationId: 'task' });
@@ -12079,7 +12094,11 @@ describe('native Agent session host adapter', () => {
         const persona = { serverId: 'home', sessionId };
         const attribution = { requestRef: 'initial', requester, persona, origin: null };
         const caller = { kind: 'session' as const, sessionId, starterDepth: 1, turnDepth: 2 };
-        const ceiling = { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'default' as const };
+        const ceiling = { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'default' as const,
+            sourceAuthority: { kind: 'mediatedExternal' as const, mediatorPluginId: 'happier.channels',
+                sourceRef: 'binding-1', sourceRevisionOrEpoch: 'rev-1', remoteApprovalMaxScope: 'off' as const,
+                admittedPermissionCeiling: 'default' as const, approvalProfileId: 'profile:channel-original' },
+        };
         const narrowed = {
             kind: 'admittedSessionInputV1' as const,
             admittedPermissionCeiling: 'read-only' as const,
@@ -12088,6 +12107,7 @@ describe('native Agent session host adapter', () => {
                 mediatorPluginId: 'happier.channels',
                 sourceRef: 'binding-1',
                 sourceRevisionOrEpoch: 'rev-1',
+                approvalProfileId: 'profile:channel-steered',
                 admittedPermissionCeiling: 'read-only' as const,
                 remoteApprovalMaxScope: 'off' as const,
             },
@@ -12117,11 +12137,22 @@ describe('native Agent session host adapter', () => {
         };
         const acceptSteer = () => {
             if (!deliveredSteer) throw new Error('Expected steer dispatch');
-            listener?.({ ...identity(), kind: 'input-accepted', inputIds: deliveredSteer.inputIds, delivery: deliveredSteer.delivery });
+            listener?.({ ...identity(), emittedAtMs: 100, kind: 'input-accepted', inputIds: deliveredSteer.inputIds, delivery: deliveredSteer.delivery });
             deliveredSteer = undefined;
         };
         const runtime = createNativeAgentSessionOperations(session, sessionId);
         const read = () => runtime.readActiveTurnAdmissionWitness?.();
+        const mutations: SessionTurnMutationV1[] = [];
+        const lifecycle = createSessionTurnLifecycle({
+            session: { sessionId, enqueueSessionTurnMutation: mutation => { mutations.push(mutation); },
+            },
+            readStartingInput: id => {
+                const inputId = runtime.readTurnStartingInputId?.(id);
+                return inputId ? { turnId: id, inputId } : null;
+            },
+            readCurrentTurnInput: () => runtime.readCurrentTurnAuthorityInput?.() ?? null,
+        });
+        runtime.subscribeRuntimeEvents(event => lifecycle.observeRuntimeEvent(event));
 
         try {
             await runtime.sendTurnPrompt('initial', {
@@ -12129,13 +12160,22 @@ describe('native Agent session host adapter', () => {
                 userMessageSeq: 7, userMessageSeqs: [6, 7],
                 causalPermissionAuthority: ceiling, actionRequestAttributionV1: attribution,
             });
-            const admitted = read();
+            let admitted = read();
             expect(admitted).toMatchObject({ inputId: 'initial', turnId, agentStartCaller: caller, causalPermissionAuthority: ceiling });
+            await runtime.steerInFlightTurn('owner steer without a profile', { localId: 'owner-first' });
+            acceptSteer();
+            await lifecycle.drainAcceptedLifecycle();
+            expect(runtime.readCurrentTurnAuthorityInput?.()).toEqual({ turnId, inputId: 'initial' });
+            expect(read()?.causalPermissionAuthority?.sourceAuthority?.approvalProfileId).toBe('profile:channel-original');
+            expect(mutations.filter(mutation => mutation.action === 'touch_active')).toHaveLength(0);
+            admitted = read();
             await runtime.steerInFlightTurn('narrow', {
                 localId: 'narrow', userMessageSeq: 8, userMessageSeqs: [8],
                 causalPermissionAuthority: narrowed, actionRequestAttributionV1: { ...attribution, requestRef: 'narrow' },
             });
             expect(read()).toEqual(admitted);
+            await lifecycle.drainAcceptedLifecycle();
+            expect(mutations.filter(mutation => mutation.action === 'touch_active')).toHaveLength(0);
             Object.assign(deliveredSteer?.causalPermissionAuthority ?? {}, { admittedPermissionCeiling: 'yolo' });
             acceptSteer();
             expect(read()).toMatchObject({
@@ -12150,16 +12190,34 @@ describe('native Agent session host adapter', () => {
             await runtime.steerInFlightTurn('legacy', { localId: 'legacy' });
             acceptSteer();
             expect(read()).toMatchObject({ inputId: 'initial', sourceInputId: 'legacy', causalPermissionAuthority: ceiling, actionRequestAttributionV1: attribution });
+            await lifecycle.drainAcceptedLifecycle();
+            expect(runtime.readCurrentTurnAuthorityInput?.()).toEqual({ turnId, inputId: 'initial' });
+            expect(read()?.causalPermissionAuthority?.sourceAuthority?.approvalProfileId).toBe('profile:channel-original');
+            expect(mutations.filter(mutation => mutation.action === 'begin')).toMatchObject([
+                { turnId, startingInputId: 'initial', currentAuthorityInputId: 'initial' },
+            ]);
+            expect(mutations.filter(mutation => mutation.action === 'touch_active')).toMatchObject([
+                { turnId, currentAuthorityInputId: 'narrow' },
+                { turnId, currentAuthorityInputId: 'initial' },
+            ]);
+            expect(mutations.filter(mutation => mutation.action === 'touch_active').every(mutation => !('startingInputId' in mutation))).toBe(true);
+            await runtime.steerInFlightTurn('another owner steer', { localId: 'owner-again' });
+            acceptSteer();
+            await lifecycle.drainAcceptedLifecycle();
+            expect(runtime.readCurrentTurnAuthorityInput?.()).toEqual({ turnId, inputId: 'initial' });
+            expect(mutations.filter(mutation => mutation.action === 'touch_active')).toHaveLength(2);
 
             const previousSource = read();
             await expect(runtime.steerInFlightTurn('authority change', {
                 localId: 'authority-change',
                 ...(change === 'permission'
-                    ? { causalPermissionAuthority: { ...ceiling, admittedPermissionCeiling: 'yolo' } }
+                    ? { causalPermissionAuthority: { ...ceiling, admittedPermissionCeiling: 'yolo',
+                        sourceAuthority: { ...ceiling.sourceAuthority, admittedPermissionCeiling: 'yolo' } } }
                     : { actionRequestAttributionV1: { ...attribution, requester: { ...requester, accountId: 'other' } } }),
             })).rejects.toThrow('requires fresh turn admission');
             expect(deliveredSteer).toBeUndefined();
             expect(read()).toEqual(previousSource);
+            expect(runtime.readCurrentTurnAuthorityInput?.()).toEqual({ turnId, inputId: 'initial' });
 
             listener?.({ ...identity(), kind: 'turn-complete', turnId });
             await runtime.sendTurnPrompt('fresh turn', {

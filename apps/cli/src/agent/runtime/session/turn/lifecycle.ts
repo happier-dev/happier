@@ -30,6 +30,8 @@ type SessionTurnLifecycleParams = Readonly<{
     readTurnFacts?: () => SessionTurnFactsV1;
     /** Exact native start cause, not the mutable active input of a later steer. */
     readStartingInput?: (turnId: string) => Readonly<{ inputId: string; turnId: string }> | null;
+    /** The native owner's current admitted source, including accepted steers and continuations. */
+    readCurrentTurnInput?: () => Readonly<{ inputId: string; turnId: string }> | null;
     readTeamCredentialFailureEvidence?: (turnId: string) => Promise<SessionBrokerApplicationFailureEvidence | null>;
     onTurnFactsChanged?: (input: Readonly<{ turnId: string; facts: SessionTurnFactsV1 | null }>) => void;
     onTurnProgressChanged?: (input: Readonly<{ progress: SessionTurnProgressV1 | null; observedAt: number }>) => void;
@@ -71,6 +73,7 @@ function stableMutationId(params: Readonly<{
             emittedAtMs: params.event.emittedAtMs,
             turnId: 'turnId' in params.event ? params.event.turnId : null,
             agentTurnId: 'agentTurnId' in params.event ? params.event.agentTurnId ?? null : null,
+            ...(params.event.kind === 'input-accepted' ? { inputIds: params.event.inputIds } : {}),
         }))
         .digest('hex')
         .slice(0, 32);
@@ -103,6 +106,7 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
             ? projectAutomationSessionLifecycleLaunchProfileId(metadata.profileId) : null } : undefined;
     };
     let activeTurnId: string | null = null;
+    let authorityInputId: string | null = null;
     let activeSendRequestId: string | undefined;
     let toolsRan: boolean | undefined;
     // Unknown until first observation: remove any fact retained from a prior runner.
@@ -400,6 +404,8 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
                 activeTurnId = event.turnId;
                 const facts = params.readTurnFacts?.();
                 const startingInput = params.readStartingInput?.(event.turnId);
+                const currentInput = params.readCurrentTurnInput?.();
+                authorityInputId = currentInput?.turnId === event.turnId ? currentInput.inputId : null;
                 if (facts) params.onTurnFactsChanged?.({ turnId: event.turnId, facts });
                 publish(
                     {
@@ -408,11 +414,27 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
                         turnId: event.turnId,
                         ...(startingInput?.turnId === event.turnId
                             ? { startingInputId: startingInput.inputId } : {}),
+                        ...(currentInput?.turnId === event.turnId
+                            ? { currentAuthorityInputId: currentInput.inputId } : {}),
                         ...facts,
                         ...(event.agentTurnId ? { agentTurnId: event.agentTurnId } : {}),
                     } satisfies RuntimeSessionTurnMutationV1,
                     { event: 'task_started', turnId: event.turnId },
                 );
+                return;
+            }
+
+            if (event.kind === 'input-accepted' && event.delivery.kind === 'steer') {
+                const currentInput = params.readCurrentTurnInput?.();
+                if (currentInput && currentInput.turnId === activeTurnId && event.delivery.turnId === activeTurnId
+                    && currentInput.inputId !== authorityInputId) {
+                    authorityInputId = currentInput.inputId;
+                    publish({
+                        ...buildMutationBase({ session: params.session, agentId: params.agentId, action: 'touch_active', event }),
+                        action: 'touch_active', turnId: activeTurnId,
+                        currentAuthorityInputId: currentInput.inputId,
+                    });
+                }
                 return;
             }
 

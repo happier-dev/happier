@@ -5052,6 +5052,16 @@ causal input for Action provenance. The runner compares its permission ceiling
 with the admitted ceiling and refuses requester changes or broader authority
 before provider delivery. A rejected steer leaves the previous source active.
 A steer without causal authority inherits the admitted turn's authority.
+The native owner identifies the input that supplied the enforced profile. An
+unprofiled owner steer retains the admitted Channel input; a profiled steer
+supplies its own input, and a provider continuation restores its retained input.
+The Turn lifecycle publishes that input on begin and when accepted steering
+changes it. This projection is separate from the immutable starting input used
+by exchange reconciliation. Its observation time lets a newer authority survive
+a slower same-Turn read; steering does not restart the Turn status clock.
+The Session banner follows the authority input through the existing transcript
+owner. Once the transcript is loaded, it reads the one missing message on
+another device without paging the transcript or changing its window.
 The private runner and daemon load together in 0.3 development. Stored Session
 data and Home transport are unaffected.
 

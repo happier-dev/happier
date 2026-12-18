@@ -223,6 +223,8 @@ export type RuntimeTurnOperations = Readonly<{
   readActiveTurnInputId?: () => string | null;
   /** Exact initial native input for a canonical started turn; later steers cannot replace it. */
   readTurnStartingInputId?: (turnId: string) => string | null;
+  /** Native owner selects the input supplying the currently enforced approval profile. */
+  readCurrentTurnAuthorityInput?: () => Readonly<{ turnId: string; inputId: string }> | null;
   readActiveTurnAdmissionWitness?: () => AgentInvocationTurnAdmissionWitness | null;
   /**
    * Prepare the live, process-local metadata required by the Agent's existing

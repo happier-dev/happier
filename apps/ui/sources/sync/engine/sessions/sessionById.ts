@@ -1297,6 +1297,7 @@ async function fetchAndApplySessionByIdWithHistory(
     ...(sessionTurns
       ? {
         sessionTurns,
+        ...(sessionTurns?.latestTurnAuthorityInput ? { latestTurnAuthorityInput: sessionTurns.latestTurnAuthorityInput } : {}),
         rollbackEligibleTurnStarts,
       }
       : params.includeTurnsProjection === false && previousSession?.encryptionMode === encryptionMode
