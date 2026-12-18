@@ -3,8 +3,10 @@ import { createServer } from 'node:http';
 /** Genuine external Anthropic HTTP boundary for isolated native-Claude regressions. */
 export async function startAnthropicSseBoundary(options: Readonly<{
     firstToolCall?: Readonly<{ name: string; input: Record<string, unknown> }>;
+    toolUseStopWithoutToolCall?: () => boolean;
 }> = {}) {
     let toolCallSent = false;
+    const requestedModels: string[] = [];
     const server = createServer(async (request, response) => {
         let body = '';
         for await (const chunk of request) body += chunk.toString();
@@ -19,6 +21,7 @@ export async function startAnthropicSseBoundary(options: Readonly<{
             return;
         }
         const input = JSON.parse(body) as { model: string };
+        requestedModels.push(input.model);
         const message = { id: 'msg_local', type: 'message', role: 'assistant', model: input.model,
             content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } };
         response.writeHead(200, { 'content-type': 'text/event-stream' });
@@ -35,7 +38,7 @@ export async function startAnthropicSseBoundary(options: Readonly<{
             { type: 'message_start', message },
             ...contentEvents,
             { type: 'content_block_stop', index: 0 },
-            { type: 'message_delta', delta: { stop_reason: toolCall ? 'tool_use' : 'end_turn', stop_sequence: null }, usage: { output_tokens: 1 } },
+            { type: 'message_delta', delta: { stop_reason: toolCall || options.toolUseStopWithoutToolCall?.() ? 'tool_use' : 'end_turn', stop_sequence: null }, usage: { output_tokens: 1 } },
             { type: 'message_stop' },
         ]) response.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
         response.end();
@@ -45,6 +48,7 @@ export async function startAnthropicSseBoundary(options: Readonly<{
     if (!address || typeof address === 'string') throw new Error('Missing localhost server address');
     return {
         url: `http://127.0.0.1:${address.port}`,
+        requestedModels,
         close: async () => {
             server.closeAllConnections();
             await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));

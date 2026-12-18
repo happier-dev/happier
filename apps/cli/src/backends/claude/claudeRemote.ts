@@ -37,6 +37,7 @@ import type { ClaudeEffectiveModelObservation } from './sessionModels/effectiveM
 import { readClaudeMainChainAssistantModelId } from './sessionModels/readClaudeMainChainAssistantModelId';
 import { isLivePrimaryClaudeProviderMessage, isSidechainSessionHook } from './utils/sessionHookAttribution';
 import { completeClaudeRemoteClear } from './remote/localCommands';
+import { readClaudeSdkResultFailure } from './remote/resultTurnBoundary';
 import type { ClaudeRemotePermissionOptions } from './utils/permissionHandler';
 
 function buildClaudeEffortArgs(params: Readonly<{
@@ -152,6 +153,7 @@ export async function claudeRemote(opts: {
     // Callbacks
     onSessionFound: (id: string) => void,
     onThinkingChange?: (thinking: boolean) => void,
+    onProviderTurnFailed?: (error: Error) => void | Promise<void>,
     /** Called at a new provider submission, after input selection and before provider effects. */
     onBeforeProviderPrompt?: () => void | Promise<void>,
     onMessage: (message: SDKMessage) => void,
@@ -424,7 +426,15 @@ export async function claudeRemote(opts: {
             if (message.type === 'result') {
                 // The CLI already owns these sends; keep draining its result stream rather
                 // than waiting for another Pending message while that work is still running.
-                if (promptSettlements.shouldRetainForegroundForResult(message)) continue;
+                const failure = readClaudeSdkResultFailure(message);
+                if (promptSettlements.shouldRetainForegroundForResult(message)) {
+                    if (failure) opts.onCompletionEvent?.(failure.message);
+                    continue;
+                }
+                if (failure) {
+                    await opts.onProviderTurnFailed?.(failure);
+                    throw failure;
+                }
                 updateThinking(false);
                 logger.debug('[claudeRemote] Result received, exiting claudeRemote');
 
