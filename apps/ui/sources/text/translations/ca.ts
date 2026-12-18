@@ -10801,7 +10801,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
         stopSessionConfirm: 'Segur que vols aturar aquesta sessió?',
         sessionStopped: "Sessió aturada",
         stopSessionHoldFailedTitle: 'No s’ha desat l’aturada',
-        stopSessionHoldFailed: 'L’agent es pot tornar a iniciar amb el missatge següent. Tria primer Mantén aturada.',
+        stopSessionHoldFailed: 'L’agent es pot tornar a iniciar amb el missatge següent. Si cal, obre la sessió. Tria Mantén aturada a sobre del camp del missatge.',
         inactiveNextMessageCanRestart: 'Aturada · El missatge següent la pot reprendre',
         keepSessionStopped: 'Mantén aturada',
         /** The short label where the Session is already in view (a row's swipe action). */

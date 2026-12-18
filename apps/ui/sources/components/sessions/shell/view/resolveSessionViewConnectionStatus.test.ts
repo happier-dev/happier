@@ -97,7 +97,7 @@ describe('resolveSessionViewConnectionStatus', () => {
         expect(metadata.sessionExplicitStopV1.requestId).toBe('person-stop-1');
     });
 
-    it('offers keeping an inactive Session stopped from its reopened owner view, until a hold is saved', () => {
+    it.each(['disconnected', 'stopped'] as const)('offers Keep stopped on reopening an eligible %s Session', (sessionStatusState) => {
         const ownerMetadata = { flavor: 'codex', codexSessionId: 'native-session-1' };
         const heldMetadata = writeSessionExplicitStopV1ToMetadata(ownerMetadata,
             { v: 1, cause: 'explicit_stop', requestId: 'retried-stop', requestedAtMs: 2000 });
@@ -105,7 +105,8 @@ describe('resolveSessionViewConnectionStatus', () => {
             ...baseInput,
             inactiveResumeAvailable: true,
             inactiveStatusText: 'Stopped',
-            sessionStatusState: 'disconnected',
+            sessionStatusState,
+            sessionStatusText: 'Stopped',
             sessionUnservable: true,
         } as const;
         const reopenWith = (ownerMetadataView: unknown, archivedAt: number | null = null) =>

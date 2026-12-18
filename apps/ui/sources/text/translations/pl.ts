@@ -11307,7 +11307,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
     stopSessionConfirm: "Czy na pewno chcesz zatrzymać tę sesję?",
     sessionStopped: "Sesja zatrzymana",
     stopSessionHoldFailedTitle: 'Nie zapisano zatrzymania',
-    stopSessionHoldFailed: 'Agent może się ponownie uruchomić po następnej wiadomości. Najpierw wybierz Pozostaw zatrzymaną.',
+    stopSessionHoldFailed: 'Agent może się ponownie uruchomić po następnej wiadomości. W razie potrzeby otwórz sesję. Wybierz Pozostaw zatrzymaną nad polem wiadomości.',
     inactiveNextMessageCanRestart: 'Zatrzymana · Następna wiadomość może ją wznowić',
     keepSessionStopped: 'Pozostaw zatrzymaną',
     /** The short label where the Session is already in view (a row's swipe action). */

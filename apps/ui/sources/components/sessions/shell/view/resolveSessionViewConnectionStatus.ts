@@ -255,7 +255,8 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
         && Boolean(inactiveStatusText);
     const inactiveRecoveryAvailable = !restartActive && !input.sessionStatusResuming && !sessionNeedsPersonNow
         && input.inactiveResumeAvailable && input.usageLimitRecoveryCardShown !== true;
-    const unheldStop = showsInactive && inactiveRecoveryAvailable && input.inactiveStop
+    const unheldStop = (showsInactive || input.sessionStatusState === 'stopped')
+        && inactiveRecoveryAvailable && input.inactiveStop
         && readSessionStopHoldAdmission(input.inactiveStop.session) === 'eligible' ? input.inactiveStop : null;
     const statusText = restartPending
         ? input.restartingText

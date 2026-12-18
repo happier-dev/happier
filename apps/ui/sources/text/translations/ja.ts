@@ -11770,7 +11770,7 @@ localTailscale: {
     stopSessionConfirm: "このセッションを停止してもよろしいですか？",
     sessionStopped: "セッションを停止しました",
     stopSessionHoldFailedTitle: '停止状態を保存できませんでした',
-    stopSessionHoldFailed: '次のメッセージでエージェントが再開することがあります。先に「停止したままにする」を選択してください。',
+    stopSessionHoldFailed: '次のメッセージでエージェントが再開することがあります。必要に応じてセッションを開き、メッセージ入力欄の上にある「停止したままにする」を選択してください。',
     inactiveNextMessageCanRestart: '停止中 · 次のメッセージで再開することがあります',
     keepSessionStopped: '停止したままにする',
     /** The short label where the Session is already in view (a row's swipe action). */
