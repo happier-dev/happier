@@ -327,6 +327,10 @@ function applyFirstMessageTitle<T extends FirstMessageTitleInput>(input: T): Omi
   };
 }
 
+export function hasSessionSpawnFirstInputV1(input: FirstMessageTitleInput): boolean {
+  return applyFirstMessageTitle(input).initialInput !== undefined;
+}
+
 function projectSessionSpawnNewActionSelectionV2(input: SessionSpawnNewActionAuthoringInputV2) {
   const { organizationPlacement, modelSelectionInput: _modelSelectionInput,
     connectedServicesAuthIntent: _connectedServicesAuthIntent, spokenModelName: _spokenModelName, ...selection } = applyFirstMessageTitle(input);
@@ -367,7 +371,7 @@ const PresentSessionSpawnFirstInputV1Schema = lazyZodSchema(() => z.object(z.pic
 /** Project only the opaque creation identity for the first input of an ordinary person's Start. */
 export function projectPresentSessionSpawnFirstInputCreationTagV1(input: unknown, requestId: string) {
   const parsed = PresentSessionSpawnFirstInputV1Schema.safeParse(input);
-  if (!parsed.success || parsed.data.discussionParticipant || !applyFirstMessageTitle(parsed.data).initialInput) return undefined;
+  if (!parsed.success || parsed.data.discussionParticipant || !hasSessionSpawnFirstInputV1(parsed.data)) return undefined;
   const creationKey = resolveSessionSpawnCreationKeyV1(parsed.data.creationKey, requestId);
   return creationKey ? deriveSessionCreationTagV1({ callerCreationNamespace: PRESENT_USER_SESSION_CREATION_NAMESPACE, creationKey }) : undefined;
 }

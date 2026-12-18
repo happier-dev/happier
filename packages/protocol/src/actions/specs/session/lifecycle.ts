@@ -3,7 +3,7 @@ import { lazyActionSpecArray } from '../../lazyActionSpecValue.js';
 import { SESSION_WORKSPACE_RETURN_ACTION_SPECS_V1 } from './projectFilesReturn.js';
 import { sessionProjectFilesConsumeRequesterAccountContentV1 } from '../../../sessions/creation/sessionProjectFilesOpenV1.js';
 import { selectTeamCredentialSourcesForApproval } from '../teamCredentialApproval.js';
-import { admitSessionSpawnNewTargetedAuthoringInputV2, projectSessionSpawnNewActionInputV2 } from '../../../sessions/creation/sessionSpawnNewInputV2.js';
+import { admitSessionSpawnNewTargetedAuthoringInputV2, hasSessionSpawnFirstInputV1, projectSessionSpawnNewActionInputV2 } from '../../../sessions/creation/sessionSpawnNewInputV2.js';
 import { SessionSpawnNewResultV1Schema, SessionSpawnNewActionResultV1Schema, readSessionSpawnNewActionResultV1 } from '../../../sessions/creation/sessionSpawnNewResultV1.js';
 import type { ActionSpecProjectionMetadata, ActionSpecSurfaceBindings, ActionSurfaceBindingContext, PreNormalizedActionSpec } from '../definition.js';
 import { actionInputServerId } from '../definition.js';
@@ -782,9 +782,10 @@ function createSessionSpawnActionSpecs(): readonly [SessionSpawnActionSpec] {
     requesterAccountContentDemandForInput: input => {
       const parsed = SessionSpawnNewInputSchema.parse(input);
       // In-place placement resolves the requester's accepted Project Workspace.
-      return parsed.sessionPlacement?.kind === 'in_place'
+      if (parsed.sessionPlacement?.kind === 'in_place'
         || Boolean(parsed.machineSetupPlanInput)
-        || sessionProjectFilesConsumeRequesterAccountContentV1(parsed);
+        || sessionProjectFilesConsumeRequesterAccountContentV1(parsed)) return true;
+      return hasSessionSpawnFirstInputV1(parsed) ? 'own-account' : false;
     },
     projectObservationInput: projectSessionSpawnNewObservationInput,
     approvalPresentation: { summary: () => null, teamCredentialSources: selectTeamCredentialSourcesForApproval,

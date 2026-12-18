@@ -476,12 +476,12 @@ function parseSessionV2ListRow(value: unknown, context: string): SessionV2ListRo
   return parsed.data;
 }
 
-export async function fetchSessionsV2(baseUrl: string, token: string, opts?: { cursor?: string; limit?: number }): Promise<{
+export async function fetchSessionsV2(baseUrl: string, token: string, opts?: { cursor?: string; limit?: number; archivedOnly?: boolean }): Promise<{
   sessions: SessionV2ListRow[];
   nextCursor: string | null;
   hasNext: boolean;
 }> {
-  const endpoint = `${baseUrl}/v2/sessions`;
+  const endpoint = `${baseUrl}${opts?.archivedOnly ? '/v2/sessions/archived' : '/v2/sessions'}`;
   const url = new URL(endpoint);
   if (typeof opts?.cursor === 'string') url.searchParams.set('cursor', opts.cursor);
   if (typeof opts?.limit === 'number' && Number.isFinite(opts.limit)) url.searchParams.set('limit', String(opts.limit));

@@ -18,10 +18,12 @@ import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/proto
 import { invokeHostReviewedChildV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { ACCOUNT_SECURITY_PATH_V1, AccountSecurityGetResponseV1Schema } from '@happier-dev/protocol/auth/accountSecurity';
-import { prepareRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
+import { prepareRequesterAccountActionContext, projectInstalledCredentialsForCall } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { ConnectedAccountCatalogRowReadResponseV1Schema, ConnectedPurposeCatalogV1Schema } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 
 import {
+  API_TOKEN_FULL_GRANT_V1,
   buildSessionSpawnInitialInputLocalIdV1,
   deriveSessionCreationTagV1,
   SessionCreationCorrespondenceV1Schema,
@@ -68,7 +70,7 @@ import { submitSpawnInitialInput } from './submitSpawnInitialInput';
 import { SpawnDaemonSessionRequestSchema } from '@/rpc/handlers/spawnSessionOptionsContract';
 import { buildSessionSpawnInitialInputAdmissionForLocalIdV1 } from './sessionInputAdmissionIdentity';
 import { buildSessionMetadataEnvelopeCreateFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
-import { createAccountEncryptionCurrentnessFixture, createCurrentSessionProjectionRecordFixture, createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createAccountEncryptionCurrentnessRequestFixture, createCurrentSessionProjectionRecordFixture, createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
 import { createWorkflowRequesterCustody, listWorkflowRequesterCredentialScopes } from '@/daemon/workflows/requesterCustody';
 
 // Only HTTP/authentication and exact-machine transport boundaries are replaced;
@@ -477,9 +479,8 @@ describe('canonical Session creation admission', () => {
       metadataLayoutVersion: fields.metadataLayoutVersion, metadata: fields.sharedMetadata.ciphertext,
       ownerMetadata: fields.ownerMetadata, dataEncryptionKey: null });
     fetchSessionById.mockResolvedValue(session);
-    fetchAccountEncryptionCurrentness.mockResolvedValue({ mode, version: 1, signingKeyFingerprint: null,
-      contentKeyFingerprint: null, updatedAt: 1,
-      recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } });
+    const readCurrentness = createAccountEncryptionCurrentnessRequestFixture(credentials);
+    fetchAccountEncryptionCurrentness.mockImplementation(async () => (await readCurrentness()).data);
     vi.stubGlobal('fetch', vi.fn(async () => Response.json(FeaturesResponseSchema.parse({ features: {},
       capabilities: { encryption: { storagePolicy: 'optional', allowAccountOptOut: true, defaultAccountMode: mode } } }))));
     let saved: import('@/api/types').SessionMessageContent | null = null;
@@ -501,9 +502,14 @@ describe('canonical Session creation admission', () => {
       }
       throw new Error(`Unexpected creation request ${url}`);
     });
+    let retainedInputReadAvailable = true;
     vi.mocked(axios.get).mockImplementation(async url => {
-      if (String(url).endsWith('/pending')) return { status: 200, data: { pending: saved && custody === 'pending'
-        ? [{ localId: firstLocalId, content: saved }] : [] } };
+      if (String(url).endsWith(ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1)) return await readCurrentness();
+      if (String(url).endsWith('/pending')) {
+        if (!retainedInputReadAvailable) throw new Error('Retained input read unavailable');
+        return { status: 200, data: { pending: saved && custody === 'pending'
+          ? [{ localId: firstLocalId, content: saved }] : [] } };
+      }
       if (String(url).includes('/messages/by-local-id/')) {
         if (saved && custody === 'transcript') return { status: 200, data: { message: { id: 'committed-first-input',
           seq: 1, localId: firstLocalId, createdAt: 1, updatedAt: 1, content: saved } } };
@@ -549,7 +555,7 @@ describe('canonical Session creation admission', () => {
       status: 'rejected', code: 'session_input_idempotency_conflict' } });
     expect(await invoke('ui', undefined, { v: 1, mentions: [{ kind: 'partner.reference', ref: 'partner:changed', token: 'fixture' }] }))
       .toMatchObject({ disposition: 'rejoined', initialInput: { status: 'rejected', code: 'session_input_idempotency_conflict' } });
-    vi.mocked(axios.get).mockRejectedValue(new Error('Retained input read unavailable'));
+    retainedInputReadAvailable = false;
     expect(await invoke('ui')).toMatchObject({ disposition: 'rejoined', initialInput: {
       status: 'outcomeUnknown', localId: firstLocalId, code: 'session_input_rejoin_unavailable' } });
     expect(admissions).toBe(1);
@@ -1558,7 +1564,11 @@ describe('canonical Session creation admission', () => {
       metadataLayoutVersion: fields.metadataLayoutVersion, metadata: fields.sharedMetadata.ciphertext,
       ownerMetadata: fields.ownerMetadata,
     }));
-    fetchAccountEncryptionCurrentness.mockResolvedValue(createAccountEncryptionCurrentnessFixture({ mode: 'e2ee' }));
+    const readCurrentness = createAccountEncryptionCurrentnessRequestFixture(credentials);
+    vi.mocked(axios.get).mockImplementation(async url => {
+      if (String(url).endsWith(ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1)) return await readCurrentness();
+      throw new Error(`Unexpected creation HTTP read ${url}`);
+    });
     vi.stubGlobal('fetch', vi.fn(async () => Response.json(FeaturesResponseSchema.parse({ features: {},
       capabilities: { encryption: { storagePolicy: 'optional', allowAccountOptOut: true, defaultAccountMode: 'e2ee' } } }))));
     const open = vi.spyOn(tweetnacl.secretbox, 'open');
@@ -1567,6 +1577,50 @@ describe('canonical Session creation admission', () => {
       sessionId: 'session-created', disposition: 'created', session: { id: 'session-created', path: '/repo' },
     });
     expect(open.mock.calls.filter(([, nonce]) => ownerNonce.equals(nonce))).toHaveLength(1);
+  });
+
+  it('refuses a metadata-only E2EE token starting with authored input before Session birth', async () => {
+    const secret = new Uint8Array(32).fill(13);
+    const installedCredentials = { token: params.credentials.token, encryption: { type: 'legacy' as const, secret } };
+    const requesterAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed-spawn', binding: {
+      accountId: 'owner', principalId: 'owner', credentialId: '11111111-1111-4111-8111-111111111111',
+      grant: API_TOKEN_FULL_GRANT_V1, accountEncryptionMode: 'e2ee', custodianAccountId: 'owner',
+      serverIdentityId: 'home-a', machineId: 'machine-1', installationId: 'installation-1',
+      actionId: 'session.spawn_new', requestId: 'metadata-only-first-input', requestEnvelopeDigest: 'a'.repeat(43),
+      target: { kind: 'machine', machineId: 'machine-1' },
+    } });
+    const credentials = projectInstalledCredentialsForCall(installedCredentials, requesterAuthorization);
+    const accountEncryptionCurrentness = createAccountEncryptionCurrentnessFixture({ mode: 'e2ee' });
+    const fields = buildSessionMetadataEnvelopeCreateFields({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+      credentials: installedCredentials, accountEncryptionMode: 'e2ee', storedContentMode: 'e2ee',
+      encryptionKey: secret, encryptionVariant: 'legacy', agentState: null,
+      metadata: { path: '/repo', host: 'host', sessionCreationCorrespondenceV1: params.sessionCreationCorrespondence },
+    });
+    fetchSessionById.mockResolvedValue(createCurrentSessionProjectionRecordFixture({
+      ...createSessionNotificationContextFixture('session-created'),
+      encryptionMode: 'e2ee', share: null, active: true, archivedAt: null, dataEncryptionKey: null,
+      metadataLayoutVersion: fields.metadataLayoutVersion, metadata: fields.sharedMetadata.ciphertext,
+      ownerMetadata: fields.ownerMetadata,
+    }));
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json(FeaturesResponseSchema.parse({ features: {},
+      capabilities: { encryption: { storagePolicy: 'optional', allowAccountOptOut: true, defaultAccountMode: 'e2ee' } } }))));
+    const machineAdmissionTransport = vi.fn(async () => ({ status: 'accepted' as const, localId: 'unexpected-input' }));
+    const refusal = await createSpawnedSession({
+      ...params, credentials, accountEncryptionCurrentness,
+      initialInput: { text: 'Start the first turn' },
+      buildInitialInputHandoff: localId => buildSessionSpawnInitialInputAdmissionForLocalIdV1({
+        actionCaller: { kind: 'host' }, callerSurface: 'api', callerAuthority: 'account_automation', localId,
+      }),
+      machineAdmissionTransport,
+    }).then(() => null, (error: unknown) => error);
+
+    expect({ refusal, spawnCalls: spawn.mock.calls.length }).toMatchObject({
+      refusal: { ok: false, code: 'client_required', errorCode: 'client_required', effectAttempted: false,
+        details: { requiredFact: 'api_token_encryption_access' } },
+      spawnCalls: 0,
+    });
+    expect(machineAdmissionTransport).not.toHaveBeenCalled();
   });
 
   it('still refuses an unauthenticated rejoined Session after spawn settlement', async () => {

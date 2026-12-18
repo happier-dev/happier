@@ -68,7 +68,7 @@ import { createSessionCreationSpawnNonce } from '@/session/shared/spawnNonce';
 import { projectSessionSpawnFailure } from '@/session/creation/projectSessionSpawnFailure';
 import { measureSessionLaunchPhase, startSessionLaunchPhase } from '@/session/creation/sessionLaunchTiming';
 import { seedForkVisualsBestEffort } from '@/session/fork/seedForkVisuals';
-import type { ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
+import { assertAccountContentKeysAvailable, type ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
 import {
   createConnectedServiceChildLaunchContext,
   type ConnectedServiceChildLaunchContext,
@@ -1201,6 +1201,8 @@ async function createSpawnedSessionInTransportScope(
     }
   }
   params.signal?.throwIfAborted();
+  // Preserve a known requester content refusal before either creation path can commit a Session.
+  if (initialInputRequested) assertAccountContentKeysAvailable(params.credentials);
   const rejoinExistingCreation = async (afterSpawnFailure = false, observeBirthOnly = false): Promise<Awaited<ReturnType<typeof createSpawnedSession>> | null> => {
     // Restricted birth/rejoin is authenticated by the admitted daemon launch owner.
     if (params.accountEncryptionCurrentness === null || !params.sessionCreationTag || !params.sessionCreationCorrespondence) return null;

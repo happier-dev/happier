@@ -14,7 +14,8 @@ import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 } from '../account/settings/sessi
 import { buildBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
 import { ActionDefinitionV1Schema } from './actionDefinitionV1.js';
 import { ActionsSettingsV1Schema, normalizeActionsSettingsV1 } from './actionSettings.js';
-import { doesExternalActionConsumeRequesterAccountContentV1, PUBLIC_ACTION_INPUT_SCHEMAS } from './actionSpecs.js';
+import { allowsApiTokenContentDelegation } from '../auth/accountApiTokenCredentialV1.js';
+import { doesExternalActionConsumeRequesterAccountContentV1, PUBLIC_ACTION_INPUT_SCHEMAS, readExternalActionRequesterAccountContentDemandV1 } from './actionSpecs.js';
 import { admitSessionSpawnNewActionInputV2, SessionSpawnNewActionInputV2Schema } from '../sessions/creation/sessionSpawnNewInputV2.js';
 import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
 import { decideApprovalRequestTransition } from '../approvals/approvalRequestTransition.js';
@@ -1081,6 +1082,18 @@ describe('session.spawn_new canonical execution', () => {
         input,
       })).toBe(true);
     });
+
+  it('requests Account content for first delivery only in the opted-in caller’s own Account frame', () => {
+    const { externalActionTarget } = createExternalSpawnApprovalContext('spawn-first-message');
+    const demandFor = (text: string) => readExternalActionRequesterAccountContentDemandV1({
+      actionId: 'session.spawn_new', target: externalActionTarget,
+      input: { ...apiSpawnInput, initialInput: { text } },
+    });
+    const demand = demandFor('Start a review');
+    expect(allowsApiTokenContentDelegation(demand, true)).toBe(true);
+    expect(allowsApiTokenContentDelegation(demand, false)).toBe(false);
+    expect(demandFor('TITLE: Review')).toBe(false);
+  });
 
   it('does not demand requester Account content for an ordinary API spawn with an admitted target', () => {
     const { externalActionTarget } = createExternalSpawnApprovalContext('ordinary-spawn-content');

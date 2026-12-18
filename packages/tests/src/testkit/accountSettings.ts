@@ -18,6 +18,7 @@ import { admitAccountWritePolicy,
   openAccountScopedBlobCiphertext,
   sealAccountScopedBlobCiphertext,
   type AccountScopedCryptoMaterial,
+  type AdmittedAccountWritePolicy,
 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 
 import { fetchJson } from './http';
@@ -166,6 +167,7 @@ export async function upsertEncryptedAccountSettingsV2(params: Readonly<{
   token: string;
   settings: unknown;
   expectedVersion?: number;
+  writePolicy?: AdmittedAccountWritePolicy;
 }> & EncryptedAccountSettingsMaterial): Promise<number> {
   const expectedVersion = params.expectedVersion ?? (await fetchAccountSettingsV2(params)).version;
 
@@ -184,7 +186,7 @@ export async function upsertEncryptedAccountSettingsV2(params: Readonly<{
       content: {
         t: 'encrypted',
         c: sealAccountScopedBlobCiphertext({
-          writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+          writePolicy: params.writePolicy ?? admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
           kind: 'account_settings',
           material: resolveAccountSettingsMaterial(params),
           payload: params.settings,

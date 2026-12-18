@@ -385,12 +385,15 @@ describe('SDK protected invocation lifecycle through real HTTP', () => {
     });
     const client = connect({ endpoint: server.endpoint, token: credential });
     try {
-      await expect(client.machine('machine-1').actions.deployments.deploy({ serverId: pins.serverIdentityId,
+      const machine = client.machine('machine-1');
+      await expect(machine.actions.deployments.deploy({ serverId: pins.serverIdentityId,
         environmentId: 'environment', targetLinkId: 'runtime', requestKey: 'deploy' })).rejects.toMatchObject({ code: 'approval_required' });
+      const expected = custody === 'own' ? { contentPublicKey: pins.contentPublicKey, wrappingSecret: secret } : undefined;
+      expect(delegated).toEqual(expected);
+      delegated = null;
+      await expect(machine.sessions.get('session-1').waitForIdle()).rejects.toMatchObject({ code: 'approval_required' });
       expect(server.failures).toEqual([]);
-      expect(delegated).toEqual(custody === 'own' ? {
-        contentPublicKey: pins.contentPublicKey, wrappingSecret: secret,
-      } : undefined);
+      expect(delegated).toEqual(expected);
       expect(JSON.stringify(server.captured)).not.toContain(secret);
     } finally { await client.close(); await server.close(); }
   });

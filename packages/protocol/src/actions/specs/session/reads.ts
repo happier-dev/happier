@@ -427,6 +427,8 @@ function createSessionReadActionSpecs() {
   {
     id: 'session.wait.idle', executionPlacement: 'session', approval: {result: 'required'},
     originalExecution: { daemonIngressSurfaces: [] },
+    // Idle also depends on controlledByUser in encrypted AgentState, absent from the Home projection.
+    requesterAccountContentDemandForInput: () => 'own-account',
     title: 'Wait for session idle',
     description: 'Wait until the session becomes idle or the timeout elapses.',
     safety: 'safe',
