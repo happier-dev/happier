@@ -1055,10 +1055,10 @@ function createClient(
               accountId: encryption.pins.accountId,
               accountMaterial,
             });
-            let resolution = resolveMaterial();
+            let resolution = await resolveMaterial();
             if (resolution.kind === 'account' || resolution.kind === 'needs_account_material') {
               const accountMaterial = await getAccountMaterial();
-              resolution = resolveMaterial(accountMaterial);
+              resolution = await resolveMaterial(accountMaterial);
               if (resolution.kind === 'account') {
                 return {
                   kind: 'account',

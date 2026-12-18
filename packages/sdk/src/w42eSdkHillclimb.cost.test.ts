@@ -20,7 +20,7 @@ describe('W42-E External SDK hill-climb cost contracts', () => {
     expect(src).toMatch(/new Map<string,\s*ActionSpec/);
   });
 
-  it('indexes machine bootstrap rows in O(1) via WeakMap while preserving runner ambiguity refusal', () => {
+  it('indexes machine bootstrap rows in O(1) via WeakMap while preserving runner ambiguity refusal', async () => {
     const rawRows: ExternalActionMachineBootstrapV1[] = Array.from({ length: 300 }, (_, i) => ({
       id: `m_${i}`,
       kind: 'persistent',
@@ -47,7 +47,7 @@ describe('W42-E External SDK hill-climb cost contracts', () => {
     });
 
     for (let i = 0; i < 100; i += 1) {
-      const resolved = resolveMachineProtectedActionMaterial({
+      const resolved = await resolveMachineProtectedActionMaterial({
         rows: instrumentedRows,
         target: { kind: 'machine', machineId: 'm_299' },
         homeServerIdentityId: 'home_1',
@@ -77,7 +77,7 @@ describe('W42-E External SDK hill-climb cost contracts', () => {
         runnerClaim: { payload: { binding: { sessionId: 'sess_dup' } } },
       },
     ] as unknown as ExternalActionMachineBootstrapV1[];
-    expect(resolveMachineProtectedActionMaterial({
+    expect(await resolveMachineProtectedActionMaterial({
       rows: runnerRows,
       target: { kind: 'session', sessionId: 'sess_dup' },
       homeServerIdentityId: 'home_1',

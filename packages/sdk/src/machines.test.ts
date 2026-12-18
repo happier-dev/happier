@@ -2,8 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { deriveBoxPublicKeyFromSeed } from '@happier-dev/protocol/crypto/boxBundle';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { deriveAccountXWingDraft11PublicKey, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 
-import { parseMachineBootstrapRows, resolveMachineProtectedActionMaterial } from './machines.js';
+import { parseMachineBootstrapRows, resolveMachineProtectedActionMaterial, type ProtectedActionMaterial } from './machines.js';
 
 describe('shared Machine protected Action material', () => {
   const actorMaterial = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(17) };
@@ -16,7 +17,7 @@ describe('shared Machine protected Action material', () => {
     randomBytes: (length) => new Uint8Array(length).fill(31),
   }));
 
-  function resolve(envelope: string | null, accessState = 'ready') {
+  function resolve(envelope: string | null, accessState = 'ready', material: ProtectedActionMaterial = actorMaterial) {
     return resolveMachineProtectedActionMaterial({
       rows: parseMachineBootstrapRows([{
         id: 'alice-machine', kind: 'persistent', active: true,
@@ -26,15 +27,33 @@ describe('shared Machine protected Action material', () => {
           role: 'use', resourceMode: 'e2ee', accessState },
       }]),
       target: { kind: 'machine', machineId: 'alice-machine' },
-      homeServerIdentityId: 'home', accountId: 'bob', accountMaterial: actorMaterial,
+      homeServerIdentityId: 'home', accountId: 'bob', accountMaterial: material,
     });
   }
 
-  it('opens the exact target Machine key delivered to the actor', () => {
-    expect(resolve(recipientEnvelope)).toEqual({ kind: 'machine', material: { type: 'dataKey', machineKey } });
+  it('opens the exact target Machine key delivered to the actor', async () => {
+    expect(await resolve(recipientEnvelope)).toEqual({ kind: 'machine', material: { type: 'dataKey', machineKey } });
   });
 
-  it.each(['bob', 'alice'])('selects a Plain resource independently of %s Account encryption mode', (accountId) => {
+  it('opens the current Account recipient envelope published by a shared Machine', async () => {
+    const contentRoot = new Uint8Array(32).fill(61);
+    const envelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'machine',
+      suite: 'other',
+      dataKey: machineKey,
+      recipientPublicKey: await deriveAccountXWingDraft11PublicKey(contentRoot),
+      kem: await loadXWingDraft11(),
+      randomBytes: length => new Uint8Array(length).fill(31),
+    }));
+
+    expect(await resolve(envelope, 'ready', { ...actorMaterial, contentRoot }))
+      .toEqual({ kind: 'machine', material: { type: 'dataKey', machineKey } });
+    expect(await resolve(envelope)).toEqual({ kind: 'unavailable' });
+    expect(await resolve(envelope, 'ready', { ...actorMaterial, contentRoot: new Uint8Array(32).fill(7) }))
+      .toEqual({ kind: 'unavailable' });
+  });
+
+  it.each(['bob', 'alice'])('selects a Plain resource independently of %s Account encryption mode', async (accountId) => {
     const rows = parseMachineBootstrapRows([{
       id: 'alice-machine', kind: 'persistent', active: true,
       revokedAt: null, replacedByMachineId: null, installationId: 'alice-installation',
@@ -42,13 +61,13 @@ describe('shared Machine protected Action material', () => {
       access: { custodian: { accountId: 'alice', displayName: 'Alice' },
         role: 'use', resourceMode: 'plain', accessState: 'ready' },
     }]);
-    expect(resolveMachineProtectedActionMaterial({ rows,
+    expect(await resolveMachineProtectedActionMaterial({ rows,
       target: { kind: 'machine', machineId: 'alice-machine' },
       homeServerIdentityId: 'home', accountId,
     })).toEqual({ kind: 'plain' });
   });
 
-  it('requests Account material only after selecting an E2EE resource', () => {
+  it('requests Account material only after selecting an E2EE resource', async () => {
     const rows = parseMachineBootstrapRows([{
       id: 'alice-machine', kind: 'persistent', active: true,
       revokedAt: null, replacedByMachineId: null, installationId: 'alice-installation',
@@ -56,12 +75,12 @@ describe('shared Machine protected Action material', () => {
       access: { custodian: { accountId: 'alice', displayName: 'Alice' },
         role: 'use', resourceMode: 'e2ee', accessState: 'ready' },
     }]);
-    expect(resolveMachineProtectedActionMaterial({ rows,
+    expect(await resolveMachineProtectedActionMaterial({ rows,
       target: { kind: 'machine', machineId: 'alice-machine' }, homeServerIdentityId: 'home', accountId: 'bob',
     })).toEqual({ kind: 'needs_account_material' });
   });
 
-  it('refuses a Plain resource projection carrying an encrypted envelope', () => {
+  it('refuses a Plain resource projection carrying an encrypted envelope', async () => {
     const rows = parseMachineBootstrapRows([{
       id: 'alice-machine', kind: 'persistent', active: true,
       revokedAt: null, replacedByMachineId: null, installationId: 'alice-installation',
@@ -69,14 +88,14 @@ describe('shared Machine protected Action material', () => {
       access: { custodian: { accountId: 'alice', displayName: 'Alice' },
         role: 'use', resourceMode: 'plain', accessState: 'ready' },
     }]);
-    expect(resolveMachineProtectedActionMaterial({ rows,
+    expect(await resolveMachineProtectedActionMaterial({ rows,
       target: { kind: 'machine', machineId: 'alice-machine' }, homeServerIdentityId: 'home', accountId: 'bob',
     })).toEqual({ kind: 'unavailable' });
   });
 
-  it('never substitutes actor Account material for absent, stale or wrong-recipient shared material', () => {
-    expect(resolve(null)).toEqual({ kind: 'unavailable' });
-    expect(resolve(recipientEnvelope, 'key_pending')).toEqual({ kind: 'unavailable' });
+  it('never substitutes actor Account material for absent, stale or wrong-recipient shared material', async () => {
+    expect(await resolve(null)).toEqual({ kind: 'unavailable' });
+    expect(await resolve(recipientEnvelope, 'key_pending')).toEqual({ kind: 'unavailable' });
     const otherEnvelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
       purpose: 'machine',
       suite: 'legacy',
@@ -84,6 +103,6 @@ describe('shared Machine protected Action material', () => {
       recipientPublicKey: deriveBoxPublicKeyFromSeed(new Uint8Array(32).fill(5)),
       randomBytes: (length) => new Uint8Array(length).fill(29),
     }));
-    expect(resolve(otherEnvelope)).toEqual({ kind: 'unavailable' });
+    expect(await resolve(otherEnvelope)).toEqual({ kind: 'unavailable' });
   });
 });
