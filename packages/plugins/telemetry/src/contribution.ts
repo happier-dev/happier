@@ -110,18 +110,27 @@ export function createLocalCaptureContribution(options: LocalCaptureContribution
   const databaseMembers = new Map(members?.map(member => [member.source.variable, member]));
   const urls = selected.map(({ slot, offer }) => ({ ...offer, assignedPort: ports[slot]!,
    databaseMember: databaseMembers.get(offer.name) }));
-  const eligibleMembers = localOtlp && admitFinding ? (await Promise.all(urls.map(async ({ databaseMember }) => {
-   if (!databaseMember || !await admitFinding(databaseMember).catch(() => false)) return [];
-   return [[createCanonicalJsonSigningInput(databaseMember), projectAutomationDatabaseFindingSubjectV1(scope.serverId, databaseMember)] as const];
-  }))).flat() : undefined;
   const controller = new AbortController();
+  const candidates = localOtlp && admitFinding ? urls.flatMap(({ databaseMember }) => {
+   if (!databaseMember) return [];
+   const subject = projectAutomationDatabaseFindingSubjectV1(scope.serverId, databaseMember);
+   let admission: Promise<boolean> | undefined;
+   const active = () => !controller.signal.aborted && !options.signal?.aborted;
+   // Retain the launch's decision when a captured repetition first needs it.
+   const admit = async () => {
+    if (!active()) return undefined;
+    admission ??= admitFinding(databaseMember).catch(() => false);
+    return await admission && active() ? subject : undefined;
+   };
+   return [[createCanonicalJsonSigningInput(databaseMember), admit] as const];
+  }) : undefined;
   let lease: Awaited<ReturnType<typeof bindLocalCapture>>;
   try {
    lease = await options.acquireLocalCapture({ enabled: true,
     projectScope: scope, ownerAccountId, physicalRootIdentity: input.physicalRootIdentity,
     partition: captureSourcePartition(worktreeSource, ownerAccountId),
     ...(admitFinding && { worktreeSource }),
-    ...(eligibleMembers?.length && { findingSubjects: new Map(eligibleMembers) }),
+    ...(candidates?.length && { findingSubjects: new Map(candidates) }),
     urls,
     ...(localOtlp ? { otlpPort: ports.otlp! } : {}), signal: options.signal ?? controller.signal });
   } catch (error) {

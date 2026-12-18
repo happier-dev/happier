@@ -215,12 +215,29 @@ export function analyzeRequestQueries(
     return analyzeAttributedRequestQueries(attributeDatabaseExecutions(spans, executions));
 }
 
+const repeatedSelect = { statementKind: 'select', retryIdentity: '' } as const;
+const distinctParametersForSuspectedNPlusOne = 2;
+
+/** The indexed query page uses the same SELECT, retry, and parameter evidence policy as the trace. */
+export const REQUEST_REPETITION_SQL = {
+    eligible: `queryStatementKind = '${repeatedSelect.statementKind}' AND COALESCE(queryRetry,'') = '${repeatedSelect.retryIdentity}'`,
+    countByRequest: `
+requestRepetitions AS (
+ SELECT shape, traceId, spanId,
+ COUNT(*) AS selectCalls, SUM(queryDuration) AS selectDuration,
+ COUNT(DISTINCT queryParameter) >= ${distinctParametersForSuspectedNPlusOne} AS suspectedNPlusOne
+ FROM attributedQueries WHERE traceId IS NOT NULL AND shape <> '' AND repeatableSelect
+ GROUP BY shape,traceId,spanId
+),`,
+} as const;
+
 /** Classify the same logical executions used by the grouped query read. */
 export function analyzeAttributedRequestQueries(executions: readonly AttributedDatabaseExecution[]): readonly RepeatedQueryEvidence[] {
     const grouped = new Map<string, { request: RequestSpanEvidence; shape: string; executions: LogicalDatabaseExecution[] }>();
     for (const logical of executions) {
         const execution = logical.evidence;
-        if (execution.statementKind !== 'select' || !execution.shape || execution.retryOf) continue;
+        if (execution.statementKind !== repeatedSelect.statementKind || !execution.shape
+            || (execution.retryOf ?? '') !== repeatedSelect.retryIdentity) continue;
         const request = logical.request;
         if (!request) continue;
         const key = JSON.stringify([request.traceId, request.spanId, execution.shape]);
@@ -233,7 +250,7 @@ export function analyzeAttributedRequestQueries(executions: readonly AttributedD
         if (group.length < 2) continue;
         const parameterIdentities = new Set(group.map(item => item.evidence.parameterIdentity).filter(value => value !== undefined));
         const allParametersKnown = group.every(item => item.evidence.parameterIdentity !== undefined);
-        const kind = parameterIdentities.size > 1 ? 'suspected_n_plus_one'
+        const kind = parameterIdentities.size >= distinctParametersForSuspectedNPlusOne ? 'suspected_n_plus_one'
             : allParametersKnown ? 'duplicate_work' : 'repeated_query';
         result.push({
             traceId: request.traceId, requestSpanId: request.spanId, shape, kind,

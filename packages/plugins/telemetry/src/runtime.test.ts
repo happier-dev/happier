@@ -31,7 +31,7 @@ const worktreeDatabaseMember = { kind: 'worktree', accountId: 'account', install
 } satisfies PluginWorktreeDatabaseMemberV1;
 const worktreeDatabaseMemberKey = createCanonicalJsonSigningInput(worktreeDatabaseMember);
 const worktreeFindingSubjects = new Map([[worktreeDatabaseMemberKey,
-    projectAutomationDatabaseFindingSubjectV1(worktreeSource.serverId, worktreeDatabaseMember)]]);
+    async () => projectAutomationDatabaseFindingSubjectV1(worktreeSource.serverId, worktreeDatabaseMember)]]);
 function traceRequest(id = spanId) {
     return { resourceSpans: [{ resource: { attributes: [
         { key: 'service.version', value: { stringValue: 'build-123' } },
@@ -455,7 +455,7 @@ describe('capture runtime through real HTTP and SQLite', () => {
             await recordOrders(traceId, 1);
             await publisher({ source: worktreeSource, sourceScope: worktreeSourceScope, partition, traceIds: [traceId],
                 async selectSubjects(trace) {
-                    const selected = selectWorktreeFindingSubjects(trace, worktreeFindingSubjects);
+                    const selected = await selectWorktreeFindingSubjects(trace, worktreeFindingSubjects);
                     expect(selected.size).toBe(1);
                     if (cleared) await f.runtime.clear(partition);
                     return selected;

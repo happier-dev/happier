@@ -51,7 +51,7 @@ it('projects worktree findings in one summary read across healthy traces with no
             services: { events: { plugin: { emit } }, logger: { warn() {} } } });
         const start = fixture.statements.length;
         await publish({ source, sourceScope: { serverId: 'home', machineId: 'local' }, partition, traceIds: ids,
-            selectSubjects: trace => selectWorktreeFindingSubjects(trace, new Map([[member, subject]])),
+            selectSubjects: trace => selectWorktreeFindingSubjects(trace, new Map([[member, async () => subject]])),
         });
         expect(emitted).toMatchObject([{ subject, observation: { kind: 'suspected_n_plus_one' } }]);
         const summaryReads = fixture.statements.slice(start).filter(sql => /SELECT[\s\S]+FROM captureSummaries/.test(sql));

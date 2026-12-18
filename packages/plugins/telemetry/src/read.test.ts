@@ -174,7 +174,7 @@ describe('selected capture reads through SQLite', () => {
         } finally { f.close(); }
     });
 
-    it('keeps the grouped N+1 badge in parity with request evidence', async () => {
+    it('uses the suspected N+1 request as the grouped example instead of a newer duplicate request', async () => {
         const f = createCaptureSqliteFixture();
         try {
             for (const migration of captureMigrations) await migration.up(f.db);
@@ -188,6 +188,11 @@ describe('selected capture reads through SQLite', () => {
             const repeatedShape = 'select name from users where id = ?';
             const unknownShape = 'select name from teams where id = ?';
             const { parameterIdentity: _missing, ...unknown } = query('unknown', 'unused');
+            const duplicateRequest = { ...root('request-b', 'trace-b', 20), endpointRoute: '/audit' };
+            const duplicate = (id: string, parameterIdentity: string) => ({
+                ...query(id, parameterIdentity), databaseMemberKey,
+                at: 21, traceId: duplicateRequest.traceId, parentSpanId: duplicateRequest.id,
+            });
             await store.write([
                 root('request-a', 'trace-a', 1),
                 { ...query('app', 'b'), executionIdentity: 'tag', databaseMemberKey },
@@ -197,14 +202,24 @@ describe('selected capture reads through SQLite', () => {
                 { ...unknown, shape: unknownShape, databaseMemberKey },
                 { ...query('retry', 'c'), shape: unknownShape, retryOf: 'known', databaseMemberKey },
                 { ...query('control', 'd'), shape: unknownShape, statementKind: 'control', databaseMemberKey },
+                duplicateRequest,
+                duplicate('duplicate-one', 'a'),
+                duplicate('duplicate-two', 'a'),
+                { ...duplicate('duplicate-retry', 'b'), retryOf: 'duplicate-one' },
+                { ...duplicate('duplicate-control', 'c'), statementKind: 'control' },
             ]);
             const reader = createCaptureReader(store);
             const grouped = await reader.groupedQueries({ worktree, databaseMember, limit: 10 }, { kind: 'groups' });
-            const trace = await reader.trace({ worktree, traceId: 'trace-a', pageSize: 10 });
-            const suspects = trace.repeatedQueries.filter(evidence => evidence.kind === 'suspected_n_plus_one');
-            const badged = grouped.groups?.filter(group => group.likelyNPlusOne).map(group => group.shape);
-            expect(suspects.map(evidence => evidence.shape)).toEqual([repeatedShape]);
-            expect(badged).toEqual(suspects.map(evidence => evidence.shape));
+            const suspects = grouped.groups?.filter(group => group.likelyNPlusOne);
+            expect(suspects).toMatchObject([{ shape: repeatedShape,
+                exampleRequest: { traceId: 'trace-a', spanId: 'request-a', route: '/users/:id' } }]);
+            const selected = await reader.trace({ worktree, traceId: suspects![0]!.exampleRequest!.traceId, pageSize: 10 });
+            expect(selected.repeatedQueries.filter(evidence => evidence.kind === 'suspected_n_plus_one')).toMatchObject([
+                { shape: repeatedShape, requestSpanId: 'request-a', repetitionCount: 2 },
+            ]);
+            const newer = await reader.trace({ worktree, traceId: 'trace-b', pageSize: 10 });
+            expect(newer.repeatedQueries).toMatchObject([{ shape: repeatedShape, kind: 'duplicate_work',
+                repetitionCount: 2, observationIds: expect.arrayContaining(['duplicate-one', 'duplicate-two']) }]);
             expect(grouped.groups?.find(group => group.shape === unknownShape)?.likelyNPlusOne).toBe(false);
         } finally { f.close(); }
     });

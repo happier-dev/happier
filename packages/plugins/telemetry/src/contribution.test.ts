@@ -1,13 +1,17 @@
+import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { createConnection, createServer } from 'node:net';
 import { describe, expect, it } from 'vitest';
-import type { PluginServiceLaunchEnvironmentInputV1 } from '@happier-dev/plugin-sdk';
+import { createCanonicalJsonSigningInput, type PluginServiceLaunchEnvironmentInputV1 } from '@happier-dev/plugin-sdk';
+import { projectAutomationDatabaseFindingSubjectV1 } from '@happier-dev/plugin-sdk/events';
 import { WorktreePortsUnavailableV1Schema } from '@happier-dev/protocol/workspaces/projectSetup/worktreePortsV1';
 import { createPostgresqlObservationNormalizer } from '@happier-dev/databases/postgresql';
+import { DATABASE_EXECUTION_ID_ATTRIBUTE } from './analysis/executionIdentity.js';
 import { createLocalCaptureContribution } from './contribution.js';
 import { bindLocalCapture } from './launch.js';
 import { createCaptureRuntime } from './runtime.js';
 import { captureMigrations } from './store/capture.js';
+import { createDatabaseFindingPublisher, selectWorktreeFindingSubjects } from './telemetry/databaseFindings.js';
 import { createCaptureSqliteFixture } from './testing/sqlite.js';
 
 function input(environment: Record<string, string>): PluginServiceLaunchEnvironmentInputV1 {
@@ -308,52 +312,97 @@ describe('local capture SDK launch contribution', () => {
    expect((await fetch(`${result.defaults!.OTEL_EXPORTER_OTLP_ENDPOINT}/v1/traces`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).status).toBe(200);
   } finally { if (result.kind === 'replace') await result.release(); f.close(); }
  });
- it.each([true, false])('retains the Worktree trace when the host admits database findings = %s', async admitted => {
+ it.each([true, false])('opens and records while finding admission is held, then honors its decision (%s)', async allowed => {
   const f = createCaptureSqliteFixture();
   const upstream = await listener(), postgres = await listener(), otlp = await listener();
   await postgres.close();
   await otlp.close();
-  const published: string[] = [];
-  let release: (() => Promise<void>) | undefined;
+  const admissionStarted = Promise.withResolvers<void>();
+  const admissionReply = Promise.withResolvers<boolean>();
+  const member = { kind: 'worktree', accountId: 'account', installationId: 'install', projectKey: 'project',
+   workspace: { serverId: 'server', machineId: 'machine', workspaceId: 'worktree', rootPath: '/project' },
+   source: { kind: 'service', serviceId: 'api', variable: 'DATABASE_URL' } } as const;
+  const sourceScope = { serverId: member.workspace.serverId, machineId: member.workspace.machineId };
+  const source = { kind: 'worktree', ...sourceScope, projectId: member.projectKey, workspaceId: member.workspace.workspaceId } as const;
+  const partition = JSON.stringify([member.accountId, source.serverId, source.machineId, source.projectId, source.workspaceId]);
+  const admissions: unknown[] = [];
+  const events: unknown[] = [];
+  let publication: Promise<void> | undefined;
+  let preparing: ReturnType<ReturnType<typeof createLocalCaptureContribution>['prepare']> | undefined;
   try {
    for (const migration of captureMigrations) await migration.up(f.db);
    const runtime = await createCaptureRuntime({ database: f.db, normalizeStatement: createPostgresqlObservationNormalizer(), publish: () => {} });
+   const publish = createDatabaseFindingPublisher(runtime, { signal: new AbortController().signal,
+    services: { logger: { warn() {} }, events: { plugin: {
+     async emit(_id, payload) { events.push(payload); return { status: 'admitted', sequence: events.length, subscriberCount: 1 }; },
+     subscribe() { throw new Error('Finding publication does not subscribe'); },
+    } } },
+   });
    const contribution = createLocalCaptureContribution({ environmentNames: ['DATABASE_URL'],
-    acquireLocalCapture: options => bindLocalCapture({ ...options, runtime, onWorktreeTracesCommitted(traceIds) {
-     published.push(...traceIds);
-    } }) });
-   const result = await contribution.prepare({
+    acquireLocalCapture: options => bindLocalCapture({ ...options, runtime,
+     onWorktreeTracesCommitted(traceIds, subjects) {
+      publication = publish({ source, sourceScope, partition, traceIds,
+       selectSubjects: trace => selectWorktreeFindingSubjects(trace, subjects) });
+     },
+    }) });
+   preparing = contribution.prepare({
     ...input({ DATABASE_URL: `postgres://127.0.0.1:${upstream.port}/db` }),
     async requestListenerPorts(keys) {
      return { kind: 'ready', assignment: { ports: [], listenerPorts: Object.fromEntries(keys.map(key =>
       [key, key === 'otlp' ? otlp.port : postgres.port])) } };
     },
-    async readWorktreeDatabaseMembers() {
-     return [{ kind: 'worktree', accountId: 'account', installationId: 'install', projectKey: 'project',
-      workspace: { serverId: 'server', machineId: 'machine', workspaceId: 'worktree', rootPath: '/project' },
-      source: { kind: 'service', serviceId: 'api', variable: 'DATABASE_URL' } }];
+    async readWorktreeDatabaseMembers() { return [member]; },
+    async admitWorktreeDatabaseAutomation(target) {
+     admissions.push(target);
+     admissionStarted.resolve();
+     return admissionReply.promise;
     },
-    async admitWorktreeDatabaseAutomation() { return admitted; },
    });
-   if (result.kind !== 'replace') throw new Error('Expected working Worktree listeners');
-   release = result.release;
+   const result = await Promise.race([preparing, admissionStarted.promise.then(() => ({ kind: 'waiting-for-admission' as const }))]);
+   expect(result.kind).toBe('replace');
+   if (result.kind !== 'replace') return;
    expect(result.replacements.DATABASE_URL).toBe(`postgres://127.0.0.1:${postgres.port}/db`);
-   const traceId = '0123456789abcdef0123456789abcdef';
-   const at = BigInt(Date.now()) * 1_000_000n;
-   const response = await fetch(`${result.defaults?.OTEL_EXPORTER_OTLP_ENDPOINT}/v1/traces`, {
+   const requestSpan = '0123456789abcdef';
+   const startedAt = Date.now();
+   const at = BigInt(startedAt) * 1_000_000n;
+   const request = (traceId: string) => fetch(`${result.defaults?.OTEL_EXPORTER_OTLP_ENDPOINT}/v1/traces`, {
     method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ resourceSpans: [{ scopeSpans: [{ spans: [{
-     traceId, spanId: '0123456789abcdef', kind: 2, name: 'GET /orders',
+     traceId, spanId: requestSpan, kind: 2, name: 'GET /orders',
      startTimeUnixNano: at.toString(), endTimeUnixNano: (at + 1_000_000n).toString(),
     }] }] }] }),
    });
-   expect(response.status).toBe(200);
-   const observations = await runtime.store.list({ worktree: JSON.stringify(['account', 'server', 'machine', 'project', 'worktree']),
-    traceId, limit: 10 });
-   expect(observations).toEqual([expect.objectContaining({ kind: 'span', traceId })]);
-   expect(published).toEqual(admitted ? [traceId] : []);
+   const healthyTrace = '0123456789abcdef0123456789abcdef';
+   expect((await request(healthyTrace)).status).toBe(200);
+   await publication;
+   expect(await runtime.store.list({ worktree: partition, traceId: healthyTrace, limit: 10 }))
+    .toEqual([expect.objectContaining({ kind: 'span', traceId: healthyTrace })]);
+   expect(admissions).toEqual([]);
+
+   // Feed two observed executions into the wire ingestion boundary, then export their parent over the bound socket.
+   const traceId = '1123456789abcdef0123456789abcdef';
+   runtime.observeWire([1, 2].map(value => ({
+    kind: 'execution', id: `wire-${value}`, connectionId: 'postgres', protocol: 'simple', role: 'query',
+    rawSql: `SELECT name FROM orders WHERE id = ${value} /*traceparent='00-${traceId}-${requestSpan}-01',${DATABASE_EXECUTION_ID_ATTRIBUTE}='${randomUUID()}'*/`,
+    startedAt, durationMs: 1, outcome: 'success', parameters: [], statementIndex: 0,
+   })), { partition, physicalRootIdentity: '/physical/project' }, createCanonicalJsonSigningInput(member));
+   await runtime.ingest.settled();
+   expect((await request(traceId)).status).toBe(200);
+   expect(await Promise.race([admissionStarted.promise.then(() => 'held'), publication?.then(() => 'settled') ?? 'missing']))
+    .toBe('held');
+   expect(admissions).toEqual([member]);
+   expect(events).toEqual([]);
+   admissionReply.resolve(allowed);
+   await publication;
+   expect(events).toEqual(allowed ? [expect.objectContaining({
+    subject: projectAutomationDatabaseFindingSubjectV1(source.serverId, member),
+    observation: expect.objectContaining({ kind: 'suspected_n_plus_one', sourceScope }),
+   })] : []);
   } finally {
-   await release?.();
+   admissionReply.resolve(false);
+   await publication;
+   const result = await preparing;
+   if (result?.kind === 'replace') await result.release();
    await upstream.close();
    f.close();
   }

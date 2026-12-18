@@ -2,8 +2,7 @@ import { createCanonicalJsonSigningInput, type PluginWorktreeDatabaseMemberV1 } 
 import { parseDatabaseConnectionUrl } from '@happier-dev/databases/connection';
 import { startPostgresProxy } from './proxy.js';
 import type { CapturePartition, CaptureRuntime } from './runtime.js';
-import type { AutomationDatabaseFindingSubjectV1 } from '@happier-dev/plugin-sdk/events';
-import type { WorktreeFindingSubjects } from './telemetry/databaseFindings.js';
+import type { AdmitWorktreeFindingSubject, WorktreeFindingSubjects } from './telemetry/databaseFindings.js';
 
 /** Eligibility/spans come from the dialect, private original values from A and ports from B. */
 export type CaptureUrlOffer = Readonly<{
@@ -80,13 +79,13 @@ async function acquireReceiver(runtime: CaptureRuntime, context: LocalPartition,
  if (!pending) {
   const users = new Map<symbol, WorktreeFindingSubjects | undefined>();
   pending = runtime.acquireReceiver({ port, context, ...(deliver && { onTraceBatchCommitted(_context, traceIds) {
-   let admitted: Map<string, AutomationDatabaseFindingSubjectV1> | undefined;
+   let candidates: Map<string, AdmitWorktreeFindingSubject> | undefined;
    for (const subjects of users.values()) {
     if (!subjects) continue;
-    admitted ??= new Map();
-    for (const [member, subject] of subjects) admitted.set(member, subject);
+    candidates ??= new Map();
+    for (const [member, admit] of subjects) candidates.set(member, admit);
    }
-   if (admitted) deliver(traceIds, admitted);
+   if (candidates) deliver(traceIds, candidates);
   } }) }).then(receiver => ({ receiver, users }));
   active.set(key, pending);
   void pending.catch(() => { if (active.get(key) === pending) active.delete(key); });

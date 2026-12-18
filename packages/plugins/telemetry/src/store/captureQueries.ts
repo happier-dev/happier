@@ -1,7 +1,7 @@
 import type { DatabaseCaptureQueriesListInputV1, DatabaseCaptureQueriesListResultV1 } from '@happier-dev/database-protocol';
 import { createCanonicalJsonSigningInput } from '@happier-dev/plugin-sdk';
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 as limits, type DaemonDatabase } from '@happier-dev/plugin-sdk/storage';
-import { REQUEST_ANCESTRY_SQL_CTE, REQUEST_EXECUTIONS_SQL_CTES, REQUEST_SPANS_SQL_CTES } from '../analysis/requests.js';
+import { REQUEST_ANCESTRY_SQL_CTE, REQUEST_EXECUTIONS_SQL_CTES, REQUEST_REPETITION_SQL, REQUEST_SPANS_SQL_CTES } from '../analysis/requests.js';
 import { captureSummaryFields, sizedCapturePage } from './capturePage.js';
 import type { CaptureListInput, CaptureSummary } from './capture.js';
 
@@ -43,37 +43,33 @@ const groupQueries = `
 ), ${REQUEST_SPANS_SQL_CTES}
 ${REQUEST_ANCESTRY_SQL_CTE}
 attributedQueries AS MATERIALIZED (
- SELECT q.shape,q.queryDuration,q.callsite,q.latestAt,q.latestId,q.queryStatementKind,q.queryParameter,q.queryRetry,
+ SELECT q.shape,q.queryDuration,q.callsite,q.latestAt,q.latestId,q.queryParameter,
+ (${REQUEST_REPETITION_SQL.eligible}) AS repeatableSelect,
  ancestry.traceId,ancestry.spanId,request.endpointMethod AS method,request.endpointRoute AS route
  FROM queryExecutions q LEFT JOIN requestAncestry ancestry ON ancestry.executionId = q.id
  LEFT JOIN captureSummaries request ON request.worktree = (SELECT worktree FROM captureScope) AND request.id = ancestry.requestEvidenceId
  WHERE q.queryStatementKind <> 'control'
-), requestCounts AS (
- SELECT shape, traceId, spanId,
- COUNT(*) FILTER (WHERE queryStatementKind = 'select' AND COALESCE(queryRetry,'') = '') AS selectCalls,
- SUM(queryDuration) FILTER (WHERE queryStatementKind = 'select' AND COALESCE(queryRetry,'') = '') AS selectDuration,
- COUNT(DISTINCT queryParameter) FILTER (WHERE queryStatementKind = 'select' AND COALESCE(queryRetry,'') = '') AS distinctParameters
- FROM attributedQueries WHERE traceId IS NOT NULL AND shape <> '' GROUP BY shape,traceId,spanId
-), rankedQueries AS (
- SELECT q.*, r.distinctParameters,
+),
+${REQUEST_REPETITION_SQL.countByRequest}
+rankedQueries AS (
+ SELECT q.*, COALESCE(r.suspectedNPlusOne,0) AS suspectedNPlusOne,
  COUNT(*) OVER (PARTITION BY q.shape) AS calls,
  ROW_NUMBER() OVER (PARTITION BY q.shape ORDER BY queryDuration) AS durationRank,
  ROW_NUMBER() OVER (PARTITION BY q.shape ORDER BY (callsite IS NULL OR callsite = ''),latestAt DESC,latestId DESC) AS callsiteRank,
  ROW_NUMBER() OVER (PARTITION BY q.shape,q.traceId,q.spanId ORDER BY latestAt DESC,latestId DESC) AS requestRank,
  ROW_NUMBER() OVER (PARTITION BY q.shape ORDER BY
-   (q.traceId IS NULL), (COALESCE(r.distinctParameters,0) < 2),
-   CASE WHEN r.distinctParameters >= 2 THEN r.selectCalls END DESC,
-   CASE WHEN r.distinctParameters >= 2 THEN r.selectDuration END DESC,
-   CASE WHEN r.distinctParameters < 2 OR r.distinctParameters IS NULL THEN (q.route IS NULL OR q.route = '') END,
-   CASE WHEN r.distinctParameters >= 2 THEN (q.queryStatementKind <> 'select' OR COALESCE(q.queryRetry,'') <> '') END,
+   (q.traceId IS NULL), COALESCE(r.suspectedNPlusOne,0) DESC,
+   CASE WHEN r.suspectedNPlusOne THEN r.selectCalls END DESC,
+   CASE WHEN r.suspectedNPlusOne THEN r.selectDuration END DESC,
+   CASE WHEN NOT COALESCE(r.suspectedNPlusOne,0) THEN (q.route IS NULL OR q.route = '') END,
+   CASE WHEN r.suspectedNPlusOne THEN NOT q.repeatableSelect END,
    latestAt DESC, latestId DESC) AS exampleRank
- FROM attributedQueries q LEFT JOIN requestCounts r USING(shape,traceId,spanId)
+ FROM attributedQueries q LEFT JOIN requestRepetitions r USING(shape,traceId,spanId)
 ), groups AS (
  SELECT shape,MAX(calls) AS calls,
  MAX(queryDuration) FILTER (WHERE durationRank = CAST((calls * 95 + 99) / 100 AS INTEGER)) AS p95Ms,
  1.0 * COUNT(traceId) / COUNT(*) FILTER (WHERE traceId IS NOT NULL AND requestRank = 1) AS executionsPerRequest,
- -- SQLite projection of the request repetition rule in analysis/requests.ts.
- MAX(CASE WHEN distinctParameters >= 2 THEN 1 ELSE 0 END) AS likelyNPlusOne,
+ MAX(suspectedNPlusOne) AS likelyNPlusOne,
  MAX(NULLIF(callsite,'')) FILTER (WHERE callsiteRank = 1) AS callsite,
  MAX(traceId) FILTER (WHERE exampleRank = 1) AS traceId,
  MAX(spanId) FILTER (WHERE exampleRank = 1) AS spanId,

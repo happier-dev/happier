@@ -24,7 +24,8 @@ type BindingSnapshot = {
 
 type FindingTrace = Awaited<ReturnType<ReturnType<typeof createCaptureReader>['trace']>>;
 type FindingEvidence = Pick<FindingTrace, 'summaries' | 'repeatedQueries'> & Partial<Pick<FindingTrace, 'worktreeRepetitions'>>;
-export type WorktreeFindingSubjects = ReadonlyMap<string, AutomationDatabaseFindingSubjectV1>;
+export type AdmitWorktreeFindingSubject = () => Promise<AutomationDatabaseFindingSubjectV1 | undefined>;
+export type WorktreeFindingSubjects = ReadonlyMap<string, AdmitWorktreeFindingSubject>;
 
 // Rows written by older collectors establish broker acceptance only.
 export const terminalFindingKey = (findingId: string) => `terminal:${findingId}`;
@@ -152,10 +153,13 @@ export function createDatabaseFindingPublisher(runtime: CaptureRuntime, context:
     };
 }
 
-export function selectWorktreeFindingSubjects(trace: FindingEvidence, members: WorktreeFindingSubjects) {
+export async function selectWorktreeFindingSubjects(trace: FindingEvidence, members: WorktreeFindingSubjects) {
+    const candidates = await Promise.all((trace.worktreeRepetitions ?? []).map(async repetition => {
+        const admit = members.get(createCanonicalJsonSigningInput(repetition.databaseTarget));
+        return [repetition, await admit?.()] as const;
+    }));
     const selected = new Map<RepeatedQueryEvidence, AutomationDatabaseFindingSubjectV1>();
-    for (const repetition of trace.worktreeRepetitions ?? []) {
-        const subject = members.get(createCanonicalJsonSigningInput(repetition.databaseTarget));
+    for (const [repetition, subject] of candidates) {
         if (subject) selected.set(repetition, subject);
     }
     return selected;
