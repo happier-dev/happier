@@ -191,7 +191,8 @@ function WorkMapItemView<TNode extends HappierWorkMapNode>(props: Omit<WorkMapIt
           testID={`${testIDPrefix}-node-${node.nodeId}-label`}
           role={role}
           strong={selected}
-          // A name is read in full (DESIGN-9 P5): the node grows rather than ellipsizing it. A compact map's
+          {...(node.labelLines === undefined ? {} : { numberOfLines: node.labelLines })}
+          // An authored name is read in full (DESIGN-9 P5): the node grows rather than ellipsizing it. A compact map's
           // card is one line while its name fits (lab `.wm.sm .wm-node`); a longer name, or a heading with
           // what it tests, wraps instead of being cut. Words keep whole because the copy keeps its floor
           // (`copyMinWidth`); only a token wider than the whole row breaks inside itself (web's default

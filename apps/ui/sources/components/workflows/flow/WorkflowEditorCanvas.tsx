@@ -52,7 +52,7 @@ import { StatusPill } from '@/components/ui/status/StatusPill';
 import { Typography } from '@/constants/Typography';
 import { workTextStyle } from '@/components/work/workTextStyle';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
-import { workflowBlockCardSubtitle, workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
+import { workflowBlockCardName, workflowBlockCardSubtitle } from '@/sync/domains/workflows/workflowBlockLabel';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { t } from '@/text';
 
@@ -819,7 +819,7 @@ const WorkflowCanvasDropTarget = React.memo(function WorkflowCanvasDropTarget(
           input: { draftId: carry.draftId, blockId: item.blockId },
           preview: {
             verb: t('workflows.editor.history.moveStep'),
-            target: workflowBlockReferenceLabel(block),
+            target: workflowBlockCardName(block),
             glyph: 'move',
           },
         },
@@ -859,7 +859,7 @@ const WorkflowCanvasGrip = React.memo(function WorkflowCanvasGrip(
 ): React.ReactElement {
   const { carry, block } = props;
   const sourceId = `${props.testIDPrefix}-grip-${block.id}:${carry.instance}`;
-  const label = workflowBlockReferenceLabel(block);
+  const label = workflowBlockCardName(block);
   const host = React.useRef<unknown>(null);
   useEntityDragSource(carry.runtime, {
     id: sourceId,
@@ -921,7 +921,7 @@ const WorkflowCanvasCardMenu = React.memo(function WorkflowCanvasCardMenu(props:
     ...(edit.copyYaml ? [{ ...copyWorkflowBlockYamlAction(edit.copyYaml, block), icon: 'file-text' as const }] : []),
     { ...removeWorkflowBlockAction(edit.context, block), icon: 'trash' },
   ];
-  return <WorkflowBlockActionsMenu blockLabel={workflowBlockReferenceLabel(block)} actions={actions} testID={props.testID} />;
+  return <WorkflowBlockActionsMenu blockLabel={workflowBlockCardName(block)} actions={actions} testID={props.testID} />;
 });
 
 /** What runs a step, read from the engine owner the List's step card reads, in the card's one subtitle line. */
@@ -953,7 +953,7 @@ function WorkflowCanvasRename(props: Readonly<{
     field?.focus();
     field?.select?.();
   }, []);
-  const label = workflowBlockReferenceLabel(props.block);
+  const label = workflowBlockCardName(props.block);
   return <InlineTextField style={styles.renameField} placeholderTone="ink" editor={{
     value: props.block.name ?? '', placeholder: label, controlRef,
     accessibilityLabel: `${t('workflows.editor.rename')} · ${label}`,

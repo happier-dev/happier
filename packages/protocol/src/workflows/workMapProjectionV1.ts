@@ -81,7 +81,7 @@ export type WorkMapProjectionNodeV1 = Readonly<{
 }>;
 
 export type WorkMapProjectionLabelsV1 = Readonly<{
-  block: (block: WorkflowBlock, fallback?: string) => string;
+  block: (block: WorkflowBlock, fallback: string | undefined, nodeId: string) => string;
   condition: (block: Extract<WorkflowBlock, { kind: 'if' }>, definition: Pick<WorkflowDefinitionV1, 'blocks'>) => string | undefined;
   laneCount: (count: number) => string;
   lane: (position: number) => string;
@@ -270,7 +270,7 @@ export function projectWorkMapV1(
             blockId: block.id,
             kind: block.kind,
             editTarget,
-            label: labels.block(block, blockLabels[nodeId]),
+            label: labels.block(block, blockLabels[nodeId], nodeId),
             parentNodeId,
             ...(block.kind === 'wait' && block.waitKind !== undefined ? { waitKind: block.waitKind } : {}),
             ...failureOnly,
@@ -294,7 +294,7 @@ export function projectWorkMapV1(
             blockId: block.id,
             kind: 'finish',
             editTarget,
-            label: labels.block(block, blockLabels[nodeId]),
+            label: labels.block(block, blockLabels[nodeId], nodeId),
             parentNodeId,
             ...failureOnly,
             ...resultFacts(block, workflowPath, ordinals),
@@ -308,7 +308,7 @@ export function projectWorkMapV1(
             kind: 'step',
             editTarget: childEditTarget ?? { kind: 'prompt', blockId: block.id },
             label: labels.block(block, blockLabels[nodeId]
-              ?? (options.presentation === 'run' ? workflowStepPromptLabel(block) ?? undefined : undefined)),
+              ?? (options.presentation === 'run' ? workflowStepPromptLabel(block) ?? undefined : undefined), nodeId),
             parentNodeId,
             ...failureOnly,
             ...resultFacts(block, workflowPath, ordinals),
@@ -316,7 +316,7 @@ export function projectWorkMapV1(
           visitStepFailure(block, nodeId, editTarget, workflowPath, childEditTarget, refs, ordinals, referenceContext);
           break;
         case 'group':
-          declarations.push({ nodeId, blockId: block.id, kind: 'group', editTarget, label: labels.block(block), parentNodeId });
+          declarations.push({ nodeId, blockId: block.id, kind: 'group', editTarget, label: labels.block(block, undefined, nodeId), parentNodeId });
           visitList(block.body, nodeId, workflowPath, childEditTarget, refs, ordinals, referenceContext);
           if (block.always?.length || (options.editableLists && workflowPath.length === 0)) {
             const alwaysNodeId = resolveWorkflowFlowScopedNodeId(`${block.id}#always`, workflowPath);
@@ -340,7 +340,7 @@ export function projectWorkMapV1(
             // 07 S14 / 05 §4.4: the fork reads as its sentence, not a structural name: its authored name
             // (else "Side by side"), then its lane count as the quiet detail ("Side by side · 2 lanes",
             // lab nav-N3 `.wm-forkhd`: the name bold, the count regular).
-            label: labels.block(block),
+            label: labels.block(block, undefined, nodeId),
             labelDetail: labels.laneCount(block.branches.length),
             parentNodeId,
             failurePolicy: block.failurePolicy,
@@ -370,7 +370,7 @@ export function projectWorkMapV1(
             blockId: block.id,
             kind: 'loop',
             editTarget,
-            label: labels.block(block),
+            label: labels.block(block, undefined, nodeId),
             parentNodeId,
             repetition: summarizeRepetition(block.repetition),
             ...(block.repetition.kind === 'items'
@@ -393,7 +393,7 @@ export function projectWorkMapV1(
               kind: 'evaluator',
               editTarget: childEditTarget ?? { kind: evaluator.kind === 'step' ? 'prompt' : 'block', blockId: evaluator.id },
               label: labels.block(evaluator, options.presentation === 'run' && evaluator.kind === 'step'
-                ? workflowStepPromptLabel(evaluator) ?? labels.evaluator : labels.evaluator),
+                ? workflowStepPromptLabel(evaluator) ?? labels.evaluator : labels.evaluator, evaluatorNodeId),
               parentNodeId: nodeId,
               ...(ordinals.get(evaluator.id) === undefined ? {} : { stepOrdinal: ordinals.get(evaluator.id)! }),
             });
@@ -409,7 +409,7 @@ export function projectWorkMapV1(
             blockId: block.id,
             kind: 'if',
             editTarget,
-            label: labels.block(block),
+            label: labels.block(block, undefined, nodeId),
             ...(condition === undefined ? {} : { labelDetail: condition }),
             parentNodeId,
             ...failureOnly,

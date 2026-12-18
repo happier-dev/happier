@@ -11,6 +11,7 @@ import {
   projectObservedWorkflowFlow,
   projectWorkflowFlow,
   resolveWorkflowFlowEditTarget,
+  resolveWorkflowFlowScopedNodeId,
 } from './workflowFlowProjection';
 
 describe('run occurrence projection', () => {
@@ -48,6 +49,34 @@ describe('definition flow projection', () => {
     expect(projectWorkflowFlow(source).nodesById.get(unnamed.id)?.label).toBe(t('workflows.editor.addStep'));
     expect(projectWorkflowFlow(definition([{ ...unnamed, name: 'Inspect' }]), {}, {}, { presentation: 'run' })
       .nodesById.get(unnamed.id)?.label).toBe('Inspect');
+  });
+  it('names an unnamed step on the editor map by its first prompt line, on one line, as its List card does', () => {
+    const asks = 'Read every issue on the board and write one short triage note for each of them';
+    const { nodesById } = projectWorkflowFlow(definition([
+      step('asks', `\n  ${asks}  \nthen report`),
+      { ...step('named'), name: 'Sort the issues' },
+      step('empty', ''),
+      { kind: 'wait', id: 'check', document: { text: 'Approve the notes', references: [], attachments: [] } },
+    ]), {}, {}, { cardNames: true });
+    // The whole line is the name; only its drawing is cut.
+    expect(nodesById.get('asks')).toMatchObject({ label: asks, labelLines: 1 });
+    expect(nodesById.get('check')).toMatchObject({ label: 'Approve the notes', labelLines: 1 });
+    expect(nodesById.get('named')?.label).toBe('Sort the issues');
+    expect(nodesById.get('named')?.labelLines).toBeUndefined();
+    expect(nodesById.get('empty')?.label).toBe(t('workflows.editor.addStep'));
+  });
+  it('truncates the borrowed name only on its scoped node when a called Workflow reuses the step id', () => {
+    const root = { ...step('shared'), name: 'Keep this authored name readable across lines' };
+    const child = definition([step('shared', 'Read the issues in the called Workflow')]);
+    const call = { kind: 'workflow', id: 'call', workflowRef: 'external:child', input: {} } as const;
+    const { nodesById } = projectWorkflowFlow(definition([root, call]), { 'external:child': child }, {}, { cardNames: true });
+
+    expect(nodesById.get('shared')?.label).toBe(root.name);
+    expect(nodesById.get('shared')?.labelLines).toBeUndefined();
+    expect(nodesById.get(resolveWorkflowFlowScopedNodeId('shared', ['call']))).toMatchObject({
+      label: 'Read the issues in the called Workflow',
+      labelLines: 1,
+    });
   });
   it('keeps a Discussion outcomes read plain while retaining external Action final outputs', () => {
     const project = (actionId: string) => projectWorkflowFlow({ ...definition([

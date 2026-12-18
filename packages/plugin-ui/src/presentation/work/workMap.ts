@@ -29,6 +29,8 @@ export type HappierWorkMapNodeDeclaration = Readonly<{
    * middle dot, and part of the node's accessible name.
    */
   labelDetail?: string;
+  /** The name is borrowed prose (an unnamed step's first prompt line): drawn on one line, read in full. */
+  labelLines?: 1;
   parentNodeId: string | null;
   /** Where opening the node leads; absent for a node a read-only map only describes. */
   open?: HappierWorkMapOpenTarget;

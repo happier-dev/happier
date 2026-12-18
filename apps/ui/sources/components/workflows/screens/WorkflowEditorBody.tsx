@@ -915,7 +915,7 @@ function WorkflowEditorFlowContent(props: Readonly<{
     const { drawn } = facts;
     const flowChildren = useWorkflowFlowChildren(drawn, true);
     const flowProjection = React.useMemo(
-        () => projectWorkflowFlow(drawn, flowChildren.children, {}, { editableLists }),
+        () => projectWorkflowFlow(drawn, flowChildren.children, {}, { editableLists, cardNames: true }),
         [drawn, editableLists, flowChildren.children],
     );
     const blockingIssue = facts.valid || props.revealIssues !== true ? null : (
@@ -1821,8 +1821,8 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     const { canUndo, canRedo } = useWorkflowEditorHistoryAvailability(phoneHistory);
     const pageMenuActions: readonly PageHeaderMenuAction[] = [
         ...(phoneHistory === undefined ? [] : [
-            { id: 'undo', title: t('workflows.editor.undo'), testID: `${testIDPrefix}-undo`, disabled: !canUndo, onSelect: phoneHistory.undo },
-            { id: 'redo', title: t('workflows.editor.redo'), testID: `${testIDPrefix}-redo`, disabled: !canRedo, onSelect: phoneHistory.redo },
+            { id: 'undo', title: t('workflows.editor.undo'), testID: `${testIDPrefix}-undo`, category: 'history', disabled: !canUndo, onSelect: phoneHistory.undo },
+            { id: 'redo', title: t('workflows.editor.redo'), testID: `${testIDPrefix}-redo`, category: 'history', disabled: !canRedo, onSelect: phoneHistory.redo },
         ]),
         // On a phone Test run is an occasional check in `⋯`, its launcher anchored to that menu. The wide band
         // draws it as the bordered secondary beside Run now (lab `wc-eh`).

@@ -33,6 +33,13 @@ export function workflowBlockReferenceLabel(block: WorkflowBlock, fallbackLabel?
   }
 }
 
+/** What names a block on its card, in the List and on the Canvas: an unnamed step is told apart by what it asks for. */
+export function workflowBlockCardName(block: WorkflowBlock, fallbackLabel?: string): string {
+  if (block.name?.trim() || fallbackLabel !== undefined) return workflowBlockReferenceLabel(block, fallbackLabel);
+  return (block.kind === 'step' || block.kind === 'wait' ? workflowPromptFirstLine(block.document.text) : null)
+    ?? workflowBlockReferenceLabel(block);
+}
+
 /**
  * The quiet line under a step's name on its card, in the List and on the Canvas: what the step runs, or its kind
  * when its name already says that. `null` when both would only repeat the name.

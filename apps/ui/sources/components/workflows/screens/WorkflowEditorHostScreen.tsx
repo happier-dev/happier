@@ -2797,26 +2797,26 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             onSelect: () => handleCopyDocument('json') });
         if (canEditDefinition) actions.push({ id: 'paste', title: t('workflows.pasteWorkflow'), testID: 'workflow-editor-menu-paste',
             onSelect: handlePasteWorkflow });
-        // Destructive operations close the menu, never open it (DESIGN-9 N46).
+        if (canEditDefinition && saved !== null && accountLifetime) actions.push({
+            id: 'copyToRepository',
+            title: t('workflows.destination.repository.copy'),
+            testID: 'workflow-editor-menu-copy-to-repository',
+            disabled: routeDraftDirty || savePending,
+            onSelect: () => showWorkflowRepositoryCopySheet({ definitionId: saved.definitionId, lifetime: accountLifetime }),
+        });
+        // Destructive operations close the menu, never open it (DESIGN-9 N46), as a group of their own.
         if (saved === null && canEditDefinition) actions.push({ id: 'discard', title: t('common.discard'),
-            testID: 'workflow-editor-menu-discard', disabled: savePending, destructive: true,
+            testID: 'workflow-editor-menu-discard', disabled: savePending, destructive: true, category: 'remove',
             onSelect: () => presentDraftCommand(WORKFLOW_AUTHORING_ACTION_ID.draftDiscard, t('common.discard')) });
         if (canEditDefinition && saved !== null && routeDraftDirty) actions.push({ id: 'discardChanges',
             title: t('common.discardChanges'), testID: 'workflow-editor-menu-discard-changes', disabled: savePending,
-            destructive: true, onSelect: () => presentDraftCommand(WORKFLOW_AUTHORING_ACTION_ID.draftDiscard, t('common.discardChanges')) });
+            destructive: true, category: 'remove', onSelect: () => presentDraftCommand(WORKFLOW_AUTHORING_ACTION_ID.draftDiscard, t('common.discardChanges')) });
         if (canEditDefinition && saved !== null) {
-            if (accountLifetime) actions.push({
-                id: 'copyToRepository',
-                title: t('workflows.destination.repository.copy'),
-                testID: 'workflow-editor-menu-copy-to-repository',
-                disabled: routeDraftDirty || savePending,
-                onSelect: () => showWorkflowRepositoryCopySheet({ definitionId: saved.definitionId, lifetime: accountLifetime }),
-            });
             actions.push({
                 id: 'delete',
                 title: t('workflows.page.deleteWorkflow'),
                 testID: 'workflow-editor-menu-delete',
-                destructive: true,
+                destructive: true, category: 'remove',
                 disabled: deletePending,
                 onSelect: () => handleDelete(),
             });

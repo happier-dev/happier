@@ -2592,9 +2592,12 @@ describe('workflow editor body', () => {
         const { NavigationHeaderActions } = await import('@/components/ui/layout/NavigationHeaderActions');
         const bar = () => screen.findAllByType(NavigationHeaderActions).map((node) => node.props).find((props) => props.primary != null);
         const row = (id: string) => (screen.findAll((node) => node.props?.testID === 'workflow-editor-menu' && Array.isArray(node.props?.actions))[0]!
-            .props.actions as ReadonlyArray<{ id: string; disabled?: boolean; onSelect: () => void }>).find((action) => action.id === id);
+            .props.actions as ReadonlyArray<{ id: string; category?: string; disabled?: boolean; onSelect: () => void }>).find((action) => action.id === id);
         expect(bar()?.primary.testID).toBe('workflow-editor-run-now');
         expect(row('undo')?.disabled).toBe(true);
+        // The pair is a group of its own, parted from the page's commands.
+        expect(row('redo')?.category).toBe(row('undo')?.category);
+        expect(row('workflow-settings')?.category).not.toBe(row('undo')?.category);
 
         history.undoLabel = 'Rename step';
         await act(async () => { for (const listener of listeners) listener(); });

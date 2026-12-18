@@ -15,8 +15,7 @@ import { Text } from '@/components/ui/text/Text';
 import { resolveEffectiveWorkflowStepExecution } from '@/sync/domains/workflows/workflowAuthoring';
 import {
   workflowBlockCardSubtitle,
-  workflowBlockReferenceLabel,
-  workflowPromptFirstLine,
+  workflowBlockCardName,
 } from '@/sync/domains/workflows/workflowBlockLabel';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { t } from '@/text';
@@ -66,11 +65,7 @@ export function WorkflowStepListCard(props: Readonly<{
   }, [registerPromptRef, block.id, open]);
 
   const rowPrefix = `${props.testIDPrefix}-${block.kind}-${block.id}`;
-  const named = (block.name?.trim() ?? '') !== '';
-  const identity = workflowBlockReferenceLabel({ ...block, name: undefined });
-  // With no prompt beside it, an unnamed step is told apart by what it asks for.
-  const name = named ? workflowBlockReferenceLabel(block)
-    : (block.kind === 'step' || block.kind === 'wait' ? workflowPromptFirstLine(block.document.text) : null) ?? identity;
+  const name = workflowBlockCardName(block);
   const subtitle = workflowBlockCardSubtitle(block, name);
   return (
     <View ref={anchorRef} collapsable={false} testID={`${rowPrefix}-card`}

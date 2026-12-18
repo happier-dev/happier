@@ -9,7 +9,7 @@ import {
 } from '@happier-dev/protocol/workflows/workMapProjectionV1';
 import { t } from '@/text';
 import { formatWorkflowConditionSentence, resolveWorkflowConditionHeadline } from '@/components/workflows/presentation/workflowConditionPresentation';
-import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
+import { workflowBlockCardName, workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 import { buildHappierWorkMap, type HappierWorkMap, type HappierWorkMapPlaced } from '@happier-dev/plugin-ui/presentation';
 
 /**
@@ -62,10 +62,19 @@ export function projectWorkflowFlow(
   definition: WorkflowDefinitionV1,
   frozenChildren: Readonly<Record<string, WorkflowDefinitionV1>> = {},
   blockLabels: Readonly<Record<string, string>> = {},
-  options: Pick<NonNullable<Parameters<typeof projectWorkMapV1>[2]>, 'presentation' | 'editableLists'> = {},
+  { cardNames, ...options }: Pick<NonNullable<Parameters<typeof projectWorkMapV1>[2]>, 'presentation' | 'editableLists'>
+    /** The editor's map: an unnamed step takes the name its List card shows. */
+    & Readonly<{ cardNames?: boolean }> = {},
 ): WorkflowFlowProjection {
+  const promptNamed = new Set<string>();
   const labels: WorkMapProjectionLabelsV1 = {
-    block: workflowBlockReferenceLabel,
+    block: (block, fallbackLabel, nodeId) => {
+      const reference = workflowBlockReferenceLabel(block, fallbackLabel);
+      if (cardNames !== true) return reference;
+      const name = workflowBlockCardName(block, fallbackLabel);
+      if (name !== reference) promptNamed.add(nodeId);
+      return name;
+    },
     condition: (block, context) => {
       const runHeadline = options.presentation === 'run' ? resolveWorkflowConditionHeadline(context, block.when, 'run') : null;
       const named = Boolean(block.name?.trim());
@@ -91,6 +100,7 @@ export function projectWorkflowFlow(
   } : {};
   const nodes = projectWorkMapV1(definition, labels, { frozenChildren, blockLabels, ...options })
     .map(node => declareFlowNode({ ...node, observed: false,
+      ...(promptNamed.has(node.nodeId) ? { labelLines: 1 as const } : {}),
       ...(closingLists[node.kind] === undefined ? {} : { labelDetail: closingLists[node.kind] }) }));
   return { source: 'definition', ...buildHappierWorkMap({ relationships: 'authored', nodes }) };
 }
