@@ -5,8 +5,9 @@ import { ActionApprovalRequestCreatedResultSchema, projectUnexpectedActionFailur
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { withActionAccountRequestSignal } from '@/sync/ops/actions/actionAccountContext';
-import { resolveMachineAdministrationTargetLabel, type MachineAdministrationCandidateV1 } from '@/sync/domains/machines/administration/targetSelection';
+import { machineAdministrationTargetKey, resolveMachineAdministrationTargetLabel, type MachineAdministrationCandidateV1 } from '@/sync/domains/machines/administration/targetSelection';
 import { resolveServerProfileForPortableIdentity } from '@/sync/domains/server/serverProfiles';
+import { retainKeyedRows } from '@/sync/domains/state/structuralSharing';
 import type { usePluginCatalog } from './usePluginCatalog';
 import { buildPluginCatalogInstallInput } from './buildPluginCatalogInstallInput';
 
@@ -63,9 +64,10 @@ export function usePluginInstallReviewSet(params: Readonly<{
                 input,
             }] : [];
         });
-        setRetained(null);
-        const rows = await withActionAccountRequestSignal({ accountLifetime: account }, signal, requestSignal =>
-            Promise.all(operations.map(async ({ target, targetLabel, input }): Promise<PluginInstallReviewRow> => {
+        setRetained({ review: { pluginId: entry.id, rows: [] }, isCurrent });
+        const rows: Array<PluginInstallReviewRow | undefined> = new Array(operations.length);
+        await withActionAccountRequestSignal({ accountLifetime: account }, signal, requestSignal =>
+            Promise.all(operations.map(async ({ target, targetLabel, input }, index) => {
                 let result: ActionExecuteResult;
                 try {
                     result = await execute.confirmed('plugins.install', input, { surface: 'ui', authority: 'present_user',
@@ -73,15 +75,21 @@ export function usePluginInstallReviewSet(params: Readonly<{
                         executionRunTargetMachineId: target.machineId,
                         externalActionTarget: { kind: 'machine', machineId: target.machineId } });
                 } catch { result = projectUnexpectedActionFailureV1(null); }
+                if (!isCurrent()) return;
                 const pending = result.ok ? ActionApprovalRequestCreatedResultSchema.safeParse(result.result) : null;
-                return pending?.success && pending.data.actionId === 'plugins.install'
+                rows[index] = pending?.success && pending.data.actionId === 'plugins.install'
                     // The review reads its Artifact on this device's profile for that Home (the portable
                     // identity is not a profile id); an unknown Home keeps the identity and reads as unavailable.
                     ? { kind: 'approval', target, targetLabel, artifactId: pending.data.artifactId,
                         serverId: readHomeProfileId(target.serverIdentityId) }
                     : { kind: 'settled', target, targetLabel, result };
+                const settled = rows.filter(row => row !== undefined);
+                // Closing and reopening the sheet can start a new review while the preceding Machine finishes.
+                setRetained(previous => previous?.isCurrent === isCurrent
+                    ? { review: { pluginId: entry.id,
+                        rows: retainKeyedRows(previous.review.rows, settled, row => machineAdministrationTargetKey(row.target)) }, isCurrent }
+                    : previous);
             })));
-        if (isCurrent()) setRetained({ review: { pluginId: entry.id, rows }, isCurrent });
     }, [account, execute, params.resolveInstallEntry, params.candidates, params.getSignal]);
     return { review: retained?.isCurrent() ? retained.review : null, run };
 }

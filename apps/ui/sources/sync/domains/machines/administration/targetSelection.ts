@@ -118,6 +118,10 @@ export function isMachineAdministrationCandidateExplicitlySelectable(
     return policy === 'lastKnown' && (candidate.availability === 'online' || candidate.availability === 'offline');
 }
 
+export function machineAdministrationTargetKey(target: MachineAdministrationTargetV1): string {
+    return JSON.stringify([target.serverIdentityId, target.machineId]);
+}
+
 export function machineAdministrationTargetsEqual(
     left: MachineAdministrationTargetV1,
     right: MachineAdministrationTargetV1,

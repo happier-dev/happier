@@ -21,7 +21,7 @@ import { ListPresentationProvider } from '@/components/ui/lists/listPresentation
 import { Modal } from '@/modal';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import type { CustomModalInjectedProps } from '@/modal/types';
-import type { MachineAdministrationCandidateV1 } from '@/sync/domains/machines/administration/targetSelection';
+import { machineAdministrationTargetKey, type MachineAdministrationCandidateV1 } from '@/sync/domains/machines/administration/targetSelection';
 import { t } from '@/text';
 
 import { readPluginInstallRegistryRequirement } from '../model/pluginMarketplaceModel';
@@ -38,6 +38,7 @@ type ConsentFact = ReturnType<typeof listPluginInstallConsentFacts>[number];
 /** What one Machine's mounted review offers the combined review: read at the press, never cached as consent. */
 type MachineReviewController = Readonly<{
   target: MachineAdministrationTargetV1;
+  machineName: string;
   /** Its own Approve is shown and enabled now, and it waits on this person (not on a requester). */
   approvable: boolean;
   open: boolean;
@@ -87,8 +88,6 @@ export function readSharedConsentFacts(
 const sameFact = (a: ConsentFact, b: ConsentFact) =>
   a.key === b.key && a.title === b.title && a.value === b.value;
 
-const targetKey = (target: MachineAdministrationTargetV1) =>
-  JSON.stringify([target.serverIdentityId, target.machineId]);
 const SUPERSEDED_CODES: ReadonlySet<string> = new Set([
   'plugin_change_superseded',
   'approval_stale',
@@ -218,9 +217,9 @@ export function PluginInstallOnMachinesSheet(
     props.candidates.some(
       (candidate) =>
         candidate.availability === 'online' &&
-        targetKey(candidate.target) === targetKey(props.initialTarget!),
+        machineAdministrationTargetKey(candidate.target) === machineAdministrationTargetKey(props.initialTarget!),
     )
-      ? new Map([[targetKey(props.initialTarget), props.initialTarget]])
+      ? new Map([[machineAdministrationTargetKey(props.initialTarget), props.initialTarget]])
       : new Map(),
   );
   const [running, setRunning] = React.useState(false);
@@ -240,12 +239,10 @@ export function PluginInstallOnMachinesSheet(
       if (controller) controllers.current.set(artifactId, controller);
       else controllers.current.delete(artifactId);
       const values = [...controllers.current.values()];
-      const firstApprovable = review?.rows.find(
-        (row) => row.kind === 'approval' && canApproveMachine(controllers.current.get(row.artifactId)),
-      );
+      const approvable = values.filter(canApproveMachine);
       const next = {
-        approvable: values.filter(canApproveMachine).length,
-        firstApprovableMachine: firstApprovable?.targetLabel.machine ?? '',
+        approvable: approvable.length,
+        firstApprovableMachine: approvable.length === 1 ? approvable[0]!.machineName : '',
         open: values.filter((value) => value.open).length,
         superseded: values.filter((value) => value.superseded).length,
       };
@@ -265,7 +262,7 @@ export function PluginInstallOnMachinesSheet(
           : shared,
       );
     },
-    [controllers, review],
+    [controllers],
   );
   const close = React.useCallback(() => {
     onClosed();
@@ -317,18 +314,23 @@ export function PluginInstallOnMachinesSheet(
     const targets = [...controllers.current.values()]
       .filter((controller) => controller.superseded)
       .map((controller) => controller.target);
-    setChosen(new Map(targets.map((target) => [targetKey(target), target])));
+    setChosen(new Map(targets.map((target) => [machineAdministrationTargetKey(target), target])));
     setPhase('choose');
   }, []);
 
   const chosenTargets = React.useMemo(() => [...chosen.values()], [chosen]);
+  const reviewTargets = running ? chosenTargets : review?.rows.map(row => row.target) ?? chosenTargets;
+  const rowsByTarget = new Map<string, PluginInstallReviewRow>(
+    review?.rows.map(row => [machineAdministrationTargetKey(row.target), row]),
+  );
   // Each Machine names its Home only when the targets span Homes; one Home said under every Machine adds nothing.
-  const spansHomes = new Set((review?.rows.map((row) => row.target) ?? chosenTargets)
-    .map((target) => target.serverIdentityId)).size > 1;
+  const spansHomes = new Set(reviewTargets.map(target => target.serverIdentityId)).size > 1;
   const needsApproval = phase === 'review' && !running && summary.open > 0;
   const reviewNote = needsApproval ? t('settingsPlugins.multiInstall.footerNote') : null;
-  // "Confirm once to install it on all of them" holds only while this footer can confirm something.
-  const subtitle = needsApproval && summary.approvable > 0 ? t('settingsPlugins.multiInstall.reviewDescription') : null;
+  const subtitle = !needsApproval || summary.approvable === 0 ? null
+    : summary.approvable === 1
+      ? t('settingsPlugins.multiInstall.reviewOnOne', { machine: summary.firstApprovableMachine })
+      : t('settingsPlugins.multiInstall.reviewOnMany', { count: summary.approvable });
   const footer = React.useMemo(() => {
     if (phase === 'choose') {
       return (
@@ -439,7 +441,7 @@ export function PluginInstallOnMachinesSheet(
       <SheetBody testID="settings.plugins.installOnMachines.choose">
         <ItemGroup title={t('settingsPlugins.multiInstall.machinesTitle')}>
           {props.candidates.map((candidate) => {
-            const key = targetKey(candidate.target);
+            const key = machineAdministrationTargetKey(candidate.target);
             const online = candidate.availability === 'online';
             const on = chosen.has(key);
             const reason = online
@@ -503,40 +505,24 @@ export function PluginInstallOnMachinesSheet(
           ))}
         </ItemGroup>
       ) : null}
-      {review
-        ? review.rows.map((row) =>
-            row.kind === 'approval' ? (
-              <MachineApprovalReview
-                key={row.artifactId}
-                row={row}
-                register={register}
-                sharedFacts={sharedFacts}
-                name={props.name}
-                showHome={spansHomes}
-              />
-            ) : (
-              <MachineSettledResult key={targetKey(row.target)} row={row} name={props.name} showHome={spansHomes} />
-            ),
-          )
-        : chosenTargets.map((target) => {
-            const candidate = props.candidates.find(
-              (entry) => targetKey(entry.target) === targetKey(target),
-            );
-            return (
-              <ItemGroup
-                key={targetKey(target)}
-                title={candidate?.displayName ?? target.machineId}
-                {...(spansHomes && candidate ? { description: candidate.serverLabel } : {})}
-              >
-                <Item
-                  title={t('settingsPlugins.multiInstall.checking')}
-                  loading
-                  mode="info"
-                  showChevron={false}
-                />
-              </ItemGroup>
-            );
-          })}
+      {reviewTargets.map((target) => {
+        const key = machineAdministrationTargetKey(target);
+        const row = rowsByTarget.get(key);
+        if (row?.kind === 'approval') {
+          return <MachineApprovalReview key={row.artifactId} row={row} register={register}
+            sharedFacts={sharedFacts} name={props.name} showHome={spansHomes} />;
+        }
+        if (row?.kind === 'settled') {
+          return <MachineSettledResult key={key} row={row} name={props.name} showHome={spansHomes} />;
+        }
+        const candidate = props.candidates.find(entry => machineAdministrationTargetKey(entry.target) === key);
+        return (
+          <ItemGroup key={key} title={candidate?.displayName ?? target.machineId}
+            {...(spansHomes && candidate ? { description: candidate.serverLabel } : {})}>
+            <Item title={t('settingsPlugins.multiInstall.checking')} loading mode="info" showChevron={false} />
+          </ItemGroup>
+        );
+      })}
       {inlineFooter}
     </SheetBody>
   );
@@ -677,6 +663,7 @@ function MachineApprovalReview(
       isReady
         ? {
             target: row.target,
+            machineName: row.targetLabel.machine,
             approvable,
             open,
             superseded,
@@ -695,6 +682,7 @@ function MachineApprovalReview(
     register,
     row.artifactId,
     row.target,
+    row.targetLabel.machine,
     superseded,
   ]);
   React.useEffect(

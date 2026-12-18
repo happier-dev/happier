@@ -135,29 +135,65 @@ function storeBulkInstallRequest(id: string, machineId: string, request: Approva
         targetLabel: { machine: machineId, server: 'Home' } };
 }
 
-async function openBulkInstallReview(rows: PluginInstallReviewRow[], now: number) {
+async function openBulkInstallReview(rows: PluginInstallReviewRow[], now: number, waitForSecond?: Promise<void>) {
     const candidates = rows.map(row => ({ target: row.target, displayName: row.targetLabel.machine, serverLabel: 'Home',
         availability: 'online' as const, observation: 'live' as const, observedAt: now }));
     // The card frame draws the sheet's subtitle and footer from its published chrome, as the modal host does. Its props
     // keep their identity across that re-render, as the memoized input the real caller passes does.
     const review = { pluginId: 'acme.storage-sync', rows };
-    const run = async () => undefined;
     const close = () => undefined;
     function CardChrome() {
+        const [shownReview, setShownReview] = React.useState(waitForSecond ? null : review);
+        const run = React.useCallback(async () => {
+            if (!waitForSecond) return;
+            setShownReview({ ...review, rows: rows.slice(0, 1) });
+            await waitForSecond;
+            setShownReview(review);
+        }, []);
         const [chrome, setChrome] = React.useState<CustomModalChromeConfig | null>(null);
         const card = chrome?.kind === 'card' ? chrome : null;
         return <>
             <PluginInstallOnMachinesSheet name="Storage Sync" candidates={candidates}
-                initialTarget={rows[0]!.target} review={review} run={run}
+                initialTarget={rows[0]!.target} review={shownReview} run={run}
                 onClosed={close} onClose={close} setChrome={setChrome} />
             {card?.subtitle ? <Text testID="installOnMachines.subtitle">{card.subtitle}</Text> : null}
             {card?.footer ?? null}
         </>;
     }
     const screen = await renderScreen(<ModalProvider><CardChrome /></ModalProvider>);
+    if (waitForSecond) {
+        const second = screen.findByTestId(`settings.plugins.installOnMachines.target.${rows[1]!.target.machineId}.switch`);
+        await act(async () => second?.props.onValueChange(true));
+    }
     await screen.pressByTestIdAsync('settings.plugins.installOnMachines.submit');
     return screen;
 }
+
+it('shows a ready Machine beside a checking Machine and waits to offer confirmation', async () => {
+    await account.restore({ serverIdentityId: bulkHome, machines: [] });
+    const now = Date.now();
+    const rows = ['ready', 'delayed'].map(machineId => {
+        const id = `bulk-progress-${machineId}`;
+        return storeBulkInstallRequest(id, machineId, buildBulkInstallRequest({ id, machineId, now }));
+    });
+    const second = Promise.withResolvers<void>();
+    try {
+        const screen = await openBulkInstallReview(rows, now, second.promise);
+        const prefix = 'settings.plugins.installOnMachines';
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId(`${prefix}.outcome.ready`)).not.toBeNull());
+            expect(screen.getTextContent()).toContain('settingsPlugins.multiInstall.checking');
+            expect(screen.findByTestId(`${prefix}.outcome.delayed`)).toBeNull();
+            expect(screen.findByTestId(`${prefix}.install`)).toBeNull();
+        } finally {
+            await act(async () => second.resolve());
+        }
+        await vi.waitFor(() => {
+            expect(screen.findByTestId(`${prefix}.outcome.delayed`)).not.toBeNull();
+            expect(screen.findByTestId(`${prefix}.install`)?.props.disabled).toBe(false);
+        });
+    } finally { second.resolve(); }
+});
 
 it('reviews one Machine’s pending check consent and returns it to the mixed bulk install without implicitly approving it', async () => {
     await account.restore({ serverIdentityId: bulkHome, machines: [] });
@@ -266,7 +302,7 @@ it('keeps a failed check out of bulk install and offers its explicit override in
         expect.soft(screen.findByTestId(`${prefix}.withheld.checked`) !== null).toBe(true);
         expect.soft(screen.getTextContent()).toContain('workflows.triggers.checks.overrideTitle');
         expect.soft(screen.getTextContent()).toContain('capabilities.store.softwarePage.installOnOne(machine=ordinary)');
-        expect(screen.getTextContent()).toContain('settingsPlugins.multiInstall.reviewDescription');
+        expect(screen.getTextContent()).toContain('settingsPlugins.multiInstall.reviewOnOne(machine=ordinary)');
         await screen.pressByTestIdAsync(`${prefix}.install`);
         await vi.waitFor(() => expect(JSON.parse(account.home.artifacts(serverId).readPlainBody(ordinaryId) ?? 'null')).toMatchObject({
             decision: { kind: 'approve' },
@@ -276,7 +312,7 @@ it('keeps a failed check out of bulk install and offers its explicit override in
         // no "Confirm once" subtitle.
         await vi.waitFor(() => expect(screen.findByTestId(`${prefix}.install`)).toBeNull());
         expect(screen.findByTestId(`${prefix}.cancel`)).not.toBeNull();
-        expect(screen.getTextContent()).not.toContain('settingsPlugins.multiInstall.reviewDescription');
+        expect(screen.getTextContent()).not.toContain('settingsPlugins.multiInstall.reviewOnOne(machine=ordinary)');
         const approvalWrites = () => account.home.requestsFor(`/v1/artifacts/${overrideId}`).filter(request => request.method === 'POST');
         expect.soft(approvalWrites()).toHaveLength(0);
         const afterFooter = JSON.parse(account.home.artifacts(serverId).readPlainBody(overrideId) ?? 'null');
