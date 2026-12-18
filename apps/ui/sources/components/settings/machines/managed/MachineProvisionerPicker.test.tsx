@@ -2255,7 +2255,7 @@ describe('provisioner picker demand', () => {
       actionId: 'machines.provisioners.check', tokenEpoch: 0, requesterInvocation: 'optional',
       execute: input => {
         const request = ManagedMachineActionInputSchemasV1['machines.provisioners.check'].parse(input);
-        const refuses = (contribution: typeof sibling) =>
+        const refuses = (contribution: Parameters<typeof buildQualifiedPluginContributionKey>[0]) =>
           failed && buildQualifiedPluginContributionKey(contribution) === buildQualifiedPluginContributionKey(REMOTE_HOST_SSH_PROVISIONER);
         if ('contributions' in request) {
           return { checks: request.contributions.map(contribution => refuses(contribution)
@@ -2283,7 +2283,7 @@ describe('provisioner picker demand', () => {
         const reasonText = screen.findByTestId(`managed-picker.provisioners.${id}.retry.reason`);
         expect(reasonText?.props.children).toBe(reason);
         expect(reasonText?.props.numberOfLines).toBeUndefined();
-        expect(screen.tree.root.findAll(node => node.type === 'Text'
+        expect(screen.tree.root.findAll(node => typeof node.type === 'string'
           && node.props.children === siblingOffer)
           .some(node => node.props.numberOfLines === 2)).toBe(true);
       }
