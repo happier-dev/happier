@@ -1478,7 +1478,7 @@ describe('SEO backend with SQLite and HTTP', () => {
                 id: JSON.stringify(['old-crawl', `${baseUrl}/old-${index}`]), value: { crawlId: 'old-crawl',
                     page: page(`${baseUrl}/old-${index}`) } })),
         ];
-        const { site, host, sqlite } = await hostFixture(baseUrl, { cloudPlacement: true, cloudHistoryMoving: true,
+        const { site, host, sqlite, searchRequests } = await hostFixture(baseUrl, { cloudPlacement: true, cloudHistoryMoving: true,
             cloudRows, cloudHistoryReads });
         for (const migration of seoDatabase.migrations) await migration.up(sqlite.db);
         await sqlite.db.execute(`INSERT INTO search_dimensions
@@ -1502,6 +1502,17 @@ describe('SEO backend with SQLite and HTTP', () => {
             connectedAccount: { service: { pluginId: 'happier.seo', localId: 'gsc' }, accountId: 'search' } },
         { surface: 'ui', requesterAccount: { accountId: 'requester' } }))
             .resolves.toMatchObject({ deployComparison: { status: 'comparable' } });
+        const beforeFilteredDetail = searchRequests.length;
+        const connectedAccount = { service: { pluginId: 'happier.seo', localId: 'gsc' }, accountId: 'search' };
+        const detail = (compareDeployCrawlId: string) => host.invokeAction(SEO_ACTION_IDS.gscReport, {
+            siteId: site.id, compareDeployCrawlId, comparisonOnly: true, device: 'mobile', connectedAccount,
+        }, { surface: 'ui', requesterAccount: { accountId: 'requester' } });
+        await expect(detail('cloud-deploy-crawl')).resolves.toMatchObject({ deployComparison: { status: 'comparable' } });
+        expect.soft(searchRequests.slice(beforeFilteredDetail).map(input => input.dimensions)).toEqual([['page'], ['page']]);
+        cloudRows.push(crawl('recent-deploy-crawl', '2026-12-04T12:00:00Z', 0, 'deploy-2'));
+        const beforePending = searchRequests.length;
+        await expect(detail('recent-deploy-crawl')).resolves.toMatchObject({ deployComparison: { status: 'awaiting_final_data' } });
+        expect(searchRequests).toHaveLength(beforePending);
         expect(sqlite.statements.length).toBe(before);
     });
 
@@ -1914,6 +1925,22 @@ describe('SEO daemon Actions', () => {
             ]) },
         });
         expect(searchRequests.slice(3).map(input => input.dimensions)).toEqual([['page'], ['page']]);
+        const beforeDetail = searchRequests.length;
+        await expect(action(SEO_ACTION_IDS.gscReport, { siteId: site.id, compareDeployCrawlId: crawlId,
+            comparisonOnly: true, device: 'mobile', connectedAccount: {
+                service: { pluginId: 'happier.seo', localId: 'gsc' }, accountId: 'search',
+            },
+        })).resolves.toMatchObject({ deployComparison: { status: 'comparable' } });
+        expect.soft(searchRequests.slice(beforeDetail).map(input => input.dimensions)).toEqual([['page'], ['page']]);
+        const { crawlId: pendingCrawl } = await action(SEO_ACTION_IDS.crawlRun, {
+            siteId: site.id, deploymentId: 'recent-deploy', receiptRevision: 1,
+            deploymentObservedAt: Date.now(),
+        }) as { crawlId: string };
+        const beforePending = searchRequests.length;
+        await expect(action(SEO_ACTION_IDS.gscReport, { siteId: site.id, compareDeployCrawlId: pendingCrawl,
+            comparisonOnly: true, device: 'mobile', connectedAccount: { service: { pluginId: 'happier.seo', localId: 'gsc' }, accountId: 'search' },
+        })).resolves.toMatchObject({ deployComparison: { status: 'awaiting_final_data' } });
+        expect(searchRequests).toHaveLength(beforePending);
         const connectedAccount = { service: { pluginId: 'happier.seo', localId: 'gsc' }, accountId: 'search' };
         expect(await action('gsc/report', { siteId: site.id, device: 'mobile', country: 'USA', connectedAccount })).toMatchObject({
             daily: [expect.objectContaining({ impressions: 12 })],

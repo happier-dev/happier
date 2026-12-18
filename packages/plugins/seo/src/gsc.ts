@@ -48,7 +48,8 @@ export const gscAuditInput = defineProtocolObject({ siteId: text, connectedAccou
     crawlId: text.optional(), includeExtensions: defineProtocolLiteral(true).optional(),
 }, { policy: 'closed' });
 export const gscReportInput = defineProtocolObject({ siteId: text, connectedAccount: gscAccountRef.optional(),
-    compareDeployCrawlId: text.optional(), startDate: text.optional(), endDate: text.optional(),
+    compareDeployCrawlId: text.optional(), comparisonOnly: defineProtocolLiteral(true).optional(),
+    startDate: text.optional(), endDate: text.optional(),
     device: text.optional(), country: text.optional(),
 }, { policy: 'closed' });
 
@@ -456,14 +457,17 @@ function cloudNumber(value: unknown): number {
     return value;
 }
 
-function projectCloudSearchCrawls(dimensions: Awaited<ReturnType<typeof readCloudSearchHistory>>['dimensions'],
-    crawlHeaders: Awaited<ReturnType<typeof cloudCrawlHeaders>>,
-    latestPages: Awaited<ReturnType<typeof readCloudCrawlPageRows>>) {
-    const crawls: Array<DeployRow & { state: string }> = crawlHeaders.map(({ row }) => ({
+function cloudSearchCrawls(crawlHeaders: Awaited<ReturnType<typeof cloudCrawlHeaders>>): Array<DeployRow & { state: string }> {
+    return crawlHeaders.map(({ row }) => ({
         crawlId: row.id, deploymentId: row.deployment_id ?? '', startedAt: row.started_at,
         deploymentObservedAt: row.deployment_observed_at, commitSha: row.commit_sha,
         finishedAt: row.finished_at, state: row.state,
     }));
+}
+
+function projectCloudSearchCrawls(dimensions: Awaited<ReturnType<typeof readCloudSearchHistory>>['dimensions'],
+    crawls: ReturnType<typeof cloudSearchCrawls>,
+    latestPages: Awaited<ReturnType<typeof readCloudCrawlPageRows>>) {
     const latestCrawl = crawls.find(crawl => crawl.state === 'succeeded');
     const pageDimensions = dimensions.filter(row => row.dimension === 'page');
     const latestWindow = pageDimensions.reduce<string | null>((latest, row) =>
@@ -491,9 +495,6 @@ async function reportCloudSearch(input: ReturnType<typeof gscReportInput.parse>,
         readCloudSearchHistory(service, site, 'gsc', context.signal),
         cloudCrawlHeaders(service, site.id, context.signal),
     ]);
-    const latest = crawlHeaders.find(({ row }) => row.state === 'succeeded');
-    const latestPages = latest ? await readCloudCrawlPageRows(service, site.id, latest, context.signal) : [];
-    const { unobserved, deploys } = projectCloudSearchCrawls(history.dimensions, crawlHeaders, latestPages);
     const allDaily = history.daily.map(row => ({ ...row, ctr: cloudNumber(row.ctr), position: cloudNumber(row.position) }));
     const latestFinalDate = allDaily.reduce<string | null>((latest, row) => latest === null || row.date > latest ? row.date : latest, null);
     const filters = reportFilters(input.device, input.country);
@@ -502,6 +503,14 @@ async function reportCloudSearch(input: ReturnType<typeof gscReportInput.parse>,
         client ??= searchClient(site, input.connectedAccount, context);
         return (await client)(groupBy, window, filters);
     };
+    const crawls = cloudSearchCrawls(crawlHeaders);
+    if (input.comparisonOnly) {
+        const deploy = crawls.find(crawl => crawl.deploymentId && crawl.crawlId === input.compareDeployCrawlId);
+        return { deployComparison: await projectDeployComparison(deploy, latestFinalDate, search) };
+    }
+    const latest = crawlHeaders.find(({ row }) => row.state === 'succeeded');
+    const latestPages = latest ? await readCloudCrawlPageRows(service, site.id, latest, context.signal) : [];
+    const { unobserved, deploys } = projectCloudSearchCrawls(history.dimensions, crawls, latestPages);
     let daily: DailyRow[];
     if (filters.length) {
         const endDate = end ?? latestFinalDate ?? californiaDate(Date.now());
@@ -539,6 +548,12 @@ export async function reportSearch(input: ReturnType<typeof gscReportInput.parse
     };
     const property = await gscStorageProperty(db, site.id, site.gscProperty ?? '', signal);
     const latestFinalDate = await getLatestFinalDate(db, site.id, property, signal);
+    const readDeploys = () => collectPages<DeployRow>(last => readJsonPage(db, GSC_DEPLOYS_SQL,
+        [site.id, last?.crawlId ?? null, last?.startedAt ?? null, last?.crawlId ?? null], 'started_at, id', signal));
+    if (input.comparisonOnly) {
+        const deploy = (await readDeploys()).find(row => row.crawlId === input.compareDeployCrawlId);
+        return { deployComparison: await projectDeployComparison(deploy, latestFinalDate, search) };
+    }
     let dailyPromise: Promise<DailyRow[]>;
     if (filters.length) {
         const endDate = end ?? latestFinalDate ?? californiaDate(Date.now());
@@ -554,7 +569,7 @@ export async function reportSearch(input: ReturnType<typeof gscReportInput.parse
         readDimension(db, site.id, property, 'query', signal),
         readDimension(db, site.id, property, 'page', signal),
         collectPages<{ url: string; robotsMeta: string | null; impressions: number | null }>(last => readJsonPage(db, GSC_UNOBSERVED_SQL, [site.id, property, site.id, site.id, property, last?.url ?? ''], 'url', signal)),
-        collectPages<DeployRow>(last => readJsonPage(db, GSC_DEPLOYS_SQL, [site.id, last?.crawlId ?? null, last?.startedAt ?? null, last?.crawlId ?? null], 'started_at, id', signal)),
+        readDeploys(),
     ]);
     return projectSearchReport(input, { daily, queries, pages, unobserved, deploys, latestFinalDate }, search);
 }
@@ -584,29 +599,29 @@ async function projectSearchReport(input: ReturnType<typeof gscReportInput.parse
         notInTopRows: indexable.filter(row => row.impressions === null).map(row => row.url),
         zeroImpressionsCoverage: 'reported_top_rows' as const,
     };
-    let deployComparison: DeployComparison | null = null;
-    if (input.compareDeployCrawlId) {
-        const deploy = deploys.find(row => row.crawlId === input.compareDeployCrawlId);
-        if (!deploy) throw new PluginError({ code: 'gsc_deploy_not_found' });
-        const comparison = await readDeployPageComparison(deploy, latestFinalDate, search);
-        if (!comparison) {
-            deployComparison = { status: 'awaiting_final_data', changes: [] };
-        } else {
-            const { before, after, beforeRows, afterRows, incomplete } = comparison;
-            const afterByUrl = new Map(afterRows.map(row => [row.keys[0], row.impressions]));
-            const changes = beforeRows.flatMap<DeployChange>(row => {
-                const url = row.keys[0];
-                const current = afterByUrl.get(url);
-                if (current === undefined) return row.impressions > 0
-                    ? [{ url, status: 'not_in_top_rows', beforeImpressions: row.impressions, impressionsDelta: null }] : [];
-                const impressionsDelta = current - row.impressions;
-                return impressionsDelta < 0 ? [{ url, impressionsDelta }] : [];
-            }).sort((a, b) => (a.impressionsDelta ?? 0) - (b.impressionsDelta ?? 0));
-            deployComparison = { status: 'comparable', before, after, incomplete, changes };
-        }
-    }
+    const deployComparison = input.compareDeployCrawlId
+        ? await projectDeployComparison(deploys.find(row => row.crawlId === input.compareDeployCrawlId), latestFinalDate, search)
+        : null;
     const impressionsByDate = new Map(daily.map(row => [row.date, row.impressions]));
     return { daily, latestFinalDate, queries, pages,
         deploys: deploys.map(deploy => ({ ...deploy, impressionsChange: deployImpressions(deploy, impressionsByDate, latestFinalDate) })),
         opportunities, deployComparison };
+}
+
+async function projectDeployComparison(deploy: DeployRow | undefined, latestFinalDate: string | null,
+    search: (groupBy: Dimension[], window: Window) => Promise<SearchRow[]>): Promise<DeployComparison> {
+    if (!deploy) throw new PluginError({ code: 'gsc_deploy_not_found' });
+    const comparison = await readDeployPageComparison(deploy, latestFinalDate, search);
+    if (!comparison) return { status: 'awaiting_final_data', changes: [] };
+    const { before, after, beforeRows, afterRows, incomplete } = comparison;
+    const afterByUrl = new Map(afterRows.map(row => [row.keys[0], row.impressions]));
+    const changes = beforeRows.flatMap<DeployChange>(row => {
+        const url = row.keys[0];
+        const current = afterByUrl.get(url);
+        if (current === undefined) return row.impressions > 0
+            ? [{ url, status: 'not_in_top_rows', beforeImpressions: row.impressions, impressionsDelta: null }] : [];
+        const impressionsDelta = current - row.impressions;
+        return impressionsDelta < 0 ? [{ url, impressionsDelta }] : [];
+    }).sort((a, b) => (a.impressionsDelta ?? 0) - (b.impressionsDelta ?? 0));
+    return { status: 'comparable', before, after, incomplete, changes };
 }

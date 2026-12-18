@@ -346,6 +346,8 @@ Cloud crawl page and diff reads now use cursor-scoped history pages. The matchin
 continues to mark imported crawls whose retained detail was pruned. Matching
 0.3 UI and SEO plugin source are required for that count read.
 
+The Search Console report accepts an optional `comparisonOnly` input for the selected deploy. The Growth surface uses it with `compareDeployCrawlId` when opening Search impact. The report returns the deploy comparison and uses the existing final-data window before requesting provider pages. Reports that omit it retain the chart and combined comparison response. Load matching 0.3 Growth UI, CLI bundled declarations and SEO Action readers because earlier development readers reject unknown inputs.
+
 SEO Keyword Save accepts a closed `operation` input for Search & add with AI.
 Append adds approved terms to the current list and assigns operation-scoped
 term IDs. Undo removes that operation's terms from the current revision. The

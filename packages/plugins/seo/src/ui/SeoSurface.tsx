@@ -189,7 +189,7 @@ export function SeoSiteSurface(
     ? { service: gscServiceRef, accountId: site.gscConnectedAccountId } : null;
   const searchAccountId = connectedAccount?.accountId;
   const readDeployImpact = React.useCallback(async (crawlId: string, signal: AbortSignal) => {
-    const report = await exec<SeoReport>(SEO_ACTION_IDS.gscReport, { siteId, compareDeployCrawlId: crawlId,
+    const report = await exec<Pick<SeoReport, 'deployComparison'>>(SEO_ACTION_IDS.gscReport, { siteId, compareDeployCrawlId: crawlId, comparisonOnly: true,
       connectedAccount: { service: gscServiceRef, accountId: searchAccountId },
       ...(device !== 'all' ? { device } : {}), ...(country ? { country } : {}),
     }, signal);

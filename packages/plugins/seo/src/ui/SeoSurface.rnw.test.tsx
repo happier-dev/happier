@@ -204,7 +204,7 @@ describe('the site surface', () => {
     const executeAction = vi.fn(async (call: { action: unknown; input?: unknown }) => {
       const { localId } = call.action as { localId?: string };
       if (localId === SEO_ACTION_IDS.gscReport && (call.input as { compareDeployCrawlId?: string }).compareDeployCrawlId === deployCrawlId) {
-        return json({ ...REPORT, deployComparison: { status: 'comparable', incomplete: true,
+        return json({ deployComparison: { status: 'comparable', incomplete: true,
           before: { startDate: '2026-03-16', endDate: '2026-03-22' },
           after: { startDate: '2026-03-23', endDate: '2026-03-29' },
           changes: [{ url: 'https://fathom.dev/measured-drop', impressionsDelta: -26 },
@@ -219,12 +219,13 @@ describe('the site surface', () => {
     const comparisonCalls = () => executeAction.mock.calls.filter(([{ input }]) =>
       input && 'compareDeployCrawlId' in (input as object));
     expect(comparisonCalls()).toHaveLength(0);
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('radio', { name: 'Mobile' })));
     await mounted.pressByName('4f2a91c');
     expect(comparisonCalls()).toHaveLength(0);
     await mounted.pressByName('Search impact');
     await settle(mounted, '/measured-drop');
     expect(comparisonCalls()).toEqual([[expect.objectContaining({ input: {
-      siteId: 'site-fathom', compareDeployCrawlId: deployCrawlId,
+      siteId: 'site-fathom', compareDeployCrawlId: deployCrawlId, comparisonOnly: true, device: 'mobile',
       connectedAccount: expect.objectContaining({ accountId: 'gsc-fathom' }),
     } })]]);
     expect(mounted.text()).toContain('/measured-drop');
