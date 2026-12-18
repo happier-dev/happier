@@ -254,9 +254,10 @@ export type PublicAcpAwaitableAdapter = Readonly<{
   >>>;
   projectUserMessageProviderCheckpoint?: (input: JsonValue) => Promise<JsonValue | null>;
   buildForkParams?: (
-    input: Parameters<NonNullable<
-      NonNullable<NonNullable<AgentAcpRuntimeDefinition['history']>['fork']>['buildParams']
-    >>[0],
+    input: Parameters<Extract<
+      NonNullable<AgentAcpRuntimeDefinition['history']>['fork'],
+      { buildParams: unknown }
+    >['buildParams']>[0],
   ) => Promise<JsonValue>;
   readForkProviderSessionId?: (response: JsonValue) => Promise<string | null>;
 }>;
@@ -3257,7 +3258,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
           metadata,
           ...(readRejection ? {
             projectRefusal(error) {
-              const refusal = readRejection(error);
+              const refusal = readRejection({ code: error.code, data: error.data });
               if (!refusal) return null;
               return new PluginError({
                 code: 'agent_session_fork_unavailable',
