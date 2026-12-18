@@ -14,6 +14,7 @@ import {
   ConversationProvidersContributionProtocolV1,
 } from '@happier-dev/channels-protocol/v1';
 
+import { discordAccountAuthentication } from './auth/account.js';
 import { discordConnectedAccountRuntime } from './auth/connectedAccountRuntime.js';
 import {
   DISCORD_BOT_CONNECTED_ACCOUNT_ID,
@@ -242,6 +243,7 @@ function createDiscordPlugin() {
         title: 'Discord bot',
         description: 'Discord bot account used for Channel setup, delivery, and Gateway observation.',
         authentication: {
+          account: { artifactId: 'connected-account-authentication', exportName: 'activate' },
           defaultModeId: 'bot-token',
           modes: [
             {
@@ -270,6 +272,7 @@ function createDiscordPlugin() {
         },
       },
       runtime: discordConnectedAccountRuntime,
+      accountRuntime: discordAccountAuthentication,
     },
   },
   notificationChannels: { alerts: { declaration: { title: 'Discord', kind: 'plugin', metadata: { destinationSetup: { pluginId: DISCORD_PLUGIN_ID, localId: DISCORD_CHANNEL_ACTION_IDS.notificationSetup } } }, sender: sendDiscordNotification } },

@@ -18,7 +18,7 @@ import { socialProviderProtocol } from './providerProtocol.js';
 import { autoPlugInput, creatorWorkflows, evergreenInput, learningInput, queueEvergreen, scheduleAutoPlug, weeklyLearning } from './workflows.js';
 import { tagGrowthLinks } from './utm.js';
 import { DEVTO_ORIGIN } from './providers/devto.js';
-import { INSTAGRAM_GRAPH, FACEBOOK_GRAPH, FACEBOOK_VIDEO, THREADS_GRAPH } from './providers/meta.js';
+import { INSTAGRAM_GRAPH, FACEBOOK_GRAPH, FACEBOOK_VIDEO, THREADS_GRAPH } from './providers/metaGraph.js';
 
 const surfaces = ['ui', 'agent', 'mcp', 'cli', 'plugin'] as const;
 const global = { scopes: ['global'] as const, surfaces, placementBindings: [] };

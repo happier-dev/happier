@@ -12,6 +12,7 @@ import {
   ConversationProviderConnectionReconciliationSnapshotV1JsonSchema,
   ConversationProviderConnectionReconciliationSnapshotV1Schema,
 } from '@happier-dev/channels-protocol/v1';
+import { slackAccountAuthentication } from './auth/account.js';
 import { slackConnectedAccountRuntime } from './auth/connectedAccountRuntime.js';
 import {
   setupSlackChannels, testSlackConnection, resolveSlackEndpoint, resolveSlackPrincipal, deliverSlackMessage, fetchSlackAttachments, updateSlackSessionStatus,
@@ -69,7 +70,7 @@ function createSlackPlugin() {
       [SLACK_CONNECTED_ACCOUNT_ID]: {
         declaration: {
           title: 'Slack bot', description: 'Credentials for a Slack bot using Socket Mode or the Events API.',
-          authentication: { defaultModeId: 'bot-tokens', modes: [{ id: 'bot-tokens', kind: 'manual',
+          authentication: { account: { artifactId: 'connected-account-authentication', exportName: 'activate' }, defaultModeId: 'bot-tokens', modes: [{ id: 'bot-tokens', kind: 'manual', browserReachability: 'unreachable',
             setup: {
               url: 'https://api.slack.com/apps',
               checklist: ['Create or select your [Slack app], add the bot scopes and event subscriptions you need, and install it to your workspace.', 'Copy its Bot User OAuth Token from OAuth & Permissions.', 'Enable Socket Mode and generate an app-level token with connections:write for the same app, then paste both tokens here.'],
@@ -85,13 +86,14 @@ function createSlackPlugin() {
                 schema: { type: 'string', minLength: 1 }, secret: true },
             ],
           }, {
-            id: 'events-api-bot-token', kind: 'manual', title: 'Events API bot token', outcomeReconciliation: 'none',
+            id: 'events-api-bot-token', kind: 'manual', browserReachability: 'unreachable', title: 'Events API bot token', outcomeReconciliation: 'none',
             credentialOrigin: 'authentication',
             directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
             fields: [{ id: 'botToken', title: 'Bot token', description: 'The bot token for the Slack app installed in this workspace.',
               schema: { type: 'string', minLength: 1 }, secret: true }],
           }] },
         }, runtime: slackConnectedAccountRuntime,
+        accountRuntime: slackAccountAuthentication,
       },
     },
     notificationChannels: { alerts: { declaration: { title: 'Slack', kind: 'plugin', metadata: { destinationSetup: { pluginId: SLACK_PLUGIN_ID, localId: SLACK_CHANNEL_ACTION_IDS.notificationSetup } } }, sender: sendSlackNotification } },

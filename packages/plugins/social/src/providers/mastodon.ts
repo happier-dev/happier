@@ -4,12 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { asObject, field, json, jsonBody, list, publication, request, type Adapter, type Grant, type Media, type Part, type Transport } from './contract.js';
 
 
-export async function mastodonIdentity(io: Transport, origin: string, token: string) {
-    const profile = jsonBody(await request(io, { url: origin + '/api/v1/accounts/verify_credentials' }, { token }));
-    const handle = field(profile.acct);
-    return { id: field(profile.id), handle, displayName: typeof profile.display_name === 'string' && profile.display_name || handle,
-        profileUrl: field(profile.url) };
-}
+export { mastodonIdentity } from './mastodonIdentity.js';
 
 export function mastodonProvider(io: Transport, { origin, token, identity, configuration }: Grant & {
     origin: string; configuration?: Record<string, unknown>;

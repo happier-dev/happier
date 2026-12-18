@@ -3,6 +3,7 @@ import { OPENAI_REALTIME_VOICE_ENGINE_FIELDS } from '@happier-dev/plugin-sdk/voi
 import { VoiceCredentialSlotIdSchema } from '@happier-dev/plugin-sdk/voice';
 import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 } from '@happier-dev/plugin-sdk/connected-accounts';
 
+import { openAiAccountAuthentication } from './auth/account.js';
 import { openAiConnectedAccountRuntime } from './auth/connectedAccountRuntime.js';
 import { OPENAI_CONNECTED_ACCOUNT_SERVICE } from './auth/service.js';
 import { OPENAI_VOICE_PROVIDER_CONTRIBUTION_ID } from './constants.js';
@@ -38,6 +39,7 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
         title: 'OpenAI API key',
         ui: { iconResourceId: 'service-mark', shortName: 'OpenAI', setup: { order: 4, firstRun: false, catalogDescription: { key: 'connectedServicesSettings.catalogOpenAi', fallback: 'Pay per use, billed to your OpenAI organization.' } } },
         authentication: {
+          account: { artifactId: 'connected-account-authentication', exportName: 'activate' },
           defaultModeId: 'api-key',
           modes: [{
             id: 'api-key',
@@ -48,8 +50,8 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
               checklist: ['Choose the OpenAI API project you want to use and create a secret API key.', 'Copy the key when it is shown and paste it here.'],
               createKeyTitle: 'Open OpenAI API keys',
             },
-            accountDirectSave: true,
             directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
+            credentialFieldKeys: { token: 'token' },
             outcomeReconciliation: 'none',
             fields: [{
               id: 'token',
@@ -61,6 +63,7 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
         },
       },
       runtime: openAiConnectedAccountRuntime,
+      accountRuntime: openAiAccountAuthentication,
     },
   },
   ui: {

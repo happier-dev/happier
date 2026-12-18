@@ -14,7 +14,7 @@ import { createFlyNativeClient, isLaunchAvailable, type FlyCleanup } from './mac
 import { createFlyPreparationClient, FlyPreparationInputSchema, FlyPreparationOperationSchema, FlyPreparedArtifactSchema,
   FLY_PREPARATION_HOME, PREPARATION_SCHEMAS } from './machine/preparation.js';
 import { FLY_DEFAULT_IMAGE, FLY_GUEST_BOOT, FLY_ROLE_SCHEMAS, FlyLaunchQueryV1Schema, FlyLaunchV1Schema, FlyNativeOperationV1Schema, FlyResourceV1Schema, resolveFlyLaunchQueryCandidate, type FlyAcquireOperationV1, type FlyLaunchV1 } from './machine/schemas.js';
-import { ACCOUNT_ID, ACCOUNT_PURPOSE, connectedAccountRuntime, nativeFetch } from './account.js';
+import { flyAccountAuthentication, ACCOUNT_ID, ACCOUNT_PURPOSE, connectedAccountRuntime, nativeFetch } from './account.js';
 import { FLY_CONFIGURATION_LABELS } from './ui/translations.js';
 
 export const PLUGIN_ID = 'happier.machine.fly';
@@ -114,8 +114,8 @@ export const PLUGIN = definePlugin({
       scope: { serviceRefs: [ACCOUNT_ID], operations: ['use'], materializationKinds: ['httpHeaders', 'environment'] } },
   ], optional: [] },
   connectedAccountDescriptors: { [ACCOUNT_ID]: {
-    declaration: { title: 'Fly', ui: { category: 'cloud-machines' }, authentication: { defaultModeId: 'token', modes: [{
-      id: 'token', kind: 'manual', title: 'API token', outcomeReconciliation: 'none',
+    declaration: { title: 'Fly', ui: { category: 'cloud-machines' }, authentication: { account: { artifactId: 'connected-account-authentication', exportName: 'activate' }, defaultModeId: 'token', modes: [{
+      id: 'token', kind: 'manual', title: 'API token', browserReachability: 'unreachable', outcomeReconciliation: 'none',
       setup: { url: 'https://docs.fly.io/security/tokens', createKeyTitle: 'Read Fly.io token instructions',
         checklist: ['Sign in to Fly.io with fly auth login.', 'Run fly tokens create org --org YOUR_ORGANIZATION to create a token for the organization that will own your Machines.', 'Paste the token here and enter the same organization slug below.'],
         shapeHint: 'Use an organization token that can manage apps and Machines.' },
@@ -126,7 +126,7 @@ export const PLUGIN = definePlugin({
       configuration: { scope: 'account', changeBehavior: 'reconnect', fields: [
         { id: 'organizationSlug', title: 'Organization', schema: { type: 'string', minLength: 1 }, required: true, secret: false },
       ] },
-    }] } }, runtime: connectedAccountRuntime,
+    }] } }, runtime: connectedAccountRuntime, accountRuntime: flyAccountAuthentication,
   } },
   machineProvisioners: { [PROVISIONER_ID]: MACHINE_PROVISIONER },
   ui: { translations: [

@@ -9,7 +9,7 @@ import {
   MachineProvisionerOptionsResultV1Schema, MachineProvisionerPutFileResultV1Schema,
 } from '@happier-dev/plugin-sdk/machine-provisioners';
 import type { MachineProvisionerAuthorDefinitionV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
-import { MODAL_ACCOUNT_ID, MODAL_ACCOUNT_PURPOSE, MODAL_CONNECTED_ACCOUNT_RUNTIME } from './machine/connectedAccount.js';
+import { modalAccountAuthentication, MODAL_ACCOUNT_ID, MODAL_ACCOUNT_PURPOSE, MODAL_CONNECTED_ACCOUNT_RUNTIME } from './machine/connectedAccount.js';
 import { MODAL_BILLING, MODAL_PLUGIN_ID, MODAL_PROVISIONER_ID } from './machine/roles.js';
 import { MODAL_ROLE_SCHEMAS, MODAL_RECONCILIATION_SCHEMAS, ModalOptionsInputV1Schema, ModalNativeOperationV1Schema, ModalLaunchV1Schema, ModalResourceV1Schema } from './machine/schemas.js';
 import { invokeScopedModalRole } from './machine/scopedSdk.js';
@@ -73,7 +73,7 @@ export const MODAL_PLUGIN = definePlugin({
   }], optional: [] },
   connectedAccountDescriptors: { [MODAL_ACCOUNT_ID]: {
     declaration: { title: 'Modal', description: 'Run coding sessions in Modal Sandboxes.', ui: { category: 'cloud-machines' },
-      authentication: { defaultModeId: 'token', modes: [{ id: 'token', kind: 'manual',
+      authentication: { account: { artifactId: 'connected-account-authentication', exportName: 'activate' }, defaultModeId: 'token', modes: [{ id: 'token', kind: 'manual',
       setup: { url: 'https://modal.com/settings/tokens', createKeyTitle: 'Open Modal API tokens',
         checklist: ['Open your workspace settings in the [Modal Dashboard].', 'Create an API token, then paste its token ID and token secret here.'],
         shapeHint: 'Use the API token ID (ak-…) and secret (as-…), not a Web Function proxy token.' },
@@ -84,7 +84,7 @@ export const MODAL_PLUGIN = definePlugin({
       configuration: { scope: 'account', changeBehavior: 'reconnect', fields: [{ id: 'serverUrl', title: 'Modal API origin', semantic: 'connectedAccountOrigin',
         schema: { type: 'string', minLength: 1 }, required: true, secret: false },
       { id: 'environment', title: 'Modal environment', schema: { type: 'string' }, required: false, secret: false }] },
-    }] } }, runtime: MODAL_CONNECTED_ACCOUNT_RUNTIME,
+    }] } }, runtime: MODAL_CONNECTED_ACCOUNT_RUNTIME, accountRuntime: modalAccountAuthentication,
   } },
   machineProvisioners: { [MODAL_PROVISIONER_ID]: MODAL_MACHINE_PROVISIONER },
   actions: {

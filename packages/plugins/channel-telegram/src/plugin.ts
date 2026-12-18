@@ -7,6 +7,7 @@ import { definePlugin, type PluginApi } from '@happier-dev/plugin-sdk';
 import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 } from '@happier-dev/plugin-sdk/connected-accounts';
 import { PluginWebhookActionInputSchema, PluginWebhookActionResultSchema } from '@happier-dev/plugin-sdk/webhooks';
 
+import { telegramAccountAuthentication } from './auth/account.js';
 import { telegramConnectedAccountRuntime } from './auth/connectedAccountRuntime.js';
 import {
   TELEGRAM_AUTOMATION_MESSAGE_ADMIT_ACTION_ID,
@@ -122,6 +123,7 @@ function createTelegramPluginDefinition() {
         title: 'Telegram bot',
         description: 'Telegram bot account used for Channel setup and delivery.',
         authentication: {
+          account: { artifactId: 'connected-account-authentication', exportName: 'activate' },
           defaultModeId: 'bot-token',
           modes: [
             {
@@ -150,6 +152,7 @@ function createTelegramPluginDefinition() {
         },
       },
       runtime: telegramConnectedAccountRuntime,
+      accountRuntime: telegramAccountAuthentication,
     },
   },
   notificationChannels: { alerts: { declaration: { title: 'Telegram', kind: 'plugin', metadata: { destinationSetup: { pluginId: TELEGRAM_CHANNEL_PLUGIN_ID, localId: TELEGRAM_CHANNEL_ACTION_IDS.notificationSetup } } }, sender: sendTelegramNotification } },

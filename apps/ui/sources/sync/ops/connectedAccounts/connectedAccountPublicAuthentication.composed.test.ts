@@ -175,6 +175,43 @@ async function prepareOtherOAuthInventory(provider: 'antigravity' | 'codex') {
         modeIds: descriptor.authentication.modes.filter(mode => mode.kind !== 'manual').map(mode => mode.id) };
 }
 
+const manualProviderFixtures = {
+    OpenAI: {
+        directory: 'openai', id: 'openai', entry: 'auth/account', modeId: 'api-key',
+        load: () => import('../../../../../../packages/plugins/openai/src/manifest'),
+    },
+    Anthropic: {
+        directory: 'claude', id: 'anthropic', entry: 'connectedAccounts/account', modeId: 'api-key',
+        load: () => import('../../../../../../packages/plugins/claude/src/manifest'),
+        probe: { origin: 'https://api.anthropic.com', path: '/v1/models', method: 'GET', body: { data: [] } },
+    },
+    OpenRouter: {
+        directory: 'openrouter', id: 'openrouter-api-key', entry: 'auth/account', modeId: 'token', custody: 'connection',
+        load: () => import('../../../../../../packages/plugins/openrouter/src/manifest'),
+        probe: { origin: 'https://openrouter.ai', path: '/api/v1/key', method: 'GET', body: { data: { usage: 0 } } },
+    },
+    Telegram: {
+        directory: 'channel-telegram', id: 'telegram-bot', entry: 'auth/account', modeId: 'bot-token', custody: 'connection',
+        load: () => import('../../../../../../packages/plugins/channel-telegram/src/manifest'),
+        probe: { origin: 'https://api.telegram.org', path: '/botfixture-bot-token/getMe', method: 'POST',
+            body: { ok: true, result: { id: 123, username: 'fixture_bot', first_name: 'Fixture bot', is_bot: true } } },
+    },
+} as const;
+
+type ManualProvider = keyof typeof manualProviderFixtures;
+const manualProviders = Object.keys(manualProviderFixtures) as ManualProvider[];
+
+async function prepareManualProviderInventory(provider: ManualProvider) {
+    const { directory, id, entry, load } = manualProviderFixtures[provider];
+    const { PLUGIN_MANIFEST: manifest } = await load();
+    const target = manifest.contributes.connectedAccountDescriptors?.find(item => item.id === id)?.authentication.account;
+    if (target && directory !== 'claude') await prepareAuthenticationInventory(packaged, {
+        manifest, target, projectPath: `packages/plugins/${directory}`,
+        entryPath: `packages/plugins/${directory}/src/${entry}.ts`, packageName: `@happier-dev/plugins-${directory}`,
+    });
+    return { pluginId: manifest.id, localId: id };
+}
+
 type TransactionRecord = ConnectedAccountAttemptTransactionRecord;
 
 // Host bundles are immutable for the loaded process, just like the real app.
@@ -288,7 +325,43 @@ it.each([
     expect(browserVendorRequests).toBe(0);
 });
 
+const otherProviderFixtures = [
+    { directory: 'channel-slack', entry: 'auth/account', services: [{ id: 'slack-bot', modeIds: ['bot-tokens', 'events-api-bot-token'], native: true }],
+        load: () => import('../../../../../../packages/plugins/channel-slack/src/manifest') },
+    { directory: 'channel-discord', entry: 'auth/account', services: [{ id: 'discord-bot', modeIds: ['bot-token'] }],
+        load: () => import('../../../../../../packages/plugins/channel-discord/src/manifest') },
+    { directory: 'machine-crabbox', entry: 'machine/connection', services: [{ id: 'coordinator', modeIds: ['token'] }],
+        load: () => import('../../../../../../packages/plugins/machine-crabbox/src/manifest') },
+    { directory: 'machine-fly', entry: 'account', services: [{ id: 'fly-account', modeIds: ['token'], native: true }],
+        load: () => import('../../../../../../packages/plugins/machine-fly/src/manifest') },
+    { directory: 'machine-modal', entry: 'machine/connectedAccount', services: [{ id: 'modal-account', modeIds: ['token'] }],
+        load: () => import('../../../../../../packages/plugins/machine-modal/src/manifest') },
+    { directory: 'opencode', entry: 'agent/usage/goQuota', services: [{ id: 'opencode-go', modeIds: ['token'], native: true }],
+        load: () => import('../../../../../../packages/plugins/opencode/src/manifest') },
+    { directory: 'seo', entry: 'bing', services: [{ id: 'bing', modeIds: ['manual'] }],
+        load: () => import('../../../../../../packages/plugins/seo/src/manifest') },
+    { directory: 'social', entry: 'accounts', services: [
+        ...['x', 'linkedin', 'instagram', 'facebook-pages', 'threads'].map(id => ({ id, modeIds: ['oauth'], native: true })),
+        ...['mastodon', 'devto'].map(id => ({ id, modeIds: ['token'], native: true })),
+        { id: 'bluesky', modeIds: ['app-password', 'custom-service'], native: true },
+    ], load: () => import('../../../../../../packages/plugins/social/src/manifest') },
+] as const;
+
+const otherProviderCases = (await Promise.all(otherProviderFixtures.map(async ({ directory, entry, services, load }) => {
+    const { PLUGIN_MANIFEST: manifest } = await load();
+    const target = manifest.contributes.connectedAccountDescriptors?.find(item => item.id === services[0]?.id)?.authentication.account;
+    if (target) await prepareAuthenticationInventory(packaged, { manifest, target,
+        projectPath: `packages/plugins/${directory}`, entryPath: `packages/plugins/${directory}/src/${entry}.ts`,
+        packageName: `@happier-dev/plugins-${directory}` });
+    return services.map(service => ({
+        provider: service.id, service: { pluginId: manifest.id, localId: service.id },
+        defaultModeId: service.modeIds[0]!, modeIds: service.modeIds, declarationLoads: 0,
+        native: 'native' in service && service.native,
+    }));
+}))).flat();
+
 it.each([
+    ...otherProviderCases,
     { provider: 'cold public-author', service: inventories.cold, defaultModeId: 'manual', modeIds: ['manual'], declarationLoads: 1 },
     { provider: 'Cloudflare', service: inventories.cloudflare, defaultModeId: 'oauth',
         modeIds: [], machineModeIds: ['token', 'oauth'], declarationLoads: 0 },
@@ -307,7 +380,8 @@ it.each([
     { provider: 'DigitalOcean without a Home client', service: inventories.digitalocean.service, defaultModeId: 'oauth', modeIds: ['oauth'],
         declarationLoads: 0, machineModeIds: ['token'], unavailableCode: 'digitalocean_oauth_public_client_unavailable' },
 ])('demands $provider Account authentication through the service description wrapper', async testCase => {
-    const { service, defaultModeId, modeIds, declarationLoads, publicClient } = testCase;
+    const { service, defaultModeId, modeIds, declarationLoads } = testCase;
+    const publicClient = 'publicClient' in testCase ? testCase.publicClient : undefined;
     nativeHttpHost.available = 'native' in testCase && testCase.native === true;
     const railway = testCase.provider === 'Railway';
     const digitalocean = testCase.provider === 'DigitalOcean';
@@ -982,17 +1056,24 @@ it.each([
     } finally { capability.dispose(); }
 });
 
+const manualProviderInventory = new Map(await Promise.all(manualProviders.map(async provider =>
+    [provider, await prepareManualProviderInventory(provider)] as const)));
+
 async function runPublicManualJourney(mode: 'plain' | 'e2ee', requireAccountConfiguration = false,
-    provider: 'example' | 'vercel' | 'claude' | 'claude-oauth' = 'example', discoverVercel = false,
-    remove?: 'unused' | 'unreadable-presets') {
+    provider: 'example' | 'vercel' | 'claude' | 'claude-oauth' | ManualProvider = 'example', discoverVercel = false,
+    remove?: 'unused' | 'unreadable-presets', browserAnthropic = false) {
+    const actualProvider = provider in manualProviderFixtures ? manualProviderFixtures[provider as ManualProvider] : null;
+    const probe = actualProvider && 'probe' in actualProvider ? actualProvider.probe : null;
+    const storesOnConnection = actualProvider && 'custody' in actualProvider;
+    if (provider === 'Anthropic') nativeHttpHost.available = !browserAnthropic;
     const isVercel = provider === 'vercel';
     const needsConfiguration = requireAccountConfiguration || discoverVercel;
     const isClaude = provider === 'claude' || provider === 'claude-oauth';
-    const modeId = isVercel ? 'token' : provider === 'claude-oauth' ? 'oauth' : isClaude ? 'setup-token' : 'manual';
-    const service = isVercel ? inventories.vercel : isClaude ? inventories.claude
-        : requireAccountConfiguration ? inventories.staging : inventories.public;
-    const { QualifiedConnectedAccountCredentialSnapshotV4Schema, QualifiedConnectedAccountConfigurationSnapshotV4Schema,
-        QualifiedConnectedAccountConfigurationPatchV4Schema } =
+    const modeId = actualProvider?.modeId ?? (isVercel ? 'token' : provider === 'claude-oauth' ? 'oauth' : isClaude ? 'setup-token' : 'manual');
+    const service = manualProviderInventory.get(provider as ManualProvider) ?? (isVercel ? inventories.vercel : isClaude ? inventories.claude
+        : requireAccountConfiguration ? inventories.staging : inventories.public);
+    const { QualifiedConnectedAccountCredentialSnapshotV4Schema, QualifiedConnectedAccountCredentialMutationV4Schema,
+        QualifiedConnectedAccountConfigurationSnapshotV4Schema, QualifiedConnectedAccountConfigurationPatchV4Schema } =
         await import('@happier-dev/protocol/connect/qualifiedConnectedAccountsV4');
     const { SharedSavedSecretPromoteInputV1Schema, SharedSavedSecretPromoteOutputV1Schema, SharedSavedSecretDeleteInputV1Schema,
         SHARED_SAVED_SECRET_ACTION_PATHS_V1 } = await import('@happier-dev/protocol/account/settings/savedSecretResourceActionsV1');
@@ -1007,7 +1088,7 @@ async function runPublicManualJourney(mode: 'plain' | 'e2ee', requireAccountConf
     const { createPluginUiCommonJsLoaderBackend } = await import('@/components/plugins/reactNative/commonJsLoaderBackend');
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
     const { createUiConnectedAccountCredentialPersistence } = await import('./connectedAccountCredentialPersistence');
-    const accountId = `public-auth-${provider}-${mode}${requireAccountConfiguration ? '-configured' : ''}`;
+    const accountId = `public-auth-${provider.toLowerCase()}-${mode}${requireAccountConfiguration ? '-configured' : ''}`;
     const credentials = { token: createAccountTokenForTests(accountId),
         ...(mode === 'e2ee' ? { secret: encodeBase64(new Uint8Array(32).fill(37), 'base64url') } : {}) };
     const url = `https://${accountId}.test`;
@@ -1017,7 +1098,7 @@ async function runPublicManualJourney(mode: 'plain' | 'e2ee', requireAccountConf
     homes.answer(serverId, '/v1/account/encryption/currentness', {
         body: createAccountEncryptionCurrentnessFixtureForCredentials(credentials),
     });
-    const sentinel = 'public-auth-fixture-sensitive-token';
+    const sentinel = provider === 'Anthropic' ? 'sk-ant-fixture-key' : provider === 'Telegram' ? 'fixture-bot-token' : 'public-auth-fixture-sensitive-token';
     const transactions = new Map<string, TransactionRecord>();
     const resources = new Map<string, ReturnType<typeof SavedSecretResourceMaterialV1Schema.parse>>();
     const saved: { current: ReturnType<typeof QualifiedConnectedAccountCredentialSnapshotV4Schema.parse> | null;
@@ -1033,7 +1114,7 @@ async function runPublicManualJourney(mode: 'plain' | 'e2ee', requireAccountConf
     for (const method of ['log', 'info', 'warn', 'error'] as const) vi.spyOn(console, method).mockImplementation((...values) => { observations.push(values); });
     connection = await restoreServerAccountForTest({ serverUrl: url, accountId, credentials,
         serverIdentityId: homeId,
-        ...(isVercel ? { additionalRequestOrigins: ['https://api.vercel.com'] } : {}),
+        ...(isVercel || probe ? { additionalRequestOrigins: [probe?.origin ?? 'https://api.vercel.com'] } : {}),
         configureSocket: socket => {
             configureConnectedServerSocketBoundary(socket);
             vi.spyOn(socket, 'emitWithAck').mockImplementation(async (event: string) => {
@@ -1044,6 +1125,15 @@ async function runPublicManualJourney(mode: 'plain' | 'e2ee', requireAccountConf
         request: async (input, init) => {
             const request = new URL(String(input));
             const method = init?.method ?? 'GET';
+            if (probe && request.origin === probe.origin) {
+                expect(request.pathname).toBe(probe.path);
+                expect(method).toBe(probe.method);
+                const headers = new Headers(init?.headers);
+                if (provider === 'Anthropic') expect(headers.get('x-api-key') === sentinel).toBe(true);
+                if (provider === 'OpenRouter') expect(headers.get('authorization') === `Bearer ${sentinel}`).toBe(true);
+                vendorCalls += 1;
+                return Response.json(probe.body);
+            }
             if (request.origin === 'https://api.vercel.com') {
                 expect(isVercel).toBe(true);
                 expect(method).toBe('GET');
@@ -1092,7 +1182,16 @@ async function runPublicManualJourney(mode: 'plain' | 'e2ee', requireAccountConf
                     return Response.json({ success: true });
                 }
                 directCredentialWrites += 1;
-                throw new Error('Declared manual secrets must commit through atomic Saved Secret promotion');
+                if (!storesOnConnection) throw new Error('Declared manual secrets must commit through atomic Saved Secret promotion');
+                expect(method).toBe('POST');
+                const credential = QualifiedConnectedAccountCredentialMutationV4Schema.parse(await new Response(init?.body).json());
+                expect(credential).toMatchObject({ ref: { service }, authenticationModeId: modeId,
+                    expectedCredentialRevision: null, savedSecretResourceIds: [] });
+                const credentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
+                saved.current = QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({ ref: credential.ref,
+                    authenticationModeId: modeId, revisionSemantics: 'revisioned', credentialRevision, configurationRevision: null,
+                    content: credential.content, metadata: credential.metadata });
+                return Response.json({ success: true, credentialRevision, configurationRevision: null });
             }
             if (request.pathname === '/v4/connect/qualified/configuration') {
                 if (method === 'PATCH') {
@@ -1179,7 +1278,7 @@ async function runPublicManualJourney(mode: 'plain' | 'e2ee', requireAccountConf
     replacePluginAccountAvailabilityProjection({ scope: lifetime.scope,
         snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] } });
     const reader = readPluginAccountAvailability(lifetime.scope);
-    if (!isClaude) expect((await reader.ensureCurrentAccountExecution(service.pluginId)).kind).toBe('available');
+    if (!isClaude && !actualProvider) expect((await reader.ensureCurrentAccountExecution(service.pluginId)).kind).toBe('available');
     const projection = reader.readAccountUiProjection();
     if (!projection) throw new Error('Missing Account projection');
     await reconcileProjectedPluginUiClientExecutables({ actionProjection: { projection }, platform: 'web',
@@ -1195,7 +1294,7 @@ async function runPublicManualJourney(mode: 'plain' | 'e2ee', requireAccountConf
     }
     const context = { surface: 'ui' as const, authority: 'present_user' as const, serverId, expectedAccountId: accountId };
     const begin = await createDefaultActionExecutor(acceptedUserConfirmation).execute('connectedServices.authentication.beginConnect', { service, modeId }, context);
-    if (provider === 'claude-oauth') {
+    if (provider === 'claude-oauth' || browserAnthropic) {
         // Project only lifecycle facts: assertion diagnostics must not disclose OAuth URLs or state.
         const response = begin.ok ? begin.result as { status?: string; code?: string; attemptId?: string } : null;
         expect({ ok: begin.ok, status: response?.status, code: response?.code }).toEqual({
@@ -1207,7 +1306,7 @@ async function runPublicManualJourney(mode: 'plain' | 'e2ee', requireAccountConf
         return;
     }
     expect(begin.ok, JSON.stringify(begin)).toBe(true);
-    expect(begin).toMatchObject({ ok: true, result: {
+    expect(begin, JSON.stringify(begin)).toMatchObject({ ok: true, result: {
         status: needsConfiguration ? 'configurationRequired' : 'awaitingManual',
     } });
     if (!begin.ok || !begin.result || typeof begin.result !== 'object' || !('attemptId' in begin.result)
@@ -1261,16 +1360,16 @@ async function runPublicManualJourney(mode: 'plain' | 'e2ee', requireAccountConf
         { attemptId: begin.result.attemptId, fields: { token: sentinel } }, context);
     expect(complete, JSON.stringify({ complete, promotions, resourceCount: resources.size, directCredentialWrites }))
         .toMatchObject({ ok: true, result: { status: 'connected' } });
-    expect(promotions).toBe(1);
-    expect(resources.size).toBe(1);
-    expect(directCredentialWrites).toBe(0);
-    expect(vendorCalls).toBe(discoverVercel ? 2 : isVercel ? 1 : 0);
+    expect({ promotions, resources: resources.size, directCredentialWrites }).toEqual(storesOnConnection
+        ? { promotions: 0, resources: 0, directCredentialWrites: 1 }
+        : { promotions: 1, resources: 1, directCredentialWrites: 0 });
+    expect(vendorCalls).toBe(discoverVercel ? 2 : isVercel || probe ? 1 : 0);
     expect(machineReads).toBe(0);
     expect(machineRpcs).toBe(0);
     expect(packaged.reads).toBe(1);
     expect(JSON.stringify([begin, configurationSteps, complete, observations])).not.toContain(sentinel);
     expect(saved.current?.content.t).toBe(mode === 'plain' ? 'plain' : 'encrypted');
-    expect([...resources.values()]).toEqual([expect.objectContaining({ encryptionMode: mode })]);
+    expect([...resources.values()]).toEqual(storesOnConnection ? [] : [expect.objectContaining({ encryptionMode: mode })]);
     if (mode === 'e2ee') expect(JSON.stringify([saved.current, ...resources.values()])).not.toContain(sentinel);
     const fresh = await captureLazyActionAccountContext(serverId);
     try {
@@ -1278,6 +1377,7 @@ async function runPublicManualJourney(mode: 'plain' | 'e2ee', requireAccountConf
         if (!saved.current) throw new Error('Credential was not saved');
         const reopened = await persistence.readCredential(saved.current.ref);
         if (!reopened || reopened.authenticationModeId === null) throw new Error('Credential could not be reopened');
+        if (provider === 'Telegram') expect(reopened.metadata.providerIdentity).toMatchObject({ accountId: '123' });
         if (isVercel) expect(reopened.metadata.providerIdentity).toMatchObject({ organizationId: 'team_fixture' });
         if (discoverVercel) {
             const configuration = await persistence.readConfiguration(reopened.ref);
@@ -1288,8 +1388,13 @@ async function runPublicManualJourney(mode: 'plain' | 'e2ee', requireAccountConf
         const { parseQualifiedConnectedAccountCredentialPlaintextV1 } = await import('@happier-dev/protocol/connect/legacyConnectedServiceCompatibility');
         const content = parseQualifiedConnectedAccountCredentialPlaintextV1({ ref: reopened.ref,
             authenticationModeId: reopened.authenticationModeId,
-            plaintext: persistence.content.open('credential', await persistence.content.resolveAccountMode(), reopened.content),
+            plaintext: await persistence.content.open('credential', await persistence.content.resolveAccountMode(), reopened.content),
             metadata: reopened.metadata });
+        if (storesOnConnection) {
+            expect(content.values.token === sentinel).toBe(true);
+            expect(content.secretRefs ?? {}).toEqual({});
+            return;
+        }
         expect(content.values).not.toHaveProperty('token');
         expect(content.secretRefs?.token).toBeDefined();
         expect(JSON.stringify(content)).not.toContain(sentinel);
@@ -1335,6 +1440,12 @@ async function runPublicManualJourney(mode: 'plain' | 'e2ee', requireAccountConf
         }
     } finally { fresh.dispose(); }
 }
+
+it.each(manualProviders)('connects %s through its packaged validator with no Machine', async provider =>
+    runPublicManualJourney('plain', false, provider));
+
+it('returns the typed native or Machine requirement for Anthropic on web before staging a key', async () =>
+    runPublicManualJourney('plain', false, 'Anthropic', false, undefined, true));
 
 it.each(['plain', 'e2ee'] as const)('activates the public author example and promotes its manual secret through fresh no-Machine Actions (%s)',
     async mode => runPublicManualJourney(mode));

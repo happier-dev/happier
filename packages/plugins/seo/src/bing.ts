@@ -1,3 +1,5 @@
+import type { PluginAccountApi } from '@happier-dev/plugin-sdk';
+import type { ConnectedAccountPortableRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
 const BING_UTF8_DECODER = new TextDecoder();
 import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
@@ -40,14 +42,23 @@ const runtime: ConnectedAccountRuntime = {
         return { kind: 'httpHeaders', headers: { [header]: key } };
     },
 };
+export const bingAccountAuthentication: ConnectedAccountPortableRuntime = {
+    authentication: runtime.authentication,
+};
+
+export function activate(api: PluginAccountApi): void {
+    api.connectedAccounts.register(BING_SERVICE, bingAccountAuthentication);
+}
+
 export const bingAccount = {
     declaration: { title: 'Bing Webmaster API key', authentication: {
+        account: { artifactId: 'connected-account-authentication', exportName: 'activate' },
         defaultModeId: mode,
         modes: [{ id: mode, title: 'API key', kind: 'manual' as const, credentialOrigin: 'authentication' as const,
             outcomeReconciliation: 'none' as const,
             fields: [{ id: apiKey, title: 'API key', required: true as const, secret: true, schema: { type: 'string' as const, minLength: 1 } }],
         }],
-    } }, runtime,
+    } }, runtime, accountRuntime: bingAccountAuthentication,
 };
 
 const record = (value: unknown) => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};

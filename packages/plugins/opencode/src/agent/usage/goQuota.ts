@@ -1,3 +1,5 @@
+import type { PluginAccountApi } from '@happier-dev/plugin-sdk';
+import type { ConnectedAccountPortableRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
 import { QuotaFetchError, readConnectedAccountQuotaHttp, type ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
 import { createMachineProvisionerApiKeyAccount } from '@happier-dev/plugin-sdk/machine-provisioners';
 
@@ -98,3 +100,11 @@ export const openCodeGoQuotaRuntime: ConnectedAccountRuntime = {
     return { observedAtMs: context.invokedAtMs, limits };
   },
 };
+
+export const openCodeGoAccountAuthentication: ConnectedAccountPortableRuntime = {
+  authentication: openCodeGoQuotaRuntime.authentication,
+};
+
+export function activate(api: PluginAccountApi): void {
+  api.connectedAccounts.register(OPEN_CODE_GO_ACCOUNT_ID, openCodeGoAccountAuthentication);
+}

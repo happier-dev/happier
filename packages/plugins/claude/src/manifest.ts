@@ -17,7 +17,7 @@ import {
 } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { HookHandler } from '@happier-dev/plugin-sdk/hooks';
 import { CLAUDE_SUBSCRIPTION_OAUTH_PROFILE } from './connectedAccounts/claudeSubscriptionProfile.js';
-import { claudeSubscriptionAccountAuthentication } from './connectedAccounts/account.js';
+import { anthropicAccountAuthentication, claudeSubscriptionAccountAuthentication } from './connectedAccounts/account.js';
 
 import { CLAUDE_CODE_RECOMMENDED_OAUTH_SCOPES } from './agent/auth/services/native/scopes.js';
 import {
@@ -304,6 +304,7 @@ export const CLAUDE_PLUGIN = definePlugin({
         ui: { iconResourceId: 'anthropic-mark', shortName: 'Anthropic', setup: { order: 3, firstRun: false, catalogDescription: { key: 'connectedServicesSettings.catalogAnthropic', fallback: 'Pay per use, billed to your Anthropic organization.' } } },
         billingUrl: 'https://platform.claude.com/settings/billing',
         authentication: {
+          account: { artifactId: 'connected-account-authentication', exportName: 'activate' },
           defaultModeId: 'api-key',
           modes: [{
             id: 'api-key',
@@ -318,8 +319,9 @@ export const CLAUDE_PLUGIN = definePlugin({
               shapeHint: { key: 'connectedServicesSettings.keyShapeAnthropic', fallback: 'Anthropic API keys start with sk-ant-.' },
             },
             credentialOrigin: 'authentication',
+            credentialFieldKeys: { token: 'token' },
             outcomeReconciliation: 'none',
-            accountDirectSave: true,
+            browserReachability: 'unreachable',
             fields: [{
               id: 'token',
               title: 'Anthropic API key',
@@ -330,6 +332,7 @@ export const CLAUDE_PLUGIN = definePlugin({
         },
       },
       runtime: anthropicConnectedAccountRuntime,
+      accountRuntime: anthropicAccountAuthentication,
     },
   },
   agents: {

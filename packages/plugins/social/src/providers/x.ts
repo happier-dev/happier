@@ -3,15 +3,11 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { measureApprovalPostLength } from '@happier-dev/plugin-sdk/actions';
 import { publication, asObject, field, json, jsonBody, list, refusal, request, type Adapter, type Grant, type Media, type Part, type ReplyTarget, type Transport } from './contract.js';
 
-export const X_API = 'https://api.x.com';
+import { X_API } from './xIdentity.js';
+
 const uploadUrl = X_API + '/2/media/upload';
 
-export async function xIdentity(transport: Transport, token: string) {
-    const response = await request(transport, { url: X_API + '/2/users/me' }, { token });
-    const data = asObject(jsonBody(response).data);
-    const handle = field(data.username);
-    return { id: field(data.id), handle, displayName: field(data.name), profileUrl: 'https://x.com/' + encodeURIComponent(handle) };
-}
+export { X_API, xIdentity } from './xIdentity.js';
 
 async function upload(transport: Transport, token: string, media: Media) {
     const call = async (url: string, input: unknown) =>

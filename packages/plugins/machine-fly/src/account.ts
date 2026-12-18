@@ -1,3 +1,5 @@
+import type { PluginAccountApi } from '@happier-dev/plugin-sdk';
+import type { ConnectedAccountPortableRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
 import { createMachineProvisionerApiKeyAccount } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { FlyAppsResponseSchema, formatFlyAuthorization } from './machine/nativeClient.js';
 import { PluginError } from '@happier-dev/plugin-sdk';
@@ -57,3 +59,11 @@ export const connectedAccountRuntime: ConnectedAccountRuntime = {
   },
 };
 export const nativeFetch = account.nativeFetch;
+
+export const flyAccountAuthentication: ConnectedAccountPortableRuntime = {
+  authentication: connectedAccountRuntime.authentication,
+};
+
+export function activate(api: PluginAccountApi): void {
+  api.connectedAccounts.register(ACCOUNT_ID, flyAccountAuthentication);
+}

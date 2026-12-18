@@ -245,6 +245,12 @@ proxy vendor tokens. Paste, callback and recovery remain addressed to the origin
 attempt's Machine, retaining that owner's state and PKCE; transport failures
 surface through the existing typed results without automatic retries.
 
+OpenAI stages its API key locally. OpenRouter verifies its inference key from
+the browser or the native HTTP host. Anthropic verifies the API key with
+`GET /v1/models`. The request requires the native HTTP host or a supported Machine
+because the Anthropic endpoint rejects the browser preflight for the required
+headers. These verification callbacks also serve the daemon.
+
 The Antigravity and Codex native-import modes use the selected Machine's
 Connected Service home resolver to offer installed Happier profiles. The initial
 form returns profile titles and opaque selection values. The same authentication

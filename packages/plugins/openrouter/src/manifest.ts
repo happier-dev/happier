@@ -1,29 +1,13 @@
-import { definePlugin, isRecord } from '@happier-dev/plugin-sdk';
-import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1, createManualTokenConnectedAccount } from '@happier-dev/plugin-sdk/connected-accounts';
+import { definePlugin } from '@happier-dev/plugin-sdk';
+import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 } from '@happier-dev/plugin-sdk/connected-accounts';
 
+import { openRouterAccountAuthentication } from './auth/account.js';
+import { connectedApiKey, OPENROUTER_CONNECTED_ACCOUNT_ID } from './auth/connectedAccountRuntime.js';
 import { runOpenRouterBatch } from './provider/batch.js';
-import { OPENROUTER_KEY_USAGE_PATH, OPENROUTER_ORIGIN, OPENROUTER_PROVIDER_CONTRIBUTION } from './provider/contribution.js';
+import { OPENROUTER_ORIGIN, OPENROUTER_PROVIDER_CONTRIBUTION } from './provider/contribution.js';
 import { OPENROUTER_MODEL_CATALOG_FORMAT, parseOpenRouterModelCatalog } from './provider/models.js';
 import { OPENROUTER_PRESET_CATALOG_FORMAT, parseOpenRouterPresetCatalog } from './provider/presets.js';
 import { parseOpenRouterCredits, parseOpenRouterKeyUsage, parseOpenRouterRequestCost } from './provider/usage/parsers.js';
-
-const connectedApiKey = createManualTokenConnectedAccount({
-  name: 'OpenRouter',
-  keyDescription: 'an OpenRouter inference API key',
-  codePrefix: 'openrouter',
-  headers: [{ origin: OPENROUTER_ORIGIN, headerName: 'authorization', scheme: 'bearer' }],
-  probe: {
-    request: { url: `${OPENROUTER_ORIGIN}${OPENROUTER_KEY_USAGE_PATH}`, method: 'GET' },
-    read(value) {
-      if (!isRecord(value) || !isRecord(value.data) || typeof value.data.usage !== 'number') return undefined;
-      if (value.data.is_management_key === true || value.data.is_provisioning_key === true) {
-        return { status: 'rejected', diagnostic: { code: 'openrouter_inference_key_required', severity: 'error',
-          message: 'Use an OpenRouter inference API key for model access.' } };
-      }
-      return { status: 'connected', credentialKind: 'token', displayName: 'OpenRouter API key', scopes: [] };
-    },
-  },
-});
 
 export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
   id: 'happier.provider.openrouter',
@@ -41,11 +25,11 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
     scope: { targets: [{ kind: 'fixedOrigin', origin: OPENROUTER_ORIGIN }], methods: ['GET'] },
   }], optional: [] },
   connectedAccountDescriptors: {
-    'openrouter-api-key': {
+    [OPENROUTER_CONNECTED_ACCOUNT_ID]: {
       declaration: {
         title: 'OpenRouter API key',
         ui: { iconResourceId: 'service-mark', shortName: 'OpenRouter' },
-        authentication: { defaultModeId: 'token', modes: [{
+        authentication: { account: { artifactId: 'connected-account-authentication', exportName: 'activate' }, defaultModeId: 'token', modes: [{
           id: 'token', kind: 'manual', apiKey: true, outcomeReconciliation: 'none',
           directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
           setup: { url: OPENROUTER_PROVIDER_CONTRIBUTION.credential.keyUrl, checklist: ['Create an inference API key in OpenRouter.'] },
@@ -53,6 +37,7 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
         }] },
       },
       runtime: connectedApiKey.runtime,
+      accountRuntime: openRouterAccountAuthentication,
     },
   },
   providers: {

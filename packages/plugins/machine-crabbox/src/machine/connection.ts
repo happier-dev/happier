@@ -1,3 +1,5 @@
+import type { PluginAccountApi } from '@happier-dev/plugin-sdk';
+import type { ConnectedAccountPortableRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { ConnectedAccountRuntime, ConnectedAccountsService } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { CrabboxCoordinatorClient } from './nativeClient.js';
@@ -78,4 +80,12 @@ export async function prepareCrabboxConnection(accounts: Pick<ConnectedAccountsS
     return new Response(Uint8Array.from(reply.body), { status: reply.status, headers: reply.headers });
   };
   return { connection: selected, http: nativeHttp };
+}
+
+export const crabboxAccountAuthentication: ConnectedAccountPortableRuntime = {
+  authentication: CRABBOX_CONNECTED_ACCOUNT_RUNTIME.authentication,
+};
+
+export function activate(api: PluginAccountApi): void {
+  api.connectedAccounts.register(CRABBOX_CONNECTION_SERVICE.localId, crabboxAccountAuthentication);
 }
