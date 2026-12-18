@@ -66,6 +66,8 @@ type ClaudeLegacyProviderPromptDeliveryOutcome = Readonly<{
   userMessageSeqs?: readonly number[];
   type: 'custody_observed' | 'provider_accepted' | 'rejected_before_write' | 'possible_write';
   reason?: string;
+  /** The original failure behind a rejection, so its typed cause survives. */
+  error?: unknown;
 }>;
 
 export type ClaudeProviderPromptDeliveryOutcome =

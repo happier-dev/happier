@@ -56,10 +56,49 @@ async function createFixture(awaitTurnPublication?: (turnId: string, signal?: Ab
     message: { role: 'user', content: 'explain the change' } });
   const send = () => session.send({ inputIds: ['input-1'], input: { text: 'explain the change' },
     delivery: { kind: 'newTurn', turnId: 'host-turn' } });
-  return { terminal, session, operations, events, hook, submit, row, user, send, exit: () => exit };
+  return { ctx, terminal, session, operations, events, hook, submit, row, user, send, exit: () => exit };
 }
 
 describe('Claude terminal native settlement', () => {
+  it('rejects a Send whose transcript follow failed before typing, then types the next Send', async () => {
+    const f = await createFixture();
+    const failureCause = { code: 'native_agent_identity_publication_unavailable', phase: 'client_start', failureReason: 'unknown' };
+    const followFailure = Object.assign(new Error('Native Session identity publication is unavailable'), {
+      code: failureCause.code, failureCause });
+    const reopen = (transcriptPath: string) => f.hook('claude-native', { hook_event_name: 'SessionStart',
+      session_id: 'claude-native', transcript_path: transcriptPath, source: 'resume' });
+    try {
+      vi.mocked(f.ctx.agentRuntime.transcripts.followSource).mockRejectedValueOnce(followFailure);
+      await expect(reopen('/tmp/claude-reopened.jsonl')).rejects.toBe(followFailure);
+      await expect(f.send()).resolves.toMatchObject({ status: 'rejected', diagnostic: { details: { failureCause } } });
+      expect(f.events.filter(event => event.kind.startsWith('input-'))).toMatchObject([
+        { kind: 'input-rejected', inputIds: ['input-1'] },
+      ]);
+      expect(f.terminal.service.injectUserPrompt).not.toHaveBeenCalled();
+      await reopen('/tmp/claude-recovered.jsonl');
+      await expect(f.session.send({ inputIds: ['input-2'], input: { text: 'try again' },
+        delivery: { kind: 'newTurn', turnId: 'next-turn' } })).resolves.toEqual({ status: 'admitted' });
+      expect(vi.mocked(f.terminal.service.injectUserPrompt).mock.calls.map(([, input]) => input.text)).toEqual(['try again']);
+    } finally { await f.session.dispose(); }
+  });
+
+  it('keeps a Send uncertain and holds later input when the terminal may already hold part of it', async () => {
+    const f = await createFixture();
+    vi.mocked(f.terminal.service.injectUserPrompt).mockResolvedValueOnce({
+      status: 'failed', reason: 'timeout', phase: 'after_write_before_enter', recoverable: true,
+      duplicateRisk: 'possible', observedAt: 1, hostKind: f.terminal.handle.kind, hostSessionName: f.terminal.handle.sessionName,
+    });
+    try {
+      await expect(f.send()).resolves.toMatchObject({ status: 'unavailable' });
+      expect(f.events.filter(event => event.kind.startsWith('input-'))).toMatchObject([
+        { kind: 'input-custody-unknown', inputIds: ['input-1'] },
+      ]);
+      await f.session.send({ inputIds: ['input-2'], input: { text: 'later input' },
+        delivery: { kind: 'newTurn', turnId: 'next-turn' } });
+      expect(f.terminal.service.injectUserPrompt).toHaveBeenCalledTimes(1);
+    } finally { await f.session.dispose(); }
+  });
+
   it('keeps an interrupted submit’s late publication abort off the resubmitted Turn', async () => {
     const interrupted = new AbortController();
     const oldPublication = Promise.withResolvers<void>();

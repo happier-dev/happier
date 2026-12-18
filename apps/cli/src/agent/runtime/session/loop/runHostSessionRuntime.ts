@@ -200,6 +200,7 @@ import {
 } from '@/agent/runtime/permissions/queuedPrompt';
 import {
   createNativeSessionIdentityPublicationError,
+  isSavedNativeSessionIdentity,
   subscribeSessionRuntimePublicationToMetadata,
   type NativeSessionIdentityPublication,
 } from '@/agent/runtime/identity/metadata/subscription';
@@ -3421,6 +3422,14 @@ async function runHostedSessionRuntime(
   });
   let runtimePublicationMetadata: ReturnType<typeof subscribeSessionRuntimePublicationToMetadata> | null = null;
   let daemonIdentityPublication: NativeSessionIdentityPublication | null = null;
+  // A runner without the owner key cannot open the saved native id. It uses the id this
+  // reopen launched with: the daemon's saved id, or one the request named explicitly.
+  const readSavedProviderSessionId = (): string | null => {
+    const metadata = currentLifecycleSession.getMetadataSnapshot();
+    const saved = metadata ? readProviderSessionIdSessionState(metadata).value : null;
+    if (saved !== null || currentLifecycleSession.canWriteOwnerMetadata()) return saved;
+    return runtimeOpts.existingSessionId === currentLifecycleSession.sessionId ? readNonBlankOpaqueIdentifier(runtimeOpts.resume) : null;
+  };
   let commitNativeForkOpen: (() => Promise<void>) | undefined;
   const sessionRuntimeParams: HostSessionRuntimeFactoryParams = {
     deferNativeForkOpenAttestation: commit => { commitNativeForkOpen = commit; },
@@ -3509,11 +3518,9 @@ async function runHostedSessionRuntime(
     observeDaemonIdentityPublication: publication => { daemonIdentityPublication = publication; },
     waitForProviderSessionIdPublication: async (providerSessionId, signal) => {
       if (!runtimePublicationMetadata) {
-        // A resumed runtime can bind while its factory opens; its existing
-        // committed identity already supplies the hosted-reader proof.
+        // A resumed runtime can bind while its factory opens.
         signal.throwIfAborted();
-        const metadata = currentLifecycleSession.getMetadataSnapshot();
-        if (metadata && readProviderSessionIdSessionState(metadata).value === providerSessionId) return;
+        if (isSavedNativeSessionIdentity({ requested: providerSessionId, saved: readSavedProviderSessionId(), published: null })) return;
         throw createNativeSessionIdentityPublicationError('Native Session identity publisher is not bound');
       }
       await runtimePublicationMetadata.waitForProviderSessionIdPublication(providerSessionId, signal);
@@ -4309,6 +4316,7 @@ async function runHostedSessionRuntime(
     publishOwnerMetadata: currentLifecycleSession.canWriteOwnerMetadata(),
     ...(daemonOpenIdentityPublication ? { daemonOpenIdentityPublication } : {}),
     readDaemonIdentityPublication: () => daemonIdentityPublication,
+    readSavedProviderSessionId,
     ...(publishOwnerRuntimeFacts ? { publishOwnerRuntimeFacts } : {}),
     capabilitySelection: capabilitySelectionAgentFacts,
     resolveCapabilitySelectionForDescriptor: descriptor => resolveCapabilityApplyAgentFacts({ agentId: policyAgentId,

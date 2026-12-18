@@ -1,4 +1,4 @@
-import { appendFile, mkdtemp, rm } from 'node:fs/promises';
+import { appendFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -162,6 +162,110 @@ it.each(['fresh', 'source_loss', 'disposed_source_loss'] as const)(
     activity.dispose();
     subscription();
     await operations.disposeProviderSession();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it.each(['plain', 'protected', 'other_saved_identity'] as const)(
+  'types a prompt after reopening Claude Unified Terminal only once its saved conversation is followed (%s)', async scenario => {
+  const directory = await mkdtemp(join(tmpdir(), 'claude-terminal-reopen-'));
+  const sessionId = 'terminal-reopen';
+  const providerSessionId = 'native-terminal-reopen';
+  const savedProviderSessionId = scenario === 'other_saved_identity' ? 'native-terminal-elsewhere' : providerSessionId;
+  const transcriptPath = join(directory, `${providerSessionId}.jsonl`);
+  await writeFile(transcriptPath, JSON.stringify({ type: 'user', uuid: 'earlier-row', sessionId: providerSessionId,
+    message: { role: 'user', content: 'EARLIER_PROMPT' } }) + '\n');
+  const lifetime = new AbortController();
+  const grants = createTranscriptFileFollowPathGrantRegistry();
+  await grants.grant({ pluginId: 'happier.agent.claude', runtimeId: sessionId,
+    scope: { kind: 'session', sessionId }, path: transcriptPath, reason: 'providerTranscriptSource',
+    evidence: { kind: 'sessionStartTranscriptPath', providerSessionId } });
+  const fileFollow = createPluginTranscriptFileFollowService({ pluginId: 'happier.agent.claude',
+    runtimeId: sessionId, readSessionId: () => sessionId, fileFollowPathGrants: grants });
+  const terminal = createTerminalHostFixture();
+  const hooks = createSessionHooksFixture();
+  const base = createPluginContextFixture(terminal.service, createEventsFixture().service);
+  let metadata = createTestMetadata({ flavor: 'claude', path: directory, claudeSessionId: savedProviderSessionId });
+  const metadataSession = { sessionId, updateMetadata: async (update: (current: typeof metadata) => typeof metadata) => {
+    metadata = update(metadata);
+  } };
+  const state = createCliRuntimeSessionStateBridge({ session: metadataSession,
+    credentials: { token: 'test-home', encryption: null }, metadataPort: {
+      // Home is the system boundary: it refuses an owner write from a runner without the owner key.
+      update: async (_id, update) => {
+        if (scenario === 'protected') return { ok: false, reason: 'forbidden' };
+        metadata = createTestMetadata(update(metadata));
+        return { ok: true, version: 1 };
+      },
+    } }).engine;
+  const followed: string[] = [];
+  const follow = createHostTerminalTranscriptFollowService({ signal: lifetime.signal,
+    loadCommittedLocalIdBaseline: async () => ({ complete: true, localIds: new Set<string>() }),
+    // The daemon's external transcript channel is the transport boundary.
+    followProviderSession: async (request, listener) => {
+      followed.push(request.providerSessionId);
+      await listener({ kind: 'data', phase: 'initial_replay', items: [], fromCursor: null, nextCursor: 'tail' });
+      return { status: 'following', startingCursor: 'tail', failure: new Promise<Error>(() => undefined),
+        subscription: { dispose: async () => {} } };
+    }, publish: async () => {},
+  });
+  let subscription: ReturnType<typeof subscribeSessionRuntimePublicationToMetadata>;
+  const ctx = createPluginContextFixture(terminal.service, createEventsFixture().service, {
+    sessionHooks: hooks.service,
+    transcripts: { ...base.agentRuntime.transcripts, fileFollow,
+      followSource: async request => {
+        await subscription.waitForProviderSessionIdPublication(request.providerSessionId, lifetime.signal);
+        const result = await follow.bindProviderSession({ agentId: 'claude', ...request });
+        if (result.status === 'unavailable') throw new Error(result.code);
+        return result.binding;
+      },
+    },
+  });
+  const operations = createClaudeUnifiedTerminalTurnOperations({ ctx, directory,
+    happierSessionId: sessionId, hostPreference: 'zellij', launchEnv: {}, permissionMode: 'default',
+    launchIntent: { kind: 'resume_native', providerSessionId } });
+  // Host registration is outside this fixture; the native codec and identity subscriber are real.
+  const context = { session: { services: {
+    activeInput: { bind: () => ({ dispose() {} }) }, models: { bind: () => ({ dispose() {} }) },
+  } } } as unknown as AgentSessionRuntimeContext;
+  const native = createClaudeNativeSessionRuntimeFromOperations(operations,
+    { kind: 'resume', providerSessionId, sessionId, cwd: directory }, context);
+  const runtime = createNativeAgentSessionOperations(native, sessionId,
+    undefined, providerSessionId, undefined, undefined, undefined, {
+      context, cwd: directory, connectedAccounts: [],
+      capabilities: { open: ['resume'], delivery: ['newTurn'], cancel: false },
+      cancellation: { declared: false }, configuration: { declared: false }, compaction: { capability: null },
+    });
+  subscription = subscribeSessionRuntimePublicationToMetadata({ session: metadataSession, sessionState: state,
+    runtime, providerSessionMetadataKey: 'claudeSessionId', readSavedProviderSessionId: () => savedProviderSessionId,
+    ...(scenario === 'protected' ? { publishOwnerMetadata: false, daemonOpenIdentityPublication: 'descriptor' as const } : {}) });
+  const unsubscribeEvents = runtime.subscribeRuntimeEvents(subscription.observeRuntimeEvent);
+  try {
+    await operations.startProviderSession();
+    const hook = hooks.service.startServer.mock.calls[0]?.[0].onSessionHook;
+    if (!hook) throw new Error('Session hook not registered');
+    const started = Promise.resolve(hook(providerSessionId, { hook_event_name: 'SessionStart', source: 'resume',
+      session_id: providerSessionId, transcript_path: transcriptPath }));
+    const send = () => native.send({ inputIds: ['second-input'], input: { text: 'SECOND_PROMPT' },
+      delivery: { kind: 'newTurn', turnId: 'second-turn' } });
+    if (scenario === 'other_saved_identity') {
+      await expect(started).rejects.toMatchObject({ code: 'native_agent_identity_publication_unavailable' });
+      await expect(send()).resolves.toMatchObject({ status: 'rejected',
+        diagnostic: { details: { failureCause: { code: 'native_agent_identity_publication_unavailable' } } } });
+      expect(followed).toEqual([]);
+      expect(terminal.service.injectUserPrompt).not.toHaveBeenCalled();
+      return;
+    }
+    await started;
+    await expect(send()).resolves.toEqual({ status: 'admitted' });
+    await vi.waitFor(() => expect(terminal.service.injectUserPrompt).toHaveBeenCalledOnce(), { timeout: 5_000 });
+    expect(vi.mocked(terminal.service.injectUserPrompt).mock.calls[0]?.[1].text).toBe('SECOND_PROMPT');
+    expect(followed).toEqual([providerSessionId]);
+  } finally {
+    lifetime.abort();
+    unsubscribeEvents();
+    subscription();
+    await native.dispose();
     await rm(directory, { recursive: true, force: true });
   }
 });

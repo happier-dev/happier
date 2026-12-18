@@ -1134,6 +1134,81 @@ async function useShellBridgeRuntimeFixture(config: HostSessionRuntimeConfig) {
   config.pluginRuntimeRegistryLease = shellBridgeRuntimeFixture.lease;
 }
 
+/** One turn of an Agent that follows its native transcript, through the real host loop. Returns the bound follows. */
+async function runTranscriptFollowTurn(harness: ReturnType<typeof createHarness>, input: Readonly<{
+  resume?: string;
+  /** Supplied for a protected runner: the daemon boundary that records its Open and owner facts. */
+  attestSessionOpen?: Parameters<typeof createNativeAgentRuntimeSessionPlanFixture>[0]['attestSessionOpen'];
+  turn: (agent: Readonly<{ announce(providerSessionId: string): void; follow(providerSessionId: string): Promise<unknown> }>) => Promise<void>;
+}>): Promise<string[]> {
+  harness.session.fetchCommittedTranscriptLocalIdBaseline = async () => ({ localIds: new Set<string>(), complete: true });
+  const abort = new AbortController();
+  const agentId = 'acme-transcript-follow';
+  const contributions = createExternalContributionFixtures(agentId);
+  const follows: string[] = [];
+  const credentials = input.attestSessionOpen ? bindRequesterSessionCredentialScope({ token: harness.opts.credentials.token,
+    encryption: { type: 'dataKey', machineKey: new Uint8Array(32), publicKey: new Uint8Array(32) } }, {
+    serverId: 'protected-home', serverHttpBaseUrl: 'https://protected-home.test',
+    requesterSession: { sessionId: harness.session.sessionId, attribution: {
+      serverId: 'protected-home', accountId: 'runtime-catalog-account', machineId: 'machine-1', installationId: 'installed' } },
+  }) : harness.opts.credentials;
+  const plan = await createNativeAgentRuntimeSessionPlanFixture({
+    backend: contributions.backend, agent: contributions.agent, lease: createReplacementLease(agentId),
+    createSessionHostServiceOwners: () => createReplacementHostOwners(),
+    sessionCapabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: false },
+    ...(input.attestSessionOpen ? { attestSessionOpen: input.attestSessionOpen } : {}),
+    externalSessionHostOperations: { bindSession: () => ({
+      executeFollow: async () => ({ status: 'unavailable' as const, code: 'not-configured' }),
+      executeProviderSessionFollow: async request => {
+        follows.push(request.providerSessionId);
+        return { status: 'following', startingCursor: 'tail', failure: new Promise<Error>(() => undefined),
+          subscription: { dispose: async () => undefined } };
+      },
+      retire: async () => undefined,
+    }) },
+    // The external Agent runtime is the system boundary.
+    runtime: { sessions: { open: async (_request, context) => {
+      let listener: ((event: AgentSessionRuntimeEvent) => void) | undefined;
+      let sequence = 0;
+      const emit = (event: Record<string, unknown>) => listener?.({ sessionId: context.session.id,
+        emittedAtMs: ++sequence, sequence, ...event } as AgentSessionRuntimeEvent);
+      return {
+        async send(request) {
+          emit({ kind: 'input-accepted', inputIds: request.inputIds, delivery: request.delivery });
+          emit({ kind: 'turn-start', turnId: request.delivery.turnId, startedBy: 'host' });
+          await input.turn({
+            announce: providerSessionId => emit({ kind: 'provider-session-id', providerSessionId }),
+            follow: async providerSessionId => await context.session.services.transcripts.followSource!({
+              providerSessionId, replay: 'historical' }),
+          });
+          emit({ kind: 'turn-complete', turnId: request.delivery.turnId });
+          return { status: 'admitted' as const };
+        },
+        watch(value) { listener = value; return { dispose() { listener = undefined; } }; },
+        async dispose() {},
+      };
+    } } },
+    sessionInput: buildPluginSessionBindingInput({ credentials, directory: '/tmp/transcript-follow',
+      ...(input.resume ? { resume: input.resume } : {}) }),
+  });
+  harness.config.createSessionRuntime = plan.config.createSessionRuntime;
+  harness.deps.createPermissionModeQueueStateFn = createPermissionModeQueueState;
+  harness.deps.createProviderEnforcedPermissionHandlerFn = () => new ProviderEnforcedPermissionHandler(
+    harness.session, { logPrefix: '[TranscriptFollow]' });
+  harness.deps.runPermissionModePromptLoopFn = async (params: Parameters<typeof runPermissionModePromptLoop>[0]) => {
+    params.messageQueue.push({ text: 'follow', localId: 'follow' }, { permissionMode: 'default' });
+    await runPermissionModePromptLoop({ ...params,
+      shouldExit: () => abort.signal.aborted, getAbortSignal: () => abort.signal,
+      onAfterLoopBoundary: async boundary => {
+        await params.onAfterLoopBoundary?.(boundary);
+        if (boundary.reason === 'turn_completed') abort.abort();
+      },
+    });
+  };
+  await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
+  return follows;
+}
+
 describe('runHostSessionRuntime', () => {
   it('uses the admitted requester Machine for eager hosted startup', async () => {
     const home = await mkdtemp(join(tmpdir(), 'happier-runtime-requester-machine-'));
@@ -12596,6 +12671,33 @@ describe('runHostSessionRuntime', () => {
         ? { code: 'native_agent_identity_publication_unavailable' }
         : { code: 'native_agent_privileged_effect_authority_unavailable',
           failureCause: { actionCause: { errorCode: outcome } } });
+    }
+  });
+
+  it.each(['plain', 'guest', 'plain_other_identity', 'guest_other_identity'] as const)(
+    'follows only the saved native conversation after reopening a Session (%s)', async scenario => {
+    const harness = createHarness();
+    const guest = scenario.startsWith('guest');
+    // Only the owner can read the saved id; a guest's runner is launched with the one its daemon read.
+    if (guest) harness.session.canWriteOwnerMetadata.mockReturnValue(false);
+    else await harness.session.updateMetadata((metadata: Metadata) => ({ ...metadata, claudeSessionId: 'native-saved' }));
+    harness.opts.existingSessionId = harness.session.sessionId;
+    harness.opts.resume = 'native-saved';
+    let followFailure: unknown;
+    const follows = await runTranscriptFollowTurn(harness, {
+      resume: 'native-saved', ...(guest ? { attestSessionOpen: async () => undefined } : {}),
+      // Like Claude's Unified Terminal, a resumed Agent follows before it announces its id.
+      turn: async agent => {
+        await agent.follow(scenario.endsWith('other_identity') ? 'native-other' : 'native-saved')
+          .catch((error: unknown) => { followFailure = error; });
+      },
+    });
+    if (scenario.endsWith('other_identity')) {
+      expect(followFailure).toMatchObject({ code: 'native_agent_identity_publication_unavailable' });
+      expect(follows).toEqual([]);
+    } else {
+      expect(followFailure).toBeUndefined();
+      expect(follows).toEqual(['native-saved']);
     }
   });
 

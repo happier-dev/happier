@@ -652,6 +652,55 @@ describe('subscribeSessionRuntimePublicationToMetadata', () => {
     } finally { persist({ ok: true }); publication(); }
   });
 
+  it.each(['ok', 'forbidden'] as const)(
+    'accepts the saved native identity of a reopened Session until a different one is published (%s write)', async outcome => {
+    const harness = createHarness();
+    const state = createCliRuntimeSessionStateBridge({
+      session: harness.session, credentials: { token: 'test-home', encryption: null },
+      metadataPort: { update: async () => outcome === 'ok' ? { ok: true, version: 1 } : { ok: false, reason: 'forbidden' } },
+    });
+    const publication = subscribeSessionRuntimePublicationToMetadata({
+      session: harness.session, sessionState: state.engine, runtime: harness.runtime,
+      providerSessionMetadataKey: 'claudeSessionId', daemonOpenIdentityPublication: 'descriptor',
+      readSavedProviderSessionId: () => 'native-saved',
+    });
+    const wait = (id: string) => publication.waitForProviderSessionIdPublication(id, new AbortController().signal);
+    const announce = (providerSessionId: string, sequence: number) => publication.observeRuntimeEvent({
+      kind: 'provider-session-id', providerSessionId, sequence, sessionId: harness.session.sessionId, emittedAtMs: sequence });
+    const unavailable = { code: 'native_agent_identity_publication_unavailable' };
+    try {
+      await wait('native-saved');
+      await expect(wait('native-other')).rejects.toMatchObject(unavailable);
+      // A runner without the owner key is refused this repeat, but the id stays saved.
+      announce('native-saved', 1);
+      await wait('native-saved');
+      announce('native-newer', 2);
+      await expect(wait('native-saved')).rejects.toMatchObject(unavailable);
+      if (outcome === 'ok') await wait('native-newer');
+      else await expect(wait('native-newer')).rejects.toMatchObject({ ...unavailable, cause: { ok: false, reason: 'forbidden' } });
+    } finally { publication(); }
+  });
+
+  it('stops accepting the opening identity of a protected Create once the Agent announces a newer one', async () => {
+    const harness = createHarness();
+    const publication = subscribeSessionRuntimePublicationToMetadata({
+      session: harness.session, sessionState: harness.sessionState, runtime: harness.runtime,
+      daemonOpenIdentityPublication: 'create',
+      readDaemonIdentityPublication: () => ({ providerSessionId: 'native-open', result: Promise.resolve({ ok: true }) }),
+    });
+    const wait = (id: string) => publication.waitForProviderSessionIdPublication(id, new AbortController().signal);
+    const announce = (providerSessionId: string, sequence: number) => publication.observeRuntimeEvent({
+      kind: 'provider-session-id', providerSessionId, sequence, sessionId: harness.session.sessionId, emittedAtMs: sequence });
+    try {
+      announce('native-open', 1);
+      await wait('native-open');
+      announce('native-cleared', 2);
+      for (const id of ['native-open', 'native-cleared']) {
+        await expect(wait(id)).rejects.toMatchObject({ code: 'native_agent_identity_publication_unavailable' });
+      }
+    } finally { publication(); }
+  });
+
   it('republishes an earlier provider session id after its write and a later overlapping write both fail', async () => {
     const harness = createHarness();
     const writes: Array<{ id: unknown; settle: (result: { ok: false; reason: 'unknown_error' } | { ok: true; version: number }) => void }> = [];

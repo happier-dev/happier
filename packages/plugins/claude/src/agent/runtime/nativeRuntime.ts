@@ -621,10 +621,12 @@ export function createClaudeNativeSessionRuntimeFromOperations(
   const rejectTerminalPromptDelivery = (
     identity: ClaudeUnifiedPromptDeliveryIdentity,
     reason = 'Claude rejected the input before provider custody.',
+    error?: unknown,
   ): void => {
     const delivery = readTerminalPromptDelivery(identity);
     if (!delivery || delivery.decision !== null) return;
-    const failure = sendFailure('rejected', reason, true);
+    const retryable = !(error instanceof Error && 'retryable' in error && error.retryable === false);
+    const failure = sendFailure('rejected', reason, retryable, undefined, error);
     delivery.decision = { kind: 'rejected_before_effect', failure };
     clearTerminalPromptDelivery(delivery);
     delivery.replayAllowed = publishAgentSessionInputCustody(delivery, { kind: 'rejected', ...failure }, emit);
@@ -642,13 +644,13 @@ export function createClaudeNativeSessionRuntimeFromOperations(
   };
   unifiedPromptAcceptanceOperations?.setOnPromptAcceptedByProvider(acceptTerminalPromptDelivery);
   unifiedPromptAcceptanceOperations?.setOnPromptTerminallyRejectedBeforeProvider(
-    rejectTerminalPromptDelivery,
+    (identity) => rejectTerminalPromptDelivery(identity),
   );
   unifiedPromptAcceptanceOperations?.setOnPromptDeliveryOutcome((outcome) => {
     if (outcome.type === 'provider_accepted') {
       acceptTerminalPromptDelivery(outcome);
     } else if (outcome.type === 'rejected_before_write') {
-      rejectTerminalPromptDelivery(outcome, outcome.reason);
+      rejectTerminalPromptDelivery(outcome, outcome.reason, outcome.error);
     } else if (outcome.type === 'possible_write') {
       markTerminalPromptCustodyUnknown(outcome, outcome.reason);
     }

@@ -604,6 +604,7 @@ export type ClaudeUnifiedPromptDeliveryIdentity = Readonly<{
 export type ClaudeUnifiedPromptDeliveryOutcome = ClaudeUnifiedPromptDeliveryIdentity & Readonly<{
   type: 'custody_observed' | 'provider_accepted' | 'rejected_before_write' | 'possible_write';
   reason?: string;
+  error?: unknown;
 }>;
 
 type RecentProviderPromptSubmissionEvidence = Readonly<{
@@ -3700,11 +3701,31 @@ export function createClaudeUnifiedTerminalTurnOperations(
       : null;
   }
 
+  /**
+   * Runs before `arbiter.enqueue`, the only way a prompt reaches the terminal writer.
+   * A failure here therefore proves that none of this prompt was typed.
+   */
+  async function observeReadinessBeforeEnqueue(meta?: ClaudeUnifiedPromptDeliveryMeta): Promise<void> {
+    pendingTerminalHostStartupFailurePromptMeta = meta ?? null;
+    try {
+      assertExplicitResumeIdentityDidNotFail();
+      await observeCurrentReadiness();
+    } catch (error) {
+      const identity = buildPromptDeliveryIdentityFromMeta(meta ?? null, { deliveryBlockedReason: undefined });
+      if (identity) {
+        onPromptDeliveryOutcomeHandler?.({ type: 'rejected_before_write', ...identity,
+          reason: error instanceof Error ? error.message : String(error), error });
+      }
+      throw error;
+    } finally {
+      pendingTerminalHostStartupFailurePromptMeta = null;
+    }
+  }
+
   async function runInFlightSteerPrompt(
     prompt: string,
     meta?: ClaudeUnifiedPromptDeliveryMeta,
   ): Promise<void> {
-    assertExplicitResumeIdentityDidNotFail();
     const text = readPromptText(prompt) ?? '';
     if (!text && !meta?.terminalImages?.length) return;
     if (state.disposed) {
@@ -3721,12 +3742,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
       });
       throw new Error('claude_unified_steer_vetoed: non_steerable_special_command');
     }
-    pendingTerminalHostStartupFailurePromptMeta = meta ?? null;
-    try {
-      await observeCurrentReadiness();
-    } finally {
-      pendingTerminalHostStartupFailurePromptMeta = null;
-    }
+    await observeReadinessBeforeEnqueue(meta);
     if (lastReadinessKind !== 'writable' && lastReadinessKind !== 'writable_steer') {
       throw new Error(`claude_unified_steer_vetoed: ${lastSteerVetoReason ?? 'screen_not_steerable'}`);
     }
@@ -3838,13 +3854,12 @@ export function createClaudeUnifiedTerminalTurnOperations(
       }
     },
     async sendProviderTurnPrompt(prompt: string, meta?: ClaudeUnifiedPromptDeliveryMeta) {
-      assertExplicitResumeIdentityDidNotFail();
       if (!state.activeTurnId && !state.dispatchAttemptInFlight) nativeRuntime.beginProviderTurn();
-      pendingTerminalHostStartupFailurePromptMeta = meta ?? null;
       try {
-        await observeCurrentReadiness();
-      } finally {
-        pendingTerminalHostStartupFailurePromptMeta = null;
+        await observeReadinessBeforeEnqueue(meta);
+      } catch (error) {
+        state.dispatchAttemptInFlight = false;
+        throw error;
       }
       const input = createClaudeUnifiedPromptInput({
         text: prompt,

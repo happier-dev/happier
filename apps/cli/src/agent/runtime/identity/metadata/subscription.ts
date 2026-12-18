@@ -28,6 +28,16 @@ export type NativeSessionIdentityPublication = Readonly<{
   result: Promise<Readonly<{ ok: boolean }>>;
 }>;
 
+/** The id Home already holds is durable until this runner publishes a different one. */
+export function isSavedNativeSessionIdentity(input: Readonly<{
+  requested: string | null;
+  saved: string | null;
+  published: string | null;
+}>): boolean {
+  return input.requested !== null && input.requested === input.saved
+    && (input.published === null || input.published === input.requested);
+}
+
 export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
   session: Pick<ApiSessionClient, 'sessionId' | 'updateMetadata'>;
   sessionState: Pick<SessionStateSyncEngine, 'writeHappierField'>;
@@ -38,6 +48,8 @@ export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
   daemonOpenIdentityPublication?: DaemonOpenIdentityPublication;
   /** Protected Create: the identity the daemon was asked to persist, with its own outcome. */
   readDaemonIdentityPublication?: () => NativeSessionIdentityPublication | null;
+  /** The native id this Session was opened with, never one the Agent or a follow names. */
+  readSavedProviderSessionId?: () => string | null;
   publishOwnerRuntimeFacts?: PublishSessionOwnerRuntimeFacts;
   capabilitySelection?: CapabilityApplyTimingInputV1['agent'];
   resolveCapabilitySelectionForDescriptor?: (descriptor: RuntimeDescriptorV1) => Promise<CapabilityApplyTimingInputV1['agent']>;
@@ -103,7 +115,10 @@ export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
     if (params.daemonOpenIdentityPublication === 'create') {
       // The daemon is the only writer. The wait consumes that write's outcome.
       const publication = params.readDaemonIdentityPublication?.();
-      if (publication) observeNativeIdentityPublication(publication);
+      const announced = readNonBlankOpaqueIdentifier(rawProviderSessionId);
+      // The daemon persisted only the opening id. A newer one retires it and is not saved.
+      if (publication) observeNativeIdentityPublication(announced === null || announced === publication.providerSessionId
+        ? publication : { providerSessionId: announced, result: Promise.resolve({ ok: false }) });
       return;
     }
     // An Agent with no catalog-declared flat `<vendor>SessionId` slot — every
@@ -267,6 +282,11 @@ export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
       signal.throwIfAborted();
       const unavailable = () => createNativeSessionIdentityPublicationError('Native Session identity publication is unavailable');
       if (disposed || (providerSessionId === null && runtimeEnded)) throw unavailable();
+      const isSaved = () => isSavedNativeSessionIdentity({ requested: providerSessionId,
+        saved: params.readSavedProviderSessionId?.() ?? null,
+        published: nativeIdentityPublication?.providerSessionId ?? null });
+      // A reopened Agent can follow its saved conversation before it announces the id.
+      if (!nativeIdentityPublication && isSaved()) return;
       // A wait on the first identity or on the daemon's answer ends with its runtime.
       if (providerSessionId === null || params.daemonOpenIdentityPublication === 'create') {
         openingPublicationLifetime ??= new AbortController();
@@ -295,6 +315,8 @@ export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
           // Learning the transcript path upgrades this same native identity.
           // Its current write, rather than the earlier path-less write, owns admission.
           if (nativeIdentityPublication !== publication) continue;
+          // Repeating the saved id needs no new write; a refused repeat leaves it saved.
+          if (!result.ok && isSaved()) return;
           if (!result.ok) throw Object.assign(unavailable(), { cause: result });
           return;
         }
