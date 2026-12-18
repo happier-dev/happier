@@ -893,6 +893,7 @@ export async function openWorkflowCodeModeMcpBroker(params: Readonly<{
     import('@/settings/mcp/mcpServerStore'),
     import('@/daemon/agentIsolation/agentIsolationLaunchPolicy'),
   ]);
+  params.signal.throwIfAborted();
   const requester = readRequesterAccountActionContext(params.context.externalActionExecutionAuthorization);
   const externalRequesterAccountId = params.context.externalActionExecutionAuthorization?.binding.accountId
     ?? params.context.externalActionCredential?.accountId
@@ -913,6 +914,7 @@ export async function openWorkflowCodeModeMcpBroker(params: Readonly<{
   if (requester && !await requester.isCurrent()) {
     throw createRequesterAccountContextRetiredError(false);
   }
+  params.signal.throwIfAborted();
   const brokerCredentials = requester ? requester.credentials : params.installedCredentials;
   let accountSettingsSnapshot = (requester
     ? requester.savedSecretOperationContext.readSnapshot() ?? requester.accountSettingsContext?.snapshot
@@ -925,6 +927,7 @@ export async function openWorkflowCodeModeMcpBroker(params: Readonly<{
       credentials: brokerCredentials,
       mode: 'blocking',
       refresh: 'auto',
+      signal: params.signal,
     });
   }
   const operationContext = requester
@@ -978,9 +981,10 @@ export async function openWorkflowCodeModeMcpBroker(params: Readonly<{
     expansionEnv: environment.expansionEnv,
     signal: params.signal,
   });
-  const isBrokerCurrent = async (): Promise<boolean> => {
+  const isBrokerCurrent = async (signal = params.signal): Promise<boolean> => {
+    signal.throwIfAborted();
     if (requester && !await requester.isCurrent()) return false;
-    return await operationContext.isCurrent();
+    return await operationContext.isCurrent(signal);
   };
   const pool = createSessionCustomMcpClientPool({
     processEnv: environment.env,
@@ -1040,7 +1044,7 @@ export async function openWorkflowCodeModeMcpBroker(params: Readonly<{
     isConfined: () => false,
     authorize: async (callInput, callSignal) => {
       callSignal.throwIfAborted();
-      if (!await isBrokerCurrent()) {
+      if (!await isBrokerCurrent(callSignal)) {
         return { ok: false, errorCode: 'requester_authority_unavailable', error: 'Requester authority is no longer current.' };
       }
       if (params.context.actionCaller?.kind === 'workflowRun') {

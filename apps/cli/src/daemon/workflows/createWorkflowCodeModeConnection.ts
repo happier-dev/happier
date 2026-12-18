@@ -283,12 +283,18 @@ export function createWorkflowCodeModeConnection(params: Readonly<{
     ): Promise<ScriptToolResult> => {
       signal.throwIfAborted();
       if (operation === 'search') {
-        const actionOutcome = await runAction('action.spec.search', input, signal);
-        const bridge = await resolveMcpBridge(signal).catch(() => null);
-        if (!bridge) return actionOutcome;
-        const custom = await bridge.list(signal);
+        const sourceFilter = typeof input.source === 'string' ? input.source.trim() || null : null;
+        const action = runAction('action.spec.search', input, signal);
+        const bridgeOpening = sourceFilter === 'happier' ? null : resolveMcpBridge(signal).catch(() => null);
+        const actionOutcome = await action;
+        const bridge = await bridgeOpening;
+        const custom = bridge
+          ? await bridge.list(signal)
+          : sourceFilter === 'happier' && (params.mcpBridge || params.openMcpBroker)
+            ? { tools: [], warnings: [] }
+            : null;
+        if (!custom) return actionOutcome;
         const query = typeof input.query === 'string' ? input.query.trim().toLowerCase() : '';
-        const sourceFilter = typeof input.source === 'string' && input.source.trim().length > 0 ? input.source.trim() : null;
         const matchedMcpTools = custom.tools
           .filter((tool) => !sourceFilter || tool.source === sourceFilter)
           .filter((tool) => {

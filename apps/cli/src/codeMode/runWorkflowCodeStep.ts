@@ -417,6 +417,7 @@ export async function runWorkflowCodeStep(params: RunWorkflowCodeStepParams): Pr
     const finish = (result: WorkflowCodeStepResult) => {
       if (settled) return;
       settled = true;
+      stepController.abort();
       resolve(result);
       try {
         cleanup();

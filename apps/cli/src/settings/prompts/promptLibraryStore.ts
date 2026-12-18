@@ -57,7 +57,7 @@ export function createCliPromptLibraryStore(input: Readonly<{
   };
   const assertCredentialCurrent = async () => {
     assertCurrent();
-    if (operation && !await operation.isCurrent()) {
+    if (operation && !await operation.isCurrent(input.signal)) {
       throw Object.assign(new Error('Captured Prompt library Account retired'), { code: 'scope-retired' });
     }
     assertCurrent();

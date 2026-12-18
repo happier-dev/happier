@@ -2774,7 +2774,10 @@ async function executeCodeBlock(
 
   // Populate visible prior completed step/code/action outputs for `steps.<blockId>`,
   // resolving each outer frame's producers in their own owning frame.
-  const stepsContext: Record<string, unknown> = {};
+  const priorReads: Array<{
+    blockId: string;
+    result: ReturnType<WorkflowProducerBinding['resolve']>;
+  }> = [];
   let cursorFrame: Frame | undefined = frame;
   while (cursorFrame) {
     const frameProducerBinding = createWorkflowProducerBinding({
@@ -2784,13 +2787,20 @@ async function executeCodeBlock(
     });
     for (const candidate of cursorFrame.blocks) {
       if (candidate.id === block.id) break;
-      if (Object.hasOwn(stepsContext, candidate.id)) continue;
-      const resolvedProducer = await frameProducerBinding.resolve({ blockId: candidate.id, scope: { kind: 'current' } });
-      if (resolvedProducer?.lifecycle === 'completed' && resolvedProducer.result !== undefined) {
-        stepsContext[candidate.id] = resolvedProducer.result;
-      }
+      const result = frameProducerBinding.resolve({ blockId: candidate.id, scope: { kind: 'current' } });
+      // Attach a handler now so a later read may reject before its turn below.
+      void result.catch(() => undefined);
+      priorReads.push({ blockId: candidate.id, result });
     }
     cursorFrame = cursorFrame.parent;
+  }
+  const stepsContext: Record<string, unknown> = {};
+  for (const { blockId, result } of priorReads) {
+    if (Object.hasOwn(stepsContext, blockId)) continue;
+    const resolvedProducer = await result;
+    if (resolvedProducer?.lifecycle === 'completed' && resolvedProducer.result !== undefined) {
+      stepsContext[blockId] = resolvedProducer.result;
+    }
   }
 
   const runtime = createResolutionRuntime(context.inputs, frame, context.seed?.results ?? context.deps.store, context.deps.sessionContext);

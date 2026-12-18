@@ -43,7 +43,7 @@ export function createCliAcpCatalogStore(input: Readonly<{
   };
   const admitCurrent = async () => {
     assertCurrent();
-    if (operation && !await operation.isCurrent()) throw Object.assign(new Error('Captured ACP Account retired'), { code: 'scope-retired' });
+    if (operation && !await operation.isCurrent(input.signal)) throw Object.assign(new Error('Captured ACP Account retired'), { code: 'scope-retired' });
     assertCurrent();
   };
   const headers = { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${input.credentials.token}`,

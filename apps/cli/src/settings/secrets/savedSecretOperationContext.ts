@@ -50,11 +50,12 @@ export type SavedSecretOperationContextV1 = Readonly<{
   captureLaunchCatalogRead?: LaunchCatalogCapture;
   readLaunchCatalogRevisions?(): RequesterLaunchCatalogRevisions;
   isRoleOverridesCurrent?(): boolean;
-  commitMcpCatalog(catalog: McpServerCatalogSnapshotV1, launchRead?: LaunchCatalogRead): Promise<boolean>;
+  commitMcpCatalog(catalog: McpServerCatalogSnapshotV1, launchRead?: LaunchCatalogRead, signal?: AbortSignal): Promise<boolean>;
   subscribeMcpCatalog(listener: () => void): () => void;
   commitProviderConnectionsCatalog(input: Readonly<{ expectedSettingsVersion: number; catalog: ProviderConnectionsCatalogSnapshotV1 }>): Promise<boolean>;
   commitConnectedAccountCatalog(input: Readonly<{ key: ConnectedAccountCatalogKeyV1; catalog: ConnectedAccountCatalogSnapshotV1 }>): Promise<boolean>;
-  commitPromptLibraryCatalog(input: Readonly<{ expectedSettingsVersion: number; catalog: PromptLibraryCatalogSnapshotV1; launchReads?: PromptLibraryLaunchReads }>): Promise<boolean>;
+  commitPromptLibraryCatalog(input: Readonly<{ expectedSettingsVersion: number; catalog: PromptLibraryCatalogSnapshotV1;
+    launchReads?: PromptLibraryLaunchReads; signal?: AbortSignal }>): Promise<boolean>;
   beginRefresh(resourceIds?: readonly string[]): boolean;
   commitCatalog(input: Readonly<{ resources: readonly SavedSecretCatalogResourceInputV1[]; state: SavedSecretCatalogState }>): boolean;
   withdrawCatalog(): void;
@@ -261,8 +262,8 @@ export function createInvocationSavedSecretOperationContextV1(input: Readonly<{
       replaceSnapshot({ ...snapshot, acpCatalog: catalog });
       return catalog;
     },
-    commitMcpCatalog: async (catalog, launchRead) => {
-      if (!await isCurrent() || !snapshot) return false;
+    commitMcpCatalog: async (catalog, launchRead, signal) => {
+      if (!await isCurrent(signal) || !snapshot) return false;
       // An inactive source observation is not confirmed destination authority.
       if (catalog.status === 'ready' && catalog.revision === 'absent') return false;
       if (catalog.status === 'ready' && typeof catalog.revision === 'number') {
@@ -295,8 +296,8 @@ export function createInvocationSavedSecretOperationContextV1(input: Readonly<{
       replaceSnapshot(replaceNotificationChannelCatalogInSnapshot(snapshot, notification.catalog));
       return await isCurrent(notification.signal) && snapshot !== null && snapshot.settingsVersion === notification.expectedSettingsVersion;
     },
-    commitPromptLibraryCatalog: async ({ catalog, expectedSettingsVersion, launchReads }: Parameters<SavedSecretOperationContextV1['commitPromptLibraryCatalog']>[0]) => {
-      if (!await isCurrent() || !snapshot || snapshot.settingsVersion !== expectedSettingsVersion) return false;
+    commitPromptLibraryCatalog: async ({ catalog, expectedSettingsVersion, launchReads, signal }) => {
+      if (!await isCurrent(signal) || !snapshot || snapshot.settingsVersion !== expectedSettingsVersion) return false;
       if (!isDeepStrictEqual(snapshot.promptLibraryCatalog, catalog)) replaceSnapshot({ ...snapshot, promptLibraryCatalog: catalog });
       if (launchReads?.skillRules?.()) skillRulesLaunchRead = launchReads.skillRules;
       if (launchReads?.roleOverrides?.()) roleOverridesLaunchRead = launchReads.roleOverrides;

@@ -3,6 +3,7 @@ import fastify from 'fastify';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setImmediate } from 'node:timers/promises';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   accountSettingsParse,
@@ -98,6 +99,152 @@ describe('openWorkflowCodeModeMcpBroker production Ask & live policy (W1)', () =
     while (cleanups.length > 0) {
       await cleanups.pop()?.();
     }
+  });
+
+  it('N2-F4: skips MCP for Happier search and opens the broker during combined search', async () => {
+    const remote = await startTestMcpHttpServer();
+    cleanups.push(remote.stop);
+    const serverHttpBaseUrl = resolveServerHttpBaseUrl();
+    const credentials = {
+      token: makeToken('acct-installed'),
+      encryption: null,
+      credentialProvenance: 'stored_session' as const,
+    };
+    const snapshot = makeSnapshot({
+      scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+      revision: 1,
+      catalog: makeCatalog({ url: remote.url, toolsPolicy: { default: 'allow_all', overrides: {} } }),
+    });
+    const operationContext = createInvocationSavedSecretOperationContextV1({
+      credentials,
+      serverHttpBaseUrl,
+      snapshot,
+      readSourceSnapshot: () => snapshot,
+      isCurrent: async () => true,
+    });
+    const refused = {
+      ok: false, errorCode: 'permission_denied', error: 'Calling Session was denied.',
+      failureCause: {
+        phase: 'action.approval_context.read', errorClass: 'Error', errorCode: 'permission_denied', httpStatus: 403,
+      },
+    } as const;
+    const actionReadStarted = Promise.withResolvers<void>();
+    const releaseActionRead = Promise.withResolvers<void>();
+    let actionRead: 'ready' | 'refused' | 'held' = 'ready';
+    let brokerOpens = 0;
+    const makeConnection = () => createWorkflowCodeModeConnection({
+      executor: createActionExecutor({
+        readActionApprovalProfileId: async () => {
+          if (actionRead === 'refused') return refused;
+          if (actionRead === 'held') {
+            actionReadStarted.resolve();
+            await releaseActionRead.promise;
+          }
+          return undefined;
+        },
+      }),
+      context: { surface: 'agent', authority: 'account_automation', serverId: 'server-1',
+        runtimeAccountId: 'acct-installed', expectedAccountId: 'acct-installed' },
+      openMcpBroker: async ({ context, signal }) => {
+        brokerOpens += 1;
+        return await openWorkflowCodeModeMcpBroker({
+          directory: process.cwd(), context, signal,
+          installedAccountId: 'acct-installed', installedCredentials: credentials,
+          installedSavedSecretOperationContext: operationContext, machineOwnRuntime: true,
+          machineId: 'machine-1', serverId: 'server-1', isAcceptedAuthorizationCurrent: async () => true,
+        });
+      },
+    });
+    const signal = new AbortController().signal;
+    const happierOnly = makeConnection();
+    cleanups.push(() => happierOnly.close?.());
+    const selected = await happierOnly.execute('search', { source: ' happier ', query: 'action.spec.get' }, signal);
+    expect(selected).toMatchObject({
+      ok: true, result: { actionSpecs: expect.arrayContaining([expect.objectContaining({ id: 'action.spec.get' })]) },
+    });
+    actionRead = 'refused';
+    expect(await happierOnly.execute('search', { source: 'happier' }, signal)).toEqual(refused);
+    const happierOpens = brokerOpens;
+
+    actionRead = 'held';
+    const combined = makeConnection();
+    cleanups.push(() => combined.close?.());
+    const running = combined.execute('search', { limit: 1 }, signal);
+    let combinedOpensBeforeSettlement: number;
+    try {
+      await Promise.race([actionReadStarted.promise, running]);
+      await setImmediate();
+      combinedOpensBeforeSettlement = brokerOpens - happierOpens;
+    } finally {
+      releaseActionRead.resolve();
+    }
+
+    expect(await running).toMatchObject({
+      ok: true, result: {
+        actionSpecs: [expect.objectContaining({ id: expect.any(String) })],
+        mcpTools: [expect.objectContaining({ id: 'fixture/echo' })],
+      },
+    });
+    expect({ happierOpens, combinedOpensBeforeSettlement }).toEqual({ happierOpens: 0, combinedOpensBeforeSettlement: 1 });
+  });
+
+  it('N2-F4: aborts the held Home settings request and closes the combined search', async () => {
+    await withConfiguredDaemonTestHome({ prefix: 'workflow-mcp-abort-', env: { HAPPIER_ACCOUNT_SETTINGS_MODE: 'auto' } }, async ({ homeDir }) => {
+      const settingsStarted = Promise.withResolvers<void>();
+      const settingsClosed = Promise.withResolvers<void>();
+      const actionStarted = Promise.withResolvers<void>();
+      const releaseAction = Promise.withResolvers<void>();
+      const app = fastify();
+      app.get('/v2/account/settings', (_request, reply) => {
+        reply.hijack();
+        reply.raw.once('close', () => settingsClosed.resolve());
+        settingsStarted.resolve();
+      });
+      const origin = await app.listen({ host: '127.0.0.1', port: 0 });
+      const controller = new AbortController();
+      let settingsSignal: unknown;
+      const interceptor = axios.interceptors.request.use((request) => {
+        if (request.url === `${origin}/v2/account/settings`) settingsSignal = request.signal;
+        return request;
+      });
+      const accountId = 'acct-code-mcp-abort';
+      const serverId = configuration.activeServerId;
+      const connection = createWorkflowCodeModeConnection({
+        executor: createActionExecutor({
+          readActionApprovalProfileId: async () => {
+            actionStarted.resolve();
+            await releaseAction.promise;
+            return undefined;
+          },
+        }),
+        context: { surface: 'agent', authority: 'account_automation', serverId,
+          runtimeAccountId: accountId, expectedAccountId: accountId },
+        openMcpBroker: ({ context, signal }) => openWorkflowCodeModeMcpBroker({
+          directory: homeDir, context, signal, machineOwnRuntime: true,
+          installedAccountId: accountId,
+          installedCredentials: { token: makeToken(accountId), encryption: null, credentialProvenance: 'stored_session' },
+          machineId: 'machine-1', serverId, isAcceptedAuthorizationCurrent: async () => true,
+        }),
+      });
+      const running = runWithServerHttpBaseUrl(origin, () => connection.execute('search', {}, controller.signal));
+      try {
+        const held = Promise.all([actionStarted.promise, settingsStarted.promise]).then(() => 'held');
+        expect(await Promise.race([held, running])).toBe('held');
+        expect(settingsSignal).toBe(controller.signal);
+        controller.abort();
+        releaseAction.resolve();
+        await expect(running).resolves.toMatchObject({ ok: false, errorCode: 'cancelled' });
+        await connection.close?.();
+        await settingsClosed.promise;
+      } finally {
+        controller.abort();
+        releaseAction.resolve();
+        app.server.closeAllConnections();
+        await Promise.allSettled([running, connection.close?.()]);
+        axios.interceptors.request.eject(interceptor);
+        await app.close();
+      }
+    });
   });
 
   it('opens a real durable ApprovalRequestV2 on Ask, resumes and executes once on approve, and refuses without executing on reject', async () => {

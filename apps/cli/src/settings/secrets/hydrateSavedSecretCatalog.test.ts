@@ -41,6 +41,7 @@ import {
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { decodeBase64 } from '@/api/encryption';
 import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
+import { waitForObservation } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { ProfileRecordV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
@@ -63,6 +64,40 @@ vi.mock('@/persistence', async (importOriginal) => ({
 }));
 
 describe('Saved Secret catalog hydration', () => {
+  it('N2-F4: releases a cancelled legacy import while retained Home currentness is still pending', async () => {
+    const token = 'e30.eyJzdWIiOiJsZWdhY3ktb3duZXIifQ.signature';
+    const scopeKey = resolveAccountSettingsScopeKeyForToken(token);
+    const rawSettings = { secrets: [{
+      id: 'legacy-mcp-token', name: 'Legacy MCP token', kind: 'token', createdAt: 1, updatedAt: 1,
+      encryptedValue: { _isSecretValue: true, value: 'fixture-value' },
+    }] };
+    const home = Promise.withResolvers<boolean>();
+    const reader = Promise.withResolvers<AbortSignal | undefined>();
+    const context = createInvocationSavedSecretOperationContextV1({
+      credentials: { token, encryption: null }, serverHttpBaseUrl: 'https://legacy-home.example',
+      snapshot: { source: 'network', settings: AccountSettingsSchema.parse(rawSettings), rawSettings,
+        settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey },
+      isCurrent: async signal => {
+        reader.resolve(signal);
+        return signal ? await waitForObservation(home.promise, signal) : await home.promise;
+      },
+    });
+    const controller = new AbortController();
+    const transfer = savedSecretOperationOwner.importLegacySavedSecretsForOperation({
+      expectedScopeKey: scopeKey, operationContext: context, signal: controller.signal,
+    });
+    try {
+      expect(await Promise.race([reader.promise, transfer])).toBe(controller.signal);
+      controller.abort();
+      await expect(transfer).resolves.toEqual({ status: 'pending', reason: 'source-unavailable' });
+      expect(context.readSnapshot()?.rawSettings).toEqual(rawSettings);
+    } finally {
+      controller.abort();
+      home.resolve(true);
+      await transfer;
+    }
+  });
+
   it('captures reference revisions from metadata without acquiring Secret material', async () => {
     const token = 'reference-only-token';
     const scopeKey = resolveAccountSettingsScopeKeyForToken(token);

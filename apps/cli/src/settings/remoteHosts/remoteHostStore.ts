@@ -59,7 +59,7 @@ export function createCliRemoteHostStoreForOperation(input: Readonly<{
       input.signal?.throwIfAborted();
       if (!scopeKey || operationContext.readSnapshot()?.scopeKey !== scopeKey) throw createActionExecuteFailureError({ ok: false, errorCode: 'scope-retired', error: 'scope-retired' });
     }, verifyCurrent: async () => {
-      if (!await operationContext.isCurrent()) throw createActionExecuteFailureError({ ok: false, errorCode: 'scope-retired', error: 'scope-retired' });
+      if (!await operationContext.isCurrent(input.signal)) throw createActionExecuteFailureError({ ok: false, errorCode: 'scope-retired', error: 'scope-retired' });
     } });
 }
 

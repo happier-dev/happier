@@ -193,6 +193,33 @@ describe('runWorkflowCodeStep', () => {
     expect(elapsedMs).toBeLessThan(5_000);
   });
 
+  it.each([
+    { completion: 'return { outcome: "continue" };', expected: { ok: true, output: { outcome: 'continue' } } },
+    { completion: 'throw new Error("fixture worker failure");', expected: { ok: false, error: 'fixture worker failure' } },
+  ])('N2-F4: aborts unfinished tool IO when the Code worker settles ($completion)', async ({ completion, expected }) => {
+    const releaseTool = Promise.withResolvers<void>();
+    let toolSignal: AbortSignal | undefined;
+    const connection: ScriptToolConnection = {
+      execute: async (_operation, _input, signal) => {
+        toolSignal = signal;
+        const aborted = new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+        await Promise.race([aborted, releaseTool.promise]);
+        signal.throwIfAborted();
+        return { ok: true, result: null };
+      },
+    };
+    try {
+      const result = await runWorkflowCodeStep({
+        code: `void tools.search().catch(() => undefined); ${completion}`,
+        placement: 'machine', connection, timeoutMs: 10_000,
+      });
+      expect(result).toMatchObject(expected);
+      expect(toolSignal?.aborted).toBe(true);
+    } finally {
+      releaseTool.resolve();
+    }
+  });
+
   it('kills an infinite loop cleanly on AbortSignal cancellation', async () => {
     const connection: ScriptToolConnection = { execute: vi.fn(), close: vi.fn() };
     const controller = new AbortController();

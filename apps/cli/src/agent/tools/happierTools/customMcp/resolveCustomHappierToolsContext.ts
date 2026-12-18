@@ -14,6 +14,7 @@ import { type SavedSecretOperationContextV1 } from "@/settings/secrets/savedSecr
 import { assertMcpStdioExecutionSupported, readMcpExecutionSource, type McpExecutionSource } from '@/mcp/runtime/mcpExecutionSource';
 import { isMcpPluginItemIdV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
 import type { ProcessEnvInput } from '@/utils/processEnv/buildScopedProcessEnv';
+import { logger } from '@/ui/logger';
 import type { CustomMcpDiscoverySettings } from './listResolvedCustomHappierTools';
 
 export async function resolveCustomHappierToolsContext(params: Readonly<{
@@ -39,7 +40,7 @@ export async function resolveCustomHappierToolsContext(params: Readonly<{
   const snapshot = params.accountSettingsSnapshot ?? null;
   const context = params.operationContext;
   const scopeKey = runWithServerHttpBaseUrl(context.serverHttpBaseUrl, () => resolveAccountSettingsScopeKey(params.credentials));
-  if (!await context.isCurrent() || context.credentials.token !== params.credentials.token
+  if (!await context.isCurrent(params.signal) || context.credentials.token !== params.credentials.token
     || snapshot?.scopeKey !== scopeKey || context.readSnapshot()?.scopeKey !== scopeKey) {
     throw new McpServerCatalogUnavailableError('scope-retired');
   }
@@ -86,9 +87,12 @@ export async function resolveCustomHappierToolsContext(params: Readonly<{
     strictMode: resolved.strictMode,
     sessionConnections: { hostOnlyNames: new Set() },
   });
-  if (!await context.isCurrent()) {
-    materialized.cleanup();
-    throw new McpServerCatalogUnavailableError('scope-retired');
+  try {
+    if (!await context.isCurrent(params.signal)) throw new McpServerCatalogUnavailableError('scope-retired');
+  } catch (error) {
+    try { materialized.cleanup(); }
+    catch { logger.debug('[mcp] Custom tool configuration cleanup failed'); }
+    throw error;
   }
   const settingsByName = Object.fromEntries(Object.entries(resolved.serversByName).flatMap(([name, server]) => {
     if (!server.enabled) return [];

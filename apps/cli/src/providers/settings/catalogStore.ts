@@ -76,7 +76,7 @@ export function createCliProviderConnectionsStoreForOperation(input: Readonly<{ 
     assertCurrent: () => {
       input.signal?.throwIfAborted();
       if (context.readSnapshot()?.scopeKey !== scopeKey) retired();
-    }, verifyCurrent: async () => { if (!await context.isCurrent()) retired(); } });
+    }, verifyCurrent: async () => { if (!await context.isCurrent(input.signal)) retired(); } });
 }
 
 function retired(): never { throw Object.assign(new Error('Captured Provider Account retired'), { code: 'scope-retired' }); }

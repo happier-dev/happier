@@ -75,14 +75,14 @@ export function createCliMcpServerStoreForOperation(input: Readonly<{
     signal: input.signal, hasPendingCleanup: input.hasPendingCleanup, operationContext: context, assertCurrent, readSnapshot: context.readSnapshot,
     resolveAuthorizationHeaders: input.resolveAuthorizationHeaders,
     verifyCurrent: async () => {
-      if (!await context.isCurrent()) throw Object.assign(new Error('Captured MCP Account retired'), { code: 'scope-retired' });
+      if (!await context.isCurrent(input.signal)) throw Object.assign(new Error('Captured MCP Account retired'), { code: 'scope-retired' });
       await input.assertEffectCurrent?.();
     },
-    publishCatalog: async (catalog, launchRead) => { if (!await context.commitMcpCatalog(catalog, launchRead)) throw Object.assign(new Error('Captured MCP Account retired'), { code: 'scope-retired' }); },
+    publishCatalog: async (catalog, launchRead) => { if (!await context.commitMcpCatalog(catalog, launchRead, input.signal)) throw Object.assign(new Error('Captured MCP Account retired'), { code: 'scope-retired' }); },
     prepareMutationPublication: async () => async acknowledged => {
       if (!await context.commitMcpCatalog(acknowledged)) throw Object.assign(new Error('Captured MCP Account retired'), { code: 'scope-retired' });
     },
-    publishSource: async snapshot => { await context.replaceAccountSettings(snapshot); } });
+    publishSource: async snapshot => { await context.replaceAccountSettings(snapshot, input.signal); } });
 }
 
 /** A signed finite effect never publishes to the installed Account's Settings snapshot. */

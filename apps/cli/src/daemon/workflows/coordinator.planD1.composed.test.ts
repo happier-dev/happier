@@ -1,6 +1,7 @@
 import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setImmediate } from 'node:timers/promises';
 import { describe, expect, it, vi } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol';
 import { isAcceptedCommandExitCodeV1 } from '@happier-dev/protocol/workflows/stepActionsV1';
@@ -378,6 +379,77 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
     } finally {
       await rm(selectedDir, { recursive: true, force: true });
     }
+  });
+
+  it('N2-F4: starts prior Code result reads across frames before either settles', async () => {
+    const persisted = createInMemoryWorkflowCoordinatorStore();
+    const firstRead = Promise.withResolvers<void>();
+    const releaseReads = Promise.withResolvers<void>();
+    const reads: string[] = [];
+    let inspectWorkspaceResolved = false;
+    const coordinator = createTestWorkflowCoordinator({
+      store: {
+        ...persisted,
+        readCurrent: async (address) => {
+          if (inspectWorkspaceResolved && (address.blockId === 'inner-step' || address.blockId === 'outer-step')) {
+            reads.push(address.blockId);
+            firstRead.resolve();
+            await releaseReads.promise;
+          }
+          return persisted.readCurrent(address);
+        },
+      },
+      resolveWorkspace: async ({ step }) => {
+        if (step.id === 'inspect') inspectWorkspaceResolved = true;
+        return {
+          ok: true,
+          workspace: { machineId: 'machine-1', directory: process.cwd(), checkoutRootPath: process.cwd() },
+        };
+      },
+      executeStep: async (params) => {
+        await params.beforeInputAdmission();
+        return { kind: 'completed', result: `result:${params.step.id}` };
+      },
+    });
+    const priorStep = (id: string) => ({
+      id, kind: 'step' as const, execution: { conversation: { kind: 'fresh' as const } },
+      document: { text: 'Read one result.', references: [], attachments: [] },
+      input: [], result: { kind: 'text' as const },
+    });
+    const running = coordinator.run({
+      runId: 'n2-f4-code-result-reads',
+      inputs: {},
+      definition: {
+        version: 1,
+        inputs: [],
+        defaults: { agentTarget },
+        blocks: [
+          priorStep('outer-step'),
+          { kind: 'group', id: 'group', body: [
+            priorStep('inner-step'),
+            { kind: 'code', id: 'inspect', timeoutMs: 10_000, input: [],
+              code: 'return { outcome: "continue", entries: Object.entries(steps) };' },
+          ] },
+        ],
+      },
+      executionTarget: { kind: 'session' },
+      authorization: { principal: { kind: 'host' } },
+    });
+    let readsBeforeSettlement: string[];
+    try {
+      await Promise.race([firstRead.promise, running]);
+      await setImmediate();
+      readsBeforeSettlement = [...reads].sort();
+    } finally {
+      releaseReads.resolve();
+    }
+
+    expect(await running).toMatchObject({ state: 'succeeded' });
+    expect(persisted.list().find(row => row.blockId === 'inspect')?.result).toEqual({
+      outcome: 'continue',
+      entries: [['inner-step', 'result:inner-step'], ['outer-step', 'result:outer-step']],
+    });
+    expect(readsBeforeSettlement).toEqual(['inner-step', 'outer-step']);
   });
 
   it('D1-R10: rejects kind: code output that violates its declared JSON output schema with schema_mismatch', async () => {

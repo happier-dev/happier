@@ -145,7 +145,7 @@ export async function captureSavedSecretReferenceCatalogsForOperation(input: Rea
   remoteHosts: NonNullable<SavedSecretReferenceCensusV1['remoteHosts']>;
   notificationChannels: NonNullable<SavedSecretReferenceCensusV1['notificationChannels']> }>> {
   const context = input.operationContext;
-  if (context && (context.credentials.token !== input.credentials.token || !await context.isCurrent())) {
+  if (context && (context.credentials.token !== input.credentials.token || !await context.isCurrent(input.signal))) {
     throw new Error('saved_secret_account_lifetime_changed');
   }
   if (context && !isDeepStrictEqual(context.credentials.encryption, input.credentials.encryption)) {
@@ -239,7 +239,7 @@ export async function captureSavedSecretReferenceCatalogsForOperation(input: Rea
   await notifications.assertCurrent();
   prompts.assertCurrent();
   if (admitted.mode !== storage.mode || !isDeepStrictEqual(admitted.material, storage.material)
-    || context && !await context.isCurrent()) throw new Error('saved_secret_account_mode_or_identity_changed');
+    || context && !await context.isCurrent(input.signal)) throw new Error('saved_secret_account_mode_or_identity_changed');
   return { catalogs, census,
     remoteHosts: { revision: remoteHostRevision, resourceRefs: [...new Set(references.filter(reference => reference.owner === 'remoteHost').map(reference => reference.secretId))] },
     notificationChannels: { revision: notificationRevision, resourceRefs: [...new Set(references.filter(reference => reference.owner === 'notificationChannel').map(reference => reference.secretId))] } };
@@ -491,7 +491,7 @@ export async function captureSavedSecretSourcePreparationForOperation(input: Rea
   const lifetimeToken = getActiveAccountSettingsSnapshotLifetimeToken();
   const readSnapshot = () => context ? context.readSnapshot() : getActiveAccountSettingsSnapshot();
   const isCurrent = async () => !input.signal?.aborted && (context
-    ? await context.isCurrent() && context.readSnapshot()?.scopeKey === input.expectedScopeKey
+    ? await context.isCurrent(input.signal) && context.readSnapshot()?.scopeKey === input.expectedScopeKey
     : getActiveAccountSettingsSnapshot()?.scopeKey === input.expectedScopeKey
       && getActiveAccountSettingsSnapshotLifetimeToken() === lifetimeToken);
   return runWithServerHttpBaseUrl(baseUrl, async () => {
@@ -778,7 +778,7 @@ async function importLegacySavedSecrets(input: SavedSecretCatalogRefreshInputV1,
   const ambientIsCurrent = () => !input.signal?.aborted && getActiveAccountSettingsSnapshot()?.scopeKey === input.expectedScopeKey
     && getActiveAccountSettingsSnapshotLifetimeToken() === lifetimeToken;
   const isCurrent = async () => !input.signal?.aborted && (context
-    ? await context.isCurrent() && context.readSnapshot()?.scopeKey === input.expectedScopeKey : ambientIsCurrent());
+    ? await context.isCurrent(input.signal) && context.readSnapshot()?.scopeKey === input.expectedScopeKey : ambientIsCurrent());
   let pending: SavedSecretLegacyImportResultV1 | null = sourceComplete ? null : { status: 'pending', reason: 'source-uncharacterized' };
   let historyStarted = false;
   const readOnlyReceiptChecks: Array<(refreshMaterial?: true) => Promise<boolean>> = [];
@@ -989,7 +989,8 @@ async function importLegacySavedSecrets(input: SavedSecretCatalogRefreshInputV1,
           || acknowledged.record.key !== 'registry-sources' || !isDeepStrictEqual(acknowledged.record.value, promoted.registrySources)
           || !await isCurrent()) { pending = { status: 'pending', reason: 'outcome-unknown' }; break; }
         if (context) {
-          if (!await context.commitPromptLibraryCatalog({ expectedSettingsVersion: result.settingsVersion, catalog: publishedPrompts })) {
+          if (!await context.commitPromptLibraryCatalog({ expectedSettingsVersion: result.settingsVersion,
+            catalog: publishedPrompts, signal: input.signal })) {
             pending = { status: 'pending', reason: 'outcome-unknown' }; break;
           }
         } else {
@@ -1078,7 +1079,7 @@ export async function promoteSavedSecretResourceForOperation(input: Readonly<{
   const captured = context ? context.readSnapshot() : getActiveAccountSettingsSnapshot();
   const lifetimeToken = getActiveAccountSettingsSnapshotLifetimeToken();
   const baseUrl = context?.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();
-  const isCurrent = async () => !input.signal?.aborted && (context ? await context.isCurrent()
+  const isCurrent = async () => !input.signal?.aborted && (context ? await context.isCurrent(input.signal)
     && context.readSnapshot()?.scopeKey === input.expectedScopeKey
     : getActiveAccountSettingsSnapshot()?.scopeKey === input.expectedScopeKey
       && getActiveAccountSettingsSnapshotLifetimeToken() === lifetimeToken);
