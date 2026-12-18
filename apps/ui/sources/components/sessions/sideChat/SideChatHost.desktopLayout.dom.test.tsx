@@ -4,6 +4,9 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { describe, expect, it, vi } from 'vitest';
 
+import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { measureWebLayout } from '@/dev/testkit/render/measureWebLayout';
+import { storage } from '@/sync/domains/state/storageStore';
 import { DEFAULT_RIGHT_PREFERRED_PX } from '@/components/ui/panels/paneBreakpoints';
 import { t } from '@/text';
 import { SIDE_CHAT_ACTION_IDS } from '@happier-dev/protocol/actions/sideChatActionIds';
@@ -133,7 +136,11 @@ async function renderDesktopHost(children: React.ReactNode) {
   document.body.append(container);
   const root = createRoot(container);
   await act(async () => {
-    root.render(<SideChatHost enabled>{children}</SideChatHost>);
+    root.render(
+      <div style={{ display: 'flex', flexDirection: 'column', height: 940 }}>
+        <SideChatHost enabled>{children}</SideChatHost>
+      </div>,
+    );
   });
   return {
     container,
@@ -145,6 +152,130 @@ async function renderDesktopHost(children: React.ReactNode) {
 }
 
 describe('SideChatHost on a desktop window', () => {
+  it('raises a floating Session above a newer draft when the mounted Action focuses it', async () => {
+    const { invokeSideChatAction } = await import('./sideChatActionOwner');
+    let context: React.ContextType<typeof SideChatContext> = null;
+    function CaptureContext() { context = React.useContext(SideChatContext); return null; }
+    getPersistenceStorage().set(deviceKey, JSON.stringify({ recents: [], rects: {}, placement: 'floating' }));
+    const host = await renderDesktopHost(<CaptureContext />);
+    const target = { serverId: scope.serverId, sessionId: 'focus-under-draft' };
+    const caller = { surface: 'agent', authority: 'account_automation', serverId: scope.serverId, runtimeAccountId: scope.accountId } as const;
+    try {
+      await act(async () => { context!.presentation!.open(target); });
+      const chatFrame = floatingFrame(host.container);
+      await act(async () => {
+        expect(context!.openDraft(scope, { params: { draftId: 'newer-floating-draft' } })).toBe(true);
+        await vi.dynamicImportSettled();
+      });
+      const draftFrame = [...host.container.querySelectorAll<HTMLButtonElement>('button[aria-label]')]
+        .find(button => button.getAttribute('aria-label') === t('sideChat.resize') && button.parentElement !== chatFrame)
+        ?.parentElement;
+      expect(draftFrame?.querySelector('textarea')).toBeInstanceOf(HTMLTextAreaElement);
+      expect(Number(chatFrame.style.zIndex)).toBeLessThan(Number(draftFrame!.style.zIndex));
+
+      await act(async () => {
+        expect(await invokeSideChatAction(SIDE_CHAT_ACTION_IDS.focus, { target }, caller)).toEqual({ status: 'applied' });
+      });
+      expect(Number(chatFrame.style.zIndex)).toBeGreaterThan(Number(draftFrame!.style.zIndex));
+    } finally {
+      await host.dispose();
+      getPersistenceStorage().delete(deviceKey);
+    }
+  });
+
+  it('restores a minimized Session over a docked draft and brings the same draft back on close', async () => {
+    let context: React.ContextType<typeof SideChatContext> = null;
+    function CaptureContext() { context = React.useContext(SideChatContext); return null; }
+    getPersistenceStorage().set(deviceKey, JSON.stringify({ recents: [], rects: {}, placement: 'docked' }));
+    const host = await renderDesktopHost(<CaptureContext />);
+    const target = { serverId: scope.serverId, sessionId: 'restore-under-draft' };
+    try {
+      await act(async () => { context!.presentation!.open(target); });
+      await act(async () => { namedButton(host.container, t('sideChat.minimize')).click(); });
+      await act(async () => {
+        expect(context!.openDraft(scope, { params: { draftId: 'retained-docked-draft' } })).toBe(true);
+        await vi.dynamicImportSettled();
+      });
+      const draft = host.container.querySelector<HTMLElement>('[data-testid="side-chat-draft-docked"]');
+      const input = draft?.querySelector('textarea');
+      expect(input).toBeInstanceOf(HTMLTextAreaElement);
+      input!.value = 'Keep this unfinished draft';
+      expect(getComputedStyle(draft!.parentElement!).display).not.toBe('none');
+
+      await act(async () => { namedButton(host.container, t('sideChat.restore')).click(); });
+      const transcript = host.container.querySelector(`[data-testid="transcript-${target.sessionId}"]`);
+      const dock = transcript?.closest('[data-testid="side-chat-docked"]');
+      expect(dock).toBeInstanceOf(HTMLElement);
+      expect(getComputedStyle(dock!.parentElement!).display).not.toBe('none');
+      expect(getComputedStyle(draft!.parentElement!).display).toBe('none');
+
+      await act(async () => { namedButton(dock!, t('common.close')).click(); });
+      expect(host.container.querySelector('textarea')).toBe(input);
+      expect(input!.value).toBe('Keep this unfinished draft');
+      expect(getComputedStyle(draft!.parentElement!).display).not.toBe('none');
+    } finally {
+      await host.dispose();
+      getPersistenceStorage().delete(deviceKey);
+    }
+  });
+
+  it('keeps Ready visible before Restore and Close in a minimized chat with a long title', async () => {
+    const address = { serverId: scope.serverId, sessionId: 'side-chat-ready-bar' };
+    const storageBefore = storage.getState();
+    const deviceBefore = getPersistenceStorage().getString(deviceKey);
+    const now = Date.now();
+    const title = 'Review the cross-device notes and finalize the launch checklist for next week';
+    getPersistenceStorage().set(deviceKey, JSON.stringify({ recents: [], rects: {}, placement: 'docked' }));
+    storage.setState({
+      profileScope: scope,
+      sessionListRowsByServerId: { [scope.serverId]: {
+        [address.sessionId]: createSessionListRenderableSessionFixture({
+          id: address.sessionId,
+          active: true,
+          activeAt: now,
+          presence: 'online',
+          latestTurnStatus: 'cancelled',
+          latestTurnStatusObservedAt: now,
+          metadata: { name: title, host: 'runner', path: '/workspace/launch' },
+        }),
+      } },
+    });
+    let context: React.ContextType<typeof SideChatContext> = null;
+    function CaptureContext() { context = React.useContext(SideChatContext); return null; }
+    const host = await renderDesktopHost(<CaptureContext />);
+    try {
+      await act(async () => { context!.presentation!.open(address); });
+      await act(async () => { context!.presentation!.collapse(address.sessionId); });
+      const header = host.container.querySelector<HTMLElement>('[data-testid="side-chat-window-header"]')!;
+      namedButton(header, t('sideChat.restore')).dataset.testid = 'measure-side-chat-restore';
+      namedButton(header, t('common.close')).dataset.testid = 'measure-side-chat-close';
+      const ready = t('status.ready');
+      const layout = await measureWebLayout(host.container, { viewport: { width: 1440, height: 940 }, texts: [title, ready] });
+      const [status] = layout.textRects(ready);
+      const [name] = layout.textRects(title);
+      const restore = layout.rect('measure-side-chat-restore');
+      const close = layout.rect('measure-side-chat-close');
+      expect(status, 'the Ready status').toBeDefined();
+      expect(name, 'the Session title').toBeDefined();
+      expect(status!.width).toBeGreaterThan(0);
+      expect(status!.clipped, 'the Ready label fits in its assigned width').toBe(false);
+      expect(name!.right).toBeLessThanOrEqual(status!.left);
+      expect(status!.right).toBeLessThanOrEqual(restore.left);
+      expect(restore.right).toBeLessThanOrEqual(close.left);
+      expect(restore.top).toBeGreaterThanOrEqual(0);
+      expect(close.top).toBeGreaterThanOrEqual(0);
+      expect(restore.bottom).toBeLessThanOrEqual(940);
+      expect(close.bottom).toBeLessThanOrEqual(940);
+      expect(restore.receivesPointer).toBe(true);
+      expect(close.receivesPointer).toBe(true);
+    } finally {
+      await host.dispose();
+      storage.setState(storageBefore);
+      if (deviceBefore === undefined) getPersistenceStorage().delete(deviceKey);
+      else getPersistenceStorage().set(deviceKey, deviceBefore);
+    }
+  });
+
   it('retires a deleted Session from the open projection, recents and saved rectangles', async () => {
     const { storage } = await import('@/sync/domains/state/storage');
     const { sync } = await import('@/sync/syncEngine');

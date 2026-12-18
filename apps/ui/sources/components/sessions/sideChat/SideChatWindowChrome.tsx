@@ -352,7 +352,7 @@ export const SideChatWindowTitle = React.memo(function SideChatWindowTitle(
           />
         )}
       </View>
-      <View style={styles.titleText}>
+      <View style={[styles.titleText, props.compact && styles.compactTitleText]}>
         <Text variant="label" emphasis="semiBold" style={styles.title} numberOfLines={1}>
           {title}
         </Text>
@@ -532,6 +532,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   identity: { flexShrink: 0, alignItems: 'center', justifyContent: 'center' },
   titleText: { flexShrink: 1, minWidth: 0 },
+  compactTitleText: { flexGrow: 1, flexBasis: 0 },
   // Text has no default colour: the title takes the theme's ink, or a dark surface shows the browser's black.
   title: { color: theme.colors.text.primary },
   detail: { color: theme.colors.text.secondary },

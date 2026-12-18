@@ -472,7 +472,7 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
         if (!desktopRef.current) Keyboard.dismiss();
         restoreOpener();
     }, [lifetime, presentation, restoreOpener]);
-    const focusWindow = React.useCallback((sessionId: string | null) => {
+    const focusWindow = useEventCallback((sessionId: string | null) => {
         if (!presentation) return;
         const current = draftPresented.current;
         const floatingDraft = draftVisible && current?.frame.placement === 'floating' ? current : null;
@@ -484,7 +484,7 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
             setDraft(draft => draft?.owner === presentation && draft.frame.stagger === raised.stagger
                 ? { ...draft, frame: { ...draft.frame, zOrder: raised.zOrder } } : draft);
         }
-    }, [draftVisible, presentation]);
+    });
     const value = React.useMemo(() => lifetime && presentation ? {
         serverId: lifetime.scope.serverId, presentation, open, openDraft, toggleSwitcher,
     } : null, [lifetime, presentation, open, openDraft, toggleSwitcher]);
@@ -497,8 +497,8 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
         }) : false
     ), [lifetime, openDraft]);
     React.useLayoutEffect(() => lifetime && presentation
-        ? registerSideChatActionOwner({ lifetime, presentation: { ...presentation, place: placeChat }, open, openDraft: openActionDraft, close, isWindowPresented }) : undefined,
-    [lifetime, presentation, open, openActionDraft, close, isWindowPresented, placeChat]);
+        ? registerSideChatActionOwner({ lifetime, presentation: { ...presentation, place: placeChat, focus: focusWindow }, open, openDraft: openActionDraft, close, isWindowPresented }) : undefined,
+    [lifetime, presentation, open, openActionDraft, close, isWindowPresented, placeChat, focusWindow]);
     const pointer = resolveOverlayPointerEvents('box-none');
     const pressLauncher = React.useCallback(
         (event: Parameters<typeof readPressFocusReturnTarget>[0]) => toggleSwitcher(launcher, readPressFocusReturnTarget(event)),
@@ -565,6 +565,7 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
                         toggleSwitcher={toggleSwitcher}
                         restoreOpener={restoreOpener}
                         placeChat={placeChat}
+                        openChat={open}
                         closeChat={close}
                         focusWindow={focusWindow}
                         reclaim={reclaim}
@@ -779,6 +780,7 @@ const SideChatActiveOverlay = React.memo(function SideChatActiveOverlay(props: R
     toggleSwitcher: (anchor: SwitcherAnchor, origin?: FocusReturnTarget) => void;
     restoreOpener: () => void;
     placeChat: SideChatPresentation['place'];
+    openChat: (target: SideChatTarget) => Promise<SideChatOpenResult>;
     closeChat: (sessionId: string) => void;
     focusWindow: (sessionId: string | null) => void;
     reclaim: (chat: SideChat) => Promise<void> | undefined;
@@ -798,7 +800,7 @@ const SideChatActiveOverlay = React.memo(function SideChatActiveOverlay(props: R
                 desktop={props.desktop}
                 docked={docked} dockHost={props.dockHost}
                 toggleSwitcher={props.toggleSwitcher} restoreOpener={props.restoreOpener}
-                placeChat={props.placeChat} closeChat={props.closeChat} focusWindow={props.focusWindow} reclaim={props.reclaim}
+                placeChat={props.placeChat} openChat={props.openChat} closeChat={props.closeChat} focusWindow={props.focusWindow} reclaim={props.reclaim}
                 withdrawn={props.desktop ? docked && props.draftDocked : props.withdrawPhoneSession} />;
     });
     // Both the draft and the Session it creates use the window identity assigned when it opened.
@@ -806,7 +808,7 @@ const SideChatActiveOverlay = React.memo(function SideChatActiveOverlay(props: R
         windows.push(<SideChatWindow key={draft.frame.stagger} sessionId={null} presentation={props.presentation} scope={props.scope}
             desktop={props.desktop} docked={props.desktop && draft.frame.placement === 'docked'} dockHost={props.dockHost}
             toggleSwitcher={props.toggleSwitcher} restoreOpener={props.restoreOpener}
-            placeChat={props.placeChat} closeChat={props.closeChat} focusWindow={props.focusWindow} reclaim={props.reclaim} withdrawn={props.draftWithdrawn}
+            placeChat={props.placeChat} openChat={props.openChat} closeChat={props.closeChat} focusWindow={props.focusWindow} reclaim={props.reclaim} withdrawn={props.draftWithdrawn}
             draft={{ frame: draft.frame, recordPin: draft.route.recordPin, identity: draft.identity, content: props.draftContent,
                 place: props.placeDraft, commit: props.commitDraftRect, close: props.closeNew }} />);
     }
@@ -952,6 +954,7 @@ const SideChatWindow = React.memo(function SideChatWindow(props: Readonly<{
     toggleSwitcher: (anchor: SwitcherAnchor, origin?: FocusReturnTarget) => void;
     restoreOpener: () => void;
     placeChat: SideChatPresentation['place'];
+    openChat: (target: SideChatTarget) => Promise<SideChatOpenResult>;
     closeChat: (sessionId: string) => void;
     focusWindow: (sessionId: string | null) => void;
     reclaim: (chat: SideChat) => Promise<void> | undefined;
@@ -967,7 +970,7 @@ const SideChatWindow = React.memo(function SideChatWindow(props: Readonly<{
     }>;
 }>) {
     const { theme } = useUnistyles();
-    const { sessionId, presentation, desktop, toggleSwitcher, restoreOpener, placeChat, closeChat, focusWindow, reclaim: reclaimProp } = props;
+    const { sessionId, presentation, desktop, toggleSwitcher, restoreOpener, placeChat, openChat, closeChat, focusWindow, reclaim: reclaimProp } = props;
     const slice = useSideChatWindowSlice(presentation, sessionId, Boolean(props.docked));
     const chat = slice?.chat ?? null;
     const chatRef = React.useRef(chat);
@@ -996,8 +999,8 @@ const SideChatWindow = React.memo(function SideChatWindow(props: Readonly<{
     }, [closeChat, closeDraft, sessionId]);
     const restore = React.useCallback(() => {
         const current = chatRef.current;
-        if (current) presentation.open(current.address);
-    }, [presentation]);
+        if (current) void openChat(current.address);
+    }, [openChat]);
     const placeDraft = props.draft?.place;
     const draftPlacement = props.draft?.frame.placement;
     const changePlacement = React.useCallback(() => {
