@@ -653,6 +653,10 @@ export function createDaemonMachineBootstrapRuntime(
               : {}),
             getServerFeaturesSnapshot: params.getServerFeaturesSnapshot,
             onHomeGovernanceChanged: params.onHomeGovernanceChanged,
+            onPublicProfileChanged: () => {
+              if (connectedApiMachine !== apiMachine || (params.isPublicationQuiescing ?? params.isShuttingDown)()) return;
+              params.publicProfileRefreshHandle?.trigger();
+            },
             ...(params.refreshServerFeaturesSnapshot || params.getServerFeaturesSnapshot
               ? {
                   resolveServerFeaturesSnapshot: async () => {

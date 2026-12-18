@@ -24,6 +24,16 @@ import { ApiClient } from '@/api/api';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { createHttpStatusError } from '@/api/client/httpStatusError';
+import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { PublicProfileMutationResultV1Schema, PublicProfilePublishBodyV1Schema } from '@happier-dev/protocol/account/publicProfilePublication';
+import { createDaemonServerWorkBudget, createDaemonServerWorkScheduler } from '@/daemon/serverWork';
+import { createDaemonConnectivityCoordinator } from '@/daemon/connection/createDaemonConnectivityCoordinator';
+import { createNativePublicProfileRefreshActions } from '@/daemon/account/nativePublicProfileRefreshActions';
+import { createPublicProfileRefreshOwner } from '@/daemon/account/publicProfileRefresh.testkit';
+import { startPublicProfileRefresh } from '@/daemon/account/publicProfileRefresh';
+import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { installAxiosRequestMethodAdapter } from '@/testkit/http/axiosAdapter';
 import { SavedSecretResourceMaterialsResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { createServerUrlServerFeaturesSnapshotStore } from '@/features/serverFeaturesSnapshotStore';
 import { hydrateSavedSecretCatalog } from '@/settings/secrets/hydrateSavedSecretCatalog';
@@ -55,7 +65,7 @@ import { ConnectedServiceRuntimeRegistry } from '@/daemon/connectedServices/runt
 import { bootstrapMachineSyncRuntime } from '@/daemon/machine/bootstrapMachineSyncRuntime';
 import { startDaemonSessionControlRuntime } from '@/daemon/startup/startDaemonSessionControlRuntime';
 import { HAPPIER_CONNECTED_SERVICE_TARGET_MATERIALIZED_ROOT_ENV_KEY } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
-import { ApiMachineClient, type ManagedMachinePolicyInvalidation } from './apiMachine';
+import { ApiMachineClient, type ApiMachineClientLifecycleDependencies, type ManagedMachinePolicyInvalidation } from './apiMachine';
 import { createDaemonTeamCredentialDirectMaterialReconciler, subscribeTeamCredentialDirectMaterialAccountChanges, subscribeTeamCredentialDirectMaterialSourceChanges } from '@/daemon/connectedServices/directMaterial/daemonTeamCredentialDirectMaterialReconciler';
 import { attachPluginWebhookDaemonWakeV1 } from '@/plugins/runtime/webhooks/pluginWebhookDaemonWake';
 import { ManagedWakeTargetV1Schema } from '@happier-dev/protocol/machines/managed/managedIntentV1';
@@ -72,6 +82,7 @@ import { inTx } from '../../../server/sources/storage/inTx';
 import { markAccountChanged } from '../../../server/sources/app/changes/markAccountChanged';
 import { markSessionProjectionRecipientsChanged } from '../../../server/sources/app/session/changeTracking/markSessionProjectionRecipientsChanged';
 import { registerAccountSecurityRoutes } from '../../../server/sources/app/api/routes/auth/registerAccountSecurityRoutes';
+import { registerAccountPublicProfileRoutes } from '../../../server/sources/app/api/routes/account/registerAccountPublicProfileRoutes';
 import { eventRouter } from '../../../server/sources/app/events/connectionEventRouter';
 import { getAccountStoredContentV3SocketRoom } from '../../../server/sources/app/api/socketRooms';
 import { createAuthenticatedTestApp } from '../../../server/sources/app/api/testkit/sqliteFastify';
@@ -184,6 +195,7 @@ vi.mock('axios', async importOriginal => ({
         defaults: {}, // The credential-safe HTTP decorator reads Axios defaults before dispatch.
         interceptors: (await importOriginal<typeof import('axios')>()).default.interceptors,
         get: axiosGet,
+        request: vi.fn(() => { throw new Error('Unexpected generic Account HTTP request'); }),
         post: axiosPost,
         put: axiosPut,
         delete: axiosDelete,
@@ -1325,7 +1337,8 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
         }
     });
         async function createMaterialChangeHarness(accountId: string, token: string,
-            registerRoutes?: (app: ReturnType<typeof createAuthenticatedTestApp>) => void) {
+            registerRoutes?: (app: ReturnType<typeof createAuthenticatedTestApp>) => void,
+            lifecycleDependencies?: ApiMachineClientLifecycleDependencies) {
             const app = createAuthenticatedTestApp();
             changesRoutes(app);
             registerProviderConnectionsRoutes(app);
@@ -1393,7 +1406,7 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
                 },
                 disconnectSockets: () => {},
             }) });
-            const client = new ApiMachineClient(token, machine);
+            const client = new ApiMachineClient(token, machine, undefined, lifecycleDependencies);
             const detachProjection = client.onConnectedServicesProjection(async () => {});
             const settle = async () => {
                 const { seq } = await db.account.findUniqueOrThrow({ where: { id: accountId }, select: { seq: true } });
@@ -1419,6 +1432,88 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
                 initAuth: false, initEncrypt: true, initFiles: false });
         });
         afterAll(async () => { await database?.close(); });
+
+        it('wakes native Public Profile maintenance when publication and withdrawal cross the real Account feed', async () => {
+            const account = await db.account.create({ data: {
+                id: 'public-profile-change-account', username: 'profile_change',
+                publicKey: 'public-profile-change-fixture', encryptionMode: 'plain',
+            } });
+            const origin = 'https://profile-change.example';
+            vi.stubEnv('HAPPIER_PUBLIC_SERVER_URL', origin);
+            vi.stubEnv('HAPPIER_PUBLIC_PROFILE_REPORT_URL', 'mailto:operator@example.test');
+            vi.stubEnv('HAPPIER_FEATURE_ACCOUNT_PUBLIC_PROFILES__ENABLED', '1');
+            const restoreRequest = installAxiosRequestMethodAdapter();
+            const lifetime = new AbortController();
+            let loop: ReturnType<typeof startPublicProfileRefresh> | undefined;
+            let close: (() => Promise<void>) | undefined;
+            let detachConnectivity: (() => void) | undefined;
+            const lifecycle: ApiMachineClientLifecycleDependencies & { onPublicProfileChanged: () => void } = {
+                onPublicProfileChanged: () => loop?.trigger(),
+            };
+            const path = '/v1/account/public-profile';
+            try {
+                let ownerReads = 0;
+                const harness = await createMaterialChangeHarness(account.id, 'token', app => {
+                    app.addHook('onResponse', async request => {
+                        if (request.method === 'GET' && request.url === path) ownerReads += 1;
+                    });
+                    registerAccountPublicProfileRoutes(app);
+                }, lifecycle);
+                close = harness.close;
+                await harness.start();
+                const executor = createActionExecutor({
+                    ...createUnavailableActionTransportDeps(),
+                    ...createAccountServerActionDeps({ token: 'token', serverId: 'home', serverHttpBaseUrl: origin }),
+                });
+                const scheduler = createDaemonServerWorkScheduler({
+                    budget: createDaemonServerWorkBudget({ maxConcurrentWrites: 1 }),
+                    gate: () => ({ status: 'open' }),
+                });
+                const connectivity = createDaemonConnectivityCoordinator({ resources: [{
+                    name: 'publicProfileRefresh', pause: () => loop?.pause(), resume: () => loop?.resume(),
+                }] });
+                detachConnectivity = harness.client.onConnectionStateChange(state => { void connectivity.applyState(state); });
+                loop = startPublicProfileRefresh({ signal: lifetime.signal, scheduler,
+                    actions: createNativePublicProfileRefreshActions({ executor, serverId: 'home' }) });
+                const readsSettled = (count: number) => vi.waitFor(() => {
+                    expect(ownerReads).toBe(count);
+                    expect(scheduler.getSnapshot().purposes.accountMaintenance?.counters.suppressed).toBe(count);
+                });
+                await readsSettled(1);
+
+                await inTx(tx => markAccountChanged(tx, { accountId: account.id, kind: 'account', entityId: 'unrelated' }));
+                await harness.settle();
+                expect(ownerReads).toBe(1);
+
+                const publish = async () => {
+                    const candidate = createPublicProfileRefreshOwner(Date.now());
+                    if (candidate.kind !== 'ready' || !candidate.record) throw new Error('Expected publication fixture');
+                    const { policy, metadata, projectSelections, query, snapshot, layout, appearance } = candidate.record;
+                    const payload = PublicProfilePublishBodyV1Schema.parse({ policy, metadata, projectSelections, query: { ...query, population: 'public_eligible_personal' }, snapshot, layout, appearance });
+                    const effect = await harness.app.inject({ method: 'POST', url: `${path}/publish`, headers: harness.headers, payload });
+                    expect(effect.statusCode).toBe(200);
+                    expect(PublicProfileMutationResultV1Schema.parse(effect.json())).toMatchObject({ kind: 'updated', record: { state: 'published' } });
+                };
+                await publish();
+                await harness.settle();
+                await readsSettled(2);
+
+                const withdrawal = await harness.app.inject({ method: 'DELETE', url: path, headers: harness.headers });
+                expect(withdrawal.statusCode).toBe(200);
+                expect(PublicProfileMutationResultV1Schema.parse(withdrawal.json())).toMatchObject({ kind: 'updated' });
+                await harness.settle();
+                await readsSettled(3);
+
+                expect(scheduler.getSnapshot().purposes.accountMaintenance?.counters.written).toBe(0);
+            } finally {
+                detachConnectivity?.();
+                lifetime.abort();
+                await loop?.stop();
+                await close?.();
+                restoreRequest();
+                vi.unstubAllEnvs();
+            }
+        });
 
         it('carries projection-only Follow facts through the real changes feed without hiding a coalesced original', async () => {
             const account = await db.account.create({ data: { id: 'follow-projection-cost-account', encryptionMode: 'plain' } });

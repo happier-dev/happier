@@ -148,6 +148,36 @@ describe('native Account public-profile refresh participant', () => {
     expect(f.scheduler.getSnapshot().purposes.accountMaintenance?.counters.written).toBe(1);
   });
 
+  it('parks a paused profile between startup and reconnect without reading Home at idle', async () => {
+    const f = await fixture();
+    f.pauseProfile();
+    const loop = f.start();
+    const ownerReads = () => f.requests.filter(request =>
+      request.method === 'GET' && request.path === '/v1/account/public-profile').length;
+    const settleRead = async (count: number) => {
+      await vi.waitFor(() => expect(f.scheduler.getSnapshot().purposes.accountMaintenance?.counters.suppressed).toBe(count),
+        { interval: 0 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(ownerReads()).toBe(count);
+    };
+    await settleRead(1);
+
+    await vi.advanceTimersByTimeAsync(DAY_MS * 2);
+    expect(ownerReads()).toBe(1);
+
+    loop.pause();
+    f.setOnline(false);
+    await vi.advanceTimersByTimeAsync(DAY_MS);
+    expect(ownerReads()).toBe(1);
+
+    f.setOnline(true);
+    loop.resume();
+    await settleRead(2);
+    await vi.advanceTimersByTimeAsync(DAY_MS * 2);
+    expect(ownerReads()).toBe(2);
+    expect(f.refreshes).toEqual([]);
+  });
+
   it.each([
     { name: 'Ask', settings: { v: 1, actions: { 'account.public_profile.refresh': { approvalRequiredSurfaces: ['cli'] } } } },
     { name: 'Off', settings: { v: 1, actions: { 'account.public_profile.refresh': { enabled: false } } } },

@@ -4,6 +4,7 @@ import { PublicProfilePolicyV1Schema, PublicProfileSnapshotV1Schema, PublicProfi
 import { PublicProfileLayoutV1Schema } from '@happier-dev/protocol/widgets/widgetPublicSnapshotV1';
 import { UsageQuerySchema } from '@happier-dev/protocol/inputs/usageQuery';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
+import { PUBLIC_PROFILE_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { TransactionReplayRequiredError, type Tx } from '@/storage/inTx';
 import { getDbProviderFromEnv } from '@/storage/db';
 import { markAccountChanged } from '@/app/changes/markAccountChanged';
@@ -47,7 +48,7 @@ async function admitExactPublicProfileWriteInTx(tx: Tx, row: ProfileRow): Promis
 
 /** Every committed disclosure change shares the Account's durable feed and post-commit wake. */
 async function publishPublicProfileChangeInTx(tx: Tx, accountId: string): Promise<void> {
-    await markAccountChanged(tx, { accountId, kind: 'account', entityId: 'public-profile' });
+    await markAccountChanged(tx, { accountId, kind: 'account', entityId: PUBLIC_PROFILE_ACCOUNT_CHANGE_ENTITY_ID_V1 });
 }
 
 export async function createPublicProfileInTx(tx: Tx,

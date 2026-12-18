@@ -48,7 +48,10 @@ export function startPublicProfileRefresh(params: Readonly<{
             nextAutomaticRunAfterMs = null;
             return { status: 'suppressed', reason: 'account_retired' };
           }
-          if (state.kind !== 'published') return { status: 'suppressed', reason: 'not_published' };
+          if (state.kind !== 'published') {
+            nextAutomaticRunAfterMs = null;
+            return { status: 'suppressed', reason: 'not_published' };
+          }
           const untilDueMs = state.computedAtMs === null ? 0 : state.computedAtMs + dayMs - Date.now();
           if (untilDueMs > 0) {
             nextAutomaticRunAfterMs = untilDueMs;
