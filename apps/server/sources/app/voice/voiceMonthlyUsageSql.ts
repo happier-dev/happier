@@ -1,5 +1,4 @@
 import type { Prisma } from '@prisma/client';
-import { voiceHeartbeatGraceMs } from '@happier-dev/protocol/voice/hostedVoice';
 import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 
 import type { Tx } from '@/storage/inTx';
@@ -23,17 +22,16 @@ function billedSecondsSql(seconds: Prisma.Sql, purpose: Prisma.Sql): Prisma.Sql 
         ELSE ${seconds} END)`;
 }
 
-// A claim with a live heartbeat can still deliver its final attestation after expiry.
+// Expiry ends an unclaimed lease. A claimed bridge lease can report usage up to its
+// reservation until settlement, so only its settlement releases the unused part.
 function holdsVoiceReservationSql(now: Date): Prisma.Sql {
     const { sql, identifier: id } = storageSql();
-    const heartbeatCutoff = storedNow(new Date(now.getTime() - voiceHeartbeatGraceMs));
     return sql.sql`(lease.${id('expiresAt')} > ${storedNow(now)} OR (
         lease.${id('providerId')} = ${hostedRealtimeBridgeProviderId}
-        AND lease.${id('claimedAt')} IS NOT NULL AND lease.${id('endedAt')} IS NULL
-        AND COALESCE(lease.${id('lastHeartbeatAt')}, lease.${id('claimedAt')}) > ${heartbeatCutoff}))`;
+        AND lease.${id('claimedAt')} IS NOT NULL))`;
 }
 
-/** A lease holds its reservation until expiry and any live bridge's final attestation. */
+/** An unsettled lease holds its full reservation until expiry, or until settlement once claimed. */
 export function unsettledVoiceDurationSql(now: Date): Prisma.Sql {
     const { sql, identifier: id } = storageSql();
     return sql.sql`(CASE WHEN ${holdsVoiceReservationSql(now)} THEN lease.${id('reservedSeconds')}

@@ -1,10 +1,13 @@
 import fastifyRateLimit from "@fastify/rate-limit";
+import { randomUUID } from "node:crypto";
 import { voiceHeartbeatGraceMs } from "@happier-dev/protocol/voice/hostedVoice";
 import { expect, it, vi } from "vitest";
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { startVoiceBridgeInternalApi } from "@/app/api/voiceBridgeInternalApi";
 import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
 import { db } from "@/storage/db";
+import { inTx } from "@/storage/inTx";
+import { reconcileVoicePackOrdersInTx } from "@/app/voice/voicePackLedger";
 import { sweepHostedVoiceLeases } from "@/app/voice/hostedVoiceLeaseSweeper";
 import { voiceReconnectWindowMs } from "@/app/voice/hostedVoiceLeaseLifecycle";
 import { hostedRealtimeBridgeProviderId } from "@/voice/providers/hostedRealtimeBridge";
@@ -158,6 +161,83 @@ it("sweeps a lost close, admits one fenced reconnect, then settles unattended us
     } finally {
         await app?.close();
         vi.useRealTimers();
+        await harness.close();
+    }
+});
+
+it("holds a stale unsettled reservation against monthly and Pack credit until settlement releases the unused part", async () => {
+    const harness = await createDatabaseIntegrationHarness({ tempDirPrefix: "voice-stale-hold-", env: {
+        HAPPIER_FEATURE_VOICE__ENABLED: "true",
+        VOICE_FREE_MINUTES_PER_MONTH: "1",
+        VOICE_MAX_SESSION_SECONDS: "120",
+        VOICE_BRIDGE_WS_URL: "ws://localhost/v1/realtime",
+        VOICE_BRIDGE_SIGNING_SECRET: "fixture-signing-secret",
+        VOICE_BRIDGE_INTERNAL_SECRET: "fixture-internal-secret",
+    } });
+    const app = createAuthenticatedTestApp();
+    app.register(fastifyRateLimit, { global: false });
+    voiceRoutes(app, () => true);
+    const internalApp = createAuthenticatedTestApp();
+    registerVoiceBridgeLeaseRoutes(internalApp);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-12T12:00:00Z"));
+    try {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const headers = { "x-test-user-id": account.id };
+        await inTx(tx => reconcileVoicePackOrdersInTx(tx, account.id, [{ id: randomUUID(), grantSeconds: 60, refund: null }]));
+        const balance = async () => (await app.inject({ method: "GET", url: "/v1/voice/balance", headers })).json();
+        const mint = async () => {
+            const response = await app.inject({ method: "POST", url: "/v1/voice/token", headers, payload: {} });
+            expect(response.statusCode, response.body).toBe(200);
+            return response.json() as { leaseId: string; reservedSeconds: number; expiresAtMs: number };
+        };
+        const callbacks = (leaseId: string) => (action: string, payload: object) => internalApp.inject({
+            method: "POST", url: `/internal/voice/leases/${leaseId}/${action}`,
+            headers: { authorization: "Bearer fixture-internal-secret" }, payload,
+        });
+        const complete = async (leaseId: string, providerConversationId: string) => (await app.inject({
+            method: "POST", url: "/v1/voice/session/complete", headers, payload: { leaseId, providerConversationId },
+        })).json();
+        expect(await balance()).toMatchObject({ remainingSeconds: 120, packRemainingSeconds: 60 });
+
+        // 60 monthly + 60 Pack seconds are reserved in full at admission.
+        const stale = await mint();
+        expect(stale.reservedSeconds).toBe(120);
+        const staleCallback = callbacks(stale.leaseId);
+        const startedAtMs = Date.now();
+        expect((await staleCallback("claim", { sessionId: "stale-bridge" })).statusCode).toBe(200);
+        vi.setSystemTime(startedAtMs + 10_000);
+        expect((await staleCallback("heartbeat", { sessionId: "stale-bridge", durationSeconds: 10 })).statusCode).toBe(200);
+        expect(await balance()).toMatchObject({ remainingSeconds: 0, packRemainingSeconds: 0 });
+
+        // Past expiry and heartbeat grace, with no close and no sweep, the bridge can still report.
+        vi.setSystemTime(stale.expiresAtMs + voiceHeartbeatGraceMs + 1_000);
+        expect(await balance()).toMatchObject({ remainingSeconds: 0, packRemainingSeconds: 0 });
+        expect((await staleCallback("close", { sessionId: "stale-bridge", durationSeconds: 75,
+            startedAtMs, endedAtMs: Date.now() })).statusCode).toBe(200);
+        expect(await balance()).toMatchObject({ remainingSeconds: 0, packRemainingSeconds: 0 });
+
+        // Settlement releases exactly the 45 unused seconds, from Pack after the monthly 60.
+        expect(await complete(stale.leaseId, "stale-bridge")).toEqual({ ok: true, durationSeconds: 75 });
+        expect(await balance()).toMatchObject({ remainingSeconds: 45, packRemainingSeconds: 45 });
+        expect(await db.voicePackCreditEntry.findUnique({ where: { key: `voice:lease:${stale.leaseId}` } }))
+            .toMatchObject({ seconds: -15 });
+
+        // A final attestation above the reservation settles at the reservation.
+        const capped = await mint();
+        expect(capped.reservedSeconds).toBe(45);
+        const cappedCallback = callbacks(capped.leaseId);
+        const cappedStartedAtMs = Date.now();
+        expect((await cappedCallback("claim", { sessionId: "capped-bridge" })).statusCode).toBe(200);
+        vi.setSystemTime(capped.expiresAtMs);
+        expect((await cappedCallback("close", { sessionId: "capped-bridge", durationSeconds: 9_999,
+            startedAtMs: cappedStartedAtMs, endedAtMs: Date.now() })).statusCode).toBe(200);
+        expect(await complete(capped.leaseId, "capped-bridge")).toEqual({ ok: true, durationSeconds: 45 });
+        expect(await balance()).toMatchObject({ remainingSeconds: 0, packRemainingSeconds: 0 });
+    } finally {
+        vi.useRealTimers();
+        await internalApp.close();
+        await app.close();
         await harness.close();
     }
 });
