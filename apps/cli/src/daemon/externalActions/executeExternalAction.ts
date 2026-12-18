@@ -178,8 +178,8 @@ export type PrepareExternalActionRequesterAccountContext = (input: Readonly<{
 }>) => Promise<Readonly<{
   authorization: ExternalActionExecutionAuthorizationV1;
   executor: ExternalActionExecutor;
-  /** Verified HTTP PAT captured only for this live request and its original waiter. */
-  resolveEncryption: ResolveExternalActionEncryption;
+  /** Private codec for this request, when the prepared custody includes encryption material. */
+  resolveEncryption?: ResolveExternalActionEncryption;
   /** Only the original request and its response use this installation-sealed material. */
   recipientTransport?: Parameters<typeof readReviewedExternalActionInput>[1];
   /** Admitted policy from this requester holder for reviewed-child approval replay. */
@@ -1305,6 +1305,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     },
   } : input.operationOwnerUpdate;
   const context: RpcActionExecutorContext = {
+    ...(apiTokenPrincipal && requesterContext?.actionsSettings ? { actionsSettings: requesterContext.actionsSettings } : {}),
     ...(managedSessionCreationTag ? { managedContinuationSessionCreationTag: managedSessionCreationTag } : {}),
     ...(operationOwnerUpdate ? { operationOwnerUpdate } : {}),
     ...(!admittedAuthorization && !input.machineAdmission && !accountPrincipal && !apiTokenPrincipal

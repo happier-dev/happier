@@ -62,6 +62,20 @@ curl -X POST https://api.your-home.example/mcp \
 
 Create a scoped token in [API Tokens](/security/api-tokens). Revoking it refuses subsequent `/mcp` requests.
 
+On a 0.3 development Home, a scoped token can send a message to its Account's
+plaintext Session on a shared Machine. The token must grant the Send Action and
+the Session, and the Account must have permission to use the Machine. Reading
+the original input's reply progress requires the separate input-result Action
+grant.
+
+Home's `/mcp` accepts the ordinary `hap_v1` bearer. The development `hapc_v1`
+credential protects supported Action requests and results through the SDK and
+`happier mcp serve` over stdio. Home's `/mcp` relays readable tool arguments and
+results. It accepts no protected Action envelope. An encrypted content request
+can return `e2ee_machine_required` when it needs an eligible Machine, or
+`client_required` when the token lacks content access. Use the stdio server with
+[Encryption access](/security/api-tokens) for protected Action calls.
+
 #### Grok Bot
 
 Add a custom Remote HTTPS connector with the URL `https://api.your-home.example/mcp`. Set the `Authorization` header to `Bearer <your-api-token>` using the connector's credentials. Grok Bot must be able to reach your Home over public HTTPS. [Grok Bot MCP setup](https://docs.grok.com/grok-bot/mcp)

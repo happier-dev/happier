@@ -12396,6 +12396,7 @@ export async function startDaemonSessionControlRuntime(
               },
               resolveCurrentMachineExecutionOriginContext: signal => params.resolveCurrentMachineExecutionOriginContext?.(signal)
                 ?? Promise.resolve(null),
+              createApiTokenSessionExecutor: credentials => createExternalActionExecutor(credentials),
               createExecutor: (admitted, installation) => {
                 requesterTargetResolver = createDaemonExternalActionTargetResolver({
                   credentials: admitted.credentials, serverApiUrl: admitted.serverHttpBaseUrl,

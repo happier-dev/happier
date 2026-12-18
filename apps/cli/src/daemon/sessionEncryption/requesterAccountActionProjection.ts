@@ -1,4 +1,4 @@
-import { isOriginalSessionInputExternalActionCustody } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
+import { isOriginalSessionInputAccountActionCustody } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import { PROVIDER_MODEL_PROJECTION_ACTION_ID_V1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
@@ -39,7 +39,8 @@ import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { recordRequesterCurrentnessRefusal, rethrowRequesterHomeReadFailure } from "@/daemon/sessionEncryption/requesterCurrentness";
 import { type AdmittedRequesterSessionBootstrap } from "./requesterSessionCredentials";
 import { restoreLocalRequesterAccountContentRoot } from './restoreLocalRequesterAccountContentRoot';
-import { bindRequesterSessionCredentialScope, decodeStoredCredentials, encodeRequesterCredentials, readAccountE2eeCustody, type Credentials, type StoredCredentials } from '@/persistence';
+import { bindRequesterSessionCredentialScope, decodeStoredCredentials, encodeRequesterCredentials, readAccountE2eeCustody,
+  type Credentials, type StoredCredentials, type TokenOnlyCredentials } from '@/persistence';
 import { fetchAccountProfile } from '@/api/accountProfile';
 import { createAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resolveAccountSettingsCachePath } from '@/settings/accountSettings/accountSettingsCache';
@@ -176,14 +177,13 @@ function hasRemoteAssistantContentConsent(root: ExternalActionExecutionAuthoriza
     proof: root.grant.oauth?.encryptedContentProof });
 }
 
-/** Remote assistants through Home receive metadata custody, never E2EE content keys, unless the person
- * consented and this call proved this Machine holds that person's own keys (its token custody).
- * The daemon's packet handler refuses another person's computer first (`target_not_local`);
- * this projection still gives such a call none of the custodian's keys. */
+/** Remote assistants can use Plain Session custody with an admitted token.
+ * Encrypted content still needs the person's consent and their own Machine's proof. */
 function readRemoteAssistantContentRefusal(authorization: ExternalActionExecutionAuthorizationV1) {
   const root = authorization.binding;
-  if (!('homeMcp' in root && root.homeMcp)
-    || root.accountEncryptionMode === 'plain' && root.accountId === root.custodianAccountId) return undefined;
+  if (!('homeMcp' in root && root.homeMcp)) return undefined;
+  if (root.accountEncryptionMode === 'plain' && (root.accountId === root.custodianAccountId
+    || isOriginalSessionInputAccountActionCustody(root) && hasAdmittedRequesterApiTokenContentCustody(authorization))) return undefined;
   return hasRecordedRemoteAssistantContentConsent(root) && hasAdmittedRequesterApiTokenContentCustody(authorization)
     ? undefined : E2EE_MACHINE_REQUIRED;
 }
@@ -1283,12 +1283,7 @@ export function isForwardedOwnAccountSessionResumeCustody(binding: ExternalActio
     && binding.target.kind === 'machine' && binding.target.machineId === binding.machineId;
 }
 
-/** Private requester material additionally requires Account/terminal authentication. */
-export function isOriginalSessionInputAccountActionCustody(binding: ExternalActionExecutionAuthorizationBindingV1): boolean {
-  return 'authentication' in binding
-    && (binding.authentication.kind === 'account' || binding.authentication.kind === 'terminal')
-    && isOriginalSessionInputExternalActionCustody(binding);
-}
+export { isOriginalSessionInputAccountActionCustody };
 
 /** Original Session custody is available only at its signed source installation. */
 export function readOriginalRequesterSessionCustodyId(binding: ExternalActionExecutionAuthorizationBindingV1): string | null {
@@ -1320,7 +1315,8 @@ type RequesterInputCustody = Pick<RequesterAccountActionCustody, 'credentials' |
 }>;
 
 type RequesterSessionInputCustody = RequesterInputCustody & Pick<AdmittedRequesterSessionBootstrap,
-  'attribution' | 'serverHttpBaseUrl' | 'getBoundSessionId'>;
+  'attribution' | 'serverHttpBaseUrl' | 'getBoundSessionId'> & Partial<Pick<AdmittedRequesterSessionBootstrap,
+  'homeServerIdentityId' | 'accountEncryptionMode' | 'savedSecretOperationContext'>>;
 
 /** One installed ingress for both existing Action and Machine-RPC authorization carriers. */
 export async function prepareInstalledRequesterAccountActionContext(input: Readonly<{
@@ -1348,6 +1344,8 @@ export async function prepareInstalledRequesterAccountActionContext(input: Reado
   receivingCustodianAccountId?: string;
   resolveCurrentMachineExecutionOriginContext(signal?: AbortSignal): Promise<CurrentMachineExecutionOriginContext | null>;
   createExecutor(context: RequesterAccountActionContext, installation: NonNullable<ReturnType<typeof readInstallationIdentityIfExistsSync>>):
+    NonNullable<ExternalActionExecutionAuthorizationV1['requesterAccountExecutor']>;
+  createApiTokenSessionExecutor?: (credentials: TokenOnlyCredentials) =>
     NonNullable<ExternalActionExecutionAuthorizationV1['requesterAccountExecutor']>;
   signal?: AbortSignal;
 }>): ReturnType<PrepareExternalActionRequesterAccountContext> {
@@ -1459,6 +1457,8 @@ type PrepareRequesterAccountActionContextInput = Readonly<{
   isCustodyCurrent?: () => Promise<boolean>;
   isRetainedCustodyCurrent?: () => Promise<boolean>;
   createExecutor(context: RequesterAccountActionContext): NonNullable<ExternalActionExecutionAuthorizationV1['requesterAccountExecutor']>;
+  createApiTokenSessionExecutor?: (credentials: TokenOnlyCredentials) =>
+    NonNullable<ExternalActionExecutionAuthorizationV1['requesterAccountExecutor']>;
   signal?: AbortSignal;
 }>;
 
@@ -1521,6 +1521,30 @@ async function prepareRequesterAccountActionContextWithCustody(
     if (!await (input.isCustodyCurrent ?? input.isCurrent)()) return refused(input.isCustodyCurrent
       ? 'requester_preparation_custody' : 'requester_preparation_currentness');
     if (sessionCustody && !await sessionCustody.isCurrent()) return refused('requester_session_currentness');
+    const binding = root.data.binding;
+    if ('credentialId' in binding && isOriginalSessionInputAccountActionCustody(binding)) {
+      if (!sessionCustody || custodySessionId === null || !input.createApiTokenSessionExecutor
+        || root.data.requesterAccountContext || sessionCustody.homeServerIdentityId !== binding.serverIdentityId
+        || sessionCustody.accountEncryptionMode !== binding.accountEncryptionMode) return refused('requester_session_custody');
+      // This verifies the scoped root before the Action ingress consumes its
+      // target and builds the usual signed HTTP and token content projections.
+      if (input.isCustodyCurrent && !await input.isCurrent()) return refused('requester_preparation_currentness');
+      const executor = input.createApiTokenSessionExecutor({ token: root.data.token, encryption: null });
+      const actionsSettings = sessionCustody.savedSecretOperationContext?.readSnapshot()?.settings.actionsSettingsV1;
+      custodyTransferred = true;
+      return {
+        authorization: root.data,
+        executor,
+        ...(actionsSettings ? { actionsSettings } : {}),
+        resolveTarget: async ({ target, currentMachineId, onAdmittedSessionMachine, signal }) => {
+          if (signal?.aborted || target?.kind !== 'session' || target.sessionId !== custodySessionId
+            || currentMachineId !== binding.machineId) return null;
+          onAdmittedSessionMachine?.(binding.machineId);
+          return target;
+        },
+        dispose: sessionCustody.release,
+      };
+    }
     // A reviewed Setup leaf's box is its controller codec, which carries no credentials.
     const hasBox = finiteWake ? Boolean(finiteWake.requesterAccountContext)
       : !runCustody && readWorkflowSetupRequesterRunId(root.data.binding) === null && Boolean(root.data.requesterAccountContext);

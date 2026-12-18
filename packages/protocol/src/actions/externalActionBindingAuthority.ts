@@ -1,4 +1,5 @@
-import { SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from './actionIds.js';
+import { SESSION_INPUT_RESULT_GET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from './actionIds.js';
+import type { ExternalActionExecutionAuthorizationBindingV1 } from './externalActionApi.js';
 
 export type ExternalActionBindingAuthorityV1 = 'account_automation' | 'present_user';
 
@@ -47,6 +48,18 @@ export function isOriginalAccountSessionSpawnCustodyV1(binding: OriginalExternal
     && binding.authentication !== undefined && isOriginalExternalActionCustody(binding)
     && !binding.homeMcp && !binding.approvalDecisionAdmission && !binding.nativeCredentialSpawnChild
     && !binding.handoffAdmission && !binding.managedAdmission && !binding.sessionPresetAcquisition;
+}
+
+/** Original Plain token Send and its result read can reuse the exact Session's requester custody. */
+export function isOriginalSessionInputAccountActionCustody(binding: ExternalActionExecutionAuthorizationBindingV1): boolean {
+  if ('credentialId' in binding) {
+    return binding.accountEncryptionMode === 'plain' && binding.accountId !== binding.custodianAccountId
+      && (binding.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 || binding.actionId === SESSION_INPUT_RESULT_GET_ACTION_ID_V1)
+      && binding.target.kind === 'session' && isOriginalExternalActionCustody(binding);
+  }
+  return 'authentication' in binding
+    && (binding.authentication.kind === 'account' || binding.authentication.kind === 'terminal')
+    && isOriginalSessionInputExternalActionCustody(binding);
 }
 
 /** Project the signed root's authority floor without importing runtime owners. */

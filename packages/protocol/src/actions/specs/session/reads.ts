@@ -1,3 +1,4 @@
+import { SESSION_INPUT_RESULT_GET_ACTION_ID_V1 } from '../../actionIds.js';
 import { lazyActionSpecArray } from '../../lazyActionSpecValue.js';
 import type { ActionInputOption } from '../../actionInputHints.js';
 import type { ActionSpecSurfaceBindings, PreNormalizedActionSpec } from '../definition.js';
@@ -320,7 +321,8 @@ function createSessionReadActionSpecs() {
     inputSchema: SessionHistoryGetInputSchema,
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'session.input.result.get', returnsContent: 'none', executionPlacement: 'session', sideEffectClass: 'read', approval: { result: 'required' },
+    id: SESSION_INPUT_RESULT_GET_ACTION_ID_V1, returnsContent: 'none', executionPlacement: 'session', sideEffectClass: 'read',
+    originalExecution: { machineAdmission: 'requester_own_work' }, approval: { result: 'required' },
     sessionTarget: { field: 'sessionId', cardinality: 'one' },
     title: 'Get Session input result',
     description: 'Read one original input’s host-proven native start and current result without waiting, or select projection: reply for its live Ask reply custody (including queued originals).',

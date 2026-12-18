@@ -32,6 +32,7 @@ import { enableErrorHandlers } from '@/app/api/utils/enableErrorHandlers';
 import { registerAutomationActionIndexRoutes } from '@/app/api/routes/automations/registerAutomationActionIndexRoutes';
 import { registerWorkflowRunStorageRoutes } from '@/app/api/routes/automations/registerWorkflowRunStorageRoutes';
 import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerExternalActionRoutes';
+import { registerRemoteMcpRoutes } from '@/app/api/routes/mcp/registerRemoteMcpRoutes';
 import { registerAccountEncryptionRoutes } from '@/app/api/routes/account/registerAccountEncryptionRoutes';
 import { registerAccountProfileRoute } from '@/app/api/routes/account/registerAccountProfileRoute';
 import { registerAccountSettingsRoutes } from '@/app/api/routes/account/registerAccountSettingsRoutes';
@@ -85,9 +86,11 @@ type WorkflowApprovedOperationReceiver = (request: ExternalActionDaemonDispatchR
 export async function startWorkflowApprovedOperationServer(input: Readonly<{
     /** Cross-owner Session-step tests retain the ordinary HTTP Session owners. */
     workflowSessions?: boolean;
+    remoteMcp?: boolean;
     observeSessionPendingDelivery?: boolean;
     /** Substitute the daemon socket boundary, including managed controller RPCs. */
     forwardRpc?: ExternalActionForwardRpcCall;
+    sessionPublisherDiscovery?: Pick<Parameters<typeof createExternalActionDaemonDispatcher>[0], 'io' | 'sessionPublisherPresence'>;
     /** Full daemon journeys use actual sockets and the ordinary Home owners. */
     installedMachine?: Readonly<{ machineId: string; installation: MachineInstallationIdentityV1; happyHomeDir: string }>;
     deploymentTeamOwned?: boolean;
@@ -281,8 +284,9 @@ export async function startWorkflowApprovedOperationServer(input: Readonly<{
                 heldInstalledMachineConnections.push(next);
             } else next();
         });
-        if (input.installedMachine && !input.forwardRpc) registerExternalActionRoutes(app);
-        else registerExternalActionRoutes(app, { dispatch: createExternalActionDaemonDispatcher({ io: machinePresence,
+        const actionRoutes = input.installedMachine && !input.forwardRpc ? undefined
+            : { dispatch: createExternalActionDaemonDispatcher({ io: machinePresence,
+            ...input.sessionPublisherDiscovery,
             forwardRpc: input.forwardRpc ?? (async request => {
                 const packet = ExternalActionDaemonDispatchRequestSchema.parse(request.callParams);
                 const receive = receivers.get(packet.placement.machineId);
@@ -301,7 +305,9 @@ export async function startWorkflowApprovedOperationServer(input: Readonly<{
                     request.onSubmittedUnknown?.();
                     throw error;
                 }
-            }) }) });
+            }) }) };
+        registerExternalActionRoutes(app, actionRoutes);
+        if (input.remoteMcp) registerRemoteMcpRoutes(app, actionRoutes);
         const account = await db.account.create({ data: input.e2ee
             ? { ...createSignedAccountContentBinding(input.e2ee.contentPublicKey), encryptionMode: 'e2ee',
                 ...(input.e2ee.accountScopedWriteV2At ? { accountScopedWriteV2At: input.e2ee.accountScopedWriteV2At } : {}),
