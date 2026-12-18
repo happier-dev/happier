@@ -100,7 +100,7 @@ describe('createGeminiMcpCliEnvironment', () => {
     });
   });
 
-  it('continues sync-back for other transcripts when one destination is unwritable', () => {
+  it.skipIf(typeof process.getuid === 'function' && process.getuid() === 0)('continues sync-back for other transcripts when one destination is unwritable', () => {
     withTempDirSync('happier-gemini-source-home-', (sourceHome) => {
       const geminiDir = join(sourceHome, '.gemini');
       mkdirSync(geminiDir, { recursive: true });
@@ -127,7 +127,7 @@ describe('createGeminiMcpCliEnvironment', () => {
     });
   });
 
-  it('does not overwrite an unverifiable destination transcript', () => {
+  it.skipIf(typeof process.getuid === 'function' && process.getuid() === 0)('does not overwrite an unverifiable destination transcript', () => {
     withTempDirSync('happier-gemini-source-home-', (sourceHome) => {
       const geminiDir = join(sourceHome, '.gemini');
       const chatsDir = join(geminiDir, 'tmp', 'workspace', 'chats');

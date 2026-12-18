@@ -180,7 +180,8 @@ function copyAllGeminiProjectChats(params: {
   if (!existsSync(fromTmpDir)) return snapshots;
   let projectEntries;
   try {
-    projectEntries = readdirSync(fromTmpDir, { withFileTypes: true });
+    projectEntries = readdirSync(fromTmpDir, { withFileTypes: true })
+      .sort((a, b) => a.name.localeCompare(b.name));
   } catch (error) {
     logger.debug('[Gemini] Failed to read project chats for seeding', error);
     return snapshots;
@@ -191,7 +192,8 @@ function copyAllGeminiProjectChats(params: {
     if (!existsSync(fromChatsDir)) continue;
     let entries;
     try {
-      entries = readdirSync(fromChatsDir, { withFileTypes: true });
+      entries = readdirSync(fromChatsDir, { withFileTypes: true })
+        .sort((a, b) => a.name.localeCompare(b.name));
     } catch (error) {
       logger.debug(`[Gemini] Failed to read chats for project ${projectEntry.name}`, error);
       continue;
@@ -246,7 +248,13 @@ function syncBackGeminiCliState(params: {
         const published = copyFileAtomicallySync(
           targetPaths.userMcpOauthTokensPath,
           sourcePaths.userMcpOauthTokensPath,
-          () => readFileContentSync(sourcePaths.userMcpOauthTokensPath) === params.initialMcpOauthTokensContent,
+          () => {
+            if (!existsSync(sourcePaths.userMcpOauthTokensPath)) {
+              return params.initialMcpOauthTokensContent === null;
+            }
+            const current = readFileContentSync(sourcePaths.userMcpOauthTokensPath);
+            return current !== null && current === params.initialMcpOauthTokensContent;
+          },
         );
         if (!published) {
           logger.debug('[Gemini] Skipping MCP token sync-back: source tokens changed before publish');
@@ -270,7 +278,8 @@ function syncBackGeminiCliState(params: {
   if (existsSync(targetTmpDir)) {
     let projectEntries: Dirent[];
     try {
-      projectEntries = readdirSync(targetTmpDir, { withFileTypes: true });
+      projectEntries = readdirSync(targetTmpDir, { withFileTypes: true })
+        .sort((a, b) => a.name.localeCompare(b.name));
     } catch (error) {
       logger.debug('[Gemini] Failed to read temp-home projects for chat sync-back', error);
       projectEntries = [];
@@ -281,7 +290,8 @@ function syncBackGeminiCliState(params: {
       if (!existsSync(chatsDir)) continue;
       let entries: Dirent[];
       try {
-        entries = readdirSync(chatsDir, { withFileTypes: true });
+        entries = readdirSync(chatsDir, { withFileTypes: true })
+          .sort((a, b) => a.name.localeCompare(b.name));
       } catch (error) {
         logger.debug(`[Gemini] Failed to read chats for project ${projectEntry.name}`, error);
         continue;
@@ -350,19 +360,24 @@ export function createGeminiMcpCliEnvironment(params: {
   );
   const sourcePathsForSeed = resolveGeminiConfigPaths(params.processEnv ?? process.env);
   let initialChatSnapshots: ReadonlyMap<string, string> = new Map();
+  // Carry the project registry so the launched CLI resolves cwd -> the same
+  // tmp/<slug> directory it used in the real home. Isolated: a registry copy
+  // failure must not skip chat seeding below.
   try {
-    // Carry the project registry so the launched CLI resolves cwd -> the same
-    // tmp/<slug> directory it used in the real home.
     const sourceProjectsPath = join(sourcePathsForSeed.geminiDir, 'projects.json');
     if (existsSync(sourceProjectsPath)) {
       copyFileAtomicallySync(sourceProjectsPath, join(baseEnv.GEMINI_CLI_HOME, '.gemini', 'projects.json'));
     }
+  } catch (error) {
+    logger.debug('[Gemini] Failed to copy projects.json into temporary home', error);
+  }
+  try {
     initialChatSnapshots = copyAllGeminiProjectChats({
       fromGeminiDir: sourcePathsForSeed.geminiDir,
       toGeminiDir: join(baseEnv.GEMINI_CLI_HOME, '.gemini'),
     });
   } catch (error) {
-    logger.debug('[Gemini] Failed to seed Gemini CLI state into temporary home', error);
+    logger.debug('[Gemini] Failed to seed Gemini project chats into temporary home', error);
   }
 
   const env = {
