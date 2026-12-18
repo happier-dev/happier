@@ -2112,6 +2112,39 @@ describe('ApprovalDetailScreen', () => {
   });
 
   it.each([
+    ['read_only', 'agentInput.permissionMode.readOnly', 'agentInput.permissionMode.readOnlyDescription'],
+    ['auto', 'agentInput.permissionMode.safeYolo', 'agentInput.permissionMode.safeYoloDescription'],
+  ] as const)('says the limit of the %s permission an agent asked a Run for', async (permissionMode, label, note) => {
+    await prepareApprovalFixture();
+    const { createActionExecutor } = await import('@happier-dev/protocol/actions/actionExecutor');
+    const { ActionsSettingsV1Schema } = await import('@happier-dev/protocol/actions/actionSettings');
+    let stored: ApprovalRequestV2 | null = null;
+    // The real executor parses the Agent's call and builds the request; only storage is a boundary.
+    const executor = createActionExecutor({
+      approvalsCreate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(request); return { artifactId: 'artifact-1' }; },
+      // What the calling Machine reads about its own Session before any start it asks for.
+      resolveAgentStartContext: async () => ({ caller: { kind: 'session', sessionId: 'session-1', starterDepth: 0, turnDepth: 0 },
+        baseline: { machineId: 'machine-target', directory: '/repo', configuration: { permissionMode: 'yolo',
+          agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } } },
+        ledSubtreeSessionIds: [], workDepthLimit: 4, roles: {}, callerPermissionCeiling: 'yolo' }),
+    });
+    expect(await executor.execute('subagents.delegate.start', { backendTargetKeys: ['agent:claude'], instructions: 'Summarise', permissionMode }, {
+      serverId: account.serverId, runtimeAccountId: 'account-1', surface: 'agent', authority: 'account_automation',
+      actionRequestId: 'run-start-permission', defaultSessionId: 'session-1', defaultSessionMachineId: 'machine-target', callerPermissionMode: 'yolo',
+      actionCaller: { kind: 'session', sessionId: 'session-1', starterDepth: 0, turnDepth: 0 },
+      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: { 'subagents.delegate.start': { approvalRequiredSurfaces: ['agent'] } } }),
+    })).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    const request = ApprovalRequestV2Schema.parse(stored);
+    currentArtifact = { id: 'artifact-1', header: buildApprovalRequestArtifactHeaderV1(request), body: JSON.stringify(request) };
+    const { ApprovalDetailScreen } = await import('./ApprovalDetailScreen');
+    const screen = await renderScreen(<ApprovalDetailScreen artifactId="artifact-1" />);
+    const text = screen.getTextContent();
+    expect(text).toContain(t(label));
+    expect(text).toContain(t(note));
+    await screen.unmount();
+  });
+
+  it.each([
     ['held', t('session.askRecord.waitsForResume'), t('errors.sessionHeldByPerson')],
     ['rejected', t('session.askRecord.notSent'), undefined],
     ['outcomeUnknown', t('session.askRecord.unsure'), t('session.askRecord.unsureHint')],

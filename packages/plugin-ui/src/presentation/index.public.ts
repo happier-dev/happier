@@ -100,6 +100,7 @@ export {
   type HappierApprovalFieldsTextRender,
   type HappierApprovalFieldsTextRole,
 } from './interaction/ApprovalFields.js';
+export { HappierApprovalFirstFactContext } from './interaction/approvalFirstFact.js';
 export * from './interaction/companionPointerDragConfig.js';
 export * from './interaction/resolveCompanionDragVelocity.js';
 export * from './interaction/companionGeometry.js';

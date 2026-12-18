@@ -886,7 +886,7 @@ export const ru = {
     action_invoke: "Выполнить действие плагина",
     review_walkthrough: "Пройти проверку пошагово",
     review_explain_findings: "Объяснить замечания проверки",
-    subagents_delegate_start: "Запустить делегированную задачу",
+    subagents_delegate_start: "Передать задачу",
     voice_agent_start: "Запустить голосового агента",
     sessions_subagents_list: "Показать субагентов сессии",
     sessions_subagents_get: "Получить субагента сессии",

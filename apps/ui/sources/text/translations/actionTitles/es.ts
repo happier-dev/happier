@@ -886,7 +886,7 @@ export const es = {
     action_invoke: "Ejecutar una acción de un complemento",
     review_walkthrough: "Recorrer revisión paso a paso",
     review_explain_findings: "Explicar hallazgos de revisión",
-    subagents_delegate_start: "Iniciar ejecución delegada",
+    subagents_delegate_start: "Encargar una tarea",
     voice_agent_start: "Iniciar ejecución del agente de voz",
     sessions_subagents_list: "Listar subagentes de la sesión",
     sessions_subagents_get: "Consultar subagente de la sesión",

@@ -16,6 +16,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { SurfaceStateSizeProvider } from '@/components/ui/surfaces/surfaceStateSize';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
+import { getGenericPermissionModeOptions } from '@/sync/domains/permissions/permissionModeOptions';
 import { t } from '@/text';
 
 /**
@@ -231,7 +232,7 @@ export function RunPageSpecimen(props: Readonly<{ frame: string | null }>) {
                         profileChoices={LAUNCHER_PROFILES}
                         selectedProfileId={LAUNCHER_PROFILES[0]!.id}
                         selectedPermissionMode="read-only"
-                        permissionModeOptions={[{ value: 'read-only', label: 'Read-only' }, { value: 'default', label: 'Default' }] as never}
+                        permissionModeOptions={getGenericPermissionModeOptions()}
                         fields={[]}
                         input={{}}
                         editable

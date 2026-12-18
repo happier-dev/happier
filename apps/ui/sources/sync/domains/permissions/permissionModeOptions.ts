@@ -3,12 +3,13 @@ import type { TranslationKey } from '@/text';
 import type { AgentType } from '../models/modelOptions';
 import type { PermissionMode } from './permissionTypes';
 import type { Metadata } from '@happier-dev/session-core/state';
-import { PERMISSION_MODE_OPTIONS } from './permissionTypes';
+import { PERMISSION_MODE_OPTIONS, isPermissionMode } from './permissionTypes';
 import { getAgentSessionModeDescriptor, normalizePermissionModeForSessionDescriptor, type AgentSessionModeDescriptor } from '@happier-dev/agents';
 import { getAgentCore, resolveAgentIdFromFlavor } from '@/agents/catalog/catalog';
 import { parsePermissionIntentAlias } from '@happier-dev/agents/permissions';
 import { isPermissionModeGrantedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import type { PermissionIntent } from '@happier-dev/agents/permissions';
+import { ExecutionRunActionPermissionModeSchema, executionRunPermissionIntentV1 } from '@happier-dev/protocol/actions/executionRunActionPermissionMode';
 
 export type PermissionModeOption = Readonly<{
     value: PermissionMode;
@@ -62,30 +63,67 @@ export function getPermissionModeLabelForAgentType(agentType: AgentType, mode: P
     return t(`${prefix}.${seg}` as TranslationKey);
 }
 
-// The offered modes state what the agent may do without asking. A mode with no consequence line
-// yields '' and the pickers omit the line instead of repeating the label.
-const DESCRIBED_PERMISSION_MODES: ReadonlySet<PermissionMode> = new Set(PERMISSION_MODE_OPTIONS);
+/**
+ * What a choice does and does not promise, in the one sentence that holds for every Agent: no Agent list says who
+ * enforces it (P03 2026-12-14). Default depends on the Agent, so it has no shared sentence; a mode with none yields
+ * '' and the pickers omit the line instead of repeating the label.
+ */
+function getSharedPermissionModeDescription(mode: PermissionMode): string {
+    // An older stored mode keeps its own label, and says what the mode it runs as does.
+    switch (parsePermissionIntentAlias(mode)) {
+        case 'read-only': return t('agentInput.permissionMode.readOnlyDescription');
+        case 'safe-yolo': return t('agentInput.permissionMode.safeYoloDescription');
+        case 'yolo': return t('agentInput.permissionMode.yoloDescription');
+        default: return '';
+    }
+}
 
 function getPermissionModeDescriptionForAgentType(agentType: AgentType, mode: PermissionMode): string {
     const prefix = getAgentPermissionModeI18nPrefix(agentType);
-    if (!prefix || !DESCRIBED_PERMISSION_MODES.has(mode)) return '';
-    return t(`${prefix}.${PERMISSION_MODE_KEY_SEGMENT[mode]}Description` as TranslationKey);
+    if (mode === 'default') return prefix ? t(`${prefix}.defaultDescription` as TranslationKey) : '';
+    return getSharedPermissionModeDescription(mode);
+}
+
+export type PermissionChoiceDescription = Readonly<{ label: string; note?: string }>;
+
+/**
+ * A stored permission, a Session's or a Run's, as the label and sentence its picker shows. `null` for a value this
+ * owner cannot name: the surface shows it as it is, never as a stricter or looser choice.
+ */
+export function describePermissionChoice(value: unknown): PermissionChoiceDescription | null {
+    // Removing every tool is a Run's own choice; its intent would read as Read only.
+    if (value === 'no_tools') return { label: t('llmTaskRunner.permission.no_tools') };
+    const parsed = isPermissionMode(value) ? null : ExecutionRunActionPermissionModeSchema.safeParse(value);
+    const mode = isPermissionMode(value) ? value : parsed?.success ? executionRunPermissionIntentV1(parsed.data) : null;
+    if (!mode) return null;
+    const note = getSharedPermissionModeDescription(mode);
+    return { label: getPermissionModeLabel(mode), ...(note ? { note } : {}) };
 }
 
 export function getPermissionModesForAgentType(agentType: AgentType): readonly PermissionMode[] {
     return getAgentPermissionModeCore(agentType) ? PERMISSION_MODE_OPTIONS : [];
 }
 
-export function getPermissionModeOptionsForAgentType(agentType: AgentType, _presentation: 'menu' | 'settings' = 'menu'): readonly (PermissionModeOption & { value: PermissionIntent })[] {
-    if (!getAgentPermissionModeCore(agentType)) return [];
-    const label = (mode: PermissionMode) => getPermissionModeLabelForAgentType(agentType, mode);
+type PermissionIntentOption = PermissionModeOption & Readonly<{ value: PermissionIntent }>;
 
+function buildPermissionModeOptions(label: (mode: PermissionMode) => string, description: (mode: PermissionMode) => string): readonly PermissionIntentOption[] {
     return [
-        { value: 'default', label: label('default'), description: getPermissionModeDescriptionForAgentType(agentType, 'default'), icon: 'shield' },
-        { value: 'read-only', label: label('read-only'), description: getPermissionModeDescriptionForAgentType(agentType, 'read-only'), icon: 'eye' },
-        { value: 'safe-yolo', label: label('safe-yolo'), description: getPermissionModeDescriptionForAgentType(agentType, 'safe-yolo'), icon: 'shield-check' },
-        { value: 'yolo', label: label('yolo'), description: getPermissionModeDescriptionForAgentType(agentType, 'yolo'), icon: 'lightning' },
+        { value: 'default', label: label('default'), description: description('default'), icon: 'shield' },
+        { value: 'read-only', label: label('read-only'), description: description('read-only'), icon: 'eye' },
+        { value: 'safe-yolo', label: label('safe-yolo'), description: description('safe-yolo'), icon: 'shield-check' },
+        { value: 'yolo', label: label('yolo'), description: description('yolo'), icon: 'lightning' },
     ];
+}
+
+export function getPermissionModeOptionsForAgentType(agentType: AgentType, _presentation: 'menu' | 'settings' = 'menu'): readonly PermissionIntentOption[] {
+    if (!getAgentPermissionModeCore(agentType)) return [];
+    return buildPermissionModeOptions((mode) => getPermissionModeLabelForAgentType(agentType, mode),
+        (mode) => getPermissionModeDescriptionForAgentType(agentType, mode));
+}
+
+/** The choices for a start whose Agent has no bundled entry (a configured ACP Agent): its Default stays undescribed. */
+export function getGenericPermissionModeOptions(): readonly PermissionIntentOption[] {
+    return buildPermissionModeOptions(getPermissionModeLabel, getSharedPermissionModeDescription);
 }
 
 export function getPermissionModeOptionsForSession(agentType: AgentType, metadata: Metadata | null): readonly PermissionModeOption[] {

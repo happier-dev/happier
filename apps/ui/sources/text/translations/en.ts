@@ -1899,6 +1899,7 @@ const enApprovals = {
   linkRemoved: 'This link no longer exists',
   unsafeDetailsTitle: 'These details cannot be shown safely',
   referenceNameUnavailable: "Its name can’t be shown. It may have been removed, or it isn’t shared with you.",
+  permissionNotSpecified: "Not specified",
   unsafeDetailsBody:
     'Happier could not display this request exactly as it was sent, so it cannot be approved. Deny it, or ask for it to be sent again.',
   approveUnavailableHint:
@@ -12907,9 +12908,9 @@ const enAgentInput = {
     badgeBypassAllPermissions: 'Bypass all permissions',
     badgePlanMode: 'Plan mode',
     defaultDescription: 'Asks before editing files or running commands',
-    readOnlyDescription: 'Reads and plans only; edits are denied',
-    safeYoloDescription: 'Edits files without asking; still asks before riskier commands',
-    yoloDescription: 'Edits files and runs commands without asking',
+    readOnlyDescription: 'For reading and planning. Some agents can still make edits.',
+    safeYoloDescription: 'Edits files without asking. Some agents also run riskier commands without asking.',
+    yoloDescription: 'Edits files and runs commands without asking. Questions already open still need your answer.',
   },
   agent: {
     sectionTitle: 'Agent',
@@ -12989,9 +12990,6 @@ const enAgentInput = {
     badgeSafeYolo: 'Auto',
     badgeYolo: 'YOLO',
     defaultDescription: 'Follows the agent’s own CLI settings',
-    readOnlyDescription: 'Reads and plans only; edits are denied',
-    safeYoloDescription: 'Edits files without asking; still asks before riskier commands',
-    yoloDescription: 'Allows edits and commands. Open native prompts still need an answer.',
   },
   codexModel: {
     title: 'CODEX MODEL',
@@ -13013,9 +13011,6 @@ const enAgentInput = {
     badgeSafeYolo: 'Safe YOLO',
     badgeYolo: 'YOLO',
     defaultDescription: 'Asks before editing files or running commands',
-    readOnlyDescription: 'Reads and plans only; edits are denied',
-    safeYoloDescription: 'Edits files without asking; still asks before riskier commands',
-    yoloDescription: 'Edits files and runs commands without asking',
   },
   geminiModel: {
     title: 'GEMINI MODEL',
@@ -15811,15 +15806,15 @@ const enSettingsActions = {
         },
         plan: {
           title: 'Plan',
-          subtitle: 'Limit spawned sessions to planning/read-only behavior.',
+          subtitle: 'At most planning. Some agents can still make edits.',
         },
         'read-only': {
           title: 'Read-only',
-          subtitle: 'Limit spawned sessions to read-only behavior.',
+          subtitle: 'At most reading and planning. Some agents can still make edits.',
         },
         'safe-yolo': {
           title: 'Safe yolo',
-          subtitle: 'Allow safe automatic workspace writes.',
+          subtitle: 'At most edits without asking. Some agents also run riskier commands without asking.',
         },
         yolo: {
           title: 'Yolo',

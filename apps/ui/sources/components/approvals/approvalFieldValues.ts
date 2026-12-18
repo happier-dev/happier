@@ -24,18 +24,21 @@ import { formatTriggerSummary } from '@/components/workflows/triggers/formatTrig
 import { getTranslationValue, t } from '@/text';
 import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
 import { readVoiceSettingsDeclaration } from '@/voice/settings/voiceContributedSettingsDeclarations';
-import { getPermissionModeLabel } from '@/sync/domains/permissions/permissionModeOptions';
-import { isPermissionMode } from '@/sync/domains/permissions/permissionTypes';
+import { describePermissionChoice, type PermissionChoiceDescription } from '@/sync/domains/permissions/permissionModeOptions';
+
+/** The argument a request keeps its permission in, whichever Action carries it. */
+export function isPermissionFieldPath(path: string): boolean {
+    const key = path.split('.').at(-1);
+    return key === 'permissionMode' || key === 'permissionIntent' || key === 'permissionModeOverride';
+}
 
 /** Review choices read exactly as the controls that author them, across every Action. */
-function formatFieldChoice(key: string, value: unknown): string | null {
-    if (typeof value === 'boolean') return t(value ? 'common.yes' : 'common.no');
-    if ((key === 'permissionMode' || key === 'permissionIntent' || key === 'permissionModeOverride') && isPermissionMode(value)) {
-        return getPermissionModeLabel(value);
-    }
+function formatFieldChoice(key: string, value: unknown): PermissionChoiceDescription | null {
+    if (typeof value === 'boolean') return { label: t(value ? 'common.yes' : 'common.no') };
+    if (isPermissionFieldPath(key)) return describePermissionChoice(value);
     if (key === 'transcriptStorage' || key === 'sessionStorageMode' || key === 'targetSessionStorageMode') {
-        if (value === 'persisted') return t('sessionsList.storagePersistedTab');
-        if (value === 'direct') return t('sessionsList.storageDirectTab');
+        if (value === 'persisted') return { label: t('sessionsList.storagePersistedTab') };
+        if (value === 'direct') return { label: t('sessionsList.storageDirectTab') };
     }
     return null;
 }

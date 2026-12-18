@@ -15,6 +15,7 @@ import type { PreNormalizedActionSpec } from './definition.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 import { redactObservationInputPaths } from './observationRedaction.js';
 import { resolveExecutionRunMachineRuntimeDemand } from '../executor/sessionScope.js';
+import { readOnlyExecutionRunPermissionFieldV1 } from '../executionRunActionPermissionMode.js';
 import { ReviewPrepareRoundInputV1Schema, ReviewPreparedRoundV1Schema, ReviewSettleRoundInputV1Schema,
   ReviewNewRoundInputV1Schema, ReviewNewRoundResultV1Schema } from '../../reviews/reviewRoundActionsV1.js';
 import { ReviewRoundBindingV1Schema } from '../../reviews/reviewArtifactV1.js';
@@ -220,6 +221,7 @@ function createReviewActionSpecs(): readonly [
           widget: 'textarea',
           required: true,
         },
+        readOnlyExecutionRunPermissionFieldV1('review.start'),
         {
           path: 'teamCredentialModel',
           title: 'Team credential model (json)',

@@ -456,7 +456,7 @@ export const en: ReviewWalkthroughTranslations = {
         billedTo: ({ engine }) => `Billed to your ${engine} account, not to Happier.`,
         includeTranscript: 'Include the session’s transcript',
         includeTranscriptLine: 'Every reviewer in this step reads the conversation as well as the changes.',
-        sheetDescription: 'Reviewers read the changes without editing them, and report here.',
+        sheetDescription: 'Reviewers read the changes and report here. Some agents can still make edits.',
         subjectPending: 'Pending changes',
         subjectPendingLine: 'Not committed yet',
         subjectStaged: 'Staged changes',

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { View } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -13,6 +14,7 @@ import { describeUnnamedApprovalSession } from './approvalRequesterLabels';
 import { describeApprovalActionFields, describeApprovalRequestFields } from './approvalFieldValues';
 import { builtInSettingUiDeclaration } from '@/components/settings/catalog/settingDeclarations';
 import { t } from '@/text';
+import { HappierApprovalPromptChrome } from '@happier-dev/plugin-ui/presentation';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { getActionSpec } from '@happier-dev/protocol/actions';
 import { computeWorkspaceSyncPolicyDigest } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
@@ -926,6 +928,23 @@ it('reads the approval\u2019s own Home and Account when the request carries the 
     expect(text).toContain('Your account');
 });
 
+/** The facts inside the shared bounded prompt, at the tray height a phone leaves with its keyboard open. */
+async function renderPrompt(facts: React.ReactElement, heights: Array<Readonly<{ natural: number; minimum: number }>>) {
+    const screen = await renderScreen(<HappierApprovalPromptChrome testID="prompt" title="Hand off a task" maxHeight={173} cardRadius={12}
+        colors={{ border: '#ddd', surface: '#fff', title: '#111', subtitle: '#666', status: { secondaryText: '#666',
+            attention: { foreground: '#a60', background: '#fff7ec', border: '#f90' }, danger: { foreground: '#b00', background: '#fee', border: '#f66' } } }}
+        spacing={{ small: 8, medium: 12 }} typography={null} onMeasure={(value) => heights.push(value)} renderFactsEdgeFade={() => null} footer={<View testID="decision" />}>
+        {facts}
+    </HappierApprovalPromptChrome>);
+    const fire = (testID: string, handler: 'onLayout' | 'onContentSizeChange', ...args: unknown[]) => act(async () => {
+        screen.findAllByTestId(testID).find(node => typeof node.props[handler] === 'function')?.props[handler](...args);
+    });
+    return Object.assign(screen, {
+        layout: (testID: string, y: number, height: number) => fire(testID, 'onLayout', { nativeEvent: { layout: { x: 0, y, width: 360, height } } }),
+        content: (height: number) => fire('prompt-facts', 'onContentSizeChange', 360, height),
+    });
+}
+
 it('shows a folded card\'s first fact, keeping only the remaining facts behind Details until the person opens it', async () => {
     // UI refinements ruling 2026-11-24 10:38Z: a person sees what they approve before Approve is in reach, at every
     // width: the first fact (the deciding value) stands above the fold; Details folds the rest.
@@ -941,6 +960,108 @@ it('shows a folded card\'s first fact, keeping only the remaining facts behind D
     const disclosure = screen.findAllByTestId('approvals.details-disclosure').find(node => typeof node.props.onExpandedChange === 'function');
     await act(async () => { disclosure?.props.onExpandedChange(true); });
     expect(screen.getTextContent()).toContain('http://127.0.0.1:4000');
+});
+
+it('keeps the permission and its limit above the fold, even when the sentence already says its name', async () => {
+    const presentation = describeApprovalActionFields({ actionId: 'subagents.delegate.start', actionArgs: {
+        backendTargetKeys: ['agent:codex'], instructions: 'Summarise the release notes', permissionMode: 'workspace_write' } });
+    const screen = await renderScreen(<ActionApprovalFieldsCard collapsed presentation={presentation}
+        summary={`Start a run with ${t('agentInput.permissionMode.safeYolo')} permission.`} />);
+    const shut = screen.getTextContent();
+    expect(shut).toContain(t('agentInput.permissionMode.safeYolo'));
+    expect(shut).toContain(t('agentInput.permissionMode.safeYoloDescription'));
+    expect(shut).not.toContain('Summarise the release notes');
+    // The permission is read before the Details line, never behind it, and never twice.
+    expect(shut.indexOf(t('agentInput.permissionMode.safeYoloDescription'))).toBeLessThan(shut.indexOf(t('approvals.details')));
+    const disclosure = screen.findAllByTestId('approvals.details-disclosure').find(node => typeof node.props.onExpandedChange === 'function');
+    await act(async () => { disclosure?.props.onExpandedChange(true); });
+    const open = screen.getTextContent();
+    expect(open).toContain('Summarise the release notes');
+    expect(open.split(t('agentInput.permissionMode.safeYoloDescription'))).toHaveLength(2);
+});
+
+it.each([
+    // 16 px line + gap + a sentence of two or three 18 px lines: German Auto takes three at 390.
+    { name: 'a two-line limit', sentence: 36, open: false, instructions: 'Summarise the release notes' },
+    { name: 'a three-line limit (German Auto)', sentence: 54, open: false, instructions: 'Summarise the release notes' },
+    { name: 'Details opened', sentence: 36, open: true, instructions: 'Summarise the release notes' },
+    { name: 'no Details line', sentence: 36, open: false, instructions: null },
+])('keeps the permission, its limit and the Details line in a keyboard-open tray: $name', async ({ sentence, open, instructions }) => {
+    const presentation = describeApprovalActionFields({ actionId: 'subagents.delegate.start', actionArgs: {
+        ...(instructions ? { backendTargetKeys: ['agent:codex'], instructions } : {}), permissionMode: 'workspace_write' } });
+    const heights: Array<Readonly<{ natural: number; minimum: number }>> = [];
+    const screen = await renderPrompt(<ActionApprovalFieldsCard collapsed
+        presentation={{ ...presentation, rows: presentation.rows.filter(row => row.kind === 'value') }} />, heights);
+    // Layout events are the fixture: the host reports where each part landed.
+    const leadBottom = 60 + 24 + sentence;
+    const detailsBottom = leadBottom + 8 + 28;
+    await screen.layout('prompt-head', 0, 40);
+    await screen.layout('prompt-decision', 0, 36);
+    await screen.layout('approvals.folded-facts', 0, 400);
+    await screen.layout('approvals.lead-facts', 0, leadBottom);
+    if (instructions) {
+        if (open) await act(async () => { screen.findAllByTestId('approvals.details-disclosure')
+            .find(node => typeof node.props.onExpandedChange === 'function')?.props.onExpandedChange(true); });
+        await screen.layout('approvals.folded-details', leadBottom + 8, open ? 300 : 28);
+        await screen.layout('approvals.folded-details-line', 0, 28);
+    }
+    await screen.content(420);
+    // Head 40, the protected facts with the 12 px fade beneath them, the decision 36 and its 12 px inset.
+    expect(heights.at(-1)?.minimum).toBe(40 + (instructions ? detailsBottom : leadBottom) + 12 + 36 + 12);
+    await screen.unmount();
+});
+
+it('leaves a folded card without a permission at its head and its buttons, however long its first fact is', async () => {
+    const presentation = { rows: [
+        { kind: 'value', path: 'command', title: 'Command', value: 'A very long first fact. '.repeat(40) },
+        { kind: 'value', path: 'folder', title: 'Folder', value: 'repo' },
+    ], unrepresentable: null } satisfies ApprovalActionFieldsPresentation;
+    const heights: Array<Readonly<{ natural: number; minimum: number }>> = [];
+    const screen = await renderPrompt(<ActionApprovalFieldsCard collapsed presentation={presentation} />, heights);
+    await screen.layout('prompt-head', 0, 40);
+    await screen.layout('prompt-decision', 0, 36);
+    for (const part of ['approvals.folded-facts', 'approvals.lead-facts', 'approvals.folded-details', 'approvals.folded-details-line']) {
+        await screen.layout(part, 0, 600);
+    }
+    await screen.content(700);
+    expect(heights.at(-1)?.minimum).toBe(40 + 36 + 12);
+    await screen.unmount();
+});
+
+it('shows a stored permission word it cannot name as it is, with no limit claimed for it', async () => {
+    // An older request may hold a word no current Action writes; nothing here may turn it into a known choice.
+    const presentation = describeApprovalActionFields({ actionId: 'subagents.delegate.start', actionArgs: {
+        backendTargetKeys: ['agent:codex'], instructions: 'Summarise', permissionMode: 'sandboxed' } });
+    const screen = await renderScreen(<ActionApprovalFieldsCard collapsed presentation={presentation} />);
+    expect(screen.getTextContent()).toContain('sandboxed');
+    for (const mode of ['default', 'readOnly', 'readOnlyDescription', 'safeYoloDescription', 'yoloDescription'] as const) {
+        expect(screen.getTextContent()).not.toContain(t(`agentInput.permissionMode.${mode}`));
+    }
+});
+
+it('says an open Run request that stored no permission does not specify one, and claims nothing for other Actions', async () => {
+    // Requests stored before every Run start recorded its permission; the missing fact must not read as Read only.
+    const read = async (request: { actionId: 'subagents.plan.start' | 'subagents.delegate.start' | 'review.start' | 'session.title.set';
+        actionArgs: Record<string, unknown>; status: 'open' | 'executed' }) => {
+        const screen = await renderScreen(<ActionApprovalFieldsCard collapsed request={request} presentation={describeApprovalRequestFields(request)} />);
+        const text = screen.getTextContent();
+        await screen.unmount();
+        return text;
+    };
+    const run = { backendTargetKeys: ['agent:codex'], reviewers: [{ kind: 'engine', engineId: 'codex' }], instructions: 'Look at it' };
+    for (const actionId of ['subagents.plan.start', 'subagents.delegate.start', 'review.start'] as const) {
+        const missing = await read({ actionId, actionArgs: run, status: 'open' });
+        expect(missing).toContain(t('approvals.permissionNotSpecified'));
+        expect(missing).not.toContain(t('agentInput.permissionMode.readOnly'));
+        // A stored permission is the one that shows, on Plan and Review as on a delegated task.
+        const stored = await read({ actionId, actionArgs: { ...run, permissionMode: 'read_only' }, status: 'open' });
+        expect(stored).toContain(t('agentInput.permissionMode.readOnlyDescription'));
+        expect(stored).not.toContain(t('approvals.permissionNotSpecified'));
+        // A settled request is history: nothing is left to judge.
+        expect(await read({ actionId, actionArgs: run, status: 'executed' })).not.toContain(t('approvals.permissionNotSpecified'));
+    }
+    expect(await read({ actionId: 'session.title.set', actionArgs: { sessionId: 'session', title: 'Release notes' }, status: 'open' }))
+        .not.toContain(t('approvals.permissionNotSpecified'));
 });
 
 it('leaves out of a folded card a fact whose value its sentence already names, keeping the rest', async () => {

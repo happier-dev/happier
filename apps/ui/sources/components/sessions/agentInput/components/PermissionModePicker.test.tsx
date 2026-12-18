@@ -115,7 +115,8 @@ describe('PermissionModePicker', () => {
         expect(selected).toBeTruthy();
         expect(unselected).toBeTruthy();
         expect(selected?.props.accessibilityRole).toBe('radio');
-        expect(selected?.props.accessibilityLabel).toBe('Default');
+        // The limit is part of the choice, so it is read with the name (approved read-only notice, 2026-12-14).
+        expect(selected?.props.accessibilityLabel).toBe('Default, Ask each time');
         expect(selected?.props.accessibilityState?.checked).toBe(true);
         expect(unselected?.props.accessibilityState?.checked).toBe(false);
 
@@ -124,11 +125,11 @@ describe('PermissionModePicker', () => {
         expect(onSelect).toHaveBeenCalledWith('yolo');
     });
 
-    it('fails closed when selected mode is not present in options', async () => {
+    it('marks no row when the stored choice is not one of the options', async () => {
         const { screen } = await renderPicker({ selected: 'plan' as unknown as PermissionMode });
 
-        // The first option stands in for an unknown mode: exactly one radio reads as chosen.
+        // An unsupported choice must not read as the first one (approved read-only notice, 2026-12-14).
         const checked = ['default', 'yolo'].map((mode) => screen.findHostByTestId(`permission-mode-${mode}`)?.props.accessibilityState?.checked);
-        expect(checked).toEqual([true, false]);
+        expect(checked).toEqual([false, false]);
     });
 });

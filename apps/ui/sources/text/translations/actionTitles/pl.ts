@@ -886,7 +886,7 @@ export const pl = {
     action_invoke: "Uruchom akcję wtyczki",
     review_walkthrough: "Przejdź przez przegląd",
     review_explain_findings: "Wyjaśnij ustalenia przeglądu",
-    subagents_delegate_start: "Rozpocznij wykonanie delegowane",
+    subagents_delegate_start: "Przekaż zadanie",
     voice_agent_start: "Rozpocznij wykonanie agenta głosowego",
     sessions_subagents_list: "Wyświetl podagentów sesji",
     sessions_subagents_get: "Odczytaj podagenta sesji",

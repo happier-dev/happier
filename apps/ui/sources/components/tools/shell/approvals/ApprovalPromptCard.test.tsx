@@ -522,6 +522,50 @@ describe('ApprovalPromptCard', () => {
         expect(daemonRpc).not.toHaveBeenCalled();
     });
 
+    describe('the permission a Run start asks for', () => {
+        /** The real executor parses the Agent's call and stores the request; only storage is a boundary. */
+        async function storedRunStart(actionId: 'subagents.delegate.start' | 'subagents.plan.start', permissionMode?: string): Promise<ApprovalRequestV2> {
+            const { ActionsSettingsV1Schema } = await import('@happier-dev/protocol/actions/actionSettings');
+            let stored: ApprovalRequestV2 | null = null;
+            const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+                approvalsCreate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(request); return { artifactId: 'approval-1' }; },
+                // What the calling Machine reads about its own Session before any start it asks for.
+                resolveAgentStartContext: async () => ({ caller: { kind: 'session', sessionId: 'session-1', starterDepth: 0, turnDepth: 0 },
+                  baseline: { machineId: 'machine-exact', directory: '/repo', configuration: { permissionMode: 'yolo',
+                    agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } } },
+                  ledSubtreeSessionIds: [], workDepthLimit: 4, roles: {}, callerPermissionCeiling: 'yolo' }),
+            }));
+            expect(await executor.execute(actionId, { backendTargetKeys: ['agent:claude'], instructions: 'Summarise the release notes',
+                ...(permissionMode === undefined ? {} : { permissionMode }) }, {
+                serverId: homeId, runtimeAccountId: 'account-1', surface: 'agent', authority: 'account_automation',
+                actionRequestId: 'run-start-permission', defaultSessionId: 'session-1', defaultSessionMachineId: 'machine-exact',
+                callerPermissionMode: 'yolo', actionCaller: { kind: 'session', sessionId: 'session-1', starterDepth: 0, turnDepth: 0 },
+                actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['agent'] } } }),
+            })).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+            return stored!;
+        }
+
+        it.each([
+            ['subagents.delegate.start', 'read_only', 'agentInput.permissionMode.readOnly', 'agentInput.permissionMode.readOnlyDescription'],
+            ['subagents.delegate.start', 'auto', 'agentInput.permissionMode.safeYolo', 'agentInput.permissionMode.safeYoloDescription'],
+            ['subagents.delegate.start', 'safe-yolo', 'agentInput.permissionMode.safeYolo', 'agentInput.permissionMode.safeYoloDescription'],
+            ['subagents.delegate.start', 'no_tools', 'llmTaskRunner.permission.no_tools', null],
+            // Left out: the start itself records the one it always runs with.
+            ['subagents.plan.start', undefined, 'agentInput.permissionMode.readOnly', 'agentInput.permissionMode.readOnlyDescription'],
+        ] as const)('%s with %s: the card says the permission and its limit before Details', async (actionId, asked, label, note) => {
+            const approval = await storedRunStart(actionId, asked);
+            const screen = await renderCard(approval, { chrome: 'inline' });
+            const shut = screen.getTextContent();
+            expect(shut).toContain(t(label));
+            if (note) expect(shut.indexOf(t(note))).toBeGreaterThan(-1);
+            else expect(shut).not.toContain(t('agentInput.permissionMode.readOnlyDescription'));
+            expect(shut.indexOf(t(note ?? label))).toBeLessThan(shut.indexOf(t('approvals.details')));
+            expect(shut).not.toContain('Summarise the release notes');
+            expect(screen.findByTestId('approval-prompt-approve')).not.toBeNull();
+            await screen.unmount();
+        });
+    });
+
     describe('the settled receipt of where an approved call\'s result went', () => {
         /** The real executor creates, decides, executes and stores the delivery receipt; only storage and Session IO are boundaries. */
         async function producerSettledApproval(status: 'held' | 'rejected' | 'outcomeUnknown' | 'accepted'): Promise<ApprovalRequestV2> {

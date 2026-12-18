@@ -26,6 +26,7 @@ import { ActionIdSchema } from '../../actionIds.js';
 import { type ActionInputOption } from '../../actionInputHints.js';
 import { ProviderConnectionIdSchema, ProviderModelIdSchema } from '../../../providers/ids.js';
 import { ConnectedAccountSessionModelRefV2Schema } from '../../../providers/selection/v2.js';
+import { PERMISSION_INTENT_LIMITS_DESCRIPTION } from '../../executionRunActionPermissionMode.js';
 import { SESSION_PERMISSION_INTENT_INPUTS, SessionPermissionModeInputSchema } from '../../../sessions/metadata/sessionPermissionModes.js';
 import { SessionTasksSetInputV1Schema, SessionWorkStateStatusV1Schema, type SessionWorkStateStatusV1 } from '../../../sessions/work/state/sessionWorkStateV1.js';
 import { SESSION_RPC_METHODS } from '../../../rpc/methods.js';
@@ -392,7 +393,7 @@ function createSessionStateActionSpecs() {
     executionPlacements: ['session', 'client'],
     executionPlacementForInput: (input: unknown) => readRecord(input).applyTiming === 'next_prompt' ? 'client' : 'session',
     title: 'Set session permission mode',
-    description: `Update the permission intent (${SESSION_PERMISSION_INTENT_INPUTS.join('/')}) for the specified session immediately, or use applyTiming next_prompt to stage it in the Session draft without sending input. Staging requires a connected Happier client. Compatible aliases are accepted.`,
+    description: `Update the permission intent (${SESSION_PERMISSION_INTENT_INPUTS.join('/')}) for the specified session immediately, or use applyTiming next_prompt to stage it in the Session draft without sending input. Staging requires a connected Happier client. Compatible aliases are accepted. ${PERMISSION_INTENT_LIMITS_DESCRIPTION}`,
     safety: 'safe',
     placements: [],
     bindings: { mcpToolName: 'session_permission_mode_set', rpcMethod: 'session.permission_mode.set' },

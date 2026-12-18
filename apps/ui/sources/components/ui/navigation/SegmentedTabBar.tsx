@@ -126,6 +126,8 @@ export type SegmentedTab<T extends string = string> = Readonly<{
     disabled?: boolean;
     /** Why this disabled option cannot be chosen, announced with its name. */
     unavailableReason?: string;
+    /** What choosing this option means, announced with its name; the owner draws it where the row explains itself. */
+    description?: string;
     /**
      * A formatted count after the label ("Changes 14"), in the quieter tertiary ink so the label stays
      * the name. Announced with the label.
@@ -1030,7 +1032,7 @@ function SegmentedTabBarInner<T extends string>(controlled: SegmentedTabBarProps
                             ]}
                             {...(iconOnly || glyphOnly ? ({ title: tab.label } as object) : !fit.counts && tab.count ? ({ title: baseName } as object) : {})}
                             accessibilityRole={valueChoice ? 'radio' : 'tab'}
-                            accessibilityLabel={unavailableReason ? `${tabName}, ${unavailableReason}` : tabName}
+                            accessibilityLabel={[tabName, unavailableReason ?? tab.description].filter(Boolean).join(', ')}
                             accessibilityState={valueChoice
                                 ? { checked: active, disabled: tabDisabled }
                                 : { selected: active, disabled: tabDisabled }}

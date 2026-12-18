@@ -886,7 +886,7 @@ export const ca = {
     action_invoke: "Executa una acció d’un connector",
     review_walkthrough: "Recorre la revisió",
     review_explain_findings: "Explica les observacions de la revisió",
-    subagents_delegate_start: "Inicia una execució delegada",
+    subagents_delegate_start: "Encarrega una tasca",
     voice_agent_start: "Inicia una execució de l'agent de veu",
     sessions_subagents_list: "Llista els subagents de la sessió",
     sessions_subagents_get: "Consulta un subagent de la sessió",

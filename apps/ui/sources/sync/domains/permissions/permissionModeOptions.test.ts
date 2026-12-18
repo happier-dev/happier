@@ -3,6 +3,8 @@ import type { PermissionMode } from './permissionTypes';
 import type { Metadata } from '@happier-dev/session-core/state';
 
 import {
+    describePermissionChoice,
+    getGenericPermissionModeOptions,
     getPermissionModeBadgeLabelForAgentType,
     getPermissionModeLabelForAgentType,
     getPermissionModeTitleForAgentType,
@@ -16,6 +18,7 @@ import { resolveAgentCatalogProjection } from '@/agents/backendCatalog/agentCata
 import { adaptDaemonContributionRegistryProjectionToMergedProjectionInputs } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
 import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { t } from '@/text';
+import { AGENT_IDS } from '@/agents/catalog/catalog';
 
 describe('permissionModeOptions', () => {
     it('retains installed native planning through the daemon and resolved catalog descriptor (01C)', () => {
@@ -118,6 +121,49 @@ describe('permissionModeOptions', () => {
         );
         expect(getPermissionModeLabelForAgentType(projection.agentId, 'default')).toBe(t('common.default'));
         expect(getPermissionModeLabelForAgentType(projection.agentId, 'safe-yolo')).toBe('safe-yolo');
+    });
+
+    it('says the same limit for every bundled Agent, including one that cannot hold Read only or Auto', () => {
+        expect(AGENT_IDS).toContain('copilot');
+        for (const agentId of AGENT_IDS) {
+            const byMode = new Map(getPermissionModeOptionsForAgentType(agentId).map((option) => [option.value, option.description]));
+            expect([agentId, byMode.get('read-only'), byMode.get('safe-yolo'), byMode.get('yolo')]).toEqual([
+                agentId,
+                t('agentInput.permissionMode.readOnlyDescription'),
+                t('agentInput.permissionMode.safeYoloDescription'),
+                t('agentInput.permissionMode.yoloDescription'),
+            ]);
+        }
+    });
+
+    it('reads every stored spelling of one choice as the same choice', () => {
+        const readOnly = { label: t('agentInput.permissionMode.readOnly'), note: t('agentInput.permissionMode.readOnlyDescription') };
+        const auto = { label: t('agentInput.permissionMode.safeYolo'), note: t('agentInput.permissionMode.safeYoloDescription') };
+        const yolo = { label: t('agentInput.permissionMode.yolo'), note: t('agentInput.permissionMode.yoloDescription') };
+        for (const value of ['read-only', 'read_only']) expect(describePermissionChoice(value)).toEqual(readOnly);
+        for (const value of ['safe-yolo', 'workspace_write', 'auto']) expect(describePermissionChoice(value)).toEqual(auto);
+        expect(describePermissionChoice('yolo')).toEqual(yolo);
+        // Older stored modes keep their label; they run as Auto and YOLO, so they carry the same warning.
+        expect(describePermissionChoice('acceptEdits')).toEqual({ ...auto, label: t('agentInput.permissionMode.acceptEdits') });
+        expect(describePermissionChoice('bypassPermissions')).toEqual({ ...yolo, label: t('agentInput.permissionMode.bypassPermissions') });
+    });
+
+    it('never reads a value as stricter or looser than it is', () => {
+        // Default depends on the Agent, so it carries no sentence of its own.
+        expect(describePermissionChoice('default')).toEqual({ label: t('agentInput.permissionMode.default') });
+        // Removing every tool is its own choice, not Read only.
+        expect(describePermissionChoice('no_tools')).toEqual({ label: t('llmTaskRunner.permission.no_tools') });
+        // An unknown word is nothing this owner can name; the surface shows it as it is.
+        for (const value of ['sandboxed', '', undefined, null, 3]) expect(describePermissionChoice(value)).toBeNull();
+    });
+
+    it('offers an Agent with no bundled entry the generic choices, with the limits it can vouch for', () => {
+        expect(getGenericPermissionModeOptions().map(({ value, description }) => [value, description])).toEqual([
+            ['default', ''],
+            ['read-only', t('agentInput.permissionMode.readOnlyDescription')],
+            ['safe-yolo', t('agentInput.permissionMode.safeYoloDescription')],
+            ['yolo', t('agentInput.permissionMode.yoloDescription')],
+        ]);
     });
 
     it('restricts the options to an allowed subset (an embed grant) without adding any', () => {

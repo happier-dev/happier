@@ -46,7 +46,7 @@ it.each<PermissionMode | null>(['default', null])('announces selected and unsele
     try {
         await act(async () => root.render(<Picker />));
         expect(option('default')?.getAttribute('role')).toBe('radio');
-        expect(option('default')?.getAttribute('aria-label')).toBe('Default');
+        expect(option('default')?.getAttribute('aria-label')).toBe('Default, Ask before acting');
         expect(option('yolo')?.getAttribute('role')).toBe('radio');
         const initialChecked = [option('default')?.getAttribute('aria-checked'), option('yolo')?.getAttribute('aria-checked')];
 

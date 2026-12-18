@@ -32,6 +32,8 @@ export type HappierApprovalFieldRow<TSource = never> =
       key: string;
       label: string;
       value: string;
+      /** A quieter line that finishes the value's thought (what a permission does not promise). */
+      note?: string;
       source?: TSource;
       /**
        * `code`: an exact literal people compare character by character (an unknown key, an id with no name), drawn
@@ -412,6 +414,9 @@ export function HappierApprovalFields<TSource = never>(
   const valueText = (value: string, code = false) =>
     page ? text('value', value, code ? styles.pageCodeValue : styles.pageEntryValue)
       : text('value', value, code ? styles.codeValue : undefined);
+  /** A value with its quieter line beneath it, in a page row's description step. */
+  const withNote = (row: HappierApprovalFieldRow<TSource>, value: ReactNode) => row.kind === 'value' && row.note
+    ? <View style={{ gap: space.s2 }}>{value}{text('value', row.note, styles.pageEntryValue)}</View> : value;
   const isCode = (row: HappierApprovalFieldRow<TSource>, resolved: Readonly<{ named?: boolean }>) =>
     row.kind === 'value' && row.format === 'code' && resolved.named !== true;
   const look: HappierApprovalFieldsLook<TSource> = {
@@ -482,7 +487,7 @@ export function HappierApprovalFields<TSource = never>(
                   {(resolved) => (
                     <>
                       {text('label', resolved.label)}
-                      {text('value', resolved.value, isCode(row, resolved) ? styles.codeValue : undefined)}
+                      {withNote(row, text('value', resolved.value, isCode(row, resolved) ? styles.codeValue : undefined))}
                     </>
                   )}
                 </ResolvedText>
@@ -549,7 +554,7 @@ export function HappierApprovalFields<TSource = never>(
                   <>
                     <View style={labelColumn}>{keyText(resolved.label)}</View>
                     <View style={{ flex: 1, minWidth: 0 }}>
-                      {valueText(resolved.value, isCode(row, resolved))}
+                      {withNote(row, valueText(resolved.value, isCode(row, resolved)))}
                     </View>
                   </>
                 )}

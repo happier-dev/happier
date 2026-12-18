@@ -81,7 +81,6 @@ describe('describeEffectivePermissionMode', () => {
         });
         expect(res).toMatchObject({ effectiveMode: 'read-only', nativeModeLabel: 'Unrestricted' });
         expect(reasonCodes(res)).toContain('native_mode_overrides_permissions');
-        expect(reasonCodes(res)).toContain('read_only_enforced_by_tool_gating');
     });
 
     it('keeps the reported policy visible while a native override is pending', () => {
@@ -104,7 +103,6 @@ describe('describeEffectivePermissionMode', () => {
             agentType: 'codebuddy', selectedMode: 'plan', metadata: buildMetadata(), applyTiming: 'immediate',
         });
         expect(res.effectiveMode).toBe('plan');
-        expect(reasonCodes(res)).toContain('read_only_enforced_by_tool_gating');
         expect(reasonCodes(res)).not.toContain('plan_not_supported_for_provider');
         expect(res.reasons).not.toContainEqual({ code: 'mode_mapped_for_provider', params: { providerMode: 'dontAsk' } });
     });
@@ -122,7 +120,6 @@ describe('describeEffectivePermissionMode', () => {
             }),
         });
         expect(res.effectiveMode).toBe('plan');
-        expect(reasonCodes(res)).toContain('read_only_enforced_by_tool_gating');
         expect(reasonCodes(res)).not.toContain('native_mode_overrides_permissions');
         expect(reasonCodes(res)).not.toContain('native_mode_pending');
     });
@@ -241,33 +238,17 @@ describe('describeEffectivePermissionMode', () => {
         });
     });
 
-    it('emits codex-like read-only enforcement reason', () => {
+    it.each([
+        { agentType: 'opencode', reasons: [] },
+        { agentType: 'grok', reasons: [] },
+        { agentType: 'claude', reasons: [{ code: 'mode_mapped_for_provider', params: { providerMode: 'plan' } }] },
+    ] as const)('leaves what Read only holds to the choice\'s own sentence, with no second account of it ($agentType)', ({ agentType, reasons }) => {
         const res = describeEffectivePermissionMode({
-            agentType: 'opencode',
-            selectedMode: 'read-only',
-            metadata: buildMetadata(),
-            applyTiming: 'immediate',
+            agentType, selectedMode: 'read-only', metadata: buildMetadata(), applyTiming: 'immediate',
         });
-
         expect(res.effectiveMode).toBe('read-only');
-        expect(reasonCodes(res)).toContain('read_only_enforced_by_tool_gating');
-    });
-
-    it('describes Grok read-only host enforcement without claiming provider-native filesystem containment', () => {
-        const res = describeEffectivePermissionMode({
-            agentType: 'grok',
-            selectedMode: 'read-only',
-            metadata: buildMetadata(),
-            applyTiming: 'immediate',
-        });
-
-        expect(res.reasons).toEqual([
-            { code: 'read_only_enforced_by_tool_gating' },
-        ]);
-        expect(res.notes).toEqual([
-            'Happier denies host-mediated ACP filesystem writes in Read Only and Plan. Trusted provider-native or direct writes remain best effort under the provider’s own policy.',
-        ]);
-        expect(res.notes.join(' ')).not.toContain('mapped to Default');
+        expect(res.reasons).toEqual(reasons);
+        expect(res.notes).toHaveLength(reasons.length);
     });
 
     it('emits next-prompt timing reason when apply timing is deferred', () => {
@@ -301,23 +282,6 @@ describe('describeEffectivePermissionMode', () => {
         });
 
         expect(res.effectiveMode).toBe('default');
-        expect(reasonCodes(res)).not.toContain('read_only_enforced_by_tool_gating');
-    });
-
-    it('emits read_only_best_effort when provider maps read-only to a non-read-only native mode', () => {
-        const res = describeEffectivePermissionMode({
-            agentType: 'claude',
-            selectedMode: 'read-only',
-            metadata: buildMetadata(),
-            applyTiming: 'immediate',
-        });
-
-        expect(reasonCodes(res)).toContain('read_only_best_effort');
-        expect(res.notes).toEqual([
-            'Mapped to plan for this provider.',
-            'Trusted provider-native or direct writes remain best effort under this provider’s own policy.',
-        ]);
-        expect(res.notes.join(' ')).not.toContain('mapped to Default');
     });
 
     it('emits MCP spawn restriction reason when ACP policy providers have no ACP metadata', () => {

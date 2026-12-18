@@ -886,7 +886,7 @@ export const de = {
     action_invoke: "Plugin-Aktion ausführen",
     review_walkthrough: "Review Schritt für Schritt durchgehen",
     review_explain_findings: "Review-Ergebnisse erklären",
-    subagents_delegate_start: "Delegierten Durchlauf starten",
+    subagents_delegate_start: "Eine Aufgabe übergeben",
     voice_agent_start: "Sprachagent-Durchlauf starten",
     sessions_subagents_list: "Subagenten der Session auflisten",
     sessions_subagents_get: "Subagenten der Session abrufen",

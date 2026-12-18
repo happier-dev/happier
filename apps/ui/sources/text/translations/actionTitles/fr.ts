@@ -886,7 +886,7 @@ export const fr = {
     action_invoke: "Exécuter une action de plugin",
     review_walkthrough: "Parcourir la revue",
     review_explain_findings: "Expliquer les constats de revue",
-    subagents_delegate_start: "Démarrer une exécution déléguée",
+    subagents_delegate_start: "Confier une tâche",
     voice_agent_start: "Démarrer une exécution d’agent vocal",
     sessions_subagents_list: "Lister les sous-agents de la session",
     sessions_subagents_get: "Consulter un sous-agent de la session",

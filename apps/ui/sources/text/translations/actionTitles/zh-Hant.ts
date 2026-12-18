@@ -886,7 +886,7 @@ export const zhHant = {
     action_invoke: "執行擴充功能動作",
     review_walkthrough: "逐步檢視審查",
     review_explain_findings: "說明審查發現",
-    subagents_delegate_start: "啟動委派執行",
+    subagents_delegate_start: "交辦任務",
     voice_agent_start: "啟動語音代理程式執行",
     sessions_subagents_list: "列出工作階段子代理程式",
     sessions_subagents_get: "取得工作階段子代理程式",

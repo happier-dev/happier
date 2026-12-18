@@ -894,7 +894,7 @@ const en = {
         action_invoke: "Run a plugin action",
         review_walkthrough: "Walk through review",
         review_explain_findings: "Explain review findings",
-        subagents_delegate_start: "Start delegate run",
+        subagents_delegate_start: "Hand off a task",
         voice_agent_start: "Start voice agent run",
         sessions_subagents_list: "List session subagents",
         sessions_subagents_get: "Get session subagent",

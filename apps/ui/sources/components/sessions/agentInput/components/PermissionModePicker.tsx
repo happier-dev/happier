@@ -10,20 +10,20 @@ import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 
 
-export type PermissionModePickerOption = Readonly<{
-    value: PermissionMode;
+export type PermissionModePickerOption<T extends string = PermissionMode> = Readonly<{
+    value: T;
     label: string;
     description: string;
     /** Where an inherited default came from ("Team default"), trailing on the selected row only. */
     attribution?: string | null;
 }>;
 
-export function PermissionModePicker(props: {
+export function PermissionModePicker<T extends string = PermissionMode>(props: {
     title: string;
-    options: readonly PermissionModePickerOption[];
-    /** Null chooses no row: several targets differ ("Mixed"). */
-    selected: PermissionMode | null;
-    onSelect: (mode: PermissionMode) => void;
+    options: readonly PermissionModePickerOption<T>[];
+    /** Null chooses no row: several targets differ ("Mixed"). A value outside `options` chooses none either. */
+    selected: T | null;
+    onSelect: (mode: T) => void;
     styles: Readonly<{
         overlaySection: any;
         overlaySectionTitle: any;
@@ -34,41 +34,43 @@ export function PermissionModePicker(props: {
         overlayOptionLabelUnselected: any;
         overlayOptionDescription: any;
     }>;
-    effectivePermissionLabel: string;
-    effectivePermissionPolicy: EffectivePermissionModeDescription;
+    /** What applies now, for a running target; a start has none yet. */
+    effectivePermissionLabel?: string;
+    effectivePermissionPolicy?: EffectivePermissionModeDescription;
+    disabled?: boolean;
+    /** Prefix for per-option test ids (`${testIDPrefix}${value}`). */
+    testIDPrefix?: string;
 }): React.ReactNode {
     const { theme } = useUnistyles();
     const presentationTheme = usePluginUiTheme(theme);
-    const selected = React.useMemo(() => {
-        if (props.selected === null) return null;
-        if (props.options.some((option) => option.value === props.selected)) {
-            return props.selected;
-        }
-        return props.options[0]?.value ?? props.selected;
-    }, [props.options, props.selected]);
+    const testIDPrefix = props.testIDPrefix ?? 'permission-mode-';
 
     return (
         <View style={props.styles.overlaySection}>
             <Text style={props.styles.overlaySectionTitle}>{props.title}</Text>
-            <View style={{ paddingHorizontal: 16 }}>
-                <Text style={[props.styles.overlayOptionDescription]}>
-                    {t('agentInput.permissionMode.effectiveLabel', { label: props.effectivePermissionLabel })}
-                </Text>
-                {props.effectivePermissionPolicy.notes.map((note, idx) => (
-                    <Text key={idx} style={props.styles.overlayOptionDescription}>
-                        {note}
+            {props.effectivePermissionLabel !== undefined ? (
+                <View style={{ paddingHorizontal: 16 }}>
+                    <Text style={[props.styles.overlayOptionDescription]}>
+                        {t('agentInput.permissionMode.effectiveLabel', { label: props.effectivePermissionLabel })}
                     </Text>
-                ))}
-            </View>
+                    {props.effectivePermissionPolicy?.notes.map((note, idx) => (
+                        <Text key={idx} style={props.styles.overlayOptionDescription}>
+                            {note}
+                        </Text>
+                    ))}
+                </View>
+            ) : null}
             {props.options.map((option) => {
-                const isSelected = selected === option.value;
+                const isSelected = props.selected === option.value;
                 return (
                     <HappierPressable
                         key={option.value}
-                        testID={`permission-mode-${option.value}`}
+                        testID={`${testIDPrefix}${option.value}`}
                         accessibilityRole="radio"
-                        accessibilityLabel={option.label}
+                        // The limit is part of the choice: it is heard with the name, before choosing.
+                        accessibilityLabel={option.description ? `${option.label}, ${option.description}` : option.label}
                         checked={isSelected}
+                        disabled={props.disabled}
                         onPress={() => props.onSelect(option.value)}
                         style={({ pressed }) => [props.styles.overlayOptionRow, pressed ? props.styles.overlayOptionRowPressed : null]}
                     >
@@ -85,7 +87,7 @@ export function PermissionModePicker(props: {
                             {option.description ? <Text style={props.styles.overlayOptionDescription}>{option.description}</Text> : null}
                         </View>
                         {option.attribution ? (
-                            <Text testID={`permission-mode-${option.value}-attribution`} numberOfLines={1}
+                            <Text testID={`${testIDPrefix}${option.value}-attribution`} numberOfLines={1}
                                 style={[props.styles.overlayOptionDescription, { marginLeft: theme.space.s12, alignSelf: 'flex-start' }]}>
                                 {option.attribution}
                             </Text>

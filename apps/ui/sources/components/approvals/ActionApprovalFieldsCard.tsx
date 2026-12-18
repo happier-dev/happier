@@ -1,10 +1,11 @@
 import * as React from 'react';
 import { ApprovalPostThreads } from './ApprovalPostThreads';
-import { View, type TextStyle } from 'react-native';
+import { View, type LayoutChangeEvent, type TextStyle } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
     HappierApprovalFieldEntries,
     HappierApprovalFields,
+    HappierApprovalFirstFactContext,
     HappierDisclosureToggle,
     type HappierApprovalFieldEntry,
     type HappierApprovalFieldResolve,
@@ -13,6 +14,9 @@ import {
     type HappierApprovalFieldsTextRender,
 } from '@happier-dev/plugin-ui/presentation';
 import { resolvePartialMachineReferenceReviewReaderV1 } from '@happier-dev/protocol/machines/machineReferenceCensusV1';
+
+import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { readAgentStartActionV1 } from '@happier-dev/protocol/actions/agentStartActions';
 
 import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { useCoreDisclosureToggleBinding } from '@/components/ui/lists/DisclosureCaret';
@@ -34,6 +38,7 @@ import {
     readDatabaseStatementWriteApprovalTarget,
     readTriggerUpdateApprovalAutomationId,
     presentTriggerUpdateAutomationName,
+    isPermissionFieldPath,
     type ApprovalActionFieldsPresentation,
 } from './approvalFieldValues';
 import { presentPluginInstallApprovalRows } from './pluginInstallApprovalFacts';
@@ -118,6 +123,23 @@ function isOpaqueValueRow(row: ApprovalFieldRow): boolean {
 export function demoteOpaqueValues(presentation: ApprovalFieldsPresentation): ApprovalFieldsPresentation {
     if (!presentation.rows.some(isOpaqueValueRow)) return presentation;
     return { ...presentation, rows: presentation.rows.map(row => isOpaqueValueRow(row) ? { ...row, technical: true as const } : row) };
+}
+
+function isPermissionRow(row: ApprovalFieldRow): boolean {
+    return row.kind === 'value' && isPermissionFieldPath(row.path);
+}
+
+/**
+ * A Run request stored before every start recorded its permission: the person deciding it reads that the fact is
+ * missing, never a choice nobody made. A settled request keeps what it was decided on.
+ */
+function sayMissingRunPermission(presentation: ApprovalFieldsPresentation, request: ApprovalFieldsRequest | undefined): ApprovalFieldsPresentation {
+    const start = request?.status === 'open' ? readAgentStartActionV1(request.actionId) : undefined;
+    // A Review starts Runs too; a new Session's request may leave its permission to the saved default.
+    if (!request || !start || start.kind === 'spawn_new' || presentation.rows.some(isPermissionRow)
+        || !findActionSpec(request.actionId)?.inputHints?.fields?.some(field => field.path === 'permissionMode')) return presentation;
+    return { ...presentation, rows: [...presentation.rows, { kind: 'value', path: 'permissionMode',
+        title: t('agentInput.permissionMode.title'), value: t('approvals.permissionNotSpecified') }] };
 }
 
 function readAskingSessionId(request: ApprovalFieldsRequest | undefined): string | null {
@@ -216,8 +238,9 @@ export const ActionApprovalFieldsCard = React.memo(function ActionApprovalFields
     const [detailsOpen, setDetailsOpen] = React.useState(props.collapsed !== true);
     const askingSessionId = readAskingSessionId(props.request);
     const viewer = useAccountSettingsScope();
-    const presentation = React.useMemo(() => demoteOpaqueValues(demoteSelfReferences(demoteAskingSessionTarget(props.presentation,
-        askingSessionId), props.serverId, viewer)), [askingSessionId, props.presentation, props.serverId, viewer]);
+    const presentation = React.useMemo(() => demoteOpaqueValues(demoteSelfReferences(demoteAskingSessionTarget(
+        sayMissingRunPermission(props.presentation, props.request), askingSessionId), props.serverId, viewer)),
+    [askingSessionId, props.presentation, props.request, props.serverId, viewer]);
     const reading = { ...props, presentation, detailsOpen, setDetailsOpen };
     if ((props.anatomy === 'page' || detailsOpen) && props.request) {
         const target = readDatabaseStatementWriteApprovalTarget(props.request);
@@ -342,7 +365,9 @@ const ApprovalFieldsReading = React.memo(function ApprovalFieldsReading(props: A
     const summary = props.collapsed ? props.summary?.trim() || null : null;
     const subject = summary && props.request ? readActionApprovalSubject(props.request) : undefined;
     const subjectReading = useApprovalReferenceReading(subject, '', serverId, exactRead ? EXACT_READ : undefined);
-    const foldedRows = React.useMemo(() => summary ? cardRows.filter((row, index) => !isNamedBySummary(summary, row, rows[index]!,
+    // The permission always stands on its own line: a sentence that happens to hold its word does not say its limit.
+    const permissionKey = props.collapsed ? cardRows[rows.findIndex(isPermissionRow)]?.key : undefined;
+    const foldedRows = React.useMemo(() => summary ? cardRows.filter((row, index) => isPermissionRow(rows[index]!) || !isNamedBySummary(summary, row, rows[index]!,
         subject && subjectReading.named && !subjectReading.resolving ? { reference: subject, name: subjectReading.text } : null)) : cardRows,
     [cardRows, rows, subject, subjectReading.named, subjectReading.resolving, subjectReading.text, summary]);
     if (rows.length === 0 && technical.length === 0 && !threads) return null;
@@ -389,35 +414,39 @@ const ApprovalFieldsReading = React.memo(function ApprovalFieldsReading(props: A
 
     if (props.collapsed) {
         // Inside the prompt card the first fact (the deciding value) always reads, at every width, so a person sees
-        // what they approve before Approve is in reach; the remaining facts wait behind one quiet "Details" line.
-        const [firstRow, ...remainingRows] = foldedRows;
+        // what they approve before Approve is in reach, with the permission it asks for and that permission's limit;
+        // the remaining facts wait behind one quiet "Details" line.
+        const isLead = (row: typeof foldedRows[number], index: number) => index === 0 || row.key === permissionKey;
+        const leadRows = foldedRows.filter(isLead);
+        const remainingRows = foldedRows.filter((row, index) => !isLead(row, index));
         return (
-            <View style={styles.foldedFacts}>
-                {threads}
-                {firstRow ? <HappierApprovalFields {...look} testID="approvals.first-fact" anatomy="stack" rows={[firstRow]} /> : null}
-                {/* "Details" names facts: with none left after the first, the codes fold behind Technical details itself. */}
-                {remainingRows.length === 0 ? technicalDetails : <ExpandableItem
+            <FoldedApprovalFacts keepInView={permissionKey !== undefined} before={threads}
+                lead={leadRows.length > 0 ? <HappierApprovalFields {...look} testID="approvals.first-fact" anatomy="stack" rows={leadRows} /> : null}
+                // "Details" names facts: with none left after the lead, the codes fold behind Technical details itself.
+                after={remainingRows.length === 0 ? technicalDetails : null}
+                details={remainingRows.length === 0 ? null : onDetailsLineLayout => <ExpandableItem
                     testID="approvals.details-disclosure"
                     expanded={detailsOpen}
                     onExpandedChange={setDetailsOpen}
                     showDivider={false}
                     header={({ headerProps, expanded }) => (
                         // The card's one toggle look: the shared in-place disclosure, labelled "Details" (these are facts).
-                        <HappierDisclosureToggle
-                            label={t('approvals.details')}
-                            open={expanded}
-                            onPress={headerProps.onPress}
-                            caret={disclosure.renderCaret(expanded)}
-                            renderLabel={disclosure.renderLabel}
-                            focusColor={disclosure.focusColor}
-                        />
+                        <View testID="approvals.folded-details-line" onLayout={onDetailsLineLayout}>
+                            <HappierDisclosureToggle
+                                label={t('approvals.details')}
+                                open={expanded}
+                                onPress={headerProps.onPress}
+                                caret={disclosure.renderCaret(expanded)}
+                                renderLabel={disclosure.renderLabel}
+                                focusColor={disclosure.focusColor}
+                            />
+                        </View>
                     )}
                 >
                     <View style={styles.disclosureBody}>
                         <HappierApprovalFields {...look} anatomy="stack" rows={remainingRows} footer={technicalDetails} />
                     </View>
-                </ExpandableItem>}
-            </View>
+                </ExpandableItem>} />
         );
     }
     // An open card reads its arguments as one inset table, label beside value (lab `b-ask C`): the card
@@ -425,6 +454,45 @@ const ApprovalFieldsReading = React.memo(function ApprovalFieldsReading(props: A
     const table = <HappierApprovalFields {...look} testID="approvals.fields-table" rows={cardRows} footer={technicalDetails} />;
     return threads ? <View style={styles.foldedFacts}>{threads}{table}</View> : table;
 });
+
+/**
+ * The folded card's facts. `keepInView` (a request that asks for a permission) reports, through the prompt's own
+ * first-fact line, how much of them a keyboard-open tray must keep: the lead and the "Details" line beneath it, clear
+ * of the fade drawn over the bottom edge. Any other folded card reports nothing and keeps the prompt's own minimum.
+ */
+function FoldedApprovalFacts(props: Readonly<{
+    keepInView: boolean;
+    before: React.ReactNode;
+    lead: React.ReactNode;
+    details: ((onLineLayout: ((event: LayoutChangeEvent) => void) | undefined) => React.ReactNode) | null;
+    after: React.ReactNode;
+}>) {
+    const { theme } = useUnistyles();
+    const promptReport = React.useContext(HappierApprovalFirstFactContext);
+    const report = props.keepInView ? promptReport : null;
+    const [top, setTop] = React.useState<number | null>(null);
+    const [leadBottom, setLeadBottom] = React.useState<number | null>(null);
+    const [detailsTop, setDetailsTop] = React.useState<number | null>(null);
+    const [detailsLine, setDetailsLine] = React.useState<number | null>(null);
+    const bottom = !props.details ? leadBottom : detailsTop !== null && detailsLine !== null ? detailsTop + detailsLine : null;
+    const fade = theme.space.s12;
+    React.useEffect(() => {
+        if (report && top !== null && bottom !== null) report(top + bottom + fade);
+    }, [bottom, fade, report, top]);
+    return (
+        <View testID="approvals.folded-facts" style={styles.foldedFacts}
+            onLayout={report ? event => setTop(event.nativeEvent.layout.y) : undefined}>
+            {props.before}
+            {props.lead ? <View testID="approvals.lead-facts"
+                onLayout={report ? event => setLeadBottom(event.nativeEvent.layout.y + event.nativeEvent.layout.height) : undefined}>{props.lead}</View> : null}
+            {props.details ? <View testID="approvals.folded-details"
+                onLayout={report ? event => setDetailsTop(event.nativeEvent.layout.y) : undefined}>
+                {props.details(report ? event => setDetailsLine(event.nativeEvent.layout.height) : undefined)}
+            </View> : null}
+            {props.after}
+        </View>
+    );
+}
 
 /**
  * Whether the folded card's sentence already says this fact's value: its literal value, or the name of the subject
@@ -660,10 +728,10 @@ function readTeamPolicyChoice(row: ApprovalValueRow): string | undefined {
     }
 }
 
-/** A card has no chips or second line: its value reads as the names, then the note on the next line. */
+/** A card has no chips: its value reads as the names, with the note on its own quieter line beneath. */
 function foldApprovalFieldExtras(row: HappierApprovalFieldRow<ApprovalValueSource>, extras: ApprovalFieldExtras): HappierApprovalFieldRow<ApprovalValueSource> {
     if (row.kind !== 'value' || (!extras.names?.length && !extras.note)) return row;
-    return { ...row, value: [extras.names?.length ? extras.names.join(', ') : row.value, extras.note].filter(Boolean).join('\n') };
+    return { ...row, ...(extras.names?.length ? { value: extras.names.join(', ') } : {}), ...(extras.note ? { note: extras.note } : {}) };
 }
 
 /**

@@ -886,7 +886,7 @@ export const ja = {
     action_invoke: "プラグインのアクションを実行",
     review_walkthrough: "レビューを順に確認",
     review_explain_findings: "レビューの指摘を説明",
-    subagents_delegate_start: "委任実行を開始",
+    subagents_delegate_start: "タスクを任せる",
     voice_agent_start: "音声エージェントの実行を開始",
     sessions_subagents_list: "セッションのサブエージェント一覧を表示",
     sessions_subagents_get: "セッションのサブエージェントを取得",

@@ -886,7 +886,7 @@ export const it = {
     action_invoke: "Esegui un'azione di un plugin",
     review_walkthrough: "Segui la revisione guidata",
     review_explain_findings: "Spiega i risultati della revisione",
-    subagents_delegate_start: "Avvia un'esecuzione delegata",
+    subagents_delegate_start: "Affida un’attività",
     voice_agent_start: "Avvia un'esecuzione dell'agente vocale",
     sessions_subagents_list: "Elenca i sottoagenti della sessione",
     sessions_subagents_get: "Leggi un sottoagente della sessione",

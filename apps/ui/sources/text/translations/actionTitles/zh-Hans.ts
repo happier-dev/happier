@@ -886,7 +886,7 @@ export const zhHans = {
     action_invoke: "运行插件操作",
     review_walkthrough: "逐项查看审查",
     review_explain_findings: "解释审查发现",
-    subagents_delegate_start: "启动委派运行",
+    subagents_delegate_start: "交办任务",
     voice_agent_start: "启动语音代理运行",
     sessions_subagents_list: "列出会话子代理",
     sessions_subagents_get: "获取会话子代理",

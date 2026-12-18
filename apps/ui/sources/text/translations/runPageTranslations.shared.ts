@@ -236,7 +236,7 @@ export const runPageTranslationsEnglish = { en: {
             titles: { review: 'Ask for a review', plan: 'Ask for a plan', delegate: 'Hand off a task' },
             descriptions: {
                 review: ({ folder }) => `Each agent reviews the changes in ${folder} on its own; you get one result from each, here.`,
-                plan: ({ machine }) => `The agent reads the code on ${machine} and proposes a plan here. It doesn’t change anything.`,
+                plan: ({ machine }) => `The agent reads the code on ${machine} and proposes a plan here. Some agents can still make edits.`,
                 delegate: ({ machine }) => `The agent works on ${machine} with the permissions below and reports back here.`,
             },
             whatFor: 'What for',

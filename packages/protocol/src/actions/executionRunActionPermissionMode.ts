@@ -21,8 +21,12 @@ export type ExecutionRunActionPermissionMode = (typeof EXECUTION_RUN_ACTION_PERM
 /** Preferred values exposed by Action, MCP, and CLI discovery. */
 export const EXECUTION_RUN_ACTION_PERMISSION_INPUTS = SESSION_PERMISSION_INTENT_INPUTS;
 
+/** What the two middle choices do not promise, for an Agent choosing one; people read the app's own sentences. */
+export const PERMISSION_INTENT_LIMITS_DESCRIPTION =
+  'read_only is for reading and planning; some agents can still make edits. auto edits files without asking; some agents also run riskier commands without asking.';
+
 export const EXECUTION_RUN_ACTION_PERMISSION_MODE_DESCRIPTION =
-  `Permission intent. Preferred values: ${EXECUTION_RUN_ACTION_PERMISSION_INPUTS.join(' | ')}. Compatible aliases are accepted.`;
+  `Permission intent. Preferred values: ${EXECUTION_RUN_ACTION_PERMISSION_INPUTS.join(' | ')}. Compatible aliases are accepted. ${PERMISSION_INTENT_LIMITS_DESCRIPTION}`;
 
 function normalizeExecutionRunActionPermissionMode(value: unknown): unknown {
   if (typeof value !== 'string') return value;
@@ -91,4 +95,18 @@ export function executionRunActionPermissionPolicyV1(actionId: string): Readonly
   if (isReadOnlyExecutionRunStartActionIdV1(actionId)) return { allowed: ['read_only'], defaultMode: 'read_only' };
   if (actionId === 'subagents.delegate.start') return { allowed: null, defaultMode: defaultExecutionRunPermissionMode('delegate') };
   return { allowed: null, defaultMode: null };
+}
+
+/**
+ * The permission field a read-only start declares: the one level its policy allows. Declared, so the level its
+ * request stores is read back where a person approves it.
+ */
+export function readOnlyExecutionRunPermissionFieldV1(actionId: 'review.start' | 'subagents.plan.start') {
+  return {
+    path: 'permissionMode',
+    title: 'Permission mode',
+    description: 'For reading and planning. Some agents can still make edits.',
+    widget: 'select' as const,
+    options: (executionRunActionPermissionPolicyV1(actionId).allowed ?? []).map(value => ({ value, label: 'Read only' })),
+  };
 }

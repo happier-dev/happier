@@ -230,6 +230,8 @@ export type ApprovalActionFieldRow =
     selectedOptions?: readonly Pick<ActionInputOption, 'label' | 'labelKey'>[];
     /** A readable reading of a structured (JSON) value; `value` stays the exact literal. */
     entries?: readonly ApprovalStructuredValueEntry[];
+    /** What the host's choice owner says this choice does and does not promise. */
+    note?: string;
     /** A schema version argument: present, but read only when asked for. */
     technical?: true;
   }>
@@ -844,7 +846,7 @@ function appendApprovalStructuredEntries(
   }
   const choice = key ? references?.formatFieldChoice?.(key, value) : null;
   if (choice) {
-    output.push({ label, value: choice, depth, selectedOptions: [{ label: choice }] });
+    output.push({ label, value: choice.label, depth, selectedOptions: [{ label: choice.label }] });
     return;
   }
   const referenceEntries = describeApprovalKeyReferenceEntries(key, label, value, depth);
@@ -1541,7 +1543,7 @@ export function describeApprovalActionFields(input: Readonly<{
     const reachPlace = rulesAction && field.path === 'change.write.place' || field.path === 'where.write.place';
     const place = reachPlace ? ReachPlaceV1Schema.safeParse(values[0]) : null;
     const formattedChoice = values.length === 1 ? input.context?.formatFieldChoice?.(field.path.split('.').at(-1)!, values[0]) : null;
-    const selectedOptions = formattedChoice ? [{ label: formattedChoice }] : readApprovalSelectedOptions(field, values);
+    const selectedOptions = formattedChoice ? [{ label: formattedChoice.label }] : readApprovalSelectedOptions(field, values);
     const choices = selectedOptions?.map(option => option.label).join(', ');
     const value = place?.success && place.data.t === 'allMachines' ? 'Everywhere'
       : choices || literal;
@@ -1661,6 +1663,7 @@ export function describeApprovalActionFields(input: Readonly<{
         // An epoch moment (`expiresAt`) reads as a date and time; the exact literal stays in `value`.
         : values.length === 1 && isApprovalTimestamp(field.path.split('.').at(-1), values[0]) ? { valueFormat: 'timestamp' as const } : {}),
       ...(entries ? { entries } : {}),
+      ...(formattedChoice?.note ? { note: formattedChoice.note } : {}),
       ...(technical ? { technical: true as const } : {}),
     });
   }

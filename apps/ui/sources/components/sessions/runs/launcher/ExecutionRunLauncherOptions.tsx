@@ -1,19 +1,16 @@
 import type { EffectiveInputField  as EffectiveActionInputField} from '@happier-dev/protocol/inputs/inputFieldRuntime';
 import * as React from 'react';
 import { View } from 'react-native';
-import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { StyleSheet } from 'react-native-unistyles';
 
-import { ActionInputFields, type ActionFieldOption } from '@/components/sessions/actions/ActionInputFields';
+import { ActionInputFields } from '@/components/sessions/actions/ActionInputFields';
 import type { ResolveSessionActionFieldOptions } from '@/components/sessions/actions/sessionActionFieldOptions';
-import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
-import { Text } from '@/components/ui/text/Text';
+import { PermissionModePicker } from '@/components/sessions/agentInput/components/PermissionModePicker';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 
 import { ExecutionRunProfilePicker } from './ExecutionRunProfilePicker';
 import type { ExecutionRunLauncherProfileChoice } from './resolveExecutionRunLauncherProfileChoices';
-import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { normalizeInputHintsText } from '@happier-dev/protocol/inputs/inputFields';
 import { resolveEffectiveInputFields } from '@happier-dev/protocol/inputs/inputFieldRuntime';
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -61,9 +58,6 @@ export type ExecutionRunLauncherOptionsSection = 'permissions' | 'profiles' | 'f
 
 const ALL_SECTIONS: readonly ExecutionRunLauncherOptionsSection[] = ['permissions', 'profiles', 'fields'];
 
-/** A choice of 2–4 short options is a segmented control; more fall back to the wrapping choices. */
-const MAX_SEGMENTED_OPTIONS = 4;
-
 export function resolveExecutionRunLauncherOptionFields(params: Readonly<{
     fields: readonly EffectiveActionInputField[];
     hasSpecializedPermissionOptions: boolean;
@@ -80,10 +74,6 @@ const stylesheet = StyleSheet.create((theme) => ({
         // It fills a chip popover, whose panel gives its content no inset of its own.
         padding: theme.space.s12,
     },
-    label: {
-        color: theme.colors.text.primary,
-        ...Typography.variant('label', 'semiBold'),
-    },
     pair: {
         flexDirection: 'row',
         flexWrap: 'wrap',
@@ -94,33 +84,27 @@ const stylesheet = StyleSheet.create((theme) => ({
         flexBasis: 240,
         gap: theme.space.s8,
     },
-    segmented: {
-        alignSelf: 'flex-start',
-    },
-    chips: {
-        flexDirection: 'row',
-        flexWrap: 'wrap',
-        gap: theme.space.s10,
-    },
-    chip: {
-        justifyContent: 'center',
-        paddingVertical: theme.space.s8,
-        paddingHorizontal: theme.space.s12,
-        borderRadius: 10,
-        borderWidth: 1,
-        borderColor: theme.colors.border.default,
-        backgroundColor: theme.colors.surface.inset,
-    },
-    chipSelected: {
-        borderColor: theme.colors.text.secondary,
-    },
-    chipText: {
-        color: theme.colors.text.secondary,
-        ...Typography.variant('meta', 'semiBold'),
-    },
-    chipTextSelected: {
+    disabled: { opacity: 0.45 },
+    // The composer's permission menu in this panel: the same rows, inset by the panel instead of by themselves.
+    overlaySection: {},
+    overlaySectionTitle: {
         color: theme.colors.text.primary,
+        ...Typography.variant('label', 'semiBold'),
+        paddingBottom: theme.space.s4,
     },
+    overlayOptionRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        marginHorizontal: -theme.space.s8,
+        paddingHorizontal: theme.space.s8,
+        paddingVertical: theme.space.s8,
+        borderRadius: theme.borderRadius.sm,
+    },
+    overlayOptionRowPressed: { backgroundColor: theme.colors.surface.pressed },
+    overlayOptionLabel: { fontSize: 14, color: theme.colors.text.primary, ...Typography.default() },
+    overlayOptionLabelSelected: { color: theme.colors.radio.active },
+    overlayOptionLabelUnselected: { color: theme.colors.text.primary },
+    overlayOptionDescription: { ...Typography.variant('micro'), color: theme.colors.text.secondary },
 }));
 
 /**
@@ -133,7 +117,7 @@ export const ExecutionRunLauncherOptions = React.memo((props: Readonly<{
     profileChoices: readonly ExecutionRunLauncherProfileChoice[];
     selectedProfileId: string;
     selectedPermissionMode: string;
-    permissionModeOptions: readonly Pick<ActionFieldOption, 'value' | 'label'>[];
+    permissionModeOptions: readonly Readonly<{ value: string; label: string; description: string }>[];
     fields: readonly EffectiveActionInputField[];
     input: Record<string, unknown>;
     editable: boolean;
@@ -146,12 +130,6 @@ export const ExecutionRunLauncherOptions = React.memo((props: Readonly<{
     onPatch: (patch: Record<string, unknown>) => void;
 }>) => {
     const styles = stylesheet;
-    const { theme } = useUnistyles();
-    // Wrapped chips sit one gap apart; each hit area takes half of it so neighbours never overlap.
-    const chipHitReach = React.useMemo(() => {
-        const half = theme.space.s10 / 2;
-        return { top: half, bottom: half, left: half, right: half };
-    }, [theme.space.s10]);
     const sections = props.sections ?? ALL_SECTIONS;
     const includeFieldPath = props.includeFieldPath;
     const optionFields = React.useMemo(() => resolveExecutionRunLauncherOptionFields({
@@ -160,60 +138,22 @@ export const ExecutionRunLauncherOptions = React.memo((props: Readonly<{
     }).filter((field) => !includeFieldPath || includeFieldPath(field.path)), [includeFieldPath, props.fields, props.permissionModeOptions.length]);
     const showPermissions = sections.includes('permissions') && props.permissionModeOptions.length > 1;
     const showProfiles = sections.includes('profiles') && props.profileChoices.length > 0;
-    const permissionTabs = React.useMemo(
-        () => props.permissionModeOptions.map((option) => ({ id: String(option.value), label: option.label })),
-        [props.permissionModeOptions],
-    );
-    const segmentedPermissions = permissionTabs.length > 1 && permissionTabs.length <= MAX_SEGMENTED_OPTIONS;
 
     return (
         <View style={styles.root}>
             {showPermissions || showProfiles ? (
                 <View style={styles.pair}>
                     {showPermissions ? (
-                        <View style={styles.pairItem}>
-                            <Text accessibilityRole="header" style={styles.label}>{t('executionRuns.newRun.sections.permissions')}</Text>
-                            {segmentedPermissions ? (
-                                <View style={styles.segmented}>
-                                    <SegmentedTabBar
-                                        role="radiogroup"
-                                        tabs={permissionTabs}
-                                        activeTabId={props.selectedPermissionMode}
-                                        onSelectTab={(value) => props.onPatch({ permissionMode: value })}
-                                        segmentSizing="content"
-                                        disabled={!props.editable}
-                                        accessibilityLabel={t('executionRuns.newRun.sections.permissions')}
-                                        testIDPrefix="execution-run-launcher-permission-mode"
-                                    />
-                                </View>
-                            ) : (
-                                <View style={styles.chips}>
-                                    {props.permissionModeOptions.map((option) => {
-                                        const selected = props.selectedPermissionMode === option.value;
-                                        return (
-                                            <HappierPressable
-                                                key={String(option.value)}
-                                                testID={`execution-run-launcher-permission-mode:${String(option.value)}`}
-                                                accessibilityRole="button"
-                                                accessibilityLabel={t('executionRuns.newRun.a11y.selectPermissionMode', { mode: option.label })}
-                                                selected={selected}
-                                                hitReach={chipHitReach}
-                                                disabled={!props.editable}
-                                                onPress={() => props.onPatch({ permissionMode: option.value })}
-                                                style={({ pressed }) => [
-                                                    styles.chip,
-                                                    selected ? styles.chipSelected : null,
-                                                    {
-                                                        opacity: !props.editable ? 0.45 : pressed ? motionTokens.press.opacity : 1,
-                                                    },
-                                                ]}
-                                            >
-                                                <Text style={[styles.chipText, selected ? styles.chipTextSelected : null]}>{option.label}</Text>
-                                            </HappierPressable>
-                                        );
-                                    })}
-                                </View>
-                            )}
+                        <View style={[styles.pairItem, props.editable ? null : styles.disabled]}>
+                            <PermissionModePicker
+                                title={t('executionRuns.newRun.sections.permissions')}
+                                options={props.permissionModeOptions}
+                                selected={props.selectedPermissionMode}
+                                onSelect={(value) => props.onPatch({ permissionMode: value })}
+                                disabled={!props.editable}
+                                testIDPrefix="execution-run-launcher-permission-mode:"
+                                styles={styles}
+                            />
                         </View>
                     ) : null}
                     {showProfiles ? (

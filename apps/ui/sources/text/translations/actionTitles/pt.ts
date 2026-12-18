@@ -886,7 +886,7 @@ export const pt = {
     action_invoke: "Executar uma ação de plug-in",
     review_walkthrough: "Percorrer revisão",
     review_explain_findings: "Explicar apontamentos da revisão",
-    subagents_delegate_start: "Iniciar execução delegada",
+    subagents_delegate_start: "Passar uma tarefa",
     voice_agent_start: "Iniciar execução do agente de voz",
     sessions_subagents_list: "Listar subagentes da sessão",
     sessions_subagents_get: "Obter subagente da sessão",

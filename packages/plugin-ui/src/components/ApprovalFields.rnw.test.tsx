@@ -58,6 +58,27 @@ const rows = [
 ] as const;
 
 describe('public ApprovalFields', () => {
+  it.each(['table', 'stack'] as const)('%s: reads a value\'s note on its own line under it, quieter than the value', (anatomy) => {
+    const mounted = mount(
+      <HappierApprovalFields testID="fields" anatomy={anatomy} rows={[
+        { kind: 'value', key: 'permission', label: 'Permission mode', value: 'Read only', note: 'Some agents can still make edits.' },
+        { kind: 'value', key: 'plain', label: 'Title', value: 'Release notes' },
+      ]} />,
+    );
+    try {
+      const row = mounted.container.querySelector('[data-testid="fields.row:permission"]')!;
+      const leaf = (text: string) => [...row.querySelectorAll<HTMLElement>('*')]
+        .find(node => node.children.length === 0 && node.textContent === text)!;
+      expect(row.textContent).toBe('Permission modeRead onlySome agents can still make edits.');
+      const value = getComputedStyle(leaf('Read only'));
+      const note = getComputedStyle(leaf('Some agents can still make edits.'));
+      expect(note.color).not.toBe(value.color);
+      expect(mounted.container.querySelector('[data-testid="fields.row:plain"]')?.textContent).toBe('TitleRelease notes');
+    } finally {
+      mounted.unmount();
+    }
+  });
+
   it('reads every argument kind as one table row inside an approval prompt, with exact ids folded last', () => {
     const mounted = mount(
       <ApprovalPrompt title="Change when a machine stops">

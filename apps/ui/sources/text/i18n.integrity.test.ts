@@ -1845,9 +1845,12 @@ describe('i18n integrity', () => {
             { code: 'ca', root: ca }, { code: 'de', root: de }, { code: 'zh-Hans', root: zhHans },
             { code: 'zh-Hant', root: zhHant }, { code: 'ja', root: ja },
         ];
-        const prefixes = ['permissionMode', 'codexPermissionMode', 'geminiPermissionMode'] as const;
-        const segments = ['default', 'readOnly', 'safeYolo', 'yolo'] as const;
-        const problems = locales.flatMap(({ code, root }) => prefixes.flatMap((prefix) => segments.flatMap((segment) => {
+        // Only Default depends on the Agent; the other choices promise the same for every one, from one set.
+        const offered = [
+            ...(['permissionMode', 'codexPermissionMode', 'geminiPermissionMode'] as const).map((prefix) => ({ prefix, segment: 'default' })),
+            ...['readOnly', 'safeYolo', 'yolo'].map((segment) => ({ prefix: 'permissionMode' as const, segment })),
+        ];
+        const problems = locales.flatMap(({ code, root }) => offered.flatMap(({ prefix, segment }) => {
             const group = root.agentInput[prefix] as Record<string, unknown>;
             const label = group[segment];
             const description = group[`${segment}Description`];
@@ -1857,7 +1860,7 @@ describe('i18n integrity', () => {
                 return [`${code}: ${prefix}.${segment}Description is untranslated`];
             }
             return [];
-        })));
+        }));
         expect(problems).toEqual([]);
     });
 

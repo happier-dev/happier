@@ -488,17 +488,7 @@ export const AgentSessionDefaultsSection = React.memo(function AgentSessionDefau
             description={t('settingsAgents.detailPage.sessionDefaultsSavedDescription', { agent: projection.title })}
         >
             {showPermissionMode ? (
-                <SettingAnchor setting={AGENT_SETTINGS.settings.defaultPermission}>{permissionModeOptions.length <= 4 ? (
-                    <SegmentedChoiceItem<PermissionMode>
-                        testID="settings.agents.detail.permissionMode"
-                        testIDPrefix="settings.agents.detail.permissionMode"
-                        title={t('settingsSession.permissions.defaultPermissionModeTitle')}
-                        options={permissionModeOptions.map((option) => ({ id: option.value, label: option.label }))}
-                        value={permissionMode}
-                        disabled={!accountSettingsAvailable}
-                        onChange={setPermissionMode}
-                    />
-                ) : (
+                <SettingAnchor setting={AGENT_SETTINGS.settings.defaultPermission}>
                     <DropdownMenu
                         open={permissionMenuOpen}
                         onOpenChange={setPermissionMenuOpen}
@@ -526,7 +516,7 @@ export const AgentSessionDefaultsSection = React.memo(function AgentSessionDefau
                             setPermissionMenuOpen(false);
                         }}
                     />
-                )}</SettingAnchor>
+                </SettingAnchor>
             ) : null}
             <AgentConnectedAccountPurposeRows
                 projection={projection}

@@ -68,7 +68,7 @@ import {
 import { writeExistingSessionDraft } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { usePreferredServerIdForSession } from '@/sync/runtime/orchestration/serverScopedRpc/usePreferredServerIdForSession';
 import { sync } from '@/sync/sync';
-import { getPermissionModeLabel } from '@/sync/domains/permissions/permissionModeOptions';
+import { describePermissionChoice, getPermissionModeLabel } from '@/sync/domains/permissions/permissionModeOptions';
 import { executionRunPermissionIntentV1 } from '@happier-dev/protocol/actions/executionRunActionPermissionMode';
 import { t } from '@/text';
 import { artifactViewRoute } from '@/components/artifacts/artifactViewRoute';
@@ -1004,7 +1004,9 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
             const selected = options.visiblePermissionModeOptions.find((option) => option.value === options.selectedPermissionMode);
             chips.push(createExecutionRunStartContentChip({
                 ...getExecutionRunStartChipDefinition('permissions'), pending: true,
-                label: selected?.label ?? t('executionRuns.newRun.sections.permissions'),
+                // A stored choice the picker does not offer is named as it is; only a start with none reads "Permissions".
+                label: selected?.label ?? describePermissionChoice(options.selectedPermissionMode)?.label
+                    ?? (options.selectedPermissionMode || t('executionRuns.newRun.sections.permissions')),
                 testID: 'execution-run-start-permissions-chip',
                 disabled,
                 revision: chipRevision,

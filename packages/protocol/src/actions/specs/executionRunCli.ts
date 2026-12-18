@@ -28,6 +28,7 @@ import { executionRunKindForIntent } from '../../execution/runs/startRequest.js'
 import { EXECUTION_RUN_INTENT_OPTIONS, EXECUTION_RUN_INTENT_POLICY_MATRIX } from '../../execution/runs/intentPolicyMatrix.js';
 import {
   EXECUTION_RUN_ACTION_PERMISSION_INPUTS,
+  PERMISSION_INTENT_LIMITS_DESCRIPTION,
   ExecutionRunActionPermissionModeSchema,
   defaultExecutionRunPermissionMode,
 } from '../executionRunActionPermissionMode.js';
@@ -172,6 +173,7 @@ export const EXECUTION_RUN_START_CLI_PROJECTION: ActionCliProjection = lazyActio
       {
         path: 'permissionMode',
         title: 'Permission mode',
+        description: PERMISSION_INTENT_LIMITS_DESCRIPTION,
         widget: 'select',
         options: EXECUTION_RUN_ACTION_PERMISSION_INPUTS.map((value) => ({ value, label: value })),
       },

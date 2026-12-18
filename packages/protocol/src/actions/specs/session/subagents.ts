@@ -5,7 +5,7 @@ import { PlanStartInputSchema, DelegateStartInputSchema, VoiceAgentStartInputSch
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { z } from '../../../zodRuntimePolicy.js';
 import { delegateStartCompletion, planStartCompletion } from '../executionRunCompletion.js';
-import { EXECUTION_RUN_ACTION_PERMISSION_INPUTS, EXECUTION_RUN_ACTION_PERMISSION_MODE_DESCRIPTION } from '../../executionRunActionPermissionMode.js';
+import { EXECUTION_RUN_ACTION_PERMISSION_INPUTS, EXECUTION_RUN_ACTION_PERMISSION_MODE_DESCRIPTION, readOnlyExecutionRunPermissionFieldV1 } from '../../executionRunActionPermissionMode.js';
 import { SubagentLifecycleDetailV1Schema, SubagentRefInputV1Schema, SubagentRefV1Schema, SubagentStatusV1Schema } from '../../../sessions/subagents/subagentRefV1.js';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '../../../rpc/methods.js';
 import { NativeSubagentControlRequestV1Schema, NativeSubagentControlResultV1Schema } from '../../../sessions/subagents/subagentRefV1.js';
@@ -130,7 +130,7 @@ function createSubagentActionSpecs() {
       fields: [
         {
           path: 'backendTargetKeys',
-          title: 'Agent backend targets',
+          title: 'Agents',
           description: 'Select Agent backend targets for Happier-managed runs; use repeated launches or Agent-native subagents for homogeneous parallelism capacity, not parallelism capacity in this field.',
           widget: 'multiselect',
           required: true,
@@ -144,6 +144,7 @@ function createSubagentActionSpecs() {
           widget: 'textarea',
           required: true,
         },
+        readOnlyExecutionRunPermissionFieldV1('subagents.plan.start'),
         {
           path: 'modelId',
           title: 'Model id',
@@ -207,19 +208,19 @@ function createSubagentActionSpecs() {
     approvalScope: { subjectKinds: ['machine'], machineRuntimeDemand: true },
     approvalPresentation: { teamCredentialSources: selectTeamCredentialSourcesForApproval },
     machineRuntimeDemandForInput: resolveExecutionRunMachineRuntimeDemand,
-    title: 'Start delegate run',
+    title: 'Hand off a task',
     sideEffectClass: 'external',
     safety: 'safe',
     placements: ['agent_input_chips', 'session_action_menu', 'command_palette', 'slash_command', 'voice_panel'],
     slash: { tokens: ['/h.delegate'] },
     bindings: { voiceClientToolName: 'startDelegate', mcpToolName: 'subagents_delegate_start' },
     inputHints: {
-      title: 'Start a delegation run',
+      title: 'Hand off a task',
       description: 'Start one or more Happier-managed delegation runs using selected Agent backend targets; targets are Agent choices, not parallelism capacity.',
       fields: [
         {
           path: 'backendTargetKeys',
-          title: 'Agent backend targets',
+          title: 'Agents',
           description: 'Select Agent backend targets for Happier-managed runs; use repeated launches or Agent-native subagents for homogeneous parallelism capacity, not parallelism capacity in this field.',
           widget: 'multiselect',
           required: true,
@@ -315,7 +316,7 @@ function createSubagentActionSpecs() {
       fields: [
         {
           path: 'backendTargetKeys',
-          title: 'Agent backend targets',
+          title: 'Agents',
           description: 'Select Agent backend targets for the Happier-managed voice agent run; this is not parallelism capacity.',
           widget: 'multiselect',
           required: true,

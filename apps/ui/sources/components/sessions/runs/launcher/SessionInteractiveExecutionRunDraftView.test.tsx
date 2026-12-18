@@ -2070,6 +2070,38 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         await waitFor(() => expect(atNavigation).toBe('Typed after capture'));
         expect(input().props.value).toBe('Typed after capture');
     });
+    describe('the permission a delegated Run starts with', () => {
+        const permissionChip = async () => (await renderChip('execution-run-start-permissions'))
+            .findByTestId('execution-run-start-permissions-chip')?.props.accessibilityLabel as string;
+        const storedPermission = () => {
+            const stored = getSessionDraftDocumentField(getSessionDraftSnapshot(
+                { serverId, accountId: 'account_1' }, { kind: 'session', sessionId: 'session_1' })?.document ?? null,
+                executionRunLauncherDraftFieldPath(composer().launcherDraftKey!, 'selection'))?.value;
+            return record(record(stored).actionInput).permissionMode;
+        };
+        it('shows and stores the one the draft starts with, then keeps a picked one across an Agent change and a reopened draft', async () => {
+            await mount({ intent: 'delegate' });
+            await showAgentChoices();
+            await selectEngine(agentRows().find(option => option.id.includes('codex'))!.id);
+            // The level every delegated Run starts with is read before Send, under the name its picker gives it.
+            expect(storedPermission()).toBe('workspace_write');
+            expect(await permissionChip()).toContain(t('agentInput.codexPermissionMode.safeYolo'));
+            const picker = await renderChipContent('execution-run-start-permissions');
+            await picker.pressByTestIdAsync('execution-run-launcher-permission-mode:read_only');
+            await waitFor(() => expect(storedPermission()).toBe('read_only'));
+            await showAgentChoices();
+            await selectEngine(agentRows().find(option => option.id.includes('claude'))!.id);
+            expect(await permissionChip()).toContain(t('agentInput.permissionMode.readOnly'));
+            await screen.unmount();
+            await mount({ intent: 'delegate' });
+            await waitFor(() => expect(storedPermission()).toBe('read_only'));
+            expect(await permissionChip()).toContain(t('agentInput.permissionMode.readOnly'));
+        });
+        it('names a stored permission its picker does not offer instead of hiding it', async () => {
+            await mount({ intent: 'delegate', initialActionInput: { permissionMode: 'no_tools' } });
+            expect(await permissionChip()).toContain(t('llmTaskRunner.permission.no_tools'));
+        });
+    });
     it('starts with the eligible Agent selected in the real launcher options', async () => {
         await mount();
         await showAgentChoices();
