@@ -13001,6 +13001,13 @@ delivery intent because older strict request and response readers reject it.
 
 ## SDK protocol evolution
 
+Unreleased 0.3 hosted Studio context can include the optional `postedGifRevision`
+presentation value. A changed value retires the rendered GIF resolution. An
+omitted value leaves the launch context without live GIF invalidation. Use
+matching App, Protocol, SDK and Design artifact builds under the unpublished
+direct cut because earlier strict context readers reject the unknown field.
+Stored data and released 0.2 formats keep their existing contracts.
+
 In unreleased 0.3, the closed V1 plugin UI `openSurface` request accepts an
 optional `backLocation`. The App validates it within the opened page and
 uses a distinct location as the first Back step. Workspace and Environment

@@ -348,6 +348,8 @@ export const PluginUiHostApiSurfaceContextV1Schema = lazyZodSchema(() => z.stric
   machineExecutionReady: z.optional(z.boolean()),
   /** Read-only requester-origin admission, independent of any callee or selected Machine. */
   requesterExecutionReady: z.optional(z.boolean()),
+  /** Bundled Studio presentation only. A changed value retires the displayed posted GIF resolution. */
+  postedGifRevision: z.optional(z.number().check(z.int(), z.nonnegative())),
   /**
    * The Agent a new Session starts with by default for this mount's Account: the host's own preferred-target
    * owner and the Agent catalog's label, so a control can name it from first paint. Presentation only; the

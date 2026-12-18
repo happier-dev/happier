@@ -1,3 +1,4 @@
+import type { PostedGifResolution } from '@happier-dev/plugin-ui/data';
 import {
     PluginMediaSourceAcquireInputV1Schema,
     PluginMediaSourceAcquireResultV1Schema,
@@ -147,16 +148,12 @@ export function resolvePluginMediaSources({ kind, providerId, readProjection, re
     });
 }
 
-export type LinkedGifResolution =
-    | Readonly<{ kind: 'unavailable' | 'consent_required'; label: string }>
-    | Readonly<{ kind: 'linked'; label: string; attribution: string; url: string }>;
-
 export async function resolveLinkedGif(
     context: PluginMediaSourceHostContext,
     expression: LinkedGifExpressionRefV1,
     { askBeforeLoadingExternalGifs, consent }: Readonly<Pick<AccountSettings, 'askBeforeLoadingExternalGifs'> & { consent: boolean }>,
     signal?: AbortSignal,
-): Promise<LinkedGifResolution> {
+): Promise<PostedGifResolution> {
     const { providerId, vendorId, label, attribution } = expression;
     const [source] = resolvePluginMediaSources({ ...context, kind: 'gif', providerId });
     if (!source) return { kind: 'unavailable', label };

@@ -7,12 +7,12 @@
  * before and after, side by side or with a slider; only a person decides it, through `proposals/decide`, and a
  * proposal made against an older revision can be declined or sent back, never accepted.
  */
-import { Fragment, createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { Fragment, createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { DiscussionOpenedMessageV1 } from '@happier-dev/plugin-sdk/actions';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { formatExpressionFallbackV1, type DiscussionMessagePartV1, type readDiscussionMessageExpressionV1 } from '@happier-dev/plugin-sdk/protocol';
-import { summarizeMessageReactions } from '@happier-dev/plugin-ui/data';
+import { summarizeMessageReactions, usePostedGif, type PostedGifResolution } from '@happier-dev/plugin-ui/data';
 
 import { editDesignWorkLayers, type DesignLayerEditV1, type DesignWorkV1 } from '../../artifacts/designWorkV1.js';
 import { readableDesignMessage } from '../designMessages.js';
@@ -46,7 +46,7 @@ export function createDesignPresenceStore() {
 }
 
 export const DesignPresenceSource = createContext<ReturnType<typeof createDesignPresenceStore> | null>(null);
-const subscribeToStaticPresence = () => () => {};
+const subscribeToStaticSnapshot = () => () => {};
 
 const AVATAR_COLORS = ['#E0567C', '#2BA88A', '#E0862D', '#7C6CF2', '#3D8BD9', '#B5653C'];
 
@@ -65,7 +65,7 @@ export function designPresenceViewers(snapshot: DesignPresenceSnapshot, selfAcco
 /** The room as a stack: up to four faces, then +N; the agent the viewer sees acting joins at the end. */
 export function DesignPresenceStack(props: { viewers: readonly DesignPresenceViewer[]; agentName?: string | null; reconnecting?: boolean }) {
     const source = useContext(DesignPresenceSource);
-    const viewers = useSyncExternalStore(source?.subscribe ?? subscribeToStaticPresence, source?.getSnapshot ?? (() => props.viewers));
+    const viewers = useSyncExternalStore(source?.subscribe ?? subscribeToStaticSnapshot, source?.getSnapshot ?? (() => props.viewers));
     const shown = viewers.slice(0, 4);
     const more = viewers.length - shown.length;
     if (!shown.length && !props.agentName) return null;
@@ -94,19 +94,18 @@ export type DesignCommentInput = string | DesignCommentDraft;
 
 type DesignCommentExpressionPick = Awaited<ReturnType<NonNullable<PluginUiHostApi['openExpressionPicker']>>>;
 
-export type DesignCommentLinkedGifResolution =
-    | Readonly<{ url: string; alt: string; attribution?: string }>
-    | Readonly<{ consentRequired: true }>
-    | Readonly<{ unavailable: true }>;
-
 export type DesignCommentExpressionHost = Readonly<{
     resolvePackAsset?: (
         ref: Extract<DesignCommentExpression, { kind: 'pack_asset' }>,
     ) => Promise<Readonly<{ mediaType: string; dataUrl: string }> | null>;
     resolveLinkedGif?: (
         ref: Extract<DesignCommentExpression, { kind: 'linked_gif' }>,
-        options?: Readonly<{ consent?: boolean }>,
-    ) => Promise<DesignCommentLinkedGifResolution>;
+        options: Readonly<{ consent: boolean; signal: AbortSignal }>,
+    ) => Promise<PostedGifResolution>;
+    postedGifAvailability?: Readonly<{
+        current(): number | undefined;
+        subscribe(listener: () => void): () => void;
+    }>;
     openExpressionPicker?: (signal: AbortSignal, mode?: 'react') => Promise<DesignCommentExpressionPick>;
     mutateDiscussionReaction?: MutateDiscussionReaction;
 }>;
@@ -264,8 +263,6 @@ function DesignCommentPartView({
     expressionHost?: DesignCommentExpressionHost;
 }) {
     const [packMedia, setPackMedia] = useState<Readonly<{ mediaType: string; dataUrl: string }> | null | undefined>(undefined);
-    const [gifConsent, setGifConsent] = useState(false);
-    const [gifMedia, setGifMedia] = useState<DesignCommentLinkedGifResolution | undefined>(undefined);
     const expression = part.expression;
     useEffect(() => {
         let cancelled = false;
@@ -274,14 +271,9 @@ function DesignCommentPartView({
                 (resolved) => { if (!cancelled) setPackMedia(resolved); },
                 () => { if (!cancelled) setPackMedia(null); },
             );
-        } else if (expression?.kind === 'linked_gif' && expressionHost?.resolveLinkedGif) {
-            void expressionHost.resolveLinkedGif(expression, { consent: gifConsent }).then(
-                (resolved) => { if (!cancelled) setGifMedia(resolved); },
-                () => { if (!cancelled) setGifMedia({ unavailable: true }); },
-            );
         }
         return () => { cancelled = true; };
-    }, [expression, expressionHost, gifConsent]);
+    }, [expression, expressionHost]);
 
     if (expression?.kind === 'pack_asset') {
         if (packMedia?.dataUrl) {
@@ -290,33 +282,48 @@ function DesignCommentPartView({
         return <span>{part.text}</span>;
     }
     if (expression?.kind === 'linked_gif') {
-        if (gifMedia && 'url' in gifMedia) {
-            return (
-                <span className="dce-expr-gif-wrap">
-                    <img className="dce-expr-gif" src={gifMedia.url} alt={gifMedia.alt} />
-                    {gifMedia.attribution ? <span className="dce-expr-attr">{gifMedia.attribution}</span> : null}
-                </span>
-            );
-        }
-        if (gifMedia && 'consentRequired' in gifMedia) {
-            return (
-                <span className="dce-expr-gif-consent">
-                    <span>{part.text}</span>
-                    {' '}
-                    <button
-                        type="button"
-                        className="dce-b"
-                        data-action="load-gif"
-                        onClick={() => setGifConsent(true)}
-                    >
-                        Load GIF
-                    </button>
-                </span>
-            );
-        }
-        return <span>{part.text} · GIF unavailable</span>;
+        return <DesignPostedGif expression={expression} expressionHost={expressionHost} />;
     }
     return <span>{part.text}</span>;
+}
+
+const staticGifAvailability = () => undefined;
+
+function DesignPostedGif({ expression, expressionHost }: {
+    expression: Extract<DesignCommentExpression, { kind: 'linked_gif' }>;
+    expressionHost?: DesignCommentExpressionHost;
+}) {
+    const snapshot = expressionHost?.postedGifAvailability?.current ?? staticGifAvailability;
+    const availability = useSyncExternalStore(
+        expressionHost?.postedGifAvailability?.subscribe ?? subscribeToStaticSnapshot, snapshot, snapshot,
+    );
+    const resolve = useCallback((consent: boolean, signal: AbortSignal): Promise<PostedGifResolution> =>
+        expressionHost?.resolveLinkedGif?.(expression, { consent, signal })
+            ?? Promise.resolve({ kind: 'unavailable', label: expression.label }),
+    [expression, expressionHost]);
+    const { state, grantConsent, onImageError } = usePostedGif({
+        providerId: expression.providerId, vendorId: expression.vendorId, label: expression.label,
+        consentScope: expressionHost, availability, resolve,
+    });
+
+    if (state.kind === 'linked') {
+        return (
+            <span className="dce-expr-gif-wrap">
+                <img className="dce-expr-gif" src={state.url} alt={state.label} onError={onImageError} />
+                <span className="dce-expr-attr">{state.attribution}</span>
+            </span>
+        );
+    }
+    if (state.kind === 'consent_required') {
+        return (
+            <span className="dce-expr-gif-consent">
+                <span>{state.label}</span>
+                {' '}
+                <button type="button" className="dce-b" data-action="load-gif" onClick={grantConsent}>Load GIF</button>
+            </span>
+        );
+    }
+    return <span>{state.label}{state.kind === 'unavailable' ? ' · GIF unavailable' : ''}</span>;
 }
 
 function DesignCommentReactions({ reactions, viewerAccountId, expressionHost, changeReaction, pickReaction }: {

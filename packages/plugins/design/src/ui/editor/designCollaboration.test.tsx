@@ -32,7 +32,12 @@ async function mount(props: Partial<DesignCanvasEditorProps>) {
         root.render(<DesignCanvasEditor work={createPricingWork()} title="Checkout redesign" chrome="studio" onEdit={vi.fn()} readCode={async () => ''} {...props} />);
     });
     const button = (name: string) => [...container.querySelectorAll('button')].find((candidate) => (candidate.getAttribute('aria-label') ?? candidate.textContent ?? '').includes(name));
-    return { container, button, unmount: () => act(async () => root.unmount()) };
+    return { container, button,
+        update: (next: Partial<DesignCanvasEditorProps>) => act(async () => {
+            root.render(<DesignCanvasEditor work={createPricingWork()} title="Checkout redesign" chrome="studio" onEdit={vi.fn()} readCode={async () => ''} {...props} {...next} />);
+        }),
+        unmount: () => act(async () => root.unmount()),
+    };
 }
 
 describe('Design collaboration', () => {
@@ -335,6 +340,46 @@ describe('Design collaboration', () => {
         }
     });
 
+    it('retires a resolved Studio GIF while its replacement host admission is pending', async () => {
+        const work = createPricingWork();
+        const cta = layerIdByName(work, 'pricing-page', 'Start a Team');
+        const expression = {
+            kind: 'linked_gif' as const, providerId: 'klipy', vendorId: 'celebration',
+            label: 'Celebration', attribution: 'via KLIPY',
+        };
+        const parts = buildDesignCommentParts({ text: '', expressions: [expression] }).map(part => ({
+            text: expression.label, expression: readDiscussionMessageExpressionV1(part) ?? undefined,
+        }));
+        const thread: DesignCommentThread = {
+            id: 'mounted-gif', frameId: 'pricing-page', nodeId: cta, where: 'Pricing',
+            resolved: false, parent: { messageId: 'gif-comment' },
+            messages: [{ id: 'gif-comment', author: { name: 'Jules Ortega', initials: 'JO',
+                color: 'var(--dce-accent)', agent: false }, text: expression.label, parts, at: '10:14' }],
+        };
+        // The resolver is the external App Host API boundary. Keep the comment mounted
+        // while a replacement admission remains pending, as readiness or consent changes.
+        const editor = await mount({ work, comments: [thread], initialSelection: null,
+            expressionHost: { resolveLinkedGif: async () => ({ kind: 'linked', url: 'https://media.example.test/celebration.gif',
+                label: expression.label, attribution: expression.attribution }) } });
+        let settle!: (result: { kind: 'unavailable'; label: string }) => void;
+        const replacement = new Promise<{ kind: 'unavailable'; label: string }>(resolve => { settle = resolve; });
+        try {
+            await act(async () => editor.container.querySelector<HTMLButtonElement>('.dce-pin')!.click());
+            const mountedThread = editor.container.querySelector('.dce-thread');
+            expect(mountedThread?.querySelector('img.dce-expr-gif')?.getAttribute('src'))
+                .toBe('https://media.example.test/celebration.gif');
+            await editor.update({ expressionHost: { resolveLinkedGif: () => replacement } });
+            expect(editor.container.querySelector('.dce-thread')).toBe(mountedThread);
+            expect(mountedThread?.querySelector('img.dce-expr-gif')).toBeNull();
+            expect(mountedThread?.textContent).toContain(expression.label);
+            await act(async () => settle({ kind: 'unavailable', label: expression.label }));
+            expect(mountedThread?.textContent).toContain('GIF unavailable');
+        } finally {
+            await act(async () => settle({ kind: 'unavailable', label: expression.label }));
+            await editor.unmount();
+        }
+    });
+
     it('E-R-03: authors expression-only comments and keeps the posted reference readable after asset access is withdrawn', async () => {
         const work = createPricingWork();
         const cta = layerIdByName(work, 'pricing-page', 'Start a Team');
@@ -393,9 +438,9 @@ describe('Design collaboration', () => {
                     ? { mediaType: 'image/png', dataUrl: 'data:image/png;base64,iVBORw0KGgo=' }
                     : null,
                 resolveLinkedGif: async (ref, options) => {
-                    if (ref.providerId !== 'klipy') return { unavailable: true };
-                    if (!options?.consent) return { consentRequired: true };
-                    return { url: 'https://media.example.test/celebration.gif', alt: ref.label, attribution: ref.attribution };
+                    if (ref.providerId !== 'klipy') return { kind: 'unavailable', label: ref.label };
+                    if (!options?.consent) return { kind: 'consent_required', label: ref.label };
+                    return { kind: 'linked', url: 'https://media.example.test/celebration.gif', label: ref.label, attribution: ref.attribution };
                 },
                 openExpressionPicker: async () => admittedSticker,
             },

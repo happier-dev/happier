@@ -267,6 +267,8 @@ export type PluginUiHostApiSurfaceContextV1 = {
     machineExecutionReady?: boolean;
     /** The mounted requester's origin is admitted. Observation only; invocations still revalidate authority. */
     requesterExecutionReady?: boolean;
+    /** A changed value retires the posted GIF resolution in the mounted presentation. */
+    readonly postedGifRevision?: ProtocolPluginUiHostApiSurfaceContextV1['postedGifRevision'];
     /** Host-selected default Agent for presentation, scoped to this Account. */
     readonly preferredAgent?: ProtocolPluginUiHostApiSurfaceContextV1['preferredAgent'];
     accountEncryptionMode: 'plain' | 'e2ee';

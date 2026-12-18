@@ -11,7 +11,7 @@ import { expect, it, onTestFinished, vi } from 'vitest';
 import { computeSha256HexDigest, PluginError, type JsonValue, type PluginServices } from '@happier-dev/plugin-sdk';
 import { ArtifactActionInputSchemasV1, DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 import type { ActionExecutionOptions, ActionsService, ProjectsListOutputV1 } from '@happier-dev/plugin-sdk/actions';
-import { decodeBase64, encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
+import { decodeBase64, encodeBase64, type DiscussionMessagePartV1 } from '@happier-dev/plugin-sdk/protocol';
 import type { StorageService } from '@happier-dev/plugin-sdk/storage';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { PluginHostedWebArtifactBinaryOperationV1, PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
@@ -42,6 +42,7 @@ import { createPricingWork, layerIdByName } from '../testkit/pricingWork.js';
 import { mountDesignPageFixture } from '../testkit/mountDesignPageFixture.js';
 import { DESIGN_HOME_ID, DESIGN_PROJECT_REPO_FILE_VIEWER_ID, DESIGN_SESSION_REPO_FILE_VIEWER_ID } from './designPage.js';
 import type { DesignStudioLaunch } from './designStudioRoutes.js';
+import { buildDesignCommentParts } from './editor/designCollaboration.js';
 
 type StudioScenario = Readonly<{
   subPath?: string;
@@ -64,6 +65,7 @@ type StudioScenario = Readonly<{
   browseMedia?: NonNullable<PluginUiHostApi['browseMedia']>;
   otherWork?: ReturnType<typeof createPricingWork>;
   pickExpression?: () => Promise<Readonly<{ kind: 'unicode'; emoji: string }> | null>;
+  resolveExpression?: NonNullable<PluginUiHostApi['resolveExpression']>;
   fileViewer?: { owner: 'session' | 'project'; checkout?: { workspaceId: string; machineId: string; path: string } };
 }>;
 
@@ -236,7 +238,7 @@ async function mountStudio(scenario: StudioScenario = {}) {
   const openSurface = vi.fn(async () => undefined);
   const openResource = vi.fn(async () => undefined);
   let pushContext:
-    | ((surface: { colorScheme: 'light' | 'dark' }) => void)
+    | ((surface: { colorScheme: 'light' | 'dark'; postedGifRevision?: number }) => void)
     | undefined;
   const watchContext = vi.fn(async (listener: typeof pushContext) => {
     pushContext = listener;
@@ -256,6 +258,7 @@ async function mountStudio(scenario: StudioScenario = {}) {
           : { kind: scenario.fileViewer?.owner ?? 'app' },
         accountScope: { serverId: 'home', accountId: 'person' },
         colorScheme: 'light',
+        ...(scenario.resolveExpression ? { postedGifRevision: 0 } : {}),
       },
       ...(scenario.subPath === undefined ? {} : { subPath: scenario.subPath }),
       ...(scenario.fileViewer ? { launchInput: { workspaceFile: scenario.fileViewer.checkout } }
@@ -277,6 +280,11 @@ async function mountStudio(scenario: StudioScenario = {}) {
         ...(scenario.pickExpression ? {
           openExpressionPicker: scenario.pickExpression,
           version: () => ({ apiVersion: '1.6.0', wireVersion: 1, methods: ['openExpressionPicker'] }),
+          watchResource: async () => ({ dispose() {} }),
+        } : {}),
+        ...(scenario.resolveExpression ? {
+          resolveExpression: scenario.resolveExpression,
+          version: () => ({ apiVersion: '1.6.0', wireVersion: 1, methods: ['resolveExpression', 'watchContext'] }),
           watchResource: async () => ({ dispose() {} }),
         } : {}),
         ...(scenario.browseMedia ? {
@@ -306,6 +314,7 @@ async function mountStudio(scenario: StudioScenario = {}) {
     openResource,
     binaryRequest,
     setColorScheme,
+    setPostedGifRevision: (revision: number) => act(async () => pushContext?.({ colorScheme: 'light', postedGifRevision: revision })),
   };
 }
 
@@ -376,7 +385,7 @@ it.each(['work/scratch', 'system/northstar'])('compares the saved Store copy wit
   if (isSystem) expect(executeAction.mock.calls.some(([id, input]) => id === 'artifact.get' && input.artifactId === 'imported')).toBe(true);
 });
 
-it('picks an offline emoji through the hosted Studio comment picker and posts it as text', async () => {
+function anchoredStudioComment(parts: readonly DiscussionMessagePartV1[]) {
   const discussionId = 'expression-thread';
   const ref = { serverId: 'home', artifactId: 'scratch' };
   const revision = { headerVersion: 1, bodyVersion: 1 };
@@ -389,7 +398,7 @@ it('picks an offline emoji through the hosted Studio comment picker and posts it
       messageRef: { kind: 'discussion', discussion: { serverId: 'home', discussionId }, messageId: 'expression-message' },
       content: { kind: 'canvas_node_comment',
         node: { v: 1, ref, baseRevision: revision, frameId: frame.frameId, nodeId, frameRevision: frame.frameRevision },
-        content: { v: 1, parts: [{ t: 'text', text: 'Looks good' }] } },
+        content: { v: 1, parts } },
     };
   };
   const firstMessage = messages(createPricingWork());
@@ -401,13 +410,24 @@ it('picks an offline emoji through the hosted Studio comment picker and posts it
       restore: true, askAgent: true, sendToSession: true, manageAccess: true, leave: false },
     latestMessage: { id: firstMessage.id, seq: 1, localId: null, authorAccountId: 'person', accountActor: null, producerV1: null, createdAt: 1 },
   };
+  return {
+    discussionId,
+    firstMessage,
+    comments: (work: ReturnType<typeof createPricingWork>) => ({
+      v: 1, serverId: 'home', nextCursor: null, incomplete: false, discussions: [{ ...discussion, firstMessage: messages(work) }],
+    }),
+    messagePage: { v: 1, serverId: 'home', discussionId, messages: [firstMessage],
+      hasMoreOlder: false, messageSeq: 1, incomplete: false },
+  };
+}
+
+it('picks an offline emoji through the hosted Studio comment picker and posts it as text', async () => {
+  const { discussionId, firstMessage, comments, messagePage } = anchoredStudioComment([{ t: 'text', text: 'Looks good' }]);
   const pickExpression = vi.fn(async () => ({ kind: 'unicode' as const, emoji: '👍' }));
   const posted: unknown[] = [];
-  const { root } = await mountStudio({ subPath: 'work/scratch', pickExpression,
-    comments: (work) => ({ v: 1, serverId: 'home', nextCursor: null, incomplete: false, discussions: [{ ...discussion, firstMessage: messages(work) }] }),
+  const { root } = await mountStudio({ subPath: 'work/scratch', pickExpression, comments,
     workAction: async (id, value) => {
-      if (id === 'discussion.read') return { v: 1, serverId: 'home', discussionId, messages: [firstMessage],
-        hasMoreOlder: false, messageSeq: 1, incomplete: false };
+      if (id === 'discussion.read') return messagePage;
       if (id === 'discussion.reply') {
         posted.push(value);
         return { v: 1, serverId: 'home', messageSeq: 2, message: { ...firstMessage, id: 'reply', seq: 2 } };
@@ -430,6 +450,55 @@ it('picks an offline emoji through the hosted Studio comment picker and posts it
     replyTarget: { kind: 'message', messageId: firstMessage.id },
     content: expect.objectContaining({ kind: 'canvas_node_comment', content: { v: 1, parts: [{ t: 'text', text: '👍' }] } }),
   })]);
+});
+
+it('withdraws a posted GIF in the same Studio thread on a pushed Host availability change', async () => {
+  const expression = { kind: 'linked_gif' as const, providerId: 'klipy', vendorId: 'celebration',
+    label: 'Celebration', attribution: 'via KLIPY' };
+  const { comments, messagePage } = anchoredStudioComment(buildDesignCommentParts({ text: '', expressions: [expression] }));
+  const url = 'https://media.example.test/celebration.gif';
+  const replacementUrl = 'https://media.example.test/replacement.gif';
+  let availability: 'automatic' | 'ask' | 'withdrawn' = 'automatic';
+  const resolveExpression = vi.fn<NonNullable<PluginUiHostApi['resolveExpression']>>()
+    .mockImplementation(async ({ consent }) => {
+      if (availability === 'withdrawn') return { kind: 'unavailable' };
+      if (availability === 'ask' && !consent) return { kind: 'consent_required' };
+      return { kind: 'linked_gif', url: availability === 'automatic' ? url : replacementUrl,
+        alt: expression.label, attribution: expression.attribution };
+    });
+  const { root, setPostedGifRevision } = await mountStudio({ subPath: 'work/scratch', comments, resolveExpression,
+    workAction: async id => {
+      if (id === 'discussion.read') return messagePage;
+      throw new Error(id);
+    },
+  });
+  await act(async () => root.querySelector<HTMLButtonElement>('.dce-pin')!.click());
+  const thread = await vi.waitFor(() => {
+    expect(resolveExpression).toHaveBeenCalledWith({ expression, consent: false }, expect.anything());
+    const mounted = root.querySelector('.dce-thread');
+    expect(mounted?.querySelector('img.dce-expr-gif')?.getAttribute('src'), mounted?.textContent ?? undefined).toBe(url);
+    return mounted;
+  });
+
+  availability = 'ask';
+  await setPostedGifRevision(1);
+
+  expect(root.querySelector('.dce-thread')).toBe(thread);
+  expect(thread?.querySelector('img.dce-expr-gif')).toBeNull();
+  const loadGif = thread?.querySelector<HTMLButtonElement>('button[data-action="load-gif"]');
+  expect(loadGif).toBeTruthy();
+  await act(async () => loadGif!.click());
+  expect(thread?.querySelector('img.dce-expr-gif')?.getAttribute('src')).toBe(replacementUrl);
+
+  availability = 'withdrawn';
+  await setPostedGifRevision(2);
+  expect(thread?.querySelector('img.dce-expr-gif')).toBeNull();
+  expect(thread?.textContent).toContain('GIF unavailable');
+
+  availability = 'ask';
+  await setPostedGifRevision(3);
+  expect(root.querySelector('.dce-thread')).toBe(thread);
+  expect(thread?.querySelector('img.dce-expr-gif')?.getAttribute('src')).toBe(replacementUrl);
 });
 
 function button(root: HTMLElement, label: string) {

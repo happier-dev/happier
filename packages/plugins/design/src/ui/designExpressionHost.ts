@@ -3,7 +3,8 @@ import type { DesignCommentExpressionHost } from './editor/designCollaboration.j
 
 /** Studio consumes the App's picker, asset access, and consent decisions. */
 export function createDesignExpressionHost(
-    { hostApi, signal }: Pick<RenderContext, 'hostApi' | 'signal'>,
+    { hostApi, signal, postedGifAvailability }: Pick<RenderContext, 'hostApi' | 'signal'>
+        & Pick<DesignCommentExpressionHost, 'postedGifAvailability'>,
 ): DesignCommentExpressionHost {
     const methods = hostApi.version?.().methods ?? [];
     const pick = methods.includes('openExpressionPicker') ? hostApi.openExpressionPicker?.bind(hostApi) : undefined;
@@ -11,6 +12,7 @@ export function createDesignExpressionHost(
     const mutate = methods.includes('mutateDiscussionReaction') ? hostApi.mutateDiscussionReaction?.bind(hostApi) : undefined;
 
     return {
+        postedGifAvailability,
         ...(pick ? { openExpressionPicker: (request, mode) => pick({ mode, signal: AbortSignal.any([signal, request]) }) } : {}),
         ...(mutate ? { mutateDiscussionReaction: (request, options) => mutate(request, {
             signal: options?.signal ? AbortSignal.any([signal, options.signal]) : signal,
@@ -23,10 +25,13 @@ export function createDesignExpressionHost(
                     : null;
             },
             async resolveLinkedGif(expression, options) {
-                const result = await resolve({ expression, ...(options?.consent === undefined ? {} : { consent: options.consent }) }, { signal });
-                if (result.kind === 'linked_gif') return { url: result.url, alt: result.alt, attribution: result.attribution };
-                if (result.kind === 'consent_required') return { consentRequired: true };
-                return { unavailable: true };
+                const result = await resolve({ expression, consent: options.consent }, {
+                    signal: AbortSignal.any([signal, options.signal]),
+                });
+                if (result.kind === 'linked_gif') {
+                    return { kind: 'linked', url: result.url, label: result.alt, attribution: result.attribution };
+                }
+                return { kind: result.kind === 'consent_required' ? result.kind : 'unavailable', label: expression.label };
             },
         } : {}),
     };

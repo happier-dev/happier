@@ -1400,6 +1400,7 @@ Declaration: `dist/index.d.ts`
 - value `Popover` from `dist/index.d.ts`
 - type `PopoverProps` from `dist/index.d.ts`
 - type `PopoverSheet` from `dist/index.d.ts`
+- type `PostedGifResolution` from `dist/index.d.ts`
 - value `PresenceCapsule` from `dist/index.d.ts`
 - type `PresenceCapsuleProps` from `dist/index.d.ts`
 - value `Progress` from `dist/index.d.ts`
@@ -2054,6 +2055,7 @@ Declaration: `dist/index.d.ts`
 - value `usePluginUiDataClientOrNull` from `dist/index.d.ts`
 - value `usePluginUiEphemeralSharedScope` from `dist/index.d.ts`
 - value `usePluginUiFocusTarget` from `dist/index.d.ts`
+- value `usePostedGif` from `dist/index.d.ts`
 - value `useProjectRepositoryCatalogChanges` from `dist/index.d.ts`
 - value `usePublishCurrentUiContext` from `dist/index.d.ts`
 - value `useRemoteViewerActions` from `dist/index.d.ts`
@@ -4137,11 +4139,13 @@ Declaration: `dist/data/index.d.ts`
 - type `PluginUiCollectionTableQuerySnapshot` from `dist/data/index.d.ts`
 - type `PluginUiCollectionTableSort` from `dist/data/index.d.ts`
 - type `PluginUiDataClient` from `dist/data/index.d.ts`
+- type `PostedGifResolution` from `dist/data/index.d.ts`
 - value `createPluginCollectionTableQuery` from `dist/data/index.d.ts`
 - value `usePluginAccountKv` from `dist/data/index.d.ts`
 - value `usePluginCollectionQuery` from `dist/data/index.d.ts`
 - value `usePluginUiDataClient` from `dist/data/index.d.ts`
 - value `usePluginUiDataClientOrNull` from `dist/data/index.d.ts`
+- value `usePostedGif` from `dist/data/index.d.ts`
 
 ### `./databaseWorkbench`
 

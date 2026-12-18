@@ -1,12 +1,12 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { usePostedGif } from '@happier-dev/plugin-ui/data';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import type { LinkedGifExpressionRefV1 } from '@happier-dev/protocol/expressions/expressionRefV1';
 
 import {
   resolveLinkedGif,
-  type LinkedGifResolution,
   type PluginMediaSourceHostContext,
 } from '@/components/plugins/mediaSources/resolvePluginMediaSources';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -30,10 +30,6 @@ export type LinkedGifContentProps = LinkedGifViewProps &
     /** Revalidates when the projected media sources change (a source appears or is withdrawn). */
     mediaSourcesRevision?: unknown;
   }>;
-
-type GifState =
-  | Readonly<{ kind: 'resolving'; label: string }>
-  | LinkedGifResolution;
 
 /**
  * A posted linked GIF. Resolution belongs to `resolveLinkedGif`: with no admitted source it reads
@@ -63,52 +59,18 @@ export function LinkedGifContent(
     askBeforeLoadingExternalGifs,
     mediaSourcesRevision,
   } = props;
-  const [consent, setConsent] = React.useState(false);
-  // An answer belongs to the exact admission and consent it was decided under. A linked image is shown only while
-  // those inputs are unchanged, so a withdrawn source or re-asked consent drops the URL at once; a label state stays
-  // up while the owner re-decides, so an unchanged "unavailable" does not flicker.
-  const inputs = React.useMemo(
-    () => ({ context, expression, askBeforeLoadingExternalGifs, consent, mediaSourcesRevision }),
-    [askBeforeLoadingExternalGifs, consent, context, expression, mediaSourcesRevision],
+  const resolve = React.useCallback((consent: boolean, signal: AbortSignal) =>
+    resolveLinkedGif(context, expression, { askBeforeLoadingExternalGifs, consent }, signal),
+    [askBeforeLoadingExternalGifs, context, expression],
   );
-  const [settled, setSettled] = React.useState<Readonly<{
-    inputs: typeof inputs;
-    resolution: LinkedGifResolution;
-  }> | null>(null);
-  React.useEffect(() => {
-    const controller = new AbortController();
-    const settle = (resolution: LinkedGifResolution) => {
-      if (!controller.signal.aborted) setSettled({ inputs, resolution });
-    };
-    void resolveLinkedGif(
-      inputs.context,
-      inputs.expression,
-      {
-        askBeforeLoadingExternalGifs: inputs.askBeforeLoadingExternalGifs,
-        consent: inputs.consent,
-      },
-      controller.signal,
-    ).then(settle, () =>
-      settle({ kind: 'unavailable', label: inputs.expression.label }),
-    );
-    return () => controller.abort();
-  }, [inputs]);
-  const state: GifState =
-    settled &&
-    (settled.inputs === inputs || settled.resolution.kind !== 'linked')
-      ? settled.resolution
-      : { kind: 'resolving', label: expression.label };
-  // A link that resolved but whose image will not load reads as its label, unavailable.
-  const onImageError = React.useCallback(() => {
-    setSettled((current) =>
-      current?.inputs === inputs && current.resolution.kind === 'linked'
-        ? {
-            inputs,
-            resolution: { kind: 'unavailable', label: current.resolution.label },
-          }
-        : current,
-    );
-  }, [inputs]);
+  const { state, grantConsent, onImageError } = usePostedGif({
+    providerId: expression.providerId,
+    vendorId: expression.vendorId,
+    label: expression.label,
+    consentScope: context.accountLifetime,
+    availability: mediaSourcesRevision,
+    resolve,
+  });
 
   // The frame keeps one size through every state, so a GIF that loads does not move the thread.
   const frameWidth = theme.space.s48 * 5;
@@ -171,7 +133,7 @@ export function LinkedGifContent(
         testID={testID}
         accessibilityRole="button"
         accessibilityLabel={`${state.label}, ${t('agentInput.expressions.tapToLoad')}`}
-        onPress={() => setConsent(true)}
+        onPress={grantConsent}
         style={styles.root}
       >
         {placeholder}

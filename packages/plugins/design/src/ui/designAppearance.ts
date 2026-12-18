@@ -6,6 +6,7 @@
 import { useSyncExternalStore } from 'react';
 
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
+import type { DesignCommentExpressionHost } from './editor/designCollaboration.js';
 
 export type DesignAppearance = Readonly<{
   phone: boolean;
@@ -27,9 +28,13 @@ const schemeOf = (colorScheme: string | undefined) =>
 export function watchDesignAppearance(
   context: Pick<RenderContext, 'hostApi' | 'surface' | 'signal'>,
   view: Window = window,
-): DesignAppearanceSource {
+): DesignAppearanceSource & Readonly<{
+  postedGifAvailability: NonNullable<DesignCommentExpressionHost['postedGifAvailability']>;
+}> {
   const { hostApi, signal } = context;
   const listeners = new Set<() => void>();
+  const postedGifListeners = new Set<() => void>();
+  let postedGifRevision = context.surface.postedGifRevision;
   let current: DesignAppearance = {
     phone: view.innerWidth < PHONE_WIDTH,
     mode: schemeOf(context.surface.colorScheme),
@@ -55,11 +60,17 @@ export function watchDesignAppearance(
   void (async () => {
     try {
       const watch = await hostApi.watchContext(
-        (surface) =>
+        (surface) => {
+          if (signal.aborted) return;
+          if (postedGifRevision !== surface.postedGifRevision) {
+            postedGifRevision = surface.postedGifRevision;
+            for (const listener of postedGifListeners) listener();
+          }
           update({
             mode: schemeOf(surface.colorScheme),
             sideChatDocked: surface.page?.sideChatDocked === true,
-          }),
+          });
+        },
         { signal },
       );
       if (signal.aborted) void watch.dispose();
@@ -72,6 +83,13 @@ export function watchDesignAppearance(
     }
   })();
   return {
+    postedGifAvailability: {
+      current: () => postedGifRevision,
+      subscribe(listener) {
+        postedGifListeners.add(listener);
+        return () => { postedGifListeners.delete(listener); };
+      },
+    },
     current: () => current,
     subscribe(onChange) {
       listeners.add(onChange);

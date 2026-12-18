@@ -3181,7 +3181,10 @@ function PluginSurfaceHostMount(props: Readonly<(
         ? resolvedSurfaceTarget.target : null;
     const hostsDesignExpressions = mountedPluginId === DESIGN_PLUGIN_ID && renderer.kind === 'hostedWeb'
         && props.binding?.openableContent === undefined;
-    const { context: expressionMedia } = useExpressionMediaSourceContext(hostsDesignExpressions);
+    const { context: expressionMedia, mediaSourcesRevision } = useExpressionMediaSourceContext(hostsDesignExpressions);
+    const postedGifMediaRevision = React.useMemo(() => hostsDesignExpressions
+        ? { context: expressionMedia, mediaSourcesRevision }
+        : undefined, [expressionMedia, hostsDesignExpressions, mediaSourcesRevision]);
     const expressionMediaRef = React.useRef(expressionMedia);
     expressionMediaRef.current = expressionMedia;
     const createMountedHostApiHandlers = React.useCallback<BoundPluginSurfaceMountedHostApiHandlersFactory>((input) => {
@@ -4197,6 +4200,7 @@ function PluginSurfaceHostMount(props: Readonly<(
                 target: surfaceTarget,
                 accountEncryptionMode,
                 translations: surfaceTranslations,
+                ...(postedGifMediaRevision ? { postedGifMediaRevision } : {}),
                 ...(targetedContributions ? { targetedContributions } : {}),
             }
             : undefined;

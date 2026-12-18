@@ -446,6 +446,7 @@ export function createPluginSurfaceContext(input: Readonly<{
     machineConnectionPending?: SurfaceContext['machineConnectionPending'];
     machineExecutionReady?: SurfaceContext['machineExecutionReady'];
     requesterExecutionReady?: SurfaceContext['requesterExecutionReady'];
+    postedGifRevision?: SurfaceContext['postedGifRevision'];
 }>): SurfaceContext {
     const scope = input.accountLifetime?.isCurrent() === true ? input.accountLifetime.scope : null;
     return freezeOwnedContext({
@@ -481,6 +482,7 @@ export function createPluginSurfaceContext(input: Readonly<{
         ...(input.machineConnectionPending === undefined ? {} : { machineConnectionPending: input.machineConnectionPending }),
         ...(input.machineExecutionReady === undefined ? {} : { machineExecutionReady: input.machineExecutionReady }),
         ...(input.requesterExecutionReady === undefined ? {} : { requesterExecutionReady: input.requesterExecutionReady }),
+        ...(input.postedGifRevision === undefined ? {} : { postedGifRevision: input.postedGifRevision }),
     });
 }
 
