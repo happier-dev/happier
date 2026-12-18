@@ -1319,37 +1319,90 @@ describe('runStandardAcpProvider', () => {
     expect(onDispose).toHaveBeenCalledTimes(1);
   });
 
-  it('rebinds providerInputConsumer on session swap', async () => {
+  it('delivers pending input through the real input consumer after session swap', async () => {
     const harness = createHarness();
-    const rebindConsumer = vi.fn();
-    harness.deps.createPermissionModeQueueStateFn = () => ({
-      messageQueue: { reset: () => undefined, size: () => 0 },
-      rebindSession: vi.fn(),
-      getCurrentPermissionMode: () => 'default',
-      setCurrentPermissionMode: () => undefined,
-      getCurrentPermissionModeUpdatedAt: () => 0,
-      setCurrentPermissionModeUpdatedAt: () => undefined,
-    });
-    harness.deps.createSessionProviderInputConsumerFn = () => ({
-      drainPending: vi.fn(async () => ({ materialized: 0, stoppedReason: 'no_pending' })),
-      closeProviderInputAdmissionAndWaitForDispatches: vi.fn(async () => undefined),
-      rebindSession: rebindConsumer,
-    });
-    const swappedSession = { ...harness.session, sessionId: 'swapped-real-session' };
+    // Use real permission-mode queue state and real SessionProviderInputConsumer (no internal mocks).
+    delete harness.deps.createPermissionModeQueueStateFn;
+    delete harness.deps.createSessionProviderInputConsumerFn;
+
+    let swappedUserMessageHandler: ((message: any, info?: any) => void | Promise<void>) | null = null;
+    let offlineMaterializeCalls = 0;
+    let swappedMaterialized = false;
+    const offlineInitialSession = {
+      ...harness.session,
+      sessionId: 'offline-stub-session',
+      onUserMessage: () => undefined,
+      materializeNextPendingMessageSafely: async () => {
+        offlineMaterializeCalls += 1;
+        return { type: 'deferred' as const, reason: 'supervisor_offline' as const };
+      },
+      waitForPendingEligibilityUpdate: (signal?: AbortSignal) => new Promise<boolean>((resolve) => {
+        if (signal?.aborted) {
+          resolve(false);
+          return;
+        }
+        signal?.addEventListener('abort', () => resolve(false), { once: true });
+      }),
+    };
+    const swappedSession = {
+      ...harness.session,
+      sessionId: 'swapped-real-session',
+      onUserMessage: (handler: (message: any, info?: any) => void | Promise<void>) => {
+        swappedUserMessageHandler = handler;
+      },
+      materializeNextPendingMessageSafely: async () => {
+        if (swappedMaterialized) return { type: 'no_pending' as const };
+        swappedMaterialized = true;
+        await swappedUserMessageHandler?.(
+          {
+            role: 'user',
+            content: { type: 'text', text: 'delivered after session swap' },
+            localId: 'local-swapped-pending-1',
+            meta: {},
+          },
+          { pendingProviderAction: 'send', providerAcceptancePending: true },
+        );
+        return {
+          type: 'materialized' as const,
+          localId: 'local-swapped-pending-1',
+          seq: 1,
+          content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'delivered after session swap' } } },
+        };
+      },
+      waitForPendingEligibilityUpdate: async () => false,
+    };
+
+    let triggerSessionSwap: ((next: any) => Promise<void>) | null = null;
     harness.deps.initializeBackendRunSessionFn = async ({ onSessionSwap }: any) => {
-      await onSessionSwap(swappedSession);
+      triggerSessionSwap = onSessionSwap;
       return {
-        session: harness.session,
+        session: offlineInitialSession,
         reconnectionHandle: null,
         reportedSessionId: 'session-1',
         attachedToExistingSession: false,
       };
     };
 
+    let deliveredBatch: { message: { text: string; localId?: string }; userMessageLocalIds?: readonly string[] } | null = null;
+    harness.deps.runPermissionModePromptLoopFn = async (params: any) => {
+      const controller = new AbortController();
+      const nextInputPromise = params.inputConsumer.waitForNextInput({
+        abortSignal: controller.signal,
+      });
+      await vi.waitFor(() => expect(offlineMaterializeCalls).toBeGreaterThanOrEqual(1));
+      await triggerSessionSwap?.(swappedSession);
+      deliveredBatch = await nextInputPromise;
+    };
+
     await runStandardAcpProvider(harness.opts, harness.config, harness.deps);
 
-    expect(rebindConsumer).toHaveBeenCalledTimes(1);
-    expect(rebindConsumer).toHaveBeenCalledWith(swappedSession);
+    expect(deliveredBatch).toMatchObject({
+      message: {
+        text: 'delivered after session swap',
+        localId: 'local-swapped-pending-1',
+      },
+      userMessageLocalIds: ['local-swapped-pending-1'],
+    });
   });
 
   it('cancels pending permissions before backend resource cleanup on natural completion', async () => {

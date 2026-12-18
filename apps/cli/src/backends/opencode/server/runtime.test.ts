@@ -16620,4 +16620,343 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
       restoreEnv();
     }
   });
+
+  it('retains speculative steer-matching text until message.updated confirms assistant role and discards stale retry status polls', async () => {
+    const restoreEnv = withEnvForTest({
+      HAPPIER_OPENCODE_SERVER_STATUS_POLL_ENABLED: '1',
+      HAPPIER_OPENCODE_SERVER_STATUS_POLL_INTERVAL_MS: '15',
+    });
+    const client = createFakeClient();
+    const session = createFakeSession();
+    let resolveStaleStatusPoll!: (value: { ses_1: { type: string; attempt?: number; message?: string; next?: number } }) => void;
+    let statusPollCalls = 0;
+    client.sessionStatusList.mockImplementation(() => {
+      statusPollCalls += 1;
+      if (statusPollCalls === 1) {
+        return new Promise((resolve) => {
+          resolveStaleStatusPoll = resolve;
+        });
+      }
+      return Promise.resolve({ ses_1: { type: 'busy' } });
+    });
+    const runtime = createOpenCodeServerRuntime({
+      directory: '/tmp',
+      session,
+      messageBuffer: new MessageBuffer(),
+      mcpServers: {},
+      permissionHandler: createFakePermissionHandler() as unknown as ProviderEnforcedPermissionHandler,
+      onThinkingChange: vi.fn(),
+    }, {
+      createClient: async () => client as unknown as OpenCodeServerRuntimeClient,
+    });
+
+    let promptPromise: Promise<void> | null = null;
+    try {
+      try {
+        await runtime.startOrLoad({ resumeId: 'ses_1', importHistory: false });
+        // Pre-prompt history contains a completed assistant message whose text also equals "keep going".
+        // Replayed events for it during a steered turn must NEVER leak into the durable transcript.
+        client.sessionMessagesListRaw.mockResolvedValueOnce([
+          { info: { id: 'msg_pre_assistant_echo', sessionID: 'ses_1', role: 'assistant', finish: 'stop', time: { created: 10, completed: 11 } }, parts: [{ type: 'text', text: 'keep going' }] },
+        ]);
+        runtime.beginTurn();
+        promptPromise = (runtime as unknown as {
+          sendPromptWithMeta: (params: { text: string; localId: string }) => Promise<void>;
+        }).sendPromptWithMeta({ text: 'initial task', localId: 'local-spec-u1' });
+        let rejected: unknown = null;
+        void promptPromise.catch((err) => {
+          rejected = err;
+        });
+        await expect.poll(() => statusPollCalls).toBeGreaterThanOrEqual(1);
+
+        // Advance poll epoch via live SSE busy before the stale status poll returns a usage-limit retry.
+        await client.__emit({
+          directory: '/tmp',
+          payload: { type: 'session.status', properties: { sessionID: 'ses_1', status: { type: 'busy' } } },
+        });
+        resolveStaleStatusPoll({
+          ses_1: { type: 'retry', attempt: 1, message: 'Usage limit exceeded', next: Date.now() + 60_000 },
+        });
+        await flushTranscriptCommitMicrotasks();
+        expect(rejected).toBeNull();
+
+        // Stream an earlier assistant reply so turnStreamedAssistantMessageIds is non-empty, then steer "keep going".
+        await client.__emit({
+          directory: '/tmp',
+          payload: { type: 'message.updated', properties: { info: { id: 'msg_a1_pre', sessionID: 'ses_1', role: 'assistant', time: { created: 101 } } } },
+        });
+        await client.__emit({
+          directory: '/tmp',
+          payload: { type: 'message.part.updated', properties: { part: { id: 'p_a1_pre', sessionID: 'ses_1', messageID: 'msg_a1_pre', type: 'text', text: 'Working...' } } },
+        });
+
+        await runtime.steerPrompt('keep going', { localId: 'local-spec-u2' });
+        await client.__emit({
+          directory: '/tmp',
+          payload: { type: 'message.updated', properties: { info: { id: 'msg_u2_real', sessionID: 'ses_1', role: 'user', time: { created: 110 } } } },
+        });
+        await client.__emit({
+          directory: '/tmp',
+          payload: { type: 'message.part.updated', properties: { part: { id: 'p_u2_real', sessionID: 'ses_1', messageID: 'msg_u2_real', type: 'text', text: 'keep going' } } },
+        });
+
+        // Send an identical-text steer so turnPendingSteeredPromptTexts contains "keep going", then emit an
+        // assistant reply whose text ALSO equals "keep going" BEFORE its assistant message.updated arrives,
+        // plus a second assistant message that starts with "keep going" and grows before message.updated
+        // (proving the earlier speculative snapshot does not truncate streamed assistant text).
+        // Replayed pre-prompt terminal assistant must neither leak into transcript nor mark terminal
+        // completion on idle (even when a steer subsequently fails with 409 rollback).
+        await client.__emit({
+          directory: '/tmp',
+          payload: { type: 'message.part.updated', properties: { part: { id: 'p_pre_echo', sessionID: 'ses_1', messageID: 'msg_pre_assistant_echo', type: 'text', text: 'keep going' } } },
+        });
+        await client.__emit({
+          directory: '/tmp',
+          payload: {
+            type: 'message.updated',
+            properties: {
+              info: {
+                id: 'msg_pre_assistant_echo',
+                sessionID: 'ses_1',
+                role: 'assistant',
+                finish: 'stop',
+                time: { created: 10, completed: 11 },
+              },
+            },
+          },
+        });
+        client.sessionPromptAsync.mockRejectedValueOnce(
+          new Error('OpenCode HTTP POST /api/session/ses_1/prompt failed: 409 Conflict'),
+        );
+        await expect(runtime.steerPrompt('rejected steer after pre-prompt replay', { localId: 'local-spec-409' }))
+          .rejects.toBeInstanceOf(ProviderPromptSubmissionRejectedBeforeEffectError);
+        client.sessionMessagesListRaw.mockResolvedValueOnce([
+          { info: { id: 'msg_pre_assistant_echo', sessionID: 'ses_1', role: 'assistant', finish: 'stop', time: { created: 10, completed: 11 } }, parts: [{ type: 'text', text: 'keep going' }] },
+        ]);
+        let settledBeforeRealReply = false;
+        void promptPromise.then(() => {
+          settledBeforeRealReply = true;
+        });
+        await client.__emit({
+          directory: '/tmp',
+          payload: { type: 'session.idle', properties: { sessionID: 'ses_1' } },
+        });
+        await flushTranscriptCommitMicrotasks();
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        expect(settledBeforeRealReply).toBe(false);
+
+        await client.__emit({
+          directory: '/tmp',
+          payload: { type: 'session.status', properties: { sessionID: 'ses_1', status: { type: 'busy' } } },
+        });
+        await runtime.steerPrompt('keep going', { localId: 'local-spec-u3' });
+        await client.__emit({
+          directory: '/tmp',
+          payload: { type: 'message.part.updated', properties: { part: { id: 'p_a3_echo', sessionID: 'ses_1', messageID: 'msg_a3_echo', type: 'text', text: 'keep going' } } },
+        });
+        await client.__emit({
+          directory: '/tmp',
+          payload: { type: 'message.part.updated', properties: { part: { id: 'p_a3_grow', sessionID: 'ses_1', messageID: 'msg_a3_grow', type: 'text', text: 'keep going' } } },
+        });
+        await client.__emit({
+          directory: '/tmp',
+          payload: { type: 'message.part.updated', properties: { part: { id: 'p_a3_grow', sessionID: 'ses_1', messageID: 'msg_a3_grow', type: 'text', text: 'keep going — all checks passed' } } },
+        });
+        await client.__emit({
+          directory: '/tmp',
+          payload: { type: 'message.updated', properties: { info: { id: 'msg_u3_real', sessionID: 'ses_1', role: 'user', time: { created: 120 } } } },
+        });
+        await client.__emit({
+          directory: '/tmp',
+          payload: { type: 'message.part.updated', properties: { part: { id: 'p_u3_real', sessionID: 'ses_1', messageID: 'msg_u3_real', type: 'text', text: 'keep going' } } },
+        });
+        await client.__emit({
+          directory: '/tmp',
+          payload: {
+            type: 'message.updated',
+            properties: {
+              info: {
+                id: 'msg_a3_grow',
+                sessionID: 'ses_1',
+                role: 'assistant',
+                parentID: 'msg_u3_real',
+                time: { created: 121 },
+              },
+            },
+          },
+        });
+        await client.__emit({
+          directory: '/tmp',
+          payload: {
+            type: 'message.updated',
+            properties: {
+              info: {
+                id: 'msg_a3_echo',
+                sessionID: 'ses_1',
+                role: 'assistant',
+                parentID: 'msg_u3_real',
+                finish: 'stop',
+                time: { created: 122, completed: 125 },
+              },
+            },
+          },
+        });
+        await client.__emit({
+          directory: '/tmp',
+          payload: { type: 'session.idle', properties: { sessionID: 'ses_1' } },
+        });
+        await expect(promptPromise).resolves.toBeUndefined();
+
+        const committedRows = getCommittedTranscriptRows(session, { type: 'message' });
+        const committed = committedRows.map((row) => String(row.body.message ?? ''));
+        expect(committed).toContain('keep going');
+        expect(committed).toContain('keep going — all checks passed');
+        expect(committedRows.some((row) => row.meta?.opencodeMessageId === 'msg_pre_assistant_echo')).toBe(false);
+      } finally {
+        await runtime.cancel().catch(() => {});
+        await promptPromise?.catch(() => undefined);
+        await runtime.reset().catch(() => {});
+      }
+    } finally {
+      restoreEnv();
+    }
+  });
+
+  it('recovers failed native child permission replies without blocking parent steering or duplicating in-flight POSTs across parent turn rollover', async () => {
+    const restoreEnv = withEnvForTest({
+      HAPPIER_OPENCODE_SERVER_STATUS_POLL_ENABLED: '0',
+    });
+    const client = createFakeClient();
+    let agentState: AgentState = { requests: {}, completedRequests: {} };
+    const session = { ...createFakeSession(), getAgentStateSnapshot: () => agentState };
+    const permissionSession = createMutableApiSessionClientFixture({
+      overrides: {
+        sessionId: session.sessionId,
+        getAgentStateSnapshot: () => agentState,
+        updateAgentState: async (updater) => {
+          agentState = updater(agentState);
+        },
+        updateAgentStateRequestSettlement: async (updater) => {
+          agentState = updater(agentState);
+        },
+      },
+    });
+    const permissionHandler = new ProviderEnforcedPermissionHandler(permissionSession, { logPrefix: '[Test]' });
+    const respondToPermission = (payload: unknown) => permissionSession.rpcHandlerManager.invokeLocal('permission', payload);
+    const runtime = createOpenCodeServerRuntime({
+      directory: '/tmp',
+      session,
+      messageBuffer: new MessageBuffer(),
+      mcpServers: {},
+      permissionHandler,
+      getPermissionMode: () => 'default',
+      onThinkingChange: vi.fn(),
+    }, {
+      createClient: async () => client as unknown as OpenCodeServerRuntimeClient,
+    });
+
+    let turn1Promise: Promise<void> | null = null;
+    let turn2Promise: Promise<void> | null = null;
+    try {
+      try {
+        await runtime.startOrLoad({});
+        runtime.beginTurn();
+        turn1Promise = (runtime as unknown as {
+          sendPromptWithMeta: (params: { text: string; localId: string }) => Promise<void>;
+        }).sendPromptWithMeta({ text: 'launch child', localId: 'local-child-rec-t1' });
+        void turn1Promise.catch(() => undefined);
+        await expect.poll(() => client.sessionPromptAsync.mock.calls.length).toBe(1);
+        const t1UserId = readOpenCodePromptAsyncCall(client, 0).messageId!;
+
+        // Register a background Task child session.
+        await client.__emit({
+          directory: '/tmp',
+          payload: {
+            type: 'message.part.updated',
+            properties: {
+              part: {
+                id: 'child-launch',
+                type: 'tool',
+                sessionID: 'ses_1',
+                messageID: 'msg_parent_launch',
+                callID: 'task-child-1',
+                tool: 'task',
+                state: { status: 'completed', input: { background: true }, metadata: { sessionId: 'ses_child_1', background: true } },
+              },
+            },
+          },
+        });
+
+        // Hold the child permission reply POST in flight across a parent turn rollover.
+        let rejectFirstChildReply!: (err: Error) => void;
+        client.permissionReply
+          .mockImplementationOnce(() => new Promise<boolean>((_resolve, reject) => {
+            rejectFirstChildReply = reject;
+          }))
+          .mockResolvedValueOnce(true);
+        client.permissionList.mockResolvedValue([
+          { id: 'perm_child_1', sessionID: 'ses_child_1', permission: 'bash', patterns: ['echo child'], always: [], metadata: {} },
+        ]);
+
+        await client.__emit({
+          directory: '/tmp',
+          payload: {
+            type: 'permission.asked',
+            properties: { id: 'perm_child_1', sessionID: 'ses_child_1', permission: 'bash', patterns: ['echo child'], always: [], metadata: {} },
+          },
+        });
+        await expect.poll(() => Object.keys(agentState.requests ?? {})).toContain('perm_child_1');
+        // Child permission request must never block parent steering!
+        expect(runtime.canSteerPrompt()).toBe(true);
+
+        await respondToPermission({ id: 'perm_child_1', approved: false, decision: 'denied' });
+        await expect.poll(() => client.permissionReply.mock.calls.length).toBe(1);
+        expect(client.permissionReply).toHaveBeenNthCalledWith(1, { requestId: 'perm_child_1', reply: 'reject' });
+
+        // Complete Turn 1 and start Turn 2 while child permission reply POST #1 is STILL unsettled.
+        await client.__emit({
+          directory: '/tmp',
+          payload: {
+            type: 'message.updated',
+            properties: { info: { id: 'msg_t1_done', sessionID: 'ses_1', role: 'assistant', parentID: t1UserId, finish: 'stop', time: { created: 105, completed: 106 } } },
+          },
+        });
+        await client.__emit({
+          directory: '/tmp',
+          payload: { type: 'session.idle', properties: { sessionID: 'ses_1' } },
+        });
+        await expect(turn1Promise).resolves.toBeUndefined();
+
+        runtime.beginTurn();
+        turn2Promise = (runtime as unknown as {
+          sendPromptWithMeta: (params: { text: string; localId: string }) => Promise<void>;
+        }).sendPromptWithMeta({ text: 'turn 2', localId: 'local-child-rec-t2' });
+        void turn2Promise.catch(() => undefined);
+        await expect.poll(() => client.sessionPromptAsync.mock.calls.length).toBe(2);
+
+        // Even if server.connected or an inventory refresh fires during Turn 2 while POST #1 is still in flight,
+        // it must NOT send a duplicate permissionReply POST.
+        await client.__emit({
+          directory: '/tmp',
+          payload: { type: 'server.connected', properties: {} },
+        });
+        await flushTranscriptCommitMicrotasks();
+        expect(client.permissionReply).toHaveBeenCalledTimes(1);
+
+        // Now POST #1 fails: child failure recovery must automatically schedule an inventory refresh and replay
+        // the exact recorded 'reject' verdict without blocking Turn 2 steering!
+        rejectFirstChildReply(new Error('transient child reply failure'));
+        await expect.poll(() => client.permissionReply.mock.calls.length).toBe(2);
+        expect(client.permissionReply).toHaveBeenNthCalledWith(2, { requestId: 'perm_child_1', reply: 'reject' });
+        expect(runtime.canSteerPrompt()).toBe(true);
+      } finally {
+        await runtime.cancel().catch(() => {});
+        await turn1Promise?.catch(() => undefined);
+        await turn2Promise?.catch(() => undefined);
+        await runtime.reset().catch(() => {});
+      }
+    } finally {
+      restoreEnv();
+    }
+  });
 });

@@ -178,8 +178,8 @@ describe('publishInFlightSteerCapability — unavailable-reason seam (lane P, O-
       updateAgentState: async (_updater: (current: AgentState) => AgentState) => undefined,
     };
     await expect(publishInFlightSteerCapability({
-      session: noopSession as any,
-      runtime: { supportsInFlightSteer: () => true, canSteerPrompt: () => true } as any,
+      session: noopSession,
+      runtime: { supportsInFlightSteer: () => true, canSteerPrompt: () => true },
     })).resolves.toBe(false);
   });
 });
