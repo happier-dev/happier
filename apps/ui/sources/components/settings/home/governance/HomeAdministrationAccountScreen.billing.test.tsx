@@ -576,6 +576,22 @@ describe('the billing sheets', () => {
     expect([changes.props.from.id, changes.props.to.id]).toEqual(['pro', 'plus']);
   });
 
+  it('uses the signed remaining plan and changes it when the owner selects immediate cancellation', async () => {
+    const home = await addHome({
+      person: {
+        ...polarPerson(),
+        polarCancellationPlans: { now: 'plus', periodEnd: null },
+      },
+    });
+    const screen = await renderWithBilling(home);
+    await openSheet(screen, 'home-billing-person-cancel', 'home-billing-cancel-body');
+    const nextPlan = () => screen.tree.root.findAllByProps({ testID: 'home-billing-cancel-changes' })
+      .find(node => node.props.to !== undefined)?.props.to.id;
+    expect(nextPlan()).toBeNull();
+    await press(screen, 'home-billing-cancel-timing:now');
+    expect(nextPlan()).toBe('plus');
+  });
+
   it('lets an agent propose ending a grant and reaches the Home only after approval', async () => {
     const serverId = await addHome();
     const input = { accountId: 'ada', target: 'grant', timing: 'now' };
@@ -978,7 +994,7 @@ describe('a person’s balances and the sheets that change them', () => {
   });
 
   it('says what changes when a subscription is cancelled, against Cloud Free', async () => {
-    const home = await addHome();
+    const home = await addHome({ person: { ...polarPerson(), polarCancellationPlans: { now: null, periodEnd: null } } });
     const screen = await renderWithBilling(home);
 
     await openSheet(screen, 'home-billing-person-cancel', 'home-billing-cancel-body');

@@ -19036,3 +19036,12 @@ Home projects the same paid-seat fact it uses for the portal. The App keeps
 Seats reachable while Plans is enabled, even when the Home stops selling seats.
 A summary without the hint uses the paid Plans feature decision. The new field
 ships with its strict Team readers in the unpublished 0.3 direct cut.
+
+### Home Billing cancellation preview
+
+Signed Home Billing people detail can include `polarCancellationPlans` when verified
+Polar coverage supplies the effective plan. It reports the remaining paid plan ID
+for immediate cancellation and, when the paid period end is known, for scheduled
+cancellation. An explicit `null` means no remaining paid plan. Clients omit the
+comparison when the field for that timing is absent. The strict Home detail
+producer and consumers ship together in the unpublished 0.3 cut.

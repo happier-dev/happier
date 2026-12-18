@@ -39,12 +39,12 @@ import { publishHomeWorkerWake } from "@/app/workers/homeWorkerWake";
 import { getDbProviderFromEnv, prismaRuntime } from "@/storage/prisma";
 import { applyUsageGrantInTx, applyUsageGrantsInTx, publishUsageGrantChangesInTx, RESETTABLE_USAGE_METRICS, USAGE_GRANT_BATCH_OWNER_CHUNK_SIZE, type ResettableUsageMetric } from "@/app/plans/usageGrants";
 import { readAccountEntitlementPageInTx, readHostedAccountLimitsInTx } from "@/app/plans/accountPlanEntitlement";
-import { countEffectiveAccountPlansInTx, readEffectiveAccountPlanPageInTx } from "@/app/plans/accountEntitlementSql";
+import { countEffectiveAccountPlansInTx, readAccountEntitlementSqlRowsInTx, readEffectiveAccountPlanPageInTx, readProjectedEffectiveAccountPlanIdInTx } from "@/app/plans/accountEntitlementSql";
 import { readAccountQuotaSnapshotInTx, resolveAccountQuotaOwner } from "@/app/plans/planQuotaSnapshot";
 import { adjustPrepaidCreditsInTx, readPrepaidBalanceInTx, type PrepaidCreditMeter } from "@/app/plans/creditLedgerFacade";
 import { activePlanGrantWhere, readActivePlanGrantInTx, reconcileLocalBillingInTx } from "@/app/billing/reconcileBilling";
 import { readProviderPlanCandidatesInTx } from "@/app/billing/providerPlanCandidates";
-import { pickActiveProviderBillingPlan } from "@/app/billing/billingFacts";
+import { pickAccountBillingPlan, pickActiveProviderBillingPlan } from "@/app/billing/billingFacts";
 import { readBillingQueueFactsInTx, readBillingQueueIssueFactsInTx } from "@/app/billing/billingQueueFacts";
 import { readPlansConfig } from "@/app/plans/plansConfig";
 import { resolveLimitTable } from "@/app/plans/accountLimits";
@@ -318,26 +318,42 @@ export async function readHomeBillingPersonInTx(tx: Tx, input: Readonly<{
     if (!actor || !resolveHomeGovernanceAuthority(actor).manageHomeSettings) {
         return { status: "rejected", code: "home_governance_forbidden" } as const;
     }
-    const effective = await readEffectiveAccountPlanPageInTx(tx, {
-        env: input.env, now: input.now, accountIds: [input.accountId], take: 1,
-    });
-    if (!effective.ok) return { status: "rejected", code: "home_billing_quota_unavailable" } as const;
-    const account = effective.rows[0];
+    const table = resolveLimitTable(input.env, input.now);
+    if (!table.ok) return { status: "rejected", code: "home_billing_quota_unavailable" } as const;
+    const [account] = await readAccountEntitlementSqlRowsInTx(tx, { table, now: input.now, accountId: input.accountId, take: 1 });
     if (!account) return { status: "rejected", code: "home_account_not_found" } as const;
     const [provider, manualGrant, quota] = await Promise.all([
-        readProviderPlanCandidatesInTx(tx, account.accountId, input.now),
-        readActivePlanGrantInTx(tx, account.accountId, effective.planOrder, input.now),
+        readProviderPlanCandidatesInTx(tx, account.accountId, input.now, account),
+        readActivePlanGrantInTx(tx, account.accountId, table.planOrder, input.now),
         readAccountQuotaSnapshotInTx(tx, { accountId: account.accountId, env: input.env, now: input.now }),
     ]);
     const providerAfterGrant = manualGrant && provider.verified
-        ? pickActiveProviderBillingPlan(provider.candidates, effective.planOrder, input.now)
+        ? pickActiveProviderBillingPlan(provider.candidates, table.planOrder, input.now)
         : null;
+    const activePolar = provider.verified
+        ? pickActiveProviderBillingPlan(provider.candidates.filter(candidate => candidate.source === 'polar'), table.planOrder, input.now)
+        : null;
+    const polarCancellationPlans = activePolar && account.effectivePlanSource === 'polar' ? await (async () => {
+        const remaining = provider.candidates.filter(candidate => candidate.source !== 'polar');
+        const project = async (now: Date, grant: typeof manualGrant) => {
+            const personal = pickAccountBillingPlan(remaining, grant, table.planOrder, now);
+            return readProjectedEffectiveAccountPlanIdInTx(tx, { table, accountId: account.accountId, now, personal });
+        };
+        const periodEnd = activePolar.endsAt;
+        const [now, atPeriodEnd] = await Promise.all([
+            project(input.now, manualGrant),
+            periodEnd ? readActivePlanGrantInTx(tx, account.accountId, table.planOrder, periodEnd)
+                .then(grant => project(periodEnd, grant)) : undefined,
+        ]);
+        return { now, ...(atPeriodEnd !== undefined ? { periodEnd: atPeriodEnd } : {}) };
+    })() : undefined;
     return { status: "ok", result: {
         accountId: account.accountId,
         effective: { planId: account.effectivePlanId, source: account.effectivePlanSource,
             endsAt: account.effectivePlanEndsAt?.getTime() ?? null },
         manualGrant: manualGrant ? { planId: manualGrant.planId, endsAt: manualGrant.endsAt?.getTime() ?? null } : null,
         ...(providerAfterGrant ? { providerPlanAfterGrantEnds: providerAfterGrant.planId } : {}),
+        ...(polarCancellationPlans ? { polarCancellationPlans } : {}),
         providerFactsVerified: provider.verified,
         providerPlans: provider.verified ? provider.candidates.map((candidate) => ({
             planId: candidate.planId, source: candidate.source,

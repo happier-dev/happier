@@ -327,6 +327,20 @@ describe("Home Billing People route", () => {
             planId: "plus", source: "app_store", endsAt: new Date(Date.now() + 86_400_000),
             renews: true, voiceBillingBlocked: false,
         }], true));
+        const [storePayer, seatedPayer] = await Promise.all(['store', 'team'].map(fixture => db.account.create({ data: {
+            publicKey: `billing-detail-polar-${fixture}`, plan: 'pro', planSource: 'polar', encryptionMode: 'plain',
+        } })));
+        const storeEndsAt = new Date(Date.now() + 86_400_000);
+        const polarEndsAt = new Date(Date.now() + 2 * 86_400_000);
+        const polar = { planId: 'pro', source: 'polar', endsAt: polarEndsAt, renews: true, voiceBillingBlocked: false } as const;
+        await inTx(async tx => {
+            await writeProviderPlanCandidatesInTx(tx, storePayer.id, [polar, {
+                planId: 'plus', source: 'app_store', endsAt: storeEndsAt, renews: false, voiceBillingBlocked: false,
+            }], true);
+            await writeProviderPlanCandidatesInTx(tx, seatedPayer.id, [polar], true);
+        });
+        const team = await db.team.create({ data: { name: 'Covered Team', paidSeats: 2 } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: seatedPayer.id, role: 'member', status: 'active' } });
         const token = (accountId: string) => auth.createToken(accountId, undefined, { signIn: { none: "readiness" },
             kind: "account", authority: "present_user",
             authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
@@ -334,8 +348,8 @@ describe("Home Billing People route", () => {
         const saved = process.env.HAPPIER_PLANS__CONFIG;
         process.env.HAPPIER_PLANS__CONFIG = JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1);
         try {
-            const post = (bearer: string) => app.inject({ method: "POST", url: "/v1/home/billing/people/get",
-                headers: { authorization: `Bearer ${bearer}` }, payload: { accountId: target.id },
+            const post = (bearer: string, accountId = target.id) => app.inject({ method: "POST", url: "/v1/home/billing/people/get",
+                headers: { authorization: `Bearer ${bearer}` }, payload: { accountId },
             });
             expect((await post(await token(other.id))).json()).toEqual({ error: "home_governance_forbidden" });
             expect((await post(await token(owner.id))).json()).toMatchObject({
@@ -344,6 +358,21 @@ describe("Home Billing People route", () => {
                 providerFactsVerified: true,
                 providerPlans: [expect.objectContaining({ planId: "plus", source: "app_store" })],
                 providerPlanAfterGrantEnds: "plus",
+            });
+            const ownerToken = await token(owner.id);
+            const storePreview = await post(ownerToken, storePayer.id);
+            expect(storePreview.statusCode).toBe(200);
+            expect(storePreview.json()).toMatchObject({
+                effective: { planId: 'pro', source: 'polar' },
+                manualGrant: null,
+                providerFactsVerified: true,
+                polarCancellationPlans: { now: 'plus', periodEnd: null },
+            });
+            const teamPreview = await post(ownerToken, seatedPayer.id);
+            expect(teamPreview.statusCode).toBe(200);
+            expect(teamPreview.json()).toMatchObject({
+                effective: { planId: 'pro', source: 'polar' },
+                polarCancellationPlans: { now: 'pro', periodEnd: 'pro' },
             });
         } finally {
             if (saved === undefined) delete process.env.HAPPIER_PLANS__CONFIG;

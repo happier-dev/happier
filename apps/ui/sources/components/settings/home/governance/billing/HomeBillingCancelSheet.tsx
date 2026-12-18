@@ -112,11 +112,13 @@ export function HomeBillingCancelSheet(
   const planId = target === 'polar'
     ? polar?.planId ?? person.effective.planId
     : grant?.planId ?? person.effective.planId;
-  const remainingPlanId = target === 'polar' ? grant?.planId ?? null : person.providerPlanAfterGrantEnds;
   const plan = homeBillingPlanName(planId, subject.plans);
   const [timing, setTiming] = React.useState<'period_end' | 'now'>(
     target === 'polar' ? 'period_end' : 'now',
   );
+  const remainingPlanId = target === 'polar'
+    ? timing === 'now' ? person.polarCancellationPlans?.now : person.polarCancellationPlans?.periodEnd
+    : person.providerPlanAfterGrantEnds;
   const [refund, setRefund] = React.useState(false);
   const [note, setNote] = React.useState('');
   const [done, setDone] = React.useState<Readonly<{

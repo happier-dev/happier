@@ -34,6 +34,14 @@ export function pickActiveProviderBillingPlan(
     return pickBillingPlan(candidates.filter(candidate => !candidate.endsAt || candidate.endsAt > now), planOrder);
 }
 
+/** Provider and active grant coverage use the same winner for billing and its previews. */
+export function pickAccountBillingPlan(
+    candidates: readonly DerivedPlanFacts[], grant: DerivedPlanFacts | null, planOrder: readonly string[], now: Date,
+): DerivedPlanFacts | null {
+    const provider = pickActiveProviderBillingPlan(candidates, planOrder, now);
+    return pickBillingPlan([provider, grant].filter((plan): plan is DerivedPlanFacts => plan !== null), planOrder);
+}
+
 export function combineBillingFacts(facts: readonly DerivedBillingFacts[], planOrder: readonly string[]): DerivedBillingFacts {
     const support = facts.map(({ supporter }) => supporter);
     const earned = support.some((item) => item.earned);

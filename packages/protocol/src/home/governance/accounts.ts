@@ -220,6 +220,11 @@ export const HomeBillingPersonGetResultV1Schema = lazyZodSchema(() => z.strictOb
     endsAt: z.nullable(z.number().check(z.int(), z.minimum(0))),
   }))),
   providerPlanAfterGrantEnds: z.optional(z.string()),
+  /** Verified continuation after removing Polar. Null means no remaining paid plan. */
+  polarCancellationPlans: z.optional(z.strictObject({
+    now: z.nullable(z.string()),
+    periodEnd: z.optional(z.nullable(z.string())),
+  })),
   providerFactsVerified: z.boolean(),
   providerPlans: z.array(z.strictObject({
     planId: z.string(), source: z.string(),
